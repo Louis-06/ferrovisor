@@ -88,6 +88,12 @@ enum Command {
         #[command(subcommand)]
         command: ToolsCommand,
     },
+    /// Dossier du Mac partagé avec Windows (lecteur Z:, via Samba)
+    Share {
+        vm: String,
+        #[command(subcommand)]
+        command: ShareCommand,
+    },
     /// Dialogue avec l'agent invité d'une VM en marche (débogage)
     Agent {
         vm: String,
@@ -96,6 +102,21 @@ enum Command {
     },
     /// Vérifie que les outils nécessaires sont installés
     Doctor,
+}
+
+#[derive(Subcommand)]
+enum ShareCommand {
+    /// Partage ce dossier (remplace le précédent ; actif au prochain démarrage de la VM)
+    Set {
+        folder: PathBuf,
+        /// Accès en lecture seule pour Windows
+        #[arg(long)]
+        read_only: bool,
+    },
+    /// Retire le dossier partagé
+    Clear,
+    /// Affiche Samba, le dossier partagé et le montage signalé par l'agent
+    Status,
 }
 
 #[derive(Subcommand)]
@@ -173,6 +194,14 @@ fn print_vm(v: &VmInfo) {
     );
     if let Some(iso) = &c.install_iso {
         println!("ISO      : {}", iso.display());
+    }
+    if let Some(f) = c.sharing.folder() {
+        println!(
+            "Partage  : {} → {}:{}",
+            f.path.display(),
+            c.sharing.drive_letter,
+            if f.read_only { " (lecture seule)" } else { "" }
+        );
     }
     if c.tools_media {
         println!("Outils   : média « Outils Ferrovisor » attaché (lecteur FV_TOOLS)");
@@ -444,6 +473,125 @@ fn run_agent(
     }
 }
 
+/// Montage signalé par l'agent : ouvre un lien temporaire (échoue en silence si l'app tient déjà
+/// le canal, QEMU n'acceptant qu'un client).
+fn reported_mount(manager: &Manager, vm: &str) -> Option<fv_core::agent::MountState> {
+    let link = manager.open_agent(vm, |_| {}).ok()?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    while std::time::Instant::now() < deadline {
+        if let Some(m) = link.mount_state() {
+            return Some(m);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    None
+}
+
+fn run_share(
+    manager: &Manager,
+    vm: &str,
+    command: ShareCommand,
+    json_out: bool,
+) -> Result<ExitCode, CoreError> {
+    match command {
+        ShareCommand::Set { folder, read_only } => {
+            let folder = std::fs::canonicalize(&folder).unwrap_or(folder);
+            let ch = manager.set_share(vm, &folder, read_only)?;
+            if json_out {
+                print_json(&serde_json::to_value(&ch).unwrap_or_default());
+            } else {
+                println!(
+                    "Dossier partagé de « {vm} » : {}{}",
+                    folder.display(),
+                    if read_only { " (lecture seule)" } else { "" }
+                );
+                if ch.samba_missing {
+                    println!("{}", fv_core::SAMBA_MISSING);
+                }
+                if ch.restart_needed {
+                    println!(
+                        "La VM tourne sans la redirection SMB : le partage sera actif après \
+                         son redémarrage (la ligne de commande de QEMU ne change pas à chaud)."
+                    );
+                } else if ch.info.state == fv_backend::VmState::Running {
+                    println!("smbd relit sa configuration à chaque connexion : pris en compte.");
+                } else {
+                    println!("Actif au prochain démarrage de la VM.");
+                }
+            }
+        }
+        ShareCommand::Clear => {
+            let ch = manager.clear_share(vm)?;
+            if json_out {
+                print_json(&serde_json::to_value(&ch).unwrap_or_default());
+            } else {
+                println!("Dossier partagé retiré de « {vm} ».");
+                if ch.info.state == fv_backend::VmState::Running {
+                    println!(
+                        "Le lecteur reste monté dans Windows jusqu'au prochain démarrage de la \
+                         VM (ou son démontage par l'app)."
+                    );
+                }
+            }
+        }
+        ShareCommand::Status => {
+            let st = manager.share_state(vm)?;
+            let mount = (st.running && st.forwarded && st.folder.is_some())
+                .then(|| reported_mount(manager, vm))
+                .flatten();
+            if json_out {
+                print_json(&json!({
+                    "samba_installed": st.samba_installed,
+                    "folder": st.folder,
+                    "drive_letter": st.drive_letter.to_string(),
+                    "running": st.running,
+                    "forwarded": st.forwarded,
+                    "mount": mount.as_ref().map(|m| json!({
+                        "ok": m.ok, "letter": m.letter, "message": m.message,
+                    })),
+                }));
+            } else {
+                let yn = |b: bool| if b { "oui" } else { "non" };
+                println!("Samba installé : {}", yn(st.samba_installed));
+                if !st.samba_installed {
+                    println!("  {}", fv_core::SAMBA_MISSING);
+                }
+                match &st.folder {
+                    None => println!("Dossier partagé : aucun"),
+                    Some(f) => {
+                        println!(
+                            "Dossier partagé : {}{} → {}:",
+                            f.path.display(),
+                            if f.read_only { " (lecture seule)" } else { "" },
+                            st.drive_letter
+                        );
+                        if st.running {
+                            println!("Redirection SMB dans QEMU : {}", yn(st.forwarded));
+                            if !st.forwarded {
+                                println!("  (redémarrez la VM pour activer le partage)");
+                            }
+                        }
+                        match &mount {
+                            Some(m) => println!(
+                                "Montage signalé par l'agent : {} ({}: {})",
+                                if m.ok { "monté" } else { "échec" },
+                                m.letter,
+                                m.message
+                            ),
+                            None if st.running && st.forwarded => println!(
+                                "Montage signalé par l'agent : aucun (agent absent, ou l'app \
+                                 Ferrovisor tient déjà le lien)"
+                            ),
+                            None => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn run(cli: Cli) -> Result<ExitCode, CoreError> {
     let json_out = cli.json;
     // Le diagnostic doit fonctionner même si le dossier des VM n'existe pas.
@@ -662,6 +810,7 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 }
             }
         },
+        Command::Share { vm, command } => return run_share(&manager, &vm, command, json_out),
         Command::Agent { vm, command } => return run_agent(&manager, &vm, command, json_out),
         Command::Doctor => {
             let checks = fv_core::doctor();

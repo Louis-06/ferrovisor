@@ -9,6 +9,8 @@ mod logic;
 #[cfg(windows)]
 mod diag;
 #[cfg(windows)]
+mod share;
+#[cfg(windows)]
 mod viogpu;
 #[cfg(windows)]
 mod win;

@@ -37,19 +37,22 @@ private final class Forwarder: AgentListener, @unchecked Sendable {
     let disconnected: @Sendable () -> Void
     let resolution: @Sendable (Bool, UInt32, UInt32, String) -> Void
     let scale: @Sendable (Bool, UInt32) -> Void
+    let mount: @Sendable (Bool, String, String) -> Void
 
     init(
         connected: @escaping @Sendable (AgentInfo) -> Void,
         clipboard: @escaping @Sendable (String) -> Void,
         disconnected: @escaping @Sendable () -> Void,
         resolution: @escaping @Sendable (Bool, UInt32, UInt32, String) -> Void,
-        scale: @escaping @Sendable (Bool, UInt32) -> Void
+        scale: @escaping @Sendable (Bool, UInt32) -> Void,
+        mount: @escaping @Sendable (Bool, String, String) -> Void
     ) {
         self.connected = connected
         self.clipboard = clipboard
         self.disconnected = disconnected
         self.resolution = resolution
         self.scale = scale
+        self.mount = mount
     }
 
     func onConnected(info: AgentInfo) { connected(info) }
@@ -59,6 +62,7 @@ private final class Forwarder: AgentListener, @unchecked Sendable {
         resolution(ok, width, height, message)
     }
     func onScaleResult(ok: Bool, percent: UInt32) { scale(ok, percent) }
+    func onMountResult(ok: Bool, letter: String, message: String) { mount(ok, letter, message) }
 }
 
 /// Lien avec l'agent d'une VM (enveloppe de `AgentSession`). Les fermetures sont appelées depuis
@@ -74,11 +78,12 @@ public final class AgentClient: Sendable {
         onClipboard: @escaping @Sendable (String) -> Void,
         onDisconnected: @escaping @Sendable () -> Void,
         onResolution: @escaping @Sendable (Bool, UInt32, UInt32, String) -> Void = { _, _, _, _ in },
-        onScale: @escaping @Sendable (Bool, UInt32) -> Void = { _, _ in }
+        onScale: @escaping @Sendable (Bool, UInt32) -> Void = { _, _ in },
+        onMount: @escaping @Sendable (Bool, String, String) -> Void = { _, _, _ in }
     ) throws {
         let f = Forwarder(
             connected: onConnected, clipboard: onClipboard,
-            disconnected: onDisconnected, resolution: onResolution, scale: onScale)
+            disconnected: onDisconnected, resolution: onResolution, scale: onScale, mount: onMount)
         forwarder = f
         session = try AgentSession.open(vmName: vmName, listener: f)
     }
@@ -95,6 +100,14 @@ public final class AgentClient: Sendable {
     public func setDisplayScale(percent: Int) throws {
         try session.setDisplayScale(percent: UInt32(clamping: percent))
     }
+
+    /// Demande le montage du dossier partagé configuré ; `false` si rien à monter (aucun dossier,
+    /// ou VM lancée sans la redirection SMB : redémarrage nécessaire).
+    @discardableResult
+    public func mountShare() throws -> Bool { try session.mountShare() }
+
+    /// Demande le démontage du lecteur (« Z »).
+    public func unmountShare(letter: String) throws { try session.unmountShare(letter: letter) }
 
     public func close() { session.close() }
 }

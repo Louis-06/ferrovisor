@@ -10,6 +10,29 @@ pub const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
 /// Nom du port virtio-série côté invité (`\\.\Global\<nom>`).
 pub const PORT_NAME: &str = "io.github.ferrovisor.agent.0";
 
+/// Chaîne secrète (mot de passe) : sérialisée comme une chaîne ordinaire, mais jamais affichée
+/// par `Debug` (ni dans les journaux de l'hôte ni dans ceux de l'invité).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    /// Valeur en clair : à n'utiliser que pour l'authentification.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(***)")
+    }
+}
+
 /// Message envoyé par l'hôte à l'agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -38,6 +61,19 @@ pub enum HostMessage {
     },
     /// Demande un rapport de diagnostic de l'affichage (réponse : `GuestMessage::Diagnostics`).
     Diagnose,
+    /// Monte (ou remonte) le dossier partagé : connexion SMB `unc` avec `user`/`password`,
+    /// lecteur `letter` (« Z »), étiquette `label` (« Mac »). Réponse : `MountResult`.
+    MountShare {
+        unc: String,
+        user: String,
+        password: Secret,
+        letter: String,
+        label: String,
+    },
+    /// Démonte le lecteur `letter` (partage retiré). Réponse : `MountResult`.
+    UnmountShare {
+        letter: String,
+    },
 }
 
 /// Niveau d'un message de journal de l'agent.
@@ -85,6 +121,12 @@ pub enum GuestMessage {
     /// échelle DPI, fin du journal de l'agent).
     Diagnostics {
         text: String,
+    },
+    /// Réponse à `MountShare` / `UnmountShare` : `letter` est le lecteur concerné.
+    MountResult {
+        ok: bool,
+        letter: String,
+        message: String,
     },
 }
 
@@ -233,6 +275,30 @@ mod tests {
         aller_retour(HostMessage::SetDisplayScale { percent: 150 });
         aller_retour(HostMessage::Shutdown { reboot: true });
         aller_retour(HostMessage::Diagnose);
+        aller_retour(HostMessage::MountShare {
+            unc: r"\\10.0.2.4\Mac".into(),
+            user: "louis".into(),
+            password: Secret::new("Ab3\"é"),
+            letter: "Z".into(),
+            label: "Mac".into(),
+        });
+        aller_retour(HostMessage::UnmountShare { letter: "Z".into() });
+    }
+
+    #[test]
+    fn mot_de_passe_masque_dans_debug() {
+        let m = HostMessage::MountShare {
+            unc: r"\\10.0.2.4\Mac".into(),
+            user: "louis".into(),
+            password: Secret::new("SuperSecret123"),
+            letter: "Z".into(),
+            label: "Mac".into(),
+        };
+        let d = format!("{m:?} {:#?}", m);
+        assert!(!d.contains("SuperSecret123"), "{d}");
+        assert!(d.contains("***"));
+        // Le mot de passe reste présent sur le fil.
+        assert!(encode(&m).unwrap().contains("SuperSecret123"));
     }
 
     #[test]
@@ -263,6 +329,11 @@ mod tests {
         });
         aller_retour(GuestMessage::Diagnostics {
             text: "ligne 1\nligne 2 « é »".into(),
+        });
+        aller_retour(GuestMessage::MountResult {
+            ok: true,
+            letter: "Z".into(),
+            message: "Monté".into(),
         });
     }
 

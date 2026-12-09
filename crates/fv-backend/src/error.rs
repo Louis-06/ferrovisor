@@ -41,6 +41,8 @@ pub enum BackendError {
         len: usize,
         max: usize,
     },
+    #[error("dossier partagé : {0}")]
+    Share(String),
     #[error(transparent)]
     Config(#[from] fv_config::ConfigError),
 }

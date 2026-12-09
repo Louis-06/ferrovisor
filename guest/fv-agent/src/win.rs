@@ -157,7 +157,7 @@ fn current_port() -> &'static Mutex<Option<Arc<Port>>> {
 
 static OUTBOX: OnceLock<Mutex<Sender<GuestMessage>>> = OnceLock::new();
 
-fn send(msg: GuestMessage) {
+pub(crate) fn send(msg: GuestMessage) {
     if let Some(tx) = OUTBOX.get() {
         let _ = tx.lock().unwrap_or_else(|e| e.into_inner()).send(msg);
     }
@@ -802,6 +802,14 @@ fn handle_line(line: &str) {
         Ok(HostMessage::SetResolution { width, height }) => do_set_resolution(width, height),
         Ok(HostMessage::SetDisplayScale { percent }) => do_set_display_scale(percent),
         Ok(HostMessage::Shutdown { reboot }) => do_shutdown(reboot),
+        Ok(HostMessage::MountShare {
+            unc,
+            user,
+            password,
+            letter,
+            label,
+        }) => crate::share::spawn_mount(unc, user, password, letter, label),
+        Ok(HostMessage::UnmountShare { letter }) => crate::share::spawn_unmount(letter),
         Ok(HostMessage::Diagnose) => {
             let text = crate::diag::report();
             let text = truncate_to_fit(&text).unwrap_or(text);

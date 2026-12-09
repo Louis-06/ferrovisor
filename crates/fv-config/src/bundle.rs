@@ -88,6 +88,14 @@ impl VmBundle {
     pub fn agent_socket(&self) -> PathBuf {
         self.run_dir().join("agent.sock")
     }
+    /// Dossier du partage Samba de la VM (`smb.conf`, base de comptes, mot de passe, journaux).
+    pub fn shares_dir(&self) -> PathBuf {
+        self.root.join("shares")
+    }
+    /// Marqueur écrit au démarrage de QEMU quand la redirection SMB (`guestfwd`) est active.
+    pub fn share_active_marker(&self) -> PathBuf {
+        self.run_dir().join("share.active")
+    }
     pub fn tpm_socket(&self) -> PathBuf {
         self.run_dir().join("tpm.sock")
     }

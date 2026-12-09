@@ -113,12 +113,47 @@ pub struct NetworkConfig {
     pub mode: NetworkMode,
 }
 
+/// Un dossier du Mac partagé avec l'invité (Samba).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedFolder {
+    /// Nom du partage (`Mac`) : `\\10.0.2.4\<nom>`.
+    pub name: String,
+    /// Dossier du Mac (chemin absolu).
+    pub path: PathBuf,
+    #[serde(default)]
+    pub read_only: bool,
+}
+
+/// Nom du partage géré par défaut.
+pub const DEFAULT_SHARE_NAME: &str = "Mac";
+
+/// Lettre de lecteur par défaut dans l'invité.
+pub const DEFAULT_DRIVE_LETTER: char = 'Z';
+
+fn default_drive_letter() -> char {
+    DEFAULT_DRIVE_LETTER
+}
+
 /// Partages entre le Mac et l'invité (via l'agent).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharingConfig {
     /// Presse-papiers texte partagé dans les deux sens.
     #[serde(default = "default_true")]
     pub clipboard: bool,
+    /// Dossiers partagés. Une seule entrée est gérée pour l'instant (liste pour l'avenir) ;
+    /// vide = aucun partage.
+    #[serde(default)]
+    pub folders: Vec<SharedFolder>,
+    /// Lettre du lecteur monté dans l'invité.
+    #[serde(default = "default_drive_letter")]
+    pub drive_letter: char,
+}
+
+impl SharingConfig {
+    /// Le dossier partagé géré (premier de la liste).
+    pub fn folder(&self) -> Option<&SharedFolder> {
+        self.folders.first()
+    }
 }
 
 fn default_true() -> bool {
@@ -127,7 +162,11 @@ fn default_true() -> bool {
 
 impl Default for SharingConfig {
     fn default() -> Self {
-        Self { clipboard: true }
+        Self {
+            clipboard: true,
+            folders: Vec::new(),
+            drive_letter: DEFAULT_DRIVE_LETTER,
+        }
     }
 }
 
@@ -326,6 +365,25 @@ mod tests {
                 .sharing
                 .clipboard
         );
+    }
+
+    #[test]
+    fn dossiers_partages_par_defaut_et_aller_retour() {
+        // Ancienne config : aucun partage, lecteur Z.
+        let json = r#"{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","name":"x","os":"linux",
+            "cpus":2,"memory_mib":2048,"disk_gib":8,"install_iso":null,
+            "sharing":{"clipboard":false},"created_at":"2026-01-01T00:00:00Z"}"#;
+        let mut c: VmConfig = serde_json::from_str(json).unwrap();
+        assert!(c.sharing.folder().is_none());
+        assert_eq!(c.sharing.drive_letter, 'Z');
+        c.sharing.folders.push(SharedFolder {
+            name: "Mac".into(),
+            path: PathBuf::from("/Users/x/Mon dossier, test"),
+            read_only: true,
+        });
+        let s = serde_json::to_string(&c).unwrap();
+        assert!(s.contains("\"read_only\":true"));
+        assert_eq!(serde_json::from_str::<VmConfig>(&s).unwrap(), c);
     }
 
     #[test]

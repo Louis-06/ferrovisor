@@ -51,6 +51,21 @@ public final class VmService: Sendable {
         }.value
     }
 
+    /// Partage un dossier du Mac avec l'invité (persisté).
+    public func setShare(_ name: String, path: String, readOnly: Bool) async throws -> ShareChange {
+        try await Task.detached { [manager] in
+            try manager.setShare(name: name, path: path, readOnly: readOnly)
+        }.value
+    }
+
+    /// Retire le dossier partagé (persisté).
+    public func clearShare(_ name: String) async throws -> ShareChange {
+        try await Task.detached { [manager] in try manager.clearShare(name: name) }.value
+    }
+
+    /// Samba (Homebrew) est-il installé ?
+    public func sambaInstalled() -> Bool { manager.sambaInstalled() }
+
     /// Règle le suivi de la taille de la fenêtre Écran (persisté).
     public func setDisplayResize(_ name: String, _ mode: DisplayResize) async throws {
         try await Task.detached { [manager] in

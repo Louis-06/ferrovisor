@@ -162,9 +162,106 @@ pub fn fits_escape(width: u32, height: u32) -> Option<(u16, u16)> {
     Some((u16::try_from(width).ok()?, u16::try_from(height).ok()?))
 }
 
+/// Lettre de lecteur demandée par l'hôte (« Z », « z: ») : une lettre D–Z, en majuscule. A, B
+/// (disquettes) et C (système) sont refusées.
+pub fn normalize_drive_letter(s: &str) -> Option<char> {
+    let t = s.trim().trim_end_matches(':');
+    let mut chars = t.chars();
+    let c = chars.next()?.to_ascii_uppercase();
+    (chars.next().is_none() && ('D'..='Z').contains(&c)).then_some(c)
+}
+
+/// Nom du lecteur pour l'API (« Z: »).
+pub fn drive_spec(letter: char) -> String {
+    format!("{letter}:")
+}
+
+/// Un chemin UNC `\\hôte\partage` (sans caractère de contrôle, sans autre séparateur).
+pub fn parse_unc(unc: &str) -> Option<(&str, &str)> {
+    let rest = unc.strip_prefix(r"\\")?;
+    let rest = rest.trim_end_matches('\\');
+    let (host, share) = rest.split_once('\\')?;
+    let bad = |p: &str| p.is_empty() || p.contains('\\') || p.chars().any(char::is_control);
+    (!bad(host) && !bad(share)).then_some((host, share))
+}
+
+/// Deux chemins UNC désignent-ils le même partage (casse et `\` final ignorés) ?
+pub fn same_unc(a: &str, b: &str) -> bool {
+    a.trim_end_matches('\\')
+        .eq_ignore_ascii_case(b.trim_end_matches('\\'))
+}
+
+/// Clé du registre (sous HKCU) où l'Explorateur mémorise l'étiquette d'un lecteur réseau :
+/// `…\Explorer\MountPoints2\##hôte#partage`.
+pub fn mount_points_key(unc: &str) -> Option<String> {
+    let (host, share) = parse_unc(unc)?;
+    Some(format!(
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\MountPoints2\##{host}#{share}"
+    ))
+}
+
+/// Message lisible pour un code d'erreur de `WNetAddConnection2W` / `WNetCancelConnection2W`.
+pub fn wnet_error_text(code: u32) -> String {
+    let text = match code {
+        5 => "accès refusé",
+        53 | 67 => "partage introuvable (la VM a-t-elle été redémarrée depuis le réglage ?)",
+        54 | 55 => "réseau indisponible",
+        85 => "la lettre de lecteur est déjà utilisée",
+        86 | 1326 => "identifiants refusés par le serveur",
+        1203 => "aucun fournisseur réseau n'accepte ce chemin",
+        1219 => "connexion multiple au même serveur avec d'autres identifiants",
+        1222 => "réseau absent",
+        2250 => "connexion inexistante",
+        _ => "erreur réseau",
+    };
+    format!("{text} (code {code})")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lettres_de_lecteur() {
+        assert_eq!(normalize_drive_letter("Z"), Some('Z'));
+        assert_eq!(normalize_drive_letter(" z: "), Some('Z'));
+        assert_eq!(normalize_drive_letter("D"), Some('D'));
+        for bad in ["", "C", "a", "B:", "ZZ", "1", "é", "Z:Z", "::"] {
+            assert_eq!(normalize_drive_letter(bad), None, "{bad:?}");
+        }
+        assert_eq!(drive_spec('Z'), "Z:");
+    }
+
+    #[test]
+    fn chemins_unc() {
+        assert_eq!(parse_unc(r"\\10.0.2.4\Mac"), Some(("10.0.2.4", "Mac")));
+        assert_eq!(parse_unc(r"\\10.0.2.4\Mac\"), Some(("10.0.2.4", "Mac")));
+        for bad in [
+            "",
+            r"\\h",
+            r"\\h\",
+            r"\\\s",
+            r"\\h\s\x",
+            "h\\s",
+            "\\\\h\\s\n",
+        ] {
+            assert_eq!(parse_unc(bad), None, "{bad:?}");
+        }
+        assert!(same_unc(r"\\10.0.2.4\Mac", r"\\10.0.2.4\MAC\"));
+        assert!(!same_unc(r"\\10.0.2.4\Mac", r"\\10.0.2.5\Mac"));
+        assert_eq!(
+            mount_points_key(r"\\10.0.2.4\Mac").as_deref(),
+            Some(r"Software\Microsoft\Windows\CurrentVersion\Explorer\MountPoints2\##10.0.2.4#Mac")
+        );
+        assert_eq!(mount_points_key("n'importe quoi"), None);
+    }
+
+    #[test]
+    fn textes_d_erreur_reseau() {
+        assert!(wnet_error_text(1326).contains("identifiants"));
+        assert!(wnet_error_text(85).contains("lettre"));
+        assert!(wnet_error_text(9999).contains("9999"));
+    }
 
     #[test]
     fn echelle_crans() {

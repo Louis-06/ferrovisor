@@ -9,6 +9,10 @@ final class AppModel {
     var selection: String?
     /// Opérations en cours, par nom de VM (texte affiché avec l'indicateur de progression).
     var pending: [String: String] = [:]
+    /// Samba (Homebrew) installé : nécessaire au dossier partagé.
+    var sambaInstalled = true
+    /// Avertissement sur le dossier partagé (Samba absent, redémarrage nécessaire), par VM.
+    var shareHint: [String: String] = [:]
     /// Message d'aide affiché après l'attache du média des outils, par nom de VM.
     var toolsHint: [String: String] = [:]
     var errorMessage: String?
@@ -54,6 +58,7 @@ final class AppModel {
         do {
             let list = try await service.list()
             vms = list
+            sambaInstalled = service.sambaInstalled()
             syncAgents()
             if let sel = selection, !list.contains(where: { $0.name == sel }) {
                 selection = nil
@@ -85,6 +90,65 @@ final class AppModel {
             errorMessage = message(for: error)
         }
         await refresh()
+    }
+
+    /// Partage `url` avec la VM (persisté) ; si Windows tourne avec l'agent et que la redirection
+    /// SMB existe déjà, le lecteur est remonté tout de suite.
+    func setShare(_ name: String, url: URL, readOnly: Bool) async {
+        let letter = vms.first { $0.name == name }?.shareDriveLetter ?? "Z"
+        do {
+            let ch = try await service.setShare(name, path: url.path, readOnly: readOnly)
+            shareHint[name] = Self.shareHintText(ch)
+            if !ch.restartNeeded { agents[name]?.remountShare(letter: letter) }
+        } catch {
+            errorMessage = message(for: error)
+        }
+        await refresh()
+    }
+
+    /// Retire le dossier partagé et démonte le lecteur dans Windows s'il est connecté.
+    func clearShare(_ name: String) async {
+        let letter = vms.first { $0.name == name }?.shareDriveLetter ?? "Z"
+        agents[name]?.unmountShare(letter: letter)
+        shareHint[name] = nil
+        do {
+            _ = try await service.clearShare(name)
+        } catch {
+            errorMessage = message(for: error)
+        }
+        await refresh()
+    }
+
+    /// Choix du dossier à partager (le dossier personnel est proposé par défaut).
+    func chooseShareFolder(_ name: String) async {
+        guard let vm = vms.first(where: { $0.name == name }) else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        panel.prompt = "Partager"
+        panel.message = "Dossier du Mac à partager avec Windows (lecteur \(vm.shareDriveLetter):)"
+        panel.directoryURL = vm.shareFolder.map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? FileManager.default.homeDirectoryForCurrentUser
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        await setShare(name, url: url, readOnly: vm.shareReadOnly)
+    }
+
+    /// Lecture seule : modifie le partage existant.
+    func setShareReadOnly(_ name: String, _ readOnly: Bool) async {
+        guard let vm = vms.first(where: { $0.name == name }), let folder = vm.shareFolder else { return }
+        await setShare(name, url: URL(fileURLWithPath: folder, isDirectory: true), readOnly: readOnly)
+    }
+
+    static func shareHintText(_ ch: ShareChange) -> String? {
+        if ch.sambaMissing {
+            return "Installez Samba : brew install samba (le dossier ne sera pas partagé sans lui)."
+        }
+        if ch.restartNeeded {
+            return "Redémarrez la VM pour activer le partage (QEMU ne l'ajoute pas à chaud)."
+        }
+        return nil
     }
 
     /// Arrête Windows par l'agent s'il est connecté, sinon par ACPI.

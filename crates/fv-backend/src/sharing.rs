@@ -1,0 +1,749 @@
+//! Dossiers partagés (phase 3a) : notre propre `smbd` (Samba de Homebrew), relayé vers l'invité
+//! par le `guestfwd` du réseau « user » de QEMU.
+//!
+//! QEMU sait faire la même chose avec `-nic user,smb=<dossier>` : il génère un `smb.conf` en
+//! accès invité dans un répertoire temporaire et enregistre
+//! `guestfwd=tcp:10.0.2.4:{139,445}-cmd:<smbd> -l <répertoire> -s <smb.conf>` (`slirp_smb`,
+//! `net/slirp.c`) ; libslirp lance alors `smbd` avec la connexion de l'invité sur stdin/stdout
+//! (mode inetd implicite : stdin est une socket). Windows 11 24H2 refuse les connexions invité
+//! et exige la signature SMB : on garde le même mécanisme mais avec notre `smb.conf`
+//! (compte réel, mot de passe aléatoire, signature obligatoire) et seulement le port 445.
+
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use fv_config::{SharedFolder, VmBundle, VmConfig};
+
+use crate::qemu::shell_quote;
+use crate::BackendError;
+
+/// Adresse de l'hôte vue de l'invité pour SMB (la même que celle de `smb=` de QEMU).
+pub const SMB_GUEST_ADDR: &str = "10.0.2.4";
+/// Port SMB.
+pub const SMB_PORT: u16 = 445;
+/// Longueur du mot de passe généré.
+pub const PASSWORD_LEN: usize = 24;
+
+/// Message d'aide quand Samba est absent.
+pub const SAMBA_MISSING: &str = "Samba est introuvable : installez-le avec « brew install samba » \
+    (le dossier partagé est indisponible, la VM démarre quand même).";
+
+const SMBD: &str = "/opt/homebrew/sbin/samba-dot-org-smbd";
+const PDBEDIT: &str = "/opt/homebrew/bin/pdbedit";
+
+/// Exécutables de Samba.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SambaTools {
+    pub smbd: PathBuf,
+    pub pdbedit: PathBuf,
+}
+
+impl SambaTools {
+    /// Samba de Homebrew (Apple Silicon), s'il est installé.
+    pub fn locate() -> Option<Self> {
+        Self::at(SMBD, PDBEDIT)
+    }
+
+    /// Outils situés à des chemins explicites (tests), s'ils existent.
+    pub fn at(smbd: impl Into<PathBuf>, pdbedit: impl Into<PathBuf>) -> Option<Self> {
+        let t = Self {
+            smbd: smbd.into(),
+            pdbedit: pdbedit.into(),
+        };
+        (t.smbd.is_file() && t.pdbedit.is_file()).then_some(t)
+    }
+}
+
+/// Disposition des fichiers Samba d'une VM (`<bundle>/shares/`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareLayout {
+    root: PathBuf,
+}
+
+impl ShareLayout {
+    pub fn new(bundle: &VmBundle) -> Self {
+        Self {
+            root: bundle.shares_dir(),
+        }
+    }
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+    pub fn conf(&self) -> PathBuf {
+        self.root.join("smb.conf")
+    }
+    pub fn private(&self) -> PathBuf {
+        self.root.join("private")
+    }
+    pub fn state(&self) -> PathBuf {
+        self.root.join("state")
+    }
+    pub fn cache(&self) -> PathBuf {
+        self.root.join("cache")
+    }
+    pub fn lock(&self) -> PathBuf {
+        self.root.join("lock")
+    }
+    pub fn logs(&self) -> PathBuf {
+        self.root.join("logs")
+    }
+    pub fn ncalrpc(&self) -> PathBuf {
+        self.root.join("ncalrpc")
+    }
+    pub fn password_file(&self) -> PathBuf {
+        self.root.join("password")
+    }
+    /// Lien symbolique vers le dossier partagé (quand son chemin contient `%`).
+    pub fn folder_link(&self) -> PathBuf {
+        self.root.join("folder")
+    }
+}
+
+fn share_err(msg: impl Into<String>) -> BackendError {
+    BackendError::Share(msg.into())
+}
+
+/// Nom du compte Unix courant (le compte Samba doit correspondre à un compte Unix).
+pub fn current_user() -> Result<String, BackendError> {
+    // SAFETY: getpwuid renvoie un pointeur vers un tampon statique ; copié aussitôt.
+    let name = unsafe {
+        let pw = libc::getpwuid(libc::geteuid());
+        if pw.is_null() {
+            return Err(share_err("impossible de déterminer l'utilisateur courant"));
+        }
+        std::ffi::CStr::from_ptr((*pw).pw_name)
+            .to_string_lossy()
+            .into_owned()
+    };
+    validate_user(&name)?;
+    Ok(name)
+}
+
+fn validate_user(name: &str) -> Result<(), BackendError> {
+    let ok = !name.is_empty()
+        && name.len() <= 32
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        && !name.starts_with(['-', '.']);
+    if ok {
+        Ok(())
+    } else {
+        Err(share_err(format!(
+            "nom d'utilisateur Unix non pris en charge pour Samba : « {name} »"
+        )))
+    }
+}
+
+/// Vérifie qu'un chemin peut figurer dans `smb.conf` : une seule ligne, pas de `%` (Samba y
+/// substitue des variables comme `%U`, sans séquence d'échappement), pas de `\` final
+/// (continuation de ligne).
+fn conf_value(p: &Path) -> Result<String, BackendError> {
+    let s = p
+        .to_str()
+        .ok_or_else(|| share_err(format!("chemin non UTF-8 : {}", p.display())))?;
+    if s.chars().any(char::is_control) {
+        return Err(share_err(format!(
+            "caractère de contrôle dans le chemin : {s:?}"
+        )));
+    }
+    if s.contains('%') {
+        return Err(share_err(format!("« % » non pris en charge dans {s}")));
+    }
+    if s.ends_with('\\') || s != s.trim() {
+        return Err(share_err(format!(
+            "espace ou « \\ » en bordure du chemin : {s:?}"
+        )));
+    }
+    Ok(s.to_string())
+}
+
+/// Génère le `smb.conf` d'une VM. `share_path` est le chemin écrit dans `path =` (le dossier
+/// lui-même, ou le lien symbolique qui y mène si le chemin contient `%`).
+pub fn smb_conf(
+    layout: &ShareLayout,
+    folder: &SharedFolder,
+    share_path: &Path,
+    user: &str,
+) -> Result<String, BackendError> {
+    validate_user(user)?;
+    let share_name = validate_share_name(&folder.name)?;
+    let private = conf_value(&layout.private())?;
+    let state = conf_value(&layout.state())?;
+    let cache = conf_value(&layout.cache())?;
+    let lock = conf_value(&layout.lock())?;
+    let ncalrpc = conf_value(&layout.ncalrpc())?;
+    let logs = conf_value(&layout.logs())?;
+    let path = conf_value(share_path)?;
+    let read_only = if folder.read_only { "yes" } else { "no" };
+    Ok(format!(
+        "# Généré par Ferrovisor : ne pas modifier (réécrit à chaque démarrage).\n\
+[global]\n\
+server role = standalone server\n\
+workgroup = WORKGROUP\n\
+netbios name = FERROVISOR\n\
+server min protocol = SMB2_10\n\
+server signing = mandatory\n\
+map to guest = Never\n\
+security = user\n\
+passdb backend = tdbsam:{private}/passdb.tdb\n\
+private dir = {private}\n\
+pid directory = {state}\n\
+state directory = {state}\n\
+cache directory = {cache}\n\
+lock directory = {lock}\n\
+ncalrpc dir = {ncalrpc}\n\
+log file = {logs}/log.smbd\n\
+max log size = 1000\n\
+smb ports = {SMB_PORT}\n\
+interfaces = 127.0.0.1\n\
+bind interfaces only = yes\n\
+load printers = no\n\
+printing = bsd\n\
+printcap name = /dev/null\n\
+disable spoolss = yes\n\
+usershare max shares = 0\n\
+unix extensions = no\n\
+wide links = no\n\
+follow symlinks = yes\n\
+ea support = yes\n\
+# Samba 4.25 crée les dossiers sous un nom temporaire de mode 000 puis les renomme, ce que\n\
+# macOS refuse (mkdir SMB en « accès refusé ») : pas d'attributs DOS dans les xattr.\n\
+store dos attributes = no\n\
+vfs objects = fruit streams_xattr\n\
+fruit:metadata = stream\n\
+\n\
+[{share_name}]\n\
+path = {path}\n\
+read only = {read_only}\n\
+guest ok = no\n\
+valid users = {user}\n\
+force user = {user}\n\
+create mask = 0644\n\
+directory mask = 0755\n"
+    ))
+}
+
+fn validate_share_name(name: &str) -> Result<&str, BackendError> {
+    let ok = !name.is_empty()
+        && name.len() <= 32
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if ok {
+        Ok(name)
+    } else {
+        Err(share_err(format!("nom de partage invalide : « {name} »")))
+    }
+}
+
+/// Ligne de commande de `smbd` lancée par libslirp (analysée avec `g_shell_parse_argv` : les
+/// guillemets simples de [`shell_quote`] conviennent). Même forme que `slirp_smb` de QEMU :
+/// `<smbd> -l <répertoire des journaux> -s <smb.conf>`.
+pub fn smbd_command(tools: &SambaTools, layout: &ShareLayout) -> String {
+    format!(
+        "{} -l {} -s {}",
+        shell_quote(&tools.smbd.to_string_lossy()),
+        shell_quote(&layout.logs().to_string_lossy()),
+        shell_quote(&layout.conf().to_string_lossy()),
+    )
+}
+
+/// Valeur de l'option `guestfwd=` du réseau « user » de QEMU (virgules doublées).
+pub fn guestfwd_option(smbd_cmd: &str) -> String {
+    format!("guestfwd=tcp:{SMB_GUEST_ADDR}:{SMB_PORT}-cmd:{smbd_cmd}").replace(',', ",,")
+}
+
+/// Ce qu'il faut pour lancer QEMU avec le partage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareLaunch {
+    /// Ligne de commande de `smbd` (voir [`smbd_command`]).
+    pub smbd_command: String,
+}
+
+/// Mot de passe du partage : lu dans `shares/password`, ou généré (aléatoire, 24 caractères
+/// alphanumériques, mode 0600) à la première utilisation.
+pub fn ensure_password(layout: &ShareLayout) -> Result<String, BackendError> {
+    let path = layout.password_file();
+    if let Ok(s) = fs::read_to_string(&path) {
+        let s = s.trim();
+        if s.len() == PASSWORD_LEN && s.chars().all(|c| c.is_ascii_alphanumeric()) {
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+            return Ok(s.to_string());
+        }
+    }
+    let pw = random_password()?;
+    // Remplace un éventuel fichier invalide ; créé directement en 0600.
+    let _ = fs::remove_file(&path);
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(|e| BackendError::io(format!("création de {}", path.display()), e))?;
+    f.write_all(pw.as_bytes())
+        .map_err(|e| BackendError::io(format!("écriture de {}", path.display()), e))?;
+    Ok(pw)
+}
+
+fn random_password() -> Result<String, BackendError> {
+    use std::io::Read;
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    let mut urandom = fs::File::open("/dev/urandom")
+        .map_err(|e| BackendError::io("ouverture de /dev/urandom", e))?;
+    let mut out = String::with_capacity(PASSWORD_LEN);
+    let mut buf = [0u8; 64];
+    while out.len() < PASSWORD_LEN {
+        urandom
+            .read_exact(&mut buf)
+            .map_err(|e| BackendError::io("lecture de /dev/urandom", e))?;
+        // Rejet des octets >= 248 (62 × 4) : pas de biais modulo.
+        for b in buf.iter().filter(|b| **b < 248) {
+            if out.len() < PASSWORD_LEN {
+                out.push(ALPHABET[usize::from(*b) % ALPHABET.len()] as char);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn mkdir_private(p: &Path, mode: u32) -> Result<(), BackendError> {
+    fs::create_dir_all(p)
+        .map_err(|e| BackendError::io(format!("création de {}", p.display()), e))?;
+    fs::set_permissions(p, fs::Permissions::from_mode(mode))
+        .map_err(|e| BackendError::io(format!("droits de {}", p.display()), e))
+}
+
+/// Chemin à écrire dans `path =` : le dossier lui-même, ou un lien symbolique si son chemin
+/// contient `%` (voir [`conf_value`]).
+fn share_path(layout: &ShareLayout, folder: &Path) -> Result<PathBuf, BackendError> {
+    if !folder.to_string_lossy().contains('%') {
+        return Ok(folder.to_path_buf());
+    }
+    let link = layout.folder_link();
+    let _ = fs::remove_file(&link);
+    std::os::unix::fs::symlink(folder, &link)
+        .map_err(|e| BackendError::io(format!("lien {}", link.display()), e))?;
+    Ok(link)
+}
+
+/// Résultat de [`prepare`] : identifiants du partage.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Credentials {
+    pub user: String,
+    pub password: String,
+}
+
+impl std::fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Credentials")
+            .field("user", &self.user)
+            .field("password", &"***")
+            .finish()
+    }
+}
+
+/// Écrit `smb.conf` pour le dossier configuré (rapide, sans toucher à la base de comptes).
+/// `smbd` relit sa configuration à chaque connexion (mode inetd) : suffit quand seul le dossier
+/// ou « lecture seule » change, même VM en marche.
+pub fn write_conf(
+    bundle: &VmBundle,
+    folder: &SharedFolder,
+    user: &str,
+) -> Result<ShareLayout, BackendError> {
+    let layout = ShareLayout::new(bundle);
+    if !folder.path.is_absolute() {
+        return Err(share_err(format!(
+            "le dossier partagé doit être un chemin absolu : {}",
+            folder.path.display()
+        )));
+    }
+    if !folder.path.is_dir() {
+        return Err(share_err(format!(
+            "le dossier partagé n'existe pas : {}",
+            folder.path.display()
+        )));
+    }
+    mkdir_private(layout.root(), 0o700)?;
+    for d in [
+        layout.state(),
+        layout.cache(),
+        layout.lock(),
+        layout.logs(),
+        layout.ncalrpc(),
+    ] {
+        mkdir_private(&d, 0o700)?;
+    }
+    mkdir_private(&layout.private(), 0o700)?;
+    let sp = share_path(&layout, &folder.path)?;
+    let conf = smb_conf(&layout, folder, &sp, user)?;
+    let path = layout.conf();
+    fs::write(&path, conf)
+        .map_err(|e| BackendError::io(format!("écriture de {}", path.display()), e))?;
+    let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    Ok(layout)
+}
+
+fn run_pdbedit(
+    tools: &SambaTools,
+    layout: &ShareLayout,
+    args: &[&str],
+    stdin: Option<&str>,
+) -> Result<std::process::Output, BackendError> {
+    let mut cmd = Command::new(&tools.pdbedit);
+    cmd.arg("-s").arg(layout.conf()).args(args);
+    cmd.stdin(if stdin.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    });
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| BackendError::io("lancement de pdbedit", e))?;
+    if let Some(input) = stdin {
+        if let Some(mut si) = child.stdin.take() {
+            si.write_all(input.as_bytes())
+                .map_err(|e| BackendError::io("envoi du mot de passe à pdbedit", e))?;
+        }
+    }
+    child
+        .wait_with_output()
+        .map_err(|e| BackendError::io("attente de pdbedit", e))
+}
+
+/// Crée ou met à jour le compte Samba `user` avec `password` (base tdbsam du bundle).
+/// `pdbedit -a/-r -t` lit le mot de passe deux fois sur stdin (il ne passe jamais sur la ligne
+/// de commande). `smbpasswd -L` est réservé à root ; `pdbedit` fonctionne sans privilège.
+pub fn set_account(
+    tools: &SambaTools,
+    layout: &ShareLayout,
+    user: &str,
+    password: &str,
+) -> Result<(), BackendError> {
+    validate_user(user)?;
+    let exists = run_pdbedit(tools, layout, &["-L", "-u", user], None)?
+        .status
+        .success();
+    let mode = if exists { "-r" } else { "-a" };
+    let input = format!("{password}\n{password}\n");
+    let out = run_pdbedit(tools, layout, &[mode, "-u", user, "-t"], Some(&input))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        // La sortie d'erreur de pdbedit ne contient pas le mot de passe ; on la filtre quand même.
+        let stderr = String::from_utf8_lossy(&out.stderr).replace(password, "***");
+        Err(share_err(format!(
+            "pdbedit a échoué ({}) : {}",
+            out.status,
+            stderr.trim()
+        )))
+    }
+}
+
+/// Prépare tout avant le démarrage de QEMU : `smb.conf`, mot de passe, compte Samba.
+pub fn prepare(
+    bundle: &VmBundle,
+    folder: &SharedFolder,
+    tools: &SambaTools,
+) -> Result<(ShareLaunch, Credentials), BackendError> {
+    let user = current_user()?;
+    let layout = write_conf(bundle, folder, &user)?;
+    let password = ensure_password(&layout)?;
+    set_account(tools, &layout, &user, &password)?;
+    Ok((
+        ShareLaunch {
+            smbd_command: smbd_command(tools, &layout),
+        },
+        Credentials { user, password },
+    ))
+}
+
+/// Demande de montage pour l'agent invité.
+#[derive(Clone, PartialEq, Eq)]
+pub struct MountRequest {
+    pub unc: String,
+    pub user: String,
+    pub password: String,
+    pub letter: char,
+    pub label: String,
+}
+
+impl std::fmt::Debug for MountRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MountRequest")
+            .field("unc", &self.unc)
+            .field("user", &self.user)
+            .field("password", &"***")
+            .field("letter", &self.letter)
+            .field("label", &self.label)
+            .finish()
+    }
+}
+
+/// Chemin UNC du partage tel que vu par l'invité.
+pub fn unc(share_name: &str) -> String {
+    format!(r"\\{SMB_GUEST_ADDR}\{share_name}")
+}
+
+/// Demande de montage d'après la configuration et les fichiers du bundle. `None` si aucun
+/// dossier n'est partagé, si QEMU n'a pas été lancé avec la redirection SMB (marqueur absent :
+/// la VM tourne depuis avant le réglage) ou si le mot de passe n'existe pas encore.
+pub fn mount_request(bundle: &VmBundle, config: &VmConfig) -> Option<MountRequest> {
+    let folder = config.sharing.folder()?;
+    if !bundle.share_active_marker().exists() {
+        return None;
+    }
+    let layout = ShareLayout::new(bundle);
+    let password = fs::read_to_string(layout.password_file()).ok()?;
+    Some(MountRequest {
+        unc: unc(&folder.name),
+        user: current_user().ok()?,
+        password: password.trim().to_string(),
+        letter: config.sharing.drive_letter,
+        label: folder.name.clone(),
+    })
+}
+
+/// État du partage d'une VM (affichage).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareStatus {
+    pub samba_installed: bool,
+    pub folder: Option<SharedFolder>,
+    pub drive_letter: char,
+    /// QEMU en marche avec la redirection SMB (marqueur présent).
+    pub forwarded: bool,
+}
+
+pub fn status(bundle: &VmBundle, config: &VmConfig) -> ShareStatus {
+    ShareStatus {
+        samba_installed: SambaTools::locate().is_some(),
+        folder: config.sharing.folder().cloned(),
+        drive_letter: config.sharing.drive_letter,
+        forwarded: bundle.share_active_marker().exists(),
+    }
+}
+
+/// Valide un dossier à partager choisi par l'utilisateur.
+pub fn validate_folder(path: &Path) -> Result<(), BackendError> {
+    if !path.is_absolute() {
+        return Err(share_err("le chemin du dossier doit être absolu"));
+    }
+    if !path.is_dir() {
+        return Err(share_err(format!(
+            "« {} » n'est pas un dossier",
+            path.display()
+        )));
+    }
+    if path == Path::new("/") {
+        return Err(share_err("partager la racine du disque n'est pas permis"));
+    }
+    if !path
+        .to_str()
+        .is_some_and(|s| !s.chars().any(char::is_control))
+    {
+        return Err(share_err("chemin de dossier non pris en charge"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bundle() -> VmBundle {
+        VmBundle::at("/v/Mes VM, test/win11.fvm")
+    }
+
+    fn folder(p: &str, ro: bool) -> SharedFolder {
+        SharedFolder {
+            name: "Mac".into(),
+            path: PathBuf::from(p),
+            read_only: ro,
+        }
+    }
+
+    #[test]
+    fn smb_conf_contenu_essentiel() {
+        let b = bundle();
+        let l = ShareLayout::new(&b);
+        let f = folder("/Users/louis/Mon dossier, ok", false);
+        let c = smb_conf(&l, &f, &f.path, "louis").unwrap();
+        for attendu in [
+            "server signing = mandatory",
+            "server min protocol = SMB2_10",
+            "map to guest = Never",
+            "security = user",
+            "passdb backend = tdbsam:/v/Mes VM, test/win11.fvm/shares/private/passdb.tdb",
+            "pid directory = /v/Mes VM, test/win11.fvm/shares/state",
+            "lock directory = /v/Mes VM, test/win11.fvm/shares/lock",
+            "state directory = /v/Mes VM, test/win11.fvm/shares/state",
+            "cache directory = /v/Mes VM, test/win11.fvm/shares/cache",
+            "private dir = /v/Mes VM, test/win11.fvm/shares/private",
+            "smb ports = 445",
+            "load printers = no",
+            "disable spoolss = yes",
+            "unix extensions = no",
+            "vfs objects = fruit streams_xattr",
+            "ea support = yes",
+            "wide links = no",
+            "follow symlinks = yes",
+            "[Mac]",
+            "path = /Users/louis/Mon dossier, ok",
+            "read only = no",
+            "guest ok = no",
+            "valid users = louis",
+            "force user = louis",
+            "create mask = 0644",
+            "directory mask = 0755",
+        ] {
+            assert!(c.lines().any(|l| l == attendu), "manque « {attendu} »\n{c}");
+        }
+        let ro = smb_conf(&l, &folder("/x", true), Path::new("/x"), "louis").unwrap();
+        assert!(ro.contains("read only = yes"));
+    }
+
+    #[test]
+    fn smb_conf_refuse_les_chemins_dangereux() {
+        let b = bundle();
+        let l = ShareLayout::new(&b);
+        for mauvais in ["/a\n[evil]", "/a%U", "/a\\", "/a/ "] {
+            let f = folder(mauvais, false);
+            assert!(smb_conf(&l, &f, &f.path, "louis").is_err(), "{mauvais:?}");
+        }
+        let f = folder("/ok", false);
+        for u in ["", "a b", "a\nb", "-x", "a%U"] {
+            assert!(smb_conf(&l, &f, &f.path, u).is_err(), "{u:?}");
+        }
+        let mut f = folder("/ok", false);
+        f.name = "a]\npath=/".into();
+        assert!(smb_conf(&l, &f, &f.path, "louis").is_err());
+    }
+
+    #[test]
+    fn ligne_smbd_et_guestfwd() {
+        let b = VmBundle::at("/Users/x/Library/Application Support/Ferrovisor/VMs/win11.fvm");
+        let l = ShareLayout::new(&b);
+        let t = SambaTools {
+            smbd: PathBuf::from("/opt/homebrew/sbin/samba-dot-org-smbd"),
+            pdbedit: PathBuf::from("/opt/homebrew/bin/pdbedit"),
+        };
+        let cmd = smbd_command(&t, &l);
+        assert_eq!(
+            cmd,
+            "/opt/homebrew/sbin/samba-dot-org-smbd -l '/Users/x/Library/Application Support/Ferrovisor/VMs/win11.fvm/shares/logs' -s '/Users/x/Library/Application Support/Ferrovisor/VMs/win11.fvm/shares/smb.conf'"
+        );
+        assert_eq!(
+            guestfwd_option(&cmd),
+            format!("guestfwd=tcp:10.0.2.4:445-cmd:{cmd}")
+        );
+        // Virgules doublées dans la ligne QEMU.
+        let b = VmBundle::at("/v/a, b/x.fvm");
+        let cmd = smbd_command(&t, &ShareLayout::new(&b));
+        assert!(guestfwd_option(&cmd).contains("/v/a,, b/x.fvm/shares/logs"));
+        assert!(!guestfwd_option(&cmd).replace(",,", "").contains(','));
+        // Apostrophe dans un chemin.
+        let b = VmBundle::at("/v/l'a/x.fvm");
+        assert!(smbd_command(&t, &ShareLayout::new(&b)).contains(r"'/v/l'\''a/x.fvm/shares/logs'"));
+    }
+
+    #[test]
+    fn mot_de_passe_genere_une_fois_en_0600() {
+        let d = tempfile::tempdir().unwrap();
+        let b = VmBundle::at(d.path().join("v.fvm"));
+        let l = ShareLayout::new(&b);
+        fs::create_dir_all(l.root()).unwrap();
+        let p1 = ensure_password(&l).unwrap();
+        assert_eq!(p1.len(), 24);
+        assert!(p1.chars().all(|c| c.is_ascii_alphanumeric()));
+        let mode = fs::metadata(l.password_file())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(ensure_password(&l).unwrap(), p1, "stable");
+        // Fichier invalide : régénéré.
+        fs::write(l.password_file(), "court").unwrap();
+        let p2 = ensure_password(&l).unwrap();
+        assert_eq!(p2.len(), 24);
+        assert_ne!(p1, p2);
+        assert_eq!(
+            fs::metadata(l.password_file())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn write_conf_cree_l_arborescence_et_le_lien() {
+        let d = tempfile::tempdir().unwrap();
+        let b = VmBundle::at(d.path().join("v.fvm"));
+        let share = d.path().join("50% fini, ok");
+        fs::create_dir_all(&share).unwrap();
+        let l = write_conf(&b, &folder(share.to_str().unwrap(), false), "louis").unwrap();
+        let conf = fs::read_to_string(l.conf()).unwrap();
+        assert!(conf.contains(&format!("path = {}", l.folder_link().display())));
+        assert_eq!(fs::read_link(l.folder_link()).unwrap(), share);
+        for dir in [l.root().to_path_buf(), l.private()] {
+            assert_eq!(
+                fs::metadata(dir).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+        }
+        // Dossier absent ou chemin relatif : refusé.
+        assert!(write_conf(&b, &folder("/n/existe/pas", false), "louis").is_err());
+        assert!(write_conf(&b, &folder("relatif", false), "louis").is_err());
+    }
+
+    #[test]
+    fn debug_masque_le_mot_de_passe() {
+        let m = MountRequest {
+            unc: unc("Mac"),
+            user: "louis".into(),
+            password: "TopSecret123".into(),
+            letter: 'Z',
+            label: "Mac".into(),
+        };
+        assert_eq!(m.unc, r"\\10.0.2.4\Mac");
+        let c = Credentials {
+            user: "louis".into(),
+            password: "TopSecret123".into(),
+        };
+        let d = format!("{m:?} {c:?} {:#?}", m);
+        assert!(!d.contains("TopSecret123"), "{d}");
+    }
+
+    #[test]
+    fn demande_de_montage_selon_le_marqueur() {
+        let d = tempfile::tempdir().unwrap();
+        let b = VmBundle::at(d.path().join("v.fvm"));
+        fs::create_dir_all(b.run_dir()).unwrap();
+        let mut c = VmConfig::new("v");
+        assert!(mount_request(&b, &c).is_none(), "pas de dossier");
+        c.sharing.folders.push(folder("/x", false));
+        assert!(mount_request(&b, &c).is_none(), "pas de marqueur");
+        fs::write(b.share_active_marker(), "").unwrap();
+        assert!(mount_request(&b, &c).is_none(), "pas de mot de passe");
+        let l = ShareLayout::new(&b);
+        fs::create_dir_all(l.root()).unwrap();
+        fs::write(l.password_file(), "abcdefghijklmnopqrstuvwx\n").unwrap();
+        let m = mount_request(&b, &c).unwrap();
+        assert_eq!((m.letter, m.label.as_str()), ('Z', "Mac"));
+        assert_eq!(m.password, "abcdefghijklmnopqrstuvwx");
+    }
+
+    #[test]
+    fn dossier_invalide() {
+        assert!(validate_folder(Path::new("relatif")).is_err());
+        assert!(validate_folder(Path::new("/")).is_err());
+        assert!(validate_folder(Path::new("/n/existe/pas")).is_err());
+        assert!(validate_folder(&std::env::temp_dir()).is_ok());
+    }
+}

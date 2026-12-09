@@ -87,6 +87,60 @@ struct DetailView: View {
         return model.agents[vm.name]?.statusText ?? "non connecté"
     }
 
+    /// Section « Partage » : dossier du Mac monté comme lecteur dans Windows (via l'agent).
+    private func sharing(idle: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Partage").font(.headline)
+            Toggle(
+                "Partager un dossier du Mac",
+                isOn: Binding(
+                    get: { vm.shareFolder != nil },
+                    set: { on in
+                        Task {
+                            if on { await model.chooseShareFolder(vm.name) }
+                            else { await model.clearShare(vm.name) }
+                        }
+                    })
+            )
+            .help("Monte un dossier du Mac comme lecteur \(vm.shareDriveLetter): dans Windows (Samba, nécessite l'agent)")
+            .disabled(!idle)
+
+            if let folder = vm.shareFolder {
+                HStack(spacing: 10) {
+                    Text(folder).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        .textSelection(.enabled)
+                    Button("Choisir…") { Task { await model.chooseShareFolder(vm.name) } }
+                        .disabled(!idle)
+                }
+                Toggle(
+                    "Lecture seule",
+                    isOn: Binding(
+                        get: { vm.shareReadOnly },
+                        set: { ro in Task { await model.setShareReadOnly(vm.name, ro) } })
+                )
+                .disabled(!idle)
+                Text(shareStatusText).foregroundStyle(.secondary)
+            }
+            if let hint = model.shareHint[vm.name] {
+                Label(hint, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            }
+            if !model.sambaInstalled {
+                Label("Samba n'est pas installé : brew install samba", systemImage: "info.circle")
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// « Monté sur Z: », échec signalé par l'agent, ou ce qui se passera au prochain démarrage.
+    private var shareStatusText: String {
+        guard isRunning else { return "Sera monté sur \(vm.shareDriveLetter): au prochain démarrage de Windows." }
+        guard let agent = model.agents[vm.name], agent.isConnected else {
+            return "Agent non connecté : montage en attente."
+        }
+        guard let m = agent.mount else { return "Montage en attente de l'agent…" }
+        return m.ok ? "Monté sur \(m.letter): (\(m.message))" : "Échec du montage : \(m.message)"
+    }
+
     private func row(_ title: String, _ value: String) -> some View {
         GridRow {
             Text(title).foregroundStyle(.secondary)
@@ -169,6 +223,8 @@ struct DetailView: View {
                     set: { on in Task { await model.setClipboardSharing(vm.name, on) } })
             )
             .help("Copier-coller du texte entre le Mac et Windows (nécessite l'agent Ferrovisor)")
+
+            sharing(idle: idle)
 
             if vm.toolsAttached || model.toolsHint[vm.name] != nil {
                 Label(AppModel.toolsHintText, systemImage: "info.circle")

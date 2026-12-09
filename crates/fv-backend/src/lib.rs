@@ -4,12 +4,15 @@ mod error;
 mod process;
 mod qemu;
 mod qmp;
+pub mod sharing;
 mod tools;
 pub mod tools_media;
 mod unattend;
 
 pub use error::BackendError;
-pub use qemu::{build_qemu_args, build_swtpm_args, shell_quote, QemuBackend};
+pub use qemu::{
+    build_qemu_args, build_qemu_args_with_share, build_swtpm_args, shell_quote, QemuBackend,
+};
 pub use qmp::{qmp_execute, qmp_execute_with, QmpClient};
 pub use tools::{doctor, DoctorCheck, ResolvedTools, Tools};
 pub use unattend::{applies_to as unattend_applies, autounattend_xml, remove_unattend};

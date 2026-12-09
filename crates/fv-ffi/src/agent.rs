@@ -41,6 +41,9 @@ pub trait AgentListener: Send + Sync {
     fn on_resolution_result(&self, ok: bool, width: u32, height: u32, message: String);
     /// Résultat d'une demande de mise à l'échelle de Windows (`percent` : échelle en vigueur).
     fn on_scale_result(&self, ok: bool, percent: u32);
+    /// Résultat du montage (ou démontage) du dossier partagé : `letter` est le lecteur,
+    /// `message` un texte lisible.
+    fn on_mount_result(&self, ok: bool, letter: String, message: String);
 }
 
 /// Lien avec l'agent d'une VM : un seul par VM.
@@ -65,6 +68,11 @@ impl AgentSession {
                 message,
             } => listener.on_resolution_result(ok, width, height, message),
             AgentEvent::ScaleResult { ok, percent } => listener.on_scale_result(ok, percent),
+            AgentEvent::MountResult {
+                ok,
+                letter,
+                message,
+            } => listener.on_mount_result(ok, letter, message),
             AgentEvent::Pong(_) | AgentEvent::Log { .. } | AgentEvent::Diagnostics(_) => {}
         })?;
         Ok(Arc::new(Self { link }))
@@ -96,6 +104,25 @@ impl AgentSession {
     /// Demande la mise à l'échelle de l'affichage de Windows (100, 125, … 200 %).
     pub fn set_display_scale(&self, percent: u32) -> Result<(), FvError> {
         self.link.set_display_scale(percent).map_err(agent_err)
+    }
+
+    /// Demande à l'agent de monter le dossier partagé configuré. `false` : rien à monter
+    /// (aucun dossier, ou VM lancée sans la redirection SMB : redémarrage nécessaire).
+    pub fn mount_share(&self) -> Result<bool, FvError> {
+        self.link.mount_share().map_err(agent_err)
+    }
+
+    /// Demande à l'agent de démonter le lecteur `letter` (« Z »).
+    pub fn unmount_share(&self, letter: String) -> Result<(), FvError> {
+        let c = letter.trim().trim_end_matches(':').chars().next();
+        let Some(c) = c.filter(|c| c.is_ascii_alphabetic()) else {
+            return Err(FvError::InvalidConfig {
+                message: format!("lettre de lecteur invalide : « {letter} »"),
+            });
+        };
+        self.link
+            .unmount_share(c.to_ascii_uppercase())
+            .map_err(agent_err)
     }
 
     /// Ferme le lien (aussi fait à la libération de l'objet).
@@ -142,6 +169,9 @@ mod tests {
         }
         fn on_scale_result(&self, ok: bool, p: u32) {
             self.0.lock().unwrap().push(format!("scale {ok} {p}"));
+        }
+        fn on_mount_result(&self, ok: bool, l: String, _: String) {
+            self.0.lock().unwrap().push(format!("mount {ok} {l}"));
         }
     }
 

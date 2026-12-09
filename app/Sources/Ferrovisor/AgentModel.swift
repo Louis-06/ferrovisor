@@ -2,6 +2,13 @@ import AppKit
 import FerrovisorKit
 import Observation
 
+/// Résultat du montage du dossier partagé, tel que signalé par l'agent.
+struct MountStatus: Equatable {
+    let ok: Bool
+    let letter: String
+    let message: String
+}
+
 /// Lien avec l'agent d'une VM en marche et synchronisation du presse-papiers (thread principal).
 @MainActor @Observable
 final class AgentModel {
@@ -13,6 +20,9 @@ final class AgentModel {
     private(set) var resolutionFailures = 0
     /// Dernière mise à l'échelle de Windows demandée à l'agent par l'hôte (en %), si connue.
     private(set) var desiredScale: Int?
+
+    /// Dernier résultat de montage du dossier partagé signalé par l'agent.
+    private(set) var mount: MountStatus?
 
     @ObservationIgnored private var client: AgentClient?
     @ObservationIgnored private var poller: Task<Void, Never>?
@@ -57,6 +67,7 @@ final class AgentModel {
                     Task { @MainActor in
                         self?.info = nil
                         self?.sentScale = nil
+                        self?.mount = nil
                     }
                 },
                 onResolution: { [weak self] ok, _, _, _ in
@@ -65,6 +76,11 @@ final class AgentModel {
                 onScale: { ok, _ in
                     if !ok {
                         FileHandle.standardError.write(Data("[affichage] échelle refusée\n".utf8))
+                    }
+                },
+                onMount: { [weak self] ok, letter, message in
+                    Task { @MainActor in
+                        self?.mount = MountStatus(ok: ok, letter: letter, message: message)
                     }
                 })
         } catch {
@@ -104,6 +120,28 @@ final class AgentModel {
         } catch {
             errorMessage = message(for: error)
         }
+    }
+
+    /// Remonte le dossier partagé (après un changement de dossier ou de mode) : démonte puis
+    /// remonte, car Windows garderait sinon la connexion SMB ouverte vers l'ancienne cible.
+    /// Renvoie `false` si l'agent n'est pas joignable ou s'il n'y a rien à monter.
+    @discardableResult
+    func remountShare(letter: String) -> Bool {
+        guard isConnected, let client else { return false }
+        do {
+            try? client.unmountShare(letter: letter)
+            mount = nil
+            return try client.mountShare()
+        } catch {
+            errorMessage = message(for: error)
+            return false
+        }
+    }
+
+    /// Démonte le lecteur du dossier partagé (partage retiré).
+    func unmountShare(letter: String) {
+        guard isConnected, let client else { return }
+        try? client.unmountShare(letter: letter)
     }
 
     /// Mac → Windows : envoie le texte copié sur le Mac s'il ne vient pas de Windows.

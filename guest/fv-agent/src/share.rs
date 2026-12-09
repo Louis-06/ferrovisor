@@ -1,0 +1,245 @@
+//! Montage du dossier partagé du Mac (phase 3a) : connexion SMB vers `\\10.0.2.4\Mac`
+//! (relayée par QEMU vers le smbd de l'hôte) mappée sur une lettre de lecteur, dans la session
+//! de l'utilisateur (non élevée). Le mot de passe n'est jamais écrit dans le journal.
+
+use std::ptr::{null, null_mut};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use fv_agent_proto::{GuestMessage, Secret};
+use windows_sys::Win32::NetworkManagement::WNet::{
+    WNetAddConnection2W, WNetCancelConnection2W, WNetGetConnectionW, NETRESOURCEW,
+    RESOURCETYPE_DISK,
+};
+use windows_sys::Win32::Storage::FileSystem::{GetFileAttributesW, INVALID_FILE_ATTRIBUTES};
+use windows_sys::Win32::System::Registry::{
+    RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE,
+    REG_OPTION_NON_VOLATILE, REG_SZ,
+};
+
+use crate::logic::{
+    drive_spec, mount_points_key, normalize_drive_letter, parse_unc, same_unc, wnet_error_text,
+};
+use crate::win::{log, send, wide};
+
+const NO_ERROR: u32 = 0;
+const ERROR_NOT_CONNECTED: u32 = 2250;
+const ERROR_SESSION_CREDENTIAL_CONFLICT: u32 = 1219;
+/// Le réseau « user » de QEMU peut mettre quelques secondes à relayer la première connexion.
+const ATTEMPTS: u32 = 3;
+const RETRY_DELAY: Duration = Duration::from_secs(2);
+
+/// Un seul montage ou démontage à la fois.
+static BUSY: Mutex<()> = Mutex::new(());
+
+/// Lance le montage dans un fil (l'ouverture de session SMB peut durer des secondes : on ne
+/// bloque pas la lecture du canal de l'hôte).
+pub fn spawn_mount(unc: String, user: String, password: Secret, letter: String, label: String) {
+    log(
+        "INFO",
+        &format!("montage demandé : {unc} sur {letter} (utilisateur {user})"),
+    );
+    let spawned = std::thread::Builder::new()
+        .name("fv-mount".into())
+        .spawn(move || {
+            let _g = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+            let (ok, message) = match mount(&unc, &user, password.expose(), &letter, &label) {
+                Ok(m) => (true, m),
+                Err(m) => (false, m),
+            };
+            log(
+                if ok { "INFO" } else { "WARN" },
+                &format!("montage de {unc} : {message}"),
+            );
+            send(GuestMessage::MountResult {
+                ok,
+                letter,
+                message,
+            });
+        });
+    if let Err(e) = spawned {
+        log("ERROR", &format!("fil de montage impossible : {e}"));
+    }
+}
+
+/// Lance le démontage dans un fil.
+pub fn spawn_unmount(letter: String) {
+    log("INFO", &format!("démontage demandé : {letter}"));
+    let _ = std::thread::Builder::new()
+        .name("fv-unmount".into())
+        .spawn(move || {
+            let _g = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+            let (ok, message) = match unmount(&letter) {
+                Ok(m) => (true, m),
+                Err(m) => (false, m),
+            };
+            log(
+                if ok { "INFO" } else { "WARN" },
+                &format!("démontage de {letter} : {message}"),
+            );
+            send(GuestMessage::MountResult {
+                ok,
+                letter,
+                message,
+            });
+        });
+}
+
+/// Chemin distant actuellement associé au lecteur, s'il y en a un.
+fn connection_of(drive: &[u16]) -> Result<String, u32> {
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: `drive` est terminé par NUL ; `buf` et `len` sont valides pour l'appel.
+    let rc = unsafe { WNetGetConnectionW(drive.as_ptr(), buf.as_mut_ptr(), &mut len) };
+    if rc != NO_ERROR {
+        return Err(rc);
+    }
+    let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Ok(String::from_utf16_lossy(&buf[..n]))
+}
+
+fn accessible(letter: char) -> bool {
+    let root = wide(&format!("{letter}:\\"));
+    // SAFETY: chaîne terminée par NUL.
+    unsafe { GetFileAttributesW(root.as_ptr()) != INVALID_FILE_ATTRIBUTES }
+}
+
+fn cancel(name: &[u16]) -> u32 {
+    // SAFETY: `name` est terminé par NUL. Pas de CONNECT_UPDATE_PROFILE ; déconnexion forcée.
+    unsafe { WNetCancelConnection2W(name.as_ptr(), 0, 1) }
+}
+
+fn mount(
+    unc: &str,
+    user: &str,
+    password: &str,
+    letter: &str,
+    label: &str,
+) -> Result<String, String> {
+    let letter = normalize_drive_letter(letter)
+        .ok_or_else(|| format!("lettre de lecteur refusée : « {letter} »"))?;
+    parse_unc(unc).ok_or_else(|| format!("chemin réseau invalide : « {unc} »"))?;
+    let drive = wide(&drive_spec(letter));
+    let remote = wide(unc);
+
+    // Déjà monté au bon endroit et joignable : rien à faire (idempotent, appelé à chaque Hello).
+    match connection_of(&drive) {
+        Ok(current) if same_unc(&current, unc) && accessible(letter) => {
+            set_label(unc, label);
+            return Ok(format!("déjà monté sur {letter}:"));
+        }
+        Ok(_) => {
+            // Autre cible, ou connexion morte (VM restaurée, smbd relancé) : on la remplace.
+            let rc = cancel(&drive);
+            if rc != NO_ERROR && rc != ERROR_NOT_CONNECTED {
+                return Err(format!(
+                    "{letter}: occupé, déconnexion impossible : {}",
+                    wnet_error_text(rc)
+                ));
+            }
+        }
+        Err(_) => {}
+    }
+
+    let mut wuser = wide(user);
+    let mut wpass = wide(password);
+    let mut result = Err(String::new());
+    for attempt in 1..=ATTEMPTS {
+        let mut nr: NETRESOURCEW = unsafe { std::mem::zeroed() };
+        nr.dwType = RESOURCETYPE_DISK;
+        nr.lpLocalName = drive.as_ptr().cast_mut();
+        nr.lpRemoteName = remote.as_ptr().cast_mut();
+        // SAFETY: structure et chaînes (terminées par NUL) valides pendant l'appel ; flags = 0 :
+        // pas de CONNECT_UPDATE_PROFILE, la connexion n'est pas mémorisée entre les sessions
+        // (l'agent la refait à chaque ouverture de session).
+        let mut rc = unsafe { WNetAddConnection2W(&nr, wpass.as_ptr(), wuser.as_ptr(), 0) };
+        if rc == ERROR_SESSION_CREDENTIAL_CONFLICT {
+            // Une connexion existe déjà vers ce serveur avec d'autres identifiants.
+            cancel(&remote);
+            // SAFETY: idem.
+            rc = unsafe { WNetAddConnection2W(&nr, wpass.as_ptr(), wuser.as_ptr(), 0) };
+        }
+        if rc == NO_ERROR {
+            result = Ok(());
+            break;
+        }
+        log(
+            "INFO",
+            &format!(
+                "WNetAddConnection2W : code {rc} (essai {attempt}/{ATTEMPTS}) : {}",
+                wnet_error_text(rc)
+            ),
+        );
+        result = Err(wnet_error_text(rc));
+        // Erreurs définitives : inutile de réessayer.
+        if matches!(rc, 5 | 85 | 86 | 1326) || attempt == ATTEMPTS {
+            break;
+        }
+        std::thread::sleep(RETRY_DELAY);
+    }
+    // Le mot de passe en clair ne doit pas survivre à l'appel.
+    wpass.iter_mut().for_each(|c| *c = 0);
+    wuser.iter_mut().for_each(|c| *c = 0);
+    result?;
+    set_label(unc, label);
+    Ok(format!("monté sur {letter}:"))
+}
+
+fn unmount(letter: &str) -> Result<String, String> {
+    let letter = normalize_drive_letter(letter)
+        .ok_or_else(|| format!("lettre de lecteur refusée : « {letter} »"))?;
+    let rc = cancel(&wide(&drive_spec(letter)));
+    match rc {
+        NO_ERROR => Ok(format!("{letter}: démonté")),
+        ERROR_NOT_CONNECTED => Ok(format!("{letter}: n'était pas monté")),
+        rc => Err(wnet_error_text(rc)),
+    }
+}
+
+/// Étiquette du lecteur dans l'Explorateur : `_LabelFromReg` sous
+/// `HKCU\…\Explorer\MountPoints2\##hôte#partage`. Meilleur effort.
+fn set_label(unc: &str, label: &str) {
+    let Some(key) = mount_points_key(unc) else {
+        return;
+    };
+    let wkey = wide(&key);
+    let mut hkey: HKEY = null_mut();
+    // SAFETY: arguments valides ; la clé ouverte est fermée avant de sortir.
+    unsafe {
+        let rc = RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            wkey.as_ptr(),
+            0,
+            null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            null(),
+            &mut hkey,
+            null_mut(),
+        );
+        if rc != NO_ERROR {
+            log(
+                "INFO",
+                &format!("étiquette du lecteur non écrite (code {rc})"),
+            );
+            return;
+        }
+        let name = wide("_LabelFromReg");
+        let value = wide(label);
+        let rc = RegSetValueExW(
+            hkey,
+            name.as_ptr(),
+            0,
+            REG_SZ,
+            value.as_ptr().cast(),
+            (value.len() * 2) as u32,
+        );
+        if rc != NO_ERROR {
+            log(
+                "INFO",
+                &format!("étiquette du lecteur non écrite (code {rc})"),
+            );
+        }
+        RegCloseKey(hkey);
+    }
+}

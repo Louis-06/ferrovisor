@@ -18,6 +18,7 @@ pub use fv_backend::{doctor, DoctorCheck};
 
 /// Seuil d'occupation du disque en dessous duquel il est considéré vierge.
 const AUTOKEY_DISK_THRESHOLD: u64 = 1024 * 1024 * 1024;
+pub use fv_backend::sharing::SAMBA_MISSING;
 pub use fv_backend::StartOptions;
 pub use fv_config::{vms_root, DisplayFrontend, GuestLayout, GuestOs, KeyboardMode, ResizeMode};
 
@@ -60,6 +61,33 @@ pub struct VmInfo {
     pub config: VmConfig,
     pub path: PathBuf,
     pub state: VmState,
+}
+
+/// Résultat d'un changement de dossier partagé.
+#[derive(Debug, Clone, Serialize)]
+pub struct ShareChange {
+    pub info: VmInfo,
+    /// La VM tourne sans la redirection SMB de QEMU : le partage ne sera actif qu'après un
+    /// redémarrage de la VM (la ligne de commande de QEMU ne change pas à chaud).
+    pub restart_needed: bool,
+    /// Samba n'est pas installé : `brew install samba`.
+    pub samba_missing: bool,
+}
+
+/// État du partage d'une VM.
+#[derive(Debug, Clone, Serialize)]
+pub struct ShareState {
+    pub samba_installed: bool,
+    pub folder: Option<fv_config::SharedFolder>,
+    pub drive_letter: char,
+    /// QEMU a été lancé avec la redirection SMB (VM en marche).
+    pub forwarded: bool,
+    pub running: bool,
+}
+
+/// Samba est-il installé (smbd et pdbedit de Homebrew) ?
+pub fn share_tools_present() -> bool {
+    fv_backend::sharing::SambaTools::locate().is_some()
 }
 
 /// Gestionnaire de VM.
@@ -396,6 +424,86 @@ impl Manager {
         self.info(bundle)
     }
 
+    /// Partage un dossier du Mac avec l'invité (une seule entrée gérée : remplace l'éventuelle
+    /// précédente). Persisté ; `smb.conf` est régénéré tout de suite (smbd le relit à chaque
+    /// connexion), mais la redirection SMB de QEMU n'existe qu'au démarrage de la VM.
+    pub fn set_share(
+        &self,
+        name: &str,
+        path: &Path,
+        read_only: bool,
+    ) -> Result<ShareChange, CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        fv_backend::sharing::validate_folder(path)?;
+        let mut config = bundle.load()?;
+        let folder = fv_config::SharedFolder {
+            name: fv_config::DEFAULT_SHARE_NAME.to_string(),
+            path: path.to_path_buf(),
+            read_only,
+        };
+        let samba = fv_backend::sharing::SambaTools::locate();
+        if samba.is_some() {
+            // Valide aussi le chemin (caractères refusés) avant de persister.
+            fv_backend::sharing::write_conf(
+                &bundle,
+                &folder,
+                &fv_backend::sharing::current_user()?,
+            )?;
+        }
+        if config.sharing.folders.as_slice() != std::slice::from_ref(&folder) {
+            config.sharing.folders = vec![folder];
+            bundle.save(&config)?;
+        }
+        self.share_change(bundle, samba.is_none())
+    }
+
+    /// Retire le dossier partagé (persisté).
+    pub fn clear_share(&self, name: &str) -> Result<ShareChange, CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        let mut config = bundle.load()?;
+        if !config.sharing.folders.is_empty() {
+            config.sharing.folders.clear();
+            bundle.save(&config)?;
+        }
+        self.share_change(bundle, false)
+    }
+
+    fn share_change(
+        &self,
+        bundle: VmBundle,
+        samba_missing: bool,
+    ) -> Result<ShareChange, CoreError> {
+        let config = bundle.load()?;
+        let running = matches!(
+            self.backend.status(&bundle),
+            VmState::Running | VmState::Starting
+        );
+        let restart_needed =
+            running && config.sharing.folder().is_some() && !bundle.share_active_marker().exists();
+        Ok(ShareChange {
+            info: self.info(bundle)?,
+            restart_needed,
+            samba_missing,
+        })
+    }
+
+    /// État du partage d'une VM.
+    pub fn share_state(&self, name: &str) -> Result<ShareState, CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        let config = bundle.load()?;
+        let st = fv_backend::sharing::status(&bundle, &config);
+        Ok(ShareState {
+            samba_installed: st.samba_installed,
+            folder: st.folder,
+            drive_letter: st.drive_letter,
+            forwarded: st.forwarded,
+            running: matches!(
+                self.backend.status(&bundle),
+                VmState::Running | VmState::Starting
+            ),
+        })
+    }
+
     /// Supprime une VM et son bundle (refusé si elle tourne).
     pub fn delete(&self, name: &str) -> Result<(), CoreError> {
         let bundle = self.existing_bundle(name)?;
@@ -515,6 +623,44 @@ mod tests {
         m.stop("a", true).unwrap();
         m.delete("a").unwrap();
         assert!(matches!(m.get("a"), Err(CoreError::NotFound(_))));
+    }
+
+    #[test]
+    fn dossier_partage_definir_et_retirer() {
+        let d = tempfile::tempdir().unwrap();
+        let m = manager(d.path());
+        m.create(req("s")).unwrap();
+        let share = d.path().join("a partager, test");
+        fs::create_dir_all(&share).unwrap();
+        // Dossier invalide : rien n'est persisté.
+        assert!(m.set_share("s", &d.path().join("absent"), false).is_err());
+        assert!(m.set_share("s", Path::new("relatif"), false).is_err());
+        assert!(m.get("s").unwrap().config.sharing.folders.is_empty());
+
+        let ch = m.set_share("s", &share, true).unwrap();
+        let f = ch.info.config.sharing.folder().unwrap().clone();
+        assert_eq!((f.name.as_str(), f.read_only), ("Mac", true));
+        assert_eq!(f.path, share);
+        assert!(!ch.restart_needed, "VM arrêtée");
+        // Une seule entrée gérée : un nouvel appel remplace.
+        let ch = m.set_share("s", &share, false).unwrap();
+        assert_eq!(ch.info.config.sharing.folders.len(), 1);
+        assert!(!ch.info.config.sharing.folders[0].read_only);
+
+        // VM en marche sans redirection SMB : redémarrage nécessaire.
+        m.start("s").unwrap();
+        assert!(m.set_share("s", &share, false).unwrap().restart_needed);
+        let b = VmBundle::named(m.root(), "s").unwrap();
+        fs::create_dir_all(b.run_dir()).unwrap();
+        fs::write(b.share_active_marker(), "").unwrap();
+        assert!(!m.set_share("s", &share, false).unwrap().restart_needed);
+        let st = m.share_state("s").unwrap();
+        assert!(st.forwarded && st.running && st.folder.is_some());
+        m.stop("s", true).unwrap();
+
+        let ch = m.clear_share("s").unwrap();
+        assert!(ch.info.config.sharing.folders.is_empty() && !ch.restart_needed);
+        assert_eq!(m.share_state("s").unwrap().drive_letter, 'Z');
     }
 
     #[test]

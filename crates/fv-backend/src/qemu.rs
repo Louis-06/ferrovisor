@@ -10,6 +10,7 @@ use fv_config::{DisplayFrontend, GuestOs, VmBundle, VmConfig};
 use tracing::{debug, info, warn};
 
 use crate::process::{pid_alive, read_pid, signal, spawn_detached, tail, wait_gone};
+use crate::sharing::{self, SambaTools, ShareLaunch, ShareLayout};
 use crate::tools::{ResolvedTools, Tools};
 use crate::{
     qmp::QmpClient, qmp_execute, qmp_execute_with, Backend, BackendError, RunningVm, StartOptions,
@@ -63,6 +64,17 @@ pub fn build_qemu_args(
     bundle: &VmBundle,
     firmware_code: &Path,
     tools_iso: Option<&Path>,
+) -> Vec<String> {
+    build_qemu_args_with_share(config, bundle, firmware_code, tools_iso, None)
+}
+
+/// Comme [`build_qemu_args`], avec la redirection SMB (`guestfwd`) du dossier partagé.
+pub fn build_qemu_args_with_share(
+    config: &VmConfig,
+    bundle: &VmBundle,
+    firmware_code: &Path,
+    tools_iso: Option<&Path>,
+    share: Option<&ShareLaunch>,
 ) -> Vec<String> {
     let mut a: Vec<String> = Vec::new();
     let mut push = |items: &[&str]| a.extend(items.iter().map(|s| (*s).to_string()));
@@ -183,7 +195,18 @@ pub fn build_qemu_args(
             ]);
         }
     }
-    push(&["-nic", "user,model=virtio-net-pci"]);
+    // Dossier partagé : même mécanisme que `smb=` de QEMU, mais avec notre smbd et notre
+    // smb.conf (voir `sharing`). La redirection est dans le réseau « user » de la carte.
+    match share {
+        Some(s) => push(&[
+            "-nic",
+            &format!(
+                "user,model=virtio-net-pci,{}",
+                crate::sharing::guestfwd_option(&s.smbd_command)
+            ),
+        ]),
+        None => push(&["-nic", "user,model=virtio-net-pci"]),
+    }
     push(&["-rtc", "base=localtime"]);
     match config.display.frontend {
         DisplayFrontend::QemuWindow => push(&["-display", "cocoa"]),
@@ -394,6 +417,26 @@ impl QemuBackend {
         Ok(())
     }
 
+    /// Prépare le dossier partagé (smb.conf, mot de passe, compte Samba). Toute indisponibilité
+    /// (Samba absent, dossier disparu…) est journalisée et la VM démarre sans partage.
+    fn prepare_share(bundle: &VmBundle, config: &VmConfig) -> Option<ShareLaunch> {
+        let folder = config.sharing.folder()?;
+        if config.os != GuestOs::Windows11Arm {
+            return None;
+        }
+        let Some(tools) = SambaTools::locate() else {
+            warn!("{}", sharing::SAMBA_MISSING);
+            return None;
+        };
+        match sharing::prepare(bundle, folder, &tools) {
+            Ok((launch, _)) => Some(launch),
+            Err(e) => {
+                warn!("dossier partagé indisponible : {e}");
+                None
+            }
+        }
+    }
+
     fn clean_run_dir(bundle: &VmBundle) {
         for f in [
             bundle.qemu_pid_file(),
@@ -402,6 +445,7 @@ impl QemuBackend {
             bundle.tpm_socket(),
             bundle.vnc_socket(),
             bundle.agent_socket(),
+            bundle.share_active_marker(),
         ] {
             let _ = fs::remove_file(f);
         }
@@ -516,14 +560,16 @@ impl Backend for QemuBackend {
         // 2. QEMU
         let mut qemu_cmd = Command::new(&tools.qemu);
         let tools_iso = self.tools_iso();
+        let share = Self::prepare_share(bundle, &config);
         if config.tools_media && tools_iso.is_none() {
             warn!("média des outils absent : non branché (réattachez-le)");
         }
-        qemu_cmd.args(build_qemu_args(
+        qemu_cmd.args(build_qemu_args_with_share(
             &config,
             bundle,
             &tools.firmware_code,
             tools_iso.as_deref(),
+            share.as_ref(),
         ));
         qemu_cmd.args(Self::extra_args());
         qemu_cmd.current_dir(bundle.root());
@@ -551,6 +597,10 @@ impl Backend for QemuBackend {
             return Err(e);
         }
         let qemu_pid = read_pid(&pidf).unwrap_or_else(|| qemu.id());
+        if share.is_some() {
+            // Les liens d'agent ne montent le partage que si QEMU a bien la redirection SMB.
+            let _ = fs::write(bundle.share_active_marker(), "");
+        }
         // QEMU peut créer pid et socket puis mourir pendant l'initialisation des périphériques :
         // on confirme par un QMP `query-status`, puis on revérifie la vie du processus.
         let alive_check = UnixStream::connect(&qmp)
@@ -769,11 +819,19 @@ impl Backend for QemuBackend {
             config.display.frontend = f;
         }
         Self::check_socket_paths(bundle, &config)?;
-        let mut qemu_args = build_qemu_args(
+        // Simulation : n'écrit rien (pas de smb.conf ni de compte Samba).
+        let share = match (config.sharing.folder(), SambaTools::locate()) {
+            (Some(_), Some(t)) if config.os == GuestOs::Windows11Arm => Some(ShareLaunch {
+                smbd_command: sharing::smbd_command(&t, &ShareLayout::new(bundle)),
+            }),
+            _ => None,
+        };
+        let mut qemu_args = build_qemu_args_with_share(
             &config,
             bundle,
             &tools.firmware_code,
             self.tools_iso().as_deref(),
+            share.as_ref(),
         );
         qemu_args.extend(Self::extra_args());
         Ok(vec![
@@ -842,6 +900,30 @@ mod tests {
         // Windows 11 : virtio-gpu à la place de ramfb.
         assert!(p.contains(&("-device", "virtio-gpu-pci,xres=1280,yres=800")));
         assert!(!a.iter().any(|s| s == "ramfb"));
+    }
+
+    #[test]
+    fn guestfwd_smb_seulement_avec_partage() {
+        let (c, b) = sample(None);
+        let sans = build_qemu_args(&c, &b, Path::new("/fw/code.fd"), None);
+        assert!(!sans.iter().any(|s| s.contains("guestfwd")));
+        let launch = ShareLaunch {
+            smbd_command: sharing::smbd_command(
+                &SambaTools {
+                    smbd: PathBuf::from("/opt/homebrew/sbin/samba-dot-org-smbd"),
+                    pdbedit: PathBuf::from("/opt/homebrew/bin/pdbedit"),
+                },
+                &ShareLayout::new(&b),
+            ),
+        };
+        let a = build_qemu_args_with_share(&c, &b, Path::new("/fw/code.fd"), None, Some(&launch));
+        let p = pairs(&a);
+        assert!(p.contains(&(
+            "-nic",
+            "user,model=virtio-net-pci,guestfwd=tcp:10.0.2.4:445-cmd:/opt/homebrew/sbin/samba-dot-org-smbd -l /v/win11.fvm/shares/logs -s /v/win11.fvm/shares/smb.conf"
+        )));
+        // Un seul -nic.
+        assert_eq!(a.iter().filter(|s| *s == "-nic").count(), 1);
     }
 
     #[test]

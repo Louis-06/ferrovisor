@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use fv_agent_proto::{decode, encode, GuestMessage, HostMessage, LineSplitter, LogLevel};
+use fv_agent_proto::{decode, encode, GuestMessage, HostMessage, LineSplitter, LogLevel, Secret};
 use fv_config::VmBundle;
 use tracing::{debug, info, warn};
 
@@ -71,12 +71,29 @@ pub enum AgentEvent {
     },
     /// Rapport de diagnostic de l'agent (réponse à `AgentLink::diagnose`).
     Diagnostics(String),
+    /// Résultat d'un montage ou démontage du dossier partagé.
+    MountResult {
+        ok: bool,
+        letter: String,
+        message: String,
+    },
+}
+
+/// Dernier résultat de montage signalé par l'agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MountState {
+    pub ok: bool,
+    pub letter: String,
+    pub message: String,
 }
 
 type Callback = dyn Fn(AgentEvent) + Send + Sync;
 
 struct Inner {
     path: PathBuf,
+    /// Bundle de la VM : sert à monter le dossier partagé à chaque `Hello` de l'agent.
+    bundle: Option<VmBundle>,
+    last_mount: Mutex<Option<MountState>>,
     closed: AtomicBool,
     writer: Mutex<Option<UnixStream>>,
     info: Mutex<Option<AgentInfo>>,
@@ -97,7 +114,7 @@ impl AgentLink {
         bundle: &VmBundle,
         on_event: impl Fn(AgentEvent) + Send + Sync + 'static,
     ) -> Self {
-        Self::connect_path(bundle.agent_socket(), on_event)
+        Self::open(bundle.agent_socket(), Some(bundle.clone()), on_event)
     }
 
     /// Comme [`AgentLink::connect`], avec un chemin de socket explicite.
@@ -105,8 +122,18 @@ impl AgentLink {
         path: impl Into<PathBuf>,
         on_event: impl Fn(AgentEvent) + Send + Sync + 'static,
     ) -> Self {
+        Self::open(path.into(), None, on_event)
+    }
+
+    fn open(
+        path: PathBuf,
+        bundle: Option<VmBundle>,
+        on_event: impl Fn(AgentEvent) + Send + Sync + 'static,
+    ) -> Self {
         let inner = Arc::new(Inner {
-            path: path.into(),
+            path,
+            bundle,
+            last_mount: Mutex::new(None),
             closed: AtomicBool::new(false),
             writer: Mutex::new(None),
             info: Mutex::new(None),
@@ -167,6 +194,24 @@ impl AgentLink {
         self.send(&HostMessage::Diagnose)
     }
 
+    /// Envoie à l'agent la demande de montage du dossier partagé configuré. `Ok(false)` si rien
+    /// n'est à monter (aucun dossier, ou QEMU lancé sans la redirection SMB : redémarrer la VM).
+    pub fn mount_share(&self) -> Result<bool, AgentError> {
+        self.inner.mount_share()
+    }
+
+    /// Demande à l'agent de démonter le lecteur `letter` (partage retiré).
+    pub fn unmount_share(&self, letter: char) -> Result<(), AgentError> {
+        self.send(&HostMessage::UnmountShare {
+            letter: letter.to_string(),
+        })
+    }
+
+    /// Dernier résultat de montage signalé par l'agent depuis la connexion.
+    pub fn mount_state(&self) -> Option<MountState> {
+        lock(&self.inner.last_mount).clone()
+    }
+
     /// Envoie un `Ping` et renvoie son identifiant (la réponse arrive en `AgentEvent::Pong`).
     pub fn ping(&self) -> Result<u64, AgentError> {
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
@@ -207,6 +252,27 @@ impl Inner {
         let stream = guard.as_mut().ok_or(AgentError::NotConnected)?;
         stream.write_all(line.as_bytes())?;
         Ok(())
+    }
+
+    fn mount_share(&self) -> Result<bool, AgentError> {
+        let Some(bundle) = &self.bundle else {
+            return Ok(false);
+        };
+        let Ok(config) = bundle.load() else {
+            return Ok(false);
+        };
+        let Some(req) = fv_backend::sharing::mount_request(bundle, &config) else {
+            return Ok(false);
+        };
+        // Le mot de passe n'est jamais journalisé : `MountShare` le masque dans `Debug`.
+        self.send(&HostMessage::MountShare {
+            unc: req.unc,
+            user: req.user,
+            password: Secret::new(req.password),
+            letter: req.letter.to_string(),
+            label: req.label,
+        })?;
+        Ok(true)
     }
 
     fn sleep_unless_closed(&self, total: Duration) {
@@ -269,6 +335,7 @@ impl Inner {
 
         *lock(&self.writer) = None;
         let was_connected = lock(&self.info).take().is_some();
+        *lock(&self.last_mount) = None;
         info!("canal agent fermé");
         if was_connected && !self.closed.load(Ordering::SeqCst) {
             self.emit(AgentEvent::Disconnected);
@@ -294,6 +361,11 @@ impl Inner {
                 if changed {
                     self.emit(AgentEvent::Connected(info));
                 }
+                // À chaque Hello (même répété : l'agent a pu redémarrer) : monter le dossier
+                // partagé. Idempotent côté agent.
+                if let Err(e) = self.mount_share() {
+                    warn!("montage du dossier partagé non demandé : {e}");
+                }
             }
             GuestMessage::Pong { id } => self.emit(AgentEvent::Pong(id)),
             GuestMessage::ClipboardChanged { text } => self.emit(AgentEvent::Clipboard(text)),
@@ -313,6 +385,23 @@ impl Inner {
             }
             GuestMessage::Log { level, text } => self.emit(AgentEvent::Log { level, text }),
             GuestMessage::Diagnostics { text } => self.emit(AgentEvent::Diagnostics(text)),
+            GuestMessage::MountResult {
+                ok,
+                letter,
+                message,
+            } => {
+                info!(ok, %letter, %message, "résultat du montage du dossier partagé");
+                *lock(&self.last_mount) = Some(MountState {
+                    ok,
+                    letter: letter.clone(),
+                    message: message.clone(),
+                });
+                self.emit(AgentEvent::MountResult {
+                    ok,
+                    letter,
+                    message,
+                });
+            }
         }
     }
 }
@@ -321,6 +410,7 @@ impl Inner {
 mod tests {
     use super::*;
     use fv_agent_proto::LineSplitter;
+    use std::fs;
     use std::io::{BufRead, BufReader};
     use std::os::unix::net::UnixListener;
     use std::sync::mpsc::{channel, Receiver};
@@ -505,5 +595,81 @@ mod tests {
         let mut buf = [0u8; 1024];
         let n = sock.read(&mut buf).unwrap();
         assert!(rest.push(&buf[..n])[0].is_ok());
+    }
+
+    #[test]
+    fn montage_du_partage_apres_hello_sans_fuite_du_mot_de_passe() {
+        use fv_backend::sharing::ShareLayout;
+        use fv_config::SharedFolder;
+        // Chemin court : limite des sockets Unix.
+        let dir = tempfile::Builder::new()
+            .prefix("fm")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let bundle = VmBundle::at(dir.path().join("v.fvm"));
+        let mut config = fv_config::VmConfig::new("v");
+        config.sharing.folders.push(SharedFolder {
+            name: "Mac".into(),
+            path: "/tmp".into(),
+            read_only: false,
+        });
+        bundle.create(&config).unwrap();
+        let layout = ShareLayout::new(&bundle);
+        fs::create_dir_all(layout.root()).unwrap();
+        fs::write(layout.password_file(), "abcdefghijklmnopqrstuvwx").unwrap();
+        let listener = UnixListener::bind(bundle.agent_socket()).unwrap();
+        let (tx, rx) = channel();
+        let tx = Mutex::new(tx);
+        let link = AgentLink::connect(&bundle, move |e| {
+            let _ = tx.lock().unwrap().send(e);
+        });
+        let (mut sock, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(sock.try_clone().unwrap());
+        assert!(matches!(read_msg(&mut reader), HostMessage::Hello { .. }));
+        // Sans marqueur (QEMU sans redirection SMB) : aucun montage demandé.
+        write_msg(&mut sock, &guest_hello());
+        assert!(matches!(recv(&rx), AgentEvent::Connected(_)));
+        assert!(!link.mount_share().unwrap());
+        // Avec marqueur : MountShare après le Hello suivant.
+        fs::write(bundle.share_active_marker(), "").unwrap();
+        write_msg(&mut sock, &guest_hello());
+        let HostMessage::MountShare {
+            unc,
+            letter,
+            label,
+            password,
+            ..
+        } = read_msg(&mut reader)
+        else {
+            panic!("MountShare attendu");
+        };
+        assert_eq!(
+            (unc.as_str(), letter.as_str(), label.as_str()),
+            (r"\\10.0.2.4\Mac", "Z", "Mac")
+        );
+        assert_eq!(password.expose(), "abcdefghijklmnopqrstuvwx");
+        write_msg(
+            &mut sock,
+            &GuestMessage::MountResult {
+                ok: true,
+                letter: "Z".into(),
+                message: "Monté".into(),
+            },
+        );
+        assert_eq!(
+            recv(&rx),
+            AgentEvent::MountResult {
+                ok: true,
+                letter: "Z".into(),
+                message: "Monté".into()
+            }
+        );
+        assert_eq!(link.mount_state().unwrap().letter, "Z");
+        link.unmount_share('Z').unwrap();
+        assert_eq!(
+            read_msg(&mut reader),
+            HostMessage::UnmountShare { letter: "Z".into() }
+        );
+        link.close();
     }
 }

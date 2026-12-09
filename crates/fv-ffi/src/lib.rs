@@ -137,7 +137,21 @@ pub struct VmInfo {
     pub display_resize: DisplayResize,
     /// Haute résolution (un pixel invité par pixel physique).
     pub display_retina: bool,
+    /// Dossier du Mac partagé avec l'invité (Samba), s'il y en a un.
+    pub share_folder: Option<String>,
+    pub share_read_only: bool,
+    /// Lettre du lecteur dans l'invité (« Z »).
+    pub share_drive_letter: String,
     pub state: VmState,
+}
+
+/// Conséquences d'un changement de dossier partagé.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ShareChange {
+    /// La VM tourne sans la redirection SMB : le partage ne sera actif qu'après un redémarrage.
+    pub restart_needed: bool,
+    /// Samba n'est pas installé (`brew install samba`).
+    pub samba_missing: bool,
 }
 
 impl From<CoreInfo> for VmInfo {
@@ -160,6 +174,12 @@ impl From<CoreInfo> for VmInfo {
             clipboard_sharing: c.sharing.clipboard,
             display_resize: c.display.resize.into(),
             display_retina: c.display.retina,
+            share_folder: c
+                .sharing
+                .folder()
+                .map(|f| f.path.to_string_lossy().into_owned()),
+            share_read_only: c.sharing.folder().is_some_and(|f| f.read_only),
+            share_drive_letter: c.sharing.drive_letter.to_string(),
             state: v.state.into(),
         }
     }
@@ -236,6 +256,7 @@ impl From<CoreError> for FvError {
             CoreError::Backend(BackendError::NotRunning) => Self::NotRunning,
             CoreError::Backend(BackendError::Config(c)) => config_error(c, message),
             CoreError::Backend(BackendError::Io { .. }) => Self::Io { message },
+            CoreError::Backend(BackendError::Share(_)) => Self::InvalidConfig { message },
             CoreError::Backend(_) => Self::Backend { message },
         }
     }
@@ -324,6 +345,37 @@ impl FvManager {
     pub fn set_clipboard_sharing(&self, name: String, enabled: bool) -> Result<(), FvError> {
         self.manager.set_clipboard_sharing(&name, enabled)?;
         Ok(())
+    }
+
+    /// Partage un dossier du Mac (lecteur Z: dans Windows). Persisté ; actif au prochain
+    /// démarrage de la VM si elle tourne sans la redirection SMB (`restart_needed`).
+    pub fn set_share(
+        &self,
+        name: String,
+        path: String,
+        read_only: bool,
+    ) -> Result<ShareChange, FvError> {
+        let ch = self
+            .manager
+            .set_share(&name, std::path::Path::new(&path), read_only)?;
+        Ok(ShareChange {
+            restart_needed: ch.restart_needed,
+            samba_missing: ch.samba_missing,
+        })
+    }
+
+    /// Retire le dossier partagé (persisté).
+    pub fn clear_share(&self, name: String) -> Result<ShareChange, FvError> {
+        let ch = self.manager.clear_share(&name)?;
+        Ok(ShareChange {
+            restart_needed: ch.restart_needed,
+            samba_missing: ch.samba_missing,
+        })
+    }
+
+    /// Samba (Homebrew) est-il installé ?
+    pub fn samba_installed(&self) -> bool {
+        fv_core::share_tools_present()
     }
 
     /// Règle le suivi de la taille de la fenêtre (persisté).
@@ -427,6 +479,47 @@ mod tests {
             (v.display_resize, v.display_retina),
             (DisplayResize::Fixed, false)
         );
+    }
+
+    #[test]
+    fn dossier_partage() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("FV_HOME", dir.path());
+        let m = FvManager::new();
+        m.create_vm(CreateVmRequest {
+            name: "p".into(),
+            iso_path: None,
+            cpus: 1,
+            memory_mib: 512,
+            disk_gib: 1,
+        })
+        .unwrap();
+        let v = &m.list_vms().unwrap()[0];
+        assert_eq!(
+            (
+                v.share_folder.clone(),
+                v.share_read_only,
+                v.share_drive_letter.as_str()
+            ),
+            (None, false, "Z")
+        );
+        let shared = dir.path().join("a partager");
+        std::fs::create_dir_all(&shared).unwrap();
+        let path = shared.to_string_lossy().into_owned();
+        let ch = m.set_share("p".into(), path.clone(), true).unwrap();
+        assert!(!ch.restart_needed);
+        let v = &m.list_vms().unwrap()[0];
+        assert_eq!(
+            (v.share_folder.clone(), v.share_read_only),
+            (Some(path), true)
+        );
+        assert!(matches!(
+            m.set_share("p".into(), "/n/existe/pas".into(), false),
+            Err(FvError::InvalidConfig { .. })
+        ));
+        m.clear_share("p".into()).unwrap();
+        assert!(m.list_vms().unwrap()[0].share_folder.is_none());
     }
 
     #[test]
