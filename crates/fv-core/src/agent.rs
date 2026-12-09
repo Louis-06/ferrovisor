@@ -6,19 +6,21 @@
 //! VM) et envoie `Hello` à chaque connexion, car l'agent ne sait pas que l'hôte vient de
 //! (re)venir.
 
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fv_agent_proto::{decode, encode, GuestMessage, HostMessage, LineSplitter, LogLevel, Secret};
 use fv_config::VmBundle;
 use tracing::{debug, info, warn};
 
 pub use fv_agent_proto::{HostMessage as ToGuest, LogLevel as GuestLogLevel};
+pub use fv_backend::transfer::DropTicket;
 
 /// Délai entre deux tentatives de connexion au socket.
 const RECONNECT_DELAY: Duration = Duration::from_millis(500);
@@ -35,6 +37,9 @@ pub enum AgentError {
     Io(#[from] std::io::Error),
     #[error("message invalide : {0}")]
     Proto(#[from] fv_agent_proto::ProtoError),
+    /// Glisser-déposer impossible (transfert indisponible, clonage échoué…) : texte lisible.
+    #[error("{0}")]
+    Transfer(String),
 }
 
 /// Identité de l'agent, transmise dans son `Hello`.
@@ -79,6 +84,18 @@ pub enum AgentEvent {
         letter: String,
         message: String,
     },
+    /// Résultat de la connexion de l'agent au partage de transfert.
+    TransferResult {
+        ok: bool,
+        message: String,
+    },
+    /// Fin d'un glisser-déposer : `ok && effect == 0` signale un repli sur le Bureau.
+    DropResult {
+        id: String,
+        ok: bool,
+        effect: u32,
+        message: String,
+    },
 }
 
 /// Dernier résultat de montage signalé par l'agent.
@@ -89,6 +106,13 @@ pub struct MountState {
     pub message: String,
 }
 
+/// Dernier résultat de connexion au partage de transfert signalé par l'agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransferState {
+    pub ok: bool,
+    pub message: String,
+}
+
 type Callback = dyn Fn(AgentEvent) + Send + Sync;
 
 struct Inner {
@@ -96,6 +120,11 @@ struct Inner {
     /// Bundle de la VM : sert à monter le dossier partagé à chaque `Hello` de l'agent.
     bundle: Option<VmBundle>,
     last_mount: Mutex<Option<MountState>>,
+    last_transfer: Mutex<Option<TransferState>>,
+    /// Dépôts préparés : identifiant → instant de l'accusé de l'agent (`DropResult`). Un dépôt
+    /// accusé est supprimé après `drop_margin` (l'Explorateur peut copier longtemps).
+    drops: Mutex<HashMap<String, Option<Instant>>>,
+    drop_margin_ms: AtomicU64,
     closed: AtomicBool,
     writer: Mutex<Option<UnixStream>>,
     info: Mutex<Option<AgentInfo>>,
@@ -136,6 +165,9 @@ impl AgentLink {
             path,
             bundle,
             last_mount: Mutex::new(None),
+            last_transfer: Mutex::new(None),
+            drops: Mutex::new(HashMap::new()),
+            drop_margin_ms: AtomicU64::new(fv_backend::transfer::DROP_MARGIN.as_millis() as u64),
             closed: AtomicBool::new(false),
             writer: Mutex::new(None),
             info: Mutex::new(None),
@@ -214,6 +246,61 @@ impl AgentLink {
         lock(&self.inner.last_mount).clone()
     }
 
+    /// Dernier résultat de connexion au partage de transfert signalé par l'agent.
+    pub fn transfer_state(&self) -> Option<TransferState> {
+        lock(&self.inner.last_transfer).clone()
+    }
+
+    /// Le glisser-déposer est-il possible maintenant ? `Ok` ou la raison, lisible : agent
+    /// absent, Samba absent, VM lancée avant l'activation du partage de transfert.
+    pub fn drop_availability(&self) -> Result<(), String> {
+        self.inner.drop_availability()
+    }
+
+    /// Prépare un dépôt : clone `inputs` (URL `file://` ou chemins absolus) dans le partage de
+    /// transfert. Bloquant le temps du clonage (instantané sur APFS) ; à appeler hors du fil
+    /// principal. Le dépôt est supprimé après l'accusé de l'agent (+ marge) ou, à défaut, par
+    /// le nettoyage de 24 h.
+    pub fn prepare_drop(&self, inputs: &[String]) -> Result<DropTicket, AgentError> {
+        self.inner
+            .drop_availability()
+            .map_err(AgentError::Transfer)?;
+        let bundle = self
+            .inner
+            .bundle
+            .as_ref()
+            .ok_or_else(|| AgentError::Transfer("lien sans bundle de VM".into()))?;
+        let ticket = fv_backend::transfer::prepare_drop(bundle, inputs)
+            .map_err(|e| AgentError::Transfer(e.to_string()))?;
+        lock(&self.inner.drops).insert(ticket.id.clone(), None);
+        Ok(ticket)
+    }
+
+    /// Demande à l'agent de déposer les éléments `paths` (UNC du ticket) au point `(x, y)` de
+    /// l'écran Windows (pixels). Réponse : `AgentEvent::DropResult`.
+    pub fn drop_files(
+        &self,
+        id: &str,
+        x: i32,
+        y: i32,
+        paths: Vec<String>,
+    ) -> Result<(), AgentError> {
+        self.send(&HostMessage::DropFiles {
+            id: id.to_string(),
+            x,
+            y,
+            paths,
+        })
+    }
+
+    /// Délai entre l'accusé de l'agent et la suppression d'un dépôt (10 min par défaut ; réglable
+    /// pour les tests).
+    pub fn set_drop_margin(&self, margin: Duration) {
+        self.inner
+            .drop_margin_ms
+            .store(margin.as_millis() as u64, Ordering::Relaxed);
+    }
+
     /// Envoie un `Ping` et renvoie son identifiant (la réponse arrive en `AgentEvent::Pong`).
     pub fn ping(&self) -> Result<u64, AgentError> {
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
@@ -277,6 +364,62 @@ impl Inner {
         Ok(true)
     }
 
+    /// Envoie à l'agent la connexion au partage de transfert (idempotent). `Ok(false)` si le
+    /// transfert n'est pas disponible (voir [`fv_backend::sharing::transfer_request`]).
+    fn mount_transfer(&self) -> Result<bool, AgentError> {
+        let Some(bundle) = &self.bundle else {
+            return Ok(false);
+        };
+        let Ok(req) = fv_backend::sharing::transfer_request(bundle) else {
+            return Ok(false);
+        };
+        self.send(&HostMessage::MountTransfer {
+            unc: req.unc,
+            user: req.user,
+            password: Secret::new(req.password),
+        })?;
+        Ok(true)
+    }
+
+    fn drop_availability(&self) -> Result<(), String> {
+        let bundle = self
+            .bundle
+            .as_ref()
+            .ok_or_else(|| "lien sans bundle de VM".to_string())?;
+        if lock(&self.info).is_none() {
+            return Err("l'agent Windows n'est pas connecté".into());
+        }
+        fv_backend::sharing::transfer_request(bundle).map(|_| ())
+    }
+
+    /// Supprime les dépôts accusés depuis plus de `drop_margin`.
+    fn reap_drops(&self) {
+        let margin = Duration::from_millis(self.drop_margin_ms.load(Ordering::Relaxed));
+        let Some(bundle) = &self.bundle else {
+            return;
+        };
+        let due: Vec<String> = {
+            let mut drops = lock(&self.drops);
+            let due: Vec<String> = drops
+                .iter()
+                .filter(|(_, done)| done.is_some_and(|t| t.elapsed() >= margin))
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in &due {
+                drops.remove(id);
+            }
+            due
+        };
+        let root = fv_backend::sharing::ShareLayout::new(bundle).transfer_dir();
+        for id in due {
+            if let Err(e) = fv_backend::transfer::remove_drop(&root, &id) {
+                warn!("dépôt {id} non supprimé : {e}");
+            } else {
+                debug!("dépôt {id} supprimé");
+            }
+        }
+    }
+
     fn sleep_unless_closed(&self, total: Duration) {
         let mut left = total;
         while !left.is_zero() && !self.closed.load(Ordering::SeqCst) {
@@ -314,6 +457,7 @@ impl Inner {
         let mut splitter = LineSplitter::new();
         let mut buf = vec![0u8; 64 * 1024];
         while !self.closed.load(Ordering::SeqCst) {
+            self.reap_drops();
             match stream.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
@@ -338,6 +482,7 @@ impl Inner {
         *lock(&self.writer) = None;
         let was_connected = lock(&self.info).take().is_some();
         *lock(&self.last_mount) = None;
+        *lock(&self.last_transfer) = None;
         info!("canal agent fermé");
         if was_connected && !self.closed.load(Ordering::SeqCst) {
             self.emit(AgentEvent::Disconnected);
@@ -367,6 +512,10 @@ impl Inner {
                 // partagé. Idempotent côté agent.
                 if let Err(e) = self.mount_share() {
                     warn!("montage du dossier partagé non demandé : {e}");
+                }
+                // Partage de transfert du glisser-déposer : idem, toujours présent.
+                if let Err(e) = self.mount_transfer() {
+                    warn!("connexion au partage de transfert non demandée : {e}");
                 }
             }
             GuestMessage::Pong { id } => self.emit(AgentEvent::Pong(id)),
@@ -401,6 +550,32 @@ impl Inner {
                 self.emit(AgentEvent::MountResult {
                     ok,
                     letter,
+                    message,
+                });
+            }
+            GuestMessage::TransferResult { ok, message } => {
+                info!(ok, %message, "résultat de la connexion au partage de transfert");
+                *lock(&self.last_transfer) = Some(TransferState {
+                    ok,
+                    message: message.clone(),
+                });
+                self.emit(AgentEvent::TransferResult { ok, message });
+            }
+            GuestMessage::DropResult {
+                id,
+                ok,
+                effect,
+                message,
+            } => {
+                info!(%id, ok, effect, %message, "résultat du glisser-déposer");
+                // Accusé : le dépôt sera supprimé après la marge (l'Explorateur copie encore).
+                if let Some(done) = lock(&self.drops).get_mut(&id) {
+                    *done = Some(Instant::now());
+                }
+                self.emit(AgentEvent::DropResult {
+                    id,
+                    ok,
+                    effect,
                     message,
                 });
             }
@@ -668,10 +843,141 @@ mod tests {
         );
         assert_eq!(link.mount_state().unwrap().letter, "Z");
         link.unmount_share('Z').unwrap();
-        assert_eq!(
+        // Chaque Hello a produit MountShare puis MountTransfer (un Hello de plus peut s'être
+        // glissé selon la course avec la création du marqueur) ; UnmountShare vient ensuite.
+        let mut transfer = None;
+        let last = loop {
+            match read_msg(&mut reader) {
+                HostMessage::MountShare { .. } => {}
+                HostMessage::MountTransfer {
+                    unc,
+                    user,
+                    password,
+                } => transfer = Some((unc, user, password)),
+                autre => break autre,
+            }
+        };
+        assert_eq!(last, HostMessage::UnmountShare { letter: "Z".into() });
+        let (unc, user, password) = transfer.expect("MountTransfer attendu après MountShare");
+        assert_eq!(unc, r"\\10.0.2.4\FerrovisorTransfer");
+        assert!(!user.is_empty());
+        assert_eq!(password.expose(), "abcdefghijklmnopqrstuvwx");
+        assert!(!format!("{password:?}").contains("abcdefgh"));
+        link.close();
+    }
+
+    #[test]
+    fn glisser_deposer_prepare_envoie_accuse_et_nettoie() {
+        use fv_backend::sharing::ShareLayout;
+        let dir = tempfile::Builder::new()
+            .prefix("fd")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let bundle = VmBundle::at(dir.path().join("v.fvm"));
+        let config = fv_config::VmConfig::new("v");
+        bundle.create(&config).unwrap();
+        let layout = ShareLayout::new(&bundle);
+        fs::create_dir_all(layout.root()).unwrap();
+        fs::write(layout.password_file(), "abcdefghijklmnopqrstuvwx").unwrap();
+        let listener = UnixListener::bind(bundle.agent_socket()).unwrap();
+        let (tx, rx) = channel();
+        let tx = Mutex::new(tx);
+        let link = AgentLink::connect(&bundle, move |e| {
+            let _ = tx.lock().unwrap().send(e);
+        });
+        let src = dir.path().join("Mon fichier.txt");
+        fs::write(&src, "contenu").unwrap();
+        let input = vec![src.display().to_string()];
+
+        // Agent absent : refus clair, rien n'est cloné.
+        let e = link.prepare_drop(&input).unwrap_err().to_string();
+        assert!(e.contains("agent"), "{e}");
+        let (mut sock, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(sock.try_clone().unwrap());
+        assert!(matches!(read_msg(&mut reader), HostMessage::Hello { .. }));
+        write_msg(&mut sock, &guest_hello());
+        assert!(matches!(recv(&rx), AgentEvent::Connected(_)));
+        // Agent là, mais QEMU lancé sans redirection SMB : il faut redémarrer la VM.
+        let e = link.prepare_drop(&input).unwrap_err().to_string();
+        assert!(e.contains("redémarrez") || e.contains("Samba"), "{e}");
+        assert!(!layout.transfer_dir().exists());
+
+        // Redirection active : MountTransfer au Hello suivant, puis dépôt.
+        fs::write(bundle.share_active_marker(), "").unwrap();
+        write_msg(&mut sock, &guest_hello());
+        assert!(matches!(
             read_msg(&mut reader),
-            HostMessage::UnmountShare { letter: "Z".into() }
+            HostMessage::MountTransfer { .. }
+        ));
+        write_msg(
+            &mut sock,
+            &GuestMessage::TransferResult {
+                ok: true,
+                message: "connecté".into(),
+            },
         );
+        assert_eq!(
+            recv(&rx),
+            AgentEvent::TransferResult {
+                ok: true,
+                message: "connecté".into()
+            }
+        );
+        assert!(link.transfer_state().unwrap().ok);
+        link.drop_availability().unwrap();
+        link.set_drop_margin(Duration::from_millis(300));
+        let ticket = link.prepare_drop(&input).unwrap();
+        let on_disk = layout.transfer_dir().join(&ticket.id);
+        assert_eq!(
+            fs::read_to_string(on_disk.join("Mon fichier.txt")).unwrap(),
+            "contenu"
+        );
+        assert_eq!(ticket.unc_paths.len(), 1);
+        link.drop_files(&ticket.id, 640, -3, ticket.unc_paths.clone())
+            .unwrap();
+        // Le Hello initial a pu, selon la course avec le marqueur, produire un MountTransfer de plus.
+        let mut next = read_msg(&mut reader);
+        while matches!(next, HostMessage::MountTransfer { .. }) {
+            next = read_msg(&mut reader);
+        }
+        assert_eq!(
+            next,
+            HostMessage::DropFiles {
+                id: ticket.id.clone(),
+                x: 640,
+                y: -3,
+                paths: ticket.unc_paths.clone()
+            }
+        );
+        // Tant que l'agent n'a pas accusé, le dépôt reste (même au-delà de la marge).
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(on_disk.exists());
+        write_msg(
+            &mut sock,
+            &GuestMessage::DropResult {
+                id: ticket.id.clone(),
+                ok: true,
+                effect: 1,
+                message: "déposé".into(),
+            },
+        );
+        assert_eq!(
+            recv(&rx),
+            AgentEvent::DropResult {
+                id: ticket.id.clone(),
+                ok: true,
+                effect: 1,
+                message: "déposé".into()
+            }
+        );
+        // Accusé : supprimé après la marge, pas avant.
+        assert!(on_disk.exists());
+        let t = std::time::Instant::now();
+        while on_disk.exists() && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!on_disk.exists(), "dépôt supprimé après la marge");
+        assert!(src.exists(), "la source n'est jamais touchée");
         link.close();
     }
 }

@@ -44,6 +44,17 @@ pub trait AgentListener: Send + Sync {
     /// Résultat du montage (ou démontage) du dossier partagé : `letter` est le lecteur,
     /// `message` un texte lisible.
     fn on_mount_result(&self, ok: bool, letter: String, message: String);
+    /// Fin d'un glisser-déposer (`id` du `DropTicket`). `ok && effect == 0` : la cible a refusé
+    /// et les fichiers ont été copiés sur le Bureau de Windows (repli) ; `!ok` : rien déposé.
+    fn on_drop_result(&self, id: String, ok: bool, effect: u32, message: String);
+}
+
+/// Dépôt préparé (fichiers clonés dans le partage de transfert), à annoncer à l'agent.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DropTicket {
+    pub id: String,
+    /// Chemins UNC vus de Windows, un par élément déposé.
+    pub unc_paths: Vec<String>,
 }
 
 /// Lien avec l'agent d'une VM : un seul par VM.
@@ -73,7 +84,16 @@ impl AgentSession {
                 letter,
                 message,
             } => listener.on_mount_result(ok, letter, message),
-            AgentEvent::Pong(_) | AgentEvent::Log { .. } | AgentEvent::Diagnostics(_) => {}
+            AgentEvent::DropResult {
+                id,
+                ok,
+                effect,
+                message,
+            } => listener.on_drop_result(id, ok, effect, message),
+            AgentEvent::Pong(_)
+            | AgentEvent::Log { .. }
+            | AgentEvent::Diagnostics(_)
+            | AgentEvent::TransferResult { .. } => {}
         })?;
         Ok(Arc::new(Self { link }))
     }
@@ -125,6 +145,35 @@ impl AgentSession {
             .map_err(agent_err)
     }
 
+    /// Le glisser-déposer est-il possible ? `None` si oui, sinon la raison (texte lisible :
+    /// agent absent, Samba absent, VM à redémarrer).
+    pub fn drop_unavailable_reason(&self) -> Option<String> {
+        self.link.drop_availability().err()
+    }
+
+    /// Prépare un dépôt : clone `file_urls` (URL `file://` du Finder ou chemins absolus) dans le
+    /// partage de transfert (instantané sur APFS, copie ordinaire sinon). Bloquant : à appeler
+    /// hors du fil principal.
+    pub fn prepare_drop(&self, file_urls: Vec<String>) -> Result<DropTicket, FvError> {
+        let t = self.link.prepare_drop(&file_urls).map_err(agent_err)?;
+        Ok(DropTicket {
+            id: t.id,
+            unc_paths: t.unc_paths,
+        })
+    }
+
+    /// Demande à l'agent de déposer `paths` au point `(x, y)` de l'écran Windows (pixels du
+    /// framebuffer). Réponse : `AgentListener::on_drop_result`.
+    pub fn drop_files(
+        &self,
+        id: String,
+        x: i32,
+        y: i32,
+        paths: Vec<String>,
+    ) -> Result<(), FvError> {
+        self.link.drop_files(&id, x, y, paths).map_err(agent_err)
+    }
+
     /// Ferme le lien (aussi fait à la libération de l'objet).
     pub fn close(&self) {
         self.link.close();
@@ -172,6 +221,12 @@ mod tests {
         }
         fn on_mount_result(&self, ok: bool, l: String, _: String) {
             self.0.lock().unwrap().push(format!("mount {ok} {l}"));
+        }
+        fn on_drop_result(&self, id: String, ok: bool, effect: u32, _: String) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("drop {id} {ok} {effect}"));
         }
     }
 
@@ -221,6 +276,24 @@ mod tests {
         s.set_clipboard("x".into()).unwrap();
         let n = c.read(&mut buf).unwrap();
         assert!(String::from_utf8_lossy(&buf[..n]).contains("clipboard_set"));
+        // Glisser-déposer : indisponible sans redirection SMB (raison lisible), résultat relayé.
+        assert!(s.drop_unavailable_reason().is_some());
+        assert!(s.prepare_drop(vec!["/tmp".into()]).is_err());
+        s.drop_files("ab".into(), 1, 2, vec![r"\\h\s\ab\f".into()])
+            .unwrap();
+        let n = c.read(&mut buf).unwrap();
+        assert!(String::from_utf8_lossy(&buf[..n]).contains("\"type\":\"drop_files\""));
+        c.write_all(
+            b"{\"v\":1,\"type\":\"drop_result\",\"id\":\"ab\",\"ok\":true,\"effect\":1,\"message\":\"\"}\n",
+        )
+        .unwrap();
+        for _ in 0..100 {
+            if rec.0.lock().unwrap().len() >= 3 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(rec.0.lock().unwrap()[2], "drop ab true 1");
         s.close();
         assert!(matches!(
             s.set_clipboard("y".into()),

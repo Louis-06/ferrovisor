@@ -257,6 +257,8 @@ fn kind(msg: &HostMessage) -> &'static str {
         HostMessage::Diagnose => "diagnose",
         HostMessage::MountShare { .. } => "mount_share",
         HostMessage::UnmountShare { .. } => "unmount_share",
+        HostMessage::MountTransfer { .. } => "mount_transfer",
+        HostMessage::DropFiles { .. } => "drop_files",
     }
 }
 

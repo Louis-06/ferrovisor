@@ -24,7 +24,9 @@ import Testing
     @Test func arrondiEtBornesCoteRust() {
         #expect(clampedDisplaySize(PixelSize(width: 1283, height: 700)) == PixelSize(width: 1280, height: 700))
         #expect(clampedDisplaySize(PixelSize(width: 100, height: 100)) == PixelSize(width: 640, height: 480))
-        #expect(clampedDisplaySize(PixelSize(width: 9000, height: 9000)) == PixelSize(width: 5120, height: 2880))
+        // Plafond de surface (3840×2400 px) du commit « taille de démarrage virtio-gpu » : la
+        // largeur est réduite pour rester sous le plafond, la hauteur est bornée à 2880.
+        #expect(clampedDisplaySize(PixelSize(width: 9000, height: 9000)) == PixelSize(width: 3032, height: 2880))
     }
 
     @Test func unPourUn() {

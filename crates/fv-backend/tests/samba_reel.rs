@@ -43,9 +43,25 @@ fn serve(listener: TcpListener, smbd_cmd: Vec<String>) {
 }
 
 fn smbclient(port: u16, conf: &Path, user_pw: &str, cmd: &str, extra: &[&str]) -> (bool, String) {
+    smbclient_share("Mac", port, conf, user_pw, cmd, extra)
+}
+
+fn smbclient_share(
+    share: &str,
+    port: u16,
+    conf: &Path,
+    user_pw: &str,
+    cmd: &str,
+    extra: &[&str],
+) -> (bool, String) {
     let out = Command::new(SMBCLIENT)
         .current_dir(conf.parent().unwrap())
-        .args(["//127.0.0.1/Mac", "-p", &port.to_string(), "-s"])
+        .args([
+            &format!("//127.0.0.1/{share}"),
+            "-p",
+            &port.to_string(),
+            "-s",
+        ])
         .arg(conf)
         .args(extra)
         .args(["-U", user_pw, "-c", cmd])
@@ -80,7 +96,7 @@ fn smbd_via_relais_avec_signature() {
         path: shared.clone(),
         read_only: false,
     };
-    let (launch, creds) = sharing::prepare(&bundle, &folder, &tools).expect("prepare");
+    let (launch, creds) = sharing::prepare(&bundle, Some(&folder), &tools).expect("prepare");
     let layout = ShareLayout::new(&bundle);
     assert!(
         launch.smbd_command.contains("-s"),
@@ -160,8 +176,128 @@ fn smbd_via_relais_avec_signature() {
         read_only: true,
         ..folder
     };
-    sharing::write_conf(&bundle, &ro, &creds.user).unwrap();
+    sharing::write_conf(&bundle, Some(&ro), &creds.user).unwrap();
     let (success, text) = smbclient(port, &client_conf, &ok, "put dl.txt interdit.txt", &[]);
     assert!(!success || text.contains("ACCESS_DENIED"), "{text}");
     assert!(!shared.join("interdit.txt").exists());
+}
+
+/// Partage de transfert (phase 4a) : présent sans dossier partagé, lisible avec le compte de la
+/// VM, en lecture seule, invisible dans la liste des partages.
+#[test]
+fn partage_de_transfert_en_lecture_seule() {
+    let Some(tools) = SambaTools::locate() else {
+        eprintln!("Samba absent : test réel ignoré");
+        return;
+    };
+    if !Path::new(SMBCLIENT).is_file() {
+        eprintln!("smbclient absent : test réel ignoré");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = VmBundle::at(dir.path().join("t.fvm"));
+    // Aucun dossier partagé : le transfert existe quand même.
+    let (_, creds) = sharing::prepare(&bundle, None, &tools).expect("prepare");
+    let layout = ShareLayout::new(&bundle);
+    let conf = fs::read_to_string(layout.conf()).unwrap();
+    assert!(conf.contains("[FerrovisorTransfer]") && !conf.contains("[Mac]"));
+
+    // Un dépôt cloné : un fichier et un dossier.
+    let src = dir.path().join("source");
+    fs::create_dir_all(src.join("Dossier/sous")).unwrap();
+    fs::write(src.join("note é.txt"), "contenu\n").unwrap();
+    fs::write(src.join("Dossier/sous/b.txt"), "profond\n").unwrap();
+    let ticket = fv_backend::transfer::prepare_drop(
+        &bundle,
+        &[
+            format!("file://{}", src.join("note é.txt").display()),
+            src.join("Dossier").display().to_string(),
+        ],
+    )
+    .unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let argv = vec![
+        tools.smbd.to_string_lossy().into_owned(),
+        "-l".into(),
+        layout.logs().to_string_lossy().into_owned(),
+        "-s".into(),
+        layout.conf().to_string_lossy().into_owned(),
+    ];
+    std::thread::spawn(move || serve(listener, argv));
+    let client_conf = dir.path().join("client.conf");
+    fs::write(&client_conf, "[global]\nclient min protocol = SMB2\n").unwrap();
+    let ok = format!("{}%{}", creds.user, creds.password);
+    let sign = ["--client-protection=sign"];
+    let share = |cmd: &str, user: &str| {
+        smbclient_share("FerrovisorTransfer", port, &client_conf, user, cmd, &sign)
+    };
+
+    // Lecture : liste du dépôt et téléchargement d'un fichier et d'un fichier de sous-dossier.
+    let cmd = format!(
+        "ls {id}\\*; get \"{id}\\note é.txt\" lu.txt; get {id}\\Dossier\\sous\\b.txt lu2.txt",
+        id = ticket.id
+    );
+    let (success, text) = share(&cmd, &ok);
+    assert!(success, "{text}");
+    assert!(text.contains("Dossier") && text.contains("note"), "{text}");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("lu.txt")).unwrap(),
+        "contenu\n"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("lu2.txt")).unwrap(),
+        "profond\n"
+    );
+
+    // Écriture, création de dossier, suppression et renommage : refusés, rien ne change.
+    let transfer = layout.transfer_dir();
+    let before: Vec<_> = fs::read_dir(&transfer)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    for cmd in [
+        format!("put lu.txt {}\\intrus.txt", ticket.id),
+        "put lu.txt racine.txt".to_string(),
+        "mkdir nouveau".to_string(),
+        format!("del \"{}\\note é.txt\"", ticket.id),
+        format!("rename {id}\\Dossier {id}\\Autre", id = ticket.id),
+    ] {
+        let (success, text) = share(&cmd, &ok);
+        assert!(
+            !success || text.contains("ACCESS_DENIED") || text.contains("NT_STATUS"),
+            "{cmd} : {text}"
+        );
+    }
+    let after: Vec<_> = fs::read_dir(&transfer)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert_eq!(before, after);
+    assert!(!transfer.join("racine.txt").exists() && !transfer.join("nouveau").exists());
+    assert!(!transfer.join(&ticket.id).join("intrus.txt").exists());
+    assert!(transfer.join(&ticket.id).join("note é.txt").is_file());
+    assert!(transfer.join(&ticket.id).join("Dossier").is_dir());
+
+    // Mauvais mot de passe : refusé.
+    let (success, text) = share("ls", &format!("{}%faux", creds.user));
+    assert!(!success && text.contains("LOGON_FAILURE"), "{text}");
+
+    // Invisible dans la liste des partages (browseable = no).
+    let out = Command::new(SMBCLIENT)
+        .args(["-L", "127.0.0.1", "-p", &port.to_string(), "-s"])
+        .arg(&client_conf)
+        .args(["-U", &ok])
+        .output()
+        .unwrap();
+    let listing = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{listing}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!listing.contains("FerrovisorTransfer"), "{listing}");
 }

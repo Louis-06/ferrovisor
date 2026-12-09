@@ -155,7 +155,9 @@ struct DisplayWindow: View {
             Color.black
             switch dm.phase {
             case .live(let display):
-                VMDisplayView(display: display, vmName: name, resizer: dm.resizer)
+                VMDisplayView(
+                    display: display, vmName: name, resizer: dm.resizer,
+                    agent: { [weak model] in model?.agents[name] })
             case .waiting(let reason):
                 waiting(reason)
             }

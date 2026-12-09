@@ -29,7 +29,7 @@ BAD=""
 while IFS= read -r dll; do
     [ -n "$dll" ] || continue
     case "$(echo "$dll" | tr '[:upper:]' '[:lower:]')" in
-        kernel32.dll|user32.dll|gdi32.dll|advapi32.dll|ntdll.dll|mpr.dll|userenv.dll|wtsapi32.dll|api-ms-win-*.dll) ;;
+        kernel32.dll|user32.dll|gdi32.dll|advapi32.dll|ntdll.dll|mpr.dll|userenv.dll|wtsapi32.dll|ole32.dll|oleaut32.dll|shell32.dll|combase.dll|api-ms-win-*.dll) ;;
         *) BAD="$BAD $dll" ;;
     esac
 done <<< "$DLLS"

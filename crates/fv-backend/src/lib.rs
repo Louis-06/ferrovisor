@@ -8,6 +8,7 @@ pub mod relay;
 pub mod sharing;
 mod tools;
 pub mod tools_media;
+pub mod transfer;
 mod unattend;
 
 pub use error::BackendError;

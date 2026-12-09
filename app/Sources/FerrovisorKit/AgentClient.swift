@@ -38,6 +38,7 @@ private final class Forwarder: AgentListener, @unchecked Sendable {
     let resolution: @Sendable (Bool, UInt32, UInt32, String) -> Void
     let scale: @Sendable (Bool, UInt32) -> Void
     let mount: @Sendable (Bool, String, String) -> Void
+    let drop: @Sendable (String, Bool, UInt32, String) -> Void
 
     init(
         connected: @escaping @Sendable (AgentInfo) -> Void,
@@ -45,7 +46,8 @@ private final class Forwarder: AgentListener, @unchecked Sendable {
         disconnected: @escaping @Sendable () -> Void,
         resolution: @escaping @Sendable (Bool, UInt32, UInt32, String) -> Void,
         scale: @escaping @Sendable (Bool, UInt32) -> Void,
-        mount: @escaping @Sendable (Bool, String, String) -> Void
+        mount: @escaping @Sendable (Bool, String, String) -> Void,
+        drop: @escaping @Sendable (String, Bool, UInt32, String) -> Void
     ) {
         self.connected = connected
         self.clipboard = clipboard
@@ -53,6 +55,7 @@ private final class Forwarder: AgentListener, @unchecked Sendable {
         self.resolution = resolution
         self.scale = scale
         self.mount = mount
+        self.drop = drop
     }
 
     func onConnected(info: AgentInfo) { connected(info) }
@@ -63,6 +66,9 @@ private final class Forwarder: AgentListener, @unchecked Sendable {
     }
     func onScaleResult(ok: Bool, percent: UInt32) { scale(ok, percent) }
     func onMountResult(ok: Bool, letter: String, message: String) { mount(ok, letter, message) }
+    func onDropResult(id: String, ok: Bool, effect: UInt32, message: String) {
+        drop(id, ok, effect, message)
+    }
 }
 
 /// Lien avec l'agent d'une VM (enveloppe de `AgentSession`). Les fermetures sont appelées depuis
@@ -79,11 +85,13 @@ public final class AgentClient: Sendable {
         onDisconnected: @escaping @Sendable () -> Void,
         onResolution: @escaping @Sendable (Bool, UInt32, UInt32, String) -> Void = { _, _, _, _ in },
         onScale: @escaping @Sendable (Bool, UInt32) -> Void = { _, _ in },
-        onMount: @escaping @Sendable (Bool, String, String) -> Void = { _, _, _ in }
+        onMount: @escaping @Sendable (Bool, String, String) -> Void = { _, _, _ in },
+        onDrop: @escaping @Sendable (String, Bool, UInt32, String) -> Void = { _, _, _, _ in }
     ) throws {
         let f = Forwarder(
             connected: onConnected, clipboard: onClipboard,
-            disconnected: onDisconnected, resolution: onResolution, scale: onScale, mount: onMount)
+            disconnected: onDisconnected, resolution: onResolution, scale: onScale, mount: onMount,
+            drop: onDrop)
         forwarder = f
         session = try AgentSession.open(vmName: vmName, listener: f)
     }
@@ -108,6 +116,23 @@ public final class AgentClient: Sendable {
 
     /// Demande le démontage du lecteur (« Z »).
     public func unmountShare(letter: String) throws { try session.unmountShare(letter: letter) }
+
+    /// Pourquoi un glisser-déposer est impossible (`nil` : possible) : agent absent, Samba absent,
+    /// VM à redémarrer.
+    public func dropUnavailableReason() -> String? { session.dropUnavailableReason() }
+
+    /// Clone les fichiers dans le partage de transfert (bloquant : hors du fil principal) et
+    /// renvoie le ticket à annoncer à l'agent avec `dropFiles`.
+    public func prepareDrop(urls: [URL]) throws -> DropTicket {
+        try session.prepareDrop(fileUrls: urls.map(DropFlow.rustURL))
+    }
+
+    /// Demande à l'agent de déposer les éléments du ticket au point `(x, y)` de l'écran Windows
+    /// (pixels). Le résultat arrive par `onDrop`.
+    public func dropFiles(_ ticket: DropTicket, x: Int, y: Int) throws {
+        try session.dropFiles(
+            id: ticket.id, x: Int32(clamping: x), y: Int32(clamping: y), paths: ticket.uncPaths)
+    }
 
     public func close() { session.close() }
 }

@@ -24,7 +24,7 @@ pub const VIRTIO_WIN_SHA256: &str =
 /// Taille attendue de l'ISO virtio-win, en octets.
 pub const VIRTIO_WIN_SIZE: u64 = 877_373_440;
 /// Version du générateur du média : à incrémenter quand le contenu produit change.
-pub const GENERATOR_VERSION: &str = "4";
+pub const GENERATOR_VERSION: &str = "5";
 /// Nom de l'agent invité (compilé par `scripts/build-guest.sh`).
 pub const AGENT_EXE_NAME: &str = "fv-agent.exe";
 
@@ -433,7 +433,8 @@ Installation
 3. Attendez le message final, puis redemarrez Windows.
 
 Installer.cmd installe aussi l'agent Ferrovisor (dossier agent\) : presse-papiers partage
-avec le Mac, resolution, dossier partage et arret propre de Windows. Il se compose d'un service
+avec le Mac, resolution, dossier partage, glisser-deposer de fichiers depuis le Finder et arret
+propre de Windows. Il se compose d'un service
 Windows (FerrovisorAgent, demarrage automatique, journal %ProgramData%\Ferrovisor\service.log) qui
 possede le canal avec le Mac, et d'un assistant lance par le service dans votre session (journal
 %LOCALAPPDATA%\Ferrovisor\agent.log). Pour le retirer, lancez Desinstaller-agent.cmd.
@@ -872,7 +873,7 @@ mod tests {
         );
         assert!(staging.join("Desinstaller-agent.cmd").is_file());
         let v = fs::read_to_string(staging.join("version.txt")).unwrap();
-        assert!(v.contains("generator=4") && v.contains("agent=oui") && v.contains("viogpu=non"));
+        assert!(v.contains("generator=5") && v.contains("agent=oui") && v.contains("viogpu=non"));
         // Sans agent : pas de dossier agent.
         let staging2 = d.path().join("stage2");
         fs::create_dir_all(&staging2).unwrap();
@@ -911,8 +912,8 @@ mod tests {
         assert!(!staging4.join("viogpu").exists());
         // Le marqueur change avec l'agent (régénération de l'ISO).
         let a = marker_content(Some(&exe));
-        assert!(a.starts_with("4\nagent=") && !a.contains("none"));
-        assert_eq!(marker_content(None), "4\nagent=none\n");
+        assert!(a.starts_with("5\nagent=") && !a.contains("none"));
+        assert_eq!(marker_content(None), "5\nagent=none\n");
         fs::write(&exe, b"MZ-autre").unwrap();
         assert_ne!(marker_content(Some(&exe)), a);
     }

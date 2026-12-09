@@ -483,10 +483,11 @@ impl QemuBackend {
         Ok(())
     }
 
-    /// Prépare le dossier partagé (smb.conf, mot de passe, compte Samba). Toute indisponibilité
-    /// (Samba absent, dossier disparu…) est journalisée et la VM démarre sans partage.
+    /// Prépare le partage Samba (smb.conf, mot de passe, compte Samba) : le dossier partagé par
+    /// l'utilisateur s'il y en a un et, toujours, le partage de transfert du glisser-déposer.
+    /// Toute indisponibilité (Samba absent, dossier disparu…) est journalisée et la VM démarre
+    /// sans partage ; un dossier partagé invalide ne prive pas du transfert.
     fn prepare_share(bundle: &VmBundle, config: &VmConfig) -> Option<ShareLaunch> {
-        let folder = config.sharing.folder()?;
         if config.os != GuestOs::Windows11Arm {
             return None;
         }
@@ -494,10 +495,21 @@ impl QemuBackend {
             warn!("{}", sharing::SAMBA_MISSING);
             return None;
         };
+        let folder = config.sharing.folder();
         match sharing::prepare(bundle, folder, &tools) {
+            Ok((launch, _)) => return Some(launch),
+            Err(e) if folder.is_some() => {
+                warn!("dossier partagé indisponible : {e}");
+            }
+            Err(e) => {
+                warn!("partage de transfert indisponible : {e}");
+                return None;
+            }
+        }
+        match sharing::prepare(bundle, None, &tools) {
             Ok((launch, _)) => Some(launch),
             Err(e) => {
-                warn!("dossier partagé indisponible : {e}");
+                warn!("partage de transfert indisponible : {e}");
                 None
             }
         }
@@ -602,6 +614,8 @@ impl Backend for QemuBackend {
         Self::check_socket_paths(bundle, &config)?;
         self.prepare(bundle)?;
         Self::clean_run_dir(bundle);
+        // Dépôts de glisser-déposer oubliés (> 24 h).
+        crate::transfer::cleanup_bundle(bundle);
 
         // 1. swtpm
         let mut swtpm_cmd = Command::new(&tools.swtpm);
@@ -775,6 +789,7 @@ impl Backend for QemuBackend {
         // Le relais s'arrête seul quand QEMU disparaît ; on s'en assure.
         Self::kill_relay(bundle);
         Self::clean_run_dir(bundle);
+        crate::transfer::cleanup_bundle(bundle);
         Ok(())
     }
 
@@ -907,8 +922,8 @@ impl Backend for QemuBackend {
         }
         Self::check_socket_paths(bundle, &config)?;
         // Simulation : n'écrit rien (pas de smb.conf ni de compte Samba).
-        let share = match (config.sharing.folder(), SambaTools::locate()) {
-            (Some(_), Some(t)) if config.os == GuestOs::Windows11Arm => Some(ShareLaunch {
+        let share = match SambaTools::locate() {
+            Some(t) if config.os == GuestOs::Windows11Arm => Some(ShareLaunch {
                 smbd_command: sharing::smbd_command(&t, &ShareLayout::new(bundle)),
             }),
             _ => None,

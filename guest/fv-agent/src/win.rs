@@ -742,6 +742,14 @@ fn handle_line(line: &str) {
             label,
         }) => crate::share::spawn_mount(unc, user, password, letter, label),
         Ok(HostMessage::UnmountShare { letter }) => crate::share::spawn_unmount(letter),
+        Ok(HostMessage::MountTransfer {
+            unc,
+            user,
+            password,
+        }) => crate::share::spawn_mount_transfer(unc, user, password),
+        Ok(HostMessage::DropFiles { id, x, y, paths }) => {
+            crate::dragdrop::queue_drop(id, x, y, paths)
+        }
         Ok(HostMessage::Diagnose) => spawn_diagnose(),
         Err(e) => log("WARN", &format!("message du service ignoré : {e}")),
     }

@@ -69,6 +69,8 @@ Hors des bundles, `~/Library/Application Support/Ferrovisor/` (ou `$FV_HOME`) co
   LocalSystem le possède ; un assistant non élevé dans la session de l'utilisateur fait tout ce
   qui exige la session (presse-papiers, résolution, échelle, montage SMB visible dans l'Explorateur).
 - Détails, constats et procédure de mise à jour : `docs/phase-3b.md`.
+- Glisser-déposer Mac → Windows (partage de transfert Samba + `DoDragDrop` dans l'assistant) :
+  `docs/phase-4a.md`.
 
 ## Roadmap
 

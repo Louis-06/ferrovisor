@@ -82,6 +82,18 @@ pub fn route_host_message(msg: &HostMessage, assistant: bool) -> Vec<Action> {
                 message: ABSENT.into(),
             })]
         }
+        HostMessage::MountTransfer { .. } => {
+            vec![Action::Reply(GuestMessage::TransferResult {
+                ok: false,
+                message: ABSENT.into(),
+            })]
+        }
+        HostMessage::DropFiles { id, .. } => vec![Action::Reply(GuestMessage::DropResult {
+            id: id.clone(),
+            ok: false,
+            effect: 0,
+            message: ABSENT.into(),
+        })],
     }
 }
 
@@ -382,6 +394,132 @@ pub fn wnet_error_text(code: u32) -> String {
         _ => "erreur réseau",
     };
     format!("{text} (code {code})")
+}
+
+// ---------------------------------------------------------------------------------------------
+// Glisser-déposer Mac → Windows (phase 4a).
+
+/// Taille de l'en-tête `DROPFILES` (offset de la liste de fichiers).
+pub const DROPFILES_HEADER_LEN: usize = 20;
+/// Délai maximal d'un glisser-déposer simulé avant abandon.
+pub const DRAG_TIMEOUT: Duration = Duration::from_secs(12);
+
+/// Liste « multi-chaînes » UTF-16 : chaque chemin terminé par NUL, puis un NUL final (format de
+/// `CF_HDROP` après l'en-tête et du paramètre `pFrom` de `SHFileOperationW`).
+pub fn utf16_multi_sz(paths: &[String]) -> Vec<u16> {
+    let mut out = Vec::new();
+    for p in paths {
+        out.extend(p.encode_utf16());
+        out.push(0);
+    }
+    out.push(0);
+    out
+}
+
+/// Contenu d'un `CF_HDROP` : structure `DROPFILES` (20 octets : `pFiles` = 20, `pt` = (0, 0),
+/// `fNC` = 0, `fWide` = 1) suivie de la liste UTF-16 de [`utf16_multi_sz`].
+pub fn build_dropfiles(paths: &[String]) -> Vec<u8> {
+    let list = utf16_multi_sz(paths);
+    let mut out = Vec::with_capacity(DROPFILES_HEADER_LEN + list.len() * 2);
+    out.extend_from_slice(&(DROPFILES_HEADER_LEN as u32).to_le_bytes()); // pFiles
+    out.extend_from_slice(&0i32.to_le_bytes()); // pt.x
+    out.extend_from_slice(&0i32.to_le_bytes()); // pt.y
+    out.extend_from_slice(&0u32.to_le_bytes()); // fNC
+    out.extend_from_slice(&1u32.to_le_bytes()); // fWide
+    for c in list {
+        out.extend_from_slice(&c.to_le_bytes());
+    }
+    out
+}
+
+/// Vérifie qu'un `DropFiles` ne désigne que des éléments du dépôt `id` du partage de transfert
+/// `unc` (`\\10.0.2.4\FerrovisorTransfer`) : jamais un chemin hors de ce dossier.
+pub fn validate_drop_paths(unc: &str, id: &str, paths: &[String]) -> Result<(), String> {
+    if id.is_empty() || id.len() > 64 || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err(format!("identifiant de dépôt invalide : « {id} »"));
+    }
+    if paths.is_empty() {
+        return Err("aucun fichier à déposer".into());
+    }
+    let prefix = format!(r"{}\{id}\", unc.trim_end_matches('\\'));
+    for p in paths {
+        let Some(head) = p.get(..prefix.len()) else {
+            return Err(format!("chemin hors du dépôt : « {p} »"));
+        };
+        if !head.eq_ignore_ascii_case(&prefix) {
+            return Err(format!("chemin hors du dépôt : « {p} »"));
+        }
+        let rest = &p[prefix.len()..];
+        let bad = rest.is_empty()
+            || rest.contains('/')
+            || rest.chars().any(char::is_control)
+            || rest
+                .split('\\')
+                .any(|c| c.is_empty() || c == "." || c == "..");
+        if bad {
+            return Err(format!("chemin refusé : « {p} »"));
+        }
+    }
+    Ok(())
+}
+
+/// Coordonnées « absolues » de `SendInput` (0..=65535) du pixel `(x, y)` pour un bureau virtuel
+/// d'origine `(vx, vy)` et de taille `vw`×`vh` ; l'arrondi par excès garantit que Windows
+/// retombe sur le pixel demandé.
+pub fn absolute_mouse_coords(x: i32, y: i32, vx: i32, vy: i32, vw: i32, vh: i32) -> (i32, i32) {
+    let conv = |p: i32, origin: i32, size: i32| -> i32 {
+        let size = i64::from(size.max(1));
+        let rel = i64::from(p - origin).clamp(0, size - 1);
+        ((rel * 65536 + size - 1) / size).clamp(0, 65535) as i32
+    };
+    (conv(x, vx, vw), conv(y, vy, vh))
+}
+
+/// Étape du glisser simulé.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DragStep {
+    /// Déplacer le pointeur (pixels de l'écran).
+    MoveTo(i32, i32),
+    /// Relâcher le bouton gauche.
+    ButtonUp,
+}
+
+/// Scénario injecté pendant `DoDragDrop` : `(attente avant l'étape en ms, étape)`. Un petit
+/// déplacement aller-retour (2 px) amorce `DragEnter`/`DragOver` sur la cible, puis le bouton
+/// est relâché au point exact du dépôt.
+pub fn drag_script(x: i32, y: i32) -> [(u64, DragStep); 3] {
+    [
+        (80, DragStep::MoveTo(x + 2, y)),
+        (60, DragStep::MoveTo(x, y)),
+        (120, DragStep::ButtonUp),
+    ]
+}
+
+/// Issue d'un `DoDragDrop`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DragOutcome {
+    /// La cible a accepté le dépôt avec cet effet.
+    Accepted(u32),
+    /// La cible a refusé (effet nul) : repli sur le Bureau.
+    Refused,
+    /// Glisser annulé (Échap, délai dépassé) : repli sur le Bureau.
+    Cancelled,
+    /// Échec de l'appel : code `HRESULT`.
+    Failed(i32),
+}
+
+/// `HRESULT` de `DRAGDROP_S_DROP` et `DRAGDROP_S_CANCEL`.
+pub const DRAGDROP_S_DROP: i32 = 0x0004_0100;
+pub const DRAGDROP_S_CANCEL: i32 = 0x0004_0101;
+
+/// Interprète le `HRESULT` et l'effet rendus par `DoDragDrop`.
+pub fn classify_drag(hresult: i32, effect: u32) -> DragOutcome {
+    match hresult {
+        DRAGDROP_S_DROP if effect != 0 => DragOutcome::Accepted(effect),
+        DRAGDROP_S_DROP => DragOutcome::Refused,
+        DRAGDROP_S_CANCEL => DragOutcome::Cancelled,
+        h => DragOutcome::Failed(h),
+    }
 }
 
 #[cfg(test)]
@@ -712,5 +850,118 @@ mod tests {
         assert!(!needs_rotation(100, 10, 1024));
         assert!(needs_rotation(1020, 10, 1024));
         assert!(!needs_rotation(1014, 10, 1024));
+    }
+
+    #[test]
+    fn routage_transfert_et_depot_sans_assistant() {
+        let t = HostMessage::MountTransfer {
+            unc: r"\\10.0.2.4\FerrovisorTransfer".into(),
+            user: "u".into(),
+            password: fv_agent_proto::Secret::new("p"),
+        };
+        let d = HostMessage::DropFiles {
+            id: "ab12".into(),
+            x: 1,
+            y: 2,
+            paths: vec![r"\\h\s\ab12\f".into()],
+        };
+        assert_eq!(route_host_message(&t, true), vec![Action::Forward]);
+        assert_eq!(route_host_message(&d, true), vec![Action::Forward]);
+        match &route_host_message(&t, false)[..] {
+            [Action::Reply(GuestMessage::TransferResult { ok: false, message })] => {
+                assert!(message.contains("assistant"))
+            }
+            autre => panic!("{autre:?}"),
+        }
+        match &route_host_message(&d, false)[..] {
+            [Action::Reply(GuestMessage::DropResult {
+                id,
+                ok: false,
+                effect: 0,
+                message,
+            })] => assert!(id == "ab12" && message.contains("assistant")),
+            autre => panic!("{autre:?}"),
+        }
+    }
+
+    #[test]
+    fn structure_dropfiles_octets_exacts() {
+        let b = build_dropfiles(&["A".into(), "é\u{1F600}".into()]);
+        // En-tête : pFiles = 20, pt = (0, 0), fNC = 0, fWide = 1.
+        assert_eq!(
+            &b[..20],
+            &[20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0]
+        );
+        // « A\0 », « é » (U+00E9), paire de substitution U+D83D U+DE00, NUL, NUL final.
+        assert_eq!(
+            &b[20..],
+            &[0x41, 0, 0, 0, 0xE9, 0, 0x3D, 0xD8, 0x00, 0xDE, 0, 0, 0, 0]
+        );
+        // Liste vide : un seul NUL après l'en-tête... plus le NUL final.
+        assert_eq!(build_dropfiles(&[]).len(), 22);
+        assert_eq!(utf16_multi_sz(&["x".into()]), vec![0x78, 0, 0]);
+    }
+
+    #[test]
+    fn chemins_de_depot_valides() {
+        let unc = r"\\10.0.2.4\FerrovisorTransfer";
+        let ok = |p: &str| validate_drop_paths(unc, "ab12", &[p.to_string()]).is_ok();
+        assert!(ok(r"\\10.0.2.4\FerrovisorTransfer\ab12\photo.jpg"));
+        assert!(ok(r"\\10.0.2.4\ferrovisortransfer\ab12\dossier é"));
+        assert!(!ok(r"\\10.0.2.4\FerrovisorTransfer\autre\photo.jpg"));
+        assert!(!ok(r"\\10.0.2.4\FerrovisorTransfer\ab12\"));
+        assert!(!ok(r"\\10.0.2.4\FerrovisorTransfer\ab12\..\x"));
+        assert!(!ok(r"\\10.0.2.4\FerrovisorTransfer\ab12\a\\b"));
+        assert!(!ok(r"\\10.0.2.4\FerrovisorTransfer\ab12\a/b"));
+        assert!(!ok(r"C:\Windows\system32"));
+        assert!(!ok(r"\\evil\FerrovisorTransfer\ab12\x"));
+        assert!(!ok("é"));
+        assert!(
+            validate_drop_paths(unc, "", &[r"\\10.0.2.4\FerrovisorTransfer\\x".into()]).is_err()
+        );
+        assert!(validate_drop_paths(unc, "a/b", &[]).is_err());
+        assert!(validate_drop_paths(unc, "ab12", &[]).is_err());
+    }
+
+    #[test]
+    fn coordonnees_absolues_de_sendinput() {
+        // Écran 1920×1080 : le pixel (0,0) → 0 ; le dernier pixel retombe sur lui-même.
+        assert_eq!(absolute_mouse_coords(0, 0, 0, 0, 1920, 1080), (0, 0));
+        for (px, w) in [(0, 1920), (1, 1920), (959, 1920), (1919, 1920), (777, 3840)] {
+            let (nx, _) = absolute_mouse_coords(px, 0, 0, 0, w, 1080);
+            assert!((0..=65535).contains(&nx));
+            assert_eq!(
+                i64::from(nx) * i64::from(w) / 65536,
+                i64::from(px),
+                "{px}/{w}"
+            );
+        }
+        // Bureau virtuel à origine négative (deuxième écran à gauche).
+        let (nx, _) = absolute_mouse_coords(-1920, 0, -1920, 0, 3840, 1080);
+        assert_eq!(nx, 0);
+        // Hors écran : borné.
+        let (nx, ny) = absolute_mouse_coords(99999, -5, 0, 0, 1920, 1080);
+        assert!(nx <= 65535 && ny == 0);
+    }
+
+    #[test]
+    fn scenario_de_glisser() {
+        let s = drag_script(100, 200);
+        assert_eq!(s[0], (80, DragStep::MoveTo(102, 200)));
+        assert_eq!(s[1].1, DragStep::MoveTo(100, 200));
+        assert_eq!(s[2].1, DragStep::ButtonUp);
+        // Le bouton est relâché au point exact et le total reste court.
+        assert!(s.iter().map(|(d, _)| d).sum::<u64>() < 500);
+    }
+
+    #[test]
+    fn issue_du_glisser() {
+        assert_eq!(classify_drag(DRAGDROP_S_DROP, 1), DragOutcome::Accepted(1));
+        assert_eq!(classify_drag(DRAGDROP_S_DROP, 0), DragOutcome::Refused);
+        assert_eq!(classify_drag(DRAGDROP_S_CANCEL, 1), DragOutcome::Cancelled);
+        assert_eq!(
+            classify_drag(-2147467259, 0),
+            DragOutcome::Failed(-2147467259)
+        );
     }
 }

@@ -32,6 +32,123 @@ const RETRY_DELAY: Duration = Duration::from_secs(2);
 /// Un seul montage ou démontage à la fois.
 static BUSY: Mutex<()> = Mutex::new(());
 
+/// Partage « transfert » de l'hôte (glisser-déposer, phase 4a) : connexion SMB sans lettre de
+/// lecteur, identifiants conservés pour la rétablir si elle tombe (jamais journalisés).
+struct TransferTarget {
+    unc: String,
+    user: String,
+    password: Secret,
+}
+
+static TRANSFER: Mutex<Option<TransferTarget>> = Mutex::new(None);
+
+/// Chemin UNC du partage de transfert, une fois `MountTransfer` reçu.
+pub fn transfer_unc() -> Option<String> {
+    TRANSFER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|t| t.unc.clone())
+}
+
+/// Lance la connexion au partage de transfert dans un fil (voir `spawn_mount`).
+pub fn spawn_mount_transfer(unc: String, user: String, password: Secret) {
+    log(
+        "INFO",
+        &format!("transfert demandé : {unc} (utilisateur {user})"),
+    );
+    if parse_unc(&unc).is_none() {
+        let message = format!("chemin réseau invalide : « {unc} »");
+        log("WARN", &message);
+        send(GuestMessage::TransferResult { ok: false, message });
+        return;
+    }
+    *TRANSFER.lock().unwrap_or_else(|e| e.into_inner()) = Some(TransferTarget {
+        unc,
+        user,
+        password,
+    });
+    let spawned = std::thread::Builder::new()
+        .name("fv-transfer".into())
+        .spawn(|| {
+            let _g = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+            let (ok, message) = match connect_transfer() {
+                Ok(m) => (true, m),
+                Err(m) => (false, m),
+            };
+            log(
+                if ok { "INFO" } else { "WARN" },
+                &format!("transfert : {message}"),
+            );
+            send(GuestMessage::TransferResult { ok, message });
+        });
+    if let Err(e) = spawned {
+        log("ERROR", &format!("fil de transfert impossible : {e}"));
+    }
+}
+
+/// Vérifie que `probe` (un chemin du partage de transfert) est joignable ; sinon rétablit la
+/// connexion avec les identifiants mémorisés. À appeler hors du fil de lecture.
+pub fn ensure_transfer(probe: &str) -> Result<(), String> {
+    let _g = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+    if accessible_path(probe) {
+        return Ok(());
+    }
+    connect_transfer()?;
+    if accessible_path(probe) {
+        Ok(())
+    } else {
+        Err("dépôt introuvable dans le partage de transfert (nettoyé par l'hôte ?)".into())
+    }
+}
+
+fn accessible_path(path: &str) -> bool {
+    let w = wide(path);
+    // SAFETY: chaîne terminée par NUL.
+    unsafe { GetFileAttributesW(w.as_ptr()) != INVALID_FILE_ATTRIBUTES }
+}
+
+/// Connexion sans lettre (`lpLocalName` nul) au partage mémorisé. Idempotente : Windows rend
+/// succès si la connexion existe déjà. Appelé avec `BUSY` tenu.
+fn connect_transfer() -> Result<String, String> {
+    let (unc, user, password) = {
+        let g = TRANSFER.lock().unwrap_or_else(|e| e.into_inner());
+        let t = g.as_ref().ok_or("partage de transfert non configuré")?;
+        (t.unc.clone(), t.user.clone(), t.password.clone())
+    };
+    let remote = wide(&unc);
+    let mut wuser = wide(&user);
+    let mut wpass = wide(password.expose());
+    let mut result = Err(String::new());
+    for attempt in 1..=ATTEMPTS {
+        let mut nr: NETRESOURCEW = unsafe { std::mem::zeroed() };
+        nr.dwType = RESOURCETYPE_DISK;
+        nr.lpRemoteName = remote.as_ptr().cast_mut();
+        // SAFETY: structure et chaînes (terminées par NUL) valides pendant l'appel ; pas de
+        // lettre de lecteur, pas de CONNECT_UPDATE_PROFILE.
+        let rc = unsafe { WNetAddConnection2W(&nr, wpass.as_ptr(), wuser.as_ptr(), 0) };
+        if rc == NO_ERROR {
+            result = Ok(format!("connecté à {unc}"));
+            break;
+        }
+        log(
+            "INFO",
+            &format!(
+                "WNetAddConnection2W (transfert) : code {rc} (essai {attempt}/{ATTEMPTS}) : {}",
+                wnet_error_text(rc)
+            ),
+        );
+        result = Err(wnet_error_text(rc));
+        if matches!(rc, 5 | 85 | 86 | 1219 | 1326) || attempt == ATTEMPTS {
+            break;
+        }
+        std::thread::sleep(RETRY_DELAY);
+    }
+    wpass.iter_mut().for_each(|c| *c = 0);
+    wuser.iter_mut().for_each(|c| *c = 0);
+    result
+}
+
 /// Lance le montage dans un fil (l'ouverture de session SMB peut durer des secondes : on ne
 /// bloque pas la lecture du canal de l'hôte).
 pub fn spawn_mount(unc: String, user: String, password: Secret, letter: String, label: String) {

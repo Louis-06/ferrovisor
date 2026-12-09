@@ -74,6 +74,23 @@ pub enum HostMessage {
     UnmountShare {
         letter: String,
     },
+    /// Connecte (sans lettre de lecteur) le partage « transfert » de l'hôte : `unc` est
+    /// `\\10.0.2.4\FerrovisorTransfer`. Idempotent, renvoyé à chaque `Hello`. Réponse :
+    /// `TransferResult`.
+    MountTransfer {
+        unc: String,
+        user: String,
+        password: Secret,
+    },
+    /// Glisser-déposer Mac → Windows (phase 4a) : dépose les éléments `paths` (chemins UNC
+    /// complets `\\10.0.2.4\FerrovisorTransfer\<id>\<nom>`) à l'endroit `(x, y)` de l'écran
+    /// Windows (pixels), comme un vrai glisser-déposer. Réponse : `DropResult` portant le même `id`.
+    DropFiles {
+        id: String,
+        x: i32,
+        y: i32,
+        paths: Vec<String>,
+    },
 }
 
 /// Niveau d'un message de journal de l'agent.
@@ -126,6 +143,20 @@ pub enum GuestMessage {
     MountResult {
         ok: bool,
         letter: String,
+        message: String,
+    },
+    /// Réponse à `MountTransfer`.
+    TransferResult {
+        ok: bool,
+        message: String,
+    },
+    /// Réponse à `DropFiles`. `effect` : effet de dépôt rendu par la cible (1 = copie, 0 =
+    /// aucun). `ok && effect == 0` : la cible a refusé et les éléments ont été copiés sur le
+    /// Bureau de l'utilisateur (repli, voir `message`). `!ok` : rien n'a été déposé.
+    DropResult {
+        id: String,
+        ok: bool,
+        effect: u32,
         message: String,
     },
 }
@@ -283,6 +314,58 @@ mod tests {
             label: "Mac".into(),
         });
         aller_retour(HostMessage::UnmountShare { letter: "Z".into() });
+        aller_retour(HostMessage::MountTransfer {
+            unc: r"\\10.0.2.4\FerrovisorTransfer".into(),
+            user: "louis".into(),
+            password: Secret::new("Ab3\"é"),
+        });
+        aller_retour(HostMessage::DropFiles {
+            id: "0123456789abcdef".into(),
+            x: -5,
+            y: 1080,
+            paths: vec![
+                r"\\10.0.2.4\FerrovisorTransfer\0123456789abcdef\é a.txt".into(),
+                r"\\10.0.2.4\FerrovisorTransfer\0123456789abcdef\Dossier".into(),
+            ],
+        });
+    }
+
+    #[test]
+    fn transfert_masque_le_mot_de_passe() {
+        let m = HostMessage::MountTransfer {
+            unc: r"\\10.0.2.4\FerrovisorTransfer".into(),
+            user: "louis".into(),
+            password: Secret::new("SuperSecret123"),
+        };
+        let d = format!("{m:?} {:#?}", m);
+        assert!(!d.contains("SuperSecret123"), "{d}");
+        assert!(encode(&m).unwrap().contains("SuperSecret123"));
+    }
+
+    #[test]
+    fn format_filaire_du_depot() {
+        let m = HostMessage::DropFiles {
+            id: "ab".into(),
+            x: 10,
+            y: 20,
+            paths: vec![r"\\h\s\ab\f".into()],
+        };
+        assert_eq!(
+            encode(&m).unwrap(),
+            "{\"id\":\"ab\",\"paths\":[\"\\\\\\\\h\\\\s\\\\ab\\\\f\"],\"type\":\"drop_files\",\"v\":1,\"x\":10,\"y\":20}\n"
+        );
+        let r: GuestMessage =
+            decode(r#"{"v":1,"type":"drop_result","id":"ab","ok":true,"effect":1,"message":""}"#)
+                .unwrap();
+        assert_eq!(
+            r,
+            GuestMessage::DropResult {
+                id: "ab".into(),
+                ok: true,
+                effect: 1,
+                message: String::new()
+            }
+        );
     }
 
     #[test]
@@ -334,6 +417,16 @@ mod tests {
             ok: true,
             letter: "Z".into(),
             message: "Monté".into(),
+        });
+        aller_retour(GuestMessage::TransferResult {
+            ok: false,
+            message: "refusé".into(),
+        });
+        aller_retour(GuestMessage::DropResult {
+            id: "0123456789abcdef".into(),
+            ok: true,
+            effect: 0,
+            message: "repli : copié sur le Bureau".into(),
         });
     }
 

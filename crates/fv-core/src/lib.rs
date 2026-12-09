@@ -446,7 +446,7 @@ impl Manager {
             // Valide aussi le chemin (caractères refusés) avant de persister.
             fv_backend::sharing::write_conf(
                 &bundle,
-                &folder,
+                Some(&folder),
                 &fv_backend::sharing::current_user()?,
             )?;
         }
@@ -464,6 +464,18 @@ impl Manager {
         if !config.sharing.folders.is_empty() {
             config.sharing.folders.clear();
             bundle.save(&config)?;
+        }
+        // Le `smb.conf` ne doit plus exposer l'ancien dossier (smbd le relit à chaque connexion) ;
+        // le partage de transfert reste.
+        if fv_backend::sharing::SambaTools::locate().is_some() {
+            match fv_backend::sharing::current_user() {
+                Ok(user) => {
+                    if let Err(e) = fv_backend::sharing::write_conf(&bundle, None, &user) {
+                        tracing::warn!("smb.conf non régénéré : {e}");
+                    }
+                }
+                Err(e) => tracing::warn!("smb.conf non régénéré : {e}"),
+            }
         }
         self.share_change(bundle, false)
     }

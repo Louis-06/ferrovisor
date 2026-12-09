@@ -24,6 +24,8 @@ final class AgentModel {
     /// Dernier résultat de montage du dossier partagé signalé par l'agent.
     private(set) var mount: MountStatus?
 
+    /// Glisser-déposers en attente de l'accusé de l'agent, par identifiant de dépôt.
+    @ObservationIgnored private var pendingDrops: [String: CheckedContinuation<DropOutcome, Never>] = [:]
     @ObservationIgnored private var client: AgentClient?
     @ObservationIgnored private var poller: Task<Void, Never>?
     @ObservationIgnored private var sync: ClipboardSyncState
@@ -68,6 +70,7 @@ final class AgentModel {
                         self?.info = nil
                         self?.sentScale = nil
                         self?.mount = nil
+                        self?.failPendingDrops("l'agent Windows s'est déconnecté")
                     }
                 },
                 onResolution: { [weak self] ok, _, _, _ in
@@ -81,6 +84,12 @@ final class AgentModel {
                 onMount: { [weak self] ok, letter, message in
                     Task { @MainActor in
                         self?.mount = MountStatus(ok: ok, letter: letter, message: message)
+                    }
+                },
+                onDrop: { [weak self] id, ok, effect, message in
+                    Task { @MainActor in
+                        self?.finishDrop(
+                            id, DropOutcome.from(ok: ok, effect: effect, message: message))
                     }
                 })
         } catch {
@@ -144,6 +153,48 @@ final class AgentModel {
         try? client.unmountShare(letter: letter)
     }
 
+    // MARK: Glisser-déposer Mac → Windows
+
+    /// Pourquoi le glisser-déposer est impossible (`nil` : possible).
+    var dropUnavailableReason: String? {
+        DropFlow.refusal(agentConnected: isConnected, reason: client?.dropUnavailableReason())
+    }
+
+    /// Dépose `urls` (fichiers et dossiers du Finder) au point `(x, y)` de l'écran Windows
+    /// (pixels du framebuffer) : clonage dans le partage de transfert hors du fil principal, puis
+    /// attente de l'accusé de l'agent (90 s au plus).
+    func dropFiles(urls: [URL], x: Int, y: Int) async -> DropOutcome {
+        guard isConnected, let client else { return .failed("l'agent Windows n'est pas connecté") }
+        let ticket: DropTicket
+        do {
+            ticket = try await Task.detached { try client.prepareDrop(urls: urls) }.value
+        } catch {
+            return .failed(message(for: error))
+        }
+        return await withCheckedContinuation { continuation in
+            pendingDrops[ticket.id] = continuation
+            do {
+                try client.dropFiles(ticket, x: x, y: y)
+            } catch {
+                finishDrop(ticket.id, .failed(message(for: error)))
+                return
+            }
+            let id = ticket.id
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(90))
+                self?.finishDrop(id, .failed("Windows n'a pas répondu"))
+            }
+        }
+    }
+
+    private func finishDrop(_ id: String, _ outcome: DropOutcome) {
+        pendingDrops.removeValue(forKey: id)?.resume(returning: outcome)
+    }
+
+    private func failPendingDrops(_ reason: String) {
+        for id in Array(pendingDrops.keys) { finishDrop(id, .failed(reason)) }
+    }
+
     /// Mac → Windows : envoie le texte copié sur le Mac s'il ne vient pas de Windows.
     private func pollPasteboard() {
         let pb = NSPasteboard.general
@@ -181,5 +232,6 @@ final class AgentModel {
         client?.close()
         client = nil
         info = nil
+        failPendingDrops("l'agent Windows est arrêté")
     }
 }

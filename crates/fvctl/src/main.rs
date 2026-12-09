@@ -136,6 +136,17 @@ enum AgentCommand {
     Resolution { width: u32, height: u32 },
     /// Demande une échelle d'affichage Windows (100, 125, 150, 175, 200…) et affiche le résultat
     Scale { percent: u32 },
+    /// Glisser-déposer Mac → Windows (test) : clone les fichiers dans le partage de transfert
+    /// puis les dépose au point (x, y) de l'écran Windows, en pixels
+    Drop {
+        #[arg(allow_hyphen_values = true)]
+        x: i32,
+        #[arg(allow_hyphen_values = true)]
+        y: i32,
+        /// Fichiers ou dossiers du Mac (chemins ou URL file://)
+        #[arg(required = true)]
+        files: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -229,6 +240,8 @@ fn confirm(name: &str) -> Result<bool, String> {
 const AGENT_WAIT: Duration = Duration::from_secs(4);
 /// Délai d'attente des commandes lentes de l'agent (diagnostic, changement de résolution).
 const AGENT_SLOW_WAIT: Duration = Duration::from_secs(20);
+/// Délai d'attente d'un glisser-déposer (le glisser simulé dure < 1 s, mais le repli copie).
+const AGENT_DROP_WAIT: Duration = Duration::from_secs(60);
 
 /// Message affiché quand le relais de la VM est joignable mais que l'agent reste muet.
 const AGENT_MUTE_HINT: &str = "L'agent ne répond pas. Le relais de la VM est joignable (plusieurs \
@@ -371,7 +384,10 @@ fn run_agent(
             ),
             Err(e) => report(false, json!({ "error": e.to_string() }), e.to_string()),
         },
-        AgentCommand::Diag | AgentCommand::Resolution { .. } | AgentCommand::Scale { .. }
+        AgentCommand::Diag
+        | AgentCommand::Resolution { .. }
+        | AgentCommand::Scale { .. }
+        | AgentCommand::Drop { .. }
             if !wait_for(|| link.agent_info().is_some()) =>
         {
             report(
@@ -463,6 +479,63 @@ fn run_agent(
                 ),
             }
         }
+        AgentCommand::Drop { x, y, files } => {
+            let inputs: Vec<String> = files
+                .iter()
+                .map(|f| {
+                    if f.starts_with("file://") {
+                        f.clone()
+                    } else {
+                        std::fs::canonicalize(f)
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_else(|_| f.clone())
+                    }
+                })
+                .collect();
+            let ticket = match link.prepare_drop(&inputs) {
+                Ok(t) => t,
+                Err(e) => return report(false, json!({ "error": e.to_string() }), e.to_string()),
+            };
+            if let Err(e) = link.drop_files(&ticket.id, x, y, ticket.unc_paths.clone()) {
+                return report(false, json!({ "error": e.to_string() }), e.to_string());
+            }
+            let id = ticket.id.clone();
+            let got = wait_event(&events, AGENT_DROP_WAIT, |e| match e {
+                AgentEvent::DropResult {
+                    id: got,
+                    ok,
+                    effect,
+                    message,
+                } if *got == id => Some((*ok, *effect, message.clone())),
+                _ => None,
+            });
+            match got {
+                Some((ok, effect, message)) => report(
+                    ok,
+                    json!({ "id": id, "ok": ok, "effect": effect, "message": message,
+                            "paths": ticket.unc_paths }),
+                    format!(
+                        "{} (effet {effect}) : {message}",
+                        if ok && effect == 0 {
+                            "Repli sur le Bureau"
+                        } else if ok {
+                            "Déposé"
+                        } else {
+                            "Échec"
+                        }
+                    ),
+                ),
+                None => report(
+                    false,
+                    json!({ "id": id, "ok": null }),
+                    format!(
+                        "Pas de DropResult de l'agent dans les {} s (agent trop ancien ? \
+                         Réinstallez-le depuis le média des outils).",
+                        AGENT_DROP_WAIT.as_secs()
+                    ),
+                ),
+            }
+        }
         AgentCommand::Watch => {
             eprintln!("Écoute des événements de l'agent (Ctrl-C pour quitter)...");
             loop {
@@ -545,6 +618,7 @@ fn run_share(
                     "drive_letter": st.drive_letter.to_string(),
                     "running": st.running,
                     "forwarded": st.forwarded,
+                    "transfer_available": st.running && st.forwarded,
                     "mount": mount.as_ref().map(|m| json!({
                         "ok": m.ok, "letter": m.letter, "message": m.message,
                     })),
@@ -554,6 +628,18 @@ fn run_share(
                 println!("Samba installé : {}", yn(st.samba_installed));
                 if !st.samba_installed {
                     println!("  {}", fv_core::SAMBA_MISSING);
+                }
+                if st.running {
+                    println!(
+                        "Glisser-déposer (partage de transfert) : {}",
+                        if st.forwarded {
+                            "disponible"
+                        } else if st.samba_installed {
+                            "indisponible (redémarrez la VM)"
+                        } else {
+                            "indisponible (Samba absent)"
+                        }
+                    );
                 }
                 match &st.folder {
                     None => println!("Dossier partagé : aucun"),

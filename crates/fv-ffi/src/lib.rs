@@ -12,7 +12,7 @@ use fv_core::{CoreError, CreateRequest, Manager, VmInfo as CoreInfo};
 
 mod agent;
 mod display;
-pub use agent::{AgentInfo, AgentListener, AgentSession};
+pub use agent::{AgentInfo, AgentListener, AgentSession, DropTicket};
 pub use display::{clamp_display_size, DisplaySession, DisplaySize, FrameSize, GuestLayoutKind};
 
 uniffi::setup_scaffolding!();

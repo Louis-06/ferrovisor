@@ -12,6 +12,14 @@ final class DisplayNSView: NSView {
     private let display: VMDisplay
     private let vmName: String
     private let resizer: DisplayResizeController
+    /// Lien courant avec l'agent de la VM (glisser-déposer de fichiers).
+    private let agent: () -> AgentModel?
+    /// Texte provisoire de la barre d'état de la fenêtre (glisser-déposer), prioritaire sur
+    /// l'indication de capture tant qu'il est là.
+    private var notice: String?
+    private var noticeTask: Task<Void, Never>?
+    /// Le glisser en cours peut-il être déposé ? Évalué à l'entrée, réutilisé pendant le survol.
+    private var dropAllowed = false
 
     /// Double tampon : Core Animation ne recompose pas si l'on réassigne le même IOSurface à
     /// `layer.contents`. On alterne donc entre deux surfaces à chaque nouvelle image.
@@ -42,11 +50,16 @@ final class DisplayNSView: NSView {
         return NSCursor(image: image, hotSpot: .zero)
     }()
 
-    init(display: VMDisplay, vmName: String, resizer: DisplayResizeController) {
+    init(
+        display: VMDisplay, vmName: String, resizer: DisplayResizeController,
+        agent: @escaping () -> AgentModel?
+    ) {
         self.display = display
         self.vmName = vmName
         self.resizer = resizer
+        self.agent = agent
         super.init(frame: .zero)
+        registerForDraggedTypes([.fileURL])
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.cgColor
         layer?.isOpaque = true
@@ -241,6 +254,10 @@ final class DisplayNSView: NSView {
     }
 
     private func updateSubtitle(captured: Bool? = nil) {
+        if let notice {
+            window?.subtitle = notice
+            return
+        }
         window?.subtitle =
             (captured ?? self.captured)
             ? "Clavier et souris capturés. Ctrl + Option pour les libérer"
@@ -489,14 +506,99 @@ final class DisplayNSView: NSView {
     }
 }
 
+// MARK: Glisser-déposer Mac → Windows
+
+extension DisplayNSView {
+    /// Affiche `text` dans la barre d'état ; `seconds` : efface après ce délai (`nil` : jusqu'à
+    /// ce qu'on l'efface).
+    fileprivate func showNotice(_ text: String?, for seconds: Double? = nil) {
+        noticeTask?.cancel()
+        noticeTask = nil
+        notice = text
+        updateSubtitle()
+        guard text != nil, let seconds else { return }
+        noticeTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled else { return }
+            self?.showNotice(nil)
+        }
+    }
+
+    private func droppedFileURLs(_ info: NSDraggingInfo) -> [URL] {
+        let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
+        return info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: options)
+            as? [URL] ?? []
+    }
+
+    /// Point du pointeur du glisser dans le framebuffer (pixels de l'écran Windows).
+    private func framebufferPoint(_ info: NSDraggingInfo) -> (x: Int, y: Int)? {
+        let size = display.size
+        return DisplayGeometry.framebufferPoint(
+            location: convert(info.draggingLocation, from: nil), bounds: bounds.size,
+            framebuffer: PixelSize(width: size.width, height: size.height))
+    }
+
+    /// Le pointeur de Windows suit le glisser : l'utilisateur voit où il déposera. Pas de capture
+    /// du clavier ni de la souris (aucun changement de premier répondeur).
+    private func followDrag(_ info: NSDraggingInfo) {
+        guard let pt = framebufferPoint(info) else { return }
+        display.sendPointer(x: pt.x, y: pt.y, buttons: 0)
+    }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        guard !droppedFileURLs(sender).isEmpty else { return [] }
+        let agent = agent()
+        let refusal = DropFlow.refusal(
+            agentConnected: agent?.isConnected ?? false, reason: agent?.dropUnavailableReason)
+        dropAllowed = refusal == nil
+        if let refusal {
+            showNotice("Glisser-déposer indisponible : \(refusal)", for: 5)
+            return []
+        }
+        showNotice(nil)
+        followDrag(sender)
+        return .copy
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        guard dropAllowed else { return [] }
+        followDrag(sender)
+        return .copy
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        dropAllowed = false
+    }
+
+    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool { dropAllowed }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        let urls = droppedFileURLs(sender)
+        guard dropAllowed, !urls.isEmpty, let agent = agent(), let pt = framebufferPoint(sender)
+        else { return false }
+        dropAllowed = false
+        showNotice(DropFlow.copyingNotice)
+        Task { [weak self] in
+            let outcome = await agent.dropFiles(urls: urls, x: pt.x, y: pt.y)
+            guard let self else { return }
+            switch outcome {
+            case .dropped: self.showNotice(nil)
+            case .fallback, .failed: self.showNotice(outcome.notice, for: 8)
+            }
+        }
+        return true
+    }
+}
+
 /// Pont SwiftUI : la vue est créée une seule fois par session d'affichage.
 struct VMDisplayView: NSViewRepresentable {
     let display: VMDisplay
     let vmName: String
     let resizer: DisplayResizeController
+    let agent: () -> AgentModel?
 
     func makeNSView(context: Context) -> DisplayNSView {
-        DisplayNSView(display: display, vmName: vmName, resizer: resizer)
+        DisplayNSView(display: display, vmName: vmName, resizer: resizer, agent: agent)
     }
 
     func updateNSView(_ nsView: DisplayNSView, context: Context) {}
