@@ -1,0 +1,63 @@
+import Foundation
+
+/// Accès au cœur Rust. Les appels bloquants s'exécutent hors du thread principal.
+public final class VmService: Sendable {
+    private let manager = FvManager()
+
+    public init() {}
+
+    public func list() async throws -> [VmInfo] {
+        try await Task.detached { [manager] in try manager.listVms() }.value
+    }
+
+    public func create(_ request: CreateVmRequest) async throws -> VmInfo {
+        try await Task.detached { [manager] in try manager.createVm(req: request) }.value
+    }
+
+    /// Bloquant côté Rust (jusqu'à ~12 s avec l'appui automatique).
+    public func start(_ name: String) async throws {
+        try await Task.detached { [manager] in try manager.startVm(name: name) }.value
+    }
+
+    public func stop(_ name: String, force: Bool) async throws {
+        try await Task.detached { [manager] in try manager.stopVm(name: name, force: force) }.value
+    }
+
+    public func eject(_ name: String) async throws {
+        try await Task.detached { [manager] in try manager.ejectIso(name: name) }.value
+    }
+
+    public func delete(_ name: String) async throws {
+        try await Task.detached { [manager] in try manager.deleteVm(name: name) }.value
+    }
+
+    public func doctor() async -> [ToolCheck] {
+        await Task.detached { [manager] in manager.doctor() }.value
+    }
+
+    public func hostLimits() -> HostLimits { manager.hostLimits() }
+
+    public func bundleURL(for name: String) -> URL {
+        URL(fileURLWithPath: manager.vmsRootPath(), isDirectory: true)
+            .appendingPathComponent("\(name).fvm", isDirectory: true)
+    }
+}
+
+/// Message d'erreur lisible (en français) pour l'interface.
+public func message(for error: Error) -> String {
+    if let e = error as? FvError {
+        switch e {
+        case .InvalidConfig(let message), .Backend(let message), .Io(let message):
+            return message
+        case .NotFound(let name):
+            return "VM « \(name) » introuvable."
+        case .AlreadyExists(let name):
+            return name.isEmpty ? "Une VM de ce nom existe déjà." : "Une VM nommée « \(name) » existe déjà."
+        case .AlreadyRunning:
+            return "La VM est déjà en cours d'exécution."
+        case .NotRunning:
+            return "La VM n'est pas en cours d'exécution."
+        }
+    }
+    return error.localizedDescription
+}

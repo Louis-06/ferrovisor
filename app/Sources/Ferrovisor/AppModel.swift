@@ -1,0 +1,116 @@
+import AppKit
+import FerrovisorKit
+import Observation
+
+/// État de l'interface (thread principal).
+@MainActor @Observable
+final class AppModel {
+    var vms: [VmInfo] = []
+    var selection: String?
+    /// Opérations en cours, par nom de VM (texte affiché avec l'indicateur de progression).
+    var pending: [String: String] = [:]
+    var errorMessage: String?
+    var toolChecks: [ToolCheck] = []
+    var showNewVM = false
+    /// Confirmation de suppression (état porté par le modèle faute de @State, voir FerrovisorApp).
+    var confirmingDelete = false
+    let draft = NewVMDraft()
+
+    let service = VmService()
+    let limits: HostLimits
+
+    init() {
+        limits = service.hostLimits()
+    }
+
+    func openNewVM() {
+        draft.reset(limits: limits)
+        showNewVM = true
+    }
+
+    var missingTools: [ToolCheck] { toolChecks.filter { !$0.ok } }
+
+    var selectedVM: VmInfo? { vms.first { $0.name == selection } }
+
+    func loadDoctor() async {
+        toolChecks = await service.doctor()
+    }
+
+    func refresh() async {
+        do {
+            let list = try await service.list()
+            vms = list
+            if let sel = selection, !list.contains(where: { $0.name == sel }) {
+                selection = nil
+            }
+        } catch {
+            errorMessage = message(for: error)
+        }
+    }
+
+    private func run(_ name: String, _ label: String, _ work: () async throws -> Void) async {
+        pending[name] = label
+        defer { pending[name] = nil }
+        do {
+            try await work()
+        } catch {
+            errorMessage = message(for: error)
+        }
+        await refresh()
+    }
+
+    func start(_ name: String) async {
+        await run(name, "Démarrage… appui automatique sur la touche de boot") {
+            try await service.start(name)
+        }
+    }
+
+    func stop(_ name: String, force: Bool) async {
+        await run(name, force ? "Arrêt forcé…" : "Arrêt en cours…") {
+            try await service.stop(name, force: force)
+        }
+    }
+
+    func eject(_ name: String) async {
+        await run(name, "Éjection de l'ISO…") { try await service.eject(name) }
+    }
+
+    func delete(_ name: String) async {
+        await run(name, "Suppression…") { try await service.delete(name) }
+    }
+
+    /// Crée une VM ; renvoie `true` si réussi (les erreurs Rust font foi).
+    func create(_ request: CreateVmRequest) async throws {
+        let info = try await service.create(request)
+        await refresh()
+        selection = info.name
+    }
+
+    func revealInFinder(_ name: String) {
+        NSWorkspace.shared.activateFileViewerSelecting([service.bundleURL(for: name)])
+    }
+}
+
+/// Brouillon du formulaire « Nouvelle machine virtuelle ».
+@MainActor @Observable
+final class NewVMDraft {
+    var name = "Windows 11"
+    var isoURL: URL?
+    var cpus = 4
+    var memoryGiB = 6.0
+    var diskGiB = 64
+    var importing = false
+    var creating = false
+    var error: String?
+
+    func reset(limits: HostLimits) {
+        name = "Windows 11"
+        isoURL = nil
+        cpus = min(4, Int(limits.cpus))
+        memoryGiB = min(6, Double(max(1, limits.maxVmMemoryMib / 1024)))
+        diskGiB = 64
+        importing = false
+        creating = false
+        error = nil
+    }
+}

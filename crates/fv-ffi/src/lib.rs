@@ -1,4 +1,11 @@
-//! Squelette des bindings UniFFI. Le reste de l'API sera exposé en phase 0b.
+//! Bindings UniFFI : expose le cœur Rust (`fv-core`) à l'application SwiftUI.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use fv_backend::{BackendError, VmState as CoreState};
+use fv_config::{ConfigError, GuestOs, HostInfo};
+use fv_core::{CoreError, CreateRequest, Manager, VmInfo as CoreInfo};
 
 uniffi::setup_scaffolding!();
 
@@ -8,6 +15,230 @@ pub fn version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
+/// État d'exécution d'une VM.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum VmState {
+    Stopped,
+    Starting,
+    Running,
+    Stopping,
+    Error { message: String },
+}
+
+impl From<CoreState> for VmState {
+    fn from(s: CoreState) -> Self {
+        match s {
+            CoreState::Stopped => Self::Stopped,
+            CoreState::Starting => Self::Starting,
+            CoreState::Running => Self::Running,
+            CoreState::Stopping => Self::Stopping,
+            CoreState::Error(message) => Self::Error { message },
+        }
+    }
+}
+
+/// Description d'une VM.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct VmInfo {
+    pub name: String,
+    pub id: String,
+    pub os: String,
+    pub cpus: u32,
+    pub memory_mib: u64,
+    pub disk_gib: u64,
+    pub install_iso: Option<String>,
+    pub state: VmState,
+}
+
+impl From<CoreInfo> for VmInfo {
+    fn from(v: CoreInfo) -> Self {
+        let c = v.config;
+        Self {
+            name: c.name,
+            id: c.id.to_string(),
+            os: match c.os {
+                GuestOs::Windows11Arm => "Windows 11 ARM".to_string(),
+                GuestOs::Linux => "Linux".to_string(),
+            },
+            cpus: c.cpus,
+            memory_mib: c.memory_mib,
+            disk_gib: c.disk_gib,
+            install_iso: c.install_iso.map(|p| p.to_string_lossy().into_owned()),
+            state: v.state.into(),
+        }
+    }
+}
+
+/// Paramètres de création d'une VM.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CreateVmRequest {
+    pub name: String,
+    pub iso_path: Option<String>,
+    pub cpus: u32,
+    pub memory_mib: u64,
+    pub disk_gib: u64,
+}
+
+impl From<CreateVmRequest> for CreateRequest {
+    fn from(r: CreateVmRequest) -> Self {
+        Self {
+            name: r.name,
+            iso: r.iso_path.map(PathBuf::from),
+            cpus: Some(r.cpus),
+            memory_mib: Some(r.memory_mib),
+            disk_gib: Some(r.disk_gib),
+        }
+    }
+}
+
+/// Résultat d'une vérification d'outil (`doctor`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ToolCheck {
+    pub name: String,
+    pub path: Option<String>,
+    pub ok: bool,
+}
+
+/// Limites de l'hôte pour la création de VM.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct HostLimits {
+    pub cpus: u32,
+    pub memory_mib: u64,
+    pub max_vm_memory_mib: u64,
+}
+
+/// Erreurs exposées à Swift (messages en français).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+pub enum FvError {
+    #[error("{message}")]
+    InvalidConfig { message: String },
+    #[error("VM « {name} » introuvable")]
+    NotFound { name: String },
+    #[error("une VM nommée « {name} » existe déjà")]
+    AlreadyExists { name: String },
+    #[error("la VM est déjà en cours d'exécution")]
+    AlreadyRunning,
+    #[error("la VM n'est pas en cours d'exécution")]
+    NotRunning,
+    #[error("{message}")]
+    Backend { message: String },
+    #[error("{message}")]
+    Io { message: String },
+}
+
+impl From<CoreError> for FvError {
+    fn from(e: CoreError) -> Self {
+        let message = e.to_string();
+        match e {
+            CoreError::NotFound(name) => Self::NotFound { name },
+            CoreError::AlreadyExists(name) => Self::AlreadyExists { name },
+            CoreError::Running(_) => Self::Backend { message },
+            CoreError::InvalidIso { .. } => Self::InvalidConfig { message },
+            CoreError::Io { .. } => Self::Io { message },
+            CoreError::Config(c) => config_error(c, message),
+            CoreError::Backend(BackendError::AlreadyRunning) => Self::AlreadyRunning,
+            CoreError::Backend(BackendError::NotRunning) => Self::NotRunning,
+            CoreError::Backend(BackendError::Config(c)) => config_error(c, message),
+            CoreError::Backend(BackendError::Io { .. }) => Self::Io { message },
+            CoreError::Backend(_) => Self::Backend { message },
+        }
+    }
+}
+
+fn config_error(c: ConfigError, message: String) -> FvError {
+    match c {
+        ConfigError::InvalidName(_)
+        | ConfigError::InvalidCpus { .. }
+        | ConfigError::InvalidMemory { .. }
+        | ConfigError::InvalidDisk(_) => FvError::InvalidConfig { message },
+        ConfigError::BundleExists(_) => FvError::AlreadyExists {
+            name: String::new(),
+        },
+        ConfigError::BundleNotFound(_) => FvError::NotFound {
+            name: String::new(),
+        },
+        _ => FvError::Io { message },
+    }
+}
+
+/// Point d'entrée : gestionnaire de VM.
+#[derive(uniffi::Object)]
+pub struct FvManager {
+    manager: Manager,
+}
+
+#[uniffi::export]
+impl FvManager {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            manager: Manager::new(),
+        })
+    }
+
+    pub fn list_vms(&self) -> Result<Vec<VmInfo>, FvError> {
+        Ok(self.manager.list()?.into_iter().map(Into::into).collect())
+    }
+
+    pub fn create_vm(&self, req: CreateVmRequest) -> Result<VmInfo, FvError> {
+        Ok(self.manager.create(req.into())?.into())
+    }
+
+    /// Bloquant (jusqu'à ~12 s avec l'appui automatique) : à appeler hors du thread principal.
+    pub fn start_vm(&self, name: String) -> Result<(), FvError> {
+        use std::time::Duration;
+        self.manager.start(&name)?;
+        if self.manager.needs_autokey(&name).unwrap_or(false) {
+            self.manager
+                .autokey(&name, Duration::from_secs(12), Duration::from_millis(500))?;
+        }
+        Ok(())
+    }
+
+    pub fn stop_vm(&self, name: String, force: bool) -> Result<(), FvError> {
+        Ok(self.manager.stop(&name, !force)?)
+    }
+
+    pub fn eject_iso(&self, name: String) -> Result<(), FvError> {
+        self.manager.eject(&name)?;
+        Ok(())
+    }
+
+    pub fn delete_vm(&self, name: String) -> Result<(), FvError> {
+        Ok(self.manager.delete(&name)?)
+    }
+
+    pub fn vm_status(&self, name: String) -> Result<VmState, FvError> {
+        Ok(self.manager.status(&name)?.into())
+    }
+
+    pub fn doctor(&self) -> Vec<ToolCheck> {
+        fv_core::doctor()
+            .into_iter()
+            .map(|c| ToolCheck {
+                name: c.name,
+                path: c.path.map(|p| p.to_string_lossy().into_owned()),
+                ok: c.ok,
+            })
+            .collect()
+    }
+
+    /// Dossier contenant les bundles `.fvm`.
+    pub fn vms_root_path(&self) -> String {
+        self.manager.root().to_string_lossy().into_owned()
+    }
+
+    pub fn host_limits(&self) -> HostLimits {
+        let h = HostInfo::detect();
+        let memory_mib = h.memory_mib.unwrap_or(16384);
+        HostLimits {
+            cpus: h.cpus,
+            memory_mib,
+            max_vm_memory_mib: memory_mib / 4 * 3,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -15,5 +246,86 @@ mod tests {
     #[test]
     fn version_non_vide() {
         assert!(!version().is_empty());
+    }
+
+    #[test]
+    fn conversion_etat() {
+        assert_eq!(VmState::from(CoreState::Running), VmState::Running);
+        assert_eq!(
+            VmState::from(CoreState::Error("x".into())),
+            VmState::Error {
+                message: "x".into()
+            }
+        );
+    }
+
+    #[test]
+    fn conversion_erreurs() {
+        assert_eq!(
+            FvError::from(CoreError::NotFound("a".into())),
+            FvError::NotFound { name: "a".into() }
+        );
+        assert_eq!(
+            FvError::from(CoreError::Backend(BackendError::AlreadyRunning)),
+            FvError::AlreadyRunning
+        );
+        let e = FvError::from(CoreError::Config(ConfigError::InvalidName("../x".into())));
+        assert!(matches!(e, FvError::InvalidConfig { ref message } if message.contains("../x")));
+    }
+
+    #[test]
+    fn conversion_requete() {
+        let r: CreateRequest = CreateVmRequest {
+            name: "n".into(),
+            iso_path: Some("/a.iso".into()),
+            cpus: 2,
+            memory_mib: 2048,
+            disk_gib: 64,
+        }
+        .into();
+        assert_eq!(r.iso, Some(PathBuf::from("/a.iso")));
+        assert_eq!(r.cpus, Some(2));
+    }
+
+    #[test]
+    fn aller_retour_create_list_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("FV_HOME", dir.path());
+        let m = FvManager::new();
+        assert!(m.list_vms().unwrap().is_empty());
+        let info = m
+            .create_vm(CreateVmRequest {
+                name: "t".into(),
+                iso_path: None,
+                cpus: 1,
+                memory_mib: 512,
+                disk_gib: 1,
+            })
+            .unwrap();
+        assert_eq!(info.state, VmState::Stopped);
+        assert_eq!(m.list_vms().unwrap().len(), 1);
+        assert_eq!(m.vm_status("t".into()).unwrap(), VmState::Stopped);
+        assert!(matches!(
+            m.create_vm(CreateVmRequest {
+                name: "t".into(),
+                iso_path: None,
+                cpus: 1,
+                memory_mib: 512,
+                disk_gib: 1
+            }),
+            Err(FvError::AlreadyExists { .. })
+        ));
+        m.delete_vm("t".into()).unwrap();
+        assert!(m.list_vms().unwrap().is_empty());
+        assert!(matches!(
+            m.delete_vm("t".into()),
+            Err(FvError::NotFound { .. })
+        ));
+    }
+
+    #[test]
+    fn limites_hote() {
+        let l = FvManager::new().host_limits();
+        assert!(l.cpus >= 1 && l.max_vm_memory_mib <= l.memory_mib);
     }
 }

@@ -401,6 +401,11 @@ dependencies = [
 name = "fv-ffi"
 version = "0.1.0"
 dependencies = [
+ "fv-backend",
+ "fv-config",
+ "fv-core",
+ "tempfile",
+ "thiserror",
  "uniffi",
 ]
 
@@ -1034,11 +1039,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "555ca4a960ec148b0448352af0e06b41c11c553c544cf729d6309ce5fc31841b"
 dependencies = [
  "anyhow",
+ "camino",
  "cargo_metadata",
+ "clap",
  "uniffi_bindgen",
  "uniffi_core",
  "uniffi_macros",
  "uniffi_pipeline",
+]
+
+[[package]]
+name = "uniffi-bindgen"
+version = "0.1.0"
+dependencies = [
+ "uniffi",
 ]
 
 [[package]]

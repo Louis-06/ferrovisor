@@ -2,3 +2,7 @@ target/
 .DS_Store
 *.fvm
 build/
+.build/
+app/.build/
+app/Sources/FerrovisorFFI/include/
+app/Sources/FerrovisorKit/Generated/

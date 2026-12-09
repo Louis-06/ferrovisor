@@ -46,6 +46,19 @@ Ajouter `--json` pour une sortie exploitable par des scripts.
 
 Les sockets Unix sont limités à 103 octets : gardez des noms de VM courts et un `FV_HOME` peu profond.
 
+## Application macOS (phase 0b)
+
+```sh
+scripts/build-app.sh      # produit build/Ferrovisor.app (SwiftPM, signature ad-hoc, sans Xcode)
+open build/Ferrovisor.app
+```
+
+Le script compile `fv-ffi`, génère les bindings Swift avec `uniffi-bindgen` (fichiers non versionnés),
+compile `app/` avec SwiftPM puis assemble et signe l'application. Pour tester sans toucher à vos VM :
+`FV_HOME=/chemin/temporaire build/Ferrovisor.app/Contents/MacOS/Ferrovisor`.
+Les Command Line Tools n'embarquent pas le plugin de macros SwiftUI : l'app n'utilise donc pas `@State`
+(l'état local passe par des classes `@Observable`).
+
 ## Développement
 
 ```sh

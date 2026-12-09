@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Construit build/Ferrovisor.app (Rust + UniFFI + SwiftPM, signature ad-hoc).
+set -euo pipefail
+
+export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+GEN="$(mktemp -d)"
+trap 'rm -rf "$GEN"' EXIT
+
+echo "==> Compilation du cœur Rust"
+cargo build --release -p fv-ffi -p uniffi-bindgen
+
+echo "==> Génération des bindings Swift"
+target/release/uniffi-bindgen generate \
+    --library target/release/libfv_ffi.a --language swift --out-dir "$GEN"
+
+INCLUDE="app/Sources/FerrovisorFFI/include"
+KIT_GEN="app/Sources/FerrovisorKit/Generated"
+rm -rf "$INCLUDE" "$KIT_GEN"
+mkdir -p "$INCLUDE" "$KIT_GEN"
+cp "$GEN"/*.h "$INCLUDE/"
+cp "$GEN"/*.modulemap "$INCLUDE/module.modulemap"
+cp "$GEN"/*.swift "$KIT_GEN/"
+
+echo "==> Compilation Swift"
+swift build -c release --package-path app
+
+echo "==> Assemblage de l'application"
+APP="build/Ferrovisor.app"
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp "$(swift build -c release --package-path app --show-bin-path)/Ferrovisor" "$APP/Contents/MacOS/Ferrovisor"
+cp app/Resources/Info.plist "$APP/Contents/Info.plist"
+
+echo "==> Signature ad-hoc"
+codesign --force --options runtime --entitlements app/Ferrovisor.entitlements -s - "$APP"
+
+echo "Application prête : $ROOT/$APP"

@@ -6,6 +6,7 @@ members = [
     "crates/fv-core",
     "crates/fv-ffi",
     "crates/fvctl",
+    "crates/uniffi-bindgen",
 ]
 
 [workspace.package]

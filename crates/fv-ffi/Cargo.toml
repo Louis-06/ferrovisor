@@ -1,6 +1,6 @@
 [package]
 name = "fv-ffi"
-description = "Bindings UniFFI exposés à Swift (squelette)"
+description = "Bindings UniFFI exposés à Swift"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,4 +10,11 @@ rust-version.workspace = true
 crate-type = ["staticlib", "lib"]
 
 [dependencies]
+fv-backend.workspace = true
+fv-config.workspace = true
+fv-core.workspace = true
+thiserror.workspace = true
 uniffi.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

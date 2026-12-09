@@ -316,6 +316,8 @@ impl Backend for QemuBackend {
         // 1. swtpm
         let mut swtpm_cmd = Command::new(&tools.swtpm);
         swtpm_cmd.args(build_swtpm_args(bundle));
+        // Répertoire courant = bundle : des chemins relatifs n'écrivent jamais ailleurs.
+        swtpm_cmd.current_dir(bundle.root());
         debug!(?swtpm_cmd, "lancement de swtpm");
         let mut swtpm = spawn_detached(swtpm_cmd, &bundle.swtpm_log())?;
         let tpm_sock = bundle.tpm_socket();
@@ -337,6 +339,7 @@ impl Backend for QemuBackend {
         let mut qemu_cmd = Command::new(&tools.qemu);
         qemu_cmd.args(build_qemu_args(&config, bundle, &tools.firmware_code));
         qemu_cmd.args(Self::extra_args());
+        qemu_cmd.current_dir(bundle.root());
         debug!(?qemu_cmd, "lancement de QEMU");
         let mut qemu = match spawn_detached(qemu_cmd, &bundle.qemu_log()) {
             Ok(c) => c,

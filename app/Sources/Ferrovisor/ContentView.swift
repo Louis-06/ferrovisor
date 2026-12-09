@@ -1,0 +1,126 @@
+import AppKit
+import FerrovisorKit
+import SwiftUI
+
+struct ContentView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        VStack(spacing: 0) {
+            if !model.missingTools.isEmpty {
+                MissingToolsBanner(tools: model.missingTools)
+            }
+            NavigationSplitView {
+                SidebarView()
+                    .navigationSplitViewColumnWidth(min: 200, ideal: 240)
+            } detail: {
+                if let vm = model.selectedVM {
+                    DetailView(vm: vm)
+                } else {
+                    ContentUnavailableView(
+                        "Aucune VM sélectionnée",
+                        systemImage: "desktopcomputer",
+                        description: Text("Sélectionnez une machine virtuelle ou créez-en une avec « + ».")
+                    )
+                }
+            }
+        }
+        .tint(.rust)
+        .sheet(isPresented: $model.showNewVM) { NewVMSheet() }
+        .alert(
+            "Erreur",
+            isPresented: Binding(
+                get: { model.errorMessage != nil },
+                set: { if !$0 { model.errorMessage = nil } }
+            ),
+            actions: { Button("OK", role: .cancel) {} },
+            message: { Text(model.errorMessage ?? "") }
+        )
+        // Rafraîchissement toutes les 2 s tant que la fenêtre est visible.
+        .task {
+            await model.loadDoctor()
+            while !Task.isCancelled {
+                await model.refresh()
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+    }
+}
+
+struct MissingToolsBanner: View {
+    let tools: [ToolCheck]
+    private let command = "brew install qemu swtpm"
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Outils manquants : \(tools.map(\.name).joined(separator: ", "))")
+                    .fontWeight(.semibold)
+                Text(command).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+            }
+            Spacer()
+            Button("Copier la commande") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(command, forType: .string)
+            }
+        }
+        .padding(10)
+        .background(Color.yellow.opacity(0.15))
+    }
+}
+
+extension VmState {
+    var label: String {
+        switch self {
+        case .stopped: "Arrêtée"
+        case .starting: "Démarrage"
+        case .running: "En cours"
+        case .stopping: "Arrêt en cours"
+        case .error(let message): "Erreur : \(message)"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .stopped: .gray
+        case .starting, .stopping: .orange
+        case .running: .green
+        case .error: .red
+        }
+    }
+}
+
+struct SidebarView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        List(selection: $model.selection) {
+            ForEach(model.vms, id: \.name) { vm in
+                HStack(spacing: 10) {
+                    Circle().fill(vm.state.color).frame(width: 10, height: 10)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(vm.name).fontWeight(.medium)
+                        Text(vm.os).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .tag(vm.name)
+            }
+        }
+        .overlay {
+            if model.vms.isEmpty {
+                Text("Aucune VM").foregroundStyle(.secondary)
+            }
+        }
+        .toolbar {
+            ToolbarItem {
+                Button("Nouvelle machine virtuelle", systemImage: "plus") {
+                    model.openNewVM()
+                }
+                .help("Nouvelle machine virtuelle (⌘N)")
+            }
+        }
+    }
+}
