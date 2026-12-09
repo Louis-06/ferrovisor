@@ -1,0 +1,12 @@
+[package]
+name = "fv-agent-proto"
+description = "Protocole JSON (une ligne par message) entre Ferrovisor et son agent invité"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

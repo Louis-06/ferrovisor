@@ -18,6 +18,9 @@ final class AppModel {
     var confirmingDelete = false
     let draft = NewVMDraft()
 
+    /// Liens avec l'agent invité, par nom de VM en marche.
+    var agents: [String: AgentModel] = [:]
+
     /// Sessions d'affichage ouvertes, par nom de VM (une fenêtre « Écran » chacune).
     @ObservationIgnored private var displayModels: [String: DisplayModel] = [:]
 
@@ -45,12 +48,48 @@ final class AppModel {
         do {
             let list = try await service.list()
             vms = list
+            syncAgents()
             if let sel = selection, !list.contains(where: { $0.name == sel }) {
                 selection = nil
             }
         } catch {
             errorMessage = message(for: error)
         }
+    }
+
+    /// Un lien d'agent par VM en marche ; fermé quand la VM s'arrête ou disparaît.
+    private func syncAgents() {
+        for vm in vms where vm.state == .running {
+            let agent = agents[vm.name] ?? AgentModel(name: vm.name, clipboardEnabled: vm.clipboardSharing)
+            agent.setClipboardEnabled(vm.clipboardSharing)
+            agents[vm.name] = agent
+        }
+        let running = Set(vms.filter { $0.state == .running }.map(\.name))
+        for name in agents.keys where !running.contains(name) {
+            agents.removeValue(forKey: name)?.close()
+        }
+    }
+
+    /// Active ou coupe le partage du presse-papiers (persisté, effet immédiat).
+    func setClipboardSharing(_ name: String, _ enabled: Bool) async {
+        agents[name]?.setClipboardEnabled(enabled)
+        do {
+            try await service.setClipboardSharing(name, enabled)
+        } catch {
+            errorMessage = message(for: error)
+        }
+        await refresh()
+    }
+
+    /// Arrête Windows par l'agent s'il est connecté, sinon par ACPI.
+    func shutdownWindows(_ name: String) async {
+        if agents[name]?.shutdown(reboot: false) == true { return }
+        await stop(name, force: false)
+    }
+
+    /// Redémarre Windows (nécessite l'agent).
+    func rebootWindows(_ name: String) {
+        agents[name]?.shutdown(reboot: true)
     }
 
     private func run(_ name: String, _ label: String, _ work: () async throws -> Void) async {

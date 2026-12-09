@@ -102,9 +102,15 @@ pub fn build_qemu_args(
         // sur les pages de 16 Kio et QEMU échoue avec HV_BAD_ARGUMENT au démarrage.
         "tpm-tis-device,tpmdev=tpm0,ppi=off",
     ]);
+    // Windows 11 : virtio-gpu (pilote viogpudo, 1280x800 par défaut, résolution changeable par
+    // l'agent) ; autres invités : ramfb.
     push(&[
         "-device",
-        "ramfb",
+        if config.os == GuestOs::Windows11Arm {
+            "virtio-gpu-pci,xres=1280,yres=800"
+        } else {
+            "ramfb"
+        },
         "-device",
         "qemu-xhci,id=xhci",
         "-device",
@@ -833,6 +839,19 @@ mod tests {
         assert!(p.contains(&("-qmp", "unix:/v/win11.fvm/run/qmp.sock,server=on,wait=off")));
         assert!(p.contains(&("-pidfile", "/v/win11.fvm/run/qemu.pid")));
         assert!(!a.iter().any(|s| s.contains("cd0")));
+        // Windows 11 : virtio-gpu à la place de ramfb.
+        assert!(p.contains(&("-device", "virtio-gpu-pci,xres=1280,yres=800")));
+        assert!(!a.iter().any(|s| s == "ramfb"));
+    }
+
+    #[test]
+    fn ramfb_pour_les_autres_invites() {
+        let (mut c, b) = sample(None);
+        c.os = GuestOs::Linux;
+        let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"), None);
+        let p = pairs(&a);
+        assert!(p.contains(&("-device", "ramfb")));
+        assert!(!a.iter().any(|s| s.contains("virtio-gpu")));
     }
 
     #[test]

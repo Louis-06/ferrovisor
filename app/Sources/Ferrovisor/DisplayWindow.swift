@@ -107,6 +107,18 @@ final class DisplayModel {
     }
 }
 
+/// Nom de la VM de la fenêtre « Écran » active (pour le menu « Machine »).
+struct FocusedVMKey: FocusedValueKey {
+    typealias Value = String
+}
+
+extension FocusedValues {
+    var vmName: String? {
+        get { self[FocusedVMKey.self] }
+        set { self[FocusedVMKey.self] = newValue }
+    }
+}
+
 /// Fenêtre « Écran » d'une VM.
 struct DisplayWindow: View {
     @Environment(AppModel.self) private var model
@@ -144,6 +156,7 @@ struct DisplayWindow: View {
                 .help("Clavier : traduction des caractères Mac vers la disposition de Windows")
             }
         }
+        .focusedSceneValue(\.vmName, name)
         .task {
             let service = model.service
             await dm.run {

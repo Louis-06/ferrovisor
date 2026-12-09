@@ -9,7 +9,9 @@ use fv_config::{
 };
 use fv_core::{CoreError, CreateRequest, Manager, VmInfo as CoreInfo};
 
+mod agent;
 mod display;
+pub use agent::{AgentInfo, AgentListener, AgentSession};
 pub use display::{DisplaySession, DisplaySize, GuestLayoutKind};
 
 uniffi::setup_scaffolding!();
@@ -101,6 +103,8 @@ pub struct VmInfo {
     /// Média « Outils Ferrovisor » attaché (lecteur FV_TOOLS dans l'invité).
     pub tools_attached: bool,
     pub keyboard_mode: KeyboardMode,
+    /// Presse-papiers partagé avec l'invité (via l'agent).
+    pub clipboard_sharing: bool,
     pub state: VmState,
 }
 
@@ -121,6 +125,7 @@ impl From<CoreInfo> for VmInfo {
             display_frontend: c.display.frontend.into(),
             tools_attached: c.tools_media,
             keyboard_mode: c.keyboard.mode.into(),
+            clipboard_sharing: c.sharing.clipboard,
             state: v.state.into(),
         }
     }
@@ -278,6 +283,12 @@ impl FvManager {
     /// relit le mode).
     pub fn set_keyboard_mode(&self, name: String, mode: KeyboardMode) -> Result<(), FvError> {
         self.manager.set_keyboard_mode(&name, mode.into())?;
+        Ok(())
+    }
+
+    /// Active ou coupe le partage du presse-papiers (persisté).
+    pub fn set_clipboard_sharing(&self, name: String, enabled: bool) -> Result<(), FvError> {
+        self.manager.set_clipboard_sharing(&name, enabled)?;
         Ok(())
     }
 

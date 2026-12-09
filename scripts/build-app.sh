@@ -9,6 +9,9 @@ cd "$ROOT"
 GEN="$(mktemp -d)"
 trap 'rm -rf "$GEN"' EXIT
 
+echo "==> Agent invité Windows"
+"$ROOT/scripts/build-guest.sh"
+
 echo "==> Compilation du cœur Rust"
 cargo build --release -p fv-ffi -p uniffi-bindgen
 
@@ -36,6 +39,7 @@ APP="build/Ferrovisor.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$(swift build -c release --package-path app --show-bin-path)/Ferrovisor" "$APP/Contents/MacOS/Ferrovisor"
+cp target/guest/fv-agent.exe "$APP/Contents/Resources/fv-agent.exe"
 cp app/Resources/Info.plist "$APP/Contents/Info.plist"
 
 echo "==> Signature ad-hoc"

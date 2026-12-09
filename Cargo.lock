@@ -397,6 +397,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "fv-agent"
+version = "0.1.0"
+dependencies = [
+ "fv-agent-proto",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "fv-agent-proto"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "fv-backend"
 version = "0.1.0"
 dependencies = [
@@ -428,6 +445,7 @@ dependencies = [
 name = "fv-core"
 version = "0.1.0"
 dependencies = [
+ "fv-agent-proto",
  "fv-backend",
  "fv-config",
  "serde",
@@ -449,6 +467,7 @@ dependencies = [
 name = "fv-ffi"
 version = "0.1.0"
 dependencies = [
+ "fv-agent-proto",
  "fv-backend",
  "fv-config",
  "fv-core",
@@ -463,6 +482,7 @@ name = "fvctl"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "fv-agent-proto",
  "fv-backend",
  "fv-config",
  "fv-core",

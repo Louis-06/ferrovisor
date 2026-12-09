@@ -1,0 +1,457 @@
+//! Lien hôte avec l'agent invité : client du socket Unix `run/agent.sock` (chardev QEMU).
+//!
+//! Un seul lien par VM : QEMU n'accepte qu'un client sur le socket du chardev. Le lien se
+//! reconnecte tout seul (redémarrage de la VM) et renvoie `Hello` à chaque connexion, car
+//! l'agent ne sait pas que l'hôte vient de (re)venir.
+
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use fv_agent_proto::{decode, encode, GuestMessage, HostMessage, LineSplitter, LogLevel};
+use fv_config::VmBundle;
+use tracing::{debug, info, warn};
+
+pub use fv_agent_proto::{HostMessage as ToGuest, LogLevel as GuestLogLevel};
+
+/// Délai entre deux tentatives de connexion au socket.
+const RECONNECT_DELAY: Duration = Duration::from_millis(500);
+/// Granularité de la surveillance de l'arrêt du lien.
+const POLL: Duration = Duration::from_millis(200);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Erreurs du lien.
+#[derive(Debug, thiserror::Error)]
+pub enum AgentError {
+    #[error("pas de connexion au canal de l'agent (la VM est-elle en marche ?)")]
+    NotConnected,
+    #[error("échec d'envoi à l'agent : {0}")]
+    Io(#[from] std::io::Error),
+    #[error("message invalide : {0}")]
+    Proto(#[from] fv_agent_proto::ProtoError),
+}
+
+/// Identité de l'agent, transmise dans son `Hello`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentInfo {
+    pub agent_version: String,
+    pub os_version: String,
+    pub hostname: String,
+    pub user: String,
+}
+
+/// Événement remonté par le lien.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentEvent {
+    /// L'agent invité s'est annoncé (`Hello`).
+    Connected(AgentInfo),
+    /// Le texte du presse-papiers de Windows a changé (fins de ligne LF).
+    Clipboard(String),
+    /// La liaison avec la VM est perdue (VM arrêtée) ; le lien se reconnecte seul.
+    Disconnected,
+    Pong(u64),
+    ResolutionResult {
+        ok: bool,
+        width: u32,
+        height: u32,
+        message: String,
+    },
+    Log {
+        level: LogLevel,
+        text: String,
+    },
+}
+
+type Callback = dyn Fn(AgentEvent) + Send + Sync;
+
+struct Inner {
+    path: PathBuf,
+    closed: AtomicBool,
+    writer: Mutex<Option<UnixStream>>,
+    info: Mutex<Option<AgentInfo>>,
+    next_id: AtomicU64,
+    callback: Box<Callback>,
+}
+
+/// Lien avec l'agent d'une VM.
+pub struct AgentLink {
+    inner: Arc<Inner>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl AgentLink {
+    /// Ouvre le lien vers l'agent de la VM (`run/agent.sock`). Ne bloque pas : la connexion et
+    /// les reconnexions se font en arrière-plan ; les événements arrivent sur le fil du lien.
+    pub fn connect(
+        bundle: &VmBundle,
+        on_event: impl Fn(AgentEvent) + Send + Sync + 'static,
+    ) -> Self {
+        Self::connect_path(bundle.agent_socket(), on_event)
+    }
+
+    /// Comme [`AgentLink::connect`], avec un chemin de socket explicite.
+    pub fn connect_path(
+        path: impl Into<PathBuf>,
+        on_event: impl Fn(AgentEvent) + Send + Sync + 'static,
+    ) -> Self {
+        let inner = Arc::new(Inner {
+            path: path.into(),
+            closed: AtomicBool::new(false),
+            writer: Mutex::new(None),
+            info: Mutex::new(None),
+            next_id: AtomicU64::new(1),
+            callback: Box::new(on_event),
+        });
+        let worker = inner.clone();
+        let thread = std::thread::Builder::new()
+            .name("fv-agent-link".into())
+            .spawn(move || worker.run())
+            .expect("création du fil du lien agent");
+        Self {
+            inner,
+            thread: Mutex::new(Some(thread)),
+        }
+    }
+
+    /// Chemin du socket.
+    pub fn socket_path(&self) -> &Path {
+        &self.inner.path
+    }
+
+    /// Le socket du chardev est-il connecté (indépendamment de la présence de l'agent) ?
+    pub fn is_socket_connected(&self) -> bool {
+        lock(&self.inner.writer).is_some()
+    }
+
+    /// Identité de l'agent s'il s'est annoncé depuis la dernière connexion.
+    pub fn agent_info(&self) -> Option<AgentInfo> {
+        lock(&self.inner.info).clone()
+    }
+
+    /// Envoie un message à l'agent.
+    pub fn send(&self, msg: &HostMessage) -> Result<(), AgentError> {
+        self.inner.send(msg)
+    }
+
+    pub fn set_clipboard(&self, text: &str) -> Result<(), AgentError> {
+        let text = fv_agent_proto::truncate_to_fit(text).unwrap_or_else(|| text.to_string());
+        self.send(&HostMessage::ClipboardSet { text })
+    }
+
+    pub fn shutdown(&self, reboot: bool) -> Result<(), AgentError> {
+        self.send(&HostMessage::Shutdown { reboot })
+    }
+
+    pub fn request_resolution(&self, width: u32, height: u32) -> Result<(), AgentError> {
+        self.send(&HostMessage::SetResolution { width, height })
+    }
+
+    /// Envoie un `Ping` et renvoie son identifiant (la réponse arrive en `AgentEvent::Pong`).
+    pub fn ping(&self) -> Result<u64, AgentError> {
+        let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
+        self.send(&HostMessage::Ping { id })?;
+        Ok(id)
+    }
+
+    /// Ferme le lien et attend la fin du fil (idempotent).
+    pub fn close(&self) {
+        self.inner.closed.store(true, Ordering::SeqCst);
+        if let Some(s) = lock(&self.inner.writer).as_ref() {
+            let _ = s.shutdown(std::net::Shutdown::Both);
+        }
+        if let Some(t) = lock(&self.thread).take() {
+            let _ = t.join();
+        }
+    }
+}
+
+impl Drop for AgentLink {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Inner {
+    fn emit(&self, ev: AgentEvent) {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.callback)(ev)));
+    }
+
+    fn send(&self, msg: &HostMessage) -> Result<(), AgentError> {
+        let line = encode(msg)?;
+        let mut guard = lock(&self.writer);
+        let stream = guard.as_mut().ok_or(AgentError::NotConnected)?;
+        stream.write_all(line.as_bytes())?;
+        Ok(())
+    }
+
+    fn sleep_unless_closed(&self, total: Duration) {
+        let mut left = total;
+        while !left.is_zero() && !self.closed.load(Ordering::SeqCst) {
+            let step = left.min(POLL);
+            std::thread::sleep(step);
+            left -= step;
+        }
+    }
+
+    fn run(&self) {
+        while !self.closed.load(Ordering::SeqCst) {
+            match UnixStream::connect(&self.path) {
+                Ok(stream) => {
+                    self.session(stream);
+                }
+                Err(e) => debug!(path = %self.path.display(), "agent.sock indisponible : {e}"),
+            }
+            self.sleep_unless_closed(RECONNECT_DELAY);
+        }
+    }
+
+    /// Une connexion : `Hello`, puis lecture jusqu'à la perte du socket.
+    fn session(&self, mut stream: UnixStream) {
+        let Ok(writer) = stream.try_clone() else {
+            return;
+        };
+        let _ = writer.set_write_timeout(Some(WRITE_TIMEOUT));
+        let _ = stream.set_read_timeout(Some(POLL));
+        *lock(&self.writer) = Some(writer);
+        info!(path = %self.path.display(), "canal agent connecté");
+        let _ = self.send(&HostMessage::Hello {
+            host_version: env!("CARGO_PKG_VERSION").to_string(),
+        });
+
+        let mut splitter = LineSplitter::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        while !self.closed.load(Ordering::SeqCst) {
+            match stream.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    for line in splitter.push(&buf[..n]) {
+                        match line.and_then(|l| decode::<GuestMessage>(&l)) {
+                            Ok(msg) => self.handle(msg),
+                            Err(e) => warn!("message de l'agent ignoré : {e}"),
+                        }
+                    }
+                }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock
+                            | std::io::ErrorKind::TimedOut
+                            | std::io::ErrorKind::Interrupted
+                    ) => {}
+                Err(_) => break,
+            }
+        }
+
+        *lock(&self.writer) = None;
+        let was_connected = lock(&self.info).take().is_some();
+        info!("canal agent fermé");
+        if was_connected && !self.closed.load(Ordering::SeqCst) {
+            self.emit(AgentEvent::Disconnected);
+        }
+    }
+
+    fn handle(&self, msg: GuestMessage) {
+        match msg {
+            GuestMessage::Hello {
+                agent_version,
+                os_version,
+                hostname,
+                user,
+            } => {
+                let info = AgentInfo {
+                    agent_version,
+                    os_version,
+                    hostname,
+                    user,
+                };
+                // Un Hello répété (réponse à notre Hello) ne ré-annonce pas un agent identique.
+                let changed = lock(&self.info).replace(info.clone()).as_ref() != Some(&info);
+                if changed {
+                    self.emit(AgentEvent::Connected(info));
+                }
+            }
+            GuestMessage::Pong { id } => self.emit(AgentEvent::Pong(id)),
+            GuestMessage::ClipboardChanged { text } => self.emit(AgentEvent::Clipboard(text)),
+            GuestMessage::ResolutionResult {
+                ok,
+                width,
+                height,
+                message,
+            } => self.emit(AgentEvent::ResolutionResult {
+                ok,
+                width,
+                height,
+                message,
+            }),
+            GuestMessage::Log { level, text } => self.emit(AgentEvent::Log { level, text }),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fv_agent_proto::LineSplitter;
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::net::UnixListener;
+    use std::sync::mpsc::{channel, Receiver};
+
+    fn recv(rx: &Receiver<AgentEvent>) -> AgentEvent {
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("événement attendu")
+    }
+
+    fn guest_hello() -> GuestMessage {
+        GuestMessage::Hello {
+            agent_version: "0.1.0".into(),
+            os_version: "10.0.26100".into(),
+            hostname: "PC".into(),
+            user: "u".into(),
+        }
+    }
+
+    fn write_msg(s: &mut UnixStream, m: &GuestMessage) {
+        s.write_all(encode(m).unwrap().as_bytes()).unwrap();
+    }
+
+    fn read_msg(r: &mut BufReader<UnixStream>) -> HostMessage {
+        let mut line = String::new();
+        r.read_line(&mut line).unwrap();
+        decode(&line).unwrap()
+    }
+
+    #[test]
+    fn dialogue_avec_un_faux_agent_et_reconnexion() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let (tx, rx) = channel();
+        let tx = Mutex::new(tx);
+        let link = AgentLink::connect_path(&path, move |e| {
+            let _ = tx.lock().unwrap().send(e);
+        });
+
+        let (mut sock, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(sock.try_clone().unwrap());
+        assert!(matches!(
+            read_msg(&mut reader),
+            HostMessage::Hello { host_version } if !host_version.is_empty()
+        ));
+        write_msg(&mut sock, &guest_hello());
+        let info = match recv(&rx) {
+            AgentEvent::Connected(i) => i,
+            e => panic!("{e:?}"),
+        };
+        assert_eq!(info.hostname, "PC");
+        assert_eq!(link.agent_info(), Some(info));
+        assert!(link.is_socket_connected());
+
+        // Hello répété identique : pas de nouvel événement ; puis presse-papiers, pong, résolution.
+        write_msg(&mut sock, &guest_hello());
+        write_msg(
+            &mut sock,
+            &GuestMessage::ClipboardChanged {
+                text: "salut\nmonde".into(),
+            },
+        );
+        assert_eq!(recv(&rx), AgentEvent::Clipboard("salut\nmonde".into()));
+        // Ligne invalide ignorée, la suite passe.
+        sock.write_all(b"n'importe quoi\n").unwrap();
+        write_msg(&mut sock, &GuestMessage::Pong { id: 9 });
+        assert_eq!(recv(&rx), AgentEvent::Pong(9));
+        write_msg(
+            &mut sock,
+            &GuestMessage::ResolutionResult {
+                ok: true,
+                width: 1920,
+                height: 1080,
+                message: String::new(),
+            },
+        );
+        assert!(matches!(
+            recv(&rx),
+            AgentEvent::ResolutionResult {
+                ok: true,
+                width: 1920,
+                height: 1080,
+                ..
+            }
+        ));
+
+        // Hôte → invité.
+        link.set_clipboard("é\nx").unwrap();
+        assert_eq!(
+            read_msg(&mut reader),
+            HostMessage::ClipboardSet {
+                text: "é\nx".into()
+            }
+        );
+        link.shutdown(true).unwrap();
+        assert_eq!(
+            read_msg(&mut reader),
+            HostMessage::Shutdown { reboot: true }
+        );
+        link.request_resolution(800, 600).unwrap();
+        assert_eq!(
+            read_msg(&mut reader),
+            HostMessage::SetResolution {
+                width: 800,
+                height: 600
+            }
+        );
+        let id = link.ping().unwrap();
+        assert_eq!(read_msg(&mut reader), HostMessage::Ping { id });
+
+        // Perte du socket : Disconnected, puis reconnexion automatique avec un nouveau Hello.
+        drop(reader);
+        drop(sock);
+        assert_eq!(recv(&rx), AgentEvent::Disconnected);
+        assert!(matches!(
+            link.send(&HostMessage::Ping { id: 1 }),
+            Err(AgentError::NotConnected)
+        ));
+        let (mut sock2, _) = listener.accept().unwrap();
+        let mut reader2 = BufReader::new(sock2.try_clone().unwrap());
+        assert!(matches!(read_msg(&mut reader2), HostMessage::Hello { .. }));
+        write_msg(&mut sock2, &guest_hello());
+        assert!(matches!(recv(&rx), AgentEvent::Connected(_)));
+
+        let t = std::time::Instant::now();
+        link.close();
+        assert!(t.elapsed() < Duration::from_secs(2), "fermeture rapide");
+        assert!(link.send(&HostMessage::Ping { id: 2 }).is_err());
+    }
+
+    #[test]
+    fn socket_absent_puis_apparition() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent.sock");
+        let (tx, rx) = channel();
+        let tx = Mutex::new(tx);
+        let link = AgentLink::connect_path(&path, move |e| {
+            let _ = tx.lock().unwrap().send(e);
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!link.is_socket_connected() && link.agent_info().is_none());
+        assert!(matches!(link.ping(), Err(AgentError::NotConnected)));
+        let listener = UnixListener::bind(&path).unwrap();
+        let (mut sock, _) = listener.accept().unwrap();
+        write_msg(&mut sock, &guest_hello());
+        assert!(matches!(recv(&rx), AgentEvent::Connected(_)));
+        // Fermeture côté lien pendant la connexion : pas de Disconnected parasite.
+        link.close();
+        assert!(rx.try_recv().is_err());
+        let mut rest = LineSplitter::new();
+        let mut buf = [0u8; 1024];
+        let n = sock.read(&mut buf).unwrap();
+        assert!(rest.push(&buf[..n])[0].is_ok());
+    }
+}

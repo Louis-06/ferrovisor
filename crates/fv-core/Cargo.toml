@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 fv-config.workspace = true
+fv-agent-proto.workspace = true
 fv-backend.workspace = true
 serde.workspace = true
 thiserror.workspace = true

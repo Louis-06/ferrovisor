@@ -1,5 +1,7 @@
 //! Façade haut niveau : créer, lister, démarrer, arrêter, supprimer des VM.
 
+pub mod agent;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -345,6 +347,28 @@ impl Manager {
         let mut config = bundle.load()?;
         if config.keyboard.mode != mode {
             config.keyboard.mode = mode;
+            bundle.save(&config)?;
+        }
+        self.info(bundle)
+    }
+
+    /// Ouvre le lien avec l'agent invité d'une VM (voir [`agent::AgentLink`]). Un seul lien
+    /// par VM : QEMU n'accepte qu'un client sur le socket.
+    pub fn open_agent(
+        &self,
+        name: &str,
+        on_event: impl Fn(agent::AgentEvent) + Send + Sync + 'static,
+    ) -> Result<agent::AgentLink, CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        Ok(agent::AgentLink::connect(&bundle, on_event))
+    }
+
+    /// Active ou coupe le partage du presse-papiers (persisté).
+    pub fn set_clipboard_sharing(&self, name: &str, enabled: bool) -> Result<VmInfo, CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        let mut config = bundle.load()?;
+        if config.sharing.clipboard != enabled {
+            config.sharing.clipboard = enabled;
             bundle.save(&config)?;
         }
         self.info(bundle)

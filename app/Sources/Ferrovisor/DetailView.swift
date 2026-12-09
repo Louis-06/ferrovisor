@@ -70,8 +70,14 @@ struct DetailView: View {
                     ? "Traduction des caractères (Windows Français)" : "Positions physiques")
             row("ISO attachée", vm.installIso.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "Aucune")
             row("Outils Ferrovisor", vm.toolsAttached ? "Média attaché (lecteur FV_TOOLS)" : "Non attaché")
+            row("Agent", agentText)
             row("Identifiant", vm.id)
         }
+    }
+
+    private var agentText: String {
+        guard isRunning else { return "VM arrêtée" }
+        return model.agents[vm.name]?.statusText ?? "non connecté"
     }
 
     private func row(_ title: String, _ value: String) -> some View {
@@ -148,6 +154,14 @@ struct DetailView: View {
                 }
                 .disabled(!idle || !vm.toolsAttached)
             }
+
+            Toggle(
+                "Partager le presse-papiers",
+                isOn: Binding(
+                    get: { vm.clipboardSharing },
+                    set: { on in Task { await model.setClipboardSharing(vm.name, on) } })
+            )
+            .help("Copier-coller du texte entre le Mac et Windows (nécessite l'agent Ferrovisor)")
 
             if vm.toolsAttached || model.toolsHint[vm.name] != nil {
                 Label(AppModel.toolsHintText, systemImage: "info.circle")

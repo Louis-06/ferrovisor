@@ -88,8 +88,26 @@ enum Command {
         #[command(subcommand)]
         command: ToolsCommand,
     },
+    /// Dialogue avec l'agent invité d'une VM en marche (débogage)
+    Agent {
+        vm: String,
+        #[command(subcommand)]
+        command: AgentCommand,
+    },
     /// Vérifie que les outils nécessaires sont installés
     Doctor,
+}
+
+#[derive(Subcommand)]
+enum AgentCommand {
+    /// Indique si l'agent répond et affiche son identité
+    Status,
+    /// Envoie un ping et mesure le délai de réponse
+    Ping,
+    /// Place un texte dans le presse-papiers de Windows
+    ClipboardSet { text: String },
+    /// Affiche les événements de l'agent jusqu'à Ctrl-C
+    Watch,
 }
 
 #[derive(Subcommand)]
@@ -170,6 +188,130 @@ fn confirm(name: &str) -> Result<bool, String> {
         line.trim().to_lowercase().as_str(),
         "o" | "oui" | "y" | "yes"
     ))
+}
+
+const AGENT_WAIT: Duration = Duration::from_secs(4);
+
+fn agent_info_json(i: &fv_core::agent::AgentInfo) -> serde_json::Value {
+    json!({
+        "agent_version": i.agent_version, "os_version": i.os_version,
+        "hostname": i.hostname, "user": i.user,
+    })
+}
+
+/// Attend que `cond` devienne vraie (au plus `AGENT_WAIT`).
+fn wait_for(cond: impl Fn() -> bool) -> bool {
+    let end = std::time::Instant::now() + AGENT_WAIT;
+    while std::time::Instant::now() < end {
+        if cond() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    cond()
+}
+
+fn run_agent(
+    manager: &Manager,
+    vm: &str,
+    command: AgentCommand,
+    json_out: bool,
+) -> Result<ExitCode, CoreError> {
+    use fv_core::agent::AgentEvent;
+    use std::sync::{Arc, Mutex};
+    let events: Arc<Mutex<Vec<AgentEvent>>> = Arc::default();
+    let watching = matches!(command, AgentCommand::Watch);
+    let sink = events.clone();
+    let link = manager.open_agent(vm, move |e| {
+        if watching {
+            println!("{e:?}");
+        } else {
+            sink.lock().unwrap_or_else(|p| p.into_inner()).push(e);
+        }
+    })?;
+    let report = |ok: bool, detail: serde_json::Value, text: String| {
+        if json_out {
+            print_json(&detail);
+        } else if ok {
+            println!("{text}");
+        } else {
+            eprintln!("{text}");
+        }
+        Ok(ExitCode::from(u8::from(!ok)))
+    };
+    if !wait_for(|| link.is_socket_connected()) {
+        return report(
+            false,
+            json!({ "connected": false, "reason": "canal absent" }),
+            format!("Canal de l'agent indisponible : la VM « {vm} » est-elle en marche ?"),
+        );
+    }
+    match command {
+        AgentCommand::Status => {
+            if wait_for(|| link.agent_info().is_some()) {
+                let i = link.agent_info().expect("agent annoncé");
+                report(
+                    true,
+                    json!({ "connected": true, "agent": agent_info_json(&i) }),
+                    format!(
+                        "Agent connecté : version {}, Windows {}, machine {}, utilisateur {}",
+                        i.agent_version, i.os_version, i.hostname, i.user
+                    ),
+                )
+            } else {
+                report(
+                    false,
+                    json!({ "connected": false, "reason": "agent muet" }),
+                    "Agent non connecté (absent de l'invité, non démarré, ou lien déjà utilisé \
+                     par l'app Ferrovisor)."
+                        .to_string(),
+                )
+            }
+        }
+        AgentCommand::Ping => {
+            let t = std::time::Instant::now();
+            let id = match link.ping() {
+                Ok(id) => id,
+                Err(e) => {
+                    return report(false, json!({ "error": e.to_string() }), e.to_string());
+                }
+            };
+            let got = wait_for(|| {
+                events
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .contains(&AgentEvent::Pong(id))
+            });
+            let ms = t.elapsed().as_millis() as u64;
+            if got {
+                report(
+                    true,
+                    json!({ "pong": id, "ms": ms }),
+                    format!("Pong en {ms} ms"),
+                )
+            } else {
+                report(
+                    false,
+                    json!({ "pong": null }),
+                    "Pas de réponse de l'agent.".to_string(),
+                )
+            }
+        }
+        AgentCommand::ClipboardSet { text } => match link.set_clipboard(&text) {
+            Ok(()) => report(
+                true,
+                json!({ "sent": true }),
+                "Texte envoyé au presse-papiers de Windows.".to_string(),
+            ),
+            Err(e) => report(false, json!({ "error": e.to_string() }), e.to_string()),
+        },
+        AgentCommand::Watch => {
+            eprintln!("Écoute des événements de l'agent (Ctrl-C pour quitter)...");
+            loop {
+                std::thread::sleep(Duration::from_secs(3600));
+            }
+        }
+    }
 }
 
 fn run(cli: Cli) -> Result<ExitCode, CoreError> {
@@ -390,6 +532,7 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 }
             }
         },
+        Command::Agent { vm, command } => return run_agent(&manager, &vm, command, json_out),
         Command::Doctor => {
             let checks = fv_core::doctor();
             let all_ok = checks.iter().all(|c| c.ok);

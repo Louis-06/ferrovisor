@@ -16,6 +16,7 @@ struct FerrovisorApp: App {
                 Button("Nouvelle machine virtuelle…") { model.openNewVM() }
                     .keyboardShortcut("n")
             }
+            MachineCommands(model: model)
         }
 
         WindowGroup("Écran", id: "display", for: String.self) { name in
@@ -24,6 +25,33 @@ struct FerrovisorApp: App {
             }
         }
         .defaultSize(width: 1024, height: 768)
+    }
+}
+
+/// Menu « Machine » : agit sur la VM de la fenêtre Écran active.
+struct MachineCommands: Commands {
+    let model: AppModel
+    @FocusedValue(\.vmName) private var vmName
+
+    private var running: Bool {
+        vmName.flatMap { n in model.vms.first { $0.name == n } }?.state == .running
+    }
+
+    private var agentConnected: Bool {
+        vmName.flatMap { model.agents[$0] }?.isConnected ?? false
+    }
+
+    var body: some Commands {
+        CommandMenu("Machine") {
+            Button("Arrêter Windows") {
+                if let n = vmName { Task { await model.shutdownWindows(n) } }
+            }
+            .disabled(!running)
+            Button("Redémarrer Windows") {
+                if let n = vmName { model.rebootWindows(n) }
+            }
+            .disabled(!running || !agentConnected)
+        }
     }
 }
 

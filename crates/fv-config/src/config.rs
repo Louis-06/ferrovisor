@@ -94,6 +94,24 @@ pub struct NetworkConfig {
     pub mode: NetworkMode,
 }
 
+/// Partages entre le Mac et l'invité (via l'agent).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharingConfig {
+    /// Presse-papiers texte partagé dans les deux sens.
+    #[serde(default = "default_true")]
+    pub clipboard: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for SharingConfig {
+    fn default() -> Self {
+        Self { clipboard: true }
+    }
+}
+
 /// Configuration complète d'une VM (stockée dans `config.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VmConfig {
@@ -110,6 +128,8 @@ pub struct VmConfig {
     pub network: NetworkConfig,
     #[serde(default)]
     pub keyboard: KeyboardConfig,
+    #[serde(default)]
+    pub sharing: SharingConfig,
     /// Média « Outils Ferrovisor » attaché (pilotes invité) : pris en compte à chaque démarrage.
     #[serde(default)]
     pub tools_media: bool,
@@ -130,6 +150,7 @@ impl VmConfig {
             display: DisplayConfig::default(),
             network: NetworkConfig::default(),
             keyboard: KeyboardConfig::default(),
+            sharing: SharingConfig::default(),
             tools_media: false,
             created_at: Utc::now(),
         }
@@ -260,6 +281,32 @@ mod tests {
         assert_eq!(c.display, DisplayConfig::default());
         assert_eq!(c.os, GuestOs::Linux);
         assert!(!c.tools_media);
+        assert!(c.sharing.clipboard, "presse-papiers partagé par défaut");
+    }
+
+    #[test]
+    fn partage_presse_papiers() {
+        let mut c = VmConfig::new("p");
+        assert!(c.sharing.clipboard);
+        c.sharing.clipboard = false;
+        let s = serde_json::to_string(&c).unwrap();
+        assert!(s.contains("\"clipboard\":false"));
+        assert!(
+            !serde_json::from_str::<VmConfig>(&s)
+                .unwrap()
+                .sharing
+                .clipboard
+        );
+        // `sharing` présent mais vide : valeur par défaut.
+        let json = r#"{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","name":"x","os":"linux",
+            "cpus":2,"memory_mib":2048,"disk_gib":8,"install_iso":null,"sharing":{},
+            "created_at":"2026-01-01T00:00:00Z"}"#;
+        assert!(
+            serde_json::from_str::<VmConfig>(json)
+                .unwrap()
+                .sharing
+                .clipboard
+        );
     }
 
     #[test]

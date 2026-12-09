@@ -8,8 +8,8 @@ mod host;
 pub use bundle::{data_root, vms_root, VmBundle, BUNDLE_EXTENSION};
 pub use config::{
     validate_name, DisplayConfig, DisplayFrontend, GuestLayout, GuestOs, KeyboardConfig,
-    KeyboardMode, NetworkConfig, NetworkMode, VmConfig, DEFAULT_CPUS, DEFAULT_DISK_GIB,
-    DEFAULT_MEMORY_MIB,
+    KeyboardMode, NetworkConfig, NetworkMode, SharingConfig, VmConfig, DEFAULT_CPUS,
+    DEFAULT_DISK_GIB, DEFAULT_MEMORY_MIB,
 };
 pub use error::ConfigError;
 pub use host::HostInfo;

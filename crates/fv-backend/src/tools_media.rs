@@ -24,7 +24,9 @@ pub const VIRTIO_WIN_SHA256: &str =
 /// Taille attendue de l'ISO virtio-win, en octets.
 pub const VIRTIO_WIN_SIZE: u64 = 877_373_440;
 /// Version du générateur du média : à incrémenter quand le contenu produit change.
-pub const GENERATOR_VERSION: &str = "1";
+pub const GENERATOR_VERSION: &str = "2";
+/// Nom de l'agent invité (compilé par `scripts/build-guest.sh`).
+pub const AGENT_EXE_NAME: &str = "fv-agent.exe";
 
 const HDIUTIL: &str = "/usr/bin/hdiutil";
 const PLUTIL: &str = "/usr/bin/plutil";
@@ -58,6 +60,42 @@ pub fn tools_iso_path(tools_dir: &Path) -> PathBuf {
 
 fn generator_marker(tools_dir: &Path) -> PathBuf {
     tools_dir.join("generator.txt")
+}
+
+/// Cherche `fv-agent.exe` : `FV_AGENT_EXE`, puis `<exécutable>/../Resources/fv-agent.exe`
+/// (app), puis `<exécutable>/../guest/fv-agent.exe` (layout `target/release` → `target/guest`).
+pub fn find_agent_exe() -> Option<PathBuf> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    find_agent_exe_in(
+        std::env::var_os("FV_AGENT_EXE").as_deref(),
+        exe_dir.as_deref(),
+    )
+}
+
+/// Cœur de [`find_agent_exe`], paramétrable pour les tests.
+pub fn find_agent_exe_in(env: Option<&std::ffi::OsStr>, exe_dir: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = env.filter(|p| !p.is_empty()) {
+        // Une variable explicite qui ne désigne rien n'est pas contournée silencieusement.
+        let p = PathBuf::from(p);
+        return p.is_file().then_some(p);
+    }
+    let dir = exe_dir?;
+    [
+        dir.join("../Resources").join(AGENT_EXE_NAME),
+        dir.join("../guest").join(AGENT_EXE_NAME),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
+}
+
+/// Contenu attendu de `generator.txt` : version du générateur et empreinte de l'agent inclus.
+fn marker_content(agent: Option<&Path>) -> String {
+    let agent = agent
+        .and_then(|p| sha256_file(p).ok())
+        .map_or_else(|| "none".to_string(), |h| h[..16].to_string());
+    format!("{GENERATOR_VERSION}\nagent={agent}\n")
 }
 
 /// Empreinte SHA-256 (hexadécimal minuscule) d'un fichier, lu par blocs.
@@ -241,22 +279,25 @@ fn crlf(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\n', "\r\n")
 }
 
-/// Contenu de `Installer.cmd` (CRLF, ASCII pur).
-pub fn installer_cmd() -> String {
-    crlf(
-        r#"@echo off
-rem Ferrovisor - installation des pilotes invite (virtio) pour Windows 11 ARM64.
-setlocal
-set "LOG=%TEMP%\ferrovisor-tools.log"
-
-rem --- Auto-elevation : pnputil exige les droits administrateur.
-net session >nul 2>&1
+/// Bloc d'auto-élévation commun aux scripts (droits administrateur requis).
+const ELEVATE: &str = r#"net session >nul 2>&1
 if %errorlevel% neq 0 (
     echo Demande des droits administrateur...
     powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
     exit /b
 )
+"#;
 
+/// Contenu de `Installer.cmd` (CRLF, ASCII pur).
+pub fn installer_cmd() -> String {
+    crlf(&format!(
+        r#"@echo off
+rem Ferrovisor - installation des pilotes invite (virtio) et de l'agent pour Windows 11 ARM64.
+setlocal
+set "LOG=%TEMP%\ferrovisor-tools.log"
+
+rem --- Auto-elevation : pnputil exige les droits administrateur.
+{ELEVATE}
 echo Ferrovisor - installation des pilotes invite
 echo Journal : %LOG%
 echo. > "%LOG%"
@@ -265,8 +306,30 @@ pnputil /add-driver "%~dp0drivers\*.inf" /subdirs /install >> "%LOG%" 2>&1
 set "RC=%errorlevel%"
 rem 3010 = succes, redemarrage requis.
 if "%RC%"=="3010" set "RC=0"
+
+rem --- Agent Ferrovisor (presse-papiers partage, arret) : copie, demarrage automatique, lancement.
+if not exist "%~dp0agent\fv-agent.exe" goto :noagent
+echo Installation de l'agent Ferrovisor...
+taskkill /IM fv-agent.exe /F >> "%LOG%" 2>&1
+ping -n 2 127.0.0.1 >nul
+mkdir "%ProgramFiles%\Ferrovisor" >> "%LOG%" 2>&1
+copy /Y "%~dp0agent\fv-agent.exe" "%ProgramFiles%\Ferrovisor\fv-agent.exe" >> "%LOG%" 2>&1
+if errorlevel 1 goto :agentfail
+reg add HKLM\Software\Microsoft\Windows\CurrentVersion\Run /v FerrovisorAgent /t REG_SZ /d "\"%ProgramFiles%\Ferrovisor\fv-agent.exe\"" /f >> "%LOG%" 2>&1
+rem explorer.exe lance l'agent sans elevation, dans la session de l'utilisateur.
+explorer.exe "%ProgramFiles%\Ferrovisor\fv-agent.exe"
+set "AGENTMSG=Agent Ferrovisor installe et demarre."
+goto :agentdone
+:agentfail
+set "AGENTMSG=Echec de la copie de l'agent. Consultez le journal : %LOG%"
+goto :agentdone
+:noagent
+set "AGENTMSG=Pas d'agent sur ce media (agent\fv-agent.exe absent)."
+:agentdone
+
 type "%LOG%"
 echo.
+echo %AGENTMSG%
 if "%RC%"=="0" (
     echo Pilotes installes. Redemarrez Windows pour terminer l'installation.
 ) else (
@@ -274,8 +337,28 @@ if "%RC%"=="0" (
 )
 pause
 exit /b %RC%
-"#,
-    )
+"#
+    ))
+}
+
+/// Contenu de `Desinstaller-agent.cmd` (CRLF, ASCII pur).
+pub fn uninstaller_cmd() -> String {
+    crlf(&format!(
+        r#"@echo off
+rem Ferrovisor - desinstallation de l'agent invite.
+setlocal
+
+{ELEVATE}
+echo Arret de l'agent Ferrovisor...
+taskkill /IM fv-agent.exe /F >nul 2>&1
+ping -n 2 127.0.0.1 >nul
+reg delete HKLM\Software\Microsoft\Windows\CurrentVersion\Run /v FerrovisorAgent /f
+rmdir /s /q "%ProgramFiles%\Ferrovisor"
+echo.
+echo Agent Ferrovisor desinstalle.
+pause
+"#
+    ))
 }
 
 /// Contenu de `LISEZMOI.txt` (CRLF, ASCII pur).
@@ -294,6 +377,10 @@ Installation
 1. Ouvrez le lecteur FV_TOOLS dans l'Explorateur de fichiers.
 2. Double-cliquez sur Installer.cmd et acceptez la demande d'elevation.
 3. Attendez le message final, puis redemarrez Windows.
+
+Installer.cmd installe aussi l'agent Ferrovisor (dossier agent\) : presse-papiers partage
+avec le Mac et arret propre de Windows. L'agent demarre avec votre session ; son journal est
+%LOCALAPPDATA%\Ferrovisor\agent.log. Pour le retirer, lancez Desinstaller-agent.cmd.
 
 Le journal de l'installation est ecrit dans %TEMP%\ferrovisor-tools.log.
 
@@ -407,7 +494,11 @@ impl Drop for TempDir {
 }
 
 /// Prépare le contenu du média dans `staging` à partir de la racine montée d'virtio-win.
-pub fn stage_tools_tree(virtio_root: &Path, staging: &Path) -> Result<Vec<String>, BackendError> {
+pub fn stage_tools_tree(
+    virtio_root: &Path,
+    staging: &Path,
+    agent_exe: Option<&Path>,
+) -> Result<Vec<String>, BackendError> {
     let drivers = select_driver_dirs(virtio_root)?;
     if drivers.is_empty() {
         return Err(BackendError::ToolsMedia(
@@ -431,11 +522,22 @@ pub fn stage_tools_tree(virtio_root: &Path, staging: &Path) -> Result<Vec<String
             .map_err(|e| BackendError::io(format!("écriture de {}", p.display()), e))
     };
     write("Installer.cmd", installer_cmd())?;
+    write("Desinstaller-agent.cmd", uninstaller_cmd())?;
+    if let Some(exe) = agent_exe {
+        let dir = staging.join("agent");
+        fs::create_dir_all(&dir)
+            .map_err(|e| BackendError::io(format!("création de {}", dir.display()), e))?;
+        let target = dir.join(AGENT_EXE_NAME);
+        fs::copy(exe, &target)
+            .map_err(|e| BackendError::io(format!("copie de {}", exe.display()), e))?;
+        let _ = set_writable(&target);
+    }
     write("LISEZMOI.txt", readme_txt())?;
     write(
         "version.txt",
         crlf(&format!(
-            "generator={GENERATOR_VERSION}\nvirtio-win={VIRTIO_WIN_VERSION}\n"
+            "generator={GENERATOR_VERSION}\nvirtio-win={VIRTIO_WIN_VERSION}\nagent={}\n",
+            if agent_exe.is_some() { "oui" } else { "non" }
         )),
     )?;
     Ok(names)
@@ -443,10 +545,27 @@ pub fn stage_tools_tree(virtio_root: &Path, staging: &Path) -> Result<Vec<String
 
 /// Construit (si besoin) `<tools_dir>/ferrovisor-tools-<version>.iso` à partir de l'ISO virtio-win.
 /// Régénérée seulement si absente ou si la version du générateur a changé.
+/// L'agent invité (`fv-agent.exe`) est inclus s'il est trouvé par [`find_agent_exe`] ; sinon le
+/// média est produit sans agent, avec un avertissement.
 pub fn build_tools_iso(tools_dir: &Path, virtio_iso: &Path) -> Result<PathBuf, BackendError> {
+    let agent = find_agent_exe();
+    if agent.is_none() {
+        warn!("fv-agent.exe introuvable (FV_AGENT_EXE, Resources, guest) : média sans agent");
+    }
+    build_tools_iso_with(tools_dir, virtio_iso, agent.as_deref())
+}
+
+/// Cœur de [`build_tools_iso`] avec l'agent explicite. Régénéré si l'ISO est absente, si la
+/// version du générateur change ou si l'agent inclus change.
+pub fn build_tools_iso_with(
+    tools_dir: &Path,
+    virtio_iso: &Path,
+    agent: Option<&Path>,
+) -> Result<PathBuf, BackendError> {
     let iso = tools_iso_path(tools_dir);
     let marker = generator_marker(tools_dir);
-    if iso.is_file() && fs::read_to_string(&marker).is_ok_and(|v| v.trim() == GENERATOR_VERSION) {
+    let expected = marker_content(agent);
+    if iso.is_file() && fs::read_to_string(&marker).is_ok_and(|v| v == expected) {
         return Ok(iso);
     }
     fs::create_dir_all(tools_dir)
@@ -455,7 +574,7 @@ pub fn build_tools_iso(tools_dir: &Path, virtio_iso: &Path) -> Result<PathBuf, B
     let mnt_parent = TempDir::new(tools_dir, ".mnt")?;
     {
         let mount = MountGuard::attach(virtio_iso, &mnt_parent.0)?;
-        let names = stage_tools_tree(&mount.mount_point, &staging.0)?;
+        let names = stage_tools_tree(&mount.mount_point, &staging.0, agent)?;
         info!(drivers = ?names, "pilotes copiés");
     } // image détachée ici
 
@@ -485,7 +604,7 @@ pub fn build_tools_iso(tools_dir: &Path, virtio_iso: &Path) -> Result<PathBuf, B
     let _ = fs::remove_file(&iso);
     fs::rename(&building, &iso)
         .map_err(|e| BackendError::io(format!("création de {}", iso.display()), e))?;
-    fs::write(&marker, GENERATOR_VERSION)
+    fs::write(&marker, expected)
         .map_err(|e| BackendError::io(format!("écriture de {}", marker.display()), e))?;
     Ok(iso)
 }
@@ -511,7 +630,7 @@ pub fn status(cache_dir: &Path, tools_dir: &Path) -> ToolsMediaStatus {
         virtio_win_iso: virtio,
         tools_iso_built: iso.is_file()
             && fs::read_to_string(generator_marker(tools_dir))
-                .is_ok_and(|v| v.trim() == GENERATOR_VERSION),
+                .is_ok_and(|v| v == marker_content(find_agent_exe().as_deref())),
         tools_iso: iso,
         generator_version: GENERATOR_VERSION.into(),
     }
@@ -537,6 +656,97 @@ mod tests {
         assert!(s.contains(r#"pnputil /add-driver "%~dp0drivers\*.inf" /subdirs /install"#));
         assert!(s.contains("%TEMP%\\ferrovisor-tools.log"));
         assert!(s.contains("pause"));
+    }
+
+    #[test]
+    fn installer_installe_l_agent() {
+        let s = installer_cmd();
+        assert!(s.contains(r#"if not exist "%~dp0agent\fv-agent.exe" goto :noagent"#));
+        assert!(s.contains("taskkill /IM fv-agent.exe /F"));
+        assert!(s.contains(
+            r#"copy /Y "%~dp0agent\fv-agent.exe" "%ProgramFiles%\Ferrovisor\fv-agent.exe""#
+        ));
+        assert!(s.contains(
+            r#"reg add HKLM\Software\Microsoft\Windows\CurrentVersion\Run /v FerrovisorAgent /t REG_SZ /d "\"%ProgramFiles%\Ferrovisor\fv-agent.exe\"" /f"#
+        ));
+        assert!(s.contains(r#"explorer.exe "%ProgramFiles%\Ferrovisor\fv-agent.exe""#));
+        // L'agent est installé après les pilotes.
+        assert!(s.find("pnputil").unwrap() < s.find("taskkill").unwrap());
+    }
+
+    #[test]
+    fn desinstalleur_agent() {
+        let s = uninstaller_cmd();
+        assert!(s.is_ascii() && s.ends_with("\r\n"));
+        assert!(!s.replace("\r\n", "").contains('\n'));
+        assert!(s.contains("net session") && s.contains("-Verb RunAs"));
+        assert!(s.contains("taskkill /IM fv-agent.exe /F"));
+        assert!(s.contains("reg delete HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run /v FerrovisorAgent /f"));
+        assert!(s.contains(r#"rmdir /s /q "%ProgramFiles%\Ferrovisor""#));
+    }
+
+    #[test]
+    fn recherche_de_l_agent() {
+        use std::ffi::OsStr;
+        let d = tempfile::tempdir().unwrap();
+        let bin = d.path().join("MacOS");
+        fs::create_dir_all(&bin).unwrap();
+        assert_eq!(find_agent_exe_in(None, Some(&bin)), None);
+        // Layout cargo : <bin>/../guest/fv-agent.exe
+        let guest = d.path().join("guest");
+        fs::create_dir_all(&guest).unwrap();
+        fs::write(guest.join(AGENT_EXE_NAME), "g").unwrap();
+        let found = find_agent_exe_in(None, Some(&bin)).unwrap();
+        assert!(found.ends_with("guest/fv-agent.exe") || found.ends_with("../guest/fv-agent.exe"));
+        // L'app (Resources) prime sur guest.
+        let res = d.path().join("Resources");
+        fs::create_dir_all(&res).unwrap();
+        fs::write(res.join(AGENT_EXE_NAME), "r").unwrap();
+        let found = find_agent_exe_in(None, Some(&bin)).unwrap();
+        assert_eq!(fs::read(found).unwrap(), b"r");
+        // La variable d'environnement prime, et ne retombe pas sur les autres si elle est fausse.
+        let custom = d.path().join("custom.exe");
+        fs::write(&custom, "c").unwrap();
+        assert_eq!(
+            find_agent_exe_in(Some(custom.as_os_str()), Some(&bin)),
+            Some(custom)
+        );
+        assert_eq!(
+            find_agent_exe_in(Some(OsStr::new("/inexistant.exe")), Some(&bin)),
+            None
+        );
+        assert!(find_agent_exe_in(Some(OsStr::new("")), Some(&bin)).is_some());
+    }
+
+    #[test]
+    fn staging_avec_agent_et_marqueur() {
+        let d = tempfile::tempdir().unwrap();
+        let virtio = d.path().join("virtio");
+        fs::create_dir_all(virtio.join("NetKVM/w11/ARM64")).unwrap();
+        fs::write(virtio.join("NetKVM/w11/ARM64/netkvm.inf"), "x").unwrap();
+        let exe = d.path().join("fv-agent.exe");
+        fs::write(&exe, b"MZ-agent").unwrap();
+        let staging = d.path().join("stage");
+        fs::create_dir_all(&staging).unwrap();
+        stage_tools_tree(&virtio, &staging, Some(&exe)).unwrap();
+        assert_eq!(
+            fs::read(staging.join("agent/fv-agent.exe")).unwrap(),
+            b"MZ-agent"
+        );
+        assert!(staging.join("Desinstaller-agent.cmd").is_file());
+        let v = fs::read_to_string(staging.join("version.txt")).unwrap();
+        assert!(v.contains("generator=2") && v.contains("agent=oui"));
+        // Sans agent : pas de dossier agent.
+        let staging2 = d.path().join("stage2");
+        fs::create_dir_all(&staging2).unwrap();
+        stage_tools_tree(&virtio, &staging2, None).unwrap();
+        assert!(!staging2.join("agent").exists());
+        // Le marqueur change avec l'agent (régénération de l'ISO).
+        let a = marker_content(Some(&exe));
+        assert!(a.starts_with("2\nagent=") && !a.contains("none"));
+        assert_eq!(marker_content(None), "2\nagent=none\n");
+        fs::write(&exe, b"MZ-autre").unwrap();
+        assert_ne!(marker_content(Some(&exe)), a);
     }
 
     #[test]
@@ -609,7 +819,7 @@ mod tests {
         fs::write(virtio.join("virtio-win_license.txt"), "lic").unwrap();
         let staging = d.path().join("stage");
         fs::create_dir_all(&staging).unwrap();
-        let names = stage_tools_tree(&virtio, &staging).unwrap();
+        let names = stage_tools_tree(&virtio, &staging, None).unwrap();
         assert_eq!(names, ["NetKVM"]);
         let dst = staging.join("drivers/NetKVM");
         assert!(dst.join("netkvm.inf").is_file() && dst.join("netkvm.sys").is_file());
@@ -625,7 +835,7 @@ mod tests {
         // Sans pilote : erreur explicite.
         let empty = d.path().join("empty");
         fs::create_dir_all(&empty).unwrap();
-        assert!(stage_tools_tree(&empty, &staging).is_err());
+        assert!(stage_tools_tree(&empty, &staging, None).is_err());
     }
 
     fn src(url: &str) -> IsoSource<'_> {

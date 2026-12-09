@@ -44,6 +44,13 @@ public final class VmService: Sendable {
         }.value
     }
 
+    /// Active ou coupe le partage du presse-papiers (persisté).
+    public func setClipboardSharing(_ name: String, _ enabled: Bool) async throws {
+        try await Task.detached { [manager] in
+            try manager.setClipboardSharing(name: name, enabled: enabled)
+        }.value
+    }
+
     public func delete(_ name: String) async throws {
         try await Task.detached { [manager] in try manager.deleteVm(name: name) }.value
     }

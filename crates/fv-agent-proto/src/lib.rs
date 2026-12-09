@@ -1,0 +1,332 @@
+//! Protocole hôte ↔ agent invité : messages JSON, un par ligne, enveloppe
+//! `{"v":1,"type":"…",…}`. Aucune dépendance système (compilé pour macOS et Windows).
+
+use serde::{Deserialize, Serialize};
+
+/// Version du protocole.
+pub const PROTOCOL_VERSION: u32 = 1;
+/// Longueur maximale d'une ligne (octets, hors saut de ligne) : 8 Mio.
+pub const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
+/// Nom du port virtio-série côté invité (`\\.\Global\<nom>`).
+pub const PORT_NAME: &str = "io.github.ferrovisor.agent.0";
+
+/// Message envoyé par l'hôte à l'agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum HostMessage {
+    Hello {
+        host_version: String,
+    },
+    Ping {
+        id: u64,
+    },
+    ClipboardSet {
+        text: String,
+    },
+    /// Réservé (phase 2c).
+    SetResolution {
+        width: u32,
+        height: u32,
+    },
+    Shutdown {
+        reboot: bool,
+    },
+}
+
+/// Niveau d'un message de journal de l'agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogLevel {
+    Debug,
+    Info,
+    Warn,
+    Error,
+}
+
+/// Message envoyé par l'agent à l'hôte.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum GuestMessage {
+    Hello {
+        agent_version: String,
+        os_version: String,
+        hostname: String,
+        user: String,
+    },
+    Pong {
+        id: u64,
+    },
+    ClipboardChanged {
+        text: String,
+    },
+    ResolutionResult {
+        ok: bool,
+        width: u32,
+        height: u32,
+        message: String,
+    },
+    Log {
+        level: LogLevel,
+        text: String,
+    },
+}
+
+/// Erreur d'encodage ou de décodage d'une ligne.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ProtoError {
+    #[error("ligne trop longue ({0} octets)")]
+    TooLong(usize),
+    #[error("JSON invalide : {0}")]
+    Invalid(String),
+    #[error("version de protocole non gérée : {0}")]
+    UnsupportedVersion(u64),
+}
+
+/// Encode un message en une ligne JSON terminée par `\n`, avec l'enveloppe `"v"`.
+pub fn encode<T: Serialize>(msg: &T) -> Result<String, ProtoError> {
+    let mut v = serde_json::to_value(msg).map_err(|e| ProtoError::Invalid(e.to_string()))?;
+    let obj = v
+        .as_object_mut()
+        .ok_or_else(|| ProtoError::Invalid("le message n'est pas un objet".into()))?;
+    obj.insert("v".into(), PROTOCOL_VERSION.into());
+    let mut line = serde_json::to_string(&v).map_err(|e| ProtoError::Invalid(e.to_string()))?;
+    if line.len() > MAX_LINE_BYTES {
+        return Err(ProtoError::TooLong(line.len()));
+    }
+    line.push('\n');
+    Ok(line)
+}
+
+/// Décode une ligne (avec ou sans saut de ligne final).
+pub fn decode<T: for<'de> Deserialize<'de>>(line: &str) -> Result<T, ProtoError> {
+    let line = line.trim_end_matches(['\r', '\n']);
+    if line.len() > MAX_LINE_BYTES {
+        return Err(ProtoError::TooLong(line.len()));
+    }
+    let mut v: serde_json::Value =
+        serde_json::from_str(line).map_err(|e| ProtoError::Invalid(e.to_string()))?;
+    let obj = v
+        .as_object_mut()
+        .ok_or_else(|| ProtoError::Invalid("le message n'est pas un objet".into()))?;
+    match obj.remove("v").and_then(|v| v.as_u64()) {
+        Some(1) => {}
+        Some(other) => return Err(ProtoError::UnsupportedVersion(other)),
+        None => return Err(ProtoError::Invalid("champ « v » absent".into())),
+    }
+    serde_json::from_value(v).map_err(|e| ProtoError::Invalid(e.to_string()))
+}
+
+/// Tronque `text` pour que le message qui le porte tienne dans [`MAX_LINE_BYTES`].
+/// Renvoie `Some(texte tronqué)` si une troncature a eu lieu.
+pub fn truncate_to_fit(text: &str) -> Option<String> {
+    // Marge pour l'enveloppe JSON ; l'échappement peut multiplier la taille jusqu'à 6.
+    let budget = MAX_LINE_BYTES - 1024;
+    let encoded = |t: &str| serde_json::to_string(t).map_or(usize::MAX, |s| s.len());
+    if encoded(text) <= budget {
+        return None;
+    }
+    let mut end = text.len().min(budget);
+    loop {
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        if encoded(&text[..end]) <= budget {
+            return Some(text[..end].to_string());
+        }
+        end = end / 4 * 3;
+    }
+}
+
+/// Découpe un flux d'octets en lignes ; une ligne dépassant [`MAX_LINE_BYTES`] est ignorée
+/// jusqu'à son saut de ligne et signalée par `Err(ProtoError::TooLong)`.
+#[derive(Debug, Default)]
+pub struct LineSplitter {
+    buf: Vec<u8>,
+    overflow: usize,
+}
+
+impl LineSplitter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Ajoute des octets et renvoie les lignes complètes (sans `\n` ni `\r` final), les lignes
+    /// vides étant omises.
+    pub fn push(&mut self, data: &[u8]) -> Vec<Result<String, ProtoError>> {
+        let mut out = Vec::new();
+        for chunk in data.split_inclusive(|&b| b == b'\n') {
+            let complete = chunk.last() == Some(&b'\n');
+            let body = if complete {
+                &chunk[..chunk.len() - 1]
+            } else {
+                chunk
+            };
+            if self.overflow > 0 || self.buf.len() + body.len() > MAX_LINE_BYTES {
+                self.overflow += self.buf.len() + body.len();
+                self.buf.clear();
+            } else {
+                self.buf.extend_from_slice(body);
+            }
+            if complete {
+                if self.overflow > 0 {
+                    out.push(Err(ProtoError::TooLong(self.overflow)));
+                    self.overflow = 0;
+                } else {
+                    let raw = std::mem::take(&mut self.buf);
+                    let line = String::from_utf8_lossy(&raw);
+                    let line = line.trim_end_matches('\r');
+                    if !line.is_empty() {
+                        out.push(Ok(line.to_string()));
+                    }
+                }
+                self.buf.clear();
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn aller_retour<T>(m: T)
+    where
+        T: Serialize + for<'de> Deserialize<'de> + PartialEq + std::fmt::Debug,
+    {
+        let line = encode(&m).unwrap();
+        assert!(line.ends_with('\n') && !line[..line.len() - 1].contains('\n'));
+        assert!(line.contains("\"v\":1"));
+        assert_eq!(decode::<T>(&line).unwrap(), m);
+    }
+
+    #[test]
+    fn messages_hote() {
+        aller_retour(HostMessage::Hello {
+            host_version: "0.1.0".into(),
+        });
+        aller_retour(HostMessage::Ping { id: 7 });
+        aller_retour(HostMessage::ClipboardSet {
+            text: "a\nb \"é\" 日本".into(),
+        });
+        aller_retour(HostMessage::SetResolution {
+            width: 1920,
+            height: 1080,
+        });
+        aller_retour(HostMessage::Shutdown { reboot: true });
+    }
+
+    #[test]
+    fn messages_invite() {
+        aller_retour(GuestMessage::Hello {
+            agent_version: "0.1.0".into(),
+            os_version: "10.0.26100".into(),
+            hostname: "PC".into(),
+            user: "louis".into(),
+        });
+        aller_retour(GuestMessage::Pong { id: u64::MAX });
+        aller_retour(GuestMessage::ClipboardChanged {
+            text: "x\ty".into(),
+        });
+        aller_retour(GuestMessage::ResolutionResult {
+            ok: false,
+            width: 1,
+            height: 2,
+            message: "non".into(),
+        });
+        aller_retour(GuestMessage::Log {
+            level: LogLevel::Warn,
+            text: "t".into(),
+        });
+    }
+
+    #[test]
+    fn format_filaire() {
+        assert_eq!(
+            encode(&HostMessage::Ping { id: 3 }).unwrap(),
+            "{\"id\":3,\"type\":\"ping\",\"v\":1}\n"
+        );
+        let m: HostMessage = decode(r#"{"v":1,"type":"shutdown","reboot":false}"#).unwrap();
+        assert_eq!(m, HostMessage::Shutdown { reboot: false });
+    }
+
+    #[test]
+    fn rejets_propres() {
+        for bad in [
+            "",
+            "pas du json",
+            "[1]",
+            "{}",
+            r#"{"v":1}"#,
+            r#"{"v":1,"type":"inconnu"}"#,
+        ] {
+            assert!(
+                matches!(decode::<HostMessage>(bad), Err(ProtoError::Invalid(_))),
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            decode::<HostMessage>(r#"{"v":2,"type":"ping","id":1}"#),
+            Err(ProtoError::UnsupportedVersion(2))
+        );
+        assert!(matches!(
+            decode::<HostMessage>(r#"{"type":"ping","id":1}"#),
+            Err(ProtoError::Invalid(_))
+        ));
+        // Mauvais sens : un message invité n'est pas un message hôte.
+        assert!(decode::<HostMessage>(r#"{"v":1,"type":"pong","id":1}"#).is_err());
+    }
+
+    #[test]
+    fn ligne_trop_longue() {
+        let big = "a".repeat(MAX_LINE_BYTES + 1);
+        assert!(matches!(
+            encode(&HostMessage::ClipboardSet { text: big.clone() }),
+            Err(ProtoError::TooLong(_))
+        ));
+        assert!(matches!(
+            decode::<HostMessage>(&big),
+            Err(ProtoError::TooLong(_))
+        ));
+    }
+
+    #[test]
+    fn troncature() {
+        assert_eq!(truncate_to_fit("court"), None);
+        let big = "é".repeat(MAX_LINE_BYTES);
+        let t = truncate_to_fit(&big).unwrap();
+        assert!(!t.is_empty() && big.starts_with(&t));
+        assert!(encode(&HostMessage::ClipboardSet { text: t }).is_ok());
+        // Caractères à échappement long (\u0001 = 6 octets).
+        let ctl = "\u{1}".repeat(MAX_LINE_BYTES / 2);
+        let t = truncate_to_fit(&ctl).unwrap();
+        assert!(encode(&GuestMessage::ClipboardChanged { text: t }).is_ok());
+    }
+
+    #[test]
+    fn decoupage_en_lignes() {
+        let mut s = LineSplitter::new();
+        assert!(s.push(b"abc").is_empty());
+        let r = s.push(b"def\r\n\nghi\njk");
+        assert_eq!(r, vec![Ok("abcdef".to_string()), Ok("ghi".to_string())]);
+        assert_eq!(s.push(b"l\n"), vec![Ok("jkl".to_string())]);
+        // UTF-8 coupé entre deux paquets.
+        let e = "é".as_bytes();
+        assert!(s.push(&[b'x', e[0]]).is_empty());
+        assert_eq!(s.push(&[e[1], b'\n']), vec![Ok("xé".to_string())]);
+    }
+
+    #[test]
+    fn decoupage_ligne_geante() {
+        let mut s = LineSplitter::new();
+        let chunk = vec![b'a'; 1 << 20];
+        let mut res = Vec::new();
+        for _ in 0..9 {
+            res.extend(s.push(&chunk));
+        }
+        assert!(res.is_empty());
+        let r = s.push(b"\n{\"v\":1}\n");
+        assert!(matches!(r[0], Err(ProtoError::TooLong(_))));
+        assert_eq!(r[1], Ok("{\"v\":1}".to_string()));
+    }
+}
