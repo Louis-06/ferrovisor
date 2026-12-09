@@ -16,6 +16,9 @@ final class AppModel {
     var confirmingDelete = false
     let draft = NewVMDraft()
 
+    /// Sessions d'affichage ouvertes, par nom de VM (une fenêtre « Écran » chacune).
+    @ObservationIgnored private var displayModels: [String: DisplayModel] = [:]
+
     let service = VmService()
     let limits: HostLimits
 
@@ -59,10 +62,26 @@ final class AppModel {
         await refresh()
     }
 
-    func start(_ name: String) async {
+    /// Démarre la VM ; renvoie `true` si le démarrage a réussi.
+    @discardableResult
+    func start(_ name: String) async -> Bool {
+        var ok = false
         await run(name, "Démarrage… appui automatique sur la touche de boot") {
             try await service.start(name)
+            ok = true
         }
+        return ok
+    }
+
+    func displayModel(for name: String) -> DisplayModel {
+        if let m = displayModels[name] { return m }
+        let m = DisplayModel(name: name)
+        displayModels[name] = m
+        return m
+    }
+
+    func closeDisplay(_ name: String) {
+        displayModels.removeValue(forKey: name)?.close()
     }
 
     func stop(_ name: String, force: Bool) async {

@@ -1,0 +1,168 @@
+//! Affichage d'une VM : client RFB (VNC) écrit en Rust, framebuffer partagé et clavier.
+//!
+//! Le trait [`DisplaySource`] isole l'app de la provenance de l'image : [`VncSource`] lit le
+//! VNC de QEMU sur un socket Unix ; le futur VMM natif fournira une autre implémentation.
+
+mod framebuffer;
+pub mod keymap;
+pub mod rfb;
+
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::sync::Arc;
+use std::thread::JoinHandle;
+
+pub use framebuffer::{Frame, FrameData, FrameGuard, Framebuffer, Rect};
+pub use keymap::{mac_keycode_to_keysym, mac_keycode_to_xt, mac_keycode_to_xt_for};
+
+/// Erreurs d'affichage.
+#[derive(Debug, thiserror::Error)]
+pub enum DisplayError {
+    #[error("connexion à l'écran : {0}")]
+    Io(#[from] std::io::Error),
+    #[error("protocole RFB : {0}")]
+    Protocol(String),
+}
+
+/// Boutons de souris RFB (masque).
+pub mod button {
+    pub const LEFT: u8 = 1;
+    pub const MIDDLE: u8 = 2;
+    pub const RIGHT: u8 = 4;
+    pub const WHEEL_UP: u8 = 8;
+    pub const WHEEL_DOWN: u8 = 16;
+    pub const WHEEL_LEFT: u8 = 32;
+    pub const WHEEL_RIGHT: u8 = 64;
+}
+
+/// Source d'affichage d'une VM : image + entrées.
+pub trait DisplaySource: Send + Sync {
+    /// Framebuffer partagé (BGRA).
+    fn framebuffer(&self) -> Framebuffer;
+    /// Touche physique identifiée par son code macOS (`kVK_*`) ; `iso` : clavier ISO.
+    fn send_key(&self, mac_keycode: u16, down: bool, iso: bool) -> Result<(), DisplayError>;
+    /// Pointeur absolu en coordonnées framebuffer ; `buttons` : masque RFB.
+    fn send_pointer(&self, x: u32, y: u32, buttons: u8) -> Result<(), DisplayError>;
+    /// Molette : `dy > 0` vers le haut, `dx > 0` vers la droite (crans entiers).
+    fn send_scroll(&self, dx: i32, dy: i32) -> Result<(), DisplayError>;
+    fn size(&self) -> (u32, u32) {
+        self.framebuffer().size()
+    }
+    /// Copie de l'image courante.
+    fn snapshot(&self) -> Frame {
+        self.framebuffer().snapshot()
+    }
+    /// La connexion est terminée (VM arrêtée ou `close`).
+    fn is_closed(&self) -> bool {
+        self.framebuffer().is_closed()
+    }
+    fn close(&self);
+}
+
+/// Client VNC sur socket Unix.
+pub struct VncSource {
+    writer: Arc<rfb::Writer>,
+    fb: Framebuffer,
+    name: String,
+    last_buttons: std::sync::atomic::AtomicU8,
+    /// Dernière position du pointeur (x << 16 | y), pour la molette.
+    last_pos: std::sync::atomic::AtomicU32,
+    thread: std::sync::Mutex<Option<JoinHandle<()>>>,
+}
+
+impl VncSource {
+    /// Se connecte au socket VNC, fait la poignée de main et lance le thread de lecture.
+    pub fn connect(path: impl AsRef<Path>) -> Result<Self, DisplayError> {
+        let stream = UnixStream::connect(path.as_ref())?;
+        let h = rfb::handshake(stream)?;
+        let fb = h.framebuffer.clone();
+        let writer = Arc::clone(&h.writer);
+        let (rd, fb2, w2) = (h.reader, fb.clone(), Arc::clone(&writer));
+        let thread = std::thread::Builder::new()
+            .name("fv-display-rfb".into())
+            .spawn(move || {
+                if let Err(e) = rfb::read_loop(rd, &w2, &fb2) {
+                    tracing::debug!(%e, "fin de la lecture RFB");
+                }
+                fb2.mark_closed();
+            })?;
+        Ok(Self {
+            writer,
+            fb,
+            name: h.name,
+            last_buttons: std::sync::atomic::AtomicU8::new(0),
+            last_pos: std::sync::atomic::AtomicU32::new(0),
+            thread: std::sync::Mutex::new(Some(thread)),
+        })
+    }
+
+    /// Nom du serveur (ex. « QEMU (nom de la VM) »).
+    pub fn server_name(&self) -> &str {
+        &self.name
+    }
+
+    /// Vrai si l'extension de clavier par scancode est active.
+    pub fn ext_keys_active(&self) -> bool {
+        self.writer
+            .ext_keys
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+impl DisplaySource for VncSource {
+    fn framebuffer(&self) -> Framebuffer {
+        self.fb.clone()
+    }
+
+    fn send_key(&self, mac_keycode: u16, down: bool, iso: bool) -> Result<(), DisplayError> {
+        let xt = mac_keycode_to_xt_for(mac_keycode, iso);
+        let keysym = mac_keycode_to_keysym(mac_keycode);
+        Ok(self.writer.key(down, keysym, xt)?)
+    }
+
+    fn send_pointer(&self, x: u32, y: u32, buttons: u8) -> Result<(), DisplayError> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let (w, h) = self.fb.size();
+        let x = x.min(w.saturating_sub(1)) as u16;
+        let y = y.min(h.saturating_sub(1)) as u16;
+        let b = buttons & 7;
+        self.last_buttons.store(b, Relaxed);
+        self.last_pos
+            .store(u32::from(x) << 16 | u32::from(y), Relaxed);
+        Ok(self.writer.pointer(x, y, b)?)
+    }
+
+    fn send_scroll(&self, dx: i32, dy: i32) -> Result<(), DisplayError> {
+        use std::sync::atomic::Ordering::Relaxed;
+        // Molette : PointerEvent avec le bouton 4-7 pressé puis relâché, à la dernière position.
+        let steps = |n: i32, pos: u8, neg: u8| -> Vec<u8> {
+            let m = if n > 0 { pos } else { neg };
+            vec![m; n.unsigned_abs().min(20) as usize]
+        };
+        let held = self.last_buttons.load(Relaxed);
+        let pos = self.last_pos.load(Relaxed);
+        let (px, py) = ((pos >> 16) as u16, (pos & 0xFFFF) as u16);
+        for m in steps(dy, button::WHEEL_UP, button::WHEEL_DOWN)
+            .into_iter()
+            .chain(steps(dx, button::WHEEL_RIGHT, button::WHEEL_LEFT))
+        {
+            self.writer.pointer(px, py, held | m)?;
+            self.writer.pointer(px, py, held)?;
+        }
+        Ok(())
+    }
+
+    fn close(&self) {
+        self.writer.shutdown();
+        if let Some(t) = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = t.join();
+        }
+        self.fb.mark_closed();
+    }
+}
+
+impl Drop for VncSource {
+    fn drop(&mut self) {
+        self.close();
+    }
+}

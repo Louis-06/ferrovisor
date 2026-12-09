@@ -4,6 +4,7 @@ members = [
     "crates/fv-config",
     "crates/fv-backend",
     "crates/fv-core",
+    "crates/fv-display",
     "crates/fv-ffi",
     "crates/fvctl",
     "crates/uniffi-bindgen",
@@ -31,6 +32,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 fv-config = { path = "crates/fv-config" }
 fv-backend = { path = "crates/fv-backend" }
 fv-core = { path = "crates/fv-core" }
+fv-display = { path = "crates/fv-display" }
 
 [profile.release]
 lto = "thin"

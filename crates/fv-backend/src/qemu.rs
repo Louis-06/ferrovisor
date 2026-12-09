@@ -6,12 +6,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use fv_config::{VmBundle, VmConfig};
+use fv_config::{DisplayFrontend, VmBundle, VmConfig};
 use tracing::{debug, info, warn};
 
 use crate::process::{pid_alive, read_pid, signal, spawn_detached, tail, wait_gone};
 use crate::tools::{ResolvedTools, Tools};
-use crate::{qmp_execute, qmp_execute_with, Backend, BackendError, RunningVm, VmState};
+use crate::{
+    qmp_execute, qmp_execute_with, Backend, BackendError, RunningVm, StartOptions, VmState,
+};
 
 /// Longueur maximale d'un chemin de socket Unix sur macOS (sun_path = 104 octets, NUL inclus).
 const SOCKET_PATH_MAX: usize = 103;
@@ -125,7 +127,16 @@ pub fn build_qemu_args(config: &VmConfig, bundle: &VmBundle, firmware_code: &Pat
         ]);
     }
     push(&["-nic", "user,model=virtio-net-pci"]);
-    push(&["-rtc", "base=localtime", "-display", "cocoa"]);
+    push(&["-rtc", "base=localtime"]);
+    match config.display.frontend {
+        DisplayFrontend::QemuWindow => push(&["-display", "cocoa"]),
+        DisplayFrontend::App => push(&[
+            "-display",
+            "none",
+            "-vnc",
+            &format!("unix:{}", esc(&bundle.vnc_socket())),
+        ]),
+    }
     push(&[
         "-qmp",
         &format!("unix:{},server=on,wait=off", esc(&bundle.qmp_socket())),
@@ -207,8 +218,12 @@ impl QemuBackend {
         qmp_execute_with(s, command, args)
     }
 
-    fn check_socket_paths(bundle: &VmBundle) -> Result<(), BackendError> {
-        for p in [bundle.qmp_socket(), bundle.tpm_socket()] {
+    fn check_socket_paths(bundle: &VmBundle, config: &VmConfig) -> Result<(), BackendError> {
+        let mut paths = vec![bundle.qmp_socket(), bundle.tpm_socket()];
+        if config.display.frontend == DisplayFrontend::App {
+            paths.push(bundle.vnc_socket());
+        }
+        for p in paths {
             let len = p.as_os_str().len();
             if len > SOCKET_PATH_MAX {
                 return Err(BackendError::SocketPathTooLong {
@@ -227,6 +242,7 @@ impl QemuBackend {
             bundle.swtpm_pid_file(),
             bundle.qmp_socket(),
             bundle.tpm_socket(),
+            bundle.vnc_socket(),
         ] {
             let _ = fs::remove_file(f);
         }
@@ -300,7 +316,7 @@ impl Backend for QemuBackend {
         Ok(())
     }
 
-    fn start(&self, bundle: &VmBundle) -> Result<RunningVm, BackendError> {
+    fn start(&self, bundle: &VmBundle, opts: &StartOptions) -> Result<RunningVm, BackendError> {
         match self.status(bundle) {
             VmState::Running | VmState::Starting | VmState::Stopping => {
                 return Err(BackendError::AlreadyRunning)
@@ -308,8 +324,11 @@ impl Backend for QemuBackend {
             _ => {}
         }
         let tools = self.tools()?;
-        let config = bundle.load()?;
-        Self::check_socket_paths(bundle)?;
+        let mut config = bundle.load()?;
+        if let Some(f) = opts.display_override {
+            config.display.frontend = f;
+        }
+        Self::check_socket_paths(bundle, &config)?;
         self.prepare(bundle)?;
         Self::clean_run_dir(bundle);
 
@@ -481,6 +500,7 @@ impl Backend for QemuBackend {
             || bundle.swtpm_pid_file().exists()
             || bundle.qmp_socket().exists()
             || bundle.tpm_socket().exists()
+            || bundle.vnc_socket().exists()
         {
             Self::clean_run_dir(bundle);
         }
@@ -526,10 +546,13 @@ impl Backend for QemuBackend {
             .ok_or_else(|| BackendError::Qmp("actual-size absent de qemu-img info".into()))
     }
 
-    fn dry_run(&self, bundle: &VmBundle) -> Result<Vec<String>, BackendError> {
+    fn dry_run(&self, bundle: &VmBundle, opts: &StartOptions) -> Result<Vec<String>, BackendError> {
         let tools = self.tools()?;
-        let config = bundle.load()?;
-        Self::check_socket_paths(bundle)?;
+        let mut config = bundle.load()?;
+        if let Some(f) = opts.display_override {
+            config.display.frontend = f;
+        }
+        Self::check_socket_paths(bundle, &config)?;
         let mut qemu_args = build_qemu_args(&config, bundle, &tools.firmware_code);
         qemu_args.extend(Self::extra_args());
         Ok(vec![
@@ -589,7 +612,9 @@ mod tests {
         )));
         assert!(p.contains(&("-nic", "user,model=virtio-net-pci")));
         assert!(p.contains(&("-rtc", "base=localtime")));
-        assert!(p.contains(&("-display", "cocoa")));
+        assert!(p.contains(&("-display", "none")));
+        assert!(p.contains(&("-vnc", "unix:/v/win11.fvm/run/vnc.sock")));
+        assert!(!a.iter().any(|s| s == "cocoa"));
         assert!(p.contains(&("-qmp", "unix:/v/win11.fvm/run/qmp.sock,server=on,wait=off")));
         assert!(p.contains(&("-pidfile", "/v/win11.fvm/run/qemu.pid")));
         assert!(!a.iter().any(|s| s.contains("cd0")));
@@ -718,8 +743,46 @@ mod tests {
     fn socket_trop_long() {
         let b = VmBundle::at(format!("/{}/x.fvm", "a".repeat(120)));
         assert!(matches!(
-            QemuBackend::check_socket_paths(&b),
+            QemuBackend::check_socket_paths(&b, &VmConfig::new("x")),
             Err(BackendError::SocketPathTooLong { .. })
         ));
+    }
+
+    #[test]
+    fn frontend_fenetre_qemu() {
+        let (mut c, b) = sample(None);
+        c.display.frontend = DisplayFrontend::QemuWindow;
+        let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"));
+        let p = pairs(&a);
+        assert!(p.contains(&("-display", "cocoa")));
+        assert!(!a.iter().any(|s| s == "-vnc"));
+    }
+
+    #[test]
+    fn dry_run_avec_surcharge_du_frontend() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = VmBundle::at(dir.path().join("v.fvm"));
+        b.create(&VmConfig::new("v")).unwrap();
+        let tools = Tools {
+            qemu: Some("/bin/echo".into()),
+            qemu_img: Some("/bin/echo".into()),
+            swtpm: Some("/bin/echo".into()),
+            firmware_code: Some("/fw/code.fd".into()),
+            firmware_vars: Some("/fw/vars.fd".into()),
+        };
+        let be = QemuBackend::with_tools(tools);
+        let app = be.dry_run(&b, &StartOptions::default()).unwrap();
+        assert!(app[1].contains("-vnc unix:") && app[1].contains("-display none"));
+        let win = be
+            .dry_run(
+                &b,
+                &StartOptions {
+                    display_override: Some(DisplayFrontend::QemuWindow),
+                },
+            )
+            .unwrap();
+        assert!(win[1].contains("-display cocoa") && !win[1].contains("-vnc"));
+        // La configuration sur disque n'est pas modifiée.
+        assert_eq!(b.load().unwrap().display.frontend, DisplayFrontend::App);
     }
 }

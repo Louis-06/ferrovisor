@@ -1,0 +1,14 @@
+[package]
+name = "fv-display"
+description = "Client RFB (VNC) en Rust, framebuffer partagé et table de touches macOS"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

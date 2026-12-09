@@ -3,11 +3,13 @@ import SwiftUI
 
 struct DetailView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
     let vm: VmInfo
 
     private var busyLabel: String? { model.pending[vm.name] }
     private var isStopped: Bool { vm.state == .stopped }
     private var isRunning: Bool { vm.state == .running }
+    private var hasAppDisplay: Bool { vm.displayFrontend == .app }
 
     var body: some View {
         @Bindable var model = model
@@ -61,6 +63,7 @@ struct DetailView: View {
             row("vCPU", "\(vm.cpus)")
             row("Mémoire", "\(vm.memoryMib / 1024) Gio (\(vm.memoryMib) Mio)")
             row("Disque", "\(vm.diskGib) Gio")
+            row("Écran", hasAppDisplay ? "Fenêtre Ferrovisor" : "Fenêtre QEMU")
             row("ISO attachée", vm.installIso.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "Aucune")
             row("Identifiant", vm.id)
         }
@@ -75,38 +78,70 @@ struct DetailView: View {
 
     private var actions: some View {
         let idle = busyLabel == nil
-        return HStack {
-            Button("Démarrer", systemImage: "play.fill") {
-                Task { await model.start(vm.name) }
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(!idle || !isStopped)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                ControlGroup {
+                    Button {
+                        Task {
+                            if await model.start(vm.name), hasAppDisplay {
+                                openWindow(id: "display", value: vm.name)
+                            }
+                        }
+                    } label: {
+                        Label("Démarrer", systemImage: "play.fill")
+                    }
+                    .help("Démarrer la VM")
+                    .disabled(!idle || !isStopped)
 
-            Button("Arrêter", systemImage: "stop.fill") {
-                Task { await model.stop(vm.name, force: false) }
-            }
-            .disabled(!idle || !isRunning)
+                    Button {
+                        Task { await model.stop(vm.name, force: false) }
+                    } label: {
+                        Label("Arrêter", systemImage: "stop.fill")
+                    }
+                    .help("Éteindre la VM proprement (ACPI)")
+                    .disabled(!idle || !isRunning)
 
-            Button("Forcer l'arrêt", systemImage: "bolt.fill") {
-                Task { await model.stop(vm.name, force: true) }
-            }
-            .disabled(!idle || !isRunning)
+                    Button {
+                        Task { await model.stop(vm.name, force: true) }
+                    } label: {
+                        Label("Forcer l'arrêt", systemImage: "bolt.fill")
+                    }
+                    .help("Couper la VM immédiatement, sans prévenir l'invité")
+                    .disabled(!idle || !isRunning)
+                }
+                .fixedSize()
 
-            Button("Éjecter l'ISO", systemImage: "eject.fill") {
-                Task { await model.eject(vm.name) }
-            }
-            .disabled(!idle || !isStopped || vm.installIso == nil)
-
-            Spacer()
-
-            Button("Afficher dans le Finder", systemImage: "folder") {
-                model.revealInFinder(vm.name)
+                Button {
+                    openWindow(id: "display", value: vm.name)
+                } label: {
+                    Label("Afficher l'écran", systemImage: "display")
+                }
+                .help("Ouvrir la fenêtre de l'écran de la VM")
+                .disabled(!isRunning || !hasAppDisplay)
             }
 
-            Button("Supprimer", systemImage: "trash", role: .destructive) {
-                model.confirmingDelete = true
+            HStack(spacing: 12) {
+                Button {
+                    Task { await model.eject(vm.name) }
+                } label: {
+                    Label("Éjecter l'ISO", systemImage: "eject.fill")
+                }
+                .disabled(!idle || !isStopped || vm.installIso == nil)
+
+                Button {
+                    model.revealInFinder(vm.name)
+                } label: {
+                    Label("Afficher dans le Finder", systemImage: "folder")
+                }
+
+                Button(role: .destructive) {
+                    model.confirmingDelete = true
+                } label: {
+                    Label("Supprimer", systemImage: "trash")
+                }
+                .disabled(!idle || !isStopped)
             }
-            .disabled(!idle || !isStopped)
         }
+        .lineLimit(1)
     }
 }

@@ -398,12 +398,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "fv-display"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
 name = "fv-ffi"
 version = "0.1.0"
 dependencies = [
  "fv-backend",
  "fv-config",
  "fv-core",
+ "fv-display",
  "tempfile",
  "thiserror",
  "uniffi",

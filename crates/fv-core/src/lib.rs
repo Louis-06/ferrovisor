@@ -14,7 +14,8 @@ pub use fv_backend::{doctor, DoctorCheck};
 
 /// Seuil d'occupation du disque en dessous duquel il est considéré vierge.
 const AUTOKEY_DISK_THRESHOLD: u64 = 1024 * 1024 * 1024;
-pub use fv_config::{vms_root, GuestOs};
+pub use fv_backend::StartOptions;
+pub use fv_config::{vms_root, DisplayFrontend, GuestOs};
 
 /// Erreurs de la façade.
 #[derive(Debug, thiserror::Error)]
@@ -192,12 +193,22 @@ impl Manager {
 
     /// Démarre une VM.
     pub fn start(&self, name: &str) -> Result<RunningVm, CoreError> {
-        Ok(self.backend.start(&self.existing_bundle(name)?)?)
+        self.start_with(name, &StartOptions::default())
+    }
+
+    /// Démarre une VM avec des options propres à ce lancement.
+    pub fn start_with(&self, name: &str, opts: &StartOptions) -> Result<RunningVm, CoreError> {
+        Ok(self.backend.start(&self.existing_bundle(name)?, opts)?)
+    }
+
+    /// Chemin du socket VNC de l'écran d'une VM (le bundle doit exister).
+    pub fn vnc_socket(&self, name: &str) -> Result<PathBuf, CoreError> {
+        Ok(self.existing_bundle(name)?.vnc_socket())
     }
 
     /// Commandes qui seraient lancées par `start`, sans rien exécuter.
-    pub fn start_dry_run(&self, name: &str) -> Result<Vec<String>, CoreError> {
-        Ok(self.backend.dry_run(&self.existing_bundle(name)?)?)
+    pub fn start_dry_run(&self, name: &str, opts: &StartOptions) -> Result<Vec<String>, CoreError> {
+        Ok(self.backend.dry_run(&self.existing_bundle(name)?, opts)?)
     }
 
     /// Arrête une VM (`graceful` : extinction ACPI ; sinon arrêt immédiat).
@@ -298,7 +309,7 @@ mod tests {
         fn prepare(&self, b: &VmBundle) -> Result<(), BackendError> {
             fs::write(b.disk_path(), b"").map_err(|e| BackendError::MissingTools(e.to_string()))
         }
-        fn start(&self, _: &VmBundle) -> Result<RunningVm, BackendError> {
+        fn start(&self, _: &VmBundle, _: &StartOptions) -> Result<RunningVm, BackendError> {
             *self.running.lock().unwrap() = true;
             Ok(RunningVm {
                 qemu_pid: 1,
@@ -316,7 +327,7 @@ mod tests {
                 VmState::Stopped
             }
         }
-        fn dry_run(&self, _: &VmBundle) -> Result<Vec<String>, BackendError> {
+        fn dry_run(&self, _: &VmBundle, _: &StartOptions) -> Result<Vec<String>, BackendError> {
             Ok(vec!["fake".into()])
         }
     }
@@ -415,7 +426,13 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let m = manager(d.path());
         m.create(req("v")).unwrap();
-        assert_eq!(m.start_dry_run("v").unwrap(), ["fake"]);
-        assert!(matches!(m.start_dry_run("zz"), Err(CoreError::NotFound(_))));
+        assert_eq!(
+            m.start_dry_run("v", &StartOptions::default()).unwrap(),
+            ["fake"]
+        );
+        assert!(matches!(
+            m.start_dry_run("zz", &StartOptions::default()),
+            Err(CoreError::NotFound(_))
+        ));
     }
 }

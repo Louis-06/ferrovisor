@@ -17,6 +17,13 @@ struct FerrovisorApp: App {
                     .keyboardShortcut("n")
             }
         }
+
+        WindowGroup("Écran", id: "display", for: String.self) { name in
+            if let vm = name.wrappedValue {
+                DisplayWindow(name: vm).environment(model)
+            }
+        }
+        .defaultSize(width: 1024, height: 768)
     }
 }
 

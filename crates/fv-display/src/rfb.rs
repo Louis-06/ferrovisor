@@ -1,0 +1,352 @@
+//! Client RFB 3.8 minimal (sécurité « None », encodages Raw, CopyRect, DesktopSize,
+//! ExtendedDesktopSize et QEMU Extended Key Event), en `std` + threads.
+
+use std::io::{self, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tracing::{debug, warn};
+
+use crate::framebuffer::{FrameData, Framebuffer, Rect};
+use crate::DisplayError;
+
+pub const ENC_RAW: i32 = 0;
+pub const ENC_COPYRECT: i32 = 1;
+pub const ENC_DESKTOP_SIZE: i32 = -223;
+pub const ENC_EXT_DESKTOP_SIZE: i32 = -308;
+pub const ENC_QEMU_EXT_KEY: i32 = -258;
+
+/// Taille maximale acceptée pour un côté de l'écran, et pour le framebuffer (octets).
+const MAX_DIM: u32 = 16384;
+const MAX_FB_BYTES: u64 = 512 * 1024 * 1024;
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Format de pixel demandé : 32 bpp, profondeur 24, little-endian, R<<16 | G<<8 | B
+/// (soit les octets B, G, R, X en mémoire).
+pub const PIXEL_FORMAT: [u8; 16] = [
+    32, 24, 0, 1, // bpp, depth, big-endian, true-colour
+    0, 255, 0, 255, 0, 255, // red/green/blue max (u16 BE)
+    16, 8, 0, // red/green/blue shift
+    0, 0, 0, // padding
+];
+
+/// Côté écriture de la connexion (partagé entre l'appelant et le thread de lecture).
+#[derive(Debug)]
+pub struct Writer {
+    stream: Mutex<UnixStream>,
+    /// QEMU a confirmé l'extension Extended Key Event.
+    pub ext_keys: AtomicBool,
+}
+
+impl Writer {
+    fn send(&self, msg: &[u8]) -> io::Result<()> {
+        let mut s = self.stream.lock().unwrap_or_else(|e| e.into_inner());
+        s.write_all(msg)
+    }
+
+    /// Touche : événement étendu (scancode) si disponible, sinon KeyEvent classique (keysym).
+    pub fn key(&self, down: bool, keysym: u32, xt: Option<u32>) -> io::Result<()> {
+        if self.ext_keys.load(Ordering::Acquire) {
+            let Some(xt) = xt else { return Ok(()) };
+            let mut m = [0u8; 12];
+            m[0] = 255;
+            m[1] = 0;
+            m[2..4].copy_from_slice(&u16::from(down).to_be_bytes());
+            m[4..8].copy_from_slice(&keysym.to_be_bytes());
+            m[8..12].copy_from_slice(&xt.to_be_bytes());
+            self.send(&m)
+        } else if keysym != 0 {
+            let mut m = [0u8; 8];
+            m[0] = 4;
+            m[1] = u8::from(down);
+            m[4..8].copy_from_slice(&keysym.to_be_bytes());
+            self.send(&m)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn pointer(&self, x: u16, y: u16, buttons: u8) -> io::Result<()> {
+        let mut m = [0u8; 6];
+        m[0] = 5;
+        m[1] = buttons;
+        m[2..4].copy_from_slice(&x.to_be_bytes());
+        m[4..6].copy_from_slice(&y.to_be_bytes());
+        self.send(&m)
+    }
+
+    fn update_request(&self, incremental: bool, w: u32, h: u32) -> io::Result<()> {
+        let mut m = [0u8; 10];
+        m[0] = 3;
+        m[1] = u8::from(incremental);
+        m[6..8].copy_from_slice(&(w.min(0xFFFF) as u16).to_be_bytes());
+        m[8..10].copy_from_slice(&(h.min(0xFFFF) as u16).to_be_bytes());
+        self.send(&m)
+    }
+
+    pub fn shutdown(&self) {
+        let s = self.stream.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = s.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+fn read_u8(r: &mut impl Read) -> io::Result<u8> {
+    let mut b = [0u8; 1];
+    r.read_exact(&mut b)?;
+    Ok(b[0])
+}
+fn read_u16(r: &mut impl Read) -> io::Result<u16> {
+    let mut b = [0u8; 2];
+    r.read_exact(&mut b)?;
+    Ok(u16::from_be_bytes(b))
+}
+fn read_u32(r: &mut impl Read) -> io::Result<u32> {
+    let mut b = [0u8; 4];
+    r.read_exact(&mut b)?;
+    Ok(u32::from_be_bytes(b))
+}
+fn skip(r: &mut impl Read, mut n: u64) -> io::Result<()> {
+    let mut buf = [0u8; 4096];
+    while n > 0 {
+        let k = n.min(buf.len() as u64) as usize;
+        r.read_exact(&mut buf[..k])?;
+        n -= k as u64;
+    }
+    Ok(())
+}
+
+fn check_size(w: u32, h: u32) -> Result<(), DisplayError> {
+    if w == 0
+        || h == 0
+        || w > MAX_DIM
+        || h > MAX_DIM
+        || u64::from(w) * u64::from(h) * 4 > MAX_FB_BYTES
+    {
+        return Err(DisplayError::Protocol(format!(
+            "taille d'écran invalide {w}x{h}"
+        )));
+    }
+    Ok(())
+}
+
+/// Résultat de la poignée de main : connexion prête, lecteur à lancer dans un thread.
+pub struct Handshake {
+    pub writer: Arc<Writer>,
+    pub reader: UnixStream,
+    pub framebuffer: Framebuffer,
+    pub name: String,
+}
+
+/// Effectue la poignée de main RFB 3.8 puis envoie SetPixelFormat, SetEncodings et la
+/// première demande de mise à jour.
+pub fn handshake(stream: UnixStream) -> Result<Handshake, DisplayError> {
+    stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
+    stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
+    let mut rd = stream.try_clone()?;
+    let mut wr = stream.try_clone()?;
+
+    let mut ver = [0u8; 12];
+    rd.read_exact(&mut ver)?;
+    if &ver[..4] != b"RFB " || ver[11] != b'\n' {
+        return Err(DisplayError::Protocol("bannière RFB invalide".into()));
+    }
+    let minor: u32 = std::str::from_utf8(&ver[8..11])
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    if minor < 7 {
+        return Err(DisplayError::Protocol(format!(
+            "version RFB 3.{minor} non supportée (3.7 minimum)"
+        )));
+    }
+    wr.write_all(b"RFB 003.008\n")?;
+
+    // Sécurité : on exige « None » (1).
+    let n = read_u8(&mut rd)?;
+    if n == 0 {
+        let len = read_u32(&mut rd)?;
+        let mut why = vec![0u8; len.min(1024) as usize];
+        rd.read_exact(&mut why)?;
+        return Err(DisplayError::Protocol(format!(
+            "connexion refusée : {}",
+            String::from_utf8_lossy(&why)
+        )));
+    }
+    let mut types = vec![0u8; n as usize];
+    rd.read_exact(&mut types)?;
+    if !types.contains(&1) {
+        return Err(DisplayError::Protocol(format!(
+            "aucun type de sécurité « None » (proposés : {types:?})"
+        )));
+    }
+    wr.write_all(&[1])?;
+    if read_u32(&mut rd)? != 0 {
+        return Err(DisplayError::Protocol("échec de l'authentification".into()));
+    }
+    wr.write_all(&[1])?; // ClientInit : session partagée
+
+    let w = u32::from(read_u16(&mut rd)?);
+    let h = u32::from(read_u16(&mut rd)?);
+    skip(&mut rd, 16)?; // pixel format du serveur (remplacé juste après)
+    let name_len = read_u32(&mut rd)?;
+    let mut name = vec![0u8; name_len.min(4096) as usize];
+    rd.read_exact(&mut name)?;
+    skip(&mut rd, u64::from(name_len.saturating_sub(4096)))?;
+    check_size(w, h)?;
+
+    let fb = Framebuffer::new(w, h);
+
+    let mut msg = Vec::new();
+    msg.extend_from_slice(&[0, 0, 0, 0]);
+    msg.extend_from_slice(&PIXEL_FORMAT);
+    let encodings = [
+        ENC_QEMU_EXT_KEY,
+        ENC_EXT_DESKTOP_SIZE,
+        ENC_DESKTOP_SIZE,
+        ENC_COPYRECT,
+        ENC_RAW,
+    ];
+    msg.extend_from_slice(&[2, 0]);
+    msg.extend_from_slice(&(encodings.len() as u16).to_be_bytes());
+    for e in encodings {
+        msg.extend_from_slice(&e.to_be_bytes());
+    }
+    wr.write_all(&msg)?;
+
+    let writer = Arc::new(Writer {
+        stream: Mutex::new(stream),
+        ext_keys: AtomicBool::new(false),
+    });
+    writer.update_request(false, w, h)?;
+    rd.set_read_timeout(None)?;
+    Ok(Handshake {
+        writer,
+        reader: rd,
+        framebuffer: fb,
+        name: String::from_utf8_lossy(&name).into_owned(),
+    })
+}
+
+/// Boucle de lecture : décode les mises à jour jusqu'à la fermeture de la connexion.
+pub fn read_loop(
+    mut rd: UnixStream,
+    writer: &Writer,
+    fb: &Framebuffer,
+) -> Result<(), DisplayError> {
+    let mut scratch: Vec<u8> = Vec::new();
+    loop {
+        match read_u8(&mut rd)? {
+            0 => {
+                skip(&mut rd, 1)?;
+                let n = read_u16(&mut rd)?;
+                let mut resized = false;
+                for _ in 0..n {
+                    resized |= read_rect(&mut rd, writer, fb, &mut scratch)?;
+                }
+                let (w, h) = fb.size();
+                // Après un redimensionnement, le contenu est noir : demande complète.
+                writer.update_request(!resized, w, h)?;
+            }
+            1 => {
+                // SetColourMapEntries : inutile en couleurs vraies, on le saute.
+                skip(&mut rd, 3)?;
+                let n = read_u16(&mut rd)?;
+                skip(&mut rd, u64::from(n) * 6)?;
+            }
+            2 => {} // Bell
+            3 => {
+                skip(&mut rd, 3)?;
+                let len = read_u32(&mut rd)?;
+                skip(&mut rd, u64::from(len))?;
+            }
+            t => {
+                return Err(DisplayError::Protocol(format!(
+                    "message serveur inconnu {t}"
+                )))
+            }
+        }
+    }
+}
+
+/// Décode un rectangle ; renvoie `true` si le framebuffer a été redimensionné.
+fn read_rect(
+    rd: &mut UnixStream,
+    writer: &Writer,
+    fb: &Framebuffer,
+    scratch: &mut Vec<u8>,
+) -> Result<bool, DisplayError> {
+    let x = u32::from(read_u16(rd)?);
+    let y = u32::from(read_u16(rd)?);
+    let w = u32::from(read_u16(rd)?);
+    let h = u32::from(read_u16(rd)?);
+    let enc = read_u32(rd)? as i32;
+    match enc {
+        ENC_RAW => {
+            let r = Rect { x, y, w, h };
+            let len = w as usize * h as usize * 4;
+            scratch.resize(len, 0);
+            rd.read_exact(scratch)?;
+            let mut d = fb.lock();
+            check_rect(&d, r)?;
+            d.blit(r, scratch);
+        }
+        ENC_COPYRECT => {
+            let sx = u32::from(read_u16(rd)?);
+            let sy = u32::from(read_u16(rd)?);
+            let r = Rect { x, y, w, h };
+            let mut d = fb.lock();
+            check_rect(&d, r)?;
+            check_rect(&d, Rect { x: sx, y: sy, w, h })?;
+            d.copy_within(sx, sy, r);
+        }
+        ENC_DESKTOP_SIZE => {
+            return resize(fb, w, h);
+        }
+        ENC_EXT_DESKTOP_SIZE => {
+            // x = raison du changement, y = statut ; seule la nouvelle taille nous intéresse.
+            let screens = read_u8(rd)?;
+            skip(rd, 3 + u64::from(screens) * 16)?;
+            if y == 0 {
+                return resize(fb, w, h);
+            }
+            debug!(
+                reason = x,
+                status = y,
+                "redimensionnement refusé par le serveur"
+            );
+        }
+        ENC_QEMU_EXT_KEY => {
+            debug!("extension QEMU Extended Key Event active");
+            writer.ext_keys.store(true, Ordering::Release);
+        }
+        e => {
+            warn!(encoding = e, "encodage inattendu");
+            return Err(DisplayError::Protocol(format!("encodage non supporté {e}")));
+        }
+    }
+    Ok(false)
+}
+
+fn check_rect(d: &FrameData, r: Rect) -> Result<(), DisplayError> {
+    if r.x.saturating_add(r.w) > d.width || r.y.saturating_add(r.h) > d.height {
+        return Err(DisplayError::Protocol(format!(
+            "rectangle {}x{}+{}+{} hors de l'écran {}x{}",
+            r.w, r.h, r.x, r.y, d.width, d.height
+        )));
+    }
+    Ok(())
+}
+
+/// Redimensionne le framebuffer ; renvoie `false` si la taille est inchangée (QEMU renvoie
+/// un pseudo-rectangle de taille à chaque mise à jour : il ne faut pas effacer l'image).
+fn resize(fb: &Framebuffer, w: u32, h: u32) -> Result<bool, DisplayError> {
+    check_size(w, h)?;
+    let mut d = fb.lock();
+    if d.width == w && d.height == h {
+        return Ok(false);
+    }
+    d.resize(w, h);
+    Ok(true)
+}

@@ -19,6 +19,7 @@ centré sur Windows 11 ARM en invité, avec l'objectif d'une expérience intégr
 |--------------------------|---------|------|
 | `crates/fv-config`       | Rust    | Modèle de configuration d'une VM, bundle `.fvm` sur disque |
 | `crates/fv-backend`      | Rust    | Trait `Backend`, implémentation QEMU (+ swtpm, QMP) |
+| `crates/fv-display`      | Rust    | Client RFB (VNC), framebuffer partagé, table de touches macOS → XT |
 | `crates/fv-core`         | Rust    | Façade haut niveau : créer/lister/démarrer/arrêter des VM |
 | `crates/fv-ffi`          | Rust    | Bindings UniFFI exposés à Swift |
 | `crates/fvctl`           | Rust    | CLI de pilotage (tests et scripts) |
@@ -35,7 +36,7 @@ config.json     configuration (fv-config)
 disk.qcow2      disque système (qcow2 en phase 0, format maison plus tard)
 efi-vars.fd     variables UEFI (copie du gabarit EDK2, 64 Mio)
 tpm/            état du TPM 2.0 émulé (swtpm)
-run/            sockets et PID à l'exécution (qmp.sock, tpm.sock, *.pid)
+run/            sockets et PID à l'exécution (qmp.sock, tpm.sock, vnc.sock, *.pid)
 logs/           journaux QEMU / swtpm
 ```
 

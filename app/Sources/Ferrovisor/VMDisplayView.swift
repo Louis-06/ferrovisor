@@ -1,0 +1,345 @@
+import AppKit
+import Carbon.HIToolbox
+import FerrovisorKit
+import IOSurface
+import QuartzCore
+import SwiftUI
+
+/// Vue de l'écran d'une VM : rendu via un `IOSurface` affecté au `contents` d'un `CALayer`
+/// (mise à jour à chaque nouvelle génération, 60 Hz max), clavier/souris envoyés à l'invité.
+@MainActor
+final class DisplayNSView: NSView {
+    private let display: VMDisplay
+    private let vmName: String
+
+    /// Double tampon : Core Animation ne recompose pas si l'on réassigne le même IOSurface à
+    /// `layer.contents`. On alterne donc entre deux surfaces à chaque nouvelle image.
+    private var surfaces: [IOSurface] = []
+    private var backIndex = 0
+    /// Zone modifiée à l'image précédente : la surface arrière a deux images de retard,
+    /// elle doit recevoir l'union de cette zone et de la zone courante.
+    private var previousDirty = (x: 0, y: 0, w: 0, h: 0)
+    private var lastGeneration: UInt64 = UInt64.max
+    private var displayLink: CADisplayLink?
+
+    private var frameSize = (width: 0, height: 0)
+    private var pressedKeys = Set<UInt16>()
+    private var buttons: UInt8 = 0
+    private var scrollAccumulator = (x: 0.0, y: 0.0)
+    private var captured: Bool { window?.firstResponder === self }
+    private var observers: [NSObjectProtocol] = []
+
+    private static let blankCursor: NSCursor = {
+        let image = NSImage(size: NSSize(width: 1, height: 1))
+        return NSCursor(image: image, hotSpot: .zero)
+    }()
+
+    init(display: VMDisplay, vmName: String) {
+        self.display = display
+        self.vmName = vmName
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.cgColor
+        layer?.isOpaque = true
+        layer?.contentsGravity = .resizeAspect
+        layer?.magnificationFilter = .linear
+        layer?.minificationFilter = .trilinear
+        display.setIsoKeyboard(Self.isISOKeyboard())
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) non supporté") }
+
+    /// Clavier de type ISO (le français l'est) : macOS y permute deux touches.
+    private static func isISOKeyboard() -> Bool {
+        Int(truncatingIfNeeded: KBGetLayoutType(Int16(LMGetKbdType()))) == Int(kKeyboardISO)
+    }
+
+    // MARK: Cycle de vie et rendu
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        displayLink?.invalidate()
+        displayLink = nil
+        for o in observers { NotificationCenter.default.removeObserver(o) }
+        observers = []
+        guard let window else {
+            releaseAllKeys()
+            return
+        }
+        window.title = vmName
+        updateSubtitle()
+        let link = displayLink(target: self, selector: #selector(tick(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+        // Perte du focus de la fenêtre : relâcher toutes les touches côté invité.
+        observers.append(
+            NotificationCenter.default.addObserver(
+                forName: NSWindow.didResignKeyNotification, object: window, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.releaseAllKeys() }
+            })
+    }
+
+    /// Appelé quand la vue disparaît : arrête le rendu et libère la session.
+    func shutdown() {
+        displayLink?.invalidate()
+        displayLink = nil
+        releaseAllKeys()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        layer?.contentsScale = window?.backingScaleFactor ?? 2
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        _ = display.withFrame { f -> Void in
+            guard f.width > 0, f.height > 0 else { return }
+            let resized = surfaces.count != 2 || frameSize != (f.width, f.height)
+            guard resized || f.generation != lastGeneration else { return }
+            let full = (x: 0, y: 0, w: f.width, h: f.height)
+            if resized {
+                surfaces = [0, 1].compactMap { _ in
+                    Self.makeSurface(width: f.width, height: f.height)
+                }
+                guard surfaces.count == 2 else { return }
+                frameSize = (f.width, f.height)
+                // Les deux surfaces sont neuves : la prochaine copie doit être complète.
+                previousDirty = full
+            }
+            lastGeneration = f.generation
+            let surface = surfaces[backIndex]
+            backIndex = 1 - backIndex
+
+            let current =
+                resized ? full : (x: f.dirtyX, y: f.dirtyY, w: f.dirtyWidth, h: f.dirtyHeight)
+            let (x, y, w, h) = Self.union(current, previousDirty)
+            previousDirty = current
+            guard w > 0, h > 0 else { return }
+            surface.lock(options: [], seed: nil)
+            let dst = surface.baseAddress
+            let dstStride = surface.bytesPerRow
+            for row in y..<min(y + h, f.height) {
+                memcpy(
+                    dst + row * dstStride + x * 4,
+                    f.pixels + row * f.stride + x * 4,
+                    min(w, f.width - x) * 4)
+            }
+            surface.unlock(options: [], seed: nil)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer?.contents = surface
+            CATransaction.commit()
+        }
+    }
+
+    /// Union de deux rectangles (un rectangle vide est ignoré).
+    private static func union(
+        _ a: (x: Int, y: Int, w: Int, h: Int), _ b: (x: Int, y: Int, w: Int, h: Int)
+    ) -> (Int, Int, Int, Int) {
+        if a.w <= 0 || a.h <= 0 { return (b.x, b.y, b.w, b.h) }
+        if b.w <= 0 || b.h <= 0 { return (a.x, a.y, a.w, a.h) }
+        let x0 = min(a.x, b.x)
+        let y0 = min(a.y, b.y)
+        let x1 = max(a.x + a.w, b.x + b.w)
+        let y1 = max(a.y + a.h, b.y + b.h)
+        return (x0, y0, x1 - x0, y1 - y0)
+    }
+
+    private static func makeSurface(width: Int, height: Int) -> IOSurface? {
+        IOSurface(properties: [
+            .width: width,
+            .height: height,
+            .bytesPerElement: 4,
+            .pixelFormat: UInt32(0x4247_5241),  // 'BGRA'
+        ])
+    }
+
+    // MARK: Focus et libération
+
+    override var acceptsFirstResponder: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func becomeFirstResponder() -> Bool {
+        updateSubtitle(captured: true)
+        window?.invalidateCursorRects(for: self)
+        return true
+    }
+
+    override func resignFirstResponder() -> Bool {
+        releaseAllKeys()
+        buttons = 0
+        updateSubtitle(captured: false)
+        window?.invalidateCursorRects(for: self)
+        return true
+    }
+
+    private func updateSubtitle(captured: Bool? = nil) {
+        window?.subtitle =
+            (captured ?? self.captured)
+            ? "Clavier et souris capturés. Ctrl + Option pour les libérer"
+            : "Cliquez dans la fenêtre pour capturer le clavier et la souris"
+    }
+
+    override func resetCursorRects() {
+        if captured { addCursorRect(bounds, cursor: Self.blankCursor) }
+    }
+
+    private func releaseAllKeys() {
+        for k in pressedKeys { display.sendKey(k, down: false) }
+        pressedKeys.removeAll()
+        if buttons != 0 {
+            buttons = 0
+        }
+    }
+
+    // MARK: Clavier
+
+    override func keyDown(with event: NSEvent) {
+        guard !event.isARepeat else { return }  // la répétition est gérée par l'invité
+        press(event.keyCode)
+    }
+
+    override func keyUp(with event: NSEvent) { release(event.keyCode) }
+
+    /// Raccourcis ⌘ et autres équivalents de menu : tout va à l'invité quand la vue a le focus.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard captured, event.type == .keyDown else { return false }
+        if !event.isARepeat {
+            // macOS n'envoie pas de keyUp pour les combinaisons ⌘ : on relâche tout de suite.
+            display.sendKey(event.keyCode, down: true)
+            display.sendKey(event.keyCode, down: false)
+        }
+        return true
+    }
+
+    private func press(_ code: UInt16) {
+        pressedKeys.insert(code)
+        display.sendKey(code, down: true)
+    }
+
+    private func release(_ code: UInt16) {
+        pressedKeys.remove(code)
+        display.sendKey(code, down: false)
+    }
+
+    /// Bits « dépendants du périphérique » de `modifierFlags` (NX_DEVICE*KEYMASK).
+    private static let deviceMasks: [UInt16: UInt] = [
+        0x38: 0x0002, 0x3C: 0x0004,  // Maj gauche / droite
+        0x3B: 0x0001, 0x3E: 0x2000,  // Ctrl gauche / droite
+        0x3A: 0x0020, 0x3D: 0x0040,  // Option gauche / droite
+        0x37: 0x0008, 0x36: 0x0010,  // Cmd gauche / droite
+    ]
+
+    override func flagsChanged(with event: NSEvent) {
+        let code = event.keyCode
+        if code == 0x39 {  // Verr. maj. : bascule, on envoie un appui bref
+            display.sendKey(code, down: true)
+            display.sendKey(code, down: false)
+        } else if let mask = Self.deviceMasks[code] {
+            if event.modifierFlags.rawValue & mask != 0 { press(code) } else { release(code) }
+        }
+        // Ctrl + Option ensemble : rend le clavier et la souris au Mac.
+        let flags = event.modifierFlags
+        if flags.contains(.control), flags.contains(.option) {
+            releaseAllKeys()
+            window?.makeFirstResponder(nil)
+        }
+    }
+
+    // MARK: Souris
+
+    private func framebufferPoint(_ event: NSEvent) -> (x: Int, y: Int)? {
+        let size = display.size
+        guard size.width > 0, size.height > 0, bounds.width > 0, bounds.height > 0 else {
+            return nil
+        }
+        let p = convert(event.locationInWindow, from: nil)
+        let scale = min(bounds.width / CGFloat(size.width), bounds.height / CGFloat(size.height))
+        let imageW = CGFloat(size.width) * scale
+        let imageH = CGFloat(size.height) * scale
+        let originX = (bounds.width - imageW) / 2
+        let top = (bounds.height + imageH) / 2  // bord haut de l'image (axe y vers le haut)
+        let fx = (p.x - originX) / scale
+        let fy = (top - p.y) / scale
+        return (
+            max(0, min(size.width - 1, Int(fx))),
+            max(0, min(size.height - 1, Int(fy)))
+        )
+    }
+
+    private func sendPointer(_ event: NSEvent) {
+        guard captured, let pt = framebufferPoint(event) else { return }
+        display.sendPointer(x: pt.x, y: pt.y, buttons: buttons)
+    }
+
+    private func setButton(_ bit: UInt8, _ down: Bool, _ event: NSEvent) {
+        if down { buttons |= bit } else { buttons &= ~bit }
+        sendPointer(event)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if !captured { window?.makeFirstResponder(self) }
+        setButton(1, true, event)
+    }
+    override func mouseUp(with event: NSEvent) { setButton(1, false, event) }
+    override func rightMouseDown(with event: NSEvent) {
+        if !captured { window?.makeFirstResponder(self) }
+        setButton(4, true, event)
+    }
+    override func rightMouseUp(with event: NSEvent) { setButton(4, false, event) }
+    override func otherMouseDown(with event: NSEvent) {
+        if !captured { window?.makeFirstResponder(self) }
+        setButton(2, true, event)
+    }
+    override func otherMouseUp(with event: NSEvent) { setButton(2, false, event) }
+    override func mouseMoved(with event: NSEvent) { sendPointer(event) }
+    override func mouseDragged(with event: NSEvent) { sendPointer(event) }
+    override func rightMouseDragged(with event: NSEvent) { sendPointer(event) }
+    override func otherMouseDragged(with event: NSEvent) { sendPointer(event) }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for a in trackingAreas { removeTrackingArea(a) }
+        addTrackingArea(
+            NSTrackingArea(
+                rect: .zero,
+                options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect],
+                owner: self, userInfo: nil))
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        guard captured else { return }
+        // Molette : crans entiers (les trackpads sont accumulés par pas de 10 points).
+        let step = event.hasPreciseScrollingDeltas ? 10.0 : 1.0
+        scrollAccumulator.y += event.scrollingDeltaY / step
+        scrollAccumulator.x += event.scrollingDeltaX / step
+        let dy = Int(scrollAccumulator.y)
+        let dx = Int(scrollAccumulator.x)
+        guard dx != 0 || dy != 0 else { return }
+        scrollAccumulator.y -= Double(dy)
+        scrollAccumulator.x -= Double(dx)
+        sendPointer(event)
+        // deltaX positif = défilement vers la gauche ; l'API attend dx > 0 vers la droite.
+        display.sendScroll(dx: -dx, dy: dy)
+    }
+}
+
+/// Pont SwiftUI : la vue est créée une seule fois par session d'affichage.
+struct VMDisplayView: NSViewRepresentable {
+    let display: VMDisplay
+    let vmName: String
+
+    func makeNSView(context: Context) -> DisplayNSView {
+        DisplayNSView(display: display, vmName: vmName)
+    }
+
+    func updateNSView(_ nsView: DisplayNSView, context: Context) {}
+
+    static func dismantleNSView(_ nsView: DisplayNSView, coordinator: ()) {
+        MainActor.assumeIsolated { nsView.shutdown() }
+    }
+}

@@ -1,0 +1,302 @@
+//! Session d'affichage exposée à Swift : API UniFFI (entrées, taille) et petite ABI C
+//! manuelle (`fv_display.h`) pour lire les pixels sans copie intermédiaire.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use fv_config::{vms_root, VmBundle};
+use fv_display::{DisplaySource, FrameGuard, Framebuffer, VncSource};
+
+use crate::FvError;
+
+/// Taille de l'écran invité en pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct DisplaySize {
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Registre poignée -> framebuffer (la poignée est un entier opaque, jamais un pointeur).
+fn registry() -> &'static Mutex<HashMap<u64, Framebuffer>> {
+    static R: OnceLock<Mutex<HashMap<u64, Framebuffer>>> = OnceLock::new();
+    R.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+static NEXT_HANDLE: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    /// Verrous pris par `fv_display_acquire` sur ce thread. Un `MutexGuard` doit être libéré
+    /// par le thread qui l'a pris : d'où un stockage local au thread.
+    static HELD: RefCell<HashMap<u64, FrameGuard>> = RefCell::new(HashMap::new());
+}
+
+/// Écran d'une VM (connexion VNC locale).
+#[derive(uniffi::Object)]
+pub struct DisplaySession {
+    source: VncSource,
+    handle: u64,
+    iso_keyboard: AtomicBool,
+}
+
+#[uniffi::export]
+impl DisplaySession {
+    /// Se connecte à l'écran de la VM `vm_name` (VM en cours, frontend « app »).
+    #[uniffi::constructor]
+    pub fn open(vm_name: String) -> Result<Arc<Self>, FvError> {
+        let bundle =
+            VmBundle::named(&vms_root(), &vm_name).map_err(|e| FvError::InvalidConfig {
+                message: e.to_string(),
+            })?;
+        let sock = bundle.vnc_socket();
+        if !sock.exists() {
+            return Err(FvError::Backend {
+                message: "l'écran de la VM n'est pas disponible (VM arrêtée, ou démarrée avec \
+                          la fenêtre QEMU)"
+                    .into(),
+            });
+        }
+        let source = VncSource::connect(&sock).map_err(|e| FvError::Backend {
+            message: e.to_string(),
+        })?;
+        let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
+        registry()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(handle, source.framebuffer());
+        Ok(Arc::new(Self {
+            source,
+            handle,
+            iso_keyboard: AtomicBool::new(false),
+        }))
+    }
+
+    /// Poignée à passer à `fv_display_acquire` / `fv_display_release` (ABI C).
+    pub fn display_handle(&self) -> u64 {
+        self.handle
+    }
+
+    /// Le clavier physique est de type ISO (touches `<>` et `@#`/`²` permutées par macOS).
+    pub fn set_iso_keyboard(&self, iso: bool) {
+        self.iso_keyboard.store(iso, Ordering::Relaxed);
+    }
+
+    /// Touche identifiée par son code macOS (`NSEvent.keyCode`).
+    pub fn send_key(&self, keycode: u16, down: bool) {
+        let iso = self.iso_keyboard.load(Ordering::Relaxed);
+        let _ = self.source.send_key(keycode, down, iso);
+    }
+
+    /// Pointeur absolu en coordonnées framebuffer ; `buttons` : bit 0 gauche, 1 milieu, 2 droit.
+    pub fn send_pointer(&self, x: u32, y: u32, buttons: u8) {
+        let _ = self.source.send_pointer(x, y, buttons);
+    }
+
+    /// Molette en crans : `dy > 0` vers le haut, `dx > 0` vers la droite.
+    pub fn send_scroll(&self, dx: i32, dy: i32) {
+        let _ = self.source.send_scroll(dx, dy);
+    }
+
+    pub fn size(&self) -> DisplaySize {
+        let (width, height) = self.source.size();
+        DisplaySize { width, height }
+    }
+
+    /// La connexion est terminée (VM arrêtée ou `close`).
+    pub fn is_closed(&self) -> bool {
+        self.source.is_closed()
+    }
+
+    pub fn close(&self) {
+        registry()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.handle);
+        self.source.close();
+    }
+}
+
+impl Drop for DisplaySession {
+    fn drop(&mut self) {
+        registry()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.handle);
+    }
+}
+
+/// Image courante, voir `fv_display.h`.
+#[repr(C)]
+pub struct FvFrame {
+    pub pixels: *const u8,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    pub generation: u64,
+    pub dirty_x: u32,
+    pub dirty_y: u32,
+    pub dirty_w: u32,
+    pub dirty_h: u32,
+    pub closed: bool,
+}
+
+/// Prend le verrou du framebuffer de la session `handle` et remplit `out`.
+///
+/// # Safety
+/// `out` doit être nul ou pointer vers un `FvFrame` valide en écriture. Les pixels pointés ne
+/// sont valides que jusqu'à `fv_display_release` appelé depuis le même thread.
+#[no_mangle]
+pub unsafe extern "C" fn fv_display_acquire(handle: u64, out: *mut FvFrame) -> bool {
+    if out.is_null() {
+        return false;
+    }
+    let Some(fb) = registry()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&handle)
+        .cloned()
+    else {
+        return false;
+    };
+    HELD.with(|held| {
+        let mut held = held.borrow_mut();
+        if held.contains_key(&handle) {
+            return false;
+        }
+        let closed = fb.is_closed();
+        let mut guard = fb.lock_owned();
+        let dirty = guard.take_dirty();
+        let frame = FvFrame {
+            pixels: guard.pixels.as_ptr(),
+            width: guard.width,
+            height: guard.height,
+            stride: guard.stride,
+            generation: guard.generation,
+            dirty_x: dirty.x,
+            dirty_y: dirty.y,
+            dirty_w: dirty.w,
+            dirty_h: dirty.h,
+            closed,
+        };
+        // SAFETY: `out` est valide en écriture (contrat de la fonction).
+        unsafe { out.write(frame) };
+        held.insert(handle, guard);
+        true
+    })
+}
+
+/// Relâche le verrou pris par `fv_display_acquire` (sans effet si aucun n'est tenu sur ce thread).
+#[no_mangle]
+pub extern "C" fn fv_display_release(handle: u64) {
+    HELD.with(|held| {
+        held.borrow_mut().remove(&handle);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixListener;
+
+    /// Faux serveur RFB minimal : un écran 2x2 puis une image Raw, puis attend.
+    fn fake_server(path: &std::path::Path) -> std::thread::JoinHandle<()> {
+        let l = UnixListener::bind(path).unwrap();
+        std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut b = [0u8; 64];
+            s.write_all(b"RFB 003.008\n").unwrap();
+            s.read_exact(&mut b[..12]).unwrap();
+            s.write_all(&[1, 1]).unwrap();
+            s.read_exact(&mut b[..1]).unwrap();
+            s.write_all(&0u32.to_be_bytes()).unwrap();
+            s.read_exact(&mut b[..1]).unwrap();
+            let mut init = vec![0, 2, 0, 2];
+            init.extend_from_slice(&[0u8; 16]);
+            init.extend_from_slice(&0u32.to_be_bytes());
+            s.write_all(&init).unwrap();
+            s.read_exact(&mut b[..54]).unwrap();
+            let mut u = vec![0, 0, 0, 1, 0, 0, 0, 0, 0, 2, 0, 2, 0, 0, 0, 0];
+            for i in 0..4u8 {
+                u.extend_from_slice(&[i, 9, 8, 0]);
+            }
+            s.write_all(&u).unwrap();
+            let mut rest = Vec::new();
+            let _ = s.read_to_end(&mut rest);
+        })
+    }
+
+    #[test]
+    fn acquire_release_et_poignee() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("FV_HOME", dir.path());
+        let bundle = VmBundle::named(&vms_root(), "t").unwrap();
+        std::fs::create_dir_all(bundle.run_dir()).unwrap();
+        let server = fake_server(&bundle.vnc_socket());
+
+        let session = DisplaySession::open("t".into()).unwrap();
+        assert_eq!(
+            session.size(),
+            DisplaySize {
+                width: 2,
+                height: 2
+            }
+        );
+        let h = session.display_handle();
+
+        let mut f = std::mem::MaybeUninit::<FvFrame>::uninit();
+        let t = std::time::Instant::now();
+        loop {
+            let ok = unsafe { fv_display_acquire(h, f.as_mut_ptr()) };
+            assert!(ok);
+            let fr = unsafe { f.assume_init_ref() };
+            if fr.generation >= 1 {
+                assert_eq!((fr.width, fr.height, fr.stride), (2, 2, 8));
+                let px = unsafe { std::slice::from_raw_parts(fr.pixels, 16) };
+                assert_eq!(&px[4..8], &[1, 9, 8, 0]);
+                assert_eq!(
+                    (fr.dirty_x, fr.dirty_y, fr.dirty_w, fr.dirty_h),
+                    (0, 0, 2, 2)
+                );
+                assert!(!fr.closed);
+                // Un second acquire sans release est refusé.
+                let mut g = std::mem::MaybeUninit::<FvFrame>::uninit();
+                assert!(!unsafe { fv_display_acquire(h, g.as_mut_ptr()) });
+                fv_display_release(h);
+                break;
+            }
+            fv_display_release(h);
+            assert!(t.elapsed().as_secs() < 5);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // Zone modifiée remise à zéro après lecture.
+        let mut f2 = std::mem::MaybeUninit::<FvFrame>::uninit();
+        assert!(unsafe { fv_display_acquire(h, f2.as_mut_ptr()) });
+        assert_eq!(unsafe { f2.assume_init_ref() }.dirty_w, 0);
+        fv_display_release(h);
+
+        session.close();
+        assert!(session.is_closed());
+        assert!(!unsafe { fv_display_acquire(h, f2.as_mut_ptr()) });
+        assert!(!unsafe { fv_display_acquire(999_999, f2.as_mut_ptr()) });
+        assert!(!unsafe { fv_display_acquire(h, std::ptr::null_mut()) });
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn ouverture_sans_socket() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("FV_HOME", dir.path());
+        assert!(matches!(
+            DisplaySession::open("zz".into()),
+            Err(FvError::Backend { .. })
+        ));
+        assert!(matches!(
+            DisplaySession::open("../x".into()),
+            Err(FvError::InvalidConfig { .. })
+        ));
+    }
+}

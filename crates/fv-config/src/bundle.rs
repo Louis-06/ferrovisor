@@ -76,6 +76,9 @@ impl VmBundle {
     pub fn qmp_socket(&self) -> PathBuf {
         self.run_dir().join("qmp.sock")
     }
+    pub fn vnc_socket(&self) -> PathBuf {
+        self.run_dir().join("vnc.sock")
+    }
     pub fn tpm_socket(&self) -> PathBuf {
         self.run_dir().join("tpm.sock")
     }
@@ -167,6 +170,7 @@ mod tests {
         assert_eq!(b.efi_vars_path(), Path::new("/r/win 11.fvm/efi-vars.fd"));
         assert_eq!(b.qmp_socket(), Path::new("/r/win 11.fvm/run/qmp.sock"));
         assert_eq!(b.tpm_socket(), Path::new("/r/win 11.fvm/run/tpm.sock"));
+        assert_eq!(b.vnc_socket(), Path::new("/r/win 11.fvm/run/vnc.sock"));
         assert_eq!(b.qemu_log(), Path::new("/r/win 11.fvm/logs/qemu.log"));
     }
 

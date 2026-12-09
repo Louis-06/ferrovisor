@@ -22,6 +22,10 @@ rm -rf "$INCLUDE" "$KIT_GEN"
 mkdir -p "$INCLUDE" "$KIT_GEN"
 cp "$GEN"/*.h "$INCLUDE/"
 cp "$GEN"/*.modulemap "$INCLUDE/module.modulemap"
+# ABI C manuelle (accès aux pixels de l'écran), versionnée à côté du code Rust.
+cp crates/fv-ffi/include/fv_display.h "$INCLUDE/"
+sed -i '' 's|^\([[:space:]]*\)header "fv_ffiFFI.h"|&\n\1header "fv_display.h"|' "$INCLUDE/module.modulemap"
+grep -q fv_display.h "$INCLUDE/module.modulemap" || { echo "modulemap : fv_display.h non ajouté" >&2; exit 1; }
 cp "$GEN"/*.swift "$KIT_GEN/"
 
 echo "==> Compilation Swift"

@@ -4,8 +4,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use fv_backend::{BackendError, VmState as CoreState};
-use fv_config::{ConfigError, GuestOs, HostInfo};
+use fv_config::{ConfigError, DisplayFrontend as CoreFrontend, GuestOs, HostInfo};
 use fv_core::{CoreError, CreateRequest, Manager, VmInfo as CoreInfo};
+
+mod display;
+pub use display::{DisplaySession, DisplaySize};
 
 uniffi::setup_scaffolding!();
 
@@ -37,6 +40,24 @@ impl From<CoreState> for VmState {
     }
 }
 
+/// Où s'affiche l'écran de la VM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum DisplayFrontend {
+    /// Fenêtre de l'app Ferrovisor.
+    App,
+    /// Fenêtre native de QEMU.
+    QemuWindow,
+}
+
+impl From<CoreFrontend> for DisplayFrontend {
+    fn from(f: CoreFrontend) -> Self {
+        match f {
+            CoreFrontend::App => Self::App,
+            CoreFrontend::QemuWindow => Self::QemuWindow,
+        }
+    }
+}
+
 /// Description d'une VM.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct VmInfo {
@@ -47,6 +68,7 @@ pub struct VmInfo {
     pub memory_mib: u64,
     pub disk_gib: u64,
     pub install_iso: Option<String>,
+    pub display_frontend: DisplayFrontend,
     pub state: VmState,
 }
 
@@ -64,6 +86,7 @@ impl From<CoreInfo> for VmInfo {
             memory_mib: c.memory_mib,
             disk_gib: c.disk_gib,
             install_iso: c.install_iso.map(|p| p.to_string_lossy().into_owned()),
+            display_frontend: c.display.frontend.into(),
             state: v.state.into(),
         }
     }
@@ -239,6 +262,10 @@ impl FvManager {
     }
 }
 
+/// Les tests modifient `FV_HOME` (global au processus) : ils s'excluent mutuellement.
+#[cfg(test)]
+pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -289,6 +316,7 @@ mod tests {
 
     #[test]
     fn aller_retour_create_list_delete() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         std::env::set_var("FV_HOME", dir.path());
         let m = FvManager::new();
@@ -325,6 +353,7 @@ mod tests {
 
     #[test]
     fn limites_hote() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let l = FvManager::new().host_limits();
         assert!(l.cpus >= 1 && l.max_vm_memory_mib <= l.memory_mib);
     }

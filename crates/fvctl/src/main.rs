@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
-use fv_core::{CoreError, CreateRequest, Manager, VmInfo};
+use fv_core::{CoreError, CreateRequest, DisplayFrontend, Manager, StartOptions, VmInfo};
 use serde_json::json;
 
 #[derive(Parser)]
@@ -53,6 +53,9 @@ enum Command {
         /// N'appuie pas automatiquement sur une touche pour l'installateur
         #[arg(long)]
         no_autokey: bool,
+        /// Ouvre la fenêtre QEMU au lieu de l'écran dans l'app (sans modifier la config)
+        #[arg(long)]
+        qemu_window: bool,
     },
     /// Retire l'ISO d'installation et le média unattend (VM arrêtée)
     Eject { name: String },
@@ -103,6 +106,13 @@ fn print_vm(v: &VmInfo) {
     println!("vCPU     : {}", c.cpus);
     println!("Mémoire  : {} Mio", c.memory_mib);
     println!("Disque   : {} Gio", c.disk_gib);
+    println!(
+        "Écran    : {}",
+        match c.display.frontend {
+            DisplayFrontend::App => "fenêtre Ferrovisor (VNC)",
+            DisplayFrontend::QemuWindow => "fenêtre QEMU",
+        }
+    );
     if let Some(iso) = &c.install_iso {
         println!("ISO      : {}", iso.display());
     }
@@ -179,9 +189,13 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             name,
             dry_run,
             no_autokey,
+            qemu_window,
         } => {
+            let opts = StartOptions {
+                display_override: qemu_window.then_some(DisplayFrontend::QemuWindow),
+            };
             if dry_run {
-                let lines = manager.start_dry_run(&name)?;
+                let lines = manager.start_dry_run(&name, &opts)?;
                 if json_out {
                     print_json(&json!({ "dry_run": true, "commands": lines }));
                 } else {
@@ -190,7 +204,7 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                     }
                 }
             } else {
-                let r = manager.start(&name)?;
+                let r = manager.start_with(&name, &opts)?;
                 if json_out {
                     print_json(&json!({ "name": name, "running": r }));
                 } else {

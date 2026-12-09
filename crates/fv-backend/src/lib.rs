@@ -15,7 +15,7 @@ pub use unattend::{applies_to as unattend_applies, autounattend_xml, remove_unat
 
 use std::path::Path;
 
-use fv_config::VmBundle;
+use fv_config::{DisplayFrontend, VmBundle};
 use serde::{Deserialize, Serialize};
 
 /// État d'exécution d'une VM.
@@ -48,18 +48,25 @@ pub struct RunningVm {
     pub swtpm_pid: Option<u32>,
 }
 
+/// Options propres à un lancement (ne modifient pas la configuration).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StartOptions {
+    /// Force le frontend d'affichage pour ce lancement.
+    pub display_override: Option<DisplayFrontend>,
+}
+
 /// Moteur d'exécution d'une VM (QEMU aujourd'hui, VMM natif plus tard).
 pub trait Backend: Send + Sync {
     /// Prépare les fichiers du bundle (disque, variables UEFI, dossiers).
     fn prepare(&self, bundle: &VmBundle) -> Result<(), BackendError>;
     /// Démarre la VM (processus détachés).
-    fn start(&self, bundle: &VmBundle) -> Result<RunningVm, BackendError>;
+    fn start(&self, bundle: &VmBundle, opts: &StartOptions) -> Result<RunningVm, BackendError>;
     /// Arrête la VM : extinction ACPI si `graceful`, sinon arrêt immédiat.
     fn stop(&self, bundle: &VmBundle, graceful: bool) -> Result<(), BackendError>;
     /// État courant de la VM.
     fn status(&self, bundle: &VmBundle) -> VmState;
     /// Lignes de commande qui seraient exécutées par `start` (sans rien lancer).
-    fn dry_run(&self, bundle: &VmBundle) -> Result<Vec<String>, BackendError>;
+    fn dry_run(&self, bundle: &VmBundle, opts: &StartOptions) -> Result<Vec<String>, BackendError>;
     /// Envoie une combinaison de touches (noms de qcodes QEMU, pressées ensemble).
     fn send_keys(&self, _bundle: &VmBundle, _keys: &[String]) -> Result<(), BackendError> {
         Err(BackendError::Unsupported("send-key".into()))

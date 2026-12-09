@@ -19,11 +19,24 @@ pub enum GuestOs {
     Linux,
 }
 
+/// Où s'affiche l'écran de la VM.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DisplayFrontend {
+    /// Fenêtre de l'app Ferrovisor (VNC sur socket Unix, `-display none`).
+    #[default]
+    App,
+    /// Fenêtre native de QEMU (`-display cocoa`).
+    QemuWindow,
+}
+
 /// Configuration d'affichage.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DisplayConfig {
     pub width: u32,
     pub height: u32,
+    #[serde(default)]
+    pub frontend: DisplayFrontend,
 }
 
 impl Default for DisplayConfig {
@@ -31,6 +44,7 @@ impl Default for DisplayConfig {
         Self {
             width: 1920,
             height: 1080,
+            frontend: DisplayFrontend::default(),
         }
     }
 }
@@ -209,5 +223,19 @@ mod tests {
         let c: VmConfig = serde_json::from_str(json).unwrap();
         assert_eq!(c.display, DisplayConfig::default());
         assert_eq!(c.os, GuestOs::Linux);
+    }
+
+    #[test]
+    fn frontend_par_defaut_et_ancienne_config() {
+        // Config de phase 0b : `display` sans `frontend`.
+        let json = r#"{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","name":"x","os":"linux",
+            "cpus":2,"memory_mib":2048,"disk_gib":8,"install_iso":null,
+            "display":{"width":1280,"height":720},
+            "created_at":"2026-01-01T00:00:00Z"}"#;
+        let c: VmConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(c.display.frontend, DisplayFrontend::App);
+        assert_eq!(c.display.width, 1280);
+        let out = serde_json::to_string(&DisplayFrontend::QemuWindow).unwrap();
+        assert_eq!(out, "\"qemu_window\"");
     }
 }
