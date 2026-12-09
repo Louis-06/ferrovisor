@@ -1,0 +1,238 @@
+//! Résolution des outils externes (qemu, qemu-img, swtpm, firmware).
+//!
+//! Ordre : variable d'environnement, puis `$PATH`, puis `/opt/homebrew`.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+use crate::BackendError;
+
+const HOMEBREW_PREFIX: &str = "/opt/homebrew";
+const FIRMWARE_CODE: &str = "edk2-aarch64-code.fd";
+const FIRMWARE_VARS: &str = "edk2-arm-vars.fd";
+
+/// Résultat brut de la découverte (chaque outil peut être absent).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Tools {
+    pub qemu: Option<PathBuf>,
+    pub qemu_img: Option<PathBuf>,
+    pub swtpm: Option<PathBuf>,
+    pub firmware_code: Option<PathBuf>,
+    pub firmware_vars: Option<PathBuf>,
+}
+
+/// Outils tous présents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedTools {
+    pub qemu: PathBuf,
+    pub qemu_img: PathBuf,
+    pub swtpm: PathBuf,
+    pub firmware_code: PathBuf,
+    pub firmware_vars: PathBuf,
+}
+
+impl Tools {
+    /// Découvre les outils à partir de l'environnement du processus.
+    pub fn discover() -> Self {
+        Self::discover_with(&|k| std::env::var_os(k))
+    }
+
+    /// Variante testable : `env` fournit les variables d'environnement.
+    pub fn discover_with(env: &dyn Fn(&str) -> Option<OsString>) -> Self {
+        let path_dirs: Vec<PathBuf> = env("PATH")
+            .map(|p| std::env::split_paths(&p).collect())
+            .unwrap_or_default();
+        let non_empty = |k: &str| env(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+
+        let qemu = non_empty("FV_QEMU").or_else(|| find_binary("qemu-system-aarch64", &path_dirs));
+        let qemu_img = non_empty("FV_QEMU_IMG")
+            .or_else(|| {
+                // À côté de qemu si FV_QEMU est fourni.
+                non_empty("FV_QEMU")
+                    .and_then(|q| q.parent().map(|d| d.join("qemu-img")))
+                    .filter(|p| p.is_file())
+            })
+            .or_else(|| find_binary("qemu-img", &path_dirs));
+        let swtpm = non_empty("FV_SWTPM").or_else(|| find_binary("swtpm", &path_dirs));
+
+        let mut fw_dirs: Vec<PathBuf> = Vec::new();
+        if let Some(d) = non_empty("FV_FIRMWARE_DIR") {
+            fw_dirs.push(d);
+        }
+        if let Some(prefix) = qemu
+            .as_deref()
+            .and_then(|q| q.parent())
+            .and_then(|b| b.parent())
+        {
+            fw_dirs.push(prefix.join("share/qemu"));
+        }
+        fw_dirs.push(Path::new(HOMEBREW_PREFIX).join("share/qemu"));
+        fw_dirs.push(PathBuf::from("/usr/local/share/qemu"));
+
+        let find_fw = |name: &str| fw_dirs.iter().map(|d| d.join(name)).find(|p| p.is_file());
+        Self {
+            qemu,
+            qemu_img,
+            swtpm,
+            firmware_code: find_fw(FIRMWARE_CODE),
+            firmware_vars: find_fw(FIRMWARE_VARS),
+        }
+    }
+
+    /// Exige que tous les outils soient présents.
+    pub fn resolve(self) -> Result<ResolvedTools, BackendError> {
+        let mut missing = Vec::new();
+        let mut need = |v: Option<PathBuf>, label: &str| {
+            if v.is_none() {
+                missing.push(label.to_string());
+            }
+            v
+        };
+        let qemu = need(self.qemu, "qemu-system-aarch64");
+        let qemu_img = need(self.qemu_img, "qemu-img");
+        let swtpm = need(self.swtpm, "swtpm");
+        let firmware_code = need(self.firmware_code, FIRMWARE_CODE);
+        let firmware_vars = need(self.firmware_vars, FIRMWARE_VARS);
+        match (qemu, qemu_img, swtpm, firmware_code, firmware_vars) {
+            (Some(qemu), Some(qemu_img), Some(swtpm), Some(firmware_code), Some(firmware_vars)) => {
+                Ok(ResolvedTools {
+                    qemu,
+                    qemu_img,
+                    swtpm,
+                    firmware_code,
+                    firmware_vars,
+                })
+            }
+            _ => Err(BackendError::MissingTools(missing.join(", "))),
+        }
+    }
+}
+
+fn find_binary(name: &str, path_dirs: &[PathBuf]) -> Option<PathBuf> {
+    path_dirs
+        .iter()
+        .cloned()
+        .chain(std::iter::once(Path::new(HOMEBREW_PREFIX).join("bin")))
+        .map(|d| d.join(name))
+        .find(|p| is_executable(p))
+}
+
+fn is_executable(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    p.metadata()
+        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+/// Une ligne du diagnostic `fvctl doctor`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DoctorCheck {
+    pub name: String,
+    pub ok: bool,
+    pub path: Option<PathBuf>,
+    pub hint: Option<String>,
+}
+
+/// Diagnostic de l'environnement.
+pub fn doctor() -> Vec<DoctorCheck> {
+    doctor_for(&Tools::discover())
+}
+
+fn doctor_for(t: &Tools) -> Vec<DoctorCheck> {
+    let check = |name: &str, path: &Option<PathBuf>, hint: &str| DoctorCheck {
+        name: name.to_string(),
+        ok: path.is_some(),
+        path: path.clone(),
+        hint: path.is_none().then(|| hint.to_string()),
+    };
+    vec![
+        check(
+            "qemu-system-aarch64",
+            &t.qemu,
+            "installer QEMU : brew install qemu (ou définir FV_QEMU)",
+        ),
+        check(
+            "qemu-img",
+            &t.qemu_img,
+            "fourni avec QEMU : brew install qemu (ou définir FV_QEMU_IMG)",
+        ),
+        check(
+            "swtpm",
+            &t.swtpm,
+            "installer swtpm : brew install swtpm (ou définir FV_SWTPM)",
+        ),
+        check(
+            FIRMWARE_CODE,
+            &t.firmware_code,
+            "firmware EDK2 introuvable : brew install qemu (ou définir FV_FIRMWARE_DIR)",
+        ),
+        check(
+            FIRMWARE_VARS,
+            &t.firmware_vars,
+            "gabarit de variables UEFI introuvable : brew install qemu (ou définir FV_FIRMWARE_DIR)",
+        ),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn touch_exec(p: &Path) {
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn surcharge_par_variables() {
+        let d = tempfile::tempdir().unwrap();
+        let bin = d.path().join("bin");
+        for n in ["qemu-system-aarch64", "qemu-img", "swtpm"] {
+            touch_exec(&bin.join(n));
+        }
+        let fw = d.path().join("fw");
+        fs::create_dir_all(&fw).unwrap();
+        fs::write(fw.join(FIRMWARE_CODE), "x").unwrap();
+        fs::write(fw.join(FIRMWARE_VARS), "x").unwrap();
+
+        let env = |k: &str| -> Option<OsString> {
+            match k {
+                "FV_QEMU" => Some(bin.join("qemu-system-aarch64").into()),
+                "FV_SWTPM" => Some(bin.join("swtpm").into()),
+                "FV_FIRMWARE_DIR" => Some(fw.clone().into()),
+                "PATH" => Some("".into()),
+                _ => None,
+            }
+        };
+        let t = Tools::discover_with(&env);
+        assert_eq!(t.qemu, Some(bin.join("qemu-system-aarch64")));
+        assert_eq!(t.qemu_img, Some(bin.join("qemu-img")));
+        assert_eq!(t.swtpm, Some(bin.join("swtpm")));
+        assert_eq!(t.firmware_code, Some(fw.join(FIRMWARE_CODE)));
+        assert!(t.resolve().is_ok());
+    }
+
+    #[test]
+    fn recherche_dans_path() {
+        let d = tempfile::tempdir().unwrap();
+        touch_exec(&d.path().join("swtpm"));
+        let path: OsString = d.path().into();
+        let env = |k: &str| (k == "PATH").then(|| path.clone());
+        let t = Tools::discover_with(&env);
+        assert_eq!(t.swtpm, Some(d.path().join("swtpm")));
+    }
+
+    #[test]
+    fn doctor_signale_les_manques() {
+        let checks = doctor_for(&Tools::default());
+        assert_eq!(checks.len(), 5);
+        assert!(checks.iter().all(|c| !c.ok && c.hint.is_some()));
+        let err = Tools::default().resolve().unwrap_err().to_string();
+        assert!(err.contains("swtpm"));
+    }
+}

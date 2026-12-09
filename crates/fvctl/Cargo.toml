@@ -1,0 +1,15 @@
+[package]
+name = "fvctl"
+description = "CLI de pilotage de Ferrovisor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+clap.workspace = true
+fv-backend.workspace = true
+fv-config.workspace = true
+fv-core.workspace = true
+serde_json.workspace = true
+tracing-subscriber.workspace = true

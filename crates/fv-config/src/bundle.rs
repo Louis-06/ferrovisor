@@ -1,0 +1,201 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::{validate_name, ConfigError, VmConfig};
+
+/// Extension d'un bundle de VM.
+pub const BUNDLE_EXTENSION: &str = "fvm";
+
+/// Dossier racine des VM : `~/Library/Application Support/Ferrovisor/VMs`,
+/// ou `$FV_HOME/VMs` si `FV_HOME` est défini.
+pub fn vms_root() -> PathBuf {
+    vms_root_from(
+        std::env::var_os("FV_HOME").map(PathBuf::from),
+        std::env::var_os("HOME").map(PathBuf::from),
+    )
+}
+
+fn vms_root_from(fv_home: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
+    if let Some(dir) = fv_home.filter(|p| !p.as_os_str().is_empty()) {
+        return dir.join("VMs");
+    }
+    home.unwrap_or_else(|| PathBuf::from("."))
+        .join("Library/Application Support/Ferrovisor/VMs")
+}
+
+/// Chemins d'un bundle `<nom>.fvm` (voir docs/ARCHITECTURE.md).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VmBundle {
+    root: PathBuf,
+}
+
+impl VmBundle {
+    /// Bundle situé à un chemin donné (sans accès disque).
+    pub fn at(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    /// Bundle d'une VM nommée dans `vms_root`.
+    pub fn named(vms_root: &Path, name: &str) -> Result<Self, ConfigError> {
+        validate_name(name)?;
+        Ok(Self::at(
+            vms_root.join(format!("{name}.{BUNDLE_EXTENSION}")),
+        ))
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+    pub fn config_path(&self) -> PathBuf {
+        self.root.join("config.json")
+    }
+    pub fn disk_path(&self) -> PathBuf {
+        self.root.join("disk.qcow2")
+    }
+    pub fn efi_vars_path(&self) -> PathBuf {
+        self.root.join("efi-vars.fd")
+    }
+    pub fn tpm_dir(&self) -> PathBuf {
+        self.root.join("tpm")
+    }
+    pub fn run_dir(&self) -> PathBuf {
+        self.root.join("run")
+    }
+    pub fn logs_dir(&self) -> PathBuf {
+        self.root.join("logs")
+    }
+    pub fn unattend_dir(&self) -> PathBuf {
+        self.root.join("unattend")
+    }
+    pub fn unattend_xml(&self) -> PathBuf {
+        self.unattend_dir().join("autounattend.xml")
+    }
+    pub fn unattend_iso(&self) -> PathBuf {
+        self.root.join("unattend.iso")
+    }
+    pub fn qmp_socket(&self) -> PathBuf {
+        self.run_dir().join("qmp.sock")
+    }
+    pub fn tpm_socket(&self) -> PathBuf {
+        self.run_dir().join("tpm.sock")
+    }
+    pub fn qemu_pid_file(&self) -> PathBuf {
+        self.run_dir().join("qemu.pid")
+    }
+    pub fn swtpm_pid_file(&self) -> PathBuf {
+        self.run_dir().join("swtpm.pid")
+    }
+    pub fn qemu_log(&self) -> PathBuf {
+        self.logs_dir().join("qemu.log")
+    }
+    pub fn swtpm_log(&self) -> PathBuf {
+        self.logs_dir().join("swtpm.log")
+    }
+
+    pub fn exists(&self) -> bool {
+        self.config_path().is_file()
+    }
+
+    /// Crée l'arborescence du bundle (échoue s'il existe déjà) et écrit la configuration.
+    pub fn create(&self, config: &VmConfig) -> Result<(), ConfigError> {
+        if self.root.exists() {
+            return Err(ConfigError::BundleExists(self.root.clone()));
+        }
+        for dir in [
+            self.root.clone(),
+            self.tpm_dir(),
+            self.run_dir(),
+            self.logs_dir(),
+        ] {
+            fs::create_dir_all(&dir)
+                .map_err(|e| ConfigError::io(format!("création de {}", dir.display()), e))?;
+        }
+        self.save(config)
+    }
+
+    /// Charge la configuration du bundle.
+    pub fn load(&self) -> Result<VmConfig, ConfigError> {
+        let path = self.config_path();
+        let data = fs::read(&path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                ConfigError::BundleNotFound(self.root.clone())
+            } else {
+                ConfigError::io(format!("lecture de {}", path.display()), e)
+            }
+        })?;
+        serde_json::from_slice(&data).map_err(|source| ConfigError::Json { path, source })
+    }
+
+    /// Enregistre la configuration de façon atomique (fichier temporaire + rename).
+    pub fn save(&self, config: &VmConfig) -> Result<(), ConfigError> {
+        let path = self.config_path();
+        let tmp = self.root.join("config.json.tmp");
+        let json = serde_json::to_vec_pretty(config).map_err(|source| ConfigError::Json {
+            path: path.clone(),
+            source,
+        })?;
+        fs::write(&tmp, json)
+            .map_err(|e| ConfigError::io(format!("écriture de {}", tmp.display()), e))?;
+        fs::rename(&tmp, &path)
+            .map_err(|e| ConfigError::io(format!("remplacement de {}", path.display()), e))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn racine_par_defaut_et_surcharge() {
+        let def = vms_root_from(None, Some(PathBuf::from("/Users/x")));
+        assert_eq!(
+            def,
+            PathBuf::from("/Users/x/Library/Application Support/Ferrovisor/VMs")
+        );
+        let over = vms_root_from(
+            Some(PathBuf::from("/tmp/fv")),
+            Some(PathBuf::from("/Users/x")),
+        );
+        assert_eq!(over, PathBuf::from("/tmp/fv/VMs"));
+    }
+
+    #[test]
+    fn chemins() {
+        let b = VmBundle::named(Path::new("/r"), "win 11").unwrap();
+        assert_eq!(b.root(), Path::new("/r/win 11.fvm"));
+        assert_eq!(b.disk_path(), Path::new("/r/win 11.fvm/disk.qcow2"));
+        assert_eq!(b.efi_vars_path(), Path::new("/r/win 11.fvm/efi-vars.fd"));
+        assert_eq!(b.qmp_socket(), Path::new("/r/win 11.fvm/run/qmp.sock"));
+        assert_eq!(b.tpm_socket(), Path::new("/r/win 11.fvm/run/tpm.sock"));
+        assert_eq!(b.qemu_log(), Path::new("/r/win 11.fvm/logs/qemu.log"));
+    }
+
+    #[test]
+    fn nom_malveillant_refuse() {
+        assert!(VmBundle::named(Path::new("/r"), "../x").is_err());
+    }
+
+    #[test]
+    fn create_load_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = VmBundle::named(dir.path(), "t").unwrap();
+        let mut c = VmConfig::new("t");
+        b.create(&c).unwrap();
+        for d in [b.tpm_dir(), b.run_dir(), b.logs_dir()] {
+            assert!(d.is_dir());
+        }
+        assert_eq!(b.load().unwrap(), c);
+        c.cpus = 2;
+        b.save(&c).unwrap();
+        assert_eq!(b.load().unwrap().cpus, 2);
+        assert!(!b.root().join("config.json.tmp").exists());
+        assert!(matches!(b.create(&c), Err(ConfigError::BundleExists(_))));
+    }
+
+    #[test]
+    fn load_absent() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = VmBundle::named(dir.path(), "nope").unwrap();
+        assert!(matches!(b.load(), Err(ConfigError::BundleNotFound(_))));
+    }
+}

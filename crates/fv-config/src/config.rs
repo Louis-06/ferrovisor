@@ -1,0 +1,213 @@
+use std::path::PathBuf;
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::{ConfigError, HostInfo};
+
+/// Valeurs par défaut adaptées à un hôte 16 Go / 10 cœurs.
+pub const DEFAULT_CPUS: u32 = 4;
+pub const DEFAULT_MEMORY_MIB: u64 = 6144;
+pub const DEFAULT_DISK_GIB: u64 = 64;
+
+/// Système invité.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GuestOs {
+    Windows11Arm,
+    Linux,
+}
+
+/// Configuration d'affichage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplayConfig {
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Default for DisplayConfig {
+    fn default() -> Self {
+        Self {
+            width: 1920,
+            height: 1080,
+        }
+    }
+}
+
+/// Mode réseau.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NetworkMode {
+    /// Réseau utilisateur (NAT SLIRP de QEMU).
+    #[default]
+    User,
+}
+
+/// Configuration réseau.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkConfig {
+    #[serde(default)]
+    pub mode: NetworkMode,
+}
+
+/// Configuration complète d'une VM (stockée dans `config.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VmConfig {
+    pub id: Uuid,
+    pub name: String,
+    pub os: GuestOs,
+    pub cpus: u32,
+    pub memory_mib: u64,
+    pub disk_gib: u64,
+    pub install_iso: Option<PathBuf>,
+    #[serde(default)]
+    pub display: DisplayConfig,
+    #[serde(default)]
+    pub network: NetworkConfig,
+    pub created_at: DateTime<Utc>,
+}
+
+impl VmConfig {
+    /// Crée une configuration Windows 11 ARM avec les valeurs par défaut.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            name: name.into(),
+            os: GuestOs::Windows11Arm,
+            cpus: DEFAULT_CPUS,
+            memory_mib: DEFAULT_MEMORY_MIB,
+            disk_gib: DEFAULT_DISK_GIB,
+            install_iso: None,
+            display: DisplayConfig::default(),
+            network: NetworkConfig::default(),
+            created_at: Utc::now(),
+        }
+    }
+
+    /// Valide la configuration par rapport à l'hôte courant.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        self.validate_with(&HostInfo::detect())
+    }
+
+    /// Valide la configuration par rapport à un hôte donné.
+    pub fn validate_with(&self, host: &HostInfo) -> Result<(), ConfigError> {
+        validate_name(&self.name)?;
+        if self.cpus < 1 || self.cpus > host.cpus {
+            return Err(ConfigError::InvalidCpus {
+                cpus: self.cpus,
+                max: host.cpus,
+            });
+        }
+        let max_mib = host.memory_mib.map_or(u64::MAX, |m| m / 4 * 3);
+        if self.memory_mib < 1 || self.memory_mib > max_mib {
+            return Err(ConfigError::InvalidMemory {
+                memory_mib: self.memory_mib,
+                max_mib,
+            });
+        }
+        if self.disk_gib < 1 {
+            return Err(ConfigError::InvalidDisk(self.disk_gib));
+        }
+        Ok(())
+    }
+}
+
+/// Vérifie qu'un nom respecte `[A-Za-z0-9 _-]{1,64}`.
+pub fn validate_name(name: &str) -> Result<(), ConfigError> {
+    let ok = !name.is_empty()
+        && name.chars().count() <= 64
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == ' ' || c == '_' || c == '-');
+    if ok {
+        Ok(())
+    } else {
+        Err(ConfigError::InvalidName(name.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOST: HostInfo = HostInfo {
+        cpus: 10,
+        memory_mib: Some(16384),
+    };
+
+    #[test]
+    fn defaults_valides() {
+        let c = VmConfig::new("win11");
+        assert_eq!((c.cpus, c.memory_mib, c.disk_gib), (4, 6144, 64));
+        assert!(c.validate_with(&HOST).is_ok());
+    }
+
+    #[test]
+    fn noms() {
+        for ok in ["a", "Win 11_test-2", &"x".repeat(64)] {
+            assert!(validate_name(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", &"x".repeat(65), "../etc", "a/b", "é", "a.b", "a,b"] {
+            assert!(validate_name(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn cpus_bornes() {
+        let mut c = VmConfig::new("v");
+        c.cpus = 0;
+        assert!(matches!(
+            c.validate_with(&HOST),
+            Err(ConfigError::InvalidCpus { .. })
+        ));
+        c.cpus = 11;
+        assert!(c.validate_with(&HOST).is_err());
+        c.cpus = 10;
+        assert!(c.validate_with(&HOST).is_ok());
+    }
+
+    #[test]
+    fn memoire_75_pourcent() {
+        let mut c = VmConfig::new("v");
+        c.memory_mib = 12288;
+        assert!(c.validate_with(&HOST).is_ok());
+        c.memory_mib = 12289;
+        assert!(matches!(
+            c.validate_with(&HOST),
+            Err(ConfigError::InvalidMemory { .. })
+        ));
+        c.memory_mib = 0;
+        assert!(c.validate_with(&HOST).is_err());
+    }
+
+    #[test]
+    fn disque_non_nul() {
+        let mut c = VmConfig::new("v");
+        c.disk_gib = 0;
+        assert!(matches!(
+            c.validate_with(&HOST),
+            Err(ConfigError::InvalidDisk(0))
+        ));
+    }
+
+    #[test]
+    fn serialisation_aller_retour() {
+        let mut c = VmConfig::new("win11");
+        c.install_iso = Some(PathBuf::from("/tmp/win.iso"));
+        let json = serde_json::to_string_pretty(&c).unwrap();
+        assert!(json.contains("\"windows11_arm\""));
+        let back: VmConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(c, back);
+    }
+
+    #[test]
+    fn champs_optionnels_absents() {
+        let json = r#"{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","name":"x","os":"linux",
+            "cpus":2,"memory_mib":2048,"disk_gib":8,"install_iso":null,
+            "created_at":"2026-01-01T00:00:00Z"}"#;
+        let c: VmConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(c.display, DisplayConfig::default());
+        assert_eq!(c.os, GuestOs::Linux);
+    }
+}

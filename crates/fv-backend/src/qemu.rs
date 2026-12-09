@@ -1,0 +1,722 @@
+//! Backend QEMU (HVF) avec TPM émulé par swtpm.
+
+use std::fs;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use fv_config::{VmBundle, VmConfig};
+use tracing::{debug, info, warn};
+
+use crate::process::{pid_alive, read_pid, signal, spawn_detached, tail, wait_gone};
+use crate::tools::{ResolvedTools, Tools};
+use crate::{qmp_execute, qmp_execute_with, Backend, BackendError, RunningVm, VmState};
+
+/// Longueur maximale d'un chemin de socket Unix sur macOS (sun_path = 104 octets, NUL inclus).
+const SOCKET_PATH_MAX: usize = 103;
+const SWTPM_SOCKET_TIMEOUT: Duration = Duration::from_secs(5);
+const QEMU_START_TIMEOUT: Duration = Duration::from_secs(10);
+/// Âge minimal de `swtpm.pid` avant de considérer un swtpm sans QEMU comme orphelin.
+const ORPHAN_SWTPM_MIN_AGE: Duration = Duration::from_secs(30);
+const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(60);
+const FORCED_STOP_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Échappe une valeur pour les options QEMU `clé=valeur,...` (la virgule se double).
+fn esc(p: &Path) -> String {
+    p.to_string_lossy().replace(',', ",,")
+}
+
+/// Construit les arguments de `swtpm` (fonction pure).
+pub fn build_swtpm_args(bundle: &VmBundle) -> Vec<String> {
+    let p = |p: PathBuf| p.to_string_lossy().into_owned();
+    vec![
+        "socket".into(),
+        "--tpm2".into(),
+        "--tpmstate".into(),
+        format!("dir={}", p(bundle.tpm_dir())),
+        "--ctrl".into(),
+        format!("type=unixio,path={}", p(bundle.tpm_socket())),
+        "--log".into(),
+        format!("file={}", p(bundle.swtpm_log())),
+        "--pid".into(),
+        format!("file={}", p(bundle.swtpm_pid_file())),
+        "--terminate".into(),
+    ]
+}
+
+/// Construit les arguments de `qemu-system-aarch64` (fonction pure).
+pub fn build_qemu_args(config: &VmConfig, bundle: &VmBundle, firmware_code: &Path) -> Vec<String> {
+    let mut a: Vec<String> = Vec::new();
+    let mut push = |items: &[&str]| a.extend(items.iter().map(|s| (*s).to_string()));
+
+    push(&["-name", &config.name]);
+    push(&[
+        "-machine",
+        "virt,highmem=on",
+        "-accel",
+        "hvf",
+        "-cpu",
+        "host",
+    ]);
+    push(&["-smp", &config.cpus.to_string()]);
+    push(&["-m", &config.memory_mib.to_string()]);
+    push(&[
+        "-drive",
+        &format!(
+            "if=pflash,format=raw,unit=0,file={},readonly=on",
+            esc(firmware_code)
+        ),
+    ]);
+    push(&[
+        "-drive",
+        &format!(
+            "if=pflash,format=raw,unit=1,file={}",
+            esc(&bundle.efi_vars_path())
+        ),
+    ]);
+    push(&[
+        "-chardev",
+        &format!("socket,id=chrtpm,path={}", esc(&bundle.tpm_socket())),
+        "-tpmdev",
+        "emulator,id=tpm0,chardev=chrtpm",
+        "-device",
+        // ppi=off : sous HVF sur Apple Silicon, la zone RAM PPI du TPM n'est pas alignée
+        // sur les pages de 16 Kio et QEMU échoue avec HV_BAD_ARGUMENT au démarrage.
+        "tpm-tis-device,tpmdev=tpm0,ppi=off",
+    ]);
+    push(&[
+        "-device",
+        "ramfb",
+        "-device",
+        "qemu-xhci,id=xhci",
+        "-device",
+        "usb-kbd",
+        "-device",
+        "usb-tablet",
+    ]);
+    push(&[
+        "-drive",
+        &format!(
+            "if=none,id=disk0,file={},format=qcow2,discard=unmap",
+            esc(&bundle.disk_path())
+        ),
+        "-device",
+        "nvme,drive=disk0,serial=ferrovisor0,bootindex=1",
+    ]);
+    if let Some(iso) = &config.install_iso {
+        push(&[
+            "-drive",
+            &format!("if=none,id=cd0,media=cdrom,file={},readonly=on", esc(iso)),
+            "-device",
+            "usb-storage,drive=cd0,removable=true,bootindex=0",
+        ]);
+    }
+    if crate::unattend::applies_to(config) {
+        // Second média : autounattend.xml (contournement Secure Boot / réseau OOBE), sans bootindex.
+        push(&[
+            "-drive",
+            &format!(
+                "if=none,id=cd1,media=cdrom,file={},readonly=on",
+                esc(&bundle.unattend_iso())
+            ),
+            "-device",
+            "usb-storage,drive=cd1,removable=true",
+        ]);
+    }
+    push(&["-nic", "user,model=virtio-net-pci"]);
+    push(&["-rtc", "base=localtime", "-display", "cocoa"]);
+    push(&[
+        "-qmp",
+        &format!("unix:{},server=on,wait=off", esc(&bundle.qmp_socket())),
+    ]);
+    push(&["-pidfile", &bundle.qemu_pid_file().to_string_lossy()]);
+    a
+}
+
+/// Met entre apostrophes un argument s'il contient des caractères spéciaux pour le shell.
+pub fn shell_quote(s: &str) -> String {
+    let safe = !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./:=,@+%".contains(c));
+    if safe {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', r"'\''"))
+    }
+}
+
+fn command_line(program: &Path, args: &[String]) -> String {
+    std::iter::once(program.to_string_lossy().into_owned())
+        .chain(args.iter().cloned())
+        .map(|s| shell_quote(&s))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Backend QEMU.
+#[derive(Debug, Clone, Default)]
+pub struct QemuBackend {
+    tools: Option<Tools>,
+}
+
+impl QemuBackend {
+    /// Backend dont les outils sont découverts à chaque opération (env, `$PATH`, Homebrew).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Backend avec des outils imposés (tests).
+    pub fn with_tools(tools: Tools) -> Self {
+        Self { tools: Some(tools) }
+    }
+
+    fn tools(&self) -> Result<ResolvedTools, BackendError> {
+        self.tools.clone().unwrap_or_else(Tools::discover).resolve()
+    }
+
+    /// Arguments QEMU supplémentaires de débogage (`FV_QEMU_EXTRA_ARGS`, séparés par des espaces).
+    fn extra_args() -> Vec<String> {
+        std::env::var("FV_QEMU_EXTRA_ARGS")
+            .map(|v| v.split_whitespace().map(str::to_string).collect())
+            .unwrap_or_default()
+    }
+
+    /// Arrête un processus orphelin : SIGTERM, puis SIGKILL après 2 s.
+    fn kill_orphan(pid: u32) {
+        signal(pid, libc::SIGTERM);
+        if !wait_gone(pid, Duration::from_secs(2)) {
+            signal(pid, libc::SIGKILL);
+            wait_gone(pid, Duration::from_secs(2));
+        }
+    }
+
+    /// Exécute une commande QMP sur la VM en cours.
+    fn qmp_call(
+        bundle: &VmBundle,
+        command: &str,
+        args: Option<&serde_json::Value>,
+    ) -> Result<serde_json::Value, BackendError> {
+        if !read_pid(&bundle.qemu_pid_file()).is_some_and(pid_alive) {
+            return Err(BackendError::NotRunning);
+        }
+        let s = UnixStream::connect(bundle.qmp_socket())
+            .map_err(|e| BackendError::io("connexion QMP", e))?;
+        s.set_read_timeout(Some(Duration::from_secs(10)))
+            .map_err(|e| BackendError::io("délai QMP", e))?;
+        qmp_execute_with(s, command, args)
+    }
+
+    fn check_socket_paths(bundle: &VmBundle) -> Result<(), BackendError> {
+        for p in [bundle.qmp_socket(), bundle.tpm_socket()] {
+            let len = p.as_os_str().len();
+            if len > SOCKET_PATH_MAX {
+                return Err(BackendError::SocketPathTooLong {
+                    path: p,
+                    len,
+                    max: SOCKET_PATH_MAX,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn clean_run_dir(bundle: &VmBundle) {
+        for f in [
+            bundle.qemu_pid_file(),
+            bundle.swtpm_pid_file(),
+            bundle.qmp_socket(),
+            bundle.tpm_socket(),
+        ] {
+            let _ = fs::remove_file(f);
+        }
+    }
+
+    fn wait_for(
+        what: &str,
+        timeout: Duration,
+        log: &Path,
+        mut child: Option<&mut std::process::Child>,
+        ready: impl Fn() -> bool,
+    ) -> Result<(), BackendError> {
+        let start = Instant::now();
+        loop {
+            if ready() {
+                return Ok(());
+            }
+            if let Some(c) = child.as_deref_mut() {
+                if let Ok(Some(status)) = c.try_wait() {
+                    return Err(BackendError::CommandFailed {
+                        program: what.to_string(),
+                        status: status.to_string(),
+                        stderr: tail(log, 15),
+                    });
+                }
+            }
+            if start.elapsed() >= timeout {
+                return Err(BackendError::Timeout(format!(
+                    "{what} n'est pas prêt après {} s ({})",
+                    timeout.as_secs(),
+                    tail(log, 5)
+                )));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+impl Backend for QemuBackend {
+    fn prepare(&self, bundle: &VmBundle) -> Result<(), BackendError> {
+        let tools = self.tools()?;
+        let config = bundle.load()?;
+        for dir in [bundle.tpm_dir(), bundle.run_dir(), bundle.logs_dir()] {
+            fs::create_dir_all(&dir)
+                .map_err(|e| BackendError::io(format!("création de {}", dir.display()), e))?;
+        }
+        if !bundle.disk_path().exists() {
+            info!(disk = %bundle.disk_path().display(), "création du disque qcow2");
+            let out = Command::new(&tools.qemu_img)
+                .args(["create", "-f", "qcow2"])
+                .arg(bundle.disk_path())
+                .arg(format!("{}G", config.disk_gib))
+                .output()
+                .map_err(|e| BackendError::io("lancement de qemu-img", e))?;
+            if !out.status.success() {
+                return Err(BackendError::CommandFailed {
+                    program: "qemu-img create".into(),
+                    status: out.status.to_string(),
+                    stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+                });
+            }
+        }
+        if !bundle.efi_vars_path().exists() {
+            fs::copy(&tools.firmware_vars, bundle.efi_vars_path()).map_err(|e| {
+                BackendError::io(format!("copie de {}", tools.firmware_vars.display()), e)
+            })?;
+        }
+        if crate::unattend::applies_to(&config) {
+            crate::unattend::prepare_unattend(bundle)?;
+        }
+        Ok(())
+    }
+
+    fn start(&self, bundle: &VmBundle) -> Result<RunningVm, BackendError> {
+        match self.status(bundle) {
+            VmState::Running | VmState::Starting | VmState::Stopping => {
+                return Err(BackendError::AlreadyRunning)
+            }
+            _ => {}
+        }
+        let tools = self.tools()?;
+        let config = bundle.load()?;
+        Self::check_socket_paths(bundle)?;
+        self.prepare(bundle)?;
+        Self::clean_run_dir(bundle);
+
+        // 1. swtpm
+        let mut swtpm_cmd = Command::new(&tools.swtpm);
+        swtpm_cmd.args(build_swtpm_args(bundle));
+        debug!(?swtpm_cmd, "lancement de swtpm");
+        let mut swtpm = spawn_detached(swtpm_cmd, &bundle.swtpm_log())?;
+        let tpm_sock = bundle.tpm_socket();
+        if let Err(e) = Self::wait_for(
+            "swtpm",
+            SWTPM_SOCKET_TIMEOUT,
+            &bundle.swtpm_log(),
+            Some(&mut swtpm),
+            || tpm_sock.exists(),
+        ) {
+            let _ = swtpm.kill();
+            let _ = swtpm.wait();
+            Self::clean_run_dir(bundle);
+            return Err(e);
+        }
+        let swtpm_pid = read_pid(&bundle.swtpm_pid_file()).or(Some(swtpm.id()));
+
+        // 2. QEMU
+        let mut qemu_cmd = Command::new(&tools.qemu);
+        qemu_cmd.args(build_qemu_args(&config, bundle, &tools.firmware_code));
+        qemu_cmd.args(Self::extra_args());
+        debug!(?qemu_cmd, "lancement de QEMU");
+        let mut qemu = match spawn_detached(qemu_cmd, &bundle.qemu_log()) {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = swtpm.kill();
+                Self::clean_run_dir(bundle);
+                return Err(e);
+            }
+        };
+        let (pidf, qmp) = (bundle.qemu_pid_file(), bundle.qmp_socket());
+        if let Err(e) = Self::wait_for(
+            "qemu-system-aarch64",
+            QEMU_START_TIMEOUT,
+            &bundle.qemu_log(),
+            Some(&mut qemu),
+            || pidf.exists() && qmp.exists(),
+        ) {
+            let _ = qemu.kill();
+            let _ = qemu.wait();
+            let _ = swtpm.kill();
+            Self::clean_run_dir(bundle);
+            return Err(e);
+        }
+        let qemu_pid = read_pid(&pidf).unwrap_or_else(|| qemu.id());
+        // QEMU peut créer pid et socket puis mourir pendant l'initialisation des périphériques :
+        // on confirme par un QMP `query-status`, puis on revérifie la vie du processus.
+        let alive_check = UnixStream::connect(&qmp)
+            .map_err(|e| BackendError::io("connexion QMP", e))
+            .and_then(|s| {
+                s.set_read_timeout(Some(Duration::from_secs(5)))
+                    .map_err(|e| BackendError::io("délai QMP", e))?;
+                qmp_execute(s, "query-status")
+            })
+            .and_then(|_| {
+                std::thread::sleep(Duration::from_secs(1));
+                if pid_alive(qemu_pid) {
+                    Ok(())
+                } else {
+                    Err(BackendError::Qmp(
+                        "QEMU s'est arrêté après le démarrage".into(),
+                    ))
+                }
+            });
+        if let Err(e) = alive_check {
+            // Laisser le temps au processus mort d'écrire ses dernières lignes.
+            let _ = qemu.try_wait();
+            if pid_alive(qemu_pid) {
+                signal(qemu_pid, libc::SIGKILL);
+            }
+            if let Some(tpm) = swtpm_pid {
+                Self::kill_orphan(tpm);
+            }
+            let _ = qemu.wait();
+            let log = tail(&bundle.qemu_log(), 15);
+            Self::clean_run_dir(bundle);
+            return Err(BackendError::CommandFailed {
+                program: "qemu-system-aarch64".into(),
+                status: e.to_string(),
+                stderr: log,
+            });
+        }
+        info!(qemu_pid, ?swtpm_pid, "VM démarrée");
+        Ok(RunningVm {
+            qemu_pid,
+            swtpm_pid,
+        })
+    }
+
+    fn stop(&self, bundle: &VmBundle, graceful: bool) -> Result<(), BackendError> {
+        let Some(pid) = read_pid(&bundle.qemu_pid_file()).filter(|p| pid_alive(*p)) else {
+            Self::clean_run_dir(bundle);
+            return Err(BackendError::NotRunning);
+        };
+        let command = if graceful { "system_powerdown" } else { "quit" };
+        let qmp = UnixStream::connect(bundle.qmp_socket())
+            .map_err(|e| BackendError::io("connexion QMP", e))
+            .and_then(|s| {
+                s.set_read_timeout(Some(Duration::from_secs(5)))
+                    .map_err(|e| BackendError::io("délai QMP", e))?;
+                qmp_execute(s, command)
+            });
+        if let Err(e) = qmp {
+            if graceful {
+                return Err(e);
+            }
+            warn!(%e, "QMP indisponible, envoi de SIGTERM");
+            signal(pid, libc::SIGTERM);
+        }
+
+        let timeout = if graceful {
+            GRACEFUL_STOP_TIMEOUT
+        } else {
+            FORCED_STOP_TIMEOUT
+        };
+        if !wait_gone(pid, timeout) {
+            if graceful {
+                return Err(BackendError::Timeout(format!(
+                    "l'invité n'a pas éteint la VM après {} s (réessayez avec --force)",
+                    timeout.as_secs()
+                )));
+            }
+            warn!(pid, "QEMU ne répond pas, envoi de SIGKILL");
+            signal(pid, libc::SIGKILL);
+            wait_gone(pid, Duration::from_secs(5));
+        }
+
+        // swtpm se termine seul (--terminate) ; on s'en assure.
+        if let Some(tpm) = read_pid(&bundle.swtpm_pid_file()) {
+            if !wait_gone(tpm, Duration::from_secs(3)) {
+                signal(tpm, libc::SIGTERM);
+                wait_gone(tpm, Duration::from_secs(3));
+            }
+        }
+        Self::clean_run_dir(bundle);
+        Ok(())
+    }
+
+    fn status(&self, bundle: &VmBundle) -> VmState {
+        if read_pid(&bundle.qemu_pid_file()).is_some_and(pid_alive) {
+            return VmState::Running;
+        }
+        if let Some(tpm) = read_pid(&bundle.swtpm_pid_file()).filter(|p| pid_alive(*p)) {
+            // Un swtpm récent peut appartenir à un `start` en cours dans un autre processus.
+            let age = bundle
+                .swtpm_pid_file()
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .unwrap_or(Duration::MAX);
+            if age < ORPHAN_SWTPM_MIN_AGE {
+                return VmState::Starting;
+            }
+            // `start` est synchrone : swtpm sans QEMU depuis longtemps = orphelin.
+            warn!(pid = tpm, "swtpm orphelin, arrêt");
+            Self::kill_orphan(tpm);
+        }
+        if bundle.qemu_pid_file().exists()
+            || bundle.swtpm_pid_file().exists()
+            || bundle.qmp_socket().exists()
+            || bundle.tpm_socket().exists()
+        {
+            Self::clean_run_dir(bundle);
+        }
+        VmState::Stopped
+    }
+
+    fn send_keys(&self, bundle: &VmBundle, keys: &[String]) -> Result<(), BackendError> {
+        let keys: Vec<_> = keys
+            .iter()
+            .map(|k| serde_json::json!({ "type": "qcode", "data": k }))
+            .collect();
+        Self::qmp_call(
+            bundle,
+            "send-key",
+            Some(&serde_json::json!({ "keys": keys })),
+        )
+        .map(|_| ())
+    }
+
+    fn screendump(&self, bundle: &VmBundle, path: &Path) -> Result<(), BackendError> {
+        let args = serde_json::json!({ "filename": path.to_string_lossy(), "format": "png" });
+        Self::qmp_call(bundle, "screendump", Some(&args)).map(|_| ())
+    }
+
+    fn disk_usage_bytes(&self, bundle: &VmBundle) -> Result<u64, BackendError> {
+        let tools = self.tools()?;
+        let out = Command::new(&tools.qemu_img)
+            .args(["info", "-U", "--output=json"])
+            .arg(bundle.disk_path())
+            .output()
+            .map_err(|e| BackendError::io("lancement de qemu-img", e))?;
+        if !out.status.success() {
+            return Err(BackendError::CommandFailed {
+                program: "qemu-img info".into(),
+                status: out.status.to_string(),
+                stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            });
+        }
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .map_err(|e| BackendError::Qmp(format!("sortie qemu-img invalide : {e}")))?;
+        v["actual-size"]
+            .as_u64()
+            .ok_or_else(|| BackendError::Qmp("actual-size absent de qemu-img info".into()))
+    }
+
+    fn dry_run(&self, bundle: &VmBundle) -> Result<Vec<String>, BackendError> {
+        let tools = self.tools()?;
+        let config = bundle.load()?;
+        Self::check_socket_paths(bundle)?;
+        let mut qemu_args = build_qemu_args(&config, bundle, &tools.firmware_code);
+        qemu_args.extend(Self::extra_args());
+        Ok(vec![
+            command_line(&tools.swtpm, &build_swtpm_args(bundle)),
+            command_line(&tools.qemu, &qemu_args),
+        ])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::SystemTime;
+
+    fn pairs(args: &[String]) -> Vec<(&str, &str)> {
+        args.windows(2)
+            .filter(|w| w[0].starts_with('-'))
+            .map(|w| (w[0].as_str(), w[1].as_str()))
+            .collect()
+    }
+
+    fn sample(iso: Option<&str>) -> (VmConfig, VmBundle) {
+        let mut c = VmConfig::new("win11");
+        c.install_iso = iso.map(PathBuf::from);
+        (c, VmBundle::at("/v/win11.fvm"))
+    }
+
+    #[test]
+    fn arguments_sans_iso() {
+        let (c, b) = sample(None);
+        let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"));
+        let p = pairs(&a);
+        assert!(p.contains(&("-name", "win11")));
+        assert!(p.contains(&("-machine", "virt,highmem=on")));
+        assert!(p.contains(&("-accel", "hvf")));
+        assert!(p.contains(&("-cpu", "host")));
+        assert!(p.contains(&("-smp", "4")));
+        assert!(p.contains(&("-m", "6144")));
+        assert!(p.contains(&(
+            "-drive",
+            "if=pflash,format=raw,unit=0,file=/fw/code.fd,readonly=on"
+        )));
+        assert!(p.contains(&(
+            "-drive",
+            "if=pflash,format=raw,unit=1,file=/v/win11.fvm/efi-vars.fd"
+        )));
+        assert!(p.contains(&(
+            "-chardev",
+            "socket,id=chrtpm,path=/v/win11.fvm/run/tpm.sock"
+        )));
+        assert!(p.contains(&("-tpmdev", "emulator,id=tpm0,chardev=chrtpm")));
+        assert!(p.contains(&("-device", "tpm-tis-device,tpmdev=tpm0,ppi=off")));
+        assert!(p.contains(&("-device", "nvme,drive=disk0,serial=ferrovisor0,bootindex=1")));
+        assert!(p.contains(&(
+            "-drive",
+            "if=none,id=disk0,file=/v/win11.fvm/disk.qcow2,format=qcow2,discard=unmap"
+        )));
+        assert!(p.contains(&("-nic", "user,model=virtio-net-pci")));
+        assert!(p.contains(&("-rtc", "base=localtime")));
+        assert!(p.contains(&("-display", "cocoa")));
+        assert!(p.contains(&("-qmp", "unix:/v/win11.fvm/run/qmp.sock,server=on,wait=off")));
+        assert!(p.contains(&("-pidfile", "/v/win11.fvm/run/qemu.pid")));
+        assert!(!a.iter().any(|s| s.contains("cd0")));
+    }
+
+    #[test]
+    fn arguments_avec_iso() {
+        let (c, b) = sample(Some("/iso/Win11.iso"));
+        let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"));
+        let p = pairs(&a);
+        assert!(p.contains(&(
+            "-drive",
+            "if=none,id=cd0,media=cdrom,file=/iso/Win11.iso,readonly=on"
+        )));
+        assert!(p.contains(&(
+            "-device",
+            "usb-storage,drive=cd0,removable=true,bootindex=0"
+        )));
+    }
+
+    #[test]
+    fn virgules_doublees_dans_les_chemins() {
+        let (c, b) = sample(Some("/iso/a,b.iso"));
+        let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"));
+        assert!(a
+            .iter()
+            .any(|s| s.contains("file=/iso/a,,b.iso,readonly=on")));
+    }
+
+    #[test]
+    fn arguments_swtpm() {
+        let (_, b) = sample(None);
+        let a = build_swtpm_args(&b);
+        assert_eq!(a[0], "socket");
+        assert!(a.contains(&"--tpm2".to_string()));
+        assert!(a.contains(&"dir=/v/win11.fvm/tpm".to_string()));
+        assert!(a.contains(&"type=unixio,path=/v/win11.fvm/run/tpm.sock".to_string()));
+        assert!(a.contains(&"file=/v/win11.fvm/logs/swtpm.log".to_string()));
+        assert_eq!(a.last().map(String::as_str), Some("--terminate"));
+    }
+
+    #[test]
+    fn quoting_shell() {
+        assert_eq!(shell_quote("abc-1/x.fd"), "abc-1/x.fd");
+        assert_eq!(shell_quote("a b"), "'a b'");
+        assert_eq!(shell_quote("it's"), r"'it'\''s'");
+        assert_eq!(shell_quote(""), "''");
+    }
+
+    #[test]
+    fn statut_arrete_et_nettoyage() {
+        let d = tempfile::tempdir().unwrap();
+        let b = VmBundle::at(d.path().join("t.fvm"));
+        fs::create_dir_all(b.run_dir()).unwrap();
+        let be = QemuBackend::new();
+        assert_eq!(be.status(&b), VmState::Stopped);
+        // pid périmé (très grand, inexistant)
+        fs::write(b.qemu_pid_file(), "2147483000").unwrap();
+        fs::write(b.qmp_socket(), "").unwrap();
+        assert_eq!(be.status(&b), VmState::Stopped);
+        assert!(!b.qemu_pid_file().exists());
+        assert!(!b.qmp_socket().exists());
+    }
+
+    #[test]
+    fn statut_en_cours() {
+        let d = tempfile::tempdir().unwrap();
+        let b = VmBundle::at(d.path().join("t.fvm"));
+        fs::create_dir_all(b.run_dir()).unwrap();
+        fs::write(b.qemu_pid_file(), std::process::id().to_string()).unwrap();
+        assert_eq!(QemuBackend::new().status(&b), VmState::Running);
+    }
+
+    #[test]
+    fn swtpm_recent_donne_starting() {
+        let d = tempfile::tempdir().unwrap();
+        let b = VmBundle::at(d.path().join("t.fvm"));
+        fs::create_dir_all(b.run_dir()).unwrap();
+        let mut child = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        fs::write(b.swtpm_pid_file(), child.id().to_string()).unwrap();
+        assert_eq!(QemuBackend::new().status(&b), VmState::Starting);
+        assert!(b.swtpm_pid_file().exists());
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn arguments_unattend_seulement_windows_avec_iso() {
+        let (c, b) = sample(Some("/iso/Win11.iso"));
+        let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"));
+        let p = pairs(&a);
+        assert!(p.contains(&(
+            "-drive",
+            "if=none,id=cd1,media=cdrom,file=/v/win11.fvm/unattend.iso,readonly=on"
+        )));
+        assert!(p.contains(&("-device", "usb-storage,drive=cd1,removable=true")));
+        let (c, b) = sample(None);
+        let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"));
+        assert!(!a.iter().any(|s| s.contains("cd1")));
+    }
+
+    #[test]
+    fn swtpm_orphelin_tue_et_statut_arrete() {
+        use std::os::unix::process::ExitStatusExt;
+        let d = tempfile::tempdir().unwrap();
+        let b = VmBundle::at(d.path().join("t.fvm"));
+        fs::create_dir_all(b.run_dir()).unwrap();
+        let mut child = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        fs::write(b.swtpm_pid_file(), child.id().to_string()).unwrap();
+        fs::write(b.tpm_socket(), "").unwrap();
+        let old = SystemTime::now() - Duration::from_secs(120);
+        fs::File::options()
+            .write(true)
+            .open(b.swtpm_pid_file())
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let waiter = std::thread::spawn(move || child.wait().unwrap());
+        assert_eq!(QemuBackend::new().status(&b), VmState::Stopped);
+        assert_eq!(waiter.join().unwrap().signal(), Some(libc::SIGTERM));
+        assert!(!b.swtpm_pid_file().exists());
+        assert!(!b.tpm_socket().exists());
+    }
+
+    #[test]
+    fn socket_trop_long() {
+        let b = VmBundle::at(format!("/{}/x.fvm", "a".repeat(120)));
+        assert!(matches!(
+            QemuBackend::check_socket_paths(&b),
+            Err(BackendError::SocketPathTooLong { .. })
+        ));
+    }
+}

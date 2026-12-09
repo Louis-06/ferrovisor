@@ -1,0 +1,19 @@
+[package]
+name = "fv-backend"
+description = "Trait Backend et implémentation QEMU (+ swtpm, QMP)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+fv-config.workspace = true
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+roxmltree = "0.21"
+tempfile.workspace = true

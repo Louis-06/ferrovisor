@@ -1,0 +1,13 @@
+[package]
+name = "fv-ffi"
+description = "Bindings UniFFI exposés à Swift (squelette)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["staticlib", "lib"]
+
+[dependencies]
+uniffi.workspace = true

@@ -1,0 +1,17 @@
+[package]
+name = "fv-core"
+description = "Façade haut niveau : créer, lister, démarrer, arrêter des VM"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+fv-config.workspace = true
+fv-backend.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

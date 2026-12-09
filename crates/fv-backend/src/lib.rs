@@ -1,0 +1,75 @@
+//! Trait `Backend` et implémentation QEMU (avec swtpm et client QMP minimal).
+
+mod error;
+mod process;
+mod qemu;
+mod qmp;
+mod tools;
+mod unattend;
+
+pub use error::BackendError;
+pub use qemu::{build_qemu_args, build_swtpm_args, shell_quote, QemuBackend};
+pub use qmp::{qmp_execute, qmp_execute_with};
+pub use tools::{doctor, DoctorCheck, ResolvedTools, Tools};
+pub use unattend::{applies_to as unattend_applies, autounattend_xml, remove_unattend};
+
+use std::path::Path;
+
+use fv_config::VmBundle;
+use serde::{Deserialize, Serialize};
+
+/// État d'exécution d'une VM.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", content = "detail", rename_all = "snake_case")]
+pub enum VmState {
+    Stopped,
+    Starting,
+    Running,
+    Stopping,
+    Error(String),
+}
+
+impl std::fmt::Display for VmState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Stopped => f.write_str("arrêtée"),
+            Self::Starting => f.write_str("démarrage"),
+            Self::Running => f.write_str("en cours"),
+            Self::Stopping => f.write_str("arrêt en cours"),
+            Self::Error(e) => write!(f, "erreur : {e}"),
+        }
+    }
+}
+
+/// Informations sur une VM démarrée.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunningVm {
+    pub qemu_pid: u32,
+    pub swtpm_pid: Option<u32>,
+}
+
+/// Moteur d'exécution d'une VM (QEMU aujourd'hui, VMM natif plus tard).
+pub trait Backend: Send + Sync {
+    /// Prépare les fichiers du bundle (disque, variables UEFI, dossiers).
+    fn prepare(&self, bundle: &VmBundle) -> Result<(), BackendError>;
+    /// Démarre la VM (processus détachés).
+    fn start(&self, bundle: &VmBundle) -> Result<RunningVm, BackendError>;
+    /// Arrête la VM : extinction ACPI si `graceful`, sinon arrêt immédiat.
+    fn stop(&self, bundle: &VmBundle, graceful: bool) -> Result<(), BackendError>;
+    /// État courant de la VM.
+    fn status(&self, bundle: &VmBundle) -> VmState;
+    /// Lignes de commande qui seraient exécutées par `start` (sans rien lancer).
+    fn dry_run(&self, bundle: &VmBundle) -> Result<Vec<String>, BackendError>;
+    /// Envoie une combinaison de touches (noms de qcodes QEMU, pressées ensemble).
+    fn send_keys(&self, _bundle: &VmBundle, _keys: &[String]) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported("send-key".into()))
+    }
+    /// Capture l'écran de la VM dans un fichier PNG (chemin absolu).
+    fn screendump(&self, _bundle: &VmBundle, _path: &Path) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported("screenshot".into()))
+    }
+    /// Espace réellement occupé par le disque, en octets.
+    fn disk_usage_bytes(&self, _bundle: &VmBundle) -> Result<u64, BackendError> {
+        Err(BackendError::Unsupported("disk usage".into()))
+    }
+}
