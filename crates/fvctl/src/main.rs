@@ -130,7 +130,7 @@ enum AgentCommand {
     /// Affiche les événements de l'agent jusqu'à Ctrl-C
     Watch,
     /// Rapport de diagnostic de l'affichage côté Windows (mode, adaptateur, service vgpusrv,
-    /// DPI, journal de l'agent). L'app Ferrovisor tient le lien de l'agent : la fermer avant.
+    /// DPI, journal de l'agent). L'app Ferrovisor peut rester ouverte (relais multi-clients).
     Diag,
     /// Demande une résolution à l'agent (repli SetResolution) et affiche le résultat
     Resolution { width: u32, height: u32 },
@@ -230,13 +230,12 @@ const AGENT_WAIT: Duration = Duration::from_secs(4);
 /// Délai d'attente des commandes lentes de l'agent (diagnostic, changement de résolution).
 const AGENT_SLOW_WAIT: Duration = Duration::from_secs(20);
 
-/// Message affiché quand le socket de l'agent est joignable mais que l'agent reste muet : QEMU
-/// n'accepte qu'un client sur le chardev, donc le plus probable est que l'app Ferrovisor (ou un
-/// autre `fvctl agent`) tienne déjà le lien.
-const AGENT_MUTE_HINT: &str = "L'agent ne répond pas. Causes probables : l'app Ferrovisor (ou un \
-autre « fvctl agent ») tient déjà le lien de l'agent, QEMU n'acceptant qu'un seul client sur ce \
-canal : fermez l'app Ferrovisor puis relancez la commande ; sinon l'agent n'est pas installé ou \
-pas démarré dans Windows (ouverture de session requise).";
+/// Message affiché quand le relais de la VM est joignable mais que l'agent reste muet.
+const AGENT_MUTE_HINT: &str = "L'agent ne répond pas. Le relais de la VM est joignable (plusieurs \
+clients peuvent s'y connecter, l'app Ferrovisor n'est pas en cause) : l'agent n'est pas installé \
+ou pas démarré dans Windows (service « FerrovisorAgent » : voir Installer.cmd du média des \
+outils ; « fvctl agent <vm> diag » après démarrage), ou la VM a été lancée avant la mise à jour \
+du canal (arrêtez puis redémarrez-la).";
 
 /// Attend (au plus `timeout`) un événement pour lequel `pick` renvoie une valeur.
 fn wait_event<T>(
@@ -329,8 +328,8 @@ fn run_agent(
                 report(
                     false,
                     json!({ "connected": false, "reason": "agent muet" }),
-                    "Agent non connecté (absent de l'invité, non démarré, ou lien déjà utilisé \
-                     par l'app Ferrovisor)."
+                    "Agent non connecté (absent de l'invité, ou service FerrovisorAgent non \
+                     démarré)."
                         .to_string(),
                 )
             }
@@ -473,8 +472,8 @@ fn run_agent(
     }
 }
 
-/// Montage signalé par l'agent : ouvre un lien temporaire (échoue en silence si l'app tient déjà
-/// le canal, QEMU n'acceptant qu'un client).
+/// Montage signalé par l'agent : ouvre un lien temporaire sur le relais (le `Hello` rejoué
+/// déclenche une demande de montage idempotente).
 fn reported_mount(manager: &Manager, vm: &str) -> Option<fv_core::agent::MountState> {
     let link = manager.open_agent(vm, |_| {}).ok()?;
     let deadline = std::time::Instant::now() + Duration::from_secs(8);
@@ -579,8 +578,8 @@ fn run_share(
                                 m.message
                             ),
                             None if st.running && st.forwarded => println!(
-                                "Montage signalé par l'agent : aucun (agent absent, ou l'app \
-                                 Ferrovisor tient déjà le lien)"
+                                "Montage signalé par l'agent : aucun (agent absent ou assistant de \
+                                 session non lancé)"
                             ),
                             None => {}
                         }

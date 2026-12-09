@@ -1,8 +1,10 @@
-//! Lien hôte avec l'agent invité : client du socket Unix `run/agent.sock` (chardev QEMU).
+//! Lien hôte avec l'agent invité : client du socket Unix `run/agent.sock`, servi par le relais
+//! de la VM (`fv-agent-relay`, voir `fv_backend::relay`).
 //!
-//! Un seul lien par VM : QEMU n'accepte qu'un client sur le socket du chardev. Le lien se
-//! reconnecte tout seul (redémarrage de la VM) et renvoie `Hello` à chaque connexion, car
-//! l'agent ne sait pas que l'hôte vient de (re)venir.
+//! Plusieurs liens peuvent coexister (app et fvctl) : le relais diffuse à chacun les messages de
+//! l'invité et lui rejoue le dernier `Hello`. Le lien se reconnecte tout seul (redémarrage de la
+//! VM) et envoie `Hello` à chaque connexion, car l'agent ne sait pas que l'hôte vient de
+//! (re)venir.
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;

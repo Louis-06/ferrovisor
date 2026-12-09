@@ -1,0 +1,710 @@
+//! Relais hôte du canal de l'agent invité (un processus par VM, lancé avec la VM).
+//!
+//! QEMU n'accepte qu'un seul client sur un chardev socket serveur, et ne rend pas la main
+//! proprement quand ce client part pendant que l'invité écrit. Le relais inverse les rôles :
+//! QEMU est **client** (`-chardev socket,...,path=<run>/agent-qemu.sock,reconnect-ms=1000`) et
+//! se reconnecte tout seul ; le relais écoute ce socket (une connexion de QEMU, la plus récente
+//! remplace l'ancienne) et `run/agent.sock` (autant de clients hôtes que l'on veut : app, fvctl).
+//!
+//! - chaque ligne venant de l'invité est diffusée à tous les clients ;
+//! - chaque ligne d'un client est transmise à l'invité (perdue si QEMU n'est pas connecté) ;
+//! - le dernier `Hello` de l'invité est mémorisé et rejoué à tout nouveau client (l'agent ne
+//!   s'annonce qu'à l'ouverture du port, donc avant l'arrivée de la plupart des clients) ;
+//! - un client trop lent (file pleine ou écriture bloquée) est déconnecté, jamais attendu.
+//!
+//! Le relais s'arrête sur SIGTERM/SIGINT, ou seul quand QEMU a disparu (`qemu.pid`).
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::{ErrorKind, Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use fv_agent_proto::LineSplitter;
+use fv_config::VmBundle;
+use tracing::{debug, info, warn};
+
+use crate::process::{pid_alive, read_pid};
+
+/// Lignes en attente par destinataire avant de le déconnecter.
+const QUEUE_LINES: usize = 512;
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const READ_POLL: Duration = Duration::from_millis(250);
+const ACCEPT_POLL: Duration = Duration::from_millis(40);
+const WATCH_POLL: Duration = Duration::from_millis(250);
+
+/// Configuration du relais.
+#[derive(Debug, Clone)]
+pub struct RelayConfig {
+    /// Socket que QEMU joint en client.
+    pub qemu_socket: PathBuf,
+    /// Socket des clients hôtes.
+    pub client_socket: PathBuf,
+    /// Fichier pid écrit une fois les deux sockets prêts, retiré à la sortie.
+    pub pid_file: Option<PathBuf>,
+    /// `qemu.pid` : le relais s'arrête quand ce processus meurt (ou n'apparaît jamais).
+    pub qemu_pid_file: Option<PathBuf>,
+    /// Délai laissé à QEMU pour écrire son pid avant de conclure qu'il ne viendra pas.
+    pub startup_grace: Duration,
+}
+
+impl RelayConfig {
+    pub fn for_bundle(bundle: &VmBundle) -> Self {
+        Self {
+            qemu_socket: bundle.agent_qemu_socket(),
+            client_socket: bundle.agent_socket(),
+            pid_file: Some(bundle.agent_relay_pid_file()),
+            qemu_pid_file: Some(bundle.qemu_pid_file()),
+            startup_grace: Duration::from_secs(60),
+        }
+    }
+}
+
+type Line = Arc<str>;
+
+struct Peer {
+    id: u64,
+    tx: SyncSender<Line>,
+    stream: UnixStream,
+}
+
+impl Peer {
+    /// Met une ligne en file ; `false` si le destinataire est à jeter (file pleine ou fermée).
+    fn push(&self, line: &Line) -> bool {
+        match self.tx.try_send(line.clone()) {
+            Ok(()) => true,
+            Err(TrySendError::Full(_)) => {
+                warn!(id = self.id, "destinataire trop lent, déconnecté");
+                false
+            }
+            Err(TrySendError::Disconnected(_)) => false,
+        }
+    }
+
+    fn close(&self) {
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+#[derive(Default)]
+struct Hub {
+    clients: HashMap<u64, Peer>,
+    qemu: Option<Peer>,
+    last_hello: Option<Line>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Qemu,
+    Client,
+}
+
+struct Shared {
+    hub: Mutex<Hub>,
+    next_id: AtomicU64,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// La ligne (sans saut de ligne) est-elle un message `hello` ?
+fn is_hello(line: &str) -> bool {
+    line.contains("hello")
+        && serde_json::from_str::<serde_json::Value>(line)
+            .ok()
+            .is_some_and(|v| v["type"] == "hello")
+}
+
+impl Shared {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            hub: Mutex::new(Hub::default()),
+            next_id: AtomicU64::new(1),
+        })
+    }
+
+    /// Enregistre une connexion et lance son fil d'écriture. Renvoie son identifiant.
+    fn register(&self, side: Side, stream: &UnixStream) -> Option<u64> {
+        let writer = stream.try_clone().ok()?;
+        let closer = stream.try_clone().ok()?;
+        let _ = writer.set_write_timeout(Some(WRITE_TIMEOUT));
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = sync_channel::<Line>(QUEUE_LINES);
+        let peer = Peer {
+            id,
+            tx,
+            stream: closer,
+        };
+        // Le fil d'écriture vit tant que l'émetteur (dans le hub) vit.
+        std::thread::Builder::new()
+            .name(format!("fv-relay-w{id}"))
+            .spawn(move || write_loop(writer, rx))
+            .ok()?;
+        let mut hub = lock(&self.hub);
+        match side {
+            Side::Qemu => {
+                if let Some(old) = hub.qemu.take() {
+                    old.close();
+                }
+                // Un `Hello` mémorisé d'une ancienne connexion de QEMU est périmé.
+                hub.last_hello = None;
+                hub.qemu = Some(peer);
+            }
+            Side::Client => {
+                if let Some(h) = hub.last_hello.clone() {
+                    let _ = peer.push(&h);
+                }
+                hub.clients.insert(id, peer);
+            }
+        }
+        Some(id)
+    }
+
+    fn unregister(&self, side: Side, id: u64) {
+        let mut hub = lock(&self.hub);
+        match side {
+            Side::Qemu => {
+                if hub.qemu.as_ref().is_some_and(|p| p.id == id) {
+                    hub.qemu = None;
+                    hub.last_hello = None;
+                    info!("QEMU déconnecté du relais");
+                }
+            }
+            Side::Client => {
+                if let Some(p) = hub.clients.remove(&id) {
+                    p.close();
+                }
+            }
+        }
+    }
+
+    /// Une ligne complète reçue de `side`.
+    fn dispatch(&self, side: Side, line: &str) {
+        let msg: Line = Arc::from(format!("{line}\n"));
+        let mut hub = lock(&self.hub);
+        match side {
+            Side::Qemu => {
+                if is_hello(line) {
+                    hub.last_hello = Some(msg.clone());
+                }
+                let dead: Vec<u64> = hub
+                    .clients
+                    .values()
+                    .filter(|p| !p.push(&msg))
+                    .map(|p| p.id)
+                    .collect();
+                for id in dead {
+                    if let Some(p) = hub.clients.remove(&id) {
+                        p.close();
+                    }
+                }
+            }
+            Side::Client => match &hub.qemu {
+                Some(q) => {
+                    if !q.push(&msg) {
+                        let id = q.id;
+                        if let Some(q) = hub.qemu.take() {
+                            q.close();
+                        }
+                        debug!(id, "connexion de QEMU jetée (file pleine)");
+                    }
+                }
+                None => debug!("ligne d'un client perdue : QEMU n'est pas connecté"),
+            },
+        }
+    }
+
+    fn close_all(&self) {
+        let mut hub = lock(&self.hub);
+        if let Some(q) = hub.qemu.take() {
+            q.close();
+        }
+        for (_, p) in hub.clients.drain() {
+            p.close();
+        }
+    }
+}
+
+fn write_loop(mut stream: UnixStream, rx: Receiver<Line>) {
+    for line in rx {
+        if stream.write_all(line.as_bytes()).is_err() {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+            return;
+        }
+    }
+}
+
+/// Lecture d'une connexion jusqu'à sa fin ; chaque ligne est distribuée.
+fn read_loop(shared: &Shared, side: Side, mut stream: UnixStream, stop: &AtomicBool) {
+    let _ = stream.set_read_timeout(Some(READ_POLL));
+    let mut splitter = LineSplitter::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    while !stop.load(Ordering::SeqCst) {
+        match stream.read(&mut buf) {
+            Ok(0) => return,
+            Ok(n) => {
+                for l in splitter.push(&buf[..n]) {
+                    match l {
+                        Ok(l) => shared.dispatch(side, &l),
+                        Err(e) => warn!("ligne ignorée : {e}"),
+                    }
+                }
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                ) => {}
+            Err(_) => return,
+        }
+    }
+}
+
+fn accept_loop(
+    shared: Arc<Shared>,
+    listener: UnixListener,
+    side: Side,
+    stop: Arc<AtomicBool>,
+) -> std::io::Result<()> {
+    listener.set_nonblocking(true)?;
+    while !stop.load(Ordering::SeqCst) {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let _ = stream.set_nonblocking(false);
+                let Some(id) = shared.register(side, &stream) else {
+                    continue;
+                };
+                match side {
+                    Side::Qemu => info!(id, "QEMU connecté au relais"),
+                    Side::Client => debug!(id, "client hôte connecté"),
+                }
+                let (shared, stop) = (shared.clone(), stop.clone());
+                let _ = std::thread::Builder::new()
+                    .name(format!("fv-relay-r{id}"))
+                    .spawn(move || {
+                        read_loop(&shared, side, stream, &stop);
+                        shared.unregister(side, id);
+                    });
+            }
+            Err(e) if e.kind() == ErrorKind::WouldBlock => std::thread::sleep(ACCEPT_POLL),
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => warn!("accept : {e}"),
+        }
+    }
+    Ok(())
+}
+
+fn bind(path: &Path) -> std::io::Result<UnixListener> {
+    let _ = fs::remove_file(path);
+    let l = UnixListener::bind(path)?;
+    // Accessible au seul utilisateur (comme les autres sockets du bundle).
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    Ok(l)
+}
+
+/// Faut-il arrêter le relais parce que QEMU a disparu ? `seen` mémorise qu'on a vu son pid.
+fn qemu_gone(cfg: &RelayConfig, seen: &mut bool, started: Instant) -> bool {
+    let Some(pidf) = &cfg.qemu_pid_file else {
+        return false;
+    };
+    match read_pid(pidf) {
+        Some(pid) if pid_alive(pid) => {
+            *seen = true;
+            false
+        }
+        Some(_) => true,
+        None if *seen => true,
+        None => started.elapsed() > cfg.startup_grace,
+    }
+}
+
+/// Exécute le relais jusqu'à `stop` ou la disparition de QEMU. Retire sockets et pid à la fin.
+pub fn run(cfg: &RelayConfig, stop: &AtomicBool) -> std::io::Result<()> {
+    let result = run_inner(cfg, stop);
+    let _ = fs::remove_file(&cfg.qemu_socket);
+    let _ = fs::remove_file(&cfg.client_socket);
+    if let Some(p) = &cfg.pid_file {
+        if read_pid(p) == Some(std::process::id()) {
+            let _ = fs::remove_file(p);
+        }
+    }
+    result
+}
+
+fn run_inner(cfg: &RelayConfig, stop: &AtomicBool) -> std::io::Result<()> {
+    let qemu_listener = bind(&cfg.qemu_socket)?;
+    let client_listener = bind(&cfg.client_socket)?;
+    if let Some(p) = &cfg.pid_file {
+        fs::write(p, std::process::id().to_string())?;
+    }
+    info!(qemu = %cfg.qemu_socket.display(), clients = %cfg.client_socket.display(), "relais prêt");
+
+    let shared = Shared::new();
+    let local_stop = Arc::new(AtomicBool::new(false));
+    let mut threads = Vec::new();
+    for (l, side) in [(qemu_listener, Side::Qemu), (client_listener, Side::Client)] {
+        let (s, st) = (shared.clone(), local_stop.clone());
+        threads.push(std::thread::spawn(move || accept_loop(s, l, side, st)));
+    }
+
+    let started = Instant::now();
+    let mut seen = false;
+    while !stop.load(Ordering::SeqCst) {
+        if qemu_gone(cfg, &mut seen, started) {
+            info!("QEMU a disparu : arrêt du relais");
+            break;
+        }
+        std::thread::sleep(WATCH_POLL);
+    }
+    local_stop.store(true, Ordering::SeqCst);
+    shared.close_all();
+    for t in threads {
+        let _ = t.join();
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Signaux (binaire `fv-agent-relay`).
+
+static SIGNALLED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_signal(_: libc::c_int) {
+    SIGNALLED.store(true, Ordering::SeqCst);
+}
+
+/// Installe SIGTERM/SIGINT/SIGHUP : l'indicateur renvoyé passe à vrai.
+pub fn install_signal_handlers() -> &'static AtomicBool {
+    for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        // SAFETY: le gestionnaire ne fait qu'une écriture atomique (async-signal-safe).
+        unsafe { libc::signal(sig, on_signal as *const () as libc::sighandler_t) };
+    }
+    &SIGNALLED
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader};
+
+    struct Rig {
+        _dir: tempfile::TempDir,
+        cfg: RelayConfig,
+        stop: Arc<AtomicBool>,
+        thread: Option<std::thread::JoinHandle<std::io::Result<()>>>,
+    }
+
+    impl Rig {
+        fn start(qemu_pid_file: Option<PathBuf>) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = RelayConfig {
+                qemu_socket: dir.path().join("agent-qemu.sock"),
+                client_socket: dir.path().join("agent.sock"),
+                pid_file: Some(dir.path().join("agent-relay.pid")),
+                qemu_pid_file,
+                startup_grace: Duration::from_secs(60),
+            };
+            let stop = Arc::new(AtomicBool::new(false));
+            let (c, s) = (cfg.clone(), stop.clone());
+            let thread = Some(std::thread::spawn(move || run(&c, &s)));
+            let rig = Self {
+                _dir: dir,
+                cfg,
+                stop,
+                thread,
+            };
+            let t = Instant::now();
+            while !(rig.cfg.pid_file.as_ref().unwrap().exists()) {
+                assert!(t.elapsed() < Duration::from_secs(5), "relais pas prêt");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            rig
+        }
+
+        fn qemu(&self) -> Peer2 {
+            Peer2::new(&self.cfg.qemu_socket)
+        }
+        fn client(&self) -> Peer2 {
+            Peer2::new(&self.cfg.client_socket)
+        }
+        fn finish(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            self.thread.take().unwrap().join().unwrap().unwrap();
+        }
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            if let Some(t) = self.thread.take() {
+                let _ = t.join();
+            }
+        }
+    }
+
+    /// Extrémité de test : écrit des lignes, lit des lignes avec délai.
+    struct Peer2 {
+        w: UnixStream,
+        r: BufReader<UnixStream>,
+    }
+
+    impl Peer2 {
+        fn new(path: &Path) -> Self {
+            let w = UnixStream::connect(path).unwrap();
+            let r = w.try_clone().unwrap();
+            r.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            Self {
+                w,
+                r: BufReader::new(r),
+            }
+        }
+        fn say(&mut self, line: &str) {
+            self.w.write_all(format!("{line}\n").as_bytes()).unwrap();
+        }
+        fn hear(&mut self) -> String {
+            let mut l = String::new();
+            self.r.read_line(&mut l).expect("ligne attendue");
+            l.trim_end().to_string()
+        }
+        /// Rien à lire pendant `ms` millisecondes ?
+        fn silent(&mut self, ms: u64) -> bool {
+            self.r
+                .get_ref()
+                .set_read_timeout(Some(Duration::from_millis(ms)))
+                .unwrap();
+            let mut l = String::new();
+            let quiet = self.r.read_line(&mut l).is_err();
+            self.r
+                .get_ref()
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            quiet
+        }
+    }
+
+    const HELLO: &str =
+        r#"{"type":"hello","agent_version":"1","os_version":"10","hostname":"h","user":"u","v":1}"#;
+
+    /// Attend que le relais ait enregistré `n` clients (la connexion est acceptée en différé).
+    fn settle() {
+        std::thread::sleep(Duration::from_millis(150));
+    }
+
+    #[test]
+    fn diffusion_aux_clients_et_retour_vers_qemu() {
+        let rig = Rig::start(None);
+        let mut qemu = rig.qemu();
+        let mut a = rig.client();
+        let mut b = rig.client();
+        settle();
+        qemu.say(r#"{"v":1,"type":"pong","id":7}"#);
+        assert_eq!(a.hear(), r#"{"v":1,"type":"pong","id":7}"#);
+        assert_eq!(b.hear(), r#"{"v":1,"type":"pong","id":7}"#);
+        a.say(r#"{"v":1,"type":"ping","id":1}"#);
+        b.say(r#"{"v":1,"type":"ping","id":2}"#);
+        let mut got = [qemu.hear(), qemu.hear()];
+        got.sort();
+        assert!(got[0].contains("\"id\":1") && got[1].contains("\"id\":2"));
+    }
+
+    #[test]
+    fn hello_rejoue_aux_nouveaux_clients() {
+        let rig = Rig::start(None);
+        let mut qemu = rig.qemu();
+        settle();
+        qemu.say(HELLO);
+        qemu.say(r#"{"v":1,"type":"pong","id":1}"#);
+        settle();
+        let mut late = rig.client();
+        assert_eq!(late.hear(), HELLO, "Hello mémorisé rejoué");
+        assert!(late.silent(200), "le pong passé n'est pas rejoué");
+        // Un second Hello remplace le premier.
+        let hello2 = HELLO.replace("\"user\":\"u\"", "\"user\":\"v\"");
+        qemu.say(&hello2);
+        assert_eq!(late.hear(), hello2);
+        let mut later = rig.client();
+        assert_eq!(later.hear(), hello2);
+    }
+
+    #[test]
+    fn hello_oublie_quand_qemu_se_reconnecte() {
+        let rig = Rig::start(None);
+        let mut qemu = rig.qemu();
+        settle();
+        qemu.say(HELLO);
+        settle();
+        drop(qemu);
+        settle();
+        let mut c = rig.client();
+        assert!(c.silent(300), "Hello périmé non rejoué");
+        let mut qemu2 = rig.qemu();
+        settle();
+        c.say("{\"v\":1,\"type\":\"ping\",\"id\":3}");
+        assert!(
+            qemu2.hear().contains("\"id\":3"),
+            "nouvelle connexion de QEMU servie"
+        );
+    }
+
+    #[test]
+    fn clients_qui_vont_et_viennent() {
+        let rig = Rig::start(None);
+        let mut qemu = rig.qemu();
+        let mut stable = rig.client();
+        settle();
+        for i in 0..20 {
+            let mut c = rig.client();
+            c.say(&format!("{{\"v\":1,\"type\":\"ping\",\"id\":{i}}}"));
+            qemu.hear();
+            drop(c);
+        }
+        settle();
+        qemu.say(r#"{"v":1,"type":"pong","id":99}"#);
+        assert_eq!(stable.hear(), r#"{"v":1,"type":"pong","id":99}"#);
+    }
+
+    #[test]
+    fn qemu_plus_recent_remplace_l_ancien() {
+        let rig = Rig::start(None);
+        let mut old = rig.qemu();
+        settle();
+        let mut new = rig.qemu();
+        settle();
+        let mut c = rig.client();
+        settle();
+        c.say("{\"v\":1,\"type\":\"ping\",\"id\":5}");
+        assert!(new.hear().contains("\"id\":5"));
+        // L'ancienne connexion est fermée par le relais.
+        let mut l = String::new();
+        assert_eq!(old.r.read_line(&mut l).unwrap_or(0), 0);
+    }
+
+    #[test]
+    fn client_lent_deconnecte_sans_gener_les_autres() {
+        let rig = Rig::start(None);
+        let mut qemu = rig.qemu();
+        let slow = UnixStream::connect(&rig.cfg.client_socket).unwrap(); // ne lit jamais
+        let mut fast = rig.client();
+        settle();
+        let big = format!(
+            "{{\"v\":1,\"type\":\"log\",\"level\":\"info\",\"text\":\"{}\"}}",
+            "x".repeat(8000)
+        );
+        let reader = std::thread::spawn(move || {
+            let mut n = 0;
+            while n < 3000 {
+                let l = fast.hear();
+                assert!(l.len() > 8000);
+                n += 1;
+            }
+            fast
+        });
+        let t = Instant::now();
+        for _ in 0..3000 {
+            qemu.say(&big);
+        }
+        let mut fast = reader.join().unwrap();
+        assert!(t.elapsed() < Duration::from_secs(30));
+        // Le client lent a été jeté : le relais a fermé sa connexion.
+        let mut s = BufReader::new(slow);
+        let _ = s.get_ref().set_read_timeout(Some(Duration::from_secs(5)));
+        let mut total = 0usize;
+        loop {
+            let mut l = String::new();
+            match s.read_line(&mut l) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => total += n,
+            }
+        }
+        assert!(total < 3000 * 8000, "client lent coupé avant la fin");
+        qemu.say(r#"{"v":1,"type":"pong","id":1}"#);
+        assert!(fast.hear().contains("pong"));
+    }
+
+    #[test]
+    fn arret_propre_retire_sockets_et_pid() {
+        let mut rig = Rig::start(None);
+        let mut c = rig.client();
+        let _q = rig.qemu();
+        settle();
+        rig.finish();
+        assert!(!rig.cfg.qemu_socket.exists());
+        assert!(!rig.cfg.client_socket.exists());
+        assert!(!rig.cfg.pid_file.as_ref().unwrap().exists());
+        let mut l = String::new();
+        assert_eq!(c.r.read_line(&mut l).unwrap_or(0), 0, "clients déconnectés");
+    }
+
+    #[test]
+    fn s_arrete_seul_quand_qemu_disparait() {
+        let dir = tempfile::tempdir().unwrap();
+        let pidf = dir.path().join("qemu.pid");
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        fs::write(&pidf, child.id().to_string()).unwrap();
+        let mut rig = Rig::start(Some(pidf));
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(!rig.thread.as_ref().unwrap().is_finished(), "QEMU vivant");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let t = Instant::now();
+        while !rig.thread.as_ref().unwrap().is_finished() {
+            assert!(
+                t.elapsed() < Duration::from_secs(5),
+                "le relais devait s'arrêter"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        rig.finish();
+        assert!(!rig.cfg.client_socket.exists());
+    }
+
+    #[test]
+    fn detection_de_hello() {
+        assert!(is_hello(HELLO));
+        assert!(!is_hello(
+            r#"{"v":1,"type":"clipboard_changed","text":"hello"}"#
+        ));
+        assert!(!is_hello("pas du json hello"));
+    }
+
+    #[test]
+    fn qemu_gone_logique() {
+        let dir = tempfile::tempdir().unwrap();
+        let pidf = dir.path().join("q.pid");
+        let cfg = RelayConfig {
+            qemu_socket: "/x".into(),
+            client_socket: "/y".into(),
+            pid_file: None,
+            qemu_pid_file: Some(pidf.clone()),
+            startup_grace: Duration::from_millis(50),
+        };
+        let mut seen = false;
+        let t0 = Instant::now();
+        assert!(
+            !qemu_gone(&cfg, &mut seen, t0),
+            "pid pas encore écrit : délai de grâce"
+        );
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(qemu_gone(&cfg, &mut seen, t0), "QEMU n'est jamais venu");
+        fs::write(&pidf, std::process::id().to_string()).unwrap();
+        let mut seen = false;
+        assert!(!qemu_gone(&cfg, &mut seen, Instant::now()));
+        assert!(seen);
+        fs::remove_file(&pidf).unwrap();
+        assert!(
+            qemu_gone(&cfg, &mut seen, Instant::now()),
+            "pid disparu après avoir été vu"
+        );
+        fs::write(&pidf, "2147483000").unwrap();
+        assert!(qemu_gone(&cfg, &mut false, Instant::now()), "pid mort");
+    }
+}

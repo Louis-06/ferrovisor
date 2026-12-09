@@ -13,7 +13,7 @@ echo "==> Agent invité Windows"
 "$ROOT/scripts/build-guest.sh"
 
 echo "==> Compilation du cœur Rust"
-cargo build --release -p fv-ffi -p uniffi-bindgen
+cargo build --release -p fv-ffi -p uniffi-bindgen -p fv-agent-relay
 
 echo "==> Génération des bindings Swift"
 target/release/uniffi-bindgen generate \
@@ -39,10 +39,13 @@ APP="build/Ferrovisor.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$(swift build -c release --package-path app --show-bin-path)/Ferrovisor" "$APP/Contents/MacOS/Ferrovisor"
+# Relais du canal de l'agent (lancé détaché avec chaque VM Windows ; trouvé à côté de l'exécutable).
+cp target/release/fv-agent-relay "$APP/Contents/MacOS/fv-agent-relay"
 cp target/guest/fv-agent.exe "$APP/Contents/Resources/fv-agent.exe"
 cp app/Resources/Info.plist "$APP/Contents/Info.plist"
 
 echo "==> Signature ad-hoc"
+codesign --force --options runtime -s - "$APP/Contents/MacOS/fv-agent-relay"
 codesign --force --options runtime --entitlements app/Ferrovisor.entitlements -s - "$APP"
 
 echo "Application prête : $ROOT/$APP"

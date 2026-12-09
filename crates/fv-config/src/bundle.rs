@@ -84,9 +84,20 @@ impl VmBundle {
     pub fn vnc_socket(&self) -> PathBuf {
         self.run_dir().join("vnc.sock")
     }
-    /// Canal virtio-série du futur agent invité.
+    /// Socket des clients hôtes de l'agent (app, fvctl), servi par le relais.
     pub fn agent_socket(&self) -> PathBuf {
         self.run_dir().join("agent.sock")
+    }
+    /// Socket du relais d'agent côté QEMU : QEMU s'y connecte en client (`reconnect-ms`).
+    pub fn agent_qemu_socket(&self) -> PathBuf {
+        self.run_dir().join("agent-qemu.sock")
+    }
+    /// Fichier pid du relais d'agent hôte (`fv-agent-relay`).
+    pub fn agent_relay_pid_file(&self) -> PathBuf {
+        self.run_dir().join("agent-relay.pid")
+    }
+    pub fn agent_relay_log(&self) -> PathBuf {
+        self.logs_dir().join("agent-relay.log")
     }
     /// Dossier du partage Samba de la VM (`smb.conf`, base de comptes, mot de passe, journaux).
     pub fn shares_dir(&self) -> PathBuf {
@@ -189,6 +200,18 @@ mod tests {
         assert_eq!(b.tpm_socket(), Path::new("/r/win 11.fvm/run/tpm.sock"));
         assert_eq!(b.vnc_socket(), Path::new("/r/win 11.fvm/run/vnc.sock"));
         assert_eq!(b.agent_socket(), Path::new("/r/win 11.fvm/run/agent.sock"));
+        assert_eq!(
+            b.agent_qemu_socket(),
+            Path::new("/r/win 11.fvm/run/agent-qemu.sock")
+        );
+        assert_eq!(
+            b.agent_relay_pid_file(),
+            Path::new("/r/win 11.fvm/run/agent-relay.pid")
+        );
+        assert_eq!(
+            b.agent_relay_log(),
+            Path::new("/r/win 11.fvm/logs/agent-relay.log")
+        );
         assert_eq!(b.qemu_log(), Path::new("/r/win 11.fvm/logs/qemu.log"));
     }
 

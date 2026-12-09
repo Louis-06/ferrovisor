@@ -1,5 +1,172 @@
 //! Logique de l'agent indépendante de Windows (testée sur l'hôte).
 
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use fv_agent_proto::{GuestMessage, HostMessage, LogLevel};
+
+/// Nom du service Windows.
+pub const SERVICE_NAME: &str = "FerrovisorAgent";
+/// Tube nommé entre le service et l'assistant de session (une ligne JSON par message).
+pub const PIPE_NAME: &str = r"\\.\pipe\FerrovisorAgent";
+/// ACL du tube : contrôle total pour SYSTEM, lecture/écriture pour les utilisateurs interactifs.
+pub const PIPE_SDDL: &str = "D:(A;;GA;;;SY)(A;;GRGW;;;IU)";
+/// Délai par section du diagnostic.
+pub const DIAG_SECTION_TIMEOUT: Duration = Duration::from_secs(3);
+/// Délai laissé à l'assistant pour répondre au `Diagnose` relayé par le service.
+pub const DIAG_ASSISTANT_TIMEOUT: Duration = Duration::from_secs(8);
+/// Intervalle minimal entre deux lancements de l'assistant par le service.
+pub const LAUNCH_MIN_INTERVAL: Duration = Duration::from_secs(15);
+
+/// Ce que fait le service d'un message de l'hôte.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    /// Répondre à l'hôte immédiatement.
+    Reply(GuestMessage),
+    /// Transmettre la ligne à l'assistant.
+    Forward,
+    /// `Hello` du service lui-même (aucun assistant pour le compléter).
+    ServiceHello,
+    Shutdown {
+        reboot: bool,
+    },
+    /// Diagnostic : partie système par le service, partie session par l'assistant s'il est là.
+    Diagnose,
+}
+
+fn warn_log(text: &str) -> GuestMessage {
+    GuestMessage::Log {
+        level: LogLevel::Warn,
+        text: text.to_string(),
+    }
+}
+
+/// Décision du service pour un message de l'hôte. Tout ce qui exige la session de l'utilisateur
+/// part vers l'assistant ; sans assistant, l'hôte reçoit un échec explicite (jamais le silence).
+pub fn route_host_message(msg: &HostMessage, assistant: bool) -> Vec<Action> {
+    const ABSENT: &str = "assistant de session absent (aucun utilisateur connecté dans Windows ?)";
+    match msg {
+        HostMessage::Ping { id } => vec![Action::Reply(GuestMessage::Pong { id: *id })],
+        HostMessage::Hello { .. } if assistant => vec![Action::Forward],
+        HostMessage::Hello { .. } => vec![Action::ServiceHello],
+        HostMessage::Shutdown { reboot } => vec![Action::Shutdown { reboot: *reboot }],
+        HostMessage::Diagnose => vec![Action::Diagnose],
+        _ if assistant => vec![Action::Forward],
+        HostMessage::ClipboardSet { .. } => {
+            vec![Action::Reply(warn_log(&format!(
+                "presse-papiers : {ABSENT}"
+            )))]
+        }
+        HostMessage::SetResolution { width, height } => vec![
+            Action::Reply(GuestMessage::ResolutionResult {
+                ok: false,
+                width: 0,
+                height: 0,
+                message: ABSENT.into(),
+            }),
+            Action::Reply(warn_log(&format!(
+                "résolution {width}x{height} refusée : {ABSENT}"
+            ))),
+        ],
+        HostMessage::SetDisplayScale { percent } => vec![
+            Action::Reply(GuestMessage::ScaleResult {
+                ok: false,
+                percent: 0,
+            }),
+            Action::Reply(warn_log(&format!("échelle {percent} % : {ABSENT}"))),
+        ],
+        HostMessage::MountShare { letter, .. } | HostMessage::UnmountShare { letter } => {
+            vec![Action::Reply(GuestMessage::MountResult {
+                ok: false,
+                letter: letter.clone(),
+                message: ABSENT.into(),
+            })]
+        }
+    }
+}
+
+/// Assemble le diagnostic du service et la réponse de l'assistant (ou la raison de son absence).
+pub fn merge_diagnostics(service: &str, assistant: Result<&str, &str>) -> String {
+    let mut out = String::new();
+    out.push_str("##### Service FerrovisorAgent (LocalSystem, session 0) #####\n");
+    out.push_str(service.trim_end());
+    out.push_str("\n\n##### Assistant de session (session de l'utilisateur) #####\n");
+    match assistant {
+        Ok(t) => out.push_str(t.trim_end()),
+        Err(why) => {
+            out.push_str("Pas de rapport de l'assistant : ");
+            out.push_str(why);
+        }
+    }
+    out.push('\n');
+    out
+}
+
+/// Une section de diagnostic : titre et travail à exécuter sur son fil.
+pub type DiagSection = (&'static str, Box<dyn FnOnce() -> String + Send>);
+
+/// Lance `sections` en parallèle, chacune dans son fil, et attend chaque résultat au plus
+/// `timeout` (à partir du lancement). Une section trop lente est marquée « délai dépassé » et son
+/// fil est abandonné (il peut rester bloqué dans un appel système) ; une section qui panique est
+/// signalée. Le rapport garde l'ordre des sections.
+pub fn run_sections(sections: Vec<DiagSection>, timeout: Duration) -> String {
+    let start = Instant::now();
+    let mut pending = Vec::new();
+    for (title, job) in sections {
+        let (tx, rx) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name(format!("fv-diag-{title}"))
+            .spawn(move || {
+                let _ = tx.send(job());
+            });
+        pending.push((title, spawned.ok().map(|_| rx)));
+    }
+    let mut out = String::new();
+    for (title, rx) in pending {
+        out.push_str(&format!("\n--- {title} ---\n"));
+        let Some(rx) = rx else {
+            out.push_str("(fil de diagnostic impossible à créer)\n");
+            continue;
+        };
+        let left = timeout.saturating_sub(start.elapsed());
+        match rx.recv_timeout(left) {
+            Ok(text) => {
+                out.push_str(text.trim_end_matches('\n'));
+                out.push('\n');
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => out.push_str(&format!(
+                "délai dépassé ({} s) : un appel système de cette section ne rend pas la main\n",
+                timeout.as_secs()
+            )),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                out.push_str("(la section a échoué : panique)\n")
+            }
+        }
+    }
+    out
+}
+
+/// Faut-il (re)lancer l'assistant ? Jamais s'il est connecté ou si le processus lancé tourne
+/// encore ; sinon pas plus d'une fois par [`LAUNCH_MIN_INTERVAL`] sauf sur demande explicite
+/// (`forced` : ouverture de session, changement de console).
+pub fn launch_due(
+    connected: bool,
+    child_alive: bool,
+    since_last: Option<Duration>,
+    forced: bool,
+) -> bool {
+    if connected || child_alive {
+        return false;
+    }
+    forced || since_last.map_or(true, |d| d >= LAUNCH_MIN_INTERVAL)
+}
+
+/// Notifications `WTS_*` de `SERVICE_CONTROL_SESSIONCHANGE` qui justifient de vérifier l'assistant :
+/// connexion console (1), connexion à distance (3), ouverture de session (5), déverrouillage (8).
+pub fn session_event_wants_launch(event_type: u32) -> bool {
+    matches!(event_type, 1 | 3 | 5 | 8)
+}
+
 /// Texte Windows (CRLF) → protocole (LF).
 pub fn to_lf(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
@@ -357,6 +524,187 @@ mod tests {
         g.record_own_write(u32::MAX);
         assert!(!g.should_forward(u32::MAX));
         assert!(g.should_forward(0));
+    }
+
+    #[test]
+    fn sddl_du_tube() {
+        assert_eq!(PIPE_SDDL, "D:(A;;GA;;;SY)(A;;GRGW;;;IU)");
+        // DACL seule : SYSTEM en accès générique total, utilisateurs interactifs en lecture/écriture.
+        let aces: Vec<&str> = PIPE_SDDL
+            .strip_prefix("D:")
+            .unwrap()
+            .split(')')
+            .filter(|a| !a.is_empty())
+            .collect();
+        assert_eq!(aces, ["(A;;GA;;;SY", "(A;;GRGW;;;IU"]);
+        assert_eq!(PIPE_NAME, r"\\.\pipe\FerrovisorAgent");
+        assert_eq!(SERVICE_NAME, "FerrovisorAgent");
+    }
+
+    fn mount() -> HostMessage {
+        HostMessage::MountShare {
+            unc: r"\\10.0.2.4\Mac".into(),
+            user: "u".into(),
+            password: fv_agent_proto::Secret::new("p"),
+            letter: "Z".into(),
+            label: "Mac".into(),
+        }
+    }
+
+    #[test]
+    fn routage_avec_assistant() {
+        for m in [
+            HostMessage::ClipboardSet { text: "x".into() },
+            HostMessage::SetResolution {
+                width: 1,
+                height: 2,
+            },
+            HostMessage::SetDisplayScale { percent: 200 },
+            mount(),
+            HostMessage::UnmountShare { letter: "Z".into() },
+            HostMessage::Hello {
+                host_version: "1".into(),
+            },
+        ] {
+            assert_eq!(route_host_message(&m, true), vec![Action::Forward], "{m:?}");
+        }
+        assert_eq!(
+            route_host_message(&HostMessage::Ping { id: 4 }, true),
+            vec![Action::Reply(GuestMessage::Pong { id: 4 })]
+        );
+        assert_eq!(
+            route_host_message(&HostMessage::Shutdown { reboot: true }, true),
+            vec![Action::Shutdown { reboot: true }]
+        );
+        assert_eq!(
+            route_host_message(&HostMessage::Diagnose, true),
+            vec![Action::Diagnose]
+        );
+    }
+
+    #[test]
+    fn routage_sans_assistant_jamais_de_silence() {
+        let none = |m: &HostMessage| route_host_message(m, false);
+        // Le service répond seul : ping, hello, arrêt, diagnostic.
+        assert_eq!(
+            none(&HostMessage::Ping { id: 1 }),
+            vec![Action::Reply(GuestMessage::Pong { id: 1 })]
+        );
+        assert_eq!(
+            none(&HostMessage::Hello {
+                host_version: "1".into()
+            }),
+            vec![Action::ServiceHello]
+        );
+        assert_eq!(
+            none(&HostMessage::Shutdown { reboot: false }),
+            vec![Action::Shutdown { reboot: false }]
+        );
+        assert_eq!(none(&HostMessage::Diagnose), vec![Action::Diagnose]);
+        // Le reste : échec explicite.
+        let r = none(&HostMessage::SetResolution {
+            width: 800,
+            height: 600,
+        });
+        assert!(matches!(
+            &r[0],
+            Action::Reply(GuestMessage::ResolutionResult { ok: false, .. })
+        ));
+        assert!(
+            matches!(&r[1], Action::Reply(GuestMessage::Log { level: LogLevel::Warn, text }) if text.contains("assistant"))
+        );
+        assert!(matches!(
+            none(&HostMessage::SetDisplayScale { percent: 150 })[0],
+            Action::Reply(GuestMessage::ScaleResult {
+                ok: false,
+                percent: 0
+            })
+        ));
+        match &none(&mount())[0] {
+            Action::Reply(GuestMessage::MountResult {
+                ok,
+                letter,
+                message,
+            }) => {
+                assert!(!ok && letter == "Z" && message.contains("assistant"));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            none(&HostMessage::ClipboardSet { text: "t".into() })[0],
+            Action::Reply(GuestMessage::Log { .. })
+        ));
+        assert!(matches!(
+            none(&HostMessage::UnmountShare { letter: "Y".into() })[0],
+            Action::Reply(GuestMessage::MountResult { ok: false, .. })
+        ));
+        // Aucune réponse ne contient le mot de passe.
+        assert!(!format!("{:?}", none(&mount())).contains("\"p\""));
+    }
+
+    #[test]
+    fn fusion_des_diagnostics() {
+        let m = merge_diagnostics("svc ok\n", Ok("assist ok\n"));
+        assert!(m.contains("svc ok") && m.contains("assist ok") && m.contains("session 0"));
+        let m = merge_diagnostics("svc", Err("assistant non connecté"));
+        assert!(m.contains("Pas de rapport de l'assistant : assistant non connecté"));
+    }
+
+    #[test]
+    fn sections_avec_delai() {
+        let t = Instant::now();
+        let r = run_sections(
+            vec![
+                ("rapide", Box::new(|| "ok\n".to_string())),
+                (
+                    "bloquee",
+                    Box::new(|| {
+                        std::thread::sleep(Duration::from_secs(3600));
+                        "jamais".to_string()
+                    }),
+                ),
+                ("panique", Box::new(|| panic!("boum"))),
+                ("apres", Box::new(|| "suite".to_string())),
+            ],
+            Duration::from_millis(300),
+        );
+        assert!(
+            t.elapsed() < Duration::from_secs(3),
+            "ne bloque pas : {:?}",
+            t.elapsed()
+        );
+        assert!(r.contains("--- rapide ---\nok"));
+        assert!(r.contains("--- bloquee ---\ndélai dépassé"));
+        assert!(r.contains("--- panique ---\n(la section a échoué"));
+        assert!(
+            r.contains("--- apres ---\nsuite"),
+            "une section bloquée n'empêche pas les suivantes"
+        );
+        assert!(r.find("rapide") < r.find("bloquee") && r.find("bloquee") < r.find("apres"));
+    }
+
+    #[test]
+    fn lancement_de_l_assistant() {
+        let s = Duration::from_secs;
+        assert!(!launch_due(true, false, None, true), "connecté : jamais");
+        assert!(
+            !launch_due(false, true, None, true),
+            "processus lancé encore vivant"
+        );
+        assert!(launch_due(false, false, None, false), "premier lancement");
+        assert!(
+            !launch_due(false, false, Some(s(3)), false),
+            "limité en fréquence"
+        );
+        assert!(
+            launch_due(false, false, Some(s(3)), true),
+            "ouverture de session : immédiat"
+        );
+        assert!(launch_due(false, false, Some(s(16)), false));
+        assert!(session_event_wants_launch(5) && session_event_wants_launch(1));
+        assert!(session_event_wants_launch(8) && session_event_wants_launch(3));
+        assert!(!session_event_wants_launch(6), "fermeture de session");
+        assert!(!session_event_wants_launch(2));
     }
 
     #[test]

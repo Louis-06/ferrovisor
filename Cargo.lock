@@ -414,9 +414,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "fv-agent-relay"
+version = "0.1.0"
+dependencies = [
+ "fv-backend",
+ "fv-config",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "fv-backend"
 version = "0.1.0"
 dependencies = [
+ "fv-agent-proto",
  "fv-config",
  "libc",
  "roxmltree",

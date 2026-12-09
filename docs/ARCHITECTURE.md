@@ -20,11 +20,13 @@ centré sur Windows 11 ARM en invité, avec l'objectif d'une expérience intégr
 | `crates/fv-config`       | Rust    | Modèle de configuration d'une VM, bundle `.fvm` sur disque |
 | `crates/fv-backend`      | Rust    | Trait `Backend`, implémentation QEMU (+ swtpm, QMP) |
 | `crates/fv-display`      | Rust    | Client RFB (VNC), framebuffer partagé, table de touches macOS → XT |
-| `crates/fv-core`         | Rust    | Façade haut niveau : créer/lister/démarrer/arrêter des VM |
+| `crates/fv-core`         | Rust    | Façade haut niveau : créer/lister/démarrer/arrêter des VM, lien `AgentLink` vers l'agent invité |
+| `crates/fv-agent-relay`  | Rust    | Relais hôte du canal de l'agent (un processus par VM, multi-clients) ; logique dans `fv-backend::relay` |
+| `crates/fv-agent-proto`  | Rust    | Protocole JSON hôte ↔ agent (une ligne par message) |
 | `crates/fv-ffi`          | Rust    | Bindings UniFFI exposés à Swift |
 | `crates/fvctl`           | Rust    | CLI de pilotage (tests et scripts) |
 | `app/`                   | Swift   | Application macOS SwiftUI |
-| `guest/` (à venir)       | Rust/C++| Outils invité Windows (service + pilotes) |
+| `guest/fv-agent`         | Rust    | Agent Windows : service `FerrovisorAgent` (`--service`) + assistant de session |
 | `crates/fv-vmm` (à venir)| Rust    | Hyperviseur maison sur Hypervisor.framework |
 
 ## Stockage d'une VM
@@ -36,12 +38,37 @@ config.json     configuration (fv-config)
 disk.qcow2      disque système (qcow2 en phase 0, format maison plus tard)
 efi-vars.fd     variables UEFI (copie du gabarit EDK2, 64 Mio)
 tpm/            état du TPM 2.0 émulé (swtpm)
-run/            sockets et PID à l'exécution (qmp.sock, tpm.sock, vnc.sock, agent.sock, *.pid)
-logs/           journaux QEMU / swtpm
+run/            sockets et PID à l'exécution (qmp.sock, tpm.sock, vnc.sock, agent.sock,
+                agent-qemu.sock, *.pid dont agent-relay.pid)
+logs/           journaux QEMU / swtpm / relais d'agent
 ```
 
 Hors des bundles, `~/Library/Application Support/Ferrovisor/` (ou `$FV_HOME`) contient aussi
 `cache/` (ISO virtio-win téléchargée) et `tools/` (média « Outils Ferrovisor » généré).
+
+## Canal de l'agent invité (phase 3b)
+
+```
+ Windows                                         Mac (hôte)
+ ┌──────────────────────────────┐
+ │ service FerrovisorAgent      │  port virtio-série       ┌────────────┐ agent-qemu.sock ┌─────────────────┐
+ │ (LocalSystem, fv-agent       │◄────────────────────────►│    QEMU    │◄───────────────►│ fv-agent-relay  │
+ │  --service)                  │  io.github.ferrovisor.   │ (client,   │  reconnect-ms   │ (1 par VM,      │
+ │       ▲ tube nommé           │  agent.0                 │ reconnecte)│                 │  détaché)       │
+ │       ▼ \\.\pipe\FerrovisorAgent│                          └────────────┘                 └──┬────┬─────────┘
+ │ assistant (fv-agent, session)│                                                      agent.sock │    │ (multi-clients)
+ └──────────────────────────────┘                                                         app ◄───┘    └──► fvctl
+```
+
+- QEMU est **client** du relais (`-chardev socket,id=fvagent,path=<run>/agent-qemu.sock,reconnect-ms=1000`) ;
+  le relais écoute aussi `run/agent.sock` pour autant de clients hôtes que nécessaire (l'app et
+  `fvctl` fonctionnent en même temps). Il diffuse l'invité vers tous, transmet les clients vers
+  l'invité, mémorise le dernier `Hello` pour le rejouer aux nouveaux clients. Lancé détaché avec
+  la VM (comme swtpm, `run/agent-relay.pid`), arrêté avec elle, et s'arrête seul si QEMU disparaît.
+- Côté Windows, le pilote vioserial réserve le port aux administrateurs et à SYSTEM : un service
+  LocalSystem le possède ; un assistant non élevé dans la session de l'utilisateur fait tout ce
+  qui exige la session (presse-papiers, résolution, échelle, montage SMB visible dans l'Explorateur).
+- Détails, constats et procédure de mise à jour : `docs/phase-3b.md`.
 
 ## Roadmap
 

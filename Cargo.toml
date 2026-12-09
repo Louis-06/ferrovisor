@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/fv-agent-proto",
+    "crates/fv-agent-relay",
     "crates/fv-config",
     "crates/fv-backend",
     "crates/fv-core",

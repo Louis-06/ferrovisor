@@ -24,7 +24,7 @@ pub const VIRTIO_WIN_SHA256: &str =
 /// Taille attendue de l'ISO virtio-win, en octets.
 pub const VIRTIO_WIN_SIZE: u64 = 877_373_440;
 /// Version du générateur du média : à incrémenter quand le contenu produit change.
-pub const GENERATOR_VERSION: &str = "3";
+pub const GENERATOR_VERSION: &str = "4";
 /// Nom de l'agent invité (compilé par `scripts/build-guest.sh`).
 pub const AGENT_EXE_NAME: &str = "fv-agent.exe";
 
@@ -311,21 +311,33 @@ set "RC=%errorlevel%"
 rem 3010 = succes, redemarrage requis.
 if "%RC%"=="3010" set "RC=0"
 
-rem --- Agent Ferrovisor (presse-papiers partage, arret) : copie, demarrage automatique, lancement.
+rem --- Agent Ferrovisor : service FerrovisorAgent (LocalSystem, demarrage automatique) qui possede
+rem le port virtio-serie, plus un assistant dans la session de l'utilisateur (presse-papiers,
+rem resolution, montage). Reinstallation idempotente : arret et suppression de l'ancien service
+rem et des anciennes instances, copie, creation, redemarrage automatique en cas d'echec, demarrage.
 if not exist "%~dp0agent\fv-agent.exe" goto :noagent
-echo Installation de l'agent Ferrovisor...
+echo Installation de l'agent Ferrovisor (service + assistant de session)...
+sc stop FerrovisorAgent >> "%LOG%" 2>&1
+ping -n 4 127.0.0.1 >nul
 taskkill /IM fv-agent.exe /F >> "%LOG%" 2>&1
-ping -n 2 127.0.0.1 >nul
+sc delete FerrovisorAgent >> "%LOG%" 2>&1
+ping -n 3 127.0.0.1 >nul
 mkdir "%ProgramFiles%\Ferrovisor" >> "%LOG%" 2>&1
 copy /Y "%~dp0agent\fv-agent.exe" "%ProgramFiles%\Ferrovisor\fv-agent.exe" >> "%LOG%" 2>&1
 if errorlevel 1 goto :agentfail
+rem Filet de securite : la cle Run lance l'assistant a l'ouverture de session (instance unique).
 reg add HKLM\Software\Microsoft\Windows\CurrentVersion\Run /v FerrovisorAgent /t REG_SZ /d "\"%ProgramFiles%\Ferrovisor\fv-agent.exe\"" /f >> "%LOG%" 2>&1
-rem explorer.exe lance l'agent sans elevation, dans la session de l'utilisateur.
-explorer.exe "%ProgramFiles%\Ferrovisor\fv-agent.exe"
-set "AGENTMSG=Agent Ferrovisor installe et demarre."
+sc create FerrovisorAgent binPath= "\"%ProgramFiles%\Ferrovisor\fv-agent.exe\" --service" start= auto obj= LocalSystem DisplayName= "Ferrovisor Agent" >> "%LOG%" 2>&1
+if errorlevel 1 sc config FerrovisorAgent binPath= "\"%ProgramFiles%\Ferrovisor\fv-agent.exe\" --service" start= auto obj= LocalSystem >> "%LOG%" 2>&1
+if errorlevel 1 goto :agentfail
+sc description FerrovisorAgent "Canal entre Windows et Ferrovisor (presse-papiers, resolution, arret, dossier partage)" >> "%LOG%" 2>&1
+sc failure FerrovisorAgent reset= 86400 actions= restart/5000/restart/5000/restart/30000 >> "%LOG%" 2>&1
+sc start FerrovisorAgent >> "%LOG%" 2>&1
+sc query FerrovisorAgent >> "%LOG%" 2>&1
+set "AGENTMSG=Agent Ferrovisor installe (service FerrovisorAgent demarre)."
 goto :agentdone
 :agentfail
-set "AGENTMSG=Echec de la copie de l'agent. Consultez le journal : %LOG%"
+set "AGENTMSG=Echec de l'installation de l'agent. Consultez le journal : %LOG%"
 goto :agentdone
 :noagent
 set "AGENTMSG=Pas d'agent sur ce media (agent\fv-agent.exe absent)."
@@ -378,12 +390,15 @@ exit /b %RC%
 pub fn uninstaller_cmd() -> String {
     crlf(&format!(
         r#"@echo off
-rem Ferrovisor - desinstallation de l'agent invite et du service de resolution.
+rem Ferrovisor - desinstallation de l'agent invite (service + assistant) et du service de resolution.
 setlocal
 
 {ELEVATE}
 echo Arret de l'agent Ferrovisor...
+sc stop FerrovisorAgent >nul 2>&1
+ping -n 4 127.0.0.1 >nul
 taskkill /IM fv-agent.exe /F >nul 2>&1
+sc delete FerrovisorAgent >nul 2>&1
 echo Arret du service de resolution (vgpusrv)...
 sc stop vgpusrv >nul 2>&1
 ping -n 4 127.0.0.1 >nul
@@ -418,8 +433,10 @@ Installation
 3. Attendez le message final, puis redemarrez Windows.
 
 Installer.cmd installe aussi l'agent Ferrovisor (dossier agent\) : presse-papiers partage
-avec le Mac et arret propre de Windows. L'agent demarre avec votre session ; son journal est
-%LOCALAPPDATA%\Ferrovisor\agent.log. Pour le retirer, lancez Desinstaller-agent.cmd.
+avec le Mac, resolution, dossier partage et arret propre de Windows. Il se compose d'un service
+Windows (FerrovisorAgent, demarrage automatique, journal %ProgramData%\Ferrovisor\service.log) qui
+possede le canal avec le Mac, et d'un assistant lance par le service dans votre session (journal
+%LOCALAPPDATA%\Ferrovisor\agent.log). Pour le retirer, lancez Desinstaller-agent.cmd.
 
 Il installe enfin le service de resolution de virtio-win (dossier viogpu\ : vgpusrv.exe et
 viogpuap.exe, copies dans %ProgramFiles%\Ferrovisor) : la resolution de Windows suit alors la
@@ -734,12 +751,34 @@ mod tests {
         assert!(s.contains(
             r#"copy /Y "%~dp0agent\fv-agent.exe" "%ProgramFiles%\Ferrovisor\fv-agent.exe""#
         ));
+        // Filet de sécurité : la clé Run lance l'assistant (sans argument).
         assert!(s.contains(
             r#"reg add HKLM\Software\Microsoft\Windows\CurrentVersion\Run /v FerrovisorAgent /t REG_SZ /d "\"%ProgramFiles%\Ferrovisor\fv-agent.exe\"" /f"#
         ));
-        assert!(s.contains(r#"explorer.exe "%ProgramFiles%\Ferrovisor\fv-agent.exe""#));
+        // Le service : ligne sc exacte, redémarrage automatique, démarrage.
+        assert!(s.contains(
+            r#"sc create FerrovisorAgent binPath= "\"%ProgramFiles%\Ferrovisor\fv-agent.exe\" --service" start= auto obj= LocalSystem DisplayName= "Ferrovisor Agent""#
+        ));
+        assert!(s.contains(
+            "sc failure FerrovisorAgent reset= 86400 actions= restart/5000/restart/5000/restart/30000"
+        ));
+        // Idempotence : arrêt, suppression de l'ancien service et des instances, copie, création.
+        let pos = |needle: &str| s.find(needle).unwrap_or_else(|| panic!("{needle}"));
+        let (stop, kill, del) = (
+            pos("sc stop FerrovisorAgent"),
+            pos("taskkill /IM fv-agent.exe /F"),
+            pos("sc delete FerrovisorAgent"),
+        );
+        let copy = pos(r#"copy /Y "%~dp0agent\fv-agent.exe""#);
+        let create = pos("sc create FerrovisorAgent");
+        let failure = pos("sc failure FerrovisorAgent");
+        let start = pos("sc start FerrovisorAgent");
+        assert!(stop < kill && kill < del && del < copy && copy < create);
+        assert!(create < failure && failure < start);
+        // Plus de lancement par l'Explorateur (non élevé, mais hors service) : le service s'en charge.
+        assert!(!s.contains("explorer.exe"));
         // L'agent est installé après les pilotes.
-        assert!(s.find("pnputil").unwrap() < s.find("taskkill").unwrap());
+        assert!(pos("pnputil") < stop);
     }
 
     #[test]
@@ -769,6 +808,12 @@ mod tests {
         assert!(!s.replace("\r\n", "").contains('\n'));
         assert!(s.contains("net session") && s.contains("-Verb RunAs"));
         assert!(s.contains("taskkill /IM fv-agent.exe /F"));
+        let (stop, del) = (
+            s.find("sc stop FerrovisorAgent").unwrap(),
+            s.find("sc delete FerrovisorAgent").unwrap(),
+        );
+        assert!(stop < s.find("taskkill /IM fv-agent.exe").unwrap());
+        assert!(del < s.find("rmdir").unwrap());
         assert!(s.contains("reg delete HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run /v FerrovisorAgent /f"));
         assert!(s.contains(r#"rmdir /s /q "%ProgramFiles%\Ferrovisor""#));
         // Le service est retiré avant la suppression de son dossier.
@@ -827,7 +872,7 @@ mod tests {
         );
         assert!(staging.join("Desinstaller-agent.cmd").is_file());
         let v = fs::read_to_string(staging.join("version.txt")).unwrap();
-        assert!(v.contains("generator=3") && v.contains("agent=oui") && v.contains("viogpu=non"));
+        assert!(v.contains("generator=4") && v.contains("agent=oui") && v.contains("viogpu=non"));
         // Sans agent : pas de dossier agent.
         let staging2 = d.path().join("stage2");
         fs::create_dir_all(&staging2).unwrap();
@@ -866,8 +911,8 @@ mod tests {
         assert!(!staging4.join("viogpu").exists());
         // Le marqueur change avec l'agent (régénération de l'ISO).
         let a = marker_content(Some(&exe));
-        assert!(a.starts_with("3\nagent=") && !a.contains("none"));
-        assert_eq!(marker_content(None), "3\nagent=none\n");
+        assert!(a.starts_with("4\nagent=") && !a.contains("none"));
+        assert_eq!(marker_content(None), "4\nagent=none\n");
         fs::write(&exe, b"MZ-autre").unwrap();
         assert_ne!(marker_content(Some(&exe)), a);
     }

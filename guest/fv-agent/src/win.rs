@@ -1,4 +1,5 @@
-//! Partie Windows de l'agent : journal, transport virtio-série, presse-papiers, arrêt, résolution.
+//! Partie Windows commune et assistant de session : journal, tube vers le service, presse-papiers,
+//! résolution, échelle, montage SMB. (Le port virtio-série et l'arrêt sont au service.)
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -6,14 +7,12 @@ use std::io::Write;
 use std::mem::{size_of, zeroed};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU8, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use fv_agent_proto::{
-    decode, encode, truncate_to_fit, GuestMessage, HostMessage, LineSplitter, LogLevel, PORT_NAME,
-};
+use fv_agent_proto::{decode, encode, truncate_to_fit, GuestMessage, HostMessage, LogLevel};
 use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
 use windows_sys::Win32::Devices::Display::{
     DisplayConfigGetDeviceInfo, DisplayConfigSetDeviceInfo, GetDisplayConfigBufferSizes,
@@ -21,8 +20,8 @@ use windows_sys::Win32::Devices::Display::{
     DISPLAYCONFIG_PATH_INFO, QDC_ONLY_ACTIVE_PATHS,
 };
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, GlobalFree, ERROR_ALREADY_EXISTS, ERROR_IO_PENDING, FALSE, HANDLE,
-    HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT, LUID, WAIT_OBJECT_0, WPARAM,
+    GetLastError, GlobalFree, ERROR_ALREADY_EXISTS, HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT,
+    LUID, WPARAM,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     ChangeDisplaySettingsExW, EnumDisplayDevicesW, EnumDisplaySettingsW, CDS_TEST,
@@ -30,13 +29,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     DISP_CHANGE_SUCCESSFUL, DM_BITSPERPEL, DM_DISPLAYFREQUENCY, DM_PELSHEIGHT, DM_PELSWIDTH,
     ENUM_CURRENT_SETTINGS,
 };
-use windows_sys::Win32::Security::{
-    AdjustTokenPrivileges, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES,
-    TOKEN_PRIVILEGES, TOKEN_QUERY,
-};
-use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, ReadFile, WriteFile, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
-};
+use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAG_OVERLAPPED, OPEN_EXISTING};
 use windows_sys::Win32::System::DataExchange::{
     AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData,
     GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
@@ -46,15 +39,10 @@ use windows_sys::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
 };
 use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
-use windows_sys::Win32::System::Shutdown::{
-    ExitWindowsEx, EWX_POWEROFF, EWX_REBOOT, EWX_SHUTDOWN, SHTDN_REASON_FLAG_PLANNED,
-};
+use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
 use windows_sys::Win32::System::SystemInformation::{GetLocalTime, OSVERSIONINFOW};
-use windows_sys::Win32::System::Threading::{
-    CreateEventW, CreateMutexW, GetCurrentProcess, OpenProcessToken, Sleep, WaitForSingleObject,
-};
+use windows_sys::Win32::System::Threading::{CreateMutexW, Sleep};
 use windows_sys::Win32::System::WindowsProgramming::{GetComputerNameW, GetUserNameW};
-use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
@@ -64,8 +52,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_DESTROY, WM_TIMER, WNDCLASSW,
 };
 
+use crate::io::{read_lines, write_all, Event, Io};
 use crate::logic::{
     dpi_index, dpi_percent, dpi_relative, dpi_triplet, needs_rotation, to_crlf, to_lf, EchoGuard,
+    PIPE_NAME,
 };
 
 const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -73,22 +63,49 @@ const LOG_LIMIT: u64 = 1024 * 1024;
 const WM_CLIPBOARD_SET: u32 = WM_APP + 1;
 const GENERIC_READ: u32 = 0x8000_0000;
 const GENERIC_WRITE: u32 = 0x4000_0000;
-const WRITE_CHUNK: usize = 64 * 1024;
-const WRITE_TIMEOUT_MS: u32 = 10_000;
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
 // ---------------------------------------------------------------------------------------------
-// Journal : %LOCALAPPDATA%\Ferrovisor\agent.log, rotation simple à 1 Mio (agent.log.1).
+// Journal : assistant → %LOCALAPPDATA%\Ferrovisor\agent.log, service →
+// %ProgramData%\Ferrovisor\service.log ; rotation simple à 1 Mio (.log.1).
 
+/// Rôle du processus (détermine le fichier journal).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Role {
+    Assistant = 0,
+    Service = 1,
+}
+
+static ROLE: AtomicU8 = AtomicU8::new(Role::Assistant as u8);
+
+pub(crate) fn set_role(role: Role) {
+    ROLE.store(role as u8, Ordering::SeqCst);
+}
+
+/// Journal d'un rôle (crée le dossier).
+pub(crate) fn log_path_for(role: Role) -> Option<PathBuf> {
+    let (var, file) = match role {
+        Role::Assistant => ("LOCALAPPDATA", "agent.log"),
+        Role::Service => ("ProgramData", "service.log"),
+    };
+    let dir = PathBuf::from(std::env::var_os(var)?).join("Ferrovisor");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir.join(file))
+}
+
+/// Journal du processus courant.
 pub(crate) fn log_path() -> Option<&'static PathBuf> {
     static PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
     PATH.get_or_init(|| {
-        let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Ferrovisor");
-        std::fs::create_dir_all(&dir).ok()?;
-        Some(dir.join("agent.log"))
+        log_path_for(if ROLE.load(Ordering::SeqCst) == Role::Service as u8 {
+            Role::Service
+        } else {
+            Role::Assistant
+        })
     })
     .as_ref()
 }
@@ -121,37 +138,11 @@ pub(crate) fn log(level: &str, msg: &str) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Transport : port virtio-série en E/S recouvrante.
+// Transport : tube nommé vers le service (une ligne JSON par message, même protocole que le
+// port virtio-série).
 
-struct Port(HANDLE);
-// SAFETY: un HANDLE de fichier peut être utilisé depuis plusieurs threads (E/S recouvrante,
-// chaque opération a son propre OVERLAPPED).
-unsafe impl Send for Port {}
-unsafe impl Sync for Port {}
-
-impl Drop for Port {
-    fn drop(&mut self) {
-        // SAFETY: le handle nous appartient et n'est fermé qu'ici.
-        unsafe { CloseHandle(self.0) };
-    }
-}
-
-struct Event(HANDLE);
-impl Event {
-    fn new() -> Self {
-        // SAFETY: événement anonyme à réinitialisation manuelle.
-        Self(unsafe { CreateEventW(null(), 1, 0, null()) })
-    }
-}
-impl Drop for Event {
-    fn drop(&mut self) {
-        // SAFETY: handle créé par CreateEventW.
-        unsafe { CloseHandle(self.0) };
-    }
-}
-
-fn current_port() -> &'static Mutex<Option<Arc<Port>>> {
-    static P: Mutex<Option<Arc<Port>>> = Mutex::new(None);
+fn current_link() -> &'static Mutex<Option<Arc<Io>>> {
+    static P: Mutex<Option<Arc<Io>>> = Mutex::new(None);
     &P
 }
 
@@ -170,77 +161,51 @@ fn send_log(level: LogLevel, text: &str) {
     });
 }
 
-fn open_port() -> Result<Port, u32> {
-    let path = wide(&format!(r"\\.\Global\{PORT_NAME}"));
-    // SAFETY: chemin terminé par NUL, pas d'attributs de sécurité ni de modèle.
-    let h = unsafe {
-        CreateFileW(
-            path.as_ptr(),
-            GENERIC_READ | GENERIC_WRITE,
-            0,
-            null(),
-            OPEN_EXISTING,
-            FILE_FLAG_OVERLAPPED,
-            null_mut(),
-        )
-    };
-    if h == INVALID_HANDLE_VALUE {
-        // SAFETY: lecture du dernier code d'erreur du thread.
-        Err(unsafe { GetLastError() })
-    } else {
-        Ok(Port(h))
-    }
-}
-
-/// Écrit tout `data` (par tranches) ; échec si une tranche dépasse le délai.
-fn write_all(port: &Port, ev: &Event, data: &[u8]) -> Result<(), u32> {
-    for chunk in data.chunks(WRITE_CHUNK) {
-        // SAFETY: `ov` et `chunk` restent valides jusqu'à la fin de l'opération (attendue ou annulée).
-        unsafe {
-            let mut ov: OVERLAPPED = zeroed();
-            ov.hEvent = ev.0;
-            let ok = WriteFile(
-                port.0,
-                chunk.as_ptr(),
-                chunk.len() as u32,
+/// Ouvre le tube du service. Erreur : code Windows (2 = service absent ou pas prêt).
+fn open_pipe() -> Result<Io, u32> {
+    let path = wide(PIPE_NAME);
+    for _ in 0..2 {
+        // SAFETY: chemin terminé par NUL, pas d'attributs de sécurité ni de modèle.
+        let h = unsafe {
+            CreateFileW(
+                path.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                0,
+                null(),
+                OPEN_EXISTING,
+                FILE_FLAG_OVERLAPPED,
                 null_mut(),
-                &mut ov,
-            );
-            if ok == 0 {
-                let err = GetLastError();
-                if err != ERROR_IO_PENDING {
-                    return Err(err);
-                }
-                if WaitForSingleObject(ev.0, WRITE_TIMEOUT_MS) != WAIT_OBJECT_0 {
-                    CancelIoEx(port.0, &ov);
-                    let mut n = 0;
-                    GetOverlappedResult(port.0, &ov, &mut n, 1);
-                    return Err(258); // WAIT_TIMEOUT
-                }
-            }
-            let mut n = 0;
-            if GetOverlappedResult(port.0, &ov, &mut n, FALSE) == 0 {
-                return Err(GetLastError());
-            }
+            )
+        };
+        if h != INVALID_HANDLE_VALUE {
+            return Ok(Io(h));
         }
+        // SAFETY: lecture du dernier code d'erreur du thread.
+        let err = unsafe { GetLastError() };
+        if err != 231 {
+            return Err(err);
+        }
+        // ERROR_PIPE_BUSY : le service prépare l'instance suivante.
+        // SAFETY: chemin terminé par NUL.
+        unsafe { WaitNamedPipeW(path.as_ptr(), 2000) };
     }
-    Ok(())
+    Err(231)
 }
 
 fn writer_thread(rx: Receiver<GuestMessage>) {
     let ev = Event::new();
     for msg in rx {
-        let port = current_port()
+        let link = current_link()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        let Some(port) = port else { continue };
+        let Some(link) = link else { continue };
         match encode(&msg) {
             Ok(line) => {
-                if let Err(e) = write_all(&port, &ev, line.as_bytes()) {
+                if let Err(e) = write_all(&link, &ev, line.as_bytes(), WRITE_TIMEOUT) {
                     log(
                         "WARN",
-                        &format!("écriture sur le port impossible (code {e})"),
+                        &format!("écriture vers le service impossible (code {e})"),
                     );
                 }
             }
@@ -249,73 +214,29 @@ fn writer_thread(rx: Receiver<GuestMessage>) {
     }
 }
 
-/// Lit le port jusqu'à une erreur ; chaque ligne décodée est passée à `on_line`.
-fn read_loop(port: &Port, mut on_line: impl FnMut(&str)) {
-    let ev = Event::new();
-    let mut splitter = LineSplitter::new();
-    let mut buf = vec![0u8; 64 * 1024];
-    loop {
-        // SAFETY: `ov` et `buf` restent valides jusqu'à la fin de la lecture (attendue ici).
-        let n = unsafe {
-            let mut ov: OVERLAPPED = zeroed();
-            ov.hEvent = ev.0;
-            let ok = ReadFile(
-                port.0,
-                buf.as_mut_ptr().cast(),
-                buf.len() as u32,
-                null_mut(),
-                &mut ov,
-            );
-            if ok == 0 {
-                let err = GetLastError();
-                if err != ERROR_IO_PENDING {
-                    log("INFO", &format!("lecture terminée (code {err})"));
-                    return;
-                }
-                WaitForSingleObject(ev.0, u32::MAX);
-            }
-            let mut n = 0;
-            if GetOverlappedResult(port.0, &ov, &mut n, FALSE) == 0 {
-                log(
-                    "INFO",
-                    &format!("lecture terminée (code {})", GetLastError()),
-                );
-                return;
-            }
-            n as usize
-        };
-        if n == 0 {
-            std::thread::sleep(Duration::from_millis(100));
-            continue;
-        }
-        for line in splitter.push(&buf[..n]) {
-            match line {
-                Ok(l) => on_line(&l),
-                Err(e) => log("WARN", &format!("ligne ignorée : {e}")),
-            }
-        }
-    }
-}
-
 fn connection_thread() {
     let mut last_err = None;
     loop {
-        match open_port() {
-            Ok(port) => {
-                log("INFO", "port virtio-série ouvert");
+        match open_pipe() {
+            Ok(io) => {
+                log("INFO", "connecté au service");
                 last_err = None;
-                let port = Arc::new(port);
-                *current_port().lock().unwrap_or_else(|e| e.into_inner()) = Some(port.clone());
+                let io = Arc::new(io);
+                *current_link().lock().unwrap_or_else(|e| e.into_inner()) = Some(io.clone());
                 send(hello());
-                read_loop(&port, handle_line);
-                *current_port().lock().unwrap_or_else(|e| e.into_inner()) = None;
-                log("INFO", "port virtio-série fermé");
+                let end = read_lines(&io, &|| false, handle_line, |e| {
+                    log("WARN", &format!("ligne ignorée : {e}"))
+                });
+                *current_link().lock().unwrap_or_else(|e| e.into_inner()) = None;
+                log("INFO", &format!("liaison avec le service fermée ({end:?})"));
             }
             Err(e) => {
                 if last_err != Some(e) {
                     log(
                         "INFO",
-                        &format!("port indisponible (code {e}), nouvelle tentative toutes les 2 s"),
+                        &format!(
+                            "service injoignable (code {e}), nouvelle tentative toutes les 2 s"
+                        ),
                     );
                     last_err = Some(e);
                 }
@@ -328,7 +249,23 @@ fn connection_thread() {
 // ---------------------------------------------------------------------------------------------
 // Informations système.
 
+/// `Hello` de l'assistant : l'utilisateur est celui de la session.
 fn hello() -> GuestMessage {
+    // SAFETY: tampon et longueur valides pour GetUserNameW.
+    let user = unsafe {
+        let mut user = [0u16; 257];
+        let mut ulen = user.len() as u32;
+        if GetUserNameW(user.as_mut_ptr(), &mut ulen) != 0 {
+            String::from_utf16_lossy(&user[..(ulen as usize).saturating_sub(1)])
+        } else {
+            String::new()
+        }
+    };
+    hello_for(user)
+}
+
+/// `Hello` pour l'utilisateur `user` (le service y met l'utilisateur de la console).
+pub(crate) fn hello_for(user: String) -> GuestMessage {
     // SAFETY: structures remplies par les API système avec leurs tailles déclarées.
     unsafe {
         let mut vi: OSVERSIONINFOW = zeroed();
@@ -338,13 +275,6 @@ fn hello() -> GuestMessage {
         let mut len = name.len() as u32;
         let hostname = if GetComputerNameW(name.as_mut_ptr(), &mut len) != 0 {
             String::from_utf16_lossy(&name[..len as usize])
-        } else {
-            String::new()
-        };
-        let mut user = [0u16; 257];
-        let mut ulen = user.len() as u32;
-        let user = if GetUserNameW(user.as_mut_ptr(), &mut ulen) != 0 {
-            String::from_utf16_lossy(&user[..(ulen as usize).saturating_sub(1)])
         } else {
             String::new()
         };
@@ -361,47 +291,7 @@ fn hello() -> GuestMessage {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Arrêt et résolution.
-
-fn do_shutdown(reboot: bool) {
-    // SAFETY: appels de jeton et d'arrêt standard ; structures initialisées à zéro puis remplies.
-    unsafe {
-        let mut token: HANDLE = null_mut();
-        if OpenProcessToken(
-            GetCurrentProcess(),
-            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
-            &mut token,
-        ) != 0
-        {
-            let mut tp: TOKEN_PRIVILEGES = zeroed();
-            tp.PrivilegeCount = 1;
-            let name = wide("SeShutdownPrivilege");
-            if LookupPrivilegeValueW(null(), name.as_ptr(), &mut tp.Privileges[0].Luid) != 0 {
-                tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
-                AdjustTokenPrivileges(token, FALSE, &tp, 0, null_mut(), null_mut());
-            }
-            CloseHandle(token);
-        }
-        let flags = if reboot {
-            EWX_REBOOT
-        } else {
-            EWX_SHUTDOWN | EWX_POWEROFF
-        };
-        log(
-            "INFO",
-            if reboot {
-                "redémarrage demandé"
-            } else {
-                "arrêt demandé"
-            },
-        );
-        if ExitWindowsEx(flags, SHTDN_REASON_FLAG_PLANNED) == 0 {
-            let msg = format!("ExitWindowsEx a échoué (code {})", GetLastError());
-            log("ERROR", &msg);
-            send_log(LogLevel::Error, &msg);
-        }
-    }
-}
+// Résolution.
 
 fn new_devmode() -> DEVMODEW {
     // SAFETY: DEVMODEW est une structure de données brutes ; dmSize est renseigné ensuite.
@@ -781,6 +671,46 @@ static WINDOW: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 static INBOX: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 static GUARD: Mutex<EchoGuard> = Mutex::new(EchoGuard::new());
 
+/// Travail d'affichage : sérialisé sur un fil dédié (les appels graphiques peuvent durer, et ne
+/// doivent jamais bloquer la lecture du tube).
+enum DisplayJob {
+    Resolution(u32, u32),
+    Scale(u32),
+}
+
+static DISPLAY_TX: OnceLock<Mutex<Sender<DisplayJob>>> = OnceLock::new();
+
+fn display_worker(rx: Receiver<DisplayJob>) {
+    for job in rx {
+        match job {
+            DisplayJob::Resolution(w, h) => do_set_resolution(w, h),
+            DisplayJob::Scale(p) => do_set_display_scale(p),
+        }
+    }
+}
+
+fn queue_display(job: DisplayJob) {
+    if let Some(tx) = DISPLAY_TX.get() {
+        let _ = tx.lock().unwrap_or_else(|e| e.into_inner()).send(job);
+    }
+}
+
+/// Diagnostic de la session, sur son propre fil (sections avec délai).
+fn spawn_diagnose() {
+    let spawned = std::thread::Builder::new()
+        .name("fv-diagnose".into())
+        .spawn(|| {
+            let text = crate::diag::report_assistant();
+            let text = truncate_to_fit(&text).unwrap_or(text);
+            send(GuestMessage::Diagnostics { text });
+        });
+    if let Err(e) = spawned {
+        log("ERROR", &format!("fil de diagnostic impossible : {e}"));
+        send_log(LogLevel::Error, &format!("diagnostic impossible : {e}"));
+    }
+}
+
+/// Traite une ligne du service. Rien ici ne bloque : tout ce qui peut durer part sur un fil.
 fn handle_line(line: &str) {
     match decode::<HostMessage>(line) {
         Ok(HostMessage::Hello { host_version }) => {
@@ -799,9 +729,11 @@ fn handle_line(line: &str) {
                 unsafe { PostMessageW(hwnd, WM_CLIPBOARD_SET, 0, 0) };
             }
         }
-        Ok(HostMessage::SetResolution { width, height }) => do_set_resolution(width, height),
-        Ok(HostMessage::SetDisplayScale { percent }) => do_set_display_scale(percent),
-        Ok(HostMessage::Shutdown { reboot }) => do_shutdown(reboot),
+        Ok(HostMessage::SetResolution { width, height }) => {
+            queue_display(DisplayJob::Resolution(width, height))
+        }
+        Ok(HostMessage::SetDisplayScale { percent }) => queue_display(DisplayJob::Scale(percent)),
+        Ok(HostMessage::Shutdown { .. }) => log("WARN", "arrêt reçu : traité par le service"),
         Ok(HostMessage::MountShare {
             unc,
             user,
@@ -810,12 +742,8 @@ fn handle_line(line: &str) {
             label,
         }) => crate::share::spawn_mount(unc, user, password, letter, label),
         Ok(HostMessage::UnmountShare { letter }) => crate::share::spawn_unmount(letter),
-        Ok(HostMessage::Diagnose) => {
-            let text = crate::diag::report();
-            let text = truncate_to_fit(&text).unwrap_or(text);
-            send(GuestMessage::Diagnostics { text });
-        }
-        Err(e) => log("WARN", &format!("message de l'hôte ignoré : {e}")),
+        Ok(HostMessage::Diagnose) => spawn_diagnose(),
+        Err(e) => log("WARN", &format!("message du service ignoré : {e}")),
     }
 }
 
@@ -933,6 +861,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
 }
 
 pub fn run() {
+    set_role(Role::Assistant);
     // Instance unique par session.
     let mutex_name = wide(r"Local\FerrovisorAgent");
     // SAFETY: création d'un mutex nommé ; le handle reste ouvert pour la vie du processus.
@@ -947,12 +876,18 @@ pub fn run() {
     // (le diagnostic le rapporte) sans effet sur le reste.
     // SAFETY: appel sans pointeur ; l'échec (déjà défini) est sans conséquence.
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-    log("INFO", &format!("fv-agent {AGENT_VERSION} démarré"));
+    log(
+        "INFO",
+        &format!("fv-agent {AGENT_VERSION} démarré (assistant de session)"),
+    );
     std::panic::set_hook(Box::new(|info| log("ERROR", &format!("panique : {info}"))));
 
     let (tx, rx) = channel();
     let _ = OUTBOX.set(Mutex::new(tx));
     std::thread::spawn(move || writer_thread(rx));
+    let (dtx, drx) = channel();
+    let _ = DISPLAY_TX.set(Mutex::new(dtx));
+    std::thread::spawn(move || display_worker(drx));
     std::thread::spawn(connection_thread);
 
     // SAFETY: classe de fenêtre et fenêtre « message-only » ; boucle de messages classique.

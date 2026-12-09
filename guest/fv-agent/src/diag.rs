@@ -26,36 +26,70 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcessId, OpenEventW, EVE
 use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
 
 use crate::logic::{
-    dpi_triplet, format_modes, service_state_name, start_type_name, tail_lines, unique_modes,
+    dpi_triplet, format_modes, run_sections, service_state_name, start_type_name, tail_lines,
+    unique_modes, DiagSection, DIAG_SECTION_TIMEOUT,
 };
 use crate::viogpu::{candidates, from_wide};
-use crate::win::{current_mode, dpi_get, log_path, primary_source, wide};
+use crate::win::{current_mode, dpi_get, log_path, log_path_for, primary_source, wide, Role};
 
 const AGENT_LOG_LINES: usize = 80;
 const OTHER_LOG_LINES: usize = 40;
 /// On ne relit que la fin des journaux (ils peuvent grossir).
 const LOG_TAIL_BYTES: u64 = 64 * 1024;
 
-/// Construit le rapport complet.
-pub fn report() -> String {
-    let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "=== Ferrovisor : diagnostic de l'affichage (agent {}) ===",
+fn sec(title: &'static str, f: fn(&mut String)) -> DiagSection {
+    (
+        title,
+        Box::new(move || {
+            let mut s = String::new();
+            f(&mut s);
+            s
+        }),
+    )
+}
+
+/// Rapport de l'assistant (session de l'utilisateur) : affichage, pilote viogpudo, DPI, journaux.
+/// Chaque section tourne sur son fil avec un délai : un appel système bloquant est signalé
+/// (« délai dépassé ») au lieu de bloquer tout le diagnostic.
+pub fn report_assistant() -> String {
+    let mut out = format!(
+        "Assistant fv-agent {} : diagnostic de l'affichage\n",
         env!("CARGO_PKG_VERSION")
     );
-    section_display(&mut out);
-    section_adapters(&mut out);
-    section_viogpu(&mut out);
-    section_service(&mut out);
-    section_processes(&mut out);
-    section_dpi(&mut out);
-    section_logs(&mut out);
+    out.push_str(&run_sections(
+        vec![
+            sec("Mode d'affichage", section_display),
+            sec(
+                "Adaptateurs d'affichage (EnumDisplayDevicesW)",
+                section_adapters,
+            ),
+            sec("Pilote viogpudo (D3DKMTEscape)", section_viogpu),
+            sec("Échelle DPI", section_dpi),
+            sec("Journaux de la session", section_logs_assistant),
+        ],
+        DIAG_SECTION_TIMEOUT,
+    ));
     out
 }
 
-fn head(out: &mut String, title: &str) {
-    let _ = writeln!(out, "\n--- {title} ---");
+/// Rapport du service (session 0, LocalSystem) : service vgpusrv, processus, journaux système.
+pub fn report_service() -> String {
+    let mut out = format!(
+        "Service fv-agent {} (session 0)\n",
+        env!("CARGO_PKG_VERSION")
+    );
+    out.push_str(&run_sections(
+        vec![
+            sec("Service vgpusrv", section_service),
+            sec(
+                "Processus viogpuap.exe, vgpusrv.exe et fv-agent.exe",
+                section_processes,
+            ),
+            sec("Journaux du service", section_logs_service),
+        ],
+        DIAG_SECTION_TIMEOUT,
+    ));
+    out
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -68,7 +102,6 @@ fn new_devmode() -> DEVMODEW {
 }
 
 fn section_display(out: &mut String) {
-    head(out, "Mode d'affichage");
     match current_mode() {
         Some(m) => {
             let _ = writeln!(
@@ -114,7 +147,6 @@ fn section_display(out: &mut String) {
 }
 
 fn section_adapters(out: &mut String) {
-    head(out, "Adaptateurs d'affichage (EnumDisplayDevicesW)");
     let mut i = 0;
     loop {
         // SAFETY: structure initialisée à zéro avec sa taille.
@@ -164,7 +196,6 @@ fn section_adapters(out: &mut String) {
 }
 
 fn section_viogpu(out: &mut String) {
-    head(out, "Pilote viogpudo (D3DKMTEscape)");
     let cands = candidates();
     if cands.is_empty() {
         let _ = writeln!(
@@ -260,7 +291,6 @@ impl Drop for ScHandle {
 }
 
 fn section_service(out: &mut String) {
-    head(out, "Service vgpusrv");
     // SAFETY: appels SCM classiques ; les handles sont refermés par ScHandle.
     unsafe {
         let scm = ScHandle(OpenSCManagerW(null(), null(), SC_MANAGER_CONNECT));
@@ -353,7 +383,6 @@ fn section_service(out: &mut String) {
 }
 
 fn section_processes(out: &mut String) {
-    head(out, "Processus viogpuap.exe et vgpusrv.exe");
     let mut found: Vec<(String, u32, Option<u32>)> = Vec::new();
     // SAFETY: instantané de processus ; structure initialisée avec sa taille ; handle refermé.
     unsafe {
@@ -405,13 +434,12 @@ fn section_processes(out: &mut String) {
     };
     let _ = writeln!(
         out,
-        "(l'agent est dans la session {} ; viogpuap doit être dans la session de la console)",
+        "(ce processus est dans la session {} ; viogpuap doit être dans la session de la console)",
         mine.map_or("?".to_string(), |s| s.to_string())
     );
 }
 
 fn section_dpi(out: &mut String) {
-    head(out, "Échelle DPI");
     match primary_source() {
         None => {
             let _ = writeln!(out, "Aucun écran actif (QueryDisplayConfig)");
@@ -467,7 +495,7 @@ fn tail_file(path: &std::path::Path, n: usize) -> Result<Vec<String>, String> {
 }
 
 fn log_block(out: &mut String, title: &str, path: Option<std::path::PathBuf>, n: usize) {
-    head(out, title);
+    let _ = writeln!(out, "[{title}]");
     let Some(path) = path else {
         let _ = writeln!(out, "(chemin indéterminé)");
         return;
@@ -488,23 +516,39 @@ fn log_block(out: &mut String, title: &str, path: Option<std::path::PathBuf>, n:
     }
 }
 
-fn section_logs(out: &mut String) {
+fn section_logs_assistant(out: &mut String) {
     log_block(
         out,
-        &format!("Journal de l'agent (agent.log, {AGENT_LOG_LINES} dernières lignes)"),
+        &format!("agent.log de l'assistant, {AGENT_LOG_LINES} dernières lignes"),
         log_path().cloned(),
         AGENT_LOG_LINES,
     );
+    log_block(
+        out,
+        &format!("service.log, {OTHER_LOG_LINES} dernières lignes"),
+        log_path_for(Role::Service),
+        OTHER_LOG_LINES,
+    );
     // viogpuap écrit viogpuap.log dans son dossier courant : le profil de l'utilisateur
-    // (vgpusrv le lance avec ce dossier) ; vgpusrv écrit viogpusc.log dans System32.
+    // (vgpusrv le lance avec ce dossier).
     let profile =
         std::env::var_os("USERPROFILE").map(|p| std::path::PathBuf::from(p).join("viogpuap.log"));
     log_block(
         out,
-        &format!("Journal de viogpuap (viogpuap.log, {OTHER_LOG_LINES} dernières lignes)"),
+        &format!("viogpuap.log, {OTHER_LOG_LINES} dernières lignes"),
         profile,
         OTHER_LOG_LINES,
     );
+}
+
+fn section_logs_service(out: &mut String) {
+    log_block(
+        out,
+        &format!("service.log, {AGENT_LOG_LINES} dernières lignes"),
+        log_path().cloned(),
+        AGENT_LOG_LINES,
+    );
+    // vgpusrv écrit viogpusc.log dans System32.
     let sysroot = std::env::var_os("SystemRoot").map(|p| {
         std::path::PathBuf::from(p)
             .join("System32")
@@ -512,7 +556,7 @@ fn section_logs(out: &mut String) {
     });
     log_block(
         out,
-        &format!("Journal du service vgpusrv (viogpusc.log, {OTHER_LOG_LINES} dernières lignes)"),
+        &format!("viogpusc.log (service vgpusrv), {OTHER_LOG_LINES} dernières lignes"),
         sysroot,
         OTHER_LOG_LINES,
     );

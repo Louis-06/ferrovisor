@@ -29,6 +29,10 @@ const TOOLS_DEVICE: &str = "fvtools-dev";
 const TOOLS_CD: &str = "fvtools-cd";
 /// Nom du port virtio-série de l'agent invité.
 const AGENT_PORT_NAME: &str = "io.github.ferrovisor.agent.0";
+/// QEMU est client du relais d'agent et retente la connexion toutes les `n` ms.
+const AGENT_RECONNECT_MS: u32 = 1000;
+const RELAY_BINARY: &str = "fv-agent-relay";
+const RELAY_START_TIMEOUT: Duration = Duration::from_secs(5);
 const DEVICE_DELETED_TIMEOUT: Duration = Duration::from_secs(5);
 const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(60);
 const FORCED_STOP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -36,6 +40,33 @@ const FORCED_STOP_TIMEOUT: Duration = Duration::from_secs(10);
 /// Échappe une valeur pour les options QEMU `clé=valeur,...` (la virgule se double).
 fn esc(p: &Path) -> String {
     p.to_string_lossy().replace(',', ",,")
+}
+
+/// Binaire du relais d'agent : `FV_AGENT_RELAY`, sinon à côté de l'exécutable courant (fvctl,
+/// `Ferrovisor.app/Contents/MacOS`) ou un cran au-dessus (binaires de test dans `deps/`).
+pub fn relay_binary() -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let is_exe = |p: &PathBuf| {
+        p.metadata()
+            .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    };
+    if let Some(p) = std::env::var_os("FV_AGENT_RELAY").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(p));
+    }
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let found = [Some(dir), dir.parent()]
+        .into_iter()
+        .flatten()
+        .map(|d| d.join(RELAY_BINARY))
+        .find(is_exe);
+    found
+}
+
+/// Ligne de commande du relais d'agent (fonction pure).
+pub fn build_relay_args(bundle: &VmBundle) -> Vec<String> {
+    vec![bundle.root().to_string_lossy().into_owned()]
 }
 
 /// Construit les arguments de `swtpm` (fonction pure).
@@ -167,8 +198,8 @@ pub fn build_qemu_args_with_share(
             "virtio-serial-pci,id=vser0",
             "-chardev",
             &format!(
-                "socket,id=fvagent,path={},server=on,wait=off",
-                esc(&bundle.agent_socket())
+                "socket,id=fvagent,path={},reconnect-ms={AGENT_RECONNECT_MS}",
+                esc(&bundle.agent_qemu_socket())
             ),
             "-device",
             &format!("virtserialport,bus=vser0.0,chardev=fvagent,name={AGENT_PORT_NAME}"),
@@ -307,6 +338,39 @@ impl QemuBackend {
         }
     }
 
+    /// Arrête le relais d'agent de la VM (SIGTERM, puis SIGKILL), s'il tourne.
+    fn kill_relay(bundle: &VmBundle) {
+        if let Some(pid) = read_pid(&bundle.agent_relay_pid_file()).filter(|p| pid_alive(*p)) {
+            Self::kill_orphan(pid);
+        }
+    }
+
+    /// Lance le relais d'agent détaché et attend que ses deux sockets existent.
+    fn start_relay(bundle: &VmBundle) -> Result<(), BackendError> {
+        let bin = relay_binary().ok_or_else(|| BackendError::MissingTools(RELAY_BINARY.into()))?;
+        let mut cmd = Command::new(bin);
+        cmd.args(build_relay_args(bundle));
+        cmd.current_dir(bundle.root());
+        let mut child = spawn_detached(cmd, &bundle.agent_relay_log())?;
+        let (qs, cs, pf) = (
+            bundle.agent_qemu_socket(),
+            bundle.agent_socket(),
+            bundle.agent_relay_pid_file(),
+        );
+        let r = Self::wait_for(
+            RELAY_BINARY,
+            RELAY_START_TIMEOUT,
+            &bundle.agent_relay_log(),
+            Some(&mut child),
+            || qs.exists() && cs.exists() && pf.exists(),
+        );
+        if r.is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        r
+    }
+
     /// Exécute une commande QMP sur la VM en cours.
     fn qmp_call(
         bundle: &VmBundle,
@@ -400,6 +464,7 @@ impl QemuBackend {
         let mut paths = vec![bundle.qmp_socket(), bundle.tpm_socket()];
         if config.os == GuestOs::Windows11Arm {
             paths.push(bundle.agent_socket());
+            paths.push(bundle.agent_qemu_socket());
         }
         if config.display.frontend == DisplayFrontend::App {
             paths.push(bundle.vnc_socket());
@@ -445,6 +510,8 @@ impl QemuBackend {
             bundle.tpm_socket(),
             bundle.vnc_socket(),
             bundle.agent_socket(),
+            bundle.agent_qemu_socket(),
+            bundle.agent_relay_pid_file(),
             bundle.share_active_marker(),
         ] {
             let _ = fs::remove_file(f);
@@ -557,6 +624,16 @@ impl Backend for QemuBackend {
         }
         let swtpm_pid = read_pid(&bundle.swtpm_pid_file()).or(Some(swtpm.id()));
 
+        // 1b. Relais d'agent : QEMU s'y connecte en client, les clients hôtes en serveur.
+        if config.os == GuestOs::Windows11Arm {
+            if let Err(e) = Self::start_relay(bundle) {
+                let _ = swtpm.kill();
+                let _ = swtpm.wait();
+                Self::clean_run_dir(bundle);
+                return Err(e);
+            }
+        }
+
         // 2. QEMU
         let mut qemu_cmd = Command::new(&tools.qemu);
         let tools_iso = self.tools_iso();
@@ -578,6 +655,7 @@ impl Backend for QemuBackend {
             Ok(c) => c,
             Err(e) => {
                 let _ = swtpm.kill();
+                Self::kill_relay(bundle);
                 Self::clean_run_dir(bundle);
                 return Err(e);
             }
@@ -593,6 +671,7 @@ impl Backend for QemuBackend {
             let _ = qemu.kill();
             let _ = qemu.wait();
             let _ = swtpm.kill();
+            Self::kill_relay(bundle);
             Self::clean_run_dir(bundle);
             return Err(e);
         }
@@ -630,6 +709,7 @@ impl Backend for QemuBackend {
                 Self::kill_orphan(tpm);
             }
             let _ = qemu.wait();
+            Self::kill_relay(bundle);
             let log = tail(&bundle.qemu_log(), 15);
             Self::clean_run_dir(bundle);
             return Err(BackendError::CommandFailed {
@@ -647,6 +727,7 @@ impl Backend for QemuBackend {
 
     fn stop(&self, bundle: &VmBundle, graceful: bool) -> Result<(), BackendError> {
         let Some(pid) = read_pid(&bundle.qemu_pid_file()).filter(|p| pid_alive(*p)) else {
+            Self::kill_relay(bundle);
             Self::clean_run_dir(bundle);
             return Err(BackendError::NotRunning);
         };
@@ -690,6 +771,8 @@ impl Backend for QemuBackend {
                 wait_gone(tpm, Duration::from_secs(3));
             }
         }
+        // Le relais s'arrête seul quand QEMU disparaît ; on s'en assure.
+        Self::kill_relay(bundle);
         Self::clean_run_dir(bundle);
         Ok(())
     }
@@ -720,7 +803,10 @@ impl Backend for QemuBackend {
             || bundle.tpm_socket().exists()
             || bundle.vnc_socket().exists()
             || bundle.agent_socket().exists()
+            || bundle.agent_qemu_socket().exists()
+            || bundle.agent_relay_pid_file().exists()
         {
+            Self::kill_relay(bundle);
             Self::clean_run_dir(bundle);
         }
         VmState::Stopped
@@ -834,10 +920,13 @@ impl Backend for QemuBackend {
             share.as_ref(),
         );
         qemu_args.extend(Self::extra_args());
-        Ok(vec![
-            command_line(&tools.swtpm, &build_swtpm_args(bundle)),
-            command_line(&tools.qemu, &qemu_args),
-        ])
+        let mut lines = vec![command_line(&tools.swtpm, &build_swtpm_args(bundle))];
+        if config.os == GuestOs::Windows11Arm {
+            let relay = relay_binary().unwrap_or_else(|| PathBuf::from(RELAY_BINARY));
+            lines.push(command_line(&relay, &build_relay_args(bundle)));
+        }
+        lines.push(command_line(&tools.qemu, &qemu_args));
+        Ok(lines)
     }
 }
 
@@ -968,7 +1057,7 @@ mod tests {
         assert!(p.contains(&("-device", "virtio-serial-pci,id=vser0")));
         assert!(p.contains(&(
             "-chardev",
-            "socket,id=fvagent,path=/v/win11.fvm/run/agent.sock,server=on,wait=off"
+            "socket,id=fvagent,path=/v/win11.fvm/run/agent-qemu.sock,reconnect-ms=1000"
         )));
         assert!(p.contains(&(
             "-device",
@@ -1118,6 +1207,42 @@ mod tests {
     }
 
     #[test]
+    fn qemu_est_client_du_relais_d_agent() {
+        let (c, b) = sample(None);
+        let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"), None);
+        let chardev = pairs(&a)
+            .into_iter()
+            .find(|(k, v)| *k == "-chardev" && v.contains("id=fvagent"))
+            .unwrap()
+            .1;
+        // Client qui se reconnecte (QEMU 11.1 : `reconnect-ms`), jamais serveur.
+        assert!(chardev.contains("reconnect-ms=1000"));
+        assert!(!chardev.contains("server=on") && !chardev.contains("wait=off"));
+        assert!(chardev.contains("run/agent-qemu.sock"));
+        assert!(
+            !chardev.contains("run/agent.sock"),
+            "agent.sock est celui des clients hôtes"
+        );
+        assert_eq!(
+            build_relay_args(&b),
+            vec!["/v/win11.fvm".to_string()],
+            "le relais reçoit le bundle"
+        );
+    }
+
+    #[test]
+    fn socket_du_relais_trop_long() {
+        // `agent.sock` tient (99 octets), `agent-qemu.sock` non (104 > 103).
+        let b = VmBundle::at(format!("/{}/x.fvm", "a".repeat(77)));
+        assert!(b.agent_socket().as_os_str().len() <= SOCKET_PATH_MAX);
+        assert!(b.agent_qemu_socket().as_os_str().len() > SOCKET_PATH_MAX);
+        assert!(matches!(
+            QemuBackend::check_socket_paths(&b, &VmConfig::new("x")),
+            Err(BackendError::SocketPathTooLong { .. })
+        ));
+    }
+
+    #[test]
     fn frontend_fenetre_qemu() {
         let (mut c, b) = sample(None);
         c.display.frontend = DisplayFrontend::QemuWindow;
@@ -1141,7 +1266,8 @@ mod tests {
         };
         let be = QemuBackend::with_tools(tools);
         let app = be.dry_run(&b, &StartOptions::default()).unwrap();
-        assert!(app[1].contains("-vnc unix:") && app[1].contains("-display none"));
+        assert!(app[1].contains("fv-agent-relay") && app[1].contains("v.fvm"));
+        assert!(app[2].contains("-vnc unix:") && app[2].contains("-display none"));
         let win = be
             .dry_run(
                 &b,
@@ -1150,7 +1276,7 @@ mod tests {
                 },
             )
             .unwrap();
-        assert!(win[1].contains("-display cocoa") && !win[1].contains("-vnc"));
+        assert!(win[2].contains("-display cocoa") && !win[2].contains("-vnc"));
         // La configuration sur disque n'est pas modifiée.
         assert_eq!(b.load().unwrap().display.frontend, DisplayFrontend::App);
     }
