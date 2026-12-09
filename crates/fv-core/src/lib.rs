@@ -19,7 +19,7 @@ pub use fv_backend::{doctor, DoctorCheck};
 /// Seuil d'occupation du disque en dessous duquel il est considéré vierge.
 const AUTOKEY_DISK_THRESHOLD: u64 = 1024 * 1024 * 1024;
 pub use fv_backend::StartOptions;
-pub use fv_config::{vms_root, DisplayFrontend, GuestLayout, GuestOs, KeyboardMode};
+pub use fv_config::{vms_root, DisplayFrontend, GuestLayout, GuestOs, KeyboardMode, ResizeMode};
 
 /// Erreurs de la façade.
 #[derive(Debug, thiserror::Error)]
@@ -374,6 +374,28 @@ impl Manager {
         self.info(bundle)
     }
 
+    /// Règle le suivi de la taille de la fenêtre (persisté, VM en marche ou non).
+    pub fn set_display_resize(&self, name: &str, mode: ResizeMode) -> Result<VmInfo, CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        let mut config = bundle.load()?;
+        if config.display.resize != mode {
+            config.display.resize = mode;
+            bundle.save(&config)?;
+        }
+        self.info(bundle)
+    }
+
+    /// Active ou coupe la haute résolution Retina (persisté).
+    pub fn set_display_retina(&self, name: &str, retina: bool) -> Result<VmInfo, CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        let mut config = bundle.load()?;
+        if config.display.retina != retina {
+            config.display.retina = retina;
+            bundle.save(&config)?;
+        }
+        self.info(bundle)
+    }
+
     /// Supprime une VM et son bundle (refusé si elle tourne).
     pub fn delete(&self, name: &str) -> Result<(), CoreError> {
         let bundle = self.existing_bundle(name)?;
@@ -591,6 +613,23 @@ mod tests {
         );
         assert!(matches!(
             m.set_keyboard_mode("zz", KeyboardMode::Translate),
+            Err(CoreError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn affichage_persiste() {
+        let d = tempfile::tempdir().unwrap();
+        let m = manager(d.path());
+        m.create(req("d")).unwrap();
+        let c = m.get("d").unwrap().config.display;
+        assert_eq!((c.resize, c.retina), (ResizeMode::Auto, true));
+        m.set_display_resize("d", ResizeMode::Fixed).unwrap();
+        m.set_display_retina("d", false).unwrap();
+        let c = m.get("d").unwrap().config.display;
+        assert_eq!((c.resize, c.retina), (ResizeMode::Fixed, false));
+        assert!(matches!(
+            m.set_display_retina("zz", true),
             Err(CoreError::NotFound(_))
         ));
     }

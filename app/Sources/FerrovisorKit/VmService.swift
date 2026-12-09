@@ -51,6 +51,20 @@ public final class VmService: Sendable {
         }.value
     }
 
+    /// Règle le suivi de la taille de la fenêtre Écran (persisté).
+    public func setDisplayResize(_ name: String, _ mode: DisplayResize) async throws {
+        try await Task.detached { [manager] in
+            try manager.setDisplayResize(name: name, mode: mode)
+        }.value
+    }
+
+    /// Active ou coupe la haute résolution Retina (persisté).
+    public func setDisplayRetina(_ name: String, _ retina: Bool) async throws {
+        try await Task.detached { [manager] in
+            try manager.setDisplayRetina(name: name, retina: retina)
+        }.value
+    }
+
     public func delete(_ name: String) async throws {
         try await Task.detached { [manager] in try manager.deleteVm(name: name) }.value
     }

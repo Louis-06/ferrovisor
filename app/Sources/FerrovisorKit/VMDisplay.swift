@@ -43,6 +43,23 @@ public final class VMDisplay: @unchecked Sendable {
         return (Int(s.width), Int(s.height))
     }
 
+    /// Taille du framebuffer et compteur de redimensionnements (changement = l'invité a changé
+    /// de résolution).
+    public var frameState: FrameState {
+        let f = session.frameSize()
+        return FrameState(
+            size: PixelSize(width: Int(f.width), height: Int(f.height)), resizeCount: f.resizeCount)
+    }
+
+    /// Demande à QEMU (VNC `SetDesktopSize`) une nouvelle résolution ; renvoie la taille
+    /// réellement demandée (arrondie et bornée). Lève une erreur si le serveur ne l'accepte pas.
+    @discardableResult
+    public func requestSize(_ size: PixelSize) throws -> PixelSize {
+        let s = try session.requestSize(
+            width: UInt32(clamping: size.width), height: UInt32(clamping: size.height))
+        return PixelSize(width: Int(s.width), height: Int(s.height))
+    }
+
     public func setIsoKeyboard(_ iso: Bool) { session.setIsoKeyboard(iso: iso) }
     public func sendKey(_ keyCode: UInt16, down: Bool) { session.sendKey(keycode: keyCode, down: down) }
     /// Tape un caractère par traduction vers la disposition de l'invité ; `false` si inconnu.
@@ -74,4 +91,12 @@ public final class VMDisplay: @unchecked Sendable {
             )
         )
     }
+}
+
+/// Taille réellement demandée au serveur pour `size` : largeur arrondie à un multiple de 8,
+/// bornée à [640×480, 5120×2880] (même règle que le cœur Rust).
+public func clampedDisplaySize(_ size: PixelSize) -> PixelSize {
+    let s = clampDisplaySize(
+        width: UInt32(clamping: max(0, size.width)), height: UInt32(clamping: max(0, size.height)))
+    return PixelSize(width: Int(s.width), height: Int(s.height))
 }

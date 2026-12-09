@@ -75,6 +75,13 @@ struct DetailView: View {
         }
     }
 
+    /// « 2560×1600 (Retina, ajusté à la fenêtre) » quand l'écran est ouvert, sinon les réglages.
+    private var displayText: String {
+        DisplayGeometry.summary(
+            size: isRunning ? model.displaySizes[vm.name] : nil,
+            auto: vm.displayResize == .auto, retina: vm.displayRetina)
+    }
+
     private var agentText: String {
         guard isRunning else { return "VM arrêtée" }
         return model.agents[vm.name]?.statusText ?? "non connecté"

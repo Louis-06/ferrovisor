@@ -8,7 +8,7 @@ mod host;
 pub use bundle::{data_root, vms_root, VmBundle, BUNDLE_EXTENSION};
 pub use config::{
     validate_name, DisplayConfig, DisplayFrontend, GuestLayout, GuestOs, KeyboardConfig,
-    KeyboardMode, NetworkConfig, NetworkMode, SharingConfig, VmConfig, DEFAULT_CPUS,
+    KeyboardMode, NetworkConfig, NetworkMode, ResizeMode, SharingConfig, VmConfig, DEFAULT_CPUS,
     DEFAULT_DISK_GIB, DEFAULT_MEMORY_MIB,
 };
 pub use error::ConfigError;

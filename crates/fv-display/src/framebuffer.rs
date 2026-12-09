@@ -44,6 +44,8 @@ pub struct FrameData {
     pub pixels: Vec<u8>,
     /// Incrémenté à chaque modification (rectangle ou redimensionnement).
     pub generation: u64,
+    /// Incrémenté à chaque changement de taille du framebuffer (et seulement alors).
+    pub size_generation: u64,
     /// Union des zones modifiées depuis le dernier `take_dirty`.
     pub dirty: Rect,
 }
@@ -57,6 +59,7 @@ impl FrameData {
             stride,
             pixels: vec![0; stride as usize * height as usize],
             generation: 0,
+            size_generation: 0,
             dirty: Rect::default(),
         }
     }
@@ -68,8 +71,10 @@ impl FrameData {
 
     pub(crate) fn resize(&mut self, width: u32, height: u32) {
         let g = self.generation + 1;
+        let sg = self.size_generation + 1;
         *self = Self::new(width, height);
         self.generation = g;
+        self.size_generation = sg;
         self.dirty = Rect {
             x: 0,
             y: 0,
@@ -178,6 +183,12 @@ impl Framebuffer {
         (d.width, d.height)
     }
 
+    /// Taille et compteur de redimensionnements, lus ensemble.
+    pub fn size_state(&self) -> (u32, u32, u64) {
+        let d = self.lock();
+        (d.width, d.height, d.size_generation)
+    }
+
     pub fn is_closed(&self) -> bool {
         self.shared.closed.load(Ordering::Acquire)
     }
@@ -282,6 +293,24 @@ mod tests {
         );
         assert_eq!(d.take_dirty(), Rect::default());
         assert_eq!(d.generation, 2);
+    }
+
+    #[test]
+    fn compteur_de_redimensionnements() {
+        let fb = Framebuffer::new(4, 4);
+        assert_eq!(fb.size_state(), (4, 4, 0));
+        fb.lock().blit(
+            Rect {
+                x: 0,
+                y: 0,
+                w: 1,
+                h: 1,
+            },
+            &[1, 2, 3, 0],
+        );
+        assert_eq!(fb.size_state(), (4, 4, 0), "un rectangle ne compte pas");
+        fb.lock().resize(8, 2);
+        assert_eq!(fb.size_state(), (8, 2, 1));
     }
 
     #[test]

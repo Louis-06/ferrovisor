@@ -60,6 +60,11 @@ pub enum AgentEvent {
         height: u32,
         message: String,
     },
+    /// Résultat d'une demande de mise à l'échelle de Windows.
+    ScaleResult {
+        ok: bool,
+        percent: u32,
+    },
     Log {
         level: LogLevel,
         text: String,
@@ -148,6 +153,11 @@ impl AgentLink {
 
     pub fn request_resolution(&self, width: u32, height: u32) -> Result<(), AgentError> {
         self.send(&HostMessage::SetResolution { width, height })
+    }
+
+    /// Demande à l'agent d'appliquer une mise à l'échelle de l'affichage (100, 125, … 200 %).
+    pub fn set_display_scale(&self, percent: u32) -> Result<(), AgentError> {
+        self.send(&HostMessage::SetDisplayScale { percent })
     }
 
     /// Envoie un `Ping` et renvoie son identifiant (la réponse arrive en `AgentEvent::Pong`).
@@ -291,6 +301,9 @@ impl Inner {
                 height,
                 message,
             }),
+            GuestMessage::ScaleResult { ok, percent } => {
+                self.emit(AgentEvent::ScaleResult { ok, percent })
+            }
             GuestMessage::Log { level, text } => self.emit(AgentEvent::Log { level, text }),
         }
     }
@@ -405,6 +418,25 @@ mod tests {
             HostMessage::SetResolution {
                 width: 800,
                 height: 600
+            }
+        );
+        link.set_display_scale(200).unwrap();
+        assert_eq!(
+            read_msg(&mut reader),
+            HostMessage::SetDisplayScale { percent: 200 }
+        );
+        write_msg(
+            &mut sock,
+            &GuestMessage::ScaleResult {
+                ok: true,
+                percent: 200,
+            },
+        );
+        assert_eq!(
+            recv(&rx),
+            AgentEvent::ScaleResult {
+                ok: true,
+                percent: 200
             }
         );
         let id = link.ping().unwrap();

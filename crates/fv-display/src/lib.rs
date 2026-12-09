@@ -9,6 +9,8 @@ pub mod keymap;
 pub mod leds;
 pub mod rfb;
 
+pub use rfb::{clamp_desktop_size, MAX_DESKTOP, MIN_DESKTOP};
+
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::Arc;
@@ -122,6 +124,39 @@ impl VncSource {
     /// serveur n'envoie pas l'encodage LED State.
     pub fn guest_leds(&self) -> Option<u8> {
         self.writer.leds.bits()
+    }
+
+    /// Le serveur accepte `SetDesktopSize` (ExtendedDesktopSize annoncé).
+    pub fn supports_resize(&self) -> bool {
+        self.writer
+            .ext_size
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Demande au serveur de passer à `(width, height)` (un seul écran) : taille arrondie et
+    /// bornée par [`clamp_desktop_size`]. N'envoie rien (erreur) tant que le serveur n'a pas
+    /// annoncé ExtendedDesktopSize. La nouvelle taille, si elle est appliquée, arrive ensuite
+    /// comme tout redimensionnement ([`VncSource::size_state`]).
+    pub fn request_desktop_size(&self, width: u32, height: u32) -> Result<(), DisplayError> {
+        if !self.supports_resize() {
+            return Err(DisplayError::Protocol(
+                "le serveur n'a pas annoncé ExtendedDesktopSize".into(),
+            ));
+        }
+        let (w, h) = clamp_desktop_size(width, height);
+        Ok(self.writer.set_desktop_size(w, h)?)
+    }
+
+    /// Largeur, hauteur et compteur de redimensionnements du framebuffer.
+    pub fn size_state(&self) -> (u32, u32, u64) {
+        self.fb.size_state()
+    }
+
+    /// Nombre de demandes de redimensionnement refusées par le serveur.
+    pub fn resize_refusals(&self) -> u32 {
+        self.writer
+            .resize_refusals
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Vrai si l'extension de clavier par scancode est active.

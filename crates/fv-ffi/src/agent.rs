@@ -39,6 +39,8 @@ pub trait AgentListener: Send + Sync {
     fn on_disconnected(&self);
     /// Résultat d'une demande de résolution.
     fn on_resolution_result(&self, ok: bool, width: u32, height: u32, message: String);
+    /// Résultat d'une demande de mise à l'échelle de Windows (`percent` : échelle en vigueur).
+    fn on_scale_result(&self, ok: bool, percent: u32);
 }
 
 /// Lien avec l'agent d'une VM : un seul par VM.
@@ -62,6 +64,7 @@ impl AgentSession {
                 height,
                 message,
             } => listener.on_resolution_result(ok, width, height, message),
+            AgentEvent::ScaleResult { ok, percent } => listener.on_scale_result(ok, percent),
             AgentEvent::Pong(_) | AgentEvent::Log { .. } => {}
         })?;
         Ok(Arc::new(Self { link }))
@@ -88,6 +91,11 @@ impl AgentSession {
         self.link
             .request_resolution(width, height)
             .map_err(agent_err)
+    }
+
+    /// Demande la mise à l'échelle de l'affichage de Windows (100, 125, … 200 %).
+    pub fn set_display_scale(&self, percent: u32) -> Result<(), FvError> {
+        self.link.set_display_scale(percent).map_err(agent_err)
     }
 
     /// Ferme le lien (aussi fait à la libération de l'objet).
@@ -131,6 +139,9 @@ mod tests {
         }
         fn on_resolution_result(&self, ok: bool, w: u32, h: u32, _: String) {
             self.0.lock().unwrap().push(format!("res {ok} {w}x{h}"));
+        }
+        fn on_scale_result(&self, ok: bool, p: u32) {
+            self.0.lock().unwrap().push(format!("scale {ok} {p}"));
         }
     }
 

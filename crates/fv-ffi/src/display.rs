@@ -18,6 +18,23 @@ pub struct DisplaySize {
     pub height: u32,
 }
 
+/// Taille du framebuffer et nombre de redimensionnements déjà vus : un changement de
+/// `resize_count` signifie que l'invité a changé de résolution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct FrameSize {
+    pub width: u32,
+    pub height: u32,
+    pub resize_count: u64,
+}
+
+/// Taille réellement demandée au serveur pour `(width, height)` : largeur arrondie à un
+/// multiple de 8, bornée à [640×480, 5120×2880].
+#[uniffi::export]
+pub fn clamp_display_size(width: u32, height: u32) -> DisplaySize {
+    let (width, height) = fv_display::clamp_desktop_size(width, height);
+    DisplaySize { width, height }
+}
+
 /// Disposition clavier de l'invité (miroir de `fv_config::GuestLayout`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum GuestLayoutKind {
@@ -144,6 +161,28 @@ impl DisplaySession {
     pub fn size(&self) -> DisplaySize {
         let (width, height) = self.source.size();
         DisplaySize { width, height }
+    }
+
+    /// Taille courante du framebuffer et compteur de redimensionnements.
+    pub fn frame_size(&self) -> FrameSize {
+        let (width, height, resize_count) = self.source.size_state();
+        FrameSize {
+            width,
+            height,
+            resize_count,
+        }
+    }
+
+    /// Demande à QEMU (VNC `SetDesktopSize`) de passer à cette taille ; renvoie la taille
+    /// réellement demandée (arrondie et bornée). Erreur si le serveur n'accepte pas le
+    /// redimensionnement.
+    pub fn request_size(&self, width: u32, height: u32) -> Result<DisplaySize, FvError> {
+        self.source
+            .request_desktop_size(width, height)
+            .map_err(|e| FvError::Backend {
+                message: e.to_string(),
+            })?;
+        Ok(clamp_display_size(width, height))
     }
 
     /// La connexion est terminée (VM arrêtée ou `close`).
@@ -288,6 +327,26 @@ mod tests {
             }
         );
         let h = session.display_handle();
+        assert_eq!(
+            session.frame_size(),
+            FrameSize {
+                width: 2,
+                height: 2,
+                resize_count: 0
+            }
+        );
+        // Ce faux serveur n'annonce pas ExtendedDesktopSize : la demande est refusée.
+        assert!(matches!(
+            session.request_size(1024, 768),
+            Err(FvError::Backend { .. })
+        ));
+        assert_eq!(
+            clamp_display_size(1283, 100),
+            DisplaySize {
+                width: 1280,
+                height: 480
+            }
+        );
 
         let mut f = std::mem::MaybeUninit::<FvFrame>::uninit();
         let t = std::time::Instant::now();

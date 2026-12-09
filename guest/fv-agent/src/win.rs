@@ -15,12 +15,17 @@ use fv_agent_proto::{
     decode, encode, truncate_to_fit, GuestMessage, HostMessage, LineSplitter, LogLevel, PORT_NAME,
 };
 use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
+use windows_sys::Win32::Devices::Display::{
+    DisplayConfigGetDeviceInfo, DisplayConfigSetDeviceInfo, GetDisplayConfigBufferSizes,
+    QueryDisplayConfig, DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO,
+    DISPLAYCONFIG_PATH_INFO, QDC_ONLY_ACTIVE_PATHS,
+};
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, GlobalFree, ERROR_ALREADY_EXISTS, ERROR_IO_PENDING, FALSE, HANDLE,
-    HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM,
+    HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT, LUID, WAIT_OBJECT_0, WPARAM,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    ChangeDisplaySettingsExW, EnumDisplaySettingsW, CDS_UPDATEREGISTRY, DEVMODEW,
+    ChangeDisplaySettingsExW, EnumDisplaySettingsW, CDS_TEST, CDS_UPDATEREGISTRY, DEVMODEW,
     DISP_CHANGE_SUCCESSFUL, DM_BITSPERPEL, DM_DISPLAYFREQUENCY, DM_PELSHEIGHT, DM_PELSWIDTH,
     ENUM_CURRENT_SETTINGS,
 };
@@ -55,7 +60,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WNDCLASSW,
 };
 
-use crate::logic::{needs_rotation, to_crlf, to_lf, EchoGuard};
+use crate::logic::{
+    dpi_index, dpi_percent, dpi_relative, needs_rotation, to_crlf, to_lf, EchoGuard,
+};
 
 const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const LOG_LIMIT: u64 = 1024 * 1024;
@@ -392,79 +399,112 @@ fn do_shutdown(reboot: bool) {
     }
 }
 
-fn do_set_resolution(width: u32, height: u32) {
-    // SAFETY: DEVMODEW initialisé avec sa taille ; les API le remplissent.
-    let (ok, w, h, message) = unsafe {
-        let new_dm = || {
-            let mut dm: DEVMODEW = zeroed();
-            dm.dmSize = size_of::<DEVMODEW>() as u16;
-            dm
-        };
-        let mut cur = new_dm();
-        if EnumDisplaySettingsW(null(), ENUM_CURRENT_SETTINGS, &mut cur) == 0 {
-            (
-                false,
-                0,
-                0,
-                "mode d'affichage courant illisible".to_string(),
-            )
+fn new_devmode() -> DEVMODEW {
+    // SAFETY: DEVMODEW est une structure de données brutes ; dmSize est renseigné ensuite.
+    let mut dm: DEVMODEW = unsafe { zeroed() };
+    dm.dmSize = size_of::<DEVMODEW>() as u16;
+    dm
+}
+
+/// Mode d'affichage courant, s'il est lisible.
+fn current_mode() -> Option<DEVMODEW> {
+    let mut dm = new_devmode();
+    // SAFETY: `dm` est initialisé avec sa taille.
+    (unsafe { EnumDisplaySettingsW(null(), ENUM_CURRENT_SETTINGS, &mut dm) } != 0).then_some(dm)
+}
+
+/// Teste puis applique `dm` (`CDS_TEST`, puis `CDS_UPDATEREGISTRY`). Renvoie le code d'erreur
+/// de `ChangeDisplaySettingsExW` en cas d'échec.
+fn test_then_apply(dm: &DEVMODEW) -> Result<(), i32> {
+    // SAFETY: `dm` est un DEVMODEW valide ; pas de fenêtre ni de paramètre supplémentaire.
+    unsafe {
+        let t = ChangeDisplaySettingsExW(null(), dm, null_mut(), CDS_TEST, null());
+        if t != DISP_CHANGE_SUCCESSFUL {
+            return Err(t);
+        }
+        let r = ChangeDisplaySettingsExW(null(), dm, null_mut(), CDS_UPDATEREGISTRY, null());
+        if r == DISP_CHANGE_SUCCESSFUL {
+            Ok(())
         } else {
-            let (cw, ch) = (cur.dmPelsWidth, cur.dmPelsHeight);
-            let mut best: Option<DEVMODEW> = None;
-            let mut i = 0;
-            loop {
-                let mut dm = new_dm();
-                if EnumDisplaySettingsW(null(), i, &mut dm) == 0 {
-                    break;
-                }
-                i += 1;
-                if dm.dmPelsWidth == width
-                    && dm.dmPelsHeight == height
-                    && dm.dmBitsPerPel == cur.dmBitsPerPel
-                {
-                    let better = best.as_ref().map_or(true, |b| {
-                        dm.dmDisplayFrequency.abs_diff(cur.dmDisplayFrequency)
-                            < b.dmDisplayFrequency.abs_diff(cur.dmDisplayFrequency)
-                    });
-                    if better {
-                        best = Some(dm);
-                    }
-                }
-            }
-            match best {
-                None => (
-                    false,
-                    cw,
-                    ch,
-                    format!("mode {width}x{height} non proposé par le pilote d'affichage"),
-                ),
-                Some(mut dm) => {
-                    dm.dmFields =
-                        DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
-                    let r = ChangeDisplaySettingsExW(
-                        null(),
-                        &dm,
-                        null_mut(),
-                        CDS_UPDATEREGISTRY,
-                        null(),
-                    );
-                    if r == DISP_CHANGE_SUCCESSFUL {
-                        (true, width, height, String::new())
-                    } else {
-                        (
-                            false,
-                            cw,
-                            ch,
-                            format!("ChangeDisplaySettingsEx a échoué (code {r})"),
-                        )
-                    }
-                }
-            }
+            Err(r)
+        }
+    }
+}
+
+/// Applique `width`×`height` : d'abord une taille arbitraire (mode courant dont on change
+/// seulement largeur et hauteur), puis, à défaut, un mode listé par le pilote. Renvoie
+/// `(ok, largeur effective, hauteur effective, message)`.
+fn apply_resolution(width: u32, height: u32) -> (bool, u32, u32, String) {
+    let Some(cur) = current_mode() else {
+        return (false, 0, 0, "mode d'affichage courant illisible".into());
+    };
+    let (cw, ch) = (cur.dmPelsWidth, cur.dmPelsHeight);
+    if (cw, ch) == (width, height) {
+        return (true, cw, ch, String::new());
+    }
+    let mut error: Option<i32> = None;
+
+    let mut custom = cur;
+    custom.dmPelsWidth = width;
+    custom.dmPelsHeight = height;
+    custom.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
+    let mut applied = match test_then_apply(&custom) {
+        Ok(()) => true,
+        Err(code) => {
+            error = Some(code);
+            false
         }
     };
+
+    if !applied {
+        // Mode listé par le pilote (même profondeur, fréquence la plus proche).
+        let mut best: Option<DEVMODEW> = None;
+        let mut i = 0;
+        loop {
+            let mut dm = new_devmode();
+            // SAFETY: `dm` est initialisé avec sa taille.
+            if unsafe { EnumDisplaySettingsW(null(), i, &mut dm) } == 0 {
+                break;
+            }
+            i += 1;
+            if dm.dmPelsWidth == width
+                && dm.dmPelsHeight == height
+                && dm.dmBitsPerPel == cur.dmBitsPerPel
+                && best.as_ref().map_or(true, |b| {
+                    dm.dmDisplayFrequency.abs_diff(cur.dmDisplayFrequency)
+                        < b.dmDisplayFrequency.abs_diff(cur.dmDisplayFrequency)
+                })
+            {
+                best = Some(dm);
+            }
+        }
+        if let Some(mut dm) = best {
+            dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
+            match test_then_apply(&dm) {
+                Ok(()) => applied = true,
+                Err(code) => error = Some(code),
+            }
+        }
+    }
+
+    // Vérification : le mode réellement en vigueur fait foi.
+    let (aw, ah) = current_mode().map_or((cw, ch), |m| (m.dmPelsWidth, m.dmPelsHeight));
+    if (aw, ah) == (width, height) {
+        (true, aw, ah, String::new())
+    } else {
+        let why = match error {
+            Some(code) if !applied => format!("ChangeDisplaySettingsEx a échoué (code {code})"),
+            _ => "la taille appliquée diffère de la demande".to_string(),
+        };
+        (false, aw, ah, why)
+    }
+}
+
+fn do_set_resolution(width: u32, height: u32) {
+    let (ok, w, h, message) = apply_resolution(width, height);
     log(
         "INFO",
-        &format!("résolution {width}x{height} : ok={ok} {message}"),
+        &format!("résolution {width}x{height} : ok={ok} (effective {w}x{h}) {message}"),
     );
     send(GuestMessage::ResolutionResult {
         ok,
@@ -472,6 +512,102 @@ fn do_set_resolution(width: u32, height: u32) {
         height: h,
         message,
     });
+}
+
+// Types non documentés de DisplayConfigGet/SetDeviceInfo (méthode des outils « SetDpi »).
+const DEVICE_INFO_GET_DPI_SCALE: i32 = -3;
+const DEVICE_INFO_SET_DPI_SCALE: i32 = -4;
+
+#[repr(C)]
+struct DpiScaleGet {
+    header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    min_rel: i32,
+    cur_rel: i32,
+    max_rel: i32,
+}
+
+#[repr(C)]
+struct DpiScaleSet {
+    header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    scale_rel: i32,
+}
+
+/// Adaptateur et identifiant de source du premier chemin actif.
+fn primary_source() -> Option<(LUID, u32)> {
+    // SAFETY: tailles obtenues par GetDisplayConfigBufferSizes, tampons initialisés à zéro.
+    unsafe {
+        let (mut np, mut nm) = (0u32, 0u32);
+        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm) != 0 || np == 0 {
+            return None;
+        }
+        let mut paths: Vec<DISPLAYCONFIG_PATH_INFO> = vec![zeroed(); np as usize];
+        let mut modes: Vec<DISPLAYCONFIG_MODE_INFO> = vec![zeroed(); nm as usize];
+        if QueryDisplayConfig(
+            QDC_ONLY_ACTIVE_PATHS,
+            &mut np,
+            paths.as_mut_ptr(),
+            &mut nm,
+            modes.as_mut_ptr(),
+            null_mut(),
+        ) != 0
+            || np == 0
+        {
+            return None;
+        }
+        Some((paths[0].sourceInfo.adapterId, paths[0].sourceInfo.id))
+    }
+}
+
+/// Applique la mise à l'échelle `percent` (arrondie au cran le plus proche). Renvoie
+/// `Ok(pourcentage en vigueur)` ou un message d'erreur.
+fn apply_display_scale(percent: u32) -> Result<u32, String> {
+    let (adapter, id) = primary_source().ok_or("aucun écran actif (QueryDisplayConfig)")?;
+    // SAFETY: paquets repr(C) initialisés, `size` correspond à la structure passée.
+    unsafe {
+        let mut get: DpiScaleGet = zeroed();
+        get.header.r#type = DEVICE_INFO_GET_DPI_SCALE;
+        get.header.size = size_of::<DpiScaleGet>() as u32;
+        get.header.adapterId = adapter;
+        get.header.id = id;
+        let r = DisplayConfigGetDeviceInfo(&mut get.header);
+        if r != 0 {
+            return Err(format!(
+                "DisplayConfigGetDeviceInfo(DPI) a échoué (code {r})"
+            ));
+        }
+        // minScaleRel = -(indice de l'échelle recommandée).
+        let recommended = -get.min_rel;
+        let rel = dpi_relative(dpi_index(percent), recommended, get.min_rel, get.max_rel);
+        let mut set: DpiScaleSet = zeroed();
+        set.header.r#type = DEVICE_INFO_SET_DPI_SCALE;
+        set.header.size = size_of::<DpiScaleSet>() as u32;
+        set.header.adapterId = adapter;
+        set.header.id = id;
+        set.scale_rel = rel;
+        let r = DisplayConfigSetDeviceInfo(&set.header);
+        if r != 0 {
+            return Err(format!(
+                "DisplayConfigSetDeviceInfo(DPI) a échoué (code {r})"
+            ));
+        }
+        Ok(dpi_percent(recommended, rel))
+    }
+}
+
+fn do_set_display_scale(percent: u32) {
+    let (ok, p) = match apply_display_scale(percent) {
+        Ok(p) => (true, p),
+        Err(e) => {
+            log("WARN", &format!("échelle {percent} % : {e}"));
+            send_log(LogLevel::Warn, &format!("échelle {percent} % : {e}"));
+            (false, 0)
+        }
+    };
+    log(
+        "INFO",
+        &format!("échelle {percent} % : ok={ok} (effective {p} %)"),
+    );
+    send(GuestMessage::ScaleResult { ok, percent: p });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -500,6 +636,7 @@ fn handle_line(line: &str) {
             }
         }
         Ok(HostMessage::SetResolution { width, height }) => do_set_resolution(width, height),
+        Ok(HostMessage::SetDisplayScale { percent }) => do_set_display_scale(percent),
         Ok(HostMessage::Shutdown { reboot }) => do_shutdown(reboot),
         Err(e) => log("WARN", &format!("message de l'hôte ignoré : {e}")),
     }

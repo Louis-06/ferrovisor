@@ -36,17 +36,20 @@ private final class Forwarder: AgentListener, @unchecked Sendable {
     let clipboard: @Sendable (String) -> Void
     let disconnected: @Sendable () -> Void
     let resolution: @Sendable (Bool, UInt32, UInt32, String) -> Void
+    let scale: @Sendable (Bool, UInt32) -> Void
 
     init(
         connected: @escaping @Sendable (AgentInfo) -> Void,
         clipboard: @escaping @Sendable (String) -> Void,
         disconnected: @escaping @Sendable () -> Void,
-        resolution: @escaping @Sendable (Bool, UInt32, UInt32, String) -> Void
+        resolution: @escaping @Sendable (Bool, UInt32, UInt32, String) -> Void,
+        scale: @escaping @Sendable (Bool, UInt32) -> Void
     ) {
         self.connected = connected
         self.clipboard = clipboard
         self.disconnected = disconnected
         self.resolution = resolution
+        self.scale = scale
     }
 
     func onConnected(info: AgentInfo) { connected(info) }
@@ -55,6 +58,7 @@ private final class Forwarder: AgentListener, @unchecked Sendable {
     func onResolutionResult(ok: Bool, width: UInt32, height: UInt32, message: String) {
         resolution(ok, width, height, message)
     }
+    func onScaleResult(ok: Bool, percent: UInt32) { scale(ok, percent) }
 }
 
 /// Lien avec l'agent d'une VM (enveloppe de `AgentSession`). Les fermetures sont appelées depuis
@@ -69,11 +73,12 @@ public final class AgentClient: Sendable {
         onConnected: @escaping @Sendable (AgentInfo) -> Void,
         onClipboard: @escaping @Sendable (String) -> Void,
         onDisconnected: @escaping @Sendable () -> Void,
-        onResolution: @escaping @Sendable (Bool, UInt32, UInt32, String) -> Void = { _, _, _, _ in }
+        onResolution: @escaping @Sendable (Bool, UInt32, UInt32, String) -> Void = { _, _, _, _ in },
+        onScale: @escaping @Sendable (Bool, UInt32) -> Void = { _, _ in }
     ) throws {
         let f = Forwarder(
             connected: onConnected, clipboard: onClipboard,
-            disconnected: onDisconnected, resolution: onResolution)
+            disconnected: onDisconnected, resolution: onResolution, scale: onScale)
         forwarder = f
         session = try AgentSession.open(vmName: vmName, listener: f)
     }
@@ -84,6 +89,11 @@ public final class AgentClient: Sendable {
     public func shutdown(reboot: Bool) throws { try session.shutdown(reboot: reboot) }
     public func requestResolution(width: UInt32, height: UInt32) throws {
         try session.requestResolution(width: width, height: height)
+    }
+
+    /// Mise à l'échelle de l'affichage de Windows (100, 125, … 200 %).
+    public func setDisplayScale(percent: Int) throws {
+        try session.setDisplayScale(percent: UInt32(clamping: percent))
     }
 
     public func close() { session.close() }

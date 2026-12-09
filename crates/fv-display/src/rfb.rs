@@ -3,7 +3,7 @@
 
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,6 +20,33 @@ pub const ENC_EXT_DESKTOP_SIZE: i32 = -308;
 pub const ENC_QEMU_EXT_KEY: i32 = -258;
 /// Pseudo-encodage QEMU « LED State » : un octet (bit 0 Scroll, bit 1 Num, bit 2 Caps).
 pub const ENC_QEMU_LED_STATE: i32 = -261;
+
+/// Bornes des tailles demandées au serveur (`SetDesktopSize`).
+pub const MIN_DESKTOP: (u32, u32) = (640, 480);
+pub const MAX_DESKTOP: (u32, u32) = (5120, 2880);
+
+/// Taille effectivement demandée pour `(w, h)` : largeur arrondie vers le bas à un multiple de
+/// 8, puis les deux côtés bornés à [640×480, 5120×2880].
+pub fn clamp_desktop_size(w: u32, h: u32) -> (u32, u32) {
+    let w = (w / 8 * 8).clamp(MIN_DESKTOP.0, MAX_DESKTOP.0);
+    let h = h.clamp(MIN_DESKTOP.1, MAX_DESKTOP.1);
+    (w, h)
+}
+
+/// Message client 251 (SetDesktopSize, ExtendedDesktopSize) : un écran d'identifiant 0, en
+/// (0, 0), sans drapeaux. La taille est utilisée telle quelle (voir [`clamp_desktop_size`]).
+pub fn set_desktop_size_message(w: u32, h: u32) -> [u8; 24] {
+    let mut m = [0u8; 24];
+    m[0] = 251;
+    m[2..4].copy_from_slice(&(w as u16).to_be_bytes());
+    m[4..6].copy_from_slice(&(h as u16).to_be_bytes());
+    m[6] = 1; // nombre d'écrans
+              // m[7] : remplissage ; écran : id (u32) = 0, x, y = 0
+    m[16..18].copy_from_slice(&(w as u16).to_be_bytes());
+    m[18..20].copy_from_slice(&(h as u16).to_be_bytes());
+    // flags (u32) = 0
+    m
+}
 
 /// Taille maximale acceptée pour un côté de l'écran, et pour le framebuffer (octets).
 const MAX_DIM: u32 = 16384;
@@ -43,6 +70,10 @@ pub struct Writer {
     pub ext_keys: AtomicBool,
     /// État des voyants de l'invité (pseudo-encodage LED State).
     pub leds: LedTracker,
+    /// Le serveur a annoncé ExtendedDesktopSize (il accepte `SetDesktopSize`).
+    pub ext_size: AtomicBool,
+    /// Nombre de demandes de redimensionnement refusées par le serveur (statuts 1 à 3).
+    pub resize_refusals: AtomicU32,
 }
 
 impl Writer {
@@ -71,6 +102,11 @@ impl Writer {
         } else {
             Ok(())
         }
+    }
+
+    /// Envoie `SetDesktopSize` pour `(w, h)` déjà bornés (un seul écran, id 0).
+    pub fn set_desktop_size(&self, w: u32, h: u32) -> io::Result<()> {
+        self.send(&set_desktop_size_message(w, h))
     }
 
     pub fn pointer(&self, x: u16, y: u16, buttons: u8) -> io::Result<()> {
@@ -225,6 +261,8 @@ pub fn handshake(stream: UnixStream) -> Result<Handshake, DisplayError> {
         stream: Mutex::new(stream),
         ext_keys: AtomicBool::new(false),
         leds: LedTracker::default(),
+        ext_size: AtomicBool::new(false),
+        resize_refusals: AtomicU32::new(0),
     });
     writer.update_request(false, w, h)?;
     rd.set_read_timeout(None)?;
@@ -315,14 +353,20 @@ fn read_rect(
             // x = raison du changement, y = statut ; seule la nouvelle taille nous intéresse.
             let screens = read_u8(rd)?;
             skip(rd, 3 + u64::from(screens) * 16)?;
-            if y == 0 {
-                return resize(fb, w, h);
+            // La seule présence du rectangle annonce la prise en charge de SetDesktopSize.
+            writer.ext_size.store(true, Ordering::Release);
+            match y {
+                0 => return resize(fb, w, h),
+                // 4 : demande transmise à l'invité (QEMU) ; la nouvelle taille suivra, ou pas.
+                4 => debug!(reason = x, "redimensionnement transmis à l'invité"),
+                status => {
+                    writer.resize_refusals.fetch_add(1, Ordering::Relaxed);
+                    warn!(
+                        reason = x,
+                        status, "redimensionnement refusé par le serveur"
+                    );
+                }
             }
-            debug!(
-                reason = x,
-                status = y,
-                "redimensionnement refusé par le serveur"
-            );
         }
         ENC_QEMU_EXT_KEY => {
             debug!("extension QEMU Extended Key Event active");
@@ -361,4 +405,37 @@ fn resize(fb: &Framebuffer, w: u32, h: u32) -> Result<bool, DisplayError> {
     }
     d.resize(w, h);
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bornes_et_arrondis() {
+        assert_eq!(clamp_desktop_size(1280, 800), (1280, 800));
+        assert_eq!(clamp_desktop_size(1283, 801), (1280, 801));
+        assert_eq!(clamp_desktop_size(1287, 600), (1280, 600));
+        assert_eq!(clamp_desktop_size(1288, 600), (1288, 600));
+        assert_eq!(clamp_desktop_size(100, 100), (640, 480));
+        assert_eq!(clamp_desktop_size(639, 479), (640, 480));
+        assert_eq!(clamp_desktop_size(9999, 9999), (5120, 2880));
+        assert_eq!(clamp_desktop_size(5127, 2880), (5120, 2880));
+        assert_eq!(clamp_desktop_size(0, 0), (640, 480));
+    }
+
+    #[test]
+    fn message_251_octets_exacts() {
+        // 1280 = 0x0500, 800 = 0x0320
+        let m = set_desktop_size_message(1280, 800);
+        assert_eq!(
+            m,
+            [
+                251, 0, 0x05, 0x00, 0x03, 0x20, 1, 0, // en-tête : 1 écran
+                0, 0, 0, 0, 0, 0, 0, 0, // id 0, x 0, y 0
+                0x05, 0x00, 0x03, 0x20, // largeur, hauteur de l'écran
+                0, 0, 0, 0, // drapeaux
+            ]
+        );
+    }
 }

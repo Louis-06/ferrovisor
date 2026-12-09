@@ -6,13 +6,14 @@ use std::sync::Arc;
 use fv_backend::{BackendError, VmState as CoreState};
 use fv_config::{
     ConfigError, DisplayFrontend as CoreFrontend, GuestOs, HostInfo, KeyboardMode as CoreKeyboard,
+    ResizeMode as CoreResize,
 };
 use fv_core::{CoreError, CreateRequest, Manager, VmInfo as CoreInfo};
 
 mod agent;
 mod display;
 pub use agent::{AgentInfo, AgentListener, AgentSession};
-pub use display::{DisplaySession, DisplaySize, GuestLayoutKind};
+pub use display::{clamp_display_size, DisplaySession, DisplaySize, FrameSize, GuestLayoutKind};
 
 uniffi::setup_scaffolding!();
 
@@ -89,6 +90,33 @@ impl From<KeyboardMode> for CoreKeyboard {
     }
 }
 
+/// Suivi de la taille de la fenêtre Écran par la résolution de l'invité.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum DisplayResize {
+    /// La résolution suit la fenêtre.
+    Auto,
+    /// Résolution laissée telle quelle.
+    Fixed,
+}
+
+impl From<CoreResize> for DisplayResize {
+    fn from(m: CoreResize) -> Self {
+        match m {
+            CoreResize::Auto => Self::Auto,
+            CoreResize::Fixed => Self::Fixed,
+        }
+    }
+}
+
+impl From<DisplayResize> for CoreResize {
+    fn from(m: DisplayResize) -> Self {
+        match m {
+            DisplayResize::Auto => Self::Auto,
+            DisplayResize::Fixed => Self::Fixed,
+        }
+    }
+}
+
 /// Description d'une VM.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct VmInfo {
@@ -105,6 +133,10 @@ pub struct VmInfo {
     pub keyboard_mode: KeyboardMode,
     /// Presse-papiers partagé avec l'invité (via l'agent).
     pub clipboard_sharing: bool,
+    /// Résolution de l'invité : suit la fenêtre ou fixe.
+    pub display_resize: DisplayResize,
+    /// Haute résolution (un pixel invité par pixel physique).
+    pub display_retina: bool,
     pub state: VmState,
 }
 
@@ -126,6 +158,8 @@ impl From<CoreInfo> for VmInfo {
             tools_attached: c.tools_media,
             keyboard_mode: c.keyboard.mode.into(),
             clipboard_sharing: c.sharing.clipboard,
+            display_resize: c.display.resize.into(),
+            display_retina: c.display.retina,
             state: v.state.into(),
         }
     }
@@ -292,6 +326,18 @@ impl FvManager {
         Ok(())
     }
 
+    /// Règle le suivi de la taille de la fenêtre (persisté).
+    pub fn set_display_resize(&self, name: String, mode: DisplayResize) -> Result<(), FvError> {
+        self.manager.set_display_resize(&name, mode.into())?;
+        Ok(())
+    }
+
+    /// Active ou coupe la haute résolution Retina (persisté).
+    pub fn set_display_retina(&self, name: String, retina: bool) -> Result<(), FvError> {
+        self.manager.set_display_retina(&name, retina)?;
+        Ok(())
+    }
+
     pub fn delete_vm(&self, name: String) -> Result<(), FvError> {
         Ok(self.manager.delete(&name)?)
     }
@@ -349,6 +395,37 @@ mod tests {
         assert_eq!(
             CoreKeyboard::from(KeyboardMode::Translate),
             CoreKeyboard::Translate
+        );
+    }
+
+    #[test]
+    fn affichage_resize_et_retina() {
+        assert_eq!(DisplayResize::from(CoreResize::Fixed), DisplayResize::Fixed);
+        assert_eq!(CoreResize::from(DisplayResize::Auto), CoreResize::Auto);
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("FV_HOME", dir.path());
+        let m = FvManager::new();
+        m.create_vm(CreateVmRequest {
+            name: "d".into(),
+            iso_path: None,
+            cpus: 1,
+            memory_mib: 512,
+            disk_gib: 1,
+        })
+        .unwrap();
+        let v = &m.list_vms().unwrap()[0];
+        assert_eq!(
+            (v.display_resize, v.display_retina),
+            (DisplayResize::Auto, true)
+        );
+        m.set_display_resize("d".into(), DisplayResize::Fixed)
+            .unwrap();
+        m.set_display_retina("d".into(), false).unwrap();
+        let v = &m.list_vms().unwrap()[0];
+        assert_eq!(
+            (v.display_resize, v.display_retina),
+            (DisplayResize::Fixed, false)
         );
     }
 

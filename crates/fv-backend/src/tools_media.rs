@@ -24,9 +24,13 @@ pub const VIRTIO_WIN_SHA256: &str =
 /// Taille attendue de l'ISO virtio-win, en octets.
 pub const VIRTIO_WIN_SIZE: u64 = 877_373_440;
 /// Version du générateur du média : à incrémenter quand le contenu produit change.
-pub const GENERATOR_VERSION: &str = "2";
+pub const GENERATOR_VERSION: &str = "3";
 /// Nom de l'agent invité (compilé par `scripts/build-guest.sh`).
 pub const AGENT_EXE_NAME: &str = "fv-agent.exe";
+
+/// Service de redimensionnement de virtio-win (viogpudo) et son application de session.
+pub const VGPU_SERVICE_EXE: &str = "vgpusrv.exe";
+pub const VGPU_APP_EXE: &str = "viogpuap.exe";
 
 const HDIUTIL: &str = "/usr/bin/hdiutil";
 const PLUTIL: &str = "/usr/bin/plutil";
@@ -327,9 +331,38 @@ goto :agentdone
 set "AGENTMSG=Pas d'agent sur ce media (agent\fv-agent.exe absent)."
 :agentdone
 
+rem --- Service de resolution virtio-win : vgpusrv.exe (service) lance viogpuap.exe dans la
+rem session ; les deux fichiers doivent rester dans le meme dossier. Reinstallation propre :
+rem arret, copie, desinstallation (-u) puis installation (-i, demarrage automatique + lancement).
+if not exist "%~dp0viogpu\vgpusrv.exe" goto :novgpu
+if not exist "%~dp0viogpu\viogpuap.exe" goto :novgpu
+echo Installation du service de resolution (vgpusrv)...
+sc stop vgpusrv >> "%LOG%" 2>&1
+ping -n 4 127.0.0.1 >nul
+taskkill /IM viogpuap.exe /F >> "%LOG%" 2>&1
+if not exist "%ProgramFiles%\Ferrovisor" mkdir "%ProgramFiles%\Ferrovisor" >> "%LOG%" 2>&1
+copy /Y "%~dp0viogpu\vgpusrv.exe" "%ProgramFiles%\Ferrovisor\vgpusrv.exe" >> "%LOG%" 2>&1
+if errorlevel 1 goto :vgpufail
+copy /Y "%~dp0viogpu\viogpuap.exe" "%ProgramFiles%\Ferrovisor\viogpuap.exe" >> "%LOG%" 2>&1
+if errorlevel 1 goto :vgpufail
+"%ProgramFiles%\Ferrovisor\vgpusrv.exe" -u >> "%LOG%" 2>&1
+ping -n 4 127.0.0.1 >nul
+"%ProgramFiles%\Ferrovisor\vgpusrv.exe" -i >> "%LOG%" 2>&1
+sc start vgpusrv >> "%LOG%" 2>&1
+sc query vgpusrv >> "%LOG%" 2>&1
+set "VGPUMSG=Service de resolution (vgpusrv) installe."
+goto :vgpudone
+:vgpufail
+set "VGPUMSG=Echec de la copie du service de resolution. Consultez le journal : %LOG%"
+goto :vgpudone
+:novgpu
+set "VGPUMSG=Pas de service de resolution sur ce media (viogpu\ absent)."
+:vgpudone
+
 type "%LOG%"
 echo.
 echo %AGENTMSG%
+echo %VGPUMSG%
 if "%RC%"=="0" (
     echo Pilotes installes. Redemarrez Windows pour terminer l'installation.
 ) else (
@@ -345,17 +378,23 @@ exit /b %RC%
 pub fn uninstaller_cmd() -> String {
     crlf(&format!(
         r#"@echo off
-rem Ferrovisor - desinstallation de l'agent invite.
+rem Ferrovisor - desinstallation de l'agent invite et du service de resolution.
 setlocal
 
 {ELEVATE}
 echo Arret de l'agent Ferrovisor...
 taskkill /IM fv-agent.exe /F >nul 2>&1
+echo Arret du service de resolution (vgpusrv)...
+sc stop vgpusrv >nul 2>&1
+ping -n 4 127.0.0.1 >nul
+taskkill /IM viogpuap.exe /F >nul 2>&1
+if exist "%ProgramFiles%\Ferrovisor\vgpusrv.exe" "%ProgramFiles%\Ferrovisor\vgpusrv.exe" -u
+sc delete vgpusrv >nul 2>&1
 ping -n 2 127.0.0.1 >nul
 reg delete HKLM\Software\Microsoft\Windows\CurrentVersion\Run /v FerrovisorAgent /f
 rmdir /s /q "%ProgramFiles%\Ferrovisor"
 echo.
-echo Agent Ferrovisor desinstalle.
+echo Agent Ferrovisor et service de resolution desinstalles.
 pause
 "#
     ))
@@ -381,6 +420,11 @@ Installation
 Installer.cmd installe aussi l'agent Ferrovisor (dossier agent\) : presse-papiers partage
 avec le Mac et arret propre de Windows. L'agent demarre avec votre session ; son journal est
 %LOCALAPPDATA%\Ferrovisor\agent.log. Pour le retirer, lancez Desinstaller-agent.cmd.
+
+Il installe enfin le service de resolution de virtio-win (dossier viogpu\ : vgpusrv.exe et
+viogpuap.exe, copies dans %ProgramFiles%\Ferrovisor) : la resolution de Windows suit alors la
+taille de la fenetre Ecran de Ferrovisor. Le pilote d'affichage (viogpudo) doit etre installe ;
+redemarrez Windows apres l'installation.
 
 Le journal de l'installation est ecrit dans %TEMP%\ferrovisor-tools.log.
 
@@ -532,12 +576,36 @@ pub fn stage_tools_tree(
             .map_err(|e| BackendError::io(format!("copie de {}", exe.display()), e))?;
         let _ = set_writable(&target);
     }
+    // Service de resolution : fichiers de viogpudo/w11/ARM64 (déjà copiés sous drivers/, dupliqués
+    // ici pour que Installer.cmd les trouve sans fouiller l'arborescence des pilotes).
+    let viogpu = drivers
+        .iter()
+        .find(|(n, _)| n == "viogpudo")
+        .map(|(_, d)| d.as_path());
+    let mut has_viogpu = false;
+    if let Some(src) = viogpu {
+        if src.join(VGPU_SERVICE_EXE).is_file() && src.join(VGPU_APP_EXE).is_file() {
+            let dir = staging.join("viogpu");
+            fs::create_dir_all(&dir)
+                .map_err(|e| BackendError::io(format!("création de {}", dir.display()), e))?;
+            for name in [VGPU_SERVICE_EXE, VGPU_APP_EXE] {
+                let target = dir.join(name);
+                fs::copy(src.join(name), &target)
+                    .map_err(|e| BackendError::io(format!("copie de {name}"), e))?;
+                let _ = set_writable(&target);
+            }
+            has_viogpu = true;
+        } else {
+            warn!("viogpudo sans vgpusrv.exe / viogpuap.exe : pas de service de résolution");
+        }
+    }
     write("LISEZMOI.txt", readme_txt())?;
     write(
         "version.txt",
         crlf(&format!(
-            "generator={GENERATOR_VERSION}\nvirtio-win={VIRTIO_WIN_VERSION}\nagent={}\n",
-            if agent_exe.is_some() { "oui" } else { "non" }
+            "generator={GENERATOR_VERSION}\nvirtio-win={VIRTIO_WIN_VERSION}\nagent={}\nviogpu={}\n",
+            if agent_exe.is_some() { "oui" } else { "non" },
+            if has_viogpu { "oui" } else { "non" }
         )),
     )?;
     Ok(names)
@@ -675,6 +743,26 @@ mod tests {
     }
 
     #[test]
+    fn installer_installe_le_service_de_resolution() {
+        let s = installer_cmd();
+        assert!(s.contains(r#"if not exist "%~dp0viogpu\vgpusrv.exe" goto :novgpu"#));
+        assert!(s.contains(
+            r#"copy /Y "%~dp0viogpu\vgpusrv.exe" "%ProgramFiles%\Ferrovisor\vgpusrv.exe""#
+        ));
+        assert!(s.contains(
+            r#"copy /Y "%~dp0viogpu\viogpuap.exe" "%ProgramFiles%\Ferrovisor\viogpuap.exe""#
+        ));
+        // Réinstallation idempotente : arrêt, -u (ignoré si absent), puis -i.
+        let stop = s.find("sc stop vgpusrv").unwrap();
+        let un = s.find(r#"vgpusrv.exe" -u"#).unwrap();
+        let inst = s.find(r#"vgpusrv.exe" -i"#).unwrap();
+        assert!(stop < un && un < inst);
+        assert!(s.contains("taskkill /IM viogpuap.exe /F"));
+        // Après les pilotes.
+        assert!(s.find("pnputil").unwrap() < stop);
+    }
+
+    #[test]
     fn desinstalleur_agent() {
         let s = uninstaller_cmd();
         assert!(s.is_ascii() && s.ends_with("\r\n"));
@@ -683,6 +771,10 @@ mod tests {
         assert!(s.contains("taskkill /IM fv-agent.exe /F"));
         assert!(s.contains("reg delete HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run /v FerrovisorAgent /f"));
         assert!(s.contains(r#"rmdir /s /q "%ProgramFiles%\Ferrovisor""#));
+        // Le service est retiré avant la suppression de son dossier.
+        assert!(s.contains("sc stop vgpusrv"));
+        assert!(s.contains(r#"vgpusrv.exe" -u"#));
+        assert!(s.find("-u").unwrap() < s.find("rmdir").unwrap());
     }
 
     #[test]
@@ -735,16 +827,47 @@ mod tests {
         );
         assert!(staging.join("Desinstaller-agent.cmd").is_file());
         let v = fs::read_to_string(staging.join("version.txt")).unwrap();
-        assert!(v.contains("generator=2") && v.contains("agent=oui"));
+        assert!(v.contains("generator=3") && v.contains("agent=oui") && v.contains("viogpu=non"));
         // Sans agent : pas de dossier agent.
         let staging2 = d.path().join("stage2");
         fs::create_dir_all(&staging2).unwrap();
         stage_tools_tree(&virtio, &staging2, None).unwrap();
         assert!(!staging2.join("agent").exists());
+        assert!(
+            !staging2.join("viogpu").exists(),
+            "pas de viogpudo : pas de service"
+        );
+        // Avec viogpudo complet : les deux exécutables sont dupliqués dans viogpu/.
+        let g = virtio.join("viogpudo/w11/ARM64");
+        fs::create_dir_all(&g).unwrap();
+        for f in ["viogpudo.inf", "vgpusrv.exe", "viogpuap.exe", "vgpusrv.pdb"] {
+            fs::write(g.join(f), f).unwrap();
+        }
+        let staging3 = d.path().join("stage3");
+        fs::create_dir_all(&staging3).unwrap();
+        stage_tools_tree(&virtio, &staging3, None).unwrap();
+        assert_eq!(
+            fs::read(staging3.join("viogpu/vgpusrv.exe")).unwrap(),
+            b"vgpusrv.exe"
+        );
+        assert_eq!(
+            fs::read(staging3.join("viogpu/viogpuap.exe")).unwrap(),
+            b"viogpuap.exe"
+        );
+        assert!(!staging3.join("viogpu/vgpusrv.pdb").exists());
+        assert!(fs::read_to_string(staging3.join("version.txt"))
+            .unwrap()
+            .contains("viogpu=oui"));
+        // viogpudo sans les deux exécutables : pas de dossier viogpu.
+        fs::remove_file(g.join("viogpuap.exe")).unwrap();
+        let staging4 = d.path().join("stage4");
+        fs::create_dir_all(&staging4).unwrap();
+        stage_tools_tree(&virtio, &staging4, None).unwrap();
+        assert!(!staging4.join("viogpu").exists());
         // Le marqueur change avec l'agent (régénération de l'ISO).
         let a = marker_content(Some(&exe));
-        assert!(a.starts_with("2\nagent=") && !a.contains("none"));
-        assert_eq!(marker_content(None), "2\nagent=none\n");
+        assert!(a.starts_with("3\nagent=") && !a.contains("none"));
+        assert_eq!(marker_content(None), "3\nagent=none\n");
         fs::write(&exe, b"MZ-autre").unwrap();
         assert_ne!(marker_content(Some(&exe)), a);
     }

@@ -35,8 +35,18 @@ final class DisplayModel {
     var phase: Phase = .waiting(.starting)
     /// Mode clavier affiché par le menu « Clavier » (la source de vérité est la configuration).
     var keyboardMode: KeyboardMode = .translate
+    /// Réglages d'affichage (la source de vérité est la configuration de la VM).
+    var resizeMode: DisplayResize = .auto
+    var retina = true
+    let resizer: DisplayResizeController
+    /// Après un changement local, les valeurs relues de la configuration sont ignorées un
+    /// instant (le temps que l'écriture soit visible), pour éviter un va-et-vient.
+    @ObservationIgnored private var settingsLockedUntil = Date.distantPast
 
-    init(name: String) { self.name = name }
+    init(name: String, resizer: DisplayResizeController) {
+        self.name = name
+        self.resizer = resizer
+    }
 
     /// Boucle de la fenêtre : attend la VM, se connecte à son écran, surveille son arrêt puis
     /// repart en attente, tant que la tâche n'est pas annulée (fermeture de la fenêtre).
@@ -52,6 +62,9 @@ final class DisplayModel {
             case .found(let i):
                 info = i
                 keyboardMode = i.keyboardMode
+                if Date() >= settingsLockedUntil {
+                    applySettings(resize: i.displayResize, retina: i.displayRetina, local: false)
+                }
             case .unavailable: info = nil
             case .missing:
                 phase = .waiting(.notFound)
@@ -70,9 +83,11 @@ final class DisplayModel {
                     wasLive = true
                     d.keyboardMode = info?.keyboardMode ?? .translate
                     phase = .live(d)
+                    resizer.attach(d)
                     while !Task.isCancelled && !d.isClosed {
                         try? await Task.sleep(for: .milliseconds(300))
                     }
+                    resizer.detach()
                     if Task.isCancelled { return }
                     d.close()
                     phase = .waiting(.stopped(afterStop: true))
@@ -102,7 +117,17 @@ final class DisplayModel {
         if case .live(let d) = phase { d.keyboardMode = mode }
     }
 
+    /// Applique les réglages d'affichage (`nil` : inchangé) ; `local` : changement de
+    /// l'utilisateur, qui prime sur la configuration relue pendant 2 s.
+    func applySettings(resize: DisplayResize?, retina: Bool?, local: Bool = true) {
+        if let resize { resizeMode = resize }
+        if let retina { self.retina = retina }
+        if local { settingsLockedUntil = Date().addingTimeInterval(2) }
+        resizer.setSettings(auto: resizeMode == .auto, retina: self.retina)
+    }
+
     func close() {
+        resizer.detach()
         if case .live(let d) = phase { d.close() }
     }
 }
@@ -130,7 +155,7 @@ struct DisplayWindow: View {
             Color.black
             switch dm.phase {
             case .live(let display):
-                VMDisplayView(display: display, vmName: name)
+                VMDisplayView(display: display, vmName: name, resizer: dm.resizer)
             case .waiting(let reason):
                 waiting(reason)
             }
@@ -154,6 +179,27 @@ struct DisplayWindow: View {
                     Label("Clavier", systemImage: "keyboard")
                 }
                 .help("Clavier : traduction des caractères Mac vers la disposition de Windows")
+            }
+            ToolbarItem {
+                Menu {
+                    Toggle(
+                        "Ajuster à la fenêtre",
+                        isOn: Binding(
+                            get: { dm.resizeMode == .auto },
+                            set: { on in
+                                Task { await model.setDisplayResize(name, on ? .auto : .fixed) }
+                            }))
+                    Toggle(
+                        "Haute résolution (Retina)",
+                        isOn: Binding(
+                            get: { dm.retina },
+                            set: { on in Task { await model.setDisplayRetina(name, on) } })
+                    )
+                    .disabled(dm.resizeMode != .auto)
+                } label: {
+                    Label("Affichage", systemImage: "display")
+                }
+                .help("Affichage : la résolution de Windows suit la fenêtre, en haute résolution")
             }
         }
         .focusedSceneValue(\.vmName, name)

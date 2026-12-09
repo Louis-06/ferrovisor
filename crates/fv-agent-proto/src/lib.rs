@@ -23,10 +23,15 @@ pub enum HostMessage {
     ClipboardSet {
         text: String,
     },
-    /// Réservé (phase 2c).
+    /// Repli de la phase 2c : taille arbitraire via `ChangeDisplaySettingsExW`.
     SetResolution {
         width: u32,
         height: u32,
+    },
+    /// Mise à l'échelle de l'affichage de Windows, en pourcentage (100, 125, 150, 175, 200…) ;
+    /// l'agent arrondit au cran le plus proche.
+    SetDisplayScale {
+        percent: u32,
     },
     Shutdown {
         reboot: bool,
@@ -64,6 +69,11 @@ pub enum GuestMessage {
         width: u32,
         height: u32,
         message: String,
+    },
+    /// Réponse à `SetDisplayScale` : `percent` est l'échelle effectivement en vigueur.
+    ScaleResult {
+        ok: bool,
+        percent: u32,
     },
     Log {
         level: LogLevel,
@@ -213,6 +223,7 @@ mod tests {
             width: 1920,
             height: 1080,
         });
+        aller_retour(HostMessage::SetDisplayScale { percent: 150 });
         aller_retour(HostMessage::Shutdown { reboot: true });
     }
 
@@ -233,6 +244,10 @@ mod tests {
             width: 1,
             height: 2,
             message: "non".into(),
+        });
+        aller_retour(GuestMessage::ScaleResult {
+            ok: true,
+            percent: 200,
         });
         aller_retour(GuestMessage::Log {
             level: LogLevel::Warn,

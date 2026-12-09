@@ -21,6 +21,12 @@ final class AppModel {
     /// Liens avec l'agent invité, par nom de VM en marche.
     var agents: [String: AgentModel] = [:]
 
+    /// Taille courante de l'écran invité (pixels), par VM dont la fenêtre Écran est ouverte.
+    var displaySizes: [String: PixelSize] = [:]
+
+    /// Chemin de redimensionnement qui a fonctionné, par VM (en mémoire seulement).
+    @ObservationIgnored var resizePaths: [String: ResizePath] = [:]
+
     /// Sessions d'affichage ouvertes, par nom de VM (une fenêtre « Écran » chacune).
     @ObservationIgnored private var displayModels: [String: DisplayModel] = [:]
 
@@ -116,7 +122,12 @@ final class AppModel {
 
     func displayModel(for name: String) -> DisplayModel {
         if let m = displayModels[name] { return m }
-        let m = DisplayModel(name: name)
+        let resizer = DisplayResizeController(
+            remembered: resizePaths[name],
+            agent: { [weak self] in self?.agents[name] },
+            remember: { [weak self] in self?.resizePaths[name] = $0 },
+            onSize: { [weak self] in self?.displaySizes[name] = $0 })
+        let m = DisplayModel(name: name, resizer: resizer)
         displayModels[name] = m
         return m
     }
@@ -163,6 +174,28 @@ final class AppModel {
         displayModel(for: name).applyKeyboardMode(mode)
         do {
             try await service.setKeyboardMode(name, mode)
+        } catch {
+            errorMessage = message(for: error)
+        }
+        await refresh()
+    }
+
+    /// Résolution qui suit la fenêtre ou fixe : appliqué tout de suite, puis persisté.
+    func setDisplayResize(_ name: String, _ mode: DisplayResize) async {
+        displayModel(for: name).applySettings(resize: mode, retina: nil)
+        do {
+            try await service.setDisplayResize(name, mode)
+        } catch {
+            errorMessage = message(for: error)
+        }
+        await refresh()
+    }
+
+    /// Haute résolution (Retina) : appliqué tout de suite, puis persisté.
+    func setDisplayRetina(_ name: String, _ retina: Bool) async {
+        displayModel(for: name).applySettings(resize: nil, retina: retina)
+        do {
+            try await service.setDisplayRetina(name, retina)
         } catch {
             errorMessage = message(for: error)
         }

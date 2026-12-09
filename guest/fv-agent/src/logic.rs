@@ -45,9 +45,59 @@ pub fn needs_rotation(size: u64, incoming: usize, limit: u64) -> bool {
     size + incoming as u64 > limit
 }
 
+/// Crans de mise à l'échelle de Windows, en pourcentage (même table que les Paramètres).
+pub const DPI_STEPS: [u32; 12] = [100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500];
+
+/// Indice du cran de [`DPI_STEPS`] le plus proche de `percent` (le plus bas en cas d'égalité).
+pub fn dpi_index(percent: u32) -> usize {
+    let mut best = 0;
+    for (i, s) in DPI_STEPS.iter().enumerate() {
+        if s.abs_diff(percent) < DPI_STEPS[best].abs_diff(percent) {
+            best = i;
+        }
+    }
+    best
+}
+
+/// Valeur relative à envoyer à `DisplayConfigSetDeviceInfo` (type -4) pour viser le cran `target`
+/// quand l'échelle recommandée est au cran `recommended` ; bornée par les limites relatives
+/// `[min_rel, max_rel]` rapportées par le type -3.
+pub fn dpi_relative(target: usize, recommended: i32, min_rel: i32, max_rel: i32) -> i32 {
+    (target as i32 - recommended).clamp(min_rel, max_rel.max(min_rel))
+}
+
+/// Pourcentage correspondant à l'échelle relative `rel` (recommandée au cran `recommended`).
+pub fn dpi_percent(recommended: i32, rel: i32) -> u32 {
+    let i = (recommended + rel).clamp(0, DPI_STEPS.len() as i32 - 1);
+    DPI_STEPS[i as usize]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn echelle_crans() {
+        assert_eq!(dpi_index(100), 0);
+        assert_eq!(dpi_index(200), 4);
+        assert_eq!(dpi_index(0), 0);
+        assert_eq!(dpi_index(9999), 11);
+        assert_eq!(dpi_index(140), 2); // 150 plus proche que 125
+        assert_eq!(dpi_index(137), 1); // 125 plus proche que 150
+        assert_eq!(dpi_index(137 + 1), 2);
+        assert_eq!(dpi_index(112), 0, "égalité : le cran le plus bas");
+        // Recommandé = 100 % (cran 0) : bornes relatives 0..=11 ; 200 % -> +4.
+        assert_eq!(dpi_relative(4, 0, 0, 11), 4);
+        // Recommandé = 200 % (cran 4) : 100 % -> -4 ; 500 % -> +7.
+        assert_eq!(dpi_relative(0, 4, -4, 7), -4);
+        assert_eq!(dpi_relative(11, 4, -4, 7), 7);
+        // Borné quand le pilote limite le maximum.
+        assert_eq!(dpi_relative(11, 0, 0, 3), 3);
+        assert_eq!(dpi_percent(4, -4), 100);
+        assert_eq!(dpi_percent(4, 0), 200);
+        assert_eq!(dpi_percent(0, 99), 500);
+        assert_eq!(dpi_percent(0, -99), 100);
+    }
 
     #[test]
     fn fins_de_ligne() {

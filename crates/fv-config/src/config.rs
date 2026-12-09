@@ -30,6 +30,17 @@ pub enum DisplayFrontend {
     QemuWindow,
 }
 
+/// Comportement de la résolution de l'invité par rapport à la fenêtre Écran.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResizeMode {
+    /// La résolution suit la taille de la fenêtre (et le plein écran).
+    #[default]
+    Auto,
+    /// La résolution de l'invité n'est pas modifiée par l'app.
+    Fixed,
+}
+
 /// Configuration d'affichage.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DisplayConfig {
@@ -37,6 +48,12 @@ pub struct DisplayConfig {
     pub height: u32,
     #[serde(default)]
     pub frontend: DisplayFrontend,
+    /// Suivi de la taille de la fenêtre (modifiable VM en marche).
+    #[serde(default)]
+    pub resize: ResizeMode,
+    /// Haute résolution : un pixel invité par pixel physique du Mac (Retina).
+    #[serde(default = "default_true")]
+    pub retina: bool,
 }
 
 impl Default for DisplayConfig {
@@ -45,6 +62,8 @@ impl Default for DisplayConfig {
             width: 1920,
             height: 1080,
             frontend: DisplayFrontend::default(),
+            resize: ResizeMode::default(),
+            retina: true,
         }
     }
 }
@@ -320,6 +339,23 @@ mod tests {
         c.keyboard.mode = KeyboardMode::Physical;
         let s = serde_json::to_string(&c).unwrap();
         assert!(s.contains("\"physical\""));
+        assert_eq!(serde_json::from_str::<VmConfig>(&s).unwrap(), c);
+    }
+
+    #[test]
+    fn affichage_resize_et_retina() {
+        // Ancienne config : valeurs par défaut Auto + Retina.
+        let json = r#"{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","name":"x","os":"linux",
+            "cpus":2,"memory_mib":2048,"disk_gib":8,"install_iso":null,
+            "display":{"width":1280,"height":720},
+            "created_at":"2026-01-01T00:00:00Z"}"#;
+        let mut c: VmConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(c.display.resize, ResizeMode::Auto);
+        assert!(c.display.retina);
+        c.display.resize = ResizeMode::Fixed;
+        c.display.retina = false;
+        let s = serde_json::to_string(&c).unwrap();
+        assert!(s.contains("\"resize\":\"fixed\"") && s.contains("\"retina\":false"));
         assert_eq!(serde_json::from_str::<VmConfig>(&s).unwrap(), c);
     }
 

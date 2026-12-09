@@ -9,11 +9,16 @@ final class AgentModel {
     /// Identité de l'agent s'il est connecté.
     var info: AgentInfo?
     var errorMessage: String?
+    /// Nombre de refus de l'agent à une demande de résolution (lu par le contrôleur d'affichage).
+    private(set) var resolutionFailures = 0
+    /// Dernière mise à l'échelle de Windows demandée à l'agent par l'hôte (en %), si connue.
+    private(set) var desiredScale: Int?
 
     @ObservationIgnored private var client: AgentClient?
     @ObservationIgnored private var poller: Task<Void, Never>?
     @ObservationIgnored private var sync: ClipboardSyncState
     @ObservationIgnored private var clipboardEnabled: Bool
+    @ObservationIgnored private var sentScale: Int?
 
     init(name: String, clipboardEnabled: Bool) {
         self.name = name
@@ -38,13 +43,29 @@ final class AgentModel {
             client = try AgentClient(
                 vmName: name,
                 onConnected: { [weak self] i in
-                    Task { @MainActor in self?.info = i }
+                    Task { @MainActor in
+                        self?.info = i
+                        // L'agent vient de (re)démarrer : réappliquer l'échelle voulue.
+                        self?.sentScale = nil
+                        self?.sendScaleIfNeeded()
+                    }
                 },
                 onClipboard: { [weak self] text in
                     Task { @MainActor in self?.receive(text) }
                 },
                 onDisconnected: { [weak self] in
-                    Task { @MainActor in self?.info = nil }
+                    Task { @MainActor in
+                        self?.info = nil
+                        self?.sentScale = nil
+                    }
+                },
+                onResolution: { [weak self] ok, _, _, _ in
+                    if !ok { Task { @MainActor in self?.resolutionFailures += 1 } }
+                },
+                onScale: { ok, _ in
+                    if !ok {
+                        FileHandle.standardError.write(Data("[affichage] échelle refusée\n".utf8))
+                    }
                 })
         } catch {
             errorMessage = message(for: error)
@@ -55,6 +76,33 @@ final class AgentModel {
                 try? await Task.sleep(for: .milliseconds(500))
                 self?.pollPasteboard()
             }
+        }
+    }
+
+    /// Demande à l'agent de passer à la résolution exacte `width`×`height` (repli de SetDesktopSize).
+    func requestResolution(width: Int, height: Int) {
+        guard isConnected, let client else { return }
+        do {
+            try client.requestResolution(width: UInt32(clamping: width), height: UInt32(clamping: height))
+        } catch {
+            errorMessage = message(for: error)
+        }
+    }
+
+    /// Échelle de Windows voulue (100, 200…) : envoyée tout de suite si l'agent est connecté,
+    /// puis à chaque (re)connexion ; renvoyée seulement si la valeur change.
+    func setDesiredScale(_ percent: Int) {
+        desiredScale = percent
+        sendScaleIfNeeded()
+    }
+
+    private func sendScaleIfNeeded() {
+        guard isConnected, let client, let percent = desiredScale, sentScale != percent else { return }
+        do {
+            try client.setDisplayScale(percent: percent)
+            sentScale = percent
+        } catch {
+            errorMessage = message(for: error)
         }
     }
 

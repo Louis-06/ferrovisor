@@ -11,6 +11,7 @@ import SwiftUI
 final class DisplayNSView: NSView {
     private let display: VMDisplay
     private let vmName: String
+    private let resizer: DisplayResizeController
 
     /// Double tampon : Core Animation ne recompose pas si l'on réassigne le même IOSurface à
     /// `layer.contents`. On alterne donc entre deux surfaces à chaque nouvelle image.
@@ -41,9 +42,10 @@ final class DisplayNSView: NSView {
         return NSCursor(image: image, hotSpot: .zero)
     }()
 
-    init(display: VMDisplay, vmName: String) {
+    init(display: VMDisplay, vmName: String, resizer: DisplayResizeController) {
         self.display = display
         self.vmName = vmName
+        self.resizer = resizer
         super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.cgColor
@@ -76,6 +78,9 @@ final class DisplayNSView: NSView {
         }
         window.title = vmName
         updateSubtitle()
+        layer?.contentsScale = window.backingScaleFactor
+        updateFilters()
+        reportMetrics()
         let link = displayLink(target: self, selector: #selector(tick(_:)))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
         link.add(to: .main, forMode: .common)
@@ -87,6 +92,52 @@ final class DisplayNSView: NSView {
             ) { [weak self] _ in
                 MainActor.assumeIsolated { self?.releaseAllKeys() }
             })
+        // Plein écran et changement d'écran : la taille voulue est à recalculer (anti-rebond
+        // côté contrôleur).
+        for name in [
+            NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification,
+            NSWindow.didChangeScreenNotification,
+        ] {
+            observers.append(
+                NotificationCenter.default.addObserver(
+                    forName: name, object: window, queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.layer?.contentsScale = self?.window?.backingScaleFactor ?? 2
+                        self?.updateFilters()
+                        self?.reportMetrics()
+                    }
+                })
+        }
+    }
+
+    /// Signale au contrôleur la taille de la vue (points) et le facteur d'échelle de son écran.
+    /// Rien pendant un redimensionnement en direct : l'image reste mise à l'échelle, la demande
+    /// part à la fin (`viewDidEndLiveResize`).
+    private func reportMetrics() {
+        guard let window, !inLiveResize, bounds.width > 0, bounds.height > 0 else { return }
+        resizer.viewChanged(points: bounds.size, scale: window.backingScaleFactor)
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        updateFilters()
+        reportMetrics()
+    }
+
+    override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        reportMetrics()
+    }
+
+    /// Rendu net : quand le framebuffer s'affiche exactement 1:1 (en pixels), filtre « nearest » ;
+    /// sinon filtrage linéaire (image mise à l'échelle).
+    private func updateFilters() {
+        let one = DisplayGeometry.isOneToOne(
+            points: bounds.size, backingScale: window?.backingScaleFactor ?? 2,
+            framebuffer: PixelSize(width: frameSize.width, height: frameSize.height))
+        layer?.magnificationFilter = one ? .nearest : .linear
+        layer?.minificationFilter = one ? .nearest : .trilinear
     }
 
     /// Appelé quand la vue disparaît : arrête le rendu et libère la session.
@@ -99,6 +150,8 @@ final class DisplayNSView: NSView {
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         layer?.contentsScale = window?.backingScaleFactor ?? 2
+        updateFilters()
+        reportMetrics()
     }
 
     @objc private func tick(_ link: CADisplayLink) {
@@ -113,6 +166,7 @@ final class DisplayNSView: NSView {
                 }
                 guard surfaces.count == 2 else { return }
                 frameSize = (f.width, f.height)
+                updateFilters()
                 // Les deux surfaces sont neuves : la prochaine copie doit être complète.
                 previousDirty = full
             }
@@ -373,21 +427,9 @@ final class DisplayNSView: NSView {
 
     private func framebufferPoint(_ event: NSEvent) -> (x: Int, y: Int)? {
         let size = display.size
-        guard size.width > 0, size.height > 0, bounds.width > 0, bounds.height > 0 else {
-            return nil
-        }
-        let p = convert(event.locationInWindow, from: nil)
-        let scale = min(bounds.width / CGFloat(size.width), bounds.height / CGFloat(size.height))
-        let imageW = CGFloat(size.width) * scale
-        let imageH = CGFloat(size.height) * scale
-        let originX = (bounds.width - imageW) / 2
-        let top = (bounds.height + imageH) / 2  // bord haut de l'image (axe y vers le haut)
-        let fx = (p.x - originX) / scale
-        let fy = (top - p.y) / scale
-        return (
-            max(0, min(size.width - 1, Int(fx))),
-            max(0, min(size.height - 1, Int(fy)))
-        )
+        return DisplayGeometry.framebufferPoint(
+            location: convert(event.locationInWindow, from: nil), bounds: bounds.size,
+            framebuffer: PixelSize(width: size.width, height: size.height))
     }
 
     private func sendPointer(_ event: NSEvent) {
@@ -451,9 +493,10 @@ final class DisplayNSView: NSView {
 struct VMDisplayView: NSViewRepresentable {
     let display: VMDisplay
     let vmName: String
+    let resizer: DisplayResizeController
 
     func makeNSView(context: Context) -> DisplayNSView {
-        DisplayNSView(display: display, vmName: vmName)
+        DisplayNSView(display: display, vmName: vmName, resizer: resizer)
     }
 
     func updateNSView(_ nsView: DisplayNSView, context: Context) {}

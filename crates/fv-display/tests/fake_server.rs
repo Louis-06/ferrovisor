@@ -387,3 +387,107 @@ fn verr_maj_et_verr_num_combines() {
     want.extend(tap(0x45));
     assert_eq!(run_char_test(Some(4), "É"), want);
 }
+
+/// Poignée de main côté serveur ; renvoie le flux après la première requête de mise à jour.
+fn accept_and_handshake(listener: &UnixListener, w: u16, h: u16) -> std::os::unix::net::UnixStream {
+    let (mut s, _) = listener.accept().unwrap();
+    s.write_all(b"RFB 003.008\n").unwrap();
+    exact(&mut s, 12);
+    s.write_all(&[1, 1]).unwrap();
+    exact(&mut s, 1);
+    s.write_all(&0u32.to_be_bytes()).unwrap();
+    exact(&mut s, 1);
+    let mut init = Vec::new();
+    init.extend_from_slice(&w.to_be_bytes());
+    init.extend_from_slice(&h.to_be_bytes());
+    init.extend_from_slice(&[0u8; 16]);
+    init.extend_from_slice(&0u32.to_be_bytes());
+    s.write_all(&init).unwrap();
+    exact(&mut s, 20 + 4 + 6 * 4 + 10);
+    s
+}
+
+fn ext_rect(reason: u16, status: u16, w: u16, h: u16) -> Vec<u8> {
+    let mut r = rect_header(reason, status, w, h, -308);
+    r.extend_from_slice(&[1, 0, 0, 0]);
+    r.extend_from_slice(&[0u8; 16]);
+    r
+}
+
+#[test]
+fn demande_de_taille_acceptee_puis_nouvelle_taille() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    let (go_tx, go_rx) = mpsc::channel::<u8>();
+    let server = std::thread::spawn(move || {
+        let mut s = accept_and_handshake(&listener, 1280, 800);
+        // Annonce d'ExtendedDesktopSize (taille initiale, statut 0, taille inchangée).
+        s.write_all(&update(vec![ext_rect(0, 0, 1280, 800)]))
+            .unwrap();
+        exact(&mut s, 10);
+        go_rx.recv().unwrap();
+        // Le client demande une taille : 24 octets exacts.
+        tx.send(exact(&mut s, 24)).unwrap();
+        // QEMU : « transmis à l'invité » (statut 4, taille inchangée), puis la nouvelle taille.
+        s.write_all(&update(vec![ext_rect(1, 4, 1280, 800)]))
+            .unwrap();
+        exact(&mut s, 10);
+        go_rx.recv().unwrap();
+        s.write_all(&update(vec![ext_rect(1, 0, 1280, 700)]))
+            .unwrap();
+        let req = exact(&mut s, 10);
+        assert_eq!(&req[..2], &[3, 0]); // image complète après redimensionnement
+        go_rx.recv().unwrap();
+        // Refus (statut 3 : disposition invalide) : journalisé, taille inchangée.
+        s.write_all(&update(vec![ext_rect(1, 3, 1280, 700)]))
+            .unwrap();
+        exact(&mut s, 10);
+        let mut rest = Vec::new();
+        let _ = s.read_to_end(&mut rest);
+    });
+    let src = VncSource::connect(&path).unwrap();
+    wait_until("annonce ExtendedDesktopSize", || src.supports_resize());
+    assert_eq!(src.size_state(), (1280, 800, 0));
+    go_tx.send(0).unwrap();
+    src.request_desktop_size(1283, 700).unwrap();
+    let m = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(
+        m,
+        [
+            251, 0, 0x05, 0x00, 0x02, 0xBC, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x05, 0x00, 0x02, 0xBC,
+            0, 0, 0, 0
+        ]
+    );
+    // Statut 4 : ni redimensionnement ni refus.
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(src.size_state(), (1280, 800, 0));
+    assert_eq!(src.resize_refusals(), 0);
+    go_tx.send(0).unwrap();
+    wait_until("nouvelle taille", || src.size_state() == (1280, 700, 1));
+    go_tx.send(0).unwrap();
+    wait_until("refus compté", || src.resize_refusals() == 1);
+    assert_eq!(src.size_state(), (1280, 700, 1));
+    src.close();
+    server.join().unwrap();
+}
+
+#[test]
+fn demande_de_taille_sans_extended_desktop_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let server = std::thread::spawn(move || {
+        let mut s = accept_and_handshake(&listener, 4, 4);
+        let mut rest = Vec::new();
+        let _ = s.read_to_end(&mut rest);
+        // Le client n'a rien envoyé d'autre que d'éventuelles requêtes de mise à jour.
+        assert!(rest.is_empty(), "octets inattendus : {rest:?}");
+    });
+    let src = VncSource::connect(&path).unwrap();
+    assert!(!src.supports_resize());
+    assert!(src.request_desktop_size(1024, 768).is_err());
+    src.close();
+    server.join().unwrap();
+}
