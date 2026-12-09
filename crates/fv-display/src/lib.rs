@@ -6,6 +6,7 @@
 pub mod charmap;
 mod framebuffer;
 pub mod keymap;
+pub mod leds;
 pub mod rfb;
 
 use std::os::unix::net::UnixStream;
@@ -14,6 +15,9 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 
 pub use charmap::{char_sequence, GuestLayout, Stroke};
+use leds::{LED_CAPS, LED_NUM};
+const SC_CAPS_LOCK: u32 = 0x3A;
+const SC_NUM_LOCK: u32 = 0x45;
 pub use framebuffer::{Frame, FrameData, FrameGuard, Framebuffer, Rect};
 pub use keymap::{mac_keycode_to_keysym, mac_keycode_to_xt, mac_keycode_to_xt_for};
 
@@ -106,6 +110,20 @@ impl VncSource {
         &self.name
     }
 
+    /// Appui bref sur une touche de verrouillage, avec mise à jour de l'état local des voyants.
+    fn tap_lock(&self, xt: u32, led: u8) -> Result<(), DisplayError> {
+        self.writer.key(true, 0, Some(xt))?;
+        self.writer.key(false, 0, Some(xt))?;
+        self.writer.leds.toggled(led);
+        Ok(())
+    }
+
+    /// État des voyants de l'invité (bit 0 Scroll, bit 1 Num, bit 2 Caps) ; `None` si le
+    /// serveur n'envoie pas l'encodage LED State.
+    pub fn guest_leds(&self) -> Option<u8> {
+        self.writer.leds.bits()
+    }
+
     /// Vrai si l'extension de clavier par scancode est active.
     pub fn ext_keys_active(&self) -> bool {
         self.writer
@@ -129,10 +147,26 @@ impl DisplaySource for VncSource {
         let Some(seq) = char_sequence(layout, ch) else {
             return Ok(false);
         };
+        let leds = &self.writer.leds;
+        // Verr. maj. actif dans l'invité : les séquences avec Maj explicite donneraient des
+        // minuscules. On l'éteint (et on ne le rétablit pas).
+        if leds.is_on(LED_CAPS) {
+            self.tap_lock(SC_CAPS_LOCK, LED_CAPS)?;
+        }
+        // Repli Alt + pavé numérique : sans Verr. num., le pavé produit des flèches/Inser.
+        // L'état inconnu compte comme éteint. On rétablit l'état d'origine après.
+        let needs_num = seq.iter().any(|s| matches!(s, Stroke::Hold { .. }));
+        let toggle_num = needs_num && !leds.is_on(LED_NUM);
+        if toggle_num {
+            self.tap_lock(SC_NUM_LOCK, LED_NUM)?;
+        }
         for stroke in seq {
             for (xt, down) in stroke.events() {
                 self.writer.key(down, 0, Some(xt))?;
             }
+        }
+        if toggle_num {
+            self.tap_lock(SC_NUM_LOCK, LED_NUM)?;
         }
         Ok(true)
     }

@@ -1,5 +1,5 @@
 //! Client RFB 3.8 minimal (sécurité « None », encodages Raw, CopyRect, DesktopSize,
-//! ExtendedDesktopSize et QEMU Extended Key Event), en `std` + threads.
+//! ExtendedDesktopSize, QEMU Extended Key Event et QEMU LED State), en `std` + threads.
 
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -10,6 +10,7 @@ use std::time::Duration;
 use tracing::{debug, warn};
 
 use crate::framebuffer::{FrameData, Framebuffer, Rect};
+use crate::leds::LedTracker;
 use crate::DisplayError;
 
 pub const ENC_RAW: i32 = 0;
@@ -17,6 +18,8 @@ pub const ENC_COPYRECT: i32 = 1;
 pub const ENC_DESKTOP_SIZE: i32 = -223;
 pub const ENC_EXT_DESKTOP_SIZE: i32 = -308;
 pub const ENC_QEMU_EXT_KEY: i32 = -258;
+/// Pseudo-encodage QEMU « LED State » : un octet (bit 0 Scroll, bit 1 Num, bit 2 Caps).
+pub const ENC_QEMU_LED_STATE: i32 = -261;
 
 /// Taille maximale acceptée pour un côté de l'écran, et pour le framebuffer (octets).
 const MAX_DIM: u32 = 16384;
@@ -38,6 +41,8 @@ pub struct Writer {
     stream: Mutex<UnixStream>,
     /// QEMU a confirmé l'extension Extended Key Event.
     pub ext_keys: AtomicBool,
+    /// État des voyants de l'invité (pseudo-encodage LED State).
+    pub leds: LedTracker,
 }
 
 impl Writer {
@@ -203,6 +208,7 @@ pub fn handshake(stream: UnixStream) -> Result<Handshake, DisplayError> {
     msg.extend_from_slice(&PIXEL_FORMAT);
     let encodings = [
         ENC_QEMU_EXT_KEY,
+        ENC_QEMU_LED_STATE,
         ENC_EXT_DESKTOP_SIZE,
         ENC_DESKTOP_SIZE,
         ENC_COPYRECT,
@@ -218,6 +224,7 @@ pub fn handshake(stream: UnixStream) -> Result<Handshake, DisplayError> {
     let writer = Arc::new(Writer {
         stream: Mutex::new(stream),
         ext_keys: AtomicBool::new(false),
+        leds: LedTracker::default(),
     });
     writer.update_request(false, w, h)?;
     rd.set_read_timeout(None)?;
@@ -320,6 +327,11 @@ fn read_rect(
         ENC_QEMU_EXT_KEY => {
             debug!("extension QEMU Extended Key Event active");
             writer.ext_keys.store(true, Ordering::Release);
+        }
+        ENC_QEMU_LED_STATE => {
+            let bits = read_u8(rd)?;
+            debug!(bits, "état des voyants de l'invité");
+            writer.leds.report(bits);
         }
         e => {
             warn!(encoding = e, "encodage inattendu");

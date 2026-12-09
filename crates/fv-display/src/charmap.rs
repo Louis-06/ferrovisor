@@ -12,7 +12,8 @@
 //! Repli : tout caractère Windows-1252 absent de la disposition est saisi par Alt + pavé
 //! numérique (`Alt` maintenu, `0` puis le code décimal). Cela ne fonctionne que dans les
 //! applications Windows classiques (zones de texte Win32/Office/navigateurs), et exige que
-//! Verr. num. soit actif dans l'invité.
+//! Verr. num. soit actif dans l'invité : `VncSource::send_char` le bascule au besoin (état lu via
+//! le pseudo-encodage QEMU LED State) puis le rétablit.
 
 /// Scancode XT (RFB) : octet simple, ou `0x80 | xx` pour `E0 xx`.
 pub type Scancode = u32;

@@ -93,3 +93,50 @@ Pour chaque `keyDown` en mode Traduire :
   peut **pas** y valider la table française : vérifier seulement que les séquences partent
   (trace) et que rien ne reste enfoncé. La validation réelle se fera sur Windows par Opus.
 - La VM `win11` réelle (utilisée par l'utilisateur) n'est pas touchée.
+
+## Correctifs après test réel
+
+Test sur Windows avec `FV_DEBUG_KEYS=1` : deux bugs.
+
+### 1. Touches mortes Mac non composées
+
+Trace : `^` (0x21) → `characters` vide, puis `e` (0x0E) → « e » (et non « ê ») ; idem `¨` et
+`Option+N` puis Espace. `NSEvent.characters` ne compose donc pas de façon fiable.
+
+Correction : en mode Traduire, les caractères sont calculés par `UCKeyTranslate` sur la
+disposition Mac active.
+- `FerrovisorKit/KeyComposer.swift` : protocole `KeyLayoutTranslating` (injectable pour les
+  tests), `KeyTranslator` (état `deadKeyState` conservé entre les frappes, décision) et
+  `SystemKeyLayout` (TIS : `TISCopyCurrentKeyboardLayoutInputSource` +
+  `kTISPropertyUnicodeKeyLayoutData`, rechargée sur `kTISNotifySelectedKeyboardInputSourceChanged`
+  et à chaque prise de focus). `kUCKeyActionDown`, modificateurs Maj / Option / Verr. maj dérivés
+  des flags ; ⌘ et Ctrl restent positionnels.
+- Longueur 0 et `deadKeyState ≠ 0` → `.waitDead` ; frappe suivante → caractère composé (`ê`, `ë`,
+  `ñ`…) ou les deux caractères (`^x`) quand il n'y a pas de composition (comportement natif de
+  `UCKeyTranslate`). Longueur 0 sans état → `.noOutput` (rien n'est envoyé).
+- Remise à zéro de l'état : perte de focus, frappe positionnelle, mode « Positions physiques »,
+  `Ctrl+Option`. La répétition d'une touche morte est ignorée (elle ne se compose pas avec
+  elle-même). Si la disposition est indisponible, repli sur `NSEvent.characters`.
+- Tests : `KeyComposerTests.swift` (disposition factice + disposition réelle
+  `com.apple.keylayout.French`, ignorée si absente).
+
+### 2. `É` et repli Alt + pavé numérique, Verr. maj. invité
+
+Le repli Alt + pavé numérique (`É`, `Ç`, `…`, espace insécable…) exige Verr. num. actif dans
+Windows ; le pavé produisait sinon flèches/Inser. De plus, un Verr. maj. actif dans l'invité
+inverse les séquences avec Maj explicite.
+
+Correction côté Rust (`fv-display`) :
+- Le client demande le pseudo-encodage QEMU « LED State » (-261) ; QEMU envoie à chaque
+  changement un rectangle avec 1 octet : bit 0 Scroll Lock, bit 1 Num Lock, bit 2 Caps Lock.
+  `leds.rs` mémorise l'état (`LedTracker`, partagé avec le thread de lecture) ; état inconnu =
+  éteint.
+- `send_char` : si Caps Lock invité est actif, appui bref sur `0x3A` avant la frappe (jamais
+  rétabli) ; pour un repli Alt + pavé, si Verr. num. est éteint (ou inconnu), appui bref sur
+  `0x45` avant, puis de nouveau après pour rétablir l'état d'origine.
+- Après une bascule locale, l'état est mis à jour tout de suite ; un rapport serveur en transit
+  portant l'ancienne valeur est ignoré pendant 400 ms, pour éviter une seconde bascule à tort.
+- Tests : `leds.rs` (unitaires) et `tests/fake_server.rs` (faux serveur : Caps actif, Num éteint,
+  Num actif, état inconnu, combinaisons ; encodage -261 demandé).
+- Limite : sur un serveur sans LED State, l'état est supposé éteint ; si Verr. num. était en
+  réalité actif, il est coupé le temps de la saisie puis rétabli (le repli échoue alors).

@@ -6,6 +6,8 @@ public enum KeyAction: Equatable, Sendable {
     case positional
     /// Touche morte en attente (`characters` vide) : ne rien envoyer, attendre la suivante.
     case waitDead
+    /// La touche ne produit aucun caractère (combinaison sans sortie) : ne rien envoyer.
+    case noOutput
     /// Envoyer ces caractères tels que macOS les a produits (après Maj/Option et touches mortes).
     case characters(String)
 }
@@ -21,6 +23,12 @@ public enum KeyTranslation {
         0x7A, 0x78, 0x63, 0x76, 0x60, 0x61, 0x62, 0x64, 0x65, 0x6D, 0x67, 0x6F,
         0x69, 0x6B, 0x71, 0x6A, 0x40, 0x4F, 0x50, 0x5A,
     ]
+
+    /// Touche à envoyer par position physique quels que soient les caractères : touches non
+    /// imprimables, ou ⌘/Ctrl enfoncés (raccourcis).
+    public static func isPositional(keyCode: UInt16, flags: ModifierSet) -> Bool {
+        positionalKeys.contains(keyCode) || flags.contains(.command) || flags.contains(.control)
+    }
 
     /// - Parameters:
     ///   - keyCode: `NSEvent.keyCode`.

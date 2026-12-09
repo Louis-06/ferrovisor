@@ -28,6 +28,9 @@ final class DisplayNSView: NSView {
     /// leur relâchement ne produit rien côté invité.
     private var translatedKeys = Set<UInt16>()
     private var translating: Bool { display.keyboardMode == .translate }
+    /// Composition des touches mortes (UCKeyTranslate sur la disposition Mac active) : l'état
+    /// de touche morte vit ici, entre les frappes.
+    private let keyTranslator = KeyTranslator(layout: SystemKeyLayout())
     private var buttons: UInt8 = 0
     private var scrollAccumulator = (x: 0.0, y: 0.0)
     private var captured: Bool { window?.firstResponder === self }
@@ -168,6 +171,7 @@ final class DisplayNSView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func becomeFirstResponder() -> Bool {
+        keyTranslator.reloadLayout()  // la disposition a pu changer pendant l'absence de focus
         syncModifiers(NSEvent.modifierFlags, pressMissing: !translating)
         updateSubtitle(captured: true)
         window?.invalidateCursorRects(for: self)
@@ -197,6 +201,7 @@ final class DisplayNSView: NSView {
         for k in pressedKeys { display.sendKey(k, down: false) }
         pressedKeys.removeAll()
         translatedKeys.removeAll()
+        keyTranslator.reset()
         if buttons != 0 {
             buttons = 0
         }
@@ -225,11 +230,19 @@ final class DisplayNSView: NSView {
         traceKey("down", event)
         let code = event.keyCode
         if translating {
-            switch KeyTranslation.decide(
-                keyCode: code, characters: event.characters, flags: Self.modifierSet(event.modifierFlags))
+            // Les caractères sont calculés par UCKeyTranslate (NSEvent.characters ne compose pas
+            // de façon fiable les touches mortes) ; `characters` ne sert que de repli.
+            let flags = event.modifierFlags
+            switch keyTranslator.decide(
+                keyCode: code, flags: Self.modifierSet(flags), capsLock: flags.contains(.capsLock),
+                isRepeat: event.isARepeat, fallbackCharacters: event.characters)
             {
             case .waitDead:
                 traceDecision("touche morte en attente")
+                translatedKeys.insert(code)
+                return
+            case .noOutput:
+                traceDecision("aucun caractère")
                 translatedKeys.insert(code)
                 return
             case .characters(let text):
@@ -251,6 +264,8 @@ final class DisplayNSView: NSView {
             case .positional:
                 traceDecision("positionnel")
             }
+        } else {
+            keyTranslator.reset()
         }
         guard !event.isARepeat else { return }  // la répétition est gérée par l'invité
         syncModifiers(event.modifierFlags)

@@ -5,7 +5,7 @@ use std::os::unix::net::UnixListener;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use fv_display::{button, DisplaySource, VncSource};
+use fv_display::{button, DisplaySource, GuestLayout, VncSource};
 
 fn rect_header(x: u16, y: u16, w: u16, h: u16, enc: i32) -> Vec<u8> {
     let mut v = Vec::new();
@@ -78,7 +78,7 @@ fn session_complete() {
             .chunks(4)
             .map(|c| i32::from_be_bytes([c[0], c[1], c[2], c[3]]))
             .collect();
-        for e in [0, 1, -223, -308, -258] {
+        for e in [0, 1, -223, -308, -258, -261] {
             assert!(encs.contains(&e), "encodage {e} absent : {encs:?}");
         }
         let req = exact(&mut s, 10);
@@ -207,7 +207,7 @@ fn fermeture_du_serveur_marque_la_source_fermee() {
         init.extend_from_slice(&[0u8; 16]);
         init.extend_from_slice(&0u32.to_be_bytes());
         s.write_all(&init).unwrap();
-        exact(&mut s, 20 + 4 + 5 * 4 + 10); // SetPixelFormat, SetEncodings, requête
+        exact(&mut s, 20 + 4 + 6 * 4 + 10); // SetPixelFormat, SetEncodings, requête
                                             // Le serveur se ferme aussitôt (VM arrêtée).
     });
     let src = VncSource::connect(&path).unwrap();
@@ -249,7 +249,7 @@ fn taille_inchangee_n_efface_pas_l_image() {
         init.extend_from_slice(&[0u8; 16]);
         init.extend_from_slice(&0u32.to_be_bytes());
         s.write_all(&init).unwrap();
-        exact(&mut s, 54);
+        exact(&mut s, 58);
         let mut raw = rect_header(0, 0, 1, 1, 0);
         raw.extend_from_slice(&[9, 9, 9, 0]);
         let mut ext = rect_header(0, 0, 1, 1, -308);
@@ -267,4 +267,123 @@ fn taille_inchangee_n_efface_pas_l_image() {
     server.join().unwrap();
     wait_until("image reçue", || src.snapshot().generation >= 1);
     assert_eq!(src.snapshot().pixels, [9, 9, 9, 0]);
+}
+
+/// Faux serveur : poignée de main, extension clavier, rapport LED optionnel. Renvoie les
+/// événements clavier `(scancode, appui)` reçus jusqu'à la fermeture du client.
+fn run_char_test(leds: Option<u8>, chars: &str) -> Vec<(u32, bool)> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        s.write_all(b"RFB 003.008\n").unwrap();
+        exact(&mut s, 12);
+        s.write_all(&[1, 1]).unwrap();
+        exact(&mut s, 1);
+        s.write_all(&0u32.to_be_bytes()).unwrap();
+        exact(&mut s, 1);
+        let mut init = vec![0, 2, 0, 2];
+        init.extend_from_slice(&[0u8; 16]);
+        init.extend_from_slice(&0u32.to_be_bytes());
+        s.write_all(&init).unwrap();
+        exact(&mut s, 20 + 4 + 6 * 4 + 10);
+        let mut rects = vec![rect_header(0, 0, 0, 0, -258)];
+        if let Some(b) = leds {
+            let mut r = rect_header(0, 0, 1, 1, -261);
+            r.push(b);
+            rects.push(r);
+        }
+        s.write_all(&update(rects)).unwrap();
+        let mut rest = Vec::new();
+        let _ = s.read_to_end(&mut rest);
+        let mut events = Vec::new();
+        let mut i = 0;
+        while i < rest.len() {
+            match rest[i] {
+                3 => i += 10,
+                255 => {
+                    let down = rest[i + 3] == 1;
+                    let xt = u32::from_be_bytes(rest[i + 8..i + 12].try_into().unwrap());
+                    events.push((xt, down));
+                    i += 12;
+                }
+                t => panic!("message client inattendu {t}"),
+            }
+        }
+        events
+    });
+    let src = VncSource::connect(&path).unwrap();
+    wait_until("extension clavier", || src.ext_keys_active());
+    if let Some(b) = leds {
+        wait_until("LED State", || src.guest_leds() == Some(b));
+    }
+    for c in chars.chars() {
+        assert!(
+            src.send_char(GuestLayout::WindowsFrench, c).unwrap(),
+            "{c:?}"
+        );
+    }
+    src.close();
+    server.join().unwrap()
+}
+
+fn tap(sc: u32) -> Vec<(u32, bool)> {
+    vec![(sc, true), (sc, false)]
+}
+
+/// É = Alt + 0201 sur le pavé numérique.
+fn alt_201() -> Vec<(u32, bool)> {
+    let mut v = vec![(0x38, true)];
+    for k in [0x52, 0x50, 0x52, 0x4F] {
+        v.extend(tap(k));
+    }
+    v.push((0x38, false));
+    v
+}
+
+#[test]
+fn led_state_inconnu_sans_repli_ne_touche_a_rien() {
+    assert_eq!(run_char_test(None, "a"), tap(0x10));
+}
+
+#[test]
+fn repli_alt_avec_verr_num_eteint_bascule_puis_retablit() {
+    let mut want = tap(0x45);
+    want.extend(alt_201());
+    want.extend(tap(0x45));
+    assert_eq!(run_char_test(Some(0), "É"), want);
+}
+
+#[test]
+fn repli_alt_avec_etat_inconnu_suppose_verr_num_eteint() {
+    let mut want = tap(0x45);
+    want.extend(alt_201());
+    want.extend(tap(0x45));
+    assert_eq!(run_char_test(None, "É"), want);
+}
+
+#[test]
+fn repli_alt_avec_verr_num_actif_ne_bascule_pas() {
+    assert_eq!(run_char_test(Some(2), "É"), alt_201());
+}
+
+#[test]
+fn verr_maj_invite_est_eteint_une_seule_fois() {
+    // Caps Lock (bit 2) actif : éteint avant la première frappe, pas de nouvelle bascule
+    // ensuite (état local mis à jour), et jamais rétabli.
+    let mut want = tap(0x3A);
+    want.extend(tap(0x10));
+    want.extend([(0x2A, true), (0x10, true), (0x10, false), (0x2A, false)]);
+    assert_eq!(run_char_test(Some(4), "aA"), want);
+}
+
+#[test]
+fn verr_maj_et_verr_num_combines() {
+    // Caps actif, Num éteint : Caps éteint d'abord, puis bascule Num autour de l'Alt-code.
+    let mut want = tap(0x3A);
+    want.extend(tap(0x45));
+    want.extend(alt_201());
+    want.extend(tap(0x45));
+    assert_eq!(run_char_test(Some(4), "É"), want);
 }
