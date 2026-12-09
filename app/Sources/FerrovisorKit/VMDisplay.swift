@@ -23,6 +23,9 @@ public final class VMDisplay: @unchecked Sendable {
     private let session: DisplaySession
     private let handle: UInt64
 
+    /// Mode clavier courant (lu à chaque frappe, thread principal uniquement).
+    public nonisolated(unsafe) var keyboardMode: KeyboardMode = .translate
+
     private init(session: DisplaySession) {
         self.session = session
         self.handle = session.displayHandle()
@@ -42,6 +45,8 @@ public final class VMDisplay: @unchecked Sendable {
 
     public func setIsoKeyboard(_ iso: Bool) { session.setIsoKeyboard(iso: iso) }
     public func sendKey(_ keyCode: UInt16, down: Bool) { session.sendKey(keycode: keyCode, down: down) }
+    /// Tape un caractère par traduction vers la disposition de l'invité ; `false` si inconnu.
+    public func sendChar(_ character: String) -> Bool { session.sendChar(ch: character) }
     public func sendPointer(x: Int, y: Int, buttons: UInt8) {
         session.sendPointer(x: UInt32(max(0, x)), y: UInt32(max(0, y)), buttons: buttons)
     }

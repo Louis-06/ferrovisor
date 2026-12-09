@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use fv_config::{vms_root, VmBundle};
-use fv_display::{DisplaySource, FrameGuard, Framebuffer, VncSource};
+use fv_display::{DisplaySource, FrameGuard, Framebuffer, GuestLayout, VncSource};
 
 use crate::FvError;
 
@@ -16,6 +16,19 @@ use crate::FvError;
 pub struct DisplaySize {
     pub width: u32,
     pub height: u32,
+}
+
+/// Disposition clavier de l'invité (miroir de `fv_config::GuestLayout`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum GuestLayoutKind {
+    /// Windows « Français (France) ».
+    WindowsFrench,
+}
+
+fn layout_from(l: fv_config::GuestLayout) -> GuestLayout {
+    match l {
+        fv_config::GuestLayout::WindowsFrench => GuestLayout::WindowsFrench,
+    }
 }
 
 /// Registre poignée -> framebuffer (la poignée est un entier opaque, jamais un pointeur).
@@ -38,6 +51,7 @@ pub struct DisplaySession {
     source: VncSource,
     handle: u64,
     iso_keyboard: AtomicBool,
+    layout: Mutex<GuestLayout>,
 }
 
 #[uniffi::export]
@@ -69,6 +83,12 @@ impl DisplaySession {
             source,
             handle,
             iso_keyboard: AtomicBool::new(false),
+            layout: Mutex::new(
+                bundle
+                    .load()
+                    .map(|c| layout_from(c.keyboard.guest_layout))
+                    .unwrap_or_default(),
+            ),
         }))
     }
 
@@ -86,6 +106,29 @@ impl DisplaySession {
     pub fn send_key(&self, keycode: u16, down: bool) {
         let iso = self.iso_keyboard.load(Ordering::Relaxed);
         let _ = self.source.send_key(keycode, down, iso);
+    }
+
+    /// Disposition clavier de l'invité pour `send_char` (lue de la configuration à l'ouverture).
+    pub fn set_layout(&self, layout: GuestLayoutKind) {
+        let l = match layout {
+            GuestLayoutKind::WindowsFrench => GuestLayout::WindowsFrench,
+        };
+        *self.layout.lock().unwrap_or_else(|e| e.into_inner()) = l;
+    }
+
+    /// Tape un caractère en envoyant la combinaison de touches qui le produit sous la
+    /// disposition de l'invité. `false` : caractère inconnu, rien n'a été envoyé (l'appelant
+    /// replie sur la touche physique).
+    pub fn send_char(&self, ch: String) -> bool {
+        let layout = *self.layout.lock().unwrap_or_else(|e| e.into_inner());
+        let mut chars = ch.chars();
+        let (Some(c), None) = (chars.next(), chars.next()) else {
+            return false;
+        };
+        if std::env::var_os("FV_DEBUG_KEYS").is_some_and(|v| v == "1") {
+            eprintln!("[touches] send_char {c:?} U+{:04X}", c as u32);
+        }
+        self.source.send_char(layout, c).unwrap_or(false)
     }
 
     /// Pointeur absolu en coordonnées framebuffer ; `buttons` : bit 0 gauche, 1 milieu, 2 droit.
@@ -276,6 +319,13 @@ mod tests {
         assert!(unsafe { fv_display_acquire(h, f2.as_mut_ptr()) });
         assert_eq!(unsafe { f2.assume_init_ref() }.dirty_w, 0);
         fv_display_release(h);
+
+        // send_char : connu / inconnu / plusieurs caractères.
+        assert!(session.send_char("é".into()));
+        assert!(session.send_char("@".into()));
+        assert!(!session.send_char("≠".into()));
+        assert!(!session.send_char("ab".into()));
+        assert!(!session.send_char(String::new()));
 
         session.close();
         assert!(session.is_closed());

@@ -119,6 +119,17 @@ final class AppModel {
 
     static let toolsHintText = "Dans Windows, ouvrez le lecteur FV_TOOLS et lancez Installer.cmd."
 
+    /// Change le mode clavier : appliqué tout de suite à l'écran ouvert, puis persisté.
+    func setKeyboardMode(_ name: String, _ mode: KeyboardMode) async {
+        displayModel(for: name).applyKeyboardMode(mode)
+        do {
+            try await service.setKeyboardMode(name, mode)
+        } catch {
+            errorMessage = message(for: error)
+        }
+        await refresh()
+    }
+
     func delete(_ name: String) async {
         await run(name, "Suppression…") { try await service.delete(name) }
     }

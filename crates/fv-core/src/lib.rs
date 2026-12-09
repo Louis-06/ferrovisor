@@ -17,7 +17,7 @@ pub use fv_backend::{doctor, DoctorCheck};
 /// Seuil d'occupation du disque en dessous duquel il est considéré vierge.
 const AUTOKEY_DISK_THRESHOLD: u64 = 1024 * 1024 * 1024;
 pub use fv_backend::StartOptions;
-pub use fv_config::{vms_root, DisplayFrontend, GuestOs};
+pub use fv_config::{vms_root, DisplayFrontend, GuestLayout, GuestOs, KeyboardMode};
 
 /// Erreurs de la façade.
 #[derive(Debug, thiserror::Error)]
@@ -339,6 +339,17 @@ impl Manager {
         self.info(bundle)
     }
 
+    /// Change le mode clavier (pris en compte immédiatement par l'écran, VM en cours ou non).
+    pub fn set_keyboard_mode(&self, name: &str, mode: KeyboardMode) -> Result<VmInfo, CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        let mut config = bundle.load()?;
+        if config.keyboard.mode != mode {
+            config.keyboard.mode = mode;
+            bundle.save(&config)?;
+        }
+        self.info(bundle)
+    }
+
     /// Supprime une VM et son bundle (refusé si elle tourne).
     pub fn delete(&self, name: &str) -> Result<(), CoreError> {
         let bundle = self.existing_bundle(name)?;
@@ -535,6 +546,27 @@ mod tests {
 
         assert!(matches!(
             m.attach_tools("zz", None),
+            Err(CoreError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn mode_clavier_persiste() {
+        let d = tempfile::tempdir().unwrap();
+        let m = manager(d.path());
+        m.create(req("k")).unwrap();
+        assert_eq!(
+            m.get("k").unwrap().config.keyboard.mode,
+            KeyboardMode::Translate
+        );
+        let i = m.set_keyboard_mode("k", KeyboardMode::Physical).unwrap();
+        assert_eq!(i.config.keyboard.mode, KeyboardMode::Physical);
+        assert_eq!(
+            m.get("k").unwrap().config.keyboard.mode,
+            KeyboardMode::Physical
+        );
+        assert!(matches!(
+            m.set_keyboard_mode("zz", KeyboardMode::Translate),
             Err(CoreError::NotFound(_))
         ));
     }

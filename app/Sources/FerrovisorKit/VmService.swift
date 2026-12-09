@@ -37,6 +37,13 @@ public final class VmService: Sendable {
         try await Task.detached { [manager] in try manager.detachTools(name: name) }.value
     }
 
+    /// Change le mode clavier de la VM (persisté).
+    public func setKeyboardMode(_ name: String, _ mode: KeyboardMode) async throws {
+        try await Task.detached { [manager] in
+            try manager.setKeyboardMode(name: name, mode: mode)
+        }.value
+    }
+
     public func delete(_ name: String) async throws {
         try await Task.detached { [manager] in try manager.deleteVm(name: name) }.value
     }

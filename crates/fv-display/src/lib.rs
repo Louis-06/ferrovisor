@@ -3,6 +3,7 @@
 //! Le trait [`DisplaySource`] isole l'app de la provenance de l'image : [`VncSource`] lit le
 //! VNC de QEMU sur un socket Unix ; le futur VMM natif fournira une autre implémentation.
 
+pub mod charmap;
 mod framebuffer;
 pub mod keymap;
 pub mod rfb;
@@ -12,6 +13,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
+pub use charmap::{char_sequence, GuestLayout, Stroke};
 pub use framebuffer::{Frame, FrameData, FrameGuard, Framebuffer, Rect};
 pub use keymap::{mac_keycode_to_keysym, mac_keycode_to_xt, mac_keycode_to_xt_for};
 
@@ -45,6 +47,9 @@ pub trait DisplaySource: Send + Sync {
     fn send_pointer(&self, x: u32, y: u32, buttons: u8) -> Result<(), DisplayError>;
     /// Molette : `dy > 0` vers le haut, `dx > 0` vers la droite (crans entiers).
     fn send_scroll(&self, dx: i32, dy: i32) -> Result<(), DisplayError>;
+    /// Tape `ch` en envoyant la combinaison qui le produit sous la disposition `layout` de
+    /// l'invité. Renvoie `false` (sans rien envoyer) si le caractère est inconnu.
+    fn send_char(&self, layout: GuestLayout, ch: char) -> Result<bool, DisplayError>;
     fn size(&self) -> (u32, u32) {
         self.framebuffer().size()
     }
@@ -118,6 +123,18 @@ impl DisplaySource for VncSource {
         let xt = mac_keycode_to_xt_for(mac_keycode, iso);
         let keysym = mac_keycode_to_keysym(mac_keycode);
         Ok(self.writer.key(down, keysym, xt)?)
+    }
+
+    fn send_char(&self, layout: GuestLayout, ch: char) -> Result<bool, DisplayError> {
+        let Some(seq) = char_sequence(layout, ch) else {
+            return Ok(false);
+        };
+        for stroke in seq {
+            for (xt, down) in stroke.events() {
+                self.writer.key(down, 0, Some(xt))?;
+            }
+        }
+        Ok(true)
     }
 
     fn send_pointer(&self, x: u32, y: u32, buttons: u8) -> Result<(), DisplayError> {

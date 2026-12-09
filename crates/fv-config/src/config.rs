@@ -49,6 +49,35 @@ impl Default for DisplayConfig {
     }
 }
 
+/// Traitement du clavier du Mac.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyboardMode {
+    /// Envoie les touches qui produisent le même caractère sous la disposition de l'invité.
+    #[default]
+    Translate,
+    /// Envoie les positions physiques des touches (jeux, raccourcis).
+    Physical,
+}
+
+/// Disposition clavier de l'invité utilisée en mode « Traduire ».
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GuestLayout {
+    /// Windows « Français (France) » (KBDFR).
+    #[default]
+    WindowsFrench,
+}
+
+/// Configuration du clavier.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyboardConfig {
+    #[serde(default)]
+    pub mode: KeyboardMode,
+    #[serde(default)]
+    pub guest_layout: GuestLayout,
+}
+
 /// Mode réseau.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -79,6 +108,8 @@ pub struct VmConfig {
     pub display: DisplayConfig,
     #[serde(default)]
     pub network: NetworkConfig,
+    #[serde(default)]
+    pub keyboard: KeyboardConfig,
     /// Média « Outils Ferrovisor » attaché (pilotes invité) : pris en compte à chaque démarrage.
     #[serde(default)]
     pub tools_media: bool,
@@ -98,6 +129,7 @@ impl VmConfig {
             install_iso: None,
             display: DisplayConfig::default(),
             network: NetworkConfig::default(),
+            keyboard: KeyboardConfig::default(),
             tools_media: false,
             created_at: Utc::now(),
         }
@@ -228,6 +260,20 @@ mod tests {
         assert_eq!(c.display, DisplayConfig::default());
         assert_eq!(c.os, GuestOs::Linux);
         assert!(!c.tools_media);
+    }
+
+    #[test]
+    fn clavier_par_defaut_et_aller_retour() {
+        let json = r#"{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","name":"x","os":"linux",
+            "cpus":2,"memory_mib":2048,"disk_gib":8,"install_iso":null,
+            "created_at":"2026-01-01T00:00:00Z"}"#;
+        let mut c: VmConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(c.keyboard.mode, KeyboardMode::Translate);
+        assert_eq!(c.keyboard.guest_layout, GuestLayout::WindowsFrench);
+        c.keyboard.mode = KeyboardMode::Physical;
+        let s = serde_json::to_string(&c).unwrap();
+        assert!(s.contains("\"physical\""));
+        assert_eq!(serde_json::from_str::<VmConfig>(&s).unwrap(), c);
     }
 
     #[test]

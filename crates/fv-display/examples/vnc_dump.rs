@@ -3,12 +3,16 @@
 //! Variable optionnelle `VNC_KEYS` (codes macOS hexadécimaux, `+xx` appui seul, `-xx` relâchement
 //! seul) pour taper avant la capture.
 //!
+//! Variable optionnelle `VNC_CHARS` : texte tapé par traduction de caractères vers la
+//! disposition Windows Français (`send_char`), avec trace des séquences sur stdout. Le shell
+//! UEFI étant en disposition US, ne valide que l'envoi, pas la table.
+//!
 //! Usage : `cargo run -p fv-display --example vnc_dump -- <vnc.sock> <sortie.ppm> [attente_ms]`
 
 use std::io::Write;
 use std::time::{Duration, Instant};
 
-use fv_display::{DisplaySource, VncSource};
+use fv_display::{char_sequence, DisplaySource, GuestLayout, VncSource};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -42,6 +46,17 @@ fn main() {
             if up {
                 src.send_key(k, false, false).expect("touche");
             }
+            std::thread::sleep(Duration::from_millis(80));
+        }
+        std::thread::sleep(Duration::from_millis(1000));
+    }
+    if let Ok(text) = std::env::var("VNC_CHARS") {
+        std::thread::sleep(Duration::from_millis(500));
+        for ch in text.chars() {
+            let seq = char_sequence(GuestLayout::WindowsFrench, ch);
+            println!("char {ch:?} -> {seq:?}");
+            let sent = src.send_char(GuestLayout::WindowsFrench, ch).expect("char");
+            println!("  envoyé : {sent}");
             std::thread::sleep(Duration::from_millis(80));
         }
         std::thread::sleep(Duration::from_millis(1000));

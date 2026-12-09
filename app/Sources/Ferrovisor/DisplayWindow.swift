@@ -33,6 +33,8 @@ final class DisplayModel {
 
     let name: String
     var phase: Phase = .waiting(.starting)
+    /// Mode clavier affiché par le menu « Clavier » (la source de vérité est la configuration).
+    var keyboardMode: KeyboardMode = .translate
 
     init(name: String) { self.name = name }
 
@@ -47,7 +49,9 @@ final class DisplayModel {
         while !Task.isCancelled {
             let info: VmInfo?
             switch await lookup() {
-            case .found(let i): info = i
+            case .found(let i):
+                info = i
+                keyboardMode = i.keyboardMode
             case .unavailable: info = nil
             case .missing:
                 phase = .waiting(.notFound)
@@ -64,6 +68,7 @@ final class DisplayModel {
                 {
                     failures = 0
                     wasLive = true
+                    d.keyboardMode = info?.keyboardMode ?? .translate
                     phase = .live(d)
                     while !Task.isCancelled && !d.isClosed {
                         try? await Task.sleep(for: .milliseconds(300))
@@ -91,6 +96,12 @@ final class DisplayModel {
         }
     }
 
+    /// Applique le mode clavier à l'écran ouvert (effet immédiat).
+    func applyKeyboardMode(_ mode: KeyboardMode) {
+        keyboardMode = mode
+        if case .live(let d) = phase { d.keyboardMode = mode }
+    }
+
     func close() {
         if case .live(let d) = phase { d.close() }
     }
@@ -114,6 +125,25 @@ struct DisplayWindow: View {
         }
         .frame(minWidth: 480, minHeight: 320)
         .navigationTitle(name)
+        .toolbar {
+            ToolbarItem {
+                Menu {
+                    Picker(
+                        "Clavier",
+                        selection: Binding(
+                            get: { dm.keyboardMode },
+                            set: { mode in Task { await model.setKeyboardMode(name, mode) } })
+                    ) {
+                        Text("Traduire les caractères (recommandé)").tag(KeyboardMode.translate)
+                        Text("Positions physiques").tag(KeyboardMode.physical)
+                    }
+                    .pickerStyle(.inline)
+                } label: {
+                    Label("Clavier", systemImage: "keyboard")
+                }
+                .help("Clavier : traduction des caractères Mac vers la disposition de Windows")
+            }
+        }
         .task {
             let service = model.service
             await dm.run {

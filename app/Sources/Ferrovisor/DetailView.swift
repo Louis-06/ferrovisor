@@ -64,6 +64,10 @@ struct DetailView: View {
             row("Mémoire", "\(vm.memoryMib / 1024) Gio (\(vm.memoryMib) Mio)")
             row("Disque", "\(vm.diskGib) Gio")
             row("Écran", hasAppDisplay ? "Fenêtre Ferrovisor" : "Fenêtre QEMU")
+            row(
+                "Clavier",
+                vm.keyboardMode == .translate
+                    ? "Traduction des caractères (Windows Français)" : "Positions physiques")
             row("ISO attachée", vm.installIso.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "Aucune")
             row("Outils Ferrovisor", vm.toolsAttached ? "Média attaché (lecteur FV_TOOLS)" : "Non attaché")
             row("Identifiant", vm.id)

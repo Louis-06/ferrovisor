@@ -139,6 +139,13 @@ fn print_vm(v: &VmInfo) {
             DisplayFrontend::QemuWindow => "fenêtre QEMU",
         }
     );
+    println!(
+        "Clavier  : {}",
+        match c.keyboard.mode {
+            fv_core::KeyboardMode::Translate => "traduction des caractères (Windows Français)",
+            fv_core::KeyboardMode::Physical => "positions physiques",
+        }
+    );
     if let Some(iso) = &c.install_iso {
         println!("ISO      : {}", iso.display());
     }

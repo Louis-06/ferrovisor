@@ -4,11 +4,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use fv_backend::{BackendError, VmState as CoreState};
-use fv_config::{ConfigError, DisplayFrontend as CoreFrontend, GuestOs, HostInfo};
+use fv_config::{
+    ConfigError, DisplayFrontend as CoreFrontend, GuestOs, HostInfo, KeyboardMode as CoreKeyboard,
+};
 use fv_core::{CoreError, CreateRequest, Manager, VmInfo as CoreInfo};
 
 mod display;
-pub use display::{DisplaySession, DisplaySize};
+pub use display::{DisplaySession, DisplaySize, GuestLayoutKind};
 
 uniffi::setup_scaffolding!();
 
@@ -58,6 +60,33 @@ impl From<CoreFrontend> for DisplayFrontend {
     }
 }
 
+/// Traitement du clavier du Mac.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum KeyboardMode {
+    /// Traduit les caractères vers la disposition de l'invité.
+    Translate,
+    /// Envoie les positions physiques des touches.
+    Physical,
+}
+
+impl From<CoreKeyboard> for KeyboardMode {
+    fn from(m: CoreKeyboard) -> Self {
+        match m {
+            CoreKeyboard::Translate => Self::Translate,
+            CoreKeyboard::Physical => Self::Physical,
+        }
+    }
+}
+
+impl From<KeyboardMode> for CoreKeyboard {
+    fn from(m: KeyboardMode) -> Self {
+        match m {
+            KeyboardMode::Translate => Self::Translate,
+            KeyboardMode::Physical => Self::Physical,
+        }
+    }
+}
+
 /// Description d'une VM.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct VmInfo {
@@ -71,6 +100,7 @@ pub struct VmInfo {
     pub display_frontend: DisplayFrontend,
     /// Média « Outils Ferrovisor » attaché (lecteur FV_TOOLS dans l'invité).
     pub tools_attached: bool,
+    pub keyboard_mode: KeyboardMode,
     pub state: VmState,
 }
 
@@ -90,6 +120,7 @@ impl From<CoreInfo> for VmInfo {
             install_iso: c.install_iso.map(|p| p.to_string_lossy().into_owned()),
             display_frontend: c.display.frontend.into(),
             tools_attached: c.tools_media,
+            keyboard_mode: c.keyboard.mode.into(),
             state: v.state.into(),
         }
     }
@@ -243,6 +274,13 @@ impl FvManager {
         Ok(())
     }
 
+    /// Change le mode clavier de la VM (persisté ; effet immédiat sur l'écran ouvert si l'app
+    /// relit le mode).
+    pub fn set_keyboard_mode(&self, name: String, mode: KeyboardMode) -> Result<(), FvError> {
+        self.manager.set_keyboard_mode(&name, mode.into())?;
+        Ok(())
+    }
+
     pub fn delete_vm(&self, name: String) -> Result<(), FvError> {
         Ok(self.manager.delete(&name)?)
     }
@@ -289,6 +327,18 @@ mod tests {
     #[test]
     fn version_non_vide() {
         assert!(!version().is_empty());
+    }
+
+    #[test]
+    fn mode_clavier() {
+        assert_eq!(
+            KeyboardMode::from(CoreKeyboard::Physical),
+            KeyboardMode::Physical
+        );
+        assert_eq!(
+            CoreKeyboard::from(KeyboardMode::Translate),
+            CoreKeyboard::Translate
+        );
     }
 
     #[test]

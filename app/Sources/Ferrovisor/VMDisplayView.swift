@@ -24,6 +24,10 @@ final class DisplayNSView: NSView {
 
     private var frameSize = (width: 0, height: 0)
     private var pressedKeys = Set<UInt16>()
+    /// Touches consommées par le mode Traduire (caractère envoyé, touche morte en attente) :
+    /// leur relâchement ne produit rien côté invité.
+    private var translatedKeys = Set<UInt16>()
+    private var translating: Bool { display.keyboardMode == .translate }
     private var buttons: UInt8 = 0
     private var scrollAccumulator = (x: 0.0, y: 0.0)
     private var captured: Bool { window?.firstResponder === self }
@@ -164,7 +168,7 @@ final class DisplayNSView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func becomeFirstResponder() -> Bool {
-        syncModifiers(NSEvent.modifierFlags)
+        syncModifiers(NSEvent.modifierFlags, pressMissing: !translating)
         updateSubtitle(captured: true)
         window?.invalidateCursorRects(for: self)
         return true
@@ -192,6 +196,7 @@ final class DisplayNSView: NSView {
     private func releaseAllKeys() {
         for k in pressedKeys { display.sendKey(k, down: false) }
         pressedKeys.removeAll()
+        translatedKeys.removeAll()
         if buttons != 0 {
             buttons = 0
         }
@@ -210,35 +215,97 @@ final class DisplayNSView: NSView {
         FileHandle.standardError.write(Data(line.utf8))
     }
 
+    /// `FV_DEBUG_KEYS=1` : décision prise (traduit / positionnel / touche morte en attente).
+    private func traceDecision(_ text: String) {
+        guard Self.debugKeys else { return }
+        FileHandle.standardError.write(Data("[touches]   -> \(text)\n".utf8))
+    }
+
     override func keyDown(with event: NSEvent) {
         traceKey("down", event)
+        let code = event.keyCode
+        if translating {
+            switch KeyTranslation.decide(
+                keyCode: code, characters: event.characters, flags: Self.modifierSet(event.modifierFlags))
+            {
+            case .waitDead:
+                traceDecision("touche morte en attente")
+                translatedKeys.insert(code)
+                return
+            case .characters(let text):
+                // Une répétition renvoie la séquence : l'invité ne peut pas répéter une touche
+                // qu'on relâche aussitôt.
+                releaseGuestShiftOption()
+                var sent = 0
+                // Forme composée (NFC) : l'invité attend « é », pas « e » + accent combinant.
+                for scalar in text.precomposedStringWithCanonicalMapping.unicodeScalars
+                where display.sendChar(String(scalar)) {
+                    sent += 1
+                }
+                if sent > 0 {
+                    traceDecision("traduit \(text.debugDescription)")
+                    translatedKeys.insert(code)
+                    return
+                }
+                traceDecision("caractère inconnu \(text.debugDescription) : repli positionnel")
+            case .positional:
+                traceDecision("positionnel")
+            }
+        }
         guard !event.isARepeat else { return }  // la répétition est gérée par l'invité
         syncModifiers(event.modifierFlags)
-        press(event.keyCode)
+        press(code)
     }
 
     override func keyUp(with event: NSEvent) {
         traceKey("up", event)
-        syncModifiers(event.modifierFlags)
+        // Touche traduite : l'appui et le relâchement ont déjà été envoyés.
+        if translatedKeys.remove(event.keyCode) != nil { return }
+        syncModifiers(event.modifierFlags, pressMissing: !translating)
         release(event.keyCode)
     }
 
-    /// Réconcilie les modificateurs de l'invité avec ceux de l'événement : un `flagsChanged`
-    /// peut manquer (Maj tenue avant la prise du focus, frappes synthétiques).
-    private func syncModifiers(_ flags: NSEvent.ModifierFlags) {
+    /// Maj et Option enfoncés côté invité par une frappe positionnelle : à relâcher avant un
+    /// caractère traduit, qui porte lui-même ses modificateurs. Ils seront réappuyés par
+    /// `syncModifiers` avant la prochaine frappe positionnelle.
+    private func releaseGuestShiftOption() {
+        for code: UInt16 in [0x38, 0x3C, 0x3A, 0x3D] where pressedKeys.contains(code) {
+            release(code)
+        }
+    }
+
+    private static func modifierSet(_ flags: NSEvent.ModifierFlags) -> ModifierSet {
         var set: ModifierSet = []
         if flags.contains(.shift) { set.insert(.shift) }
         if flags.contains(.control) { set.insert(.control) }
         if flags.contains(.option) { set.insert(.option) }
         if flags.contains(.command) { set.insert(.command) }
-        for e in ModifierSync.reconcile(flags: set, pressed: pressedKeys) {
-            if e.down { press(e.code) } else { release(e.code) }
+        return set
+    }
+
+    /// Réconcilie les modificateurs de l'invité avec ceux de l'événement : un `flagsChanged`
+    /// peut manquer (Maj tenue avant la prise du focus, frappes synthétiques).
+    /// `pressMissing: false` : ne fait que relâcher (mode Traduire : Maj/Option ne sont appuyés
+    /// que juste avant une frappe positionnelle).
+    private func syncModifiers(_ flags: NSEvent.ModifierFlags, pressMissing: Bool = true) {
+        for e in ModifierSync.reconcile(flags: Self.modifierSet(flags), pressed: pressedKeys) {
+            if e.down {
+                if pressMissing { press(e.code) }
+            } else {
+                release(e.code)
+            }
         }
     }
 
     /// Raccourcis ⌘ et autres équivalents de menu : tout va à l'invité quand la vue a le focus.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard captured, event.type == .keyDown else { return false }
+        // Mode Traduire : seuls ⌘ et Ctrl sont des raccourcis ; le reste passe par `keyDown`.
+        if translating, !event.modifierFlags.contains(.command),
+            !event.modifierFlags.contains(.control)
+        {
+            return false
+        }
         if !event.isARepeat {
             syncModifiers(event.modifierFlags)
             // macOS n'envoie pas de keyUp pour les combinaisons ⌘ : on relâche tout de suite.
@@ -269,7 +336,11 @@ final class DisplayNSView: NSView {
     override func flagsChanged(with event: NSEvent) {
         traceKey("flags", event)
         let code = event.keyCode
-        if code == 0x39 {  // Verr. maj. : bascule, on envoie un appui bref
+        if translating && (code == 0x39 || [0x38, 0x3C, 0x3A, 0x3D].contains(code)) {
+            // Mode Traduire : Verr. maj. n'est pas transmis (les majuscules sont envoyées avec
+            // Maj explicite) ; Maj/Option ne sont qu'enregistrés localement, sauf relâchement.
+            if code != 0x39 { syncModifiers(event.modifierFlags, pressMissing: false) }
+        } else if code == 0x39 {  // Verr. maj. : bascule, on envoie un appui bref
             display.sendKey(code, down: true)
             display.sendKey(code, down: false)
         } else if let mask = Self.deviceMasks[code] {
