@@ -28,7 +28,7 @@ pub struct FrameSize {
 }
 
 /// Taille réellement demandée au serveur pour `(width, height)` : largeur arrondie à un
-/// multiple de 8, bornée à [640×480, 5120×2880].
+/// multiple de 8, réduite au-delà de 3840×2400 pixels de surface, bornée à [640×480, 5120×2880].
 #[uniffi::export]
 pub fn clamp_display_size(width: u32, height: u32) -> DisplaySize {
     let (width, height) = fv_display::clamp_desktop_size(width, height);

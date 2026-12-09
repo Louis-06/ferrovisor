@@ -94,7 +94,7 @@ public final class VMDisplay: @unchecked Sendable {
 }
 
 /// Taille réellement demandée au serveur pour `size` : largeur arrondie à un multiple de 8,
-/// bornée à [640×480, 5120×2880] (même règle que le cœur Rust).
+/// réduite au-delà de 3840×2400 pixels de surface, bornée à [640×480, 5120×2880] (même règle que le cœur Rust).
 public func clampedDisplaySize(_ size: PixelSize) -> PixelSize {
     let s = clampDisplaySize(
         width: UInt32(clamping: max(0, size.width)), height: UInt32(clamping: max(0, size.height)))

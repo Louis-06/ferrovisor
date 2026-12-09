@@ -145,12 +145,13 @@ pub fn build_qemu_args_with_share(
         // sur les pages de 16 Kio et QEMU échoue avec HV_BAD_ARGUMENT au démarrage.
         "tpm-tis-device,tpmdev=tpm0,ppi=off",
     ]);
-    // Windows 11 : virtio-gpu (pilote viogpudo, 1280x800 par défaut, résolution changeable par
-    // l'agent) ; autres invités : ramfb.
+    // Windows 11 : virtio-gpu (pilote viogpudo) ; autres invités : ramfb. La taille de démarrage
+    // 3840x2400 fixe la mémoire d'écran du pilote (~37 Mio) et donc la plus grande résolution
+    // acceptable ensuite (Retina compris) ; l'app redimensionne dès la connexion de l'écran.
     push(&[
         "-device",
         if config.os == GuestOs::Windows11Arm {
-            "virtio-gpu-pci,xres=1280,yres=800"
+            "virtio-gpu-pci,xres=3840,yres=2400"
         } else {
             "ramfb"
         },
@@ -987,7 +988,7 @@ mod tests {
         assert!(p.contains(&("-pidfile", "/v/win11.fvm/run/qemu.pid")));
         assert!(!a.iter().any(|s| s.contains("cd0")));
         // Windows 11 : virtio-gpu à la place de ramfb.
-        assert!(p.contains(&("-device", "virtio-gpu-pci,xres=1280,yres=800")));
+        assert!(p.contains(&("-device", "virtio-gpu-pci,xres=3840,yres=2400")));
         assert!(!a.iter().any(|s| s == "ramfb"));
     }
 

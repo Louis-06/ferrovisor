@@ -25,9 +25,22 @@ pub const ENC_QEMU_LED_STATE: i32 = -261;
 pub const MIN_DESKTOP: (u32, u32) = (640, 480);
 pub const MAX_DESKTOP: (u32, u32) = (5120, 2880);
 
-/// Taille effectivement demandée pour `(w, h)` : largeur arrondie vers le bas à un multiple de
-/// 8, puis les deux côtés bornés à [640×480, 5120×2880].
+/// Surface maximale (pixels) : celle de la taille de démarrage de virtio-gpu (3840×2400). Le
+/// pilote Windows viogpudo dimensionne sa mémoire d'écran au démarrage et refuse ensuite tout
+/// mode plus grand (voir docs/phase-2c.md, « Diagnostic »).
+pub const MAX_DESKTOP_PIXELS: u64 = 3840 * 2400;
+
+/// Taille effectivement demandée pour `(w, h)` : réduite (proportions gardées) si elle dépasse
+/// [`MAX_DESKTOP_PIXELS`], largeur arrondie vers le bas à un multiple de 8, puis les deux côtés
+/// bornés à [640×480, 5120×2880].
 pub fn clamp_desktop_size(w: u32, h: u32) -> (u32, u32) {
+    let (mut w, mut h) = (w, h);
+    let area = u64::from(w) * u64::from(h);
+    if area > MAX_DESKTOP_PIXELS {
+        let k = (MAX_DESKTOP_PIXELS as f64 / area as f64).sqrt();
+        w = (f64::from(w) * k).floor() as u32;
+        h = (f64::from(h) * k).floor() as u32;
+    }
     let w = (w / 8 * 8).clamp(MIN_DESKTOP.0, MAX_DESKTOP.0);
     let h = h.clamp(MIN_DESKTOP.1, MAX_DESKTOP.1);
     (w, h)
@@ -419,8 +432,13 @@ mod tests {
         assert_eq!(clamp_desktop_size(1288, 600), (1288, 600));
         assert_eq!(clamp_desktop_size(100, 100), (640, 480));
         assert_eq!(clamp_desktop_size(639, 479), (640, 480));
-        assert_eq!(clamp_desktop_size(9999, 9999), (5120, 2880));
-        assert_eq!(clamp_desktop_size(5127, 2880), (5120, 2880));
+        assert_eq!(clamp_desktop_size(3024, 1794), (3024, 1794));
+        assert_eq!(clamp_desktop_size(3840, 2400), (3840, 2400));
+        let (w, h) = clamp_desktop_size(5120, 2880);
+        assert!(u64::from(w) * u64::from(h) <= MAX_DESKTOP_PIXELS);
+        assert_eq!((w, h), (4040, 2276));
+        let (w, h) = clamp_desktop_size(9999, 9999);
+        assert!(u64::from(w) * u64::from(h) <= MAX_DESKTOP_PIXELS && w % 8 == 0);
         assert_eq!(clamp_desktop_size(0, 0), (640, 480));
     }
 
