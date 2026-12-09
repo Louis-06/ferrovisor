@@ -27,6 +27,14 @@ pub enum BackendError {
     Unsupported(String),
     #[error("erreur QMP : {0}")]
     Qmp(String),
+    #[error("empreinte SHA-256 inattendue pour {path} : obtenu {actual}, attendu {expected}")]
+    ChecksumMismatch {
+        path: PathBuf,
+        expected: String,
+        actual: String,
+    },
+    #[error("média des outils : {0}")]
+    ToolsMedia(String),
     #[error("chemin de socket trop long ({len} octets, maximum {max}) : {path}")]
     SocketPathTooLong {
         path: PathBuf,

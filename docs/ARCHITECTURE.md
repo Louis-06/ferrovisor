@@ -36,9 +36,12 @@ config.json     configuration (fv-config)
 disk.qcow2      disque système (qcow2 en phase 0, format maison plus tard)
 efi-vars.fd     variables UEFI (copie du gabarit EDK2, 64 Mio)
 tpm/            état du TPM 2.0 émulé (swtpm)
-run/            sockets et PID à l'exécution (qmp.sock, tpm.sock, vnc.sock, *.pid)
+run/            sockets et PID à l'exécution (qmp.sock, tpm.sock, vnc.sock, agent.sock, *.pid)
 logs/           journaux QEMU / swtpm
 ```
+
+Hors des bundles, `~/Library/Application Support/Ferrovisor/` (ou `$FV_HOME`) contient aussi
+`cache/` (ISO virtio-win téléchargée) et `tools/` (média « Outils Ferrovisor » généré).
 
 ## Roadmap
 

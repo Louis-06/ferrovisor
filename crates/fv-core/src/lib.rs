@@ -1,7 +1,7 @@
 //! Façade haut niveau : créer, lister, démarrer, arrêter, supprimer des VM.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use fv_backend::{Backend, BackendError, QemuBackend, RunningVm, VmState};
@@ -10,6 +10,8 @@ use serde::Serialize;
 use tracing::{info, warn};
 
 use fv_backend::remove_unattend;
+use fv_backend::tools_media;
+pub use fv_backend::tools_media::ToolsMediaStatus;
 pub use fv_backend::{doctor, DoctorCheck};
 
 /// Seuil d'occupation du disque en dessous duquel il est considéré vierge.
@@ -273,6 +275,70 @@ impl Manager {
         self.info(bundle)
     }
 
+    /// Dossier de données (parent de `VMs/`) : `cache/` et `tools/` y résident.
+    fn data_root(&self) -> PathBuf {
+        self.root
+            .parent()
+            .map_or_else(|| PathBuf::from("."), PathBuf::from)
+    }
+
+    /// État du cache virtio-win et du média des outils.
+    pub fn tools_status(&self) -> ToolsMediaStatus {
+        let root = self.data_root();
+        tools_media::status(&root.join("cache"), &root.join("tools"))
+    }
+
+    /// Met l'ISO virtio-win en cache (copie depuis `from` ou téléchargement) ; renvoie son chemin.
+    pub fn fetch_tools(&self, from: Option<&Path>) -> Result<PathBuf, CoreError> {
+        Ok(tools_media::fetch_virtio_win(
+            &self.data_root().join("cache"),
+            from,
+        )?)
+    }
+
+    /// Attache le média « Outils Ferrovisor » : récupère virtio-win si besoin, construit l'ISO,
+    /// puis la branche à chaud si la VM tourne (sinon, simple configuration pour le prochain
+    /// démarrage). Bloquant (le premier téléchargement pèse ~880 Mo).
+    pub fn attach_tools(
+        &self,
+        name: &str,
+        virtio_from: Option<PathBuf>,
+    ) -> Result<VmInfo, CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        let mut config = bundle.load()?;
+        if config.os != GuestOs::Windows11Arm {
+            return Err(BackendError::Unsupported(
+                "le média des outils ne concerne que Windows 11 ARM".into(),
+            )
+            .into());
+        }
+        let iso = self
+            .backend
+            .prepare_tools_media(&self.data_root(), virtio_from.as_deref())?;
+        if self.backend.status(&bundle) == VmState::Running {
+            self.backend.hotplug_tools_media(&bundle, &iso)?;
+        }
+        if !config.tools_media {
+            config.tools_media = true;
+            bundle.save(&config)?;
+        }
+        self.info(bundle)
+    }
+
+    /// Retire le média des outils (à chaud si la VM tourne) et l'oublie dans la configuration.
+    pub fn detach_tools(&self, name: &str) -> Result<VmInfo, CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        let mut config = bundle.load()?;
+        if self.backend.status(&bundle) == VmState::Running {
+            self.backend.hotunplug_tools_media(&bundle)?;
+        }
+        if config.tools_media {
+            config.tools_media = false;
+            bundle.save(&config)?;
+        }
+        self.info(bundle)
+    }
+
     /// Supprime une VM et son bundle (refusé si elle tourne).
     pub fn delete(&self, name: &str) -> Result<(), CoreError> {
         let bundle = self.existing_bundle(name)?;
@@ -303,6 +369,8 @@ mod tests {
     #[derive(Clone, Default)]
     struct Fake {
         running: Arc<Mutex<bool>>,
+        /// Journal des appels de branchement à chaud.
+        hot: Arc<Mutex<Vec<String>>>,
     }
 
     impl Backend for Fake {
@@ -329,6 +397,24 @@ mod tests {
         }
         fn dry_run(&self, _: &VmBundle, _: &StartOptions) -> Result<Vec<String>, BackendError> {
             Ok(vec!["fake".into()])
+        }
+        fn prepare_tools_media(
+            &self,
+            data_root: &Path,
+            from: Option<&Path>,
+        ) -> Result<PathBuf, BackendError> {
+            Ok(data_root.join(format!("fake-tools-{}.iso", from.is_some())))
+        }
+        fn hotplug_tools_media(&self, _: &VmBundle, iso: &Path) -> Result<(), BackendError> {
+            self.hot
+                .lock()
+                .unwrap()
+                .push(format!("plug {}", iso.display()));
+            Ok(())
+        }
+        fn hotunplug_tools_media(&self, _: &VmBundle) -> Result<(), BackendError> {
+            self.hot.lock().unwrap().push("unplug".into());
+            Ok(())
         }
     }
 
@@ -419,6 +505,53 @@ mod tests {
         assert!(!b.unattend_iso().exists());
         assert!(m.get("w").unwrap().config.install_iso.is_none());
         assert!(!m.needs_autokey("w").unwrap());
+    }
+
+    #[test]
+    fn outils_a_froid_puis_a_chaud() {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        let m = Manager::with_backend(d.path().join("VMs"), Box::new(fake.clone()));
+        m.create(req("w")).unwrap();
+        assert!(!m.get("w").unwrap().config.tools_media);
+
+        // VM arrêtée : configuration seulement.
+        let i = m.attach_tools("w", Some(PathBuf::from("/x.iso"))).unwrap();
+        assert!(i.config.tools_media);
+        assert!(fake.hot.lock().unwrap().is_empty());
+        m.detach_tools("w").unwrap();
+        assert!(!m.get("w").unwrap().config.tools_media);
+
+        // VM en cours : branchement et débranchement à chaud.
+        m.start("w").unwrap();
+        m.attach_tools("w", None).unwrap();
+        assert!(m.get("w").unwrap().config.tools_media);
+        m.detach_tools("w").unwrap();
+        assert!(!m.get("w").unwrap().config.tools_media);
+        let hot = fake.hot.lock().unwrap().clone();
+        assert_eq!(hot.len(), 2);
+        assert!(hot[0].starts_with("plug ") && hot[0].contains("fake-tools-false.iso"));
+        assert_eq!(hot[1], "unplug");
+
+        assert!(matches!(
+            m.attach_tools("zz", None),
+            Err(CoreError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn outils_refuses_hors_windows() {
+        let d = tempfile::tempdir().unwrap();
+        let m = manager(d.path());
+        let info = m.create(req("l")).unwrap();
+        let b = VmBundle::at(&info.path);
+        let mut c = b.load().unwrap();
+        c.os = GuestOs::Linux;
+        b.save(&c).unwrap();
+        assert!(matches!(
+            m.attach_tools("l", None),
+            Err(CoreError::Backend(BackendError::Unsupported(_)))
+        ));
     }
 
     #[test]

@@ -83,8 +83,34 @@ enum Command {
         #[arg(long, short = 'y')]
         yes: bool,
     },
+    /// Média « Outils Ferrovisor » : pilotes invité (virtio) et script d'installation
+    Tools {
+        #[command(subcommand)]
+        command: ToolsCommand,
+    },
     /// Vérifie que les outils nécessaires sont installés
     Doctor,
+}
+
+#[derive(Subcommand)]
+enum ToolsCommand {
+    /// Met l'ISO virtio-win en cache (téléchargement ~880 Mo, ou copie avec --from)
+    Fetch {
+        /// ISO virtio-win locale (SHA-256 vérifié) à utiliser au lieu de télécharger
+        #[arg(long)]
+        from: Option<PathBuf>,
+    },
+    /// Attache le média des outils à une VM (à chaud si elle tourne)
+    Attach {
+        vm: String,
+        /// ISO virtio-win locale à utiliser au lieu de télécharger
+        #[arg(long)]
+        from: Option<PathBuf>,
+    },
+    /// Retire le média des outils d'une VM (à chaud si elle tourne)
+    Detach { vm: String },
+    /// Affiche l'état du cache et du média
+    Status,
 }
 
 fn vm_json(v: &VmInfo) -> serde_json::Value {
@@ -115,6 +141,9 @@ fn print_vm(v: &VmInfo) {
     );
     if let Some(iso) = &c.install_iso {
         println!("ISO      : {}", iso.display());
+    }
+    if c.tools_media {
+        println!("Outils   : média « Outils Ferrovisor » attaché (lecteur FV_TOOLS)");
     }
     println!("Bundle   : {}", v.path.display());
 }
@@ -288,6 +317,72 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 println!("VM « {name} » supprimée.");
             }
         }
+        Command::Tools { command } => match command {
+            ToolsCommand::Fetch { from } => {
+                let iso = manager.fetch_tools(from.as_deref())?;
+                if json_out {
+                    print_json(&json!({ "virtio_win_iso": iso }));
+                } else {
+                    println!("ISO virtio-win en cache : {}", iso.display());
+                }
+            }
+            ToolsCommand::Attach { vm, from } => {
+                if !json_out {
+                    eprintln!("Préparation du média (le premier téléchargement pèse ~880 Mo)...");
+                }
+                let info = manager.attach_tools(&vm, from)?;
+                if json_out {
+                    print_json(&vm_json(&info));
+                } else {
+                    let how = if info.state == fv_backend::VmState::Running {
+                        "branché à chaud"
+                    } else {
+                        "pris en compte au prochain démarrage"
+                    };
+                    println!("Média des outils attaché à « {vm} » ({how}).");
+                    println!("Dans Windows, ouvrez le lecteur FV_TOOLS et lancez Installer.cmd.");
+                }
+            }
+            ToolsCommand::Detach { vm } => {
+                let info = manager.detach_tools(&vm)?;
+                if json_out {
+                    print_json(&vm_json(&info));
+                } else {
+                    println!("Média des outils retiré de « {vm} ».");
+                }
+            }
+            ToolsCommand::Status => {
+                let st = manager.tools_status();
+                let attached: Vec<String> = manager
+                    .list()?
+                    .into_iter()
+                    .filter(|v| v.config.tools_media)
+                    .map(|v| v.config.name)
+                    .collect();
+                if json_out {
+                    print_json(&json!({ "status": st, "attached_to": attached }));
+                } else {
+                    let yn = |b: bool| if b { "oui" } else { "non" };
+                    println!(
+                        "virtio-win {} en cache : {} ({})",
+                        st.virtio_win_version,
+                        yn(st.virtio_win_cached),
+                        st.virtio_win_iso.display()
+                    );
+                    println!(
+                        "Média des outils construit : {} ({}, générateur v{})",
+                        yn(st.tools_iso_built),
+                        st.tools_iso.display(),
+                        st.generator_version
+                    );
+                    if attached.is_empty() {
+                        println!("Attaché à : aucune VM");
+                    } else {
+                        println!("Attaché à : {}", attached.join(", "));
+                    }
+                }
+            }
+        },
         Command::Doctor => {
             let checks = fv_core::doctor();
             let all_ok = checks.iter().all(|c| c.ok);

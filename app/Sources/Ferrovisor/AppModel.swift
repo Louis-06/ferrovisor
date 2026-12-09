@@ -9,6 +9,8 @@ final class AppModel {
     var selection: String?
     /// Opérations en cours, par nom de VM (texte affiché avec l'indicateur de progression).
     var pending: [String: String] = [:]
+    /// Message d'aide affiché après l'attache du média des outils, par nom de VM.
+    var toolsHint: [String: String] = [:]
     var errorMessage: String?
     var toolChecks: [ToolCheck] = []
     var showNewVM = false
@@ -93,6 +95,29 @@ final class AppModel {
     func eject(_ name: String) async {
         await run(name, "Éjection de l'ISO…") { try await service.eject(name) }
     }
+
+    /// Attache le média des outils ; renvoie `true` si réussi. Le premier appel télécharge
+    /// ~880 Mo (virtio-win), d'où le libellé détaillé.
+    @discardableResult
+    func attachTools(_ name: String) async -> Bool {
+        var ok = false
+        await run(
+            name,
+            "Préparation du média des outils… (le premier téléchargement pèse ~880 Mo)"
+        ) {
+            try await service.attachTools(name)
+            ok = true
+        }
+        if ok { toolsHint[name] = Self.toolsHintText }
+        return ok
+    }
+
+    func detachTools(_ name: String) async {
+        toolsHint[name] = nil
+        await run(name, "Retrait du média des outils…") { try await service.detachTools(name) }
+    }
+
+    static let toolsHintText = "Dans Windows, ouvrez le lecteur FV_TOOLS et lancez Installer.cmd."
 
     func delete(_ name: String) async {
         await run(name, "Suppression…") { try await service.delete(name) }

@@ -6,21 +6,26 @@ use crate::{validate_name, ConfigError, VmConfig};
 /// Extension d'un bundle de VM.
 pub const BUNDLE_EXTENSION: &str = "fvm";
 
-/// Dossier racine des VM : `~/Library/Application Support/Ferrovisor/VMs`,
-/// ou `$FV_HOME/VMs` si `FV_HOME` est défini.
-pub fn vms_root() -> PathBuf {
-    vms_root_from(
+/// Dossier de données : `~/Library/Application Support/Ferrovisor`, ou `$FV_HOME` s'il est défini.
+/// Contient `VMs/`, `cache/` (ISO téléchargées) et `tools/` (média des outils invité).
+pub fn data_root() -> PathBuf {
+    data_root_from(
         std::env::var_os("FV_HOME").map(PathBuf::from),
         std::env::var_os("HOME").map(PathBuf::from),
     )
 }
 
-fn vms_root_from(fv_home: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
+/// Dossier racine des VM : `<data_root>/VMs`.
+pub fn vms_root() -> PathBuf {
+    data_root().join("VMs")
+}
+
+fn data_root_from(fv_home: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
     if let Some(dir) = fv_home.filter(|p| !p.as_os_str().is_empty()) {
-        return dir.join("VMs");
+        return dir;
     }
     home.unwrap_or_else(|| PathBuf::from("."))
-        .join("Library/Application Support/Ferrovisor/VMs")
+        .join("Library/Application Support/Ferrovisor")
 }
 
 /// Chemins d'un bundle `<nom>.fvm` (voir docs/ARCHITECTURE.md).
@@ -78,6 +83,10 @@ impl VmBundle {
     }
     pub fn vnc_socket(&self) -> PathBuf {
         self.run_dir().join("vnc.sock")
+    }
+    /// Canal virtio-série du futur agent invité.
+    pub fn agent_socket(&self) -> PathBuf {
+        self.run_dir().join("agent.sock")
     }
     pub fn tpm_socket(&self) -> PathBuf {
         self.run_dir().join("tpm.sock")
@@ -150,16 +159,16 @@ mod tests {
 
     #[test]
     fn racine_par_defaut_et_surcharge() {
-        let def = vms_root_from(None, Some(PathBuf::from("/Users/x")));
+        let def = data_root_from(None, Some(PathBuf::from("/Users/x"))).join("VMs");
         assert_eq!(
             def,
             PathBuf::from("/Users/x/Library/Application Support/Ferrovisor/VMs")
         );
-        let over = vms_root_from(
+        let over = data_root_from(
             Some(PathBuf::from("/tmp/fv")),
             Some(PathBuf::from("/Users/x")),
         );
-        assert_eq!(over, PathBuf::from("/tmp/fv/VMs"));
+        assert_eq!(over, PathBuf::from("/tmp/fv"));
     }
 
     #[test]
@@ -171,6 +180,7 @@ mod tests {
         assert_eq!(b.qmp_socket(), Path::new("/r/win 11.fvm/run/qmp.sock"));
         assert_eq!(b.tpm_socket(), Path::new("/r/win 11.fvm/run/tpm.sock"));
         assert_eq!(b.vnc_socket(), Path::new("/r/win 11.fvm/run/vnc.sock"));
+        assert_eq!(b.agent_socket(), Path::new("/r/win 11.fvm/run/agent.sock"));
         assert_eq!(b.qemu_log(), Path::new("/r/win 11.fvm/logs/qemu.log"));
     }
 

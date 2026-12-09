@@ -27,6 +27,16 @@ public final class VmService: Sendable {
         try await Task.detached { [manager] in try manager.ejectIso(name: name) }.value
     }
 
+    /// Attache le média « Outils Ferrovisor » (à chaud si la VM tourne). Bloquant côté Rust : le
+    /// premier appel télécharge ~880 Mo de pilotes virtio-win.
+    public func attachTools(_ name: String) async throws {
+        try await Task.detached { [manager] in try manager.attachTools(name: name) }.value
+    }
+
+    public func detachTools(_ name: String) async throws {
+        try await Task.detached { [manager] in try manager.detachTools(name: name) }.value
+    }
+
     public func delete(_ name: String) async throws {
         try await Task.detached { [manager] in try manager.deleteVm(name: name) }.value
     }

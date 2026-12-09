@@ -5,7 +5,7 @@ mod config;
 mod error;
 mod host;
 
-pub use bundle::{vms_root, VmBundle, BUNDLE_EXTENSION};
+pub use bundle::{data_root, vms_root, VmBundle, BUNDLE_EXTENSION};
 pub use config::{
     validate_name, DisplayConfig, DisplayFrontend, GuestOs, NetworkConfig, NetworkMode, VmConfig,
     DEFAULT_CPUS, DEFAULT_DISK_GIB, DEFAULT_MEMORY_MIB,

@@ -6,13 +6,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use fv_config::{DisplayFrontend, VmBundle, VmConfig};
+use fv_config::{DisplayFrontend, GuestOs, VmBundle, VmConfig};
 use tracing::{debug, info, warn};
 
 use crate::process::{pid_alive, read_pid, signal, spawn_detached, tail, wait_gone};
 use crate::tools::{ResolvedTools, Tools};
 use crate::{
-    qmp_execute, qmp_execute_with, Backend, BackendError, RunningVm, StartOptions, VmState,
+    qmp::QmpClient, qmp_execute, qmp_execute_with, Backend, BackendError, RunningVm, StartOptions,
+    VmState,
 };
 
 /// Longueur maximale d'un chemin de socket Unix sur macOS (sun_path = 104 octets, NUL inclus).
@@ -21,6 +22,13 @@ const SWTPM_SOCKET_TIMEOUT: Duration = Duration::from_secs(5);
 const QEMU_START_TIMEOUT: Duration = Duration::from_secs(10);
 /// Âge minimal de `swtpm.pid` avant de considérer un swtpm sans QEMU comme orphelin.
 const ORPHAN_SWTPM_MIN_AGE: Duration = Duration::from_secs(30);
+/// Noeud bloc et périphérique USB du média des outils (branchement à chaud).
+const TOOLS_NODE: &str = "fvtools";
+const TOOLS_DEVICE: &str = "fvtools-dev";
+const TOOLS_CD: &str = "fvtools-cd";
+/// Nom du port virtio-série de l'agent invité.
+const AGENT_PORT_NAME: &str = "io.github.ferrovisor.agent.0";
+const DEVICE_DELETED_TIMEOUT: Duration = Duration::from_secs(5);
 const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(60);
 const FORCED_STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -48,7 +56,14 @@ pub fn build_swtpm_args(bundle: &VmBundle) -> Vec<String> {
 }
 
 /// Construit les arguments de `qemu-system-aarch64` (fonction pure).
-pub fn build_qemu_args(config: &VmConfig, bundle: &VmBundle, firmware_code: &Path) -> Vec<String> {
+///
+/// `tools_iso` : chemin de l'ISO « Outils Ferrovisor », utilisée si `config.tools_media`.
+pub fn build_qemu_args(
+    config: &VmConfig,
+    bundle: &VmBundle,
+    firmware_code: &Path,
+    tools_iso: Option<&Path>,
+) -> Vec<String> {
     let mut a: Vec<String> = Vec::new();
     let mut push = |items: &[&str]| a.extend(items.iter().map(|s| (*s).to_string()));
 
@@ -126,6 +141,42 @@ pub fn build_qemu_args(config: &VmConfig, bundle: &VmBundle, firmware_code: &Pat
             "usb-storage,drive=cd1,removable=true",
         ]);
     }
+    if config.os == GuestOs::Windows11Arm {
+        // Périphériques virtio permanents (pilotes installés depuis le média des outils) :
+        // canal du futur agent invité, ballon mémoire et générateur aléatoire.
+        push(&[
+            "-device",
+            "virtio-serial-pci,id=vser0",
+            "-chardev",
+            &format!(
+                "socket,id=fvagent,path={},server=on,wait=off",
+                esc(&bundle.agent_socket())
+            ),
+            "-device",
+            &format!("virtserialport,bus=vser0.0,chardev=fvagent,name={AGENT_PORT_NAME}"),
+            "-device",
+            "virtio-balloon-pci",
+            "-device",
+            "virtio-rng-pci",
+        ]);
+        if let (true, Some(iso)) = (config.tools_media, tools_iso) {
+            // -blockdev (et non -drive) : le noeud `fvtools` peut ensuite être retiré à chaud
+            // (`blockdev-del`) et rajouté sous le même nom. `usb-bot` + `scsi-cd` (et non
+            // `usb-storage`, qui exposerait un disque `scsi-hd` pour un -blockdev) : Windows
+            // ne monte un système de fichiers ISO 9660 que sur un lecteur de CD-ROM.
+            push(&[
+                "-blockdev",
+                &format!(
+                    "driver=raw,node-name={TOOLS_NODE},read-only=on,file.driver=file,file.filename={},file.read-only=on",
+                    esc(iso)
+                ),
+                "-device",
+                &format!("usb-bot,id={TOOLS_DEVICE}"),
+                "-device",
+                &format!("scsi-cd,bus={TOOLS_DEVICE}.0,id={TOOLS_CD},drive={TOOLS_NODE}"),
+            ]);
+        }
+    }
     push(&["-nic", "user,model=virtio-net-pci"]);
     push(&["-rtc", "base=localtime"]);
     match config.display.frontend {
@@ -168,10 +219,17 @@ fn command_line(program: &Path, args: &[String]) -> String {
         .join(" ")
 }
 
+/// Session QMP ouverte sur une VM (`ctl` : même socket, pour régler les délais de lecture).
+struct QmpSession {
+    client: QmpClient<UnixStream>,
+    ctl: UnixStream,
+}
+
 /// Backend QEMU.
 #[derive(Debug, Clone, Default)]
 pub struct QemuBackend {
     tools: Option<Tools>,
+    data_root: Option<PathBuf>,
 }
 
 impl QemuBackend {
@@ -182,7 +240,22 @@ impl QemuBackend {
 
     /// Backend avec des outils imposés (tests).
     pub fn with_tools(tools: Tools) -> Self {
-        Self { tools: Some(tools) }
+        Self {
+            tools: Some(tools),
+            data_root: None,
+        }
+    }
+
+    /// Fixe le dossier de données (par défaut `fv_config::data_root()`) : `tools/` y est cherché.
+    pub fn with_data_root(mut self, root: PathBuf) -> Self {
+        self.data_root = Some(root);
+        self
+    }
+
+    /// ISO des outils à brancher au démarrage, si elle existe.
+    fn tools_iso(&self) -> Option<PathBuf> {
+        let root = self.data_root.clone().unwrap_or_else(fv_config::data_root);
+        Some(crate::tools_media::tools_iso_path(&root.join("tools"))).filter(|p| p.is_file())
     }
 
     fn tools(&self) -> Result<ResolvedTools, BackendError> {
@@ -221,8 +294,84 @@ impl QemuBackend {
         qmp_execute_with(s, command, args)
     }
 
+    /// Ouvre une session QMP (plusieurs commandes) sur la VM en cours.
+    fn qmp_session(bundle: &VmBundle) -> Result<QmpSession, BackendError> {
+        if !read_pid(&bundle.qemu_pid_file()).is_some_and(pid_alive) {
+            return Err(BackendError::NotRunning);
+        }
+        let s = UnixStream::connect(bundle.qmp_socket())
+            .map_err(|e| BackendError::io("connexion QMP", e))?;
+        s.set_read_timeout(Some(Duration::from_secs(10)))
+            .map_err(|e| BackendError::io("délai QMP", e))?;
+        let ctl = s
+            .try_clone()
+            .map_err(|e| BackendError::io("connexion QMP", e))?;
+        Ok(QmpSession {
+            client: QmpClient::new(s)?,
+            ctl,
+        })
+    }
+
+    /// Débranche le lecteur USB puis supprime le noeud bloc (selon ce qui existe).
+    fn unplug_tools(
+        qmp: &mut QmpSession,
+        have_node: bool,
+        have_dev: bool,
+    ) -> Result<(), BackendError> {
+        if have_dev {
+            qmp.client.execute(
+                "device_del",
+                Some(&serde_json::json!({ "id": TOOLS_DEVICE })),
+            )?;
+            // Lectures courtes pour pouvoir expirer ; la suite de l'échange a son propre délai.
+            qmp.ctl
+                .set_read_timeout(Some(Duration::from_millis(250)))
+                .map_err(|e| BackendError::io("délai QMP", e))?;
+            let gone = qmp
+                .client
+                .wait_event(DEVICE_DELETED_TIMEOUT, |name, data| {
+                    name == "DEVICE_DELETED" && data["device"] == TOOLS_DEVICE
+                })?;
+            if !gone {
+                return Err(BackendError::Timeout(format!(
+                    "l'invité n'a pas libéré le média des outils après {} s",
+                    DEVICE_DELETED_TIMEOUT.as_secs()
+                )));
+            }
+            qmp.ctl
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .map_err(|e| BackendError::io("délai QMP", e))?;
+        }
+        if have_node || have_dev {
+            let _ = qmp.client.execute(
+                "blockdev-del",
+                Some(&serde_json::json!({ "node-name": TOOLS_NODE })),
+            );
+        }
+        Ok(())
+    }
+
+    /// (noeud `fvtools` présent, périphérique `fvtools-dev` présent).
+    fn tools_state(client: &mut QmpClient<UnixStream>) -> Result<(bool, bool), BackendError> {
+        let nodes = client.execute("query-named-block-nodes", None)?;
+        let have_node = nodes
+            .as_array()
+            .is_some_and(|a| a.iter().any(|n| n["node-name"] == TOOLS_NODE));
+        let periph = client.execute(
+            "qom-list",
+            Some(&serde_json::json!({ "path": "/machine/peripheral" })),
+        )?;
+        let have_dev = periph
+            .as_array()
+            .is_some_and(|a| a.iter().any(|n| n["name"] == TOOLS_DEVICE));
+        Ok((have_node, have_dev))
+    }
+
     fn check_socket_paths(bundle: &VmBundle, config: &VmConfig) -> Result<(), BackendError> {
         let mut paths = vec![bundle.qmp_socket(), bundle.tpm_socket()];
+        if config.os == GuestOs::Windows11Arm {
+            paths.push(bundle.agent_socket());
+        }
         if config.display.frontend == DisplayFrontend::App {
             paths.push(bundle.vnc_socket());
         }
@@ -246,6 +395,7 @@ impl QemuBackend {
             bundle.qmp_socket(),
             bundle.tpm_socket(),
             bundle.vnc_socket(),
+            bundle.agent_socket(),
         ] {
             let _ = fs::remove_file(f);
         }
@@ -359,7 +509,16 @@ impl Backend for QemuBackend {
 
         // 2. QEMU
         let mut qemu_cmd = Command::new(&tools.qemu);
-        qemu_cmd.args(build_qemu_args(&config, bundle, &tools.firmware_code));
+        let tools_iso = self.tools_iso();
+        if config.tools_media && tools_iso.is_none() {
+            warn!("média des outils absent : non branché (réattachez-le)");
+        }
+        qemu_cmd.args(build_qemu_args(
+            &config,
+            bundle,
+            &tools.firmware_code,
+            tools_iso.as_deref(),
+        ));
         qemu_cmd.args(Self::extra_args());
         qemu_cmd.current_dir(bundle.root());
         debug!(?qemu_cmd, "lancement de QEMU");
@@ -504,6 +663,7 @@ impl Backend for QemuBackend {
             || bundle.qmp_socket().exists()
             || bundle.tpm_socket().exists()
             || bundle.vnc_socket().exists()
+            || bundle.agent_socket().exists()
         {
             Self::clean_run_dir(bundle);
         }
@@ -549,6 +709,53 @@ impl Backend for QemuBackend {
             .ok_or_else(|| BackendError::Qmp("actual-size absent de qemu-img info".into()))
     }
 
+    fn hotplug_tools_media(&self, bundle: &VmBundle, iso: &Path) -> Result<(), BackendError> {
+        let mut qmp = Self::qmp_session(bundle)?;
+        let (have_node, have_dev) = Self::tools_state(&mut qmp.client)?;
+        if have_dev {
+            return Ok(());
+        }
+        if !have_node {
+            let args = serde_json::json!({
+                "driver": "raw",
+                "node-name": TOOLS_NODE,
+                "read-only": true,
+                "file": {
+                    "driver": "file",
+                    "filename": iso.to_string_lossy(),
+                    "read-only": true,
+                },
+            });
+            qmp.client.execute("blockdev-add", Some(&args))?;
+        }
+        let dev = serde_json::json!({
+            "driver": "usb-bot",
+            "id": TOOLS_DEVICE,
+        });
+        let cd = serde_json::json!({
+            "driver": "scsi-cd",
+            "id": TOOLS_CD,
+            "bus": format!("{TOOLS_DEVICE}.0"),
+            "drive": TOOLS_NODE,
+        });
+        let added = qmp
+            .client
+            .execute("device_add", Some(&dev))
+            .and_then(|_| qmp.client.execute("device_add", Some(&cd)));
+        if let Err(e) = added {
+            // Annule ce qui a été fait pour pouvoir réessayer.
+            let _ = Self::unplug_tools(&mut qmp, true, true);
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    fn hotunplug_tools_media(&self, bundle: &VmBundle) -> Result<(), BackendError> {
+        let mut qmp = Self::qmp_session(bundle)?;
+        let (have_node, have_dev) = Self::tools_state(&mut qmp.client)?;
+        Self::unplug_tools(&mut qmp, have_node, have_dev)
+    }
+
     fn dry_run(&self, bundle: &VmBundle, opts: &StartOptions) -> Result<Vec<String>, BackendError> {
         let tools = self.tools()?;
         let mut config = bundle.load()?;
@@ -556,7 +763,12 @@ impl Backend for QemuBackend {
             config.display.frontend = f;
         }
         Self::check_socket_paths(bundle, &config)?;
-        let mut qemu_args = build_qemu_args(&config, bundle, &tools.firmware_code);
+        let mut qemu_args = build_qemu_args(
+            &config,
+            bundle,
+            &tools.firmware_code,
+            self.tools_iso().as_deref(),
+        );
         qemu_args.extend(Self::extra_args());
         Ok(vec![
             command_line(&tools.swtpm, &build_swtpm_args(bundle)),
@@ -586,7 +798,7 @@ mod tests {
     #[test]
     fn arguments_sans_iso() {
         let (c, b) = sample(None);
-        let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"));
+        let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"), None);
         let p = pairs(&a);
         assert!(p.contains(&("-name", "win11")));
         assert!(p.contains(&("-machine", "virt,highmem=on")));
@@ -626,7 +838,7 @@ mod tests {
     #[test]
     fn arguments_avec_iso() {
         let (c, b) = sample(Some("/iso/Win11.iso"));
-        let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"));
+        let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"), None);
         let p = pairs(&a);
         assert!(p.contains(&(
             "-drive",
@@ -641,10 +853,63 @@ mod tests {
     #[test]
     fn virgules_doublees_dans_les_chemins() {
         let (c, b) = sample(Some("/iso/a,b.iso"));
-        let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"));
+        let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"), None);
         assert!(a
             .iter()
             .any(|s| s.contains("file=/iso/a,,b.iso,readonly=on")));
+    }
+
+    #[test]
+    fn peripheriques_virtio_permanents_windows() {
+        let (c, b) = sample(None);
+        let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"), None);
+        let p = pairs(&a);
+        assert!(p.contains(&("-device", "virtio-serial-pci,id=vser0")));
+        assert!(p.contains(&(
+            "-chardev",
+            "socket,id=fvagent,path=/v/win11.fvm/run/agent.sock,server=on,wait=off"
+        )));
+        assert!(p.contains(&(
+            "-device",
+            "virtserialport,bus=vser0.0,chardev=fvagent,name=io.github.ferrovisor.agent.0"
+        )));
+        assert!(p.contains(&("-device", "virtio-balloon-pci")));
+        assert!(p.contains(&("-device", "virtio-rng-pci")));
+        assert!(p.contains(&("-nic", "user,model=virtio-net-pci")));
+        // Pas de média des outils par défaut.
+        assert!(!a.iter().any(|s| s.contains("fvtools")));
+        // Linux : aucun périphérique virtio ajouté.
+        let mut l = c.clone();
+        l.os = GuestOs::Linux;
+        let a = build_qemu_args(&l, &b, Path::new("/fw/code.fd"), None);
+        assert!(!a
+            .iter()
+            .any(|s| s.contains("virtio-serial") || s.contains("balloon")));
+    }
+
+    #[test]
+    fn media_des_outils_seulement_si_configure() {
+        let (mut c, b) = sample(None);
+        let iso = Path::new("/t/tools,x.iso");
+        // Configuré mais ISO absente : rien.
+        c.tools_media = true;
+        let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"), None);
+        assert!(!a.iter().any(|s| s.contains("fvtools")));
+        let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"), Some(iso));
+        let p = pairs(&a);
+        assert!(p.contains(&(
+            "-blockdev",
+            "driver=raw,node-name=fvtools,read-only=on,file.driver=file,file.filename=/t/tools,,x.iso,file.read-only=on"
+        )));
+        assert!(p.contains(&("-device", "usb-bot,id=fvtools-dev")));
+        assert!(p.contains(&(
+            "-device",
+            "scsi-cd,bus=fvtools-dev.0,id=fvtools-cd,drive=fvtools"
+        )));
+        // Désactivé dans la config : rien, même avec une ISO.
+        c.tools_media = false;
+        let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"), Some(iso));
+        assert!(!a.iter().any(|s| s.contains("fvtools")));
     }
 
     #[test]
@@ -707,7 +972,7 @@ mod tests {
     #[test]
     fn arguments_unattend_seulement_windows_avec_iso() {
         let (c, b) = sample(Some("/iso/Win11.iso"));
-        let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"));
+        let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"), None);
         let p = pairs(&a);
         assert!(p.contains(&(
             "-drive",
@@ -715,7 +980,7 @@ mod tests {
         )));
         assert!(p.contains(&("-device", "usb-storage,drive=cd1,removable=true")));
         let (c, b) = sample(None);
-        let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"));
+        let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"), None);
         assert!(!a.iter().any(|s| s.contains("cd1")));
     }
 
@@ -755,7 +1020,7 @@ mod tests {
     fn frontend_fenetre_qemu() {
         let (mut c, b) = sample(None);
         c.display.frontend = DisplayFrontend::QemuWindow;
-        let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"));
+        let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"), None);
         let p = pairs(&a);
         assert!(p.contains(&("-display", "cocoa")));
         assert!(!a.iter().any(|s| s == "-vnc"));

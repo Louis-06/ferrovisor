@@ -65,6 +65,7 @@ struct DetailView: View {
             row("Disque", "\(vm.diskGib) Gio")
             row("Écran", hasAppDisplay ? "Fenêtre Ferrovisor" : "Fenêtre QEMU")
             row("ISO attachée", vm.installIso.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "Aucune")
+            row("Outils Ferrovisor", vm.toolsAttached ? "Média attaché (lecteur FV_TOOLS)" : "Non attaché")
             row("Identifiant", vm.id)
         }
     }
@@ -128,6 +129,29 @@ struct DetailView: View {
                 }
                 .disabled(!idle || !isStopped || vm.installIso == nil)
 
+                Button {
+                    Task { await model.attachTools(vm.name) }
+                } label: {
+                    Label("Installer les outils Ferrovisor", systemImage: "wrench.and.screwdriver")
+                }
+                .help("Attache le média FV_TOOLS (pilotes réseau et virtio), même VM en cours")
+                .disabled(!idle || vm.toolsAttached)
+
+                Button {
+                    Task { await model.detachTools(vm.name) }
+                } label: {
+                    Label("Retirer le média des outils", systemImage: "eject")
+                }
+                .disabled(!idle || !vm.toolsAttached)
+            }
+
+            if vm.toolsAttached || model.toolsHint[vm.name] != nil {
+                Label(AppModel.toolsHintText, systemImage: "info.circle")
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+
+            HStack(spacing: 12) {
                 Button {
                     model.revealInFinder(vm.name)
                 } label: {

@@ -1,6 +1,8 @@
 //! Client QMP minimal (JSON ligne à ligne sur socket Unix).
 
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -29,16 +31,100 @@ fn send<W: Write>(w: &mut W, cmd: &str, args: Option<&Value>) -> Result<(), Back
         .map_err(|e| BackendError::io("écriture QMP", e))
 }
 
-/// Lit jusqu'à la prochaine réponse `return`/`error` (ignore les événements).
-fn read_reply<R: BufRead>(r: &mut R) -> Result<Value, BackendError> {
-    loop {
-        let v = read_json_line(r)?;
-        if let Some(err) = v.get("error") {
-            return Err(BackendError::Qmp(err.to_string()));
+/// Session QMP : négociation des capacités faite, plusieurs commandes possibles.
+///
+/// Les événements asynchrones intercalés dans les réponses sont collectés (jamais perdus) et
+/// consultables avec [`QmpClient::wait_event`].
+pub struct QmpClient<S: Read + Write> {
+    reader: BufReader<S>,
+    events: VecDeque<Value>,
+}
+
+impl<S: Read + Write> QmpClient<S> {
+    /// Lit la salutation et négocie les capacités.
+    pub fn new(stream: S) -> Result<Self, BackendError> {
+        let mut reader = BufReader::new(stream);
+        let greeting = read_json_line(&mut reader)?;
+        if greeting.get("QMP").is_none() {
+            return Err(BackendError::Qmp("salutation QMP absente".into()));
         }
-        if let Some(ret) = v.get("return") {
-            return Ok(ret.clone());
+        let mut c = Self {
+            reader,
+            events: VecDeque::new(),
+        };
+        c.execute("qmp_capabilities", None)?;
+        Ok(c)
+    }
+
+    /// Exécute une commande et renvoie son `return`. Les événements reçus entre-temps sont mis
+    /// de côté. Pour `quit`, la fermeture de la connexion avant réponse est tolérée.
+    pub fn execute(&mut self, command: &str, args: Option<&Value>) -> Result<Value, BackendError> {
+        send(self.reader.get_mut(), command, args)?;
+        match self.read_reply() {
+            Err(BackendError::Qmp(m)) if command == "quit" && m.contains("connexion fermée") => {
+                Ok(Value::Null)
+            }
+            other => other,
         }
+    }
+
+    fn read_reply(&mut self) -> Result<Value, BackendError> {
+        loop {
+            let v = read_json_line(&mut self.reader)?;
+            if let Some(err) = v.get("error") {
+                return Err(BackendError::Qmp(err.to_string()));
+            }
+            if let Some(ret) = v.get("return") {
+                return Ok(ret.clone());
+            }
+            if v.get("event").is_some() {
+                self.events.push_back(v);
+            }
+        }
+    }
+
+    /// Attend un événement vérifiant `pred(nom, données)` pendant au plus `timeout`.
+    /// Le flux doit avoir un délai de lecture court (sinon l'attente peut durer plus longtemps).
+    /// Renvoie `Ok(false)` si le délai expire.
+    pub fn wait_event(
+        &mut self,
+        timeout: Duration,
+        pred: impl Fn(&str, &Value) -> bool,
+    ) -> Result<bool, BackendError> {
+        let matches = |v: &Value| {
+            pred(
+                v.get("event").and_then(Value::as_str).unwrap_or(""),
+                v.get("data").unwrap_or(&Value::Null),
+            )
+        };
+        if let Some(i) = self.events.iter().position(matches) {
+            self.events.remove(i);
+            return Ok(true);
+        }
+        let start = Instant::now();
+        while start.elapsed() < timeout {
+            let mut line = String::new();
+            match self.reader.read_line(&mut line) {
+                Ok(0) => return Err(BackendError::Qmp("connexion fermée par QEMU".into())),
+                Ok(_) => {
+                    let v: Value = serde_json::from_str(&line)
+                        .map_err(|e| BackendError::Qmp(format!("réponse invalide : {e}")))?;
+                    if v.get("event").is_some() {
+                        if matches(&v) {
+                            return Ok(true);
+                        }
+                        self.events.push_back(v);
+                    }
+                }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) => {}
+                Err(e) => return Err(BackendError::io("lecture QMP", e)),
+            }
+        }
+        Ok(false)
     }
 }
 
@@ -54,20 +140,7 @@ pub fn qmp_execute_with<S: Read + Write>(
     command: &str,
     arguments: Option<&Value>,
 ) -> Result<Value, BackendError> {
-    let mut reader = BufReader::new(stream);
-    let greeting = read_json_line(&mut reader)?;
-    if greeting.get("QMP").is_none() {
-        return Err(BackendError::Qmp("salutation QMP absente".into()));
-    }
-    send(reader.get_mut(), "qmp_capabilities", None)?;
-    read_reply(&mut reader)?;
-    send(reader.get_mut(), command, arguments)?;
-    match read_reply(&mut reader) {
-        Err(BackendError::Qmp(m)) if command == "quit" && m.contains("connexion fermée") => {
-            Ok(Value::Null)
-        }
-        other => other,
-    }
+    QmpClient::new(stream)?.execute(command, arguments)
 }
 
 #[cfg(test)]
@@ -124,6 +197,46 @@ mod tests {
                 .unwrap();
         });
         assert!(matches!(qmp_execute(a, "quit"), Err(BackendError::Qmp(_))));
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn evenements_intercales_conserves_et_attendus() {
+        let (a, mut b) = UnixStream::pair().unwrap();
+        a.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        let h = thread::spawn(move || {
+            b.write_all(b"{\"QMP\":{}}\n").unwrap();
+            let mut r = BufReader::new(b.try_clone().unwrap());
+            let mut l = String::new();
+            r.read_line(&mut l).unwrap();
+            b.write_all(b"{\"return\":{}}\n").unwrap();
+            l.clear();
+            r.read_line(&mut l).unwrap();
+            // L'événement arrive AVANT la réponse de la commande.
+            b.write_all(
+                b"{\"event\":\"DEVICE_DELETED\",\"data\":{\"device\":\"d1\"}}\n{\"return\":{\"ok\":1}}\n",
+            )
+            .unwrap();
+            thread::sleep(Duration::from_millis(150));
+            b.write_all(b"{\"event\":\"LATER\",\"data\":{}}\n").unwrap();
+            thread::sleep(Duration::from_millis(300));
+        });
+        let mut c = QmpClient::new(a).unwrap();
+        let r = c.execute("device_del", None).unwrap();
+        assert_eq!(r["ok"], 1);
+        // Événement déjà reçu : trouvé sans lecture.
+        assert!(c
+            .wait_event(Duration::from_secs(1), |n, d| n == "DEVICE_DELETED"
+                && d["device"] == "d1")
+            .unwrap());
+        // Événement tardif : lu pendant l'attente (le délai de lecture court ne bloque pas).
+        assert!(c
+            .wait_event(Duration::from_secs(2), |n, _| n == "LATER")
+            .unwrap());
+        // Jamais reçu : expiration.
+        assert!(!c
+            .wait_event(Duration::from_millis(100), |n, _| n == "NEVER")
+            .unwrap_or(false));
         h.join().unwrap();
     }
 }

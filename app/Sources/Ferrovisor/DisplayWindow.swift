@@ -13,6 +13,17 @@ final class DisplayModel {
         case connecting
         /// VM en cours sans écran dans l'app (fenêtre QEMU).
         case noScreen(String)
+        /// La VM n'existe pas (ou plus) : fenêtre restaurée d'une session précédente.
+        case notFound
+    }
+
+    /// Résultat d'une recherche de la VM.
+    enum Lookup {
+        case found(VmInfo)
+        /// La liste des VM a pu être lue et ne contient pas cette VM.
+        case missing
+        /// Lecture impossible (erreur transitoire) : on réessaie.
+        case unavailable
     }
 
     enum Phase {
@@ -27,13 +38,21 @@ final class DisplayModel {
 
     /// Boucle de la fenêtre : attend la VM, se connecte à son écran, surveille son arrêt puis
     /// repart en attente, tant que la tâche n'est pas annulée (fermeture de la fenêtre).
-    /// `lookup` renvoie l'état courant de la VM.
-    func run(lookup: @escaping @Sendable () async -> VmInfo?) async {
+    /// `lookup` renvoie l'état courant de la VM. Si la VM n'existe pas, affiche
+    /// « Machine virtuelle introuvable » et s'arrête (plus aucune interrogation).
+    func run(lookup: @escaping @Sendable () async -> Lookup) async {
         let name = name
         var wasLive = false
         var failures = 0
         while !Task.isCancelled {
-            let info = await lookup()
+            let info: VmInfo?
+            switch await lookup() {
+            case .found(let i): info = i
+            case .unavailable: info = nil
+            case .missing:
+                phase = .waiting(.notFound)
+                return
+            }
             switch info?.state {
             case .running:
                 if info?.displayFrontend == .qemuWindow {
@@ -97,7 +116,10 @@ struct DisplayWindow: View {
         .navigationTitle(name)
         .task {
             let service = model.service
-            await dm.run { try? await service.list().first { $0.name == name } }
+            await dm.run {
+                guard let list = try? await service.list() else { return .unavailable }
+                return list.first { $0.name == name }.map { .found($0) } ?? .missing
+            }
         }
         .onDisappear { model.closeDisplay(name) }
     }
@@ -127,6 +149,10 @@ struct DisplayWindow: View {
             case .connecting:
                 ProgressView().controlSize(.large)
                 Text("Connexion à l'écran…")
+            case .notFound:
+                Image(systemName: "questionmark.folder").font(.largeTitle)
+                Text("Machine virtuelle introuvable").font(.title2.weight(.semibold))
+                Text("« \(name) » n'existe pas ou plus.").foregroundStyle(.white.opacity(0.6))
             case .noScreen(let message):
                 Image(systemName: "exclamationmark.triangle").font(.largeTitle)
                 Text(message).multilineTextAlignment(.center)

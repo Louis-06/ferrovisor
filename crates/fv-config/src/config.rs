@@ -79,6 +79,9 @@ pub struct VmConfig {
     pub display: DisplayConfig,
     #[serde(default)]
     pub network: NetworkConfig,
+    /// Média « Outils Ferrovisor » attaché (pilotes invité) : pris en compte à chaque démarrage.
+    #[serde(default)]
+    pub tools_media: bool,
     pub created_at: DateTime<Utc>,
 }
 
@@ -95,6 +98,7 @@ impl VmConfig {
             install_iso: None,
             display: DisplayConfig::default(),
             network: NetworkConfig::default(),
+            tools_media: false,
             created_at: Utc::now(),
         }
     }
@@ -223,6 +227,7 @@ mod tests {
         let c: VmConfig = serde_json::from_str(json).unwrap();
         assert_eq!(c.display, DisplayConfig::default());
         assert_eq!(c.os, GuestOs::Linux);
+        assert!(!c.tools_media);
     }
 
     #[test]

@@ -70,6 +70,25 @@ Event) : la disposition est celle de l'invité. **Ctrl + Option** rend clavier e
 Dump de l'écran sans l'app : `cargo run -p fv-display --example vnc_dump -- <vnc.sock> out.ppm`.
 Détails : [docs/phase-0c.md](docs/phase-0c.md).
 
+## Réseau et pilotes invité : média « Outils Ferrovisor » (phase 0d)
+
+Windows 11 ARM n'a pas de pilote réseau virtio d'origine. Ferrovisor construit un média
+`FV_TOOLS` (ISO) à partir de l'ISO officielle virtio-win 0.1.302 (pilotes `w11/ARM64`, catalogues
+signés Microsoft : pas de mode test) et d'un script `Installer.cmd` (auto-élévation, `pnputil`).
+
+```sh
+cargo run -p fvctl -- tools attach win11            # télécharge virtio-win (~880 Mo, SHA-256 vérifié) la 1re fois
+cargo run -p fvctl -- tools attach win11 --from ~/Downloads/virtio-win-0.1.302.iso   # sans réseau
+cargo run -p fvctl -- tools detach win11            # à chaud si la VM tourne
+cargo run -p fvctl -- tools status                  # cache et média
+```
+
+Dans Windows : ouvrir le lecteur `FV_TOOLS`, lancer `Installer.cmd`, puis redémarrer. Le média
+s'attache à chaud (QMP) ou, VM arrêtée, au prochain démarrage (`tools_media` dans `config.json`).
+Les fichiers vivent dans `<FV_HOME>/cache` (ISO virtio-win) et `<FV_HOME>/tools` (média généré).
+Les VM Windows reçoivent aussi en permanence un port virtio-série (canal du futur agent invité,
+`run/agent.sock`), un ballon mémoire et un générateur aléatoire. Détails : [docs/phase-0d.md](docs/phase-0d.md).
+
 ## Développement
 
 ```sh

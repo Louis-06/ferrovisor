@@ -69,6 +69,8 @@ pub struct VmInfo {
     pub disk_gib: u64,
     pub install_iso: Option<String>,
     pub display_frontend: DisplayFrontend,
+    /// Média « Outils Ferrovisor » attaché (lecteur FV_TOOLS dans l'invité).
+    pub tools_attached: bool,
     pub state: VmState,
 }
 
@@ -87,6 +89,7 @@ impl From<CoreInfo> for VmInfo {
             disk_gib: c.disk_gib,
             install_iso: c.install_iso.map(|p| p.to_string_lossy().into_owned()),
             display_frontend: c.display.frontend.into(),
+            tools_attached: c.tools_media,
             state: v.state.into(),
         }
     }
@@ -224,6 +227,19 @@ impl FvManager {
 
     pub fn eject_iso(&self, name: String) -> Result<(), FvError> {
         self.manager.eject(&name)?;
+        Ok(())
+    }
+
+    /// Attache le média « Outils Ferrovisor » (à chaud si la VM tourne). Bloquant : le premier
+    /// appel télécharge ~880 Mo de pilotes virtio-win ; à appeler hors du thread principal.
+    pub fn attach_tools(&self, name: String) -> Result<(), FvError> {
+        self.manager.attach_tools(&name, None)?;
+        Ok(())
+    }
+
+    /// Retire le média des outils (à chaud si la VM tourne).
+    pub fn detach_tools(&self, name: String) -> Result<(), FvError> {
+        self.manager.detach_tools(&name)?;
         Ok(())
     }
 

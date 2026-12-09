@@ -5,11 +5,12 @@ mod process;
 mod qemu;
 mod qmp;
 mod tools;
+pub mod tools_media;
 mod unattend;
 
 pub use error::BackendError;
 pub use qemu::{build_qemu_args, build_swtpm_args, shell_quote, QemuBackend};
-pub use qmp::{qmp_execute, qmp_execute_with};
+pub use qmp::{qmp_execute, qmp_execute_with, QmpClient};
 pub use tools::{doctor, DoctorCheck, ResolvedTools, Tools};
 pub use unattend::{applies_to as unattend_applies, autounattend_xml, remove_unattend};
 
@@ -74,6 +75,24 @@ pub trait Backend: Send + Sync {
     /// Capture l'écran de la VM dans un fichier PNG (chemin absolu).
     fn screendump(&self, _bundle: &VmBundle, _path: &Path) -> Result<(), BackendError> {
         Err(BackendError::Unsupported("screenshot".into()))
+    }
+    /// Prépare l'ISO « Outils Ferrovisor » (téléchargement ou copie de virtio-win, puis
+    /// construction) dans `data_root` et renvoie son chemin.
+    fn prepare_tools_media(
+        &self,
+        data_root: &Path,
+        virtio_from: Option<&Path>,
+    ) -> Result<std::path::PathBuf, BackendError> {
+        let virtio = tools_media::fetch_virtio_win(&data_root.join("cache"), virtio_from)?;
+        tools_media::build_tools_iso(&data_root.join("tools"), &virtio)
+    }
+    /// Branche à chaud l'ISO des outils sur une VM en cours (sans modifier la configuration).
+    fn hotplug_tools_media(&self, _bundle: &VmBundle, _iso: &Path) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported("branchement à chaud".into()))
+    }
+    /// Débranche à chaud le média des outils d'une VM en cours.
+    fn hotunplug_tools_media(&self, _bundle: &VmBundle) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported("débranchement à chaud".into()))
     }
     /// Espace réellement occupé par le disque, en octets.
     fn disk_usage_bytes(&self, _bundle: &VmBundle) -> Result<u64, BackendError> {
