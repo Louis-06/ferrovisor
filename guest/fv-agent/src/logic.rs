@@ -32,6 +32,9 @@ pub enum Action {
     },
     /// Diagnostic : partie système par le service, partie session par l'assistant s'il est là.
     Diagnose,
+    /// Mise à jour de l'agent (`UpdateAgentChunk` / `UpdateAgentCommit`) : toujours traitée par
+    /// le service lui-même, avec ou sans assistant ; jamais relayée.
+    Update,
 }
 
 fn warn_log(text: &str) -> GuestMessage {
@@ -51,6 +54,9 @@ pub fn route_host_message(msg: &HostMessage, assistant: bool) -> Vec<Action> {
         HostMessage::Hello { .. } => vec![Action::ServiceHello],
         HostMessage::Shutdown { reboot } => vec![Action::Shutdown { reboot: *reboot }],
         HostMessage::Diagnose => vec![Action::Diagnose],
+        HostMessage::UpdateAgentChunk { .. } | HostMessage::UpdateAgentCommit { .. } => {
+            vec![Action::Update]
+        }
         _ if assistant => vec![Action::Forward],
         HostMessage::ClipboardSet { .. } => {
             vec![Action::Reply(warn_log(&format!(
@@ -478,21 +484,248 @@ pub fn absolute_mouse_coords(x: i32, y: i32, vx: i32, vy: i32, vw: i32, vh: i32)
 /// Étape du glisser simulé.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DragStep {
+    /// Masquer la fenêtre de départ (asynchrone) et attendre qu'elle ne soit plus visible : elle
+    /// ne doit pas rester entre le pointeur et la cible.
+    Hide,
     /// Déplacer le pointeur (pixels de l'écran).
     MoveTo(i32, i32),
     /// Relâcher le bouton gauche.
     ButtonUp,
 }
 
-/// Scénario injecté pendant `DoDragDrop` : `(attente avant l'étape en ms, étape)`. Un petit
-/// déplacement aller-retour (2 px) amorce `DragEnter`/`DragOver` sur la cible, puis le bouton
-/// est relâché au point exact du dépôt.
-pub fn drag_script(x: i32, y: i32) -> [(u64, DragStep); 3] {
+/// Côté (en pixels) de la petite fenêtre sur laquelle tombe l'appui du bouton.
+pub const DROP_WINDOW_SIZE: i32 = 8;
+
+/// Ramène `(x, y)` dans le bureau virtuel (origine `(vx, vy)`, taille `vw`×`vh`) : le pointeur
+/// ne peut pas en sortir, la fenêtre de départ doit donc être centrée sur le point réel.
+pub fn clamp_to_screen(x: i32, y: i32, vx: i32, vy: i32, vw: i32, vh: i32) -> (i32, i32) {
+    let c = |p: i32, o: i32, n: i32| p.clamp(o, o + n.max(1) - 1);
+    (c(x, vx, vw), c(y, vy, vh))
+}
+
+/// Coin supérieur gauche de la fenêtre de départ, centrée sur `(x, y)`.
+pub fn drop_window_origin(x: i32, y: i32) -> (i32, i32) {
+    (x - DROP_WINDOW_SIZE / 2, y - DROP_WINDOW_SIZE / 2)
+}
+
+/// Décalage horizontal (en pixels) du premier déplacement, juste hors de la fenêtre de départ :
+/// vers la droite, sauf au bord droit du bureau (vers la gauche).
+pub fn outside_dx(x: i32, vx: i32, vw: i32) -> i32 {
+    let d = DROP_WINDOW_SIZE / 2 + 2;
+    if i64::from(x) + i64::from(d) >= i64::from(vx) + i64::from(vw) {
+        -d
+    } else {
+        d
+    }
+}
+
+/// Scénario injecté une fois `DoDragDrop` lancé (le bouton est déjà enfoncé sur la fenêtre de
+/// départ) : `(attente avant l'étape en ms, étape)`. La fenêtre est masquée tout de suite ;
+/// le pointeur sort de son emplacement (`dx` pixels, `DragEnter` sur la cible voisine), revient
+/// par petits pas (`DragOver`), puis le bouton est relâché **au point exact** du dépôt.
+pub fn drag_script(x: i32, y: i32, dx: i32) -> [(u64, DragStep); 5] {
     [
-        (80, DragStep::MoveTo(x + 2, y)),
+        (0, DragStep::Hide),
+        (40, DragStep::MoveTo(x + dx, y)),
+        (60, DragStep::MoveTo(x + dx / 3, y)),
         (60, DragStep::MoveTo(x, y)),
         (120, DragStep::ButtonUp),
     ]
+}
+
+/// Étape d'un dépôt, mémorisée dans une variable atomique pour que le chien de garde puisse dire
+/// où ça bloque.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum DropStep {
+    Idle = 0,
+    Validate,
+    Transfer,
+    Window,
+    Pointer,
+    Button,
+    DoDragDrop,
+    Moving,
+    Releasing,
+    Delivered,
+    Fallback,
+    Done,
+}
+
+impl DropStep {
+    pub fn name(self) -> &'static str {
+        match self {
+            DropStep::Idle => "inactif",
+            DropStep::Validate => "validation des chemins",
+            DropStep::Transfer => "connexion au partage de transfert",
+            DropStep::Window => "création de la fenêtre de départ",
+            DropStep::Pointer => "placement du pointeur sur la fenêtre",
+            DropStep::Button => "appui du bouton (attente de WM_LBUTTONDOWN)",
+            DropStep::DoDragDrop => "DoDragDrop (glisser en cours)",
+            DropStep::Moving => "déplacement du pointeur vers le point de dépôt",
+            DropStep::Releasing => "relâchement du bouton",
+            DropStep::Delivered => "dépôt livré à la cible (Drop en cours côté cible)",
+            DropStep::Fallback => "repli : copie sur le Bureau",
+            DropStep::Done => "terminé",
+        }
+    }
+
+    pub fn from_u8(v: u8) -> DropStep {
+        const ALL: [DropStep; 12] = [
+            DropStep::Idle,
+            DropStep::Validate,
+            DropStep::Transfer,
+            DropStep::Window,
+            DropStep::Pointer,
+            DropStep::Button,
+            DropStep::DoDragDrop,
+            DropStep::Moving,
+            DropStep::Releasing,
+            DropStep::Delivered,
+            DropStep::Fallback,
+            DropStep::Done,
+        ];
+        ALL.get(v as usize).copied().unwrap_or(DropStep::Idle)
+    }
+}
+
+/// Durée maximale d'un dépôt (`perform`) avant que le chien de garde ne réponde à l'hôte et
+/// n'abandonne le fil STA.
+pub const DROP_WATCHDOG: Duration = Duration::from_secs(20);
+/// Le repli (copie réseau, éventuellement volumineuse) a sa propre limite, comptée depuis son début.
+pub const FALLBACK_WATCHDOG: Duration = Duration::from_secs(300);
+/// Délai au-delà duquel le glisser est forcé à sa fin, indépendamment de toute entrée.
+pub const DRAG_FORCE_END_MARGIN: Duration = Duration::from_millis(1500);
+/// Délai maximal de la connexion au partage de transfert (`ensure_transfer`).
+pub const TRANSFER_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// Le chien de garde doit-il abandonner le dépôt ? `since_job` : temps écoulé depuis le début du
+/// dépôt, `since_step` : depuis le début de l'étape courante.
+pub fn watchdog_expired(step: DropStep, since_job: Duration, since_step: Duration) -> bool {
+    match step {
+        DropStep::Fallback => since_step > FALLBACK_WATCHDOG,
+        _ => since_job > DROP_WATCHDOG,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Mise à jour de l'agent depuis l'hôte (traitée par le service).
+
+/// Taille maximale acceptée pour un nouvel exécutable.
+pub const MAX_UPDATE_BYTES: u64 = 64 * 1024 * 1024;
+/// Nom du fichier reçu (à côté de l'exécutable) et de l'ancien exécutable renommé.
+pub const UPDATE_NEW_NAME: &str = "fv-agent.new";
+pub const UPDATE_OLD_NAME: &str = "fv-agent.old";
+
+/// Chemins `fv-agent.new` et `fv-agent.old` à côté de `exe`.
+pub fn update_paths(exe: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    (
+        exe.with_file_name(UPDATE_NEW_NAME),
+        exe.with_file_name(UPDATE_OLD_NAME),
+    )
+}
+
+/// Commande (pour `cmd /c`) qui relance le service après l'arrêt de celui-ci : `ping` sert de
+/// temporisation (~3 s), `sc start` échoue sans conséquence si le service est déjà reparti
+/// (par l'action de reprise `sc failure`).
+pub fn restart_command() -> String {
+    format!("ping -n 4 127.0.0.1 >nul & sc start {SERVICE_NAME}")
+}
+
+/// Vérifie l'en-tête d'un exécutable PE ARM64 (`MZ`, `PE\0\0`, machine `0xAA64`) : un fichier
+/// tronqué ou d'une autre architecture ne doit jamais remplacer l'agent.
+pub fn check_arm64_pe(head: &[u8]) -> Result<(), String> {
+    if head.len() < 0x40 || &head[..2] != b"MZ" {
+        return Err("pas un exécutable Windows (en-tête MZ absent)".into());
+    }
+    let pe = u32::from_le_bytes([head[0x3C], head[0x3D], head[0x3E], head[0x3F]]) as usize;
+    let Some(sig) = head.get(pe..pe + 6) else {
+        return Err("en-tête PE tronqué".into());
+    };
+    if &sig[..4] != b"PE\0\0" {
+        return Err("signature PE absente".into());
+    }
+    let machine = u16::from_le_bytes([sig[4], sig[5]]);
+    if machine != 0xAA64 {
+        return Err(format!(
+            "architecture 0x{machine:04X} au lieu d'ARM64 (0xAA64)"
+        ));
+    }
+    Ok(())
+}
+
+/// Reconstitution du nouvel exécutable : morceaux consécutifs, empreinte calculée au fil de
+/// l'eau (vérifiée de nouveau sur le fichier écrit avant tout remplacement).
+pub struct UpdateAssembly {
+    len: u64,
+    hasher: sha2::Sha256,
+}
+
+impl Default for UpdateAssembly {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl UpdateAssembly {
+    pub fn new() -> Self {
+        use sha2::Digest;
+        Self {
+            len: 0,
+            hasher: sha2::Sha256::new(),
+        }
+    }
+
+    /// Octets reçus jusqu'ici.
+    #[cfg(test)]
+    pub fn received(&self) -> u64 {
+        self.len
+    }
+
+    /// Accepte le morceau `data` à `offset`. L'offset 0 repart de zéro ; tout autre offset doit
+    /// suivre exactement le précédent (sinon un morceau a été perdu : échec). Renvoie `true` si
+    /// le fichier doit être recréé (offset 0).
+    pub fn push(&mut self, offset: u64, data: &[u8]) -> Result<bool, String> {
+        use sha2::Digest;
+        let restart = offset == 0;
+        if restart {
+            *self = Self::new();
+        } else if offset != self.len {
+            return Err(format!(
+                "morceau hors séquence (offset {offset}, attendu {}) : mise à jour abandonnée",
+                self.len
+            ));
+        }
+        if self.len + data.len() as u64 > MAX_UPDATE_BYTES {
+            return Err("exécutable trop gros".into());
+        }
+        self.hasher.update(data);
+        self.len += data.len() as u64;
+        Ok(restart)
+    }
+
+    /// Termine : la taille et l'empreinte (hexadécimal) annoncées par l'hôte doivent
+    /// correspondre à ce qui a été reçu. Renvoie l'empreinte en minuscules.
+    pub fn finish(self, sha256: &str, size: u64) -> Result<String, String> {
+        use sha2::Digest;
+        if self.len == 0 {
+            return Err("aucun morceau reçu".into());
+        }
+        if self.len != size {
+            return Err(format!("{} octets reçus, {size} annoncés", self.len));
+        }
+        let got = hex(&self.hasher.finalize());
+        if got.eq_ignore_ascii_case(sha256) {
+            Ok(got)
+        } else {
+            Err(format!("empreinte reçue {got}, annoncée {sha256}"))
+        }
+    }
+}
+
+/// Hexadécimal minuscule.
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Issue d'un `DoDragDrop`.
@@ -946,12 +1179,144 @@ mod tests {
 
     #[test]
     fn scenario_de_glisser() {
-        let s = drag_script(100, 200);
-        assert_eq!(s[0], (80, DragStep::MoveTo(102, 200)));
-        assert_eq!(s[1].1, DragStep::MoveTo(100, 200));
-        assert_eq!(s[2].1, DragStep::ButtonUp);
-        // Le bouton est relâché au point exact et le total reste court.
-        assert!(s.iter().map(|(d, _)| d).sum::<u64>() < 500);
+        let dx = outside_dx(100, 0, 1920);
+        let s = drag_script(100, 200, dx);
+        // Fenêtre masquée d'abord, puis premier déplacement hors de son emplacement.
+        assert_eq!(s[0], (0, DragStep::Hide));
+        let half = DROP_WINDOW_SIZE / 2;
+        match s[1].1 {
+            DragStep::MoveTo(px, py) => {
+                assert_eq!(py, 200);
+                assert!(
+                    (px - 100).abs() > half,
+                    "premier pas dans la fenêtre : {px}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        // Dernier déplacement au point exact, puis relâchement : la cible sous le point de
+        // dépôt reçoit DragEnter/DragOver avant Drop.
+        assert_eq!(s[3].1, DragStep::MoveTo(100, 200));
+        assert_eq!(s[4].1, DragStep::ButtonUp);
+        assert!(s.iter().map(|(d, _)| d).sum::<u64>() < 600);
+    }
+
+    #[test]
+    fn geometrie_de_la_fenetre_de_depart() {
+        // Point hors écran : ramené dans le bureau, la fenêtre reste sous le pointeur.
+        assert_eq!(clamp_to_screen(-5, 99999, 0, 0, 1920, 1080), (0, 1079));
+        assert_eq!(clamp_to_screen(5, 6, -1920, 0, 3840, 1080), (5, 6));
+        let (l, t) = drop_window_origin(100, 200);
+        assert!(l <= 100 && 100 < l + DROP_WINDOW_SIZE);
+        assert!(t <= 200 && 200 < t + DROP_WINDOW_SIZE);
+        // Au bord droit, le premier pas va vers la gauche et reste sur l'écran.
+        assert!(outside_dx(1919, 0, 1920) < 0);
+        assert!(outside_dx(10, 0, 1920) > 0);
+        assert!(1919 + outside_dx(1919, 0, 1920) < 1920);
+        assert!(outside_dx(10, 0, 1920).abs() > DROP_WINDOW_SIZE / 2);
+    }
+
+    #[test]
+    fn etapes_de_depot() {
+        for v in 0..12u8 {
+            let s = DropStep::from_u8(v);
+            assert_eq!(s as u8, v);
+            assert!(!s.name().is_empty());
+        }
+        assert_eq!(DropStep::from_u8(200), DropStep::Idle);
+    }
+
+    #[test]
+    fn chien_de_garde() {
+        let s = Duration::from_secs;
+        assert!(!watchdog_expired(DropStep::DoDragDrop, s(19), s(19)));
+        assert!(watchdog_expired(DropStep::DoDragDrop, s(21), s(1)));
+        assert!(watchdog_expired(DropStep::Transfer, s(21), s(21)));
+        // Le repli (copie réseau) a sa propre limite.
+        assert!(!watchdog_expired(DropStep::Fallback, s(100), s(80)));
+        assert!(watchdog_expired(DropStep::Fallback, s(400), s(301)));
+    }
+
+    #[test]
+    fn assemblage_de_la_mise_a_jour() {
+        use sha2::Digest;
+        let data: Vec<u8> = (0..=255u8).cycle().take(100_000).collect();
+        let sha = hex(&sha2::Sha256::digest(&data));
+        let mut a = UpdateAssembly::new();
+        let mut off = 0u64;
+        for c in data.chunks(32 * 1024) {
+            let restart = a.push(off, c).unwrap();
+            assert_eq!(restart, off == 0);
+            off += c.len() as u64;
+        }
+        assert_eq!(a.received(), 100_000);
+        assert_eq!(a.finish(&sha.to_uppercase(), 100_000).unwrap(), sha);
+
+        // Morceau perdu : échec explicite.
+        let mut a = UpdateAssembly::new();
+        a.push(0, &data[..10]).unwrap();
+        assert!(a
+            .push(20, &data[20..30])
+            .unwrap_err()
+            .contains("hors séquence"));
+        // Rejeu d'un morceau déjà reçu : refusé aussi.
+        assert!(a.push(5, &data[5..10]).is_err());
+        // Offset 0 : on repart de zéro.
+        a.push(0, &data[..10]).unwrap();
+        assert_eq!(a.received(), 10);
+        // Taille ou empreinte fausses.
+        let mut a = UpdateAssembly::new();
+        a.push(0, &data).unwrap();
+        assert!(a.finish(&sha, 99_999).unwrap_err().contains("octets reçus"));
+        let mut a = UpdateAssembly::new();
+        a.push(0, &data).unwrap();
+        assert!(a
+            .finish(&"0".repeat(64), 100_000)
+            .unwrap_err()
+            .contains("empreinte"));
+        assert!(UpdateAssembly::new().finish(&sha, 0).is_err());
+    }
+
+    #[test]
+    fn en_tete_pe_arm64() {
+        let mut pe = vec![0u8; 0x100];
+        pe[..2].copy_from_slice(b"MZ");
+        pe[0x3C] = 0x80;
+        pe[0x80..0x84].copy_from_slice(b"PE\0\0");
+        pe[0x84..0x86].copy_from_slice(&0xAA64u16.to_le_bytes());
+        assert_eq!(check_arm64_pe(&pe), Ok(()));
+        pe[0x84..0x86].copy_from_slice(&0x8664u16.to_le_bytes());
+        assert!(check_arm64_pe(&pe).unwrap_err().contains("8664"));
+        assert!(check_arm64_pe(b"MZ").is_err());
+        assert!(check_arm64_pe(&[0u8; 0x100]).is_err());
+        pe[..2].copy_from_slice(b"MZ");
+        pe[0x3C] = 0xFF;
+        assert!(check_arm64_pe(&pe).is_err());
+    }
+
+    #[test]
+    fn fichiers_et_relance_de_la_mise_a_jour() {
+        let (new, old) = update_paths(std::path::Path::new("/p/Ferrovisor/fv-agent.exe"));
+        assert_eq!(new, std::path::Path::new("/p/Ferrovisor/fv-agent.new"));
+        assert_eq!(old, std::path::Path::new("/p/Ferrovisor/fv-agent.old"));
+        let c = restart_command();
+        assert!(c.contains("sc start FerrovisorAgent") && c.starts_with("ping -n"));
+    }
+
+    #[test]
+    fn mise_a_jour_toujours_au_service() {
+        let chunk = HostMessage::UpdateAgentChunk {
+            offset: 0,
+            data_b64: String::new(),
+        };
+        let commit = HostMessage::UpdateAgentCommit {
+            sha256: "0".repeat(64),
+            size: 1,
+        };
+        for assistant in [true, false] {
+            assert_eq!(route_host_message(&chunk, assistant), vec![Action::Update]);
+            assert_eq!(route_host_message(&commit, assistant), vec![Action::Update]);
+        }
     }
 
     #[test]

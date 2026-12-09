@@ -85,7 +85,8 @@ Windows → Mac et copier/coller de fichiers seront la phase 4b.
   entre deux dépôts), crate `windows` limitée à `#[implement]` pour `IDataObject` (`CF_HDROP` +
   `Preferred DropEffect`, énumérateur par `SHCreateStdEnumFmtEtc`) et `IDropSource` ; reste en
   `windows-sys`. DLL ajoutées : ole32, oleaut32, shell32, combase (système).
-- **Séquence de dépôt** : chemins validés (préfixe `\\10.0.2.4\FerrovisorTransfer\<id>\`, pas de
+- **Séquence de dépôt (première version, remplacée par le correctif ci-dessous : blocage réel
+  dans Windows, voir « Correctif »)** : chemins validés (préfixe `\\10.0.2.4\FerrovisorTransfer\<id>\`, pas de
   `..`) → connexion vérifiée/rétablie → `SetCursorPos` + déplacement absolu → bouton gauche
   enfoncé (`SendInput`) → fil auxiliaire (+80 ms : déplacement de 2 px, +60 ms : retour, +120 ms :
   relâchement) pendant `DoDragDrop(COPY)` → `DropResult`. Annulation sur Échap, après 12 s, ou
@@ -105,3 +106,101 @@ Windows → Mac et copier/coller de fichiers seront la phase 4b.
    **Installer.cmd** (élevé) : il remplace `fv-agent.exe` (idempotent) et relance le service.
 3. Vérifier : `fvctl share <vm> status` (« Glisser-déposer : disponible »), `agent.log`
    (« transfert : connecté à \\10.0.2.4\FerrovisorTransfer »), puis glisser un fichier du Finder.
+
+## Correctif : fenêtre de départ, chien de garde, mise à jour de l'agent
+
+### Constat (test réel, Windows 11 ARM)
+
+Chaque dépôt était reçu (« dépôt <id> demandé »), puis plus rien : ni `DropResult`, ni repli, ni
+journal, pendant des minutes ; les dépôts suivants restaient en file. Cause : l'assistant n'a
+aucune fenêtre au premier plan. `SetCursorPos` + `SendInput(LEFTDOWN)` puis `DoDragDrop` depuis un
+fil sans fenêtre : OLE ne reçoit pas les messages souris de sa capture, `QueryContinueDrag` n'est
+jamais appelé, le relâchement injecté et l'Échap de secours n'atteignent pas la boucle modale, et
+le délai n'était testé que dans `QueryContinueDrag`.
+
+### Séquence de dépôt retenue (`dragdrop.rs`)
+
+1. Le fil superviseur (`fv-dragdrop-sup`, jamais le STA) prend le dépôt en file et le confie au
+   fil STA (`fv-dragdrop`, `OleInitialize`).
+2. Validation des chemins, puis `ensure_transfer` (borné à 8 s, voir plus bas).
+3. Le STA crée une fenêtre de départ 8×8 px, popup `WS_EX_TOPMOST | WS_EX_LAYERED |
+   WS_EX_TOOLWINDOW` (alpha 2/255, non `NOACTIVATE` : le clic l'active, ce qui donne au fil le
+   premier plan), centrée sur le point de dépôt ramené dans le bureau virtuel.
+4. Le fil d'entrées (`fv-dragdrop-input`) place le pointeur au centre (`SetCursorPos` + mouvement
+   absolu), attend que `WindowFromPoint` désigne la fenêtre (1 s au plus), puis `LEFTDOWN`.
+5. Le `WM_LBUTTONDOWN` de la fenêtre, reçu par le STA, appelle `SetCapture` puis `DoDragDrop`
+   (boucle modale d'OLE). Si le message n'arrive pas en 2 s : bouton relâché, échec explicite
+   (avec la fenêtre trouvée sous le pointeur) puis repli Bureau.
+6. Le fil d'entrées rejoue le script (`logic::drag_script`) : masquer la fenêtre
+   (`SetWindowPos(SWP_HIDEWINDOW | SWP_ASYNCWINDOWPOS)`, attente de `IsWindowVisible == 0`, 400 ms
+   au plus), +40 ms déplacement à 6 px du point (hors de la fenêtre ; vers la gauche au bord
+   droit de l'écran) = `DragEnter` sur la cible voisine, +60 ms à 2 px, +60 ms **au point exact**
+   (`DragOver`), +120 ms **relâchement** (`Drop`). La cible sous le point de dépôt reçoit donc
+   `DragEnter`/`DragOver`/`Drop` avec le pointeur exactement là où l'hôte l'a demandé.
+7. `DoDragDrop` revient, la fenêtre est détruite, `DropResult` ou repli Bureau.
+
+### Garde-fous
+
+- **Minuterie indépendante de l'entrée** : si le glisser dure plus de 12 s (et que la cible n'a pas
+  déjà reçu le `Drop`, pour ne jamais annuler la boîte de dialogue d'une cible), le fil d'entrées
+  lève l'annulation (prochain `QueryContinueDrag` = `DRAGDROP_S_CANCEL`), provoque cet appel
+  (`WM_MOUSEMOVE` posté au fil STA et à la fenêtre, relâchement, mouvement, Échap) et, 1,5 s plus
+  tard, poste `WM_QUIT` au fil STA si `DoDragDrop` ne rend toujours pas la main.
+- **Chien de garde** : le superviseur attend chaque dépôt 20 s au plus (le repli, copie réseau
+  possiblement longue, a sa propre limite de 5 min depuis son début). Au-delà : `DropResult
+  { ok: false, "délai dépassé à l'étape « … »" }`, étape journalisée, fil STA abandonné (bouton
+  relâché, fenêtre masquée, `WM_QUIT`), nouveau fil STA pour les dépôts suivants.
+- **Étapes** (variable atomique, chacune journalisée en INFO) : validation des chemins, connexion
+  au partage de transfert, création de la fenêtre, placement du pointeur, appui du bouton,
+  DoDragDrop, déplacement, relâchement, dépôt livré à la cible, repli sur le Bureau, terminé.
+- **`ensure_transfer` ne bloque plus** : `GetFileAttributesW` sur un UNC mort et
+  `WNetAddConnection2W` n'ont pas de délai propre, et le verrou `BUSY` peut être tenu par un
+  montage lent. Tout se fait sur un fil jetable attendu 8 s au plus. La connexion est sans
+  interface (`dwFlags` = 0 : ni `CONNECT_INTERACTIVE` ni `CONNECT_PROMPT`, identifiants fournis).
+  Le repli Bureau passe `FOF_NOERRORUI` (aucune boîte d'erreur bloquante).
+
+### Mise à jour de l'agent depuis l'hôte
+
+- `Hello.agent_build` : SHA-256 de l'exécutable **tel qu'au lancement** du processus (calculé par
+  l'agent sur son propre fichier ; un exe ne peut pas contenir sa propre empreinte). Absent chez un
+  agent antérieur : il ne sait pas se mettre à jour (`Installer.cmd` une dernière fois).
+  `scripts/build-guest.sh` affiche la même empreinte.
+- Hôte → service (jamais relayé à l'assistant, avec ou sans assistant) :
+  `UpdateAgentChunk { offset, data_b64 }` (morceaux de 32 Kio, ~43 Kio en base64, ~40 lignes pour
+  1,3 Mio, très en deçà de la file de 512 lignes du relais) puis `UpdateAgentCommit { sha256, size }`.
+  Réponse : `UpdateResult { ok, message }`, envoyée **avant** le redémarrage ; les morceaux
+  réussis ne reçoivent pas de réponse, un échec (offset hors séquence, disque) est signalé tout de
+  suite.
+- Service : morceaux écrits dans `fv-agent.new` (offset 0 = repart de zéro, offset strictement
+  consécutif sinon), SHA-256 au fil de l'eau ; au commit, taille et empreinte annoncées vérifiées,
+  puis **relecture du fichier écrit** (taille, SHA-256, en-tête PE ARM64 `0xAA64`) ; `fv-agent.exe`
+  renommé en `fv-agent.old`, `fv-agent.new` renommé en `fv-agent.exe` (retour arrière au moindre
+  échec) ; `UpdateResult { ok: true }`, 1,5 s d'attente (la file d'écriture du port est
+  asynchrone) ; assistants terminés (`TerminateProcess` des autres `fv-agent.exe`) ; relance.
+- **Relance** (les deux mécanismes se doublent) : processus détaché `cmd /c "ping -n 4 127.0.0.1
+  >nul & sc start FerrovisorAgent"` (~3 s), puis sortie du processus avec le code 1 **sans passer
+  par l'état « arrêté »** : le gestionnaire de services y voit une défaillance et applique
+  `sc failure` (`restart/5000`). Le premier arrivé démarre le service, l'autre trouve le service
+  déjà démarré. Au démarrage suivant, `fv-agent.old` (et un `fv-agent.new` orphelin) sont
+  supprimés (10 tentatives, 3 s d'écart, tant qu'un assistant en fin de vie verrouille le fichier).
+  `Installer.cmd` supprime aussi ces restes avant de copier.
+- Hôte : `fvctl agent <vm> update [--exe <chemin>]` (par défaut l'exécutable embarqué, même
+  recherche que `tools_media` : `FV_AGENT_EXE`, `Resources/`, `guest/` ; sans effet si l'empreinte
+  est déjà la bonne ; attend le nouveau `Hello` et affiche la nouvelle empreinte). L'app (via
+  `AgentSession.update_agent_if_needed`) met à jour automatiquement quand l'empreinte du `Hello`
+  diffère de celle de l'exécutable embarqué : au plus **une tentative par exécutable et par
+  connexion au relais** (pas de boucle), trace sur stderr (`[agent <vm>] …`) et dans le sous-titre
+  de la fenêtre.
+- Rien n'est remplacé qu'un exécutable dont taille et SHA-256 ont été vérifiés de bout en bout :
+  fichier de l'hôte → réseau (flux) → disque de l'invité (relecture) → en-tête PE ARM64.
+
+### Première installation et mises à jour
+
+1. **Dernière fois par Installer.cmd** (cet agent ne connaît pas encore la mise à jour) : mettre à
+   jour Ferrovisor (app, `fvctl`), arrêter puis redémarrer la VM, régénérer/rattacher le média des
+   outils (`GENERATOR_VERSION` 6), puis dans Windows lancer `Installer.cmd` (élevé).
+2. Vérifier : `fvctl agent <vm> status` affiche une « empreinte » (non « inconnue »).
+3. **Ensuite** : plus d'Installer.cmd. Après chaque nouvelle build (`scripts/build-guest.sh` ou
+   `scripts/build-app.sh`), ouvrir l'app (mise à jour automatique à la connexion de l'agent) ou
+   lancer `fvctl agent <vm> update`. Vérifier avec `status` (nouvelle empreinte = SHA-256 affiché
+   par `build-guest.sh`) et `%ProgramData%\Ferrovisor\service.log`.

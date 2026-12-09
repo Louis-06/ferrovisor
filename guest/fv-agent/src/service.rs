@@ -68,7 +68,7 @@ use crate::logic::{
     launch_due, merge_diagnostics, route_host_message, session_event_wants_launch, Action,
     DIAG_ASSISTANT_TIMEOUT, PIPE_NAME, PIPE_SDDL, SERVICE_NAME,
 };
-use crate::win::{hello_for, log, set_role, wide, Role};
+use crate::win::{agent_build, hello_for, log, set_role, wide, Role};
 
 const NO_ERROR: u32 = 0;
 const GENERIC_READ: u32 = 0x8000_0000;
@@ -259,6 +259,8 @@ fn kind(msg: &HostMessage) -> &'static str {
         HostMessage::UnmountShare { .. } => "unmount_share",
         HostMessage::MountTransfer { .. } => "mount_transfer",
         HostMessage::DropFiles { .. } => "drop_files",
+        HostMessage::UpdateAgentChunk { .. } => "update_agent_chunk",
+        HostMessage::UpdateAgentCommit { .. } => "update_agent_commit",
     }
 }
 
@@ -271,7 +273,11 @@ fn handle_host_line(line: &str) {
             return;
         }
     };
-    if !matches!(msg, HostMessage::Ping { .. } | HostMessage::Hello { .. }) {
+    // Les morceaux de mise à jour (une quarantaine de lignes) ne sont pas journalisés un à un.
+    if !matches!(
+        msg,
+        HostMessage::Ping { .. } | HostMessage::Hello { .. } | HostMessage::UpdateAgentChunk { .. }
+    ) {
         log("INFO", &format!("hôte → {}", kind(&msg)));
     }
     let mut assistant = assistant_connected();
@@ -291,6 +297,7 @@ fn handle_host_line(line: &str) {
                 Action::ServiceHello => send_port(service_hello()),
                 Action::Shutdown { reboot } => spawn("fv-shutdown", move || do_shutdown(reboot)),
                 Action::Diagnose => spawn("fv-diagnose", diagnose_job),
+                Action::Update => crate::update::handle(&msg, send_port),
             }
         }
         if !retry {
@@ -888,8 +895,13 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut *mut u16) {
     set_status(SERVICE_START_PENDING, 0, 1, 5000);
     log(
         "INFO",
-        &format!("service fv-agent {} démarré", env!("CARGO_PKG_VERSION")),
+        &format!(
+            "service fv-agent {} démarré, empreinte {}",
+            env!("CARGO_PKG_VERSION"),
+            agent_build()
+        ),
     );
+    crate::update::cleanup_after_update();
 
     LAUNCH_EVENT.store(CreateEventW(null(), 0, 0, null()), Ordering::SeqCst);
     let (tx, rx) = channel::<String>();
@@ -917,6 +929,8 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut *mut u16) {
 /// Point d'entrée de `fv-agent.exe --service`.
 pub fn run() {
     set_role(Role::Service);
+    // Empreinte de l'exécutable au lancement, avant toute mise à jour éventuelle.
+    let _ = agent_build();
     std::panic::set_hook(Box::new(|info| log("ERROR", &format!("panique : {info}"))));
     let mut name = wide(SERVICE_NAME);
     let table = [

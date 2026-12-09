@@ -14,6 +14,18 @@ pub struct AgentInfo {
     pub os_version: String,
     pub hostname: String,
     pub user: String,
+    /// Empreinte SHA-256 de l'exécutable de l'agent (vide : agent trop ancien pour se mettre
+    /// à jour seul).
+    pub agent_build: String,
+}
+
+/// Issue de la vérification de version de l'agent.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AgentUpdateOutcome {
+    /// Une mise à jour vient d'être installée (l'agent redémarre et se ré-annoncera).
+    pub updated: bool,
+    /// Texte de trace lisible (vide si rien à signaler : agent déjà à jour).
+    pub message: String,
 }
 
 impl From<CoreInfo> for AgentInfo {
@@ -23,6 +35,7 @@ impl From<CoreInfo> for AgentInfo {
             os_version: i.os_version,
             hostname: i.hostname,
             user: i.user,
+            agent_build: i.agent_build,
         }
     }
 }
@@ -91,6 +104,7 @@ impl AgentSession {
                 message,
             } => listener.on_drop_result(id, ok, effect, message),
             AgentEvent::Pong(_)
+            | AgentEvent::UpdateResult { .. }
             | AgentEvent::Log { .. }
             | AgentEvent::Diagnostics(_)
             | AgentEvent::TransferResult { .. } => {}
@@ -172,6 +186,25 @@ impl AgentSession {
         paths: Vec<String>,
     ) -> Result<(), FvError> {
         self.link.drop_files(&id, x, y, paths).map_err(agent_err)
+    }
+
+    /// Met à jour l'agent invité si son empreinte diffère de l'exécutable embarqué (une seule
+    /// tentative par exécutable et par connexion). Bloquant (quelques secondes) : hors du fil
+    /// principal.
+    pub fn update_agent_if_needed(&self) -> Result<AgentUpdateOutcome, FvError> {
+        use fv_core::agent::UpdateCheck;
+        let (updated, message) = match self.link.update_agent_if_needed().map_err(agent_err)? {
+            UpdateCheck::UpToDate | UpdateCheck::NoExe | UpdateCheck::AlreadyTried => {
+                (false, String::new())
+            }
+            UpdateCheck::Unsupported => (
+                false,
+                "agent trop ancien pour se mettre à jour seul : lancer Installer.cmd une dernière fois"
+                    .to_string(),
+            ),
+            UpdateCheck::Updated(m) => (true, m),
+        };
+        Ok(AgentUpdateOutcome { updated, message })
     }
 
     /// Ferme le lien (aussi fait à la libération de l'objet).

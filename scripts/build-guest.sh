@@ -41,3 +41,6 @@ fi
 mkdir -p target/guest
 cp "$EXE" target/guest/fv-agent.exe
 echo "Agent prêt : $ROOT/target/guest/fv-agent.exe ($(wc -c < target/guest/fv-agent.exe | tr -d ' ') octets)"
+# Empreinte annoncée par l'agent dans son Hello (agent_build) : calculée par l'agent lui-même au
+# lancement sur son propre fichier ; l'hôte compare avec celle de ce fichier pour se mettre à jour.
+echo "SHA-256 : $(shasum -a 256 target/guest/fv-agent.exe | cut -d' ' -f1)"

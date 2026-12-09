@@ -24,6 +24,9 @@ final class AgentModel {
     /// Dernier résultat de montage du dossier partagé signalé par l'agent.
     private(set) var mount: MountStatus?
 
+    /// Trace de la dernière vérification de version de l'agent (mise à jour automatique).
+    private(set) var updateNote: String?
+
     /// Glisser-déposers en attente de l'accusé de l'agent, par identifiant de dépôt.
     @ObservationIgnored private var pendingDrops: [String: CheckedContinuation<DropOutcome, Never>] = [:]
     @ObservationIgnored private var client: AgentClient?
@@ -43,7 +46,9 @@ final class AgentModel {
 
     var statusText: String {
         guard let i = info else { return "non connecté" }
-        return "connecté (version \(i.agentVersion), Windows \(i.osVersion))"
+        let base = "connecté (version \(i.agentVersion), Windows \(i.osVersion))"
+        guard let note = updateNote else { return base }
+        return "\(base) — \(note)"
     }
 
     func setClipboardEnabled(_ enabled: Bool) {
@@ -60,6 +65,7 @@ final class AgentModel {
                         // L'agent vient de (re)démarrer : réappliquer l'échelle voulue.
                         self?.sentScale = nil
                         self?.sendScaleIfNeeded()
+                        self?.checkAgentUpdate()
                     }
                 },
                 onClipboard: { [weak self] text in
@@ -100,6 +106,30 @@ final class AgentModel {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(500))
                 self?.pollPasteboard()
+            }
+        }
+    }
+
+    /// Compare l'empreinte de l'agent à l'exécutable embarqué et le met à jour s'il diffère
+    /// (une tentative par exécutable et par connexion, côté Rust). Trace sur stderr et dans
+    /// `updateNote`.
+    private func checkAgentUpdate() {
+        guard let client else { return }
+        let vm = name
+        Task { [weak self] in
+            let result = await Task.detached { Result { try client.updateAgentIfNeeded() } }.value
+            switch result {
+            case .success(let outcome):
+                guard !outcome.message.isEmpty else { return }
+                let line = outcome.updated
+                    ? "agent mis à jour automatiquement (\(outcome.message))"
+                    : outcome.message
+                FileHandle.standardError.write(Data("[agent \(vm)] \(line)\n".utf8))
+                self?.updateNote = line
+            case .failure(let error):
+                let line = "mise à jour de l'agent impossible : \(message(for: error))"
+                FileHandle.standardError.write(Data("[agent \(vm)] \(line)\n".utf8))
+                self?.updateNote = line
             }
         }
     }

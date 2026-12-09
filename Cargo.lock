@@ -401,6 +401,7 @@ name = "fv-agent"
 version = "0.1.0"
 dependencies = [
  "fv-agent-proto",
+ "sha2",
  "windows",
  "windows-core",
  "windows-sys 0.61.2",

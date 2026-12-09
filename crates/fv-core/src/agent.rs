@@ -40,6 +40,9 @@ pub enum AgentError {
     /// Glisser-déposer impossible (transfert indisponible, clonage échoué…) : texte lisible.
     #[error("{0}")]
     Transfer(String),
+    /// Mise à jour de l'agent impossible ou refusée : texte lisible.
+    #[error("{0}")]
+    Update(String),
 }
 
 /// Identité de l'agent, transmise dans son `Hello`.
@@ -49,6 +52,24 @@ pub struct AgentInfo {
     pub os_version: String,
     pub hostname: String,
     pub user: String,
+    /// Empreinte SHA-256 de l'exécutable de l'agent (vide : agent antérieur à la mise à jour
+    /// par l'hôte).
+    pub agent_build: String,
+}
+
+/// Résultat de [`AgentLink::update_agent_if_needed`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateCheck {
+    /// L'agent exécute déjà l'exécutable embarqué.
+    UpToDate,
+    /// Pas d'exécutable embarqué à proposer.
+    NoExe,
+    /// L'agent est trop ancien pour se mettre à jour seul (installation par `Installer.cmd`).
+    Unsupported,
+    /// Une mise à jour a déjà été tentée avec cet exécutable pendant cette connexion.
+    AlreadyTried,
+    /// Mise à jour installée ; l'agent redémarre (message de l'agent).
+    Updated(String),
 }
 
 /// Événement remonté par le lien.
@@ -96,7 +117,18 @@ pub enum AgentEvent {
         effect: u32,
         message: String,
     },
+    /// Réponse de l'agent à une mise à jour (`ok` : en place, redémarrage en cours).
+    UpdateResult {
+        ok: bool,
+        message: String,
+    },
 }
+
+/// Taille d'un morceau de mise à jour (octets avant base64) : ~43 Kio par ligne, très en deçà
+/// de la file du relais (512 lignes) pour un exécutable de ~1,2 Mio.
+const UPDATE_CHUNK: usize = 32 * 1024;
+/// Délai d'attente de la réponse de l'agent après le dernier morceau.
+const UPDATE_REPLY_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Dernier résultat de montage signalé par l'agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,6 +157,12 @@ struct Inner {
     /// accusé est supprimé après `drop_margin` (l'Explorateur peut copier longtemps).
     drops: Mutex<HashMap<String, Option<Instant>>>,
     drop_margin_ms: AtomicU64,
+    /// Attend la réponse de l'agent à la mise à jour en cours.
+    update_wait: Mutex<Option<std::sync::mpsc::Sender<(bool, String)>>>,
+    /// Une mise à jour à la fois.
+    updating: Mutex<()>,
+    /// Empreintes d'exécutable déjà proposées pendant cette connexion au relais.
+    update_tried: Mutex<Vec<String>>,
     closed: AtomicBool,
     writer: Mutex<Option<UnixStream>>,
     info: Mutex<Option<AgentInfo>>,
@@ -168,6 +206,9 @@ impl AgentLink {
             last_transfer: Mutex::new(None),
             drops: Mutex::new(HashMap::new()),
             drop_margin_ms: AtomicU64::new(fv_backend::transfer::DROP_MARGIN.as_millis() as u64),
+            update_wait: Mutex::new(None),
+            updating: Mutex::new(()),
+            update_tried: Mutex::new(Vec::new()),
             closed: AtomicBool::new(false),
             writer: Mutex::new(None),
             info: Mutex::new(None),
@@ -301,6 +342,55 @@ impl AgentLink {
             .store(margin.as_millis() as u64, Ordering::Relaxed);
     }
 
+    /// Met à jour l'agent invité avec l'exécutable `exe` (par défaut l'exécutable embarqué,
+    /// voir `fv_backend::tools_media::find_agent_exe`), sans condition : envoi par morceaux,
+    /// puis attente de la réponse du service (qui vérifie taille et SHA-256 de bout en bout
+    /// avant de remplacer son exécutable et de redémarrer). Bloquant (quelques secondes) :
+    /// hors du fil principal. Renvoie le message de l'agent.
+    pub fn update_agent(&self, exe: Option<&Path>) -> Result<String, AgentError> {
+        let exe = match exe {
+            Some(p) => p.to_path_buf(),
+            None => fv_backend::tools_media::find_agent_exe().ok_or_else(|| {
+                AgentError::Update(
+                    "aucun fv-agent.exe embarqué (FV_AGENT_EXE, ou lancer scripts/build-guest.sh)"
+                        .into(),
+                )
+            })?,
+        };
+        self.inner.update_agent(&exe)
+    }
+
+    /// Met à jour l'agent si l'empreinte annoncée dans son `Hello` diffère de celle de
+    /// l'exécutable embarqué. Au plus une tentative par exécutable et par connexion au relais
+    /// (pas de boucle si l'agent revient avec une autre empreinte). Bloquant comme
+    /// [`AgentLink::update_agent`] ; sans effet (et sans erreur) si rien n'est à faire.
+    pub fn update_agent_if_needed(&self) -> Result<UpdateCheck, AgentError> {
+        let info = self.agent_info().ok_or(AgentError::NotConnected)?;
+        let Some(exe) = fv_backend::tools_media::find_agent_exe() else {
+            return Ok(UpdateCheck::NoExe);
+        };
+        let embedded = fv_backend::tools_media::sha256_file(&exe)
+            .map_err(|e| AgentError::Update(e.to_string()))?;
+        if info.agent_build.is_empty() {
+            return Ok(UpdateCheck::Unsupported);
+        }
+        if info.agent_build.eq_ignore_ascii_case(&embedded) {
+            return Ok(UpdateCheck::UpToDate);
+        }
+        {
+            let mut tried = lock(&self.inner.update_tried);
+            if tried.contains(&embedded) {
+                return Ok(UpdateCheck::AlreadyTried);
+            }
+            tried.push(embedded.clone());
+        }
+        info!(
+            guest = %info.agent_build, host = %embedded,
+            "empreinte de l'agent différente de l'exécutable embarqué : mise à jour"
+        );
+        self.inner.update_agent(&exe).map(UpdateCheck::Updated)
+    }
+
     /// Envoie un `Ping` et renvoie son identifiant (la réponse arrive en `AgentEvent::Pong`).
     pub fn ping(&self) -> Result<u64, AgentError> {
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
@@ -341,6 +431,65 @@ impl Inner {
         let stream = guard.as_mut().ok_or(AgentError::NotConnected)?;
         stream.write_all(line.as_bytes())?;
         Ok(())
+    }
+
+    /// Envoie `exe` à l'agent par morceaux et attend son `UpdateResult`.
+    fn update_agent(&self, exe: &Path) -> Result<String, AgentError> {
+        let _one = self.updating.try_lock().map_err(|_| {
+            AgentError::Update("une mise à jour de l'agent est déjà en cours".into())
+        })?;
+        let info = lock(&self.info)
+            .clone()
+            .ok_or_else(|| AgentError::Update("l'agent Windows n'est pas connecté".into()))?;
+        if info.agent_build.is_empty() {
+            return Err(AgentError::Update(
+                "cet agent est antérieur à la mise à jour par l'hôte : lancez Installer.cmd \
+                 (média des outils) dans Windows une dernière fois"
+                    .into(),
+            ));
+        }
+        let data = std::fs::read(exe)
+            .map_err(|e| AgentError::Update(format!("lecture de {} : {e}", exe.display())))?;
+        if data.len() < 64 || &data[..2] != b"MZ" {
+            return Err(AgentError::Update(format!(
+                "{} n'est pas un exécutable Windows",
+                exe.display()
+            )));
+        }
+        let sha = fv_backend::tools_media::sha256_bytes(&data);
+        info!(exe = %exe.display(), size = data.len(), %sha, "envoi de la mise à jour de l'agent");
+        let (tx, rx) = std::sync::mpsc::channel();
+        *lock(&self.update_wait) = Some(tx);
+        let result = (|| {
+            let mut offset = 0usize;
+            for chunk in data.chunks(UPDATE_CHUNK) {
+                self.send(&HostMessage::UpdateAgentChunk {
+                    offset: offset as u64,
+                    data_b64: fv_agent_proto::base64_encode(chunk),
+                })?;
+                offset += chunk.len();
+                // Un échec précoce (offset, disque) est déjà arrivé : inutile de continuer.
+                if let Ok((ok, message)) = rx.try_recv() {
+                    return Ok((ok, message));
+                }
+            }
+            self.send(&HostMessage::UpdateAgentCommit {
+                sha256: sha.clone(),
+                size: data.len() as u64,
+            })?;
+            rx.recv_timeout(UPDATE_REPLY_TIMEOUT).map_err(|_| {
+                AgentError::Update(format!(
+                    "pas de réponse de l'agent dans les {} s (mise à jour peut-être appliquée : \
+                     vérifiez « fvctl agent <vm> status »)",
+                    UPDATE_REPLY_TIMEOUT.as_secs()
+                ))
+            })
+        })();
+        *lock(&self.update_wait) = None;
+        match result? {
+            (true, message) => Ok(message),
+            (false, message) => Err(AgentError::Update(message)),
+        }
     }
 
     fn mount_share(&self) -> Result<bool, AgentError> {
@@ -449,6 +598,7 @@ impl Inner {
         let _ = writer.set_write_timeout(Some(WRITE_TIMEOUT));
         let _ = stream.set_read_timeout(Some(POLL));
         *lock(&self.writer) = Some(writer);
+        lock(&self.update_tried).clear();
         info!(path = %self.path.display(), "canal agent connecté");
         let _ = self.send(&HostMessage::Hello {
             host_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -496,12 +646,14 @@ impl Inner {
                 os_version,
                 hostname,
                 user,
+                agent_build,
             } => {
                 let info = AgentInfo {
                     agent_version,
                     os_version,
                     hostname,
                     user,
+                    agent_build,
                 };
                 // Un Hello répété (réponse à notre Hello) ne ré-annonce pas un agent identique.
                 let changed = lock(&self.info).replace(info.clone()).as_ref() != Some(&info);
@@ -579,6 +731,13 @@ impl Inner {
                     message,
                 });
             }
+            GuestMessage::UpdateResult { ok, message } => {
+                info!(ok, %message, "résultat de la mise à jour de l'agent");
+                if let Some(tx) = lock(&self.update_wait).as_ref() {
+                    let _ = tx.send((ok, message.clone()));
+                }
+                self.emit(AgentEvent::UpdateResult { ok, message });
+            }
         }
     }
 }
@@ -603,6 +762,7 @@ mod tests {
             os_version: "10.0.26100".into(),
             hostname: "PC".into(),
             user: "u".into(),
+            agent_build: String::new(),
         }
     }
 
@@ -747,6 +907,176 @@ mod tests {
         link.close();
         assert!(t.elapsed() < Duration::from_secs(2), "fermeture rapide");
         assert!(link.send(&HostMessage::Ping { id: 2 }).is_err());
+    }
+
+    /// Faux service : réassemble les morceaux, vérifie taille et empreinte, répond.
+    fn fake_update_service(
+        mut sock: UnixStream,
+        mut reader: BufReader<UnixStream>,
+        reply_ok: bool,
+    ) -> Vec<u8> {
+        let mut data = Vec::new();
+        loop {
+            match read_msg(&mut reader) {
+                HostMessage::UpdateAgentChunk { offset, data_b64 } => {
+                    assert_eq!(offset, data.len() as u64, "morceaux consécutifs");
+                    data.extend(fv_agent_proto::base64_decode(&data_b64).unwrap());
+                }
+                HostMessage::UpdateAgentCommit { sha256, size } => {
+                    assert_eq!(size, data.len() as u64);
+                    assert_eq!(sha256, fv_backend::tools_media::sha256_bytes(&data));
+                    write_msg(
+                        &mut sock,
+                        &GuestMessage::UpdateResult {
+                            ok: reply_ok,
+                            message: if reply_ok { "en place" } else { "refusé" }.into(),
+                        },
+                    );
+                    return data;
+                }
+                HostMessage::Hello { .. } | HostMessage::MountTransfer { .. } => {}
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn mise_a_jour_de_l_agent_par_morceaux() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let (tx, rx) = channel();
+        let tx = Mutex::new(tx);
+        let link = AgentLink::connect_path(&path, move |e| {
+            let _ = tx.lock().unwrap().send(e);
+        });
+        let (mut sock, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(sock.try_clone().unwrap());
+        assert!(matches!(read_msg(&mut reader), HostMessage::Hello { .. }));
+
+        // Exécutable factice de ~100 Kio (3,x morceaux) : MZ + octets variés.
+        let mut exe: Vec<u8> = (0..=255u8).cycle().take(100_000).collect();
+        exe[..2].copy_from_slice(b"MZ");
+        let exe_path = dir.path().join("fv-agent.exe");
+        fs::write(&exe_path, &exe).unwrap();
+
+        // Agent trop ancien (Hello sans empreinte) : refus net, rien d'envoyé.
+        write_msg(&mut sock, &guest_hello());
+        assert!(matches!(recv(&rx), AgentEvent::Connected(_)));
+        let err = link.update_agent(Some(&exe_path)).unwrap_err().to_string();
+        assert!(err.contains("Installer.cmd"), "{err}");
+
+        // Agent récent : envoi, réassemblage, réponse.
+        let mut hello = guest_hello();
+        if let GuestMessage::Hello { agent_build, .. } = &mut hello {
+            *agent_build = "ab".repeat(32);
+        }
+        write_msg(&mut sock, &hello);
+        assert!(matches!(recv(&rx), AgentEvent::Connected(i) if !i.agent_build.is_empty()));
+        let guest = std::thread::spawn(move || fake_update_service(sock, reader, true));
+        let msg = link.update_agent(Some(&exe_path)).unwrap();
+        assert_eq!(msg, "en place");
+        assert_eq!(guest.join().unwrap(), exe);
+        assert!(matches!(
+            recv(&rx),
+            AgentEvent::UpdateResult { ok: true, .. }
+        ));
+
+        // Fichier qui n'est pas un exécutable Windows : refusé avant tout envoi.
+        let bad = dir.path().join("x.bin");
+        fs::write(&bad, vec![0u8; 100]).unwrap();
+        assert!(link.update_agent(Some(&bad)).is_err());
+    }
+
+    #[test]
+    fn mise_a_jour_refusee_par_l_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let (tx, rx) = channel();
+        let tx = Mutex::new(tx);
+        let link = AgentLink::connect_path(&path, move |e| {
+            let _ = tx.lock().unwrap().send(e);
+        });
+        let (mut sock, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(sock.try_clone().unwrap());
+        assert!(matches!(read_msg(&mut reader), HostMessage::Hello { .. }));
+        let mut hello = guest_hello();
+        if let GuestMessage::Hello { agent_build, .. } = &mut hello {
+            *agent_build = "cd".repeat(32);
+        }
+        write_msg(&mut sock, &hello);
+        assert!(matches!(recv(&rx), AgentEvent::Connected(_)));
+        let mut exe = vec![1u8; 70_000];
+        exe[..2].copy_from_slice(b"MZ");
+        let exe_path = dir.path().join("fv-agent.exe");
+        fs::write(&exe_path, &exe).unwrap();
+        let guest = std::thread::spawn(move || fake_update_service(sock, reader, false));
+        let err = link.update_agent(Some(&exe_path)).unwrap_err().to_string();
+        assert_eq!(err, "refusé");
+        guest.join().unwrap();
+    }
+
+    #[test]
+    fn mise_a_jour_automatique_selon_l_empreinte() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let (tx, rx) = channel();
+        let tx = Mutex::new(tx);
+        let link = AgentLink::connect_path(&path, move |e| {
+            let _ = tx.lock().unwrap().send(e);
+        });
+        let (mut sock, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(sock.try_clone().unwrap());
+        assert!(matches!(read_msg(&mut reader), HostMessage::Hello { .. }));
+
+        let mut exe = vec![7u8; 50_000];
+        exe[..2].copy_from_slice(b"MZ");
+        let exe_path = dir.path().join("fv-agent.exe");
+        fs::write(&exe_path, &exe).unwrap();
+        let embedded = fv_backend::tools_media::sha256_bytes(&exe);
+        // Seul test du processus à lire FV_AGENT_EXE.
+        std::env::set_var("FV_AGENT_EXE", &exe_path);
+
+        let hello = |build: &str| {
+            let mut h = guest_hello();
+            if let GuestMessage::Hello { agent_build, .. } = &mut h {
+                *agent_build = build.to_string();
+            }
+            h
+        };
+        // Pas d'empreinte (ancien agent) : non pris en charge, rien d'envoyé.
+        write_msg(&mut sock, &hello(""));
+        assert!(matches!(recv(&rx), AgentEvent::Connected(_)));
+        assert_eq!(
+            link.update_agent_if_needed().unwrap(),
+            UpdateCheck::Unsupported
+        );
+        // Même empreinte : à jour.
+        write_msg(&mut sock, &hello(&embedded.to_uppercase()));
+        assert!(matches!(recv(&rx), AgentEvent::Connected(_)));
+        assert_eq!(
+            link.update_agent_if_needed().unwrap(),
+            UpdateCheck::UpToDate
+        );
+        // Empreinte différente : mise à jour, une seule fois par connexion.
+        write_msg(&mut sock, &hello(&"00".repeat(32)));
+        assert!(matches!(recv(&rx), AgentEvent::Connected(_)));
+        let _keep_open = sock.try_clone().unwrap();
+        let guest = std::thread::spawn(move || fake_update_service(sock, reader, true));
+        assert_eq!(
+            link.update_agent_if_needed().unwrap(),
+            UpdateCheck::Updated("en place".into())
+        );
+        assert_eq!(guest.join().unwrap(), exe);
+        // L'agent revient avec une autre empreinte (échec silencieux d'une mise à jour) : pas de
+        // nouvelle tentative pendant cette connexion.
+        assert_eq!(
+            link.update_agent_if_needed().unwrap(),
+            UpdateCheck::AlreadyTried
+        );
+        std::env::remove_var("FV_AGENT_EXE");
     }
 
     #[test]

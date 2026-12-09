@@ -91,6 +91,20 @@ pub enum HostMessage {
         y: i32,
         paths: Vec<String>,
     },
+    /// Mise à jour de l'agent (traitée par le **service**, jamais relayée à l'assistant) : un
+    /// morceau de la nouvelle `fv-agent.exe`, à `offset` octets du début. Le morceau d'offset 0
+    /// repart de zéro ; un offset qui ne suit pas le précédent fait échouer la mise à jour
+    /// (`UpdateResult { ok: false }`). Les morceaux réussis ne reçoivent aucune réponse.
+    UpdateAgentChunk {
+        offset: u64,
+        data_b64: String,
+    },
+    /// Fin de la mise à jour : le service vérifie `size` et `sha256` (hexadécimal) du fichier
+    /// reçu, le remplace, répond `UpdateResult` puis redémarre.
+    UpdateAgentCommit {
+        sha256: String,
+        size: u64,
+    },
 }
 
 /// Niveau d'un message de journal de l'agent.
@@ -112,6 +126,11 @@ pub enum GuestMessage {
         os_version: String,
         hostname: String,
         user: String,
+        /// Empreinte SHA-256 (hexadécimal minuscule) de l'exécutable de l'agent en cours
+        /// d'exécution. Absente (vide) chez un agent antérieur à la mise à jour par l'hôte :
+        /// il ne sait alors pas se mettre à jour.
+        #[serde(default)]
+        agent_build: String,
     },
     Pong {
         id: u64,
@@ -157,6 +176,13 @@ pub enum GuestMessage {
         id: String,
         ok: bool,
         effect: u32,
+        message: String,
+    },
+    /// Réponse à `UpdateAgentCommit` (ou échec d'un `UpdateAgentChunk`). `ok` : le nouvel
+    /// exécutable est en place et l'agent redémarre dans quelques secondes (un nouveau `Hello`
+    /// suivra, avec la nouvelle empreinte).
+    UpdateResult {
+        ok: bool,
         message: String,
     },
 }
@@ -225,6 +251,80 @@ pub fn truncate_to_fit(text: &str) -> Option<String> {
         }
         end = end / 4 * 3;
     }
+}
+
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// Base64 standard (alphabet `+/`, avec remplissage `=`).
+pub fn base64_encode(data: &[u8]) -> String {
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let n = (u32::from(c[0]) << 16)
+            | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*c.get(2).unwrap_or(&0));
+        out.push(B64[(n >> 18) as usize & 63] as char);
+        out.push(B64[(n >> 12) as usize & 63] as char);
+        out.push(if c.len() > 1 {
+            B64[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if c.len() > 2 {
+            B64[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// Décode du base64 standard strict (remplissage obligatoire, aucun caractère étranger).
+pub fn base64_decode(text: &str) -> Result<Vec<u8>, ProtoError> {
+    let bad = || ProtoError::Invalid("base64 invalide".into());
+    let bytes = text.as_bytes();
+    if bytes.len() % 4 != 0 {
+        return Err(bad());
+    }
+    let val = |c: u8| -> Option<u32> {
+        match c {
+            b'A'..=b'Z' => Some(u32::from(c - b'A')),
+            b'a'..=b'z' => Some(u32::from(c - b'a') + 26),
+            b'0'..=b'9' => Some(u32::from(c - b'0') + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    let groups = bytes.len() / 4;
+    for (i, g) in bytes.chunks(4).enumerate() {
+        let last = i + 1 == groups;
+        let pad = if last {
+            g.iter().rev().take_while(|&&c| c == b'=').count()
+        } else {
+            0
+        };
+        if pad > 2 {
+            return Err(bad());
+        }
+        let mut n = 0u32;
+        for (j, &c) in g.iter().enumerate() {
+            let v = if j >= 4 - pad {
+                0
+            } else {
+                val(c).ok_or_else(bad)?
+            };
+            n = (n << 6) | v;
+        }
+        out.push((n >> 16) as u8);
+        if pad < 2 {
+            out.push((n >> 8) as u8);
+        }
+        if pad < 1 {
+            out.push(n as u8);
+        }
+    }
+    Ok(out)
 }
 
 /// Découpe un flux d'octets en lignes ; une ligne dépassant [`MAX_LINE_BYTES`] est ignorée
@@ -319,6 +419,14 @@ mod tests {
             user: "louis".into(),
             password: Secret::new("Ab3\"é"),
         });
+        aller_retour(HostMessage::UpdateAgentChunk {
+            offset: 1 << 33,
+            data_b64: "AAEC".into(),
+        });
+        aller_retour(HostMessage::UpdateAgentCommit {
+            sha256: "ab".repeat(32),
+            size: 1_234_567,
+        });
         aller_retour(HostMessage::DropFiles {
             id: "0123456789abcdef".into(),
             x: -5,
@@ -391,6 +499,11 @@ mod tests {
             os_version: "10.0.26100".into(),
             hostname: "PC".into(),
             user: "louis".into(),
+            agent_build: "cd".repeat(32),
+        });
+        aller_retour(GuestMessage::UpdateResult {
+            ok: true,
+            message: "en place".into(),
         });
         aller_retour(GuestMessage::Pong { id: u64::MAX });
         aller_retour(GuestMessage::ClipboardChanged {
@@ -428,6 +541,36 @@ mod tests {
             effect: 0,
             message: "repli : copié sur le Bureau".into(),
         });
+    }
+
+    #[test]
+    fn hello_sans_empreinte_d_un_ancien_agent() {
+        let h: GuestMessage = decode(
+            r#"{"v":1,"type":"hello","agent_version":"0.1.0","os_version":"10","hostname":"PC","user":"u"}"#,
+        )
+        .unwrap();
+        assert!(matches!(h, GuestMessage::Hello { agent_build, .. } if agent_build.is_empty()));
+    }
+
+    #[test]
+    fn base64() {
+        for (raw, enc) in [
+            (&b""[..], ""),
+            (b"f", "Zg=="),
+            (b"fo", "Zm8="),
+            (b"foo", "Zm9v"),
+            (b"foob", "Zm9vYg=="),
+            (b"fooba", "Zm9vYmE="),
+            (b"foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(base64_encode(raw), enc);
+            assert_eq!(base64_decode(enc).unwrap(), raw);
+        }
+        let all: Vec<u8> = (0..=255u8).cycle().take(1000).collect();
+        assert_eq!(base64_decode(&base64_encode(&all)).unwrap(), all);
+        for bad in ["Zg=", "Zg", "Z===", "Zm9v!A==", "=Zm9", "Zm=v"] {
+            assert!(base64_decode(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

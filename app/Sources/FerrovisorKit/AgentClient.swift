@@ -134,5 +134,12 @@ public final class AgentClient: Sendable {
             id: ticket.id, x: Int32(clamping: x), y: Int32(clamping: y), paths: ticket.uncPaths)
     }
 
+    /// Met l'agent à jour si l'empreinte annoncée dans son `Hello` diffère de l'exécutable
+    /// embarqué (au plus une tentative par exécutable et par connexion au relais). Bloquant
+    /// (quelques secondes) : hors du fil principal.
+    public func updateAgentIfNeeded() throws -> AgentUpdateOutcome {
+        try session.updateAgentIfNeeded()
+    }
+
     public func close() { session.close() }
 }

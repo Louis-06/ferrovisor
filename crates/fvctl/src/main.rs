@@ -136,6 +136,14 @@ enum AgentCommand {
     Resolution { width: u32, height: u32 },
     /// Demande une échelle d'affichage Windows (100, 125, 150, 175, 200…) et affiche le résultat
     Scale { percent: u32 },
+    /// Met l'agent invité à jour depuis l'hôte (envoi de fv-agent.exe au service, qui vérifie
+    /// taille et SHA-256, remplace son exécutable et redémarre). Par défaut l'exécutable
+    /// embarqué (même recherche que le média des outils : FV_AGENT_EXE, Resources/, guest/).
+    Update {
+        /// fv-agent.exe à installer
+        #[arg(long)]
+        exe: Option<PathBuf>,
+    },
     /// Glisser-déposer Mac → Windows (test) : clone les fichiers dans le partage de transfert
     /// puis les dépose au point (x, y) de l'écran Windows, en pixels
     Drop {
@@ -243,6 +251,9 @@ const AGENT_SLOW_WAIT: Duration = Duration::from_secs(20);
 /// Délai d'attente d'un glisser-déposer (le glisser simulé dure < 1 s, mais le repli copie).
 const AGENT_DROP_WAIT: Duration = Duration::from_secs(60);
 
+/// Attente du redémarrage de l'agent après une mise à jour (arrêt du service, relance, Hello).
+const AGENT_RESTART_WAIT: Duration = Duration::from_secs(60);
+
 /// Message affiché quand le relais de la VM est joignable mais que l'agent reste muet.
 const AGENT_MUTE_HINT: &str = "L'agent ne répond pas. Le relais de la VM est joignable (plusieurs \
 clients peuvent s'y connecter, l'app Ferrovisor n'est pas en cause) : l'agent n'est pas installé \
@@ -274,7 +285,7 @@ fn wait_event<T>(
 fn agent_info_json(i: &fv_core::agent::AgentInfo) -> serde_json::Value {
     json!({
         "agent_version": i.agent_version, "os_version": i.os_version,
-        "hostname": i.hostname, "user": i.user,
+        "hostname": i.hostname, "user": i.user, "agent_build": i.agent_build,
     })
 }
 
@@ -333,8 +344,17 @@ fn run_agent(
                     true,
                     json!({ "connected": true, "agent": agent_info_json(&i) }),
                     format!(
-                        "Agent connecté : version {}, Windows {}, machine {}, utilisateur {}",
-                        i.agent_version, i.os_version, i.hostname, i.user
+                        "Agent connecté : version {}, Windows {}, machine {}, utilisateur {}, \
+                         empreinte {}",
+                        i.agent_version,
+                        i.os_version,
+                        i.hostname,
+                        i.user,
+                        if i.agent_build.is_empty() {
+                            "inconnue (agent antérieur à la mise à jour par l'hôte)"
+                        } else {
+                            &i.agent_build
+                        }
                     ),
                 )
             } else {
@@ -388,6 +408,7 @@ fn run_agent(
         | AgentCommand::Resolution { .. }
         | AgentCommand::Scale { .. }
         | AgentCommand::Drop { .. }
+        | AgentCommand::Update { .. }
             if !wait_for(|| link.agent_info().is_some()) =>
         {
             report(
@@ -476,6 +497,62 @@ fn run_agent(
                     false,
                     json!({ "ok": null }),
                     "Pas de ScaleResult de l'agent dans les 20 s.".to_string(),
+                ),
+            }
+        }
+        AgentCommand::Update { exe } => {
+            let before = link.agent_info().map(|i| i.agent_build).unwrap_or_default();
+            let target = exe
+                .clone()
+                .or_else(fv_backend::tools_media::find_agent_exe)
+                .and_then(|p| fv_backend::tools_media::sha256_file(&p).ok());
+            if !before.is_empty() && target.as_deref() == Some(before.as_str()) {
+                return report(
+                    true,
+                    json!({ "ok": true, "up_to_date": true, "agent_build": before }),
+                    format!("Agent déjà à jour (empreinte {before})."),
+                );
+            }
+            match link.update_agent(exe.as_deref()) {
+                Ok(message) => {
+                    // L'agent redémarre : on attend sa nouvelle empreinte pour confirmer.
+                    let end = std::time::Instant::now() + AGENT_RESTART_WAIT;
+                    let mut after = None;
+                    while std::time::Instant::now() < end {
+                        if let Some(i) = link.agent_info() {
+                            if i.agent_build != before {
+                                after = Some(i);
+                                break;
+                            }
+                        }
+                        std::thread::sleep(Duration::from_millis(250));
+                    }
+                    match after {
+                        Some(i) => report(
+                            true,
+                            json!({ "ok": true, "message": message, "restarted": true,
+                                    "agent": agent_info_json(&i) }),
+                            format!(
+                                "Agent mis à jour et redémarré : empreinte {} ({message})",
+                                i.agent_build
+                            ),
+                        ),
+                        None => report(
+                            false,
+                            json!({ "ok": true, "message": message, "restarted": false }),
+                            format!(
+                                "Mise à jour installée ({message}) mais l'agent ne s'est pas \
+                                 ré-annoncé dans les {} s : « fvctl agent {vm} status », puis \
+                                 service.log dans Windows.",
+                                AGENT_RESTART_WAIT.as_secs()
+                            ),
+                        ),
+                    }
+                }
+                Err(e) => report(
+                    false,
+                    json!({ "ok": false, "error": e.to_string() }),
+                    e.to_string(),
                 ),
             }
         }

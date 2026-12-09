@@ -70,7 +70,8 @@ Hors des bundles, `~/Library/Application Support/Ferrovisor/` (ou `$FV_HOME`) co
   qui exige la session (presse-papiers, résolution, échelle, montage SMB visible dans l'Explorateur).
 - Détails, constats et procédure de mise à jour : `docs/phase-3b.md`.
 - Glisser-déposer Mac → Windows (partage de transfert Samba + `DoDragDrop` dans l'assistant) :
-  `docs/phase-4a.md`.
+  `docs/phase-4a.md` (fenêtre de départ, chien de garde et **mise à jour de l'agent depuis
+  l'hôte** : `fvctl agent <vm> update`, automatique dans l'app).
 
 ## Roadmap
 

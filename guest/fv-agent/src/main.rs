@@ -22,6 +22,8 @@ mod service;
 #[cfg(windows)]
 mod share;
 #[cfg(windows)]
+mod update;
+#[cfg(windows)]
 mod viogpu;
 #[cfg(windows)]
 mod win;

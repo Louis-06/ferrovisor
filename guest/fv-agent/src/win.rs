@@ -65,6 +65,32 @@ const GENERIC_READ: u32 = 0x8000_0000;
 const GENERIC_WRITE: u32 = 0x4000_0000;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Empreinte SHA-256 de l'exécutable **tel qu'au lancement du processus** (calculée une fois, au
+/// plus tôt : après une mise à jour le fichier change mais le code en cours reste l'ancien).
+/// Chaîne vide si le fichier est illisible.
+pub(crate) fn agent_build() -> &'static str {
+    static BUILD: OnceLock<String> = OnceLock::new();
+    BUILD.get_or_init(|| {
+        use sha2::{Digest, Sha256};
+        let Ok(exe) = std::env::current_exe() else {
+            return String::new();
+        };
+        let Ok(mut f) = std::fs::File::open(&exe) else {
+            return String::new();
+        };
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; 1 << 20];
+        loop {
+            match std::io::Read::read(&mut f, &mut buf) {
+                Ok(0) => break,
+                Ok(n) => hasher.update(&buf[..n]),
+                Err(_) => return String::new(),
+            }
+        }
+        crate::logic::hex(&hasher.finalize())
+    })
+}
+
 pub(crate) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
@@ -286,6 +312,7 @@ pub(crate) fn hello_for(user: String) -> GuestMessage {
             ),
             hostname,
             user,
+            agent_build: agent_build().to_string(),
         }
     }
 }
@@ -751,6 +778,10 @@ fn handle_line(line: &str) {
             crate::dragdrop::queue_drop(id, x, y, paths)
         }
         Ok(HostMessage::Diagnose) => spawn_diagnose(),
+        Ok(HostMessage::UpdateAgentChunk { .. } | HostMessage::UpdateAgentCommit { .. }) => log(
+            "WARN",
+            "mise à jour reçue par l'assistant : traitée par le service",
+        ),
         Err(e) => log("WARN", &format!("message du service ignoré : {e}")),
     }
 }
@@ -886,7 +917,10 @@ pub fn run() {
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     log(
         "INFO",
-        &format!("fv-agent {AGENT_VERSION} démarré (assistant de session)"),
+        &format!(
+            "fv-agent {AGENT_VERSION} démarré (assistant de session), empreinte {}",
+            agent_build()
+        ),
     );
     std::panic::set_hook(Box::new(|info| log("ERROR", &format!("panique : {info}"))));
 

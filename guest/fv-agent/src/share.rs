@@ -19,6 +19,7 @@ use windows_sys::Win32::System::Registry::{
 
 use crate::logic::{
     drive_spec, mount_points_key, normalize_drive_letter, parse_unc, same_unc, wnet_error_text,
+    TRANSFER_TIMEOUT,
 };
 use crate::win::{log, send, wide};
 
@@ -89,8 +90,37 @@ pub fn spawn_mount_transfer(unc: String, user: String, password: Secret) {
 
 /// Vérifie que `probe` (un chemin du partage de transfert) est joignable ; sinon rétablit la
 /// connexion avec les identifiants mémorisés. À appeler hors du fil de lecture.
+///
+/// **Ne bloque jamais plus de `TRANSFER_TIMEOUT`** : `GetFileAttributesW` sur un UNC mort et
+/// `WNetAddConnection2W` n'ont pas de délai propre (des dizaines de secondes, voire plus) et le
+/// verrou `BUSY` peut être tenu par un montage lent ; tout se fait donc sur un fil jetable dont
+/// on n'attend que `TRANSFER_TIMEOUT` (le fil, s'il reste bloqué, est abandonné). La connexion
+/// se fait sans fenêtre : `WNetAddConnection2W` avec `dwFlags` = 0 (ni `CONNECT_INTERACTIVE` ni
+/// `CONNECT_PROMPT`), identifiants fournis explicitement.
 pub fn ensure_transfer(probe: &str) -> Result<(), String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let probe = probe.to_string();
+    std::thread::Builder::new()
+        .name("fv-transfer-check".into())
+        .spawn(move || {
+            let _ = tx.send(ensure_transfer_blocking(&probe));
+        })
+        .map_err(|e| format!("fil de vérification impossible : {e}"))?;
+    match rx.recv_timeout(TRANSFER_TIMEOUT) {
+        Ok(r) => r,
+        Err(_) => Err(format!(
+            "délai dépassé ({} s) : partage de transfert injoignable ou connexion SMB bloquée",
+            TRANSFER_TIMEOUT.as_secs()
+        )),
+    }
+}
+
+fn ensure_transfer_blocking(probe: &str) -> Result<(), String> {
+    if accessible_path(probe) {
+        return Ok(());
+    }
     let _g = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+    // Un montage concurrent a pu rétablir la connexion pendant l'attente du verrou.
     if accessible_path(probe) {
         return Ok(());
     }
