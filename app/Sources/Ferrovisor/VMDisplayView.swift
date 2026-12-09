@@ -164,6 +164,7 @@ final class DisplayNSView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func becomeFirstResponder() -> Bool {
+        syncModifiers(NSEvent.modifierFlags)
         updateSubtitle(captured: true)
         window?.invalidateCursorRects(for: self)
         return true
@@ -198,17 +199,48 @@ final class DisplayNSView: NSView {
 
     // MARK: Clavier
 
+    /// `FV_DEBUG_KEYS=1` : trace chaque touche reçue (code macOS + modificateurs) sur stderr.
+    private static let debugKeys = ProcessInfo.processInfo.environment["FV_DEBUG_KEYS"] == "1"
+
+    private func traceKey(_ kind: String, _ event: NSEvent) {
+        guard Self.debugKeys else { return }
+        let line = String(
+            format: "[touches] %@ code=0x%02X flags=0x%08lX\n", kind, event.keyCode,
+            event.modifierFlags.rawValue)
+        FileHandle.standardError.write(Data(line.utf8))
+    }
+
     override func keyDown(with event: NSEvent) {
+        traceKey("down", event)
         guard !event.isARepeat else { return }  // la répétition est gérée par l'invité
+        syncModifiers(event.modifierFlags)
         press(event.keyCode)
     }
 
-    override func keyUp(with event: NSEvent) { release(event.keyCode) }
+    override func keyUp(with event: NSEvent) {
+        traceKey("up", event)
+        syncModifiers(event.modifierFlags)
+        release(event.keyCode)
+    }
+
+    /// Réconcilie les modificateurs de l'invité avec ceux de l'événement : un `flagsChanged`
+    /// peut manquer (Maj tenue avant la prise du focus, frappes synthétiques).
+    private func syncModifiers(_ flags: NSEvent.ModifierFlags) {
+        var set: ModifierSet = []
+        if flags.contains(.shift) { set.insert(.shift) }
+        if flags.contains(.control) { set.insert(.control) }
+        if flags.contains(.option) { set.insert(.option) }
+        if flags.contains(.command) { set.insert(.command) }
+        for e in ModifierSync.reconcile(flags: set, pressed: pressedKeys) {
+            if e.down { press(e.code) } else { release(e.code) }
+        }
+    }
 
     /// Raccourcis ⌘ et autres équivalents de menu : tout va à l'invité quand la vue a le focus.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard captured, event.type == .keyDown else { return false }
         if !event.isARepeat {
+            syncModifiers(event.modifierFlags)
             // macOS n'envoie pas de keyUp pour les combinaisons ⌘ : on relâche tout de suite.
             display.sendKey(event.keyCode, down: true)
             display.sendKey(event.keyCode, down: false)
@@ -235,6 +267,7 @@ final class DisplayNSView: NSView {
     ]
 
     override func flagsChanged(with event: NSEvent) {
+        traceKey("flags", event)
         let code = event.keyCode
         if code == 0x39 {  // Verr. maj. : bascule, on envoie un appui bref
             display.sendKey(code, down: true)

@@ -1,6 +1,7 @@
 //! Se connecte à un socket VNC de VM et écrit le framebuffer dans un fichier PPM (P6).
 //!
-//! Variable optionnelle `VNC_KEYS` (codes macOS hexadécimaux) pour taper avant la capture.
+//! Variable optionnelle `VNC_KEYS` (codes macOS hexadécimaux, `+xx` appui seul, `-xx` relâchement
+//! seul) pour taper avant la capture.
 //!
 //! Usage : `cargo run -p fv-display --example vnc_dump -- <vnc.sock> <sortie.ppm> [attente_ms]`
 
@@ -23,13 +24,24 @@ fn main() {
     println!("serveur : {}", src.server_name());
     // VNC_KEYS="09,0e,0f,24" : codes macOS (hex) pressés puis relâchés avant la capture.
     if let Ok(keys) = std::env::var("VNC_KEYS") {
-        std::thread::sleep(Duration::from_millis(500)); // laisse arriver l'extension clavier
-        for k in keys
-            .split(',')
-            .filter_map(|k| u16::from_str_radix(k.trim(), 16).ok())
-        {
-            src.send_key(k, true, false).expect("touche");
-            src.send_key(k, false, false).expect("touche");
+        // Laisse arriver l'extension clavier.
+        std::thread::sleep(Duration::from_millis(500));
+        // Préfixe « + » : appui seul (touche maintenue) ; « - » : relâchement seul.
+        for token in keys.split(',').map(str::trim) {
+            let (down, up, hex) = match token.as_bytes().first() {
+                Some(b'+') => (true, false, &token[1..]),
+                Some(b'-') => (false, true, &token[1..]),
+                _ => (true, true, token),
+            };
+            let Ok(k) = u16::from_str_radix(hex, 16) else {
+                continue;
+            };
+            if down {
+                src.send_key(k, true, false).expect("touche");
+            }
+            if up {
+                src.send_key(k, false, false).expect("touche");
+            }
             std::thread::sleep(Duration::from_millis(80));
         }
         std::thread::sleep(Duration::from_millis(1000));

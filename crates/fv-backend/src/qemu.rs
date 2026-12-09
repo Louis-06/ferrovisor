@@ -130,11 +130,14 @@ pub fn build_qemu_args(config: &VmConfig, bundle: &VmBundle, firmware_code: &Pat
     push(&["-rtc", "base=localtime"]);
     match config.display.frontend {
         DisplayFrontend::QemuWindow => push(&["-display", "cocoa"]),
+        // lock-key-sync=off : sinon QEMU déduit l'état de Verr. maj. de la casse du keysym.
+        // Ferrovisor envoie des scancodes physiques avec un keysym toujours en minuscule,
+        // donc « Maj + g » ferait basculer Verr. maj. et produirait une minuscule.
         DisplayFrontend::App => push(&[
             "-display",
             "none",
             "-vnc",
-            &format!("unix:{}", esc(&bundle.vnc_socket())),
+            &format!("unix:{},lock-key-sync=off", esc(&bundle.vnc_socket())),
         ]),
     }
     push(&[
@@ -613,7 +616,7 @@ mod tests {
         assert!(p.contains(&("-nic", "user,model=virtio-net-pci")));
         assert!(p.contains(&("-rtc", "base=localtime")));
         assert!(p.contains(&("-display", "none")));
-        assert!(p.contains(&("-vnc", "unix:/v/win11.fvm/run/vnc.sock")));
+        assert!(p.contains(&("-vnc", "unix:/v/win11.fvm/run/vnc.sock,lock-key-sync=off")));
         assert!(!a.iter().any(|s| s == "cocoa"));
         assert!(p.contains(&("-qmp", "unix:/v/win11.fvm/run/qmp.sock,server=on,wait=off")));
         assert!(p.contains(&("-pidfile", "/v/win11.fvm/run/qemu.pid")));

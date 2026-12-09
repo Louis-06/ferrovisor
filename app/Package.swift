@@ -24,6 +24,11 @@ let package = Package(
                 .linkedFramework("Security"),
             ]
         ),
+        .testTarget(
+            name: "FerrovisorKitTests",
+            dependencies: ["FerrovisorKit"],
+            path: "Tests/FerrovisorKitTests"
+        ),
         .executableTarget(
             name: "Ferrovisor",
             dependencies: ["FerrovisorKit"],
