@@ -7,6 +7,10 @@
 mod logic;
 
 #[cfg(windows)]
+mod diag;
+#[cfg(windows)]
+mod viogpu;
+#[cfg(windows)]
 mod win;
 
 #[cfg(windows)]

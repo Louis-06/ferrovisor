@@ -72,6 +72,96 @@ pub fn dpi_percent(recommended: i32, rel: i32) -> u32 {
     DPI_STEPS[i as usize]
 }
 
+/// Échelle en vigueur lue par le type -3 : `(recommandée, courante, maximale)` en pourcentage,
+/// à partir des valeurs relatives `(min_rel, cur_rel, max_rel)`. `min_rel` vaut l'opposé de
+/// l'indice de l'échelle recommandée. `None` si les valeurs sont incohérentes (hors table).
+pub fn dpi_triplet(min_rel: i32, cur_rel: i32, max_rel: i32) -> Option<(u32, u32, u32)> {
+    let rec = -min_rel;
+    let at = |rel: i32| {
+        let i = rec.checked_add(rel)?;
+        usize::try_from(i)
+            .ok()
+            .and_then(|i| DPI_STEPS.get(i))
+            .copied()
+    };
+    Some((at(0)?, at(cur_rel)?, at(max_rel)?))
+}
+
+/// Les `n` dernières lignes non vides de `text` (ordre d'origine, sans fins de ligne).
+pub fn tail_lines(text: &str, n: usize) -> Vec<&str> {
+    let mut v: Vec<&str> = text
+        .lines()
+        .map(|l| l.trim_end_matches('\r'))
+        .filter(|l| !l.trim().is_empty())
+        .rev()
+        .take(n)
+        .collect();
+    v.reverse();
+    v
+}
+
+/// Modes `(largeur, hauteur)` dédupliqués, triés par largeur puis hauteur.
+pub fn unique_modes(modes: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    let mut v = modes.to_vec();
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
+/// « 640×480, 800×600, … » (ou « aucun »).
+pub fn format_modes(modes: &[(u32, u32)]) -> String {
+    if modes.is_empty() {
+        return "aucun".into();
+    }
+    modes
+        .iter()
+        .map(|(w, h)| format!("{w}×{h}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Nom lisible d'un type de démarrage de service (`dwStartType`).
+pub fn start_type_name(t: u32) -> &'static str {
+    match t {
+        0 => "démarrage (pilote)",
+        1 => "système (pilote)",
+        2 => "automatique",
+        3 => "manuel",
+        4 => "désactivé",
+        _ => "inconnu",
+    }
+}
+
+/// Nom lisible d'un état de service (`dwCurrentState`).
+pub fn service_state_name(s: u32) -> &'static str {
+    match s {
+        1 => "arrêté",
+        2 => "démarrage en cours",
+        3 => "arrêt en cours",
+        4 => "en marche",
+        5 => "reprise en cours",
+        6 => "pause en cours",
+        7 => "en pause",
+        _ => "inconnu",
+    }
+}
+
+/// Résolution `(x, y)` portée par le champ de données d'un `VIOGPU_ESCAPE` (deux `USHORT`
+/// consécutifs, little-endian dans un `ULONG`).
+pub fn escape_pack_resolution(x: u16, y: u16) -> u32 {
+    u32::from(x) | (u32::from(y) << 16)
+}
+
+/// Inverse de [`escape_pack_resolution`].
+pub fn escape_unpack_resolution(data: u32) -> (u16, u16) {
+    ((data & 0xFFFF) as u16, (data >> 16) as u16)
+}
+
+/// Résolution qu'un `USHORT` du pilote peut porter (les escapes viogpu sont en 16 bits).
+pub fn fits_escape(width: u32, height: u32) -> Option<(u16, u16)> {
+    Some((u16::try_from(width).ok()?, u16::try_from(height).ok()?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,6 +187,56 @@ mod tests {
         assert_eq!(dpi_percent(4, 0), 200);
         assert_eq!(dpi_percent(0, 99), 500);
         assert_eq!(dpi_percent(0, -99), 100);
+    }
+
+    #[test]
+    fn echelle_triplet() {
+        // Recommandée 100 % (cran 0), courante +4 (200 %), maximale +7 (300 %).
+        assert_eq!(dpi_triplet(0, 4, 7), Some((100, 200, 300)));
+        // Recommandée 200 % (cran 4) : min -4, courante 0, max +3 (300 %).
+        assert_eq!(dpi_triplet(-4, 0, 3), Some((200, 200, 300)));
+        assert_eq!(dpi_triplet(-4, -4, 3), Some((200, 100, 300)));
+        // Hors table : incohérent.
+        assert_eq!(dpi_triplet(-20, 0, 0), None);
+        assert_eq!(dpi_triplet(0, 12, 0), None);
+        assert_eq!(
+            dpi_triplet(3, 0, 0),
+            None,
+            "recommandée avant le premier cran"
+        );
+    }
+
+    #[test]
+    fn fin_de_journal() {
+        assert_eq!(tail_lines("a\nb\r\n\n c \nd\n", 2), vec![" c ", "d"]);
+        assert_eq!(tail_lines("a\nb", 10), vec!["a", "b"]);
+        assert!(tail_lines("", 5).is_empty());
+        assert!(tail_lines("a\n\n  \n", 0).is_empty());
+    }
+
+    #[test]
+    fn modes_dedupliques() {
+        let m = unique_modes(&[(800, 600), (640, 480), (800, 600), (640, 480), (1280, 800)]);
+        assert_eq!(m, vec![(640, 480), (800, 600), (1280, 800)]);
+        assert_eq!(format_modes(&m), "640×480, 800×600, 1280×800");
+        assert_eq!(format_modes(&[]), "aucun");
+    }
+
+    #[test]
+    fn noms_de_service() {
+        assert_eq!(start_type_name(2), "automatique");
+        assert_eq!(start_type_name(99), "inconnu");
+        assert_eq!(service_state_name(4), "en marche");
+        assert_eq!(service_state_name(1), "arrêté");
+    }
+
+    #[test]
+    fn escape_resolution() {
+        let d = escape_pack_resolution(1600, 1000);
+        assert_eq!(d.to_le_bytes(), [0x40, 0x06, 0xE8, 0x03]);
+        assert_eq!(escape_unpack_resolution(d), (1600, 1000));
+        assert_eq!(fits_escape(2560, 1600), Some((2560, 1600)));
+        assert_eq!(fits_escape(70000, 1), None);
     }
 
     #[test]

@@ -1,0 +1,294 @@
+//! Dialogue avec le pilote d'affichage viogpudo (virtio-win) par `D3DKMTEscape`, comme le font
+//! `viogpuap.exe` et `viogpures.exe` du dépôt virtio-win/kvm-guest-drivers-windows
+//! (`viogpu/shared/viogpum.h`, `viogpu/viogpures/GpuAdapter.cpp`).
+//!
+//! Le pilote garde un « mode personnalisé » (taille libre, `FlexResolution = 1`). L'escape
+//! `VIOGPU_SET_CUSTOM_RESOLUTION` le règle (et le mémorise dans le registre du pilote) ; il faut
+//! ensuite demander à Windows de passer à ce mode avec `SetDisplayConfig`, car Windows ne
+//! relit pas seul la liste des modes du pilote.
+
+use std::mem::{size_of, zeroed};
+use std::ptr::{addr_of_mut, null, null_mut};
+
+use windows_sys::Wdk::Graphics::Direct3D::{
+    D3DKMTCloseAdapter, D3DKMTEscape, D3DKMTOpenAdapterFromHdc, D3DKMT_CLOSEADAPTER, D3DKMT_ESCAPE,
+    D3DKMT_OPENADAPTERFROMHDC,
+};
+use windows_sys::Win32::Devices::Display::{
+    DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QueryDisplayConfig, SetDisplayConfig,
+    DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_MODE_INFO,
+    DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
+    QDC_ONLY_ACTIVE_PATHS, SDC_ALLOW_CHANGES, SDC_APPLY, SDC_SAVE_TO_DATABASE,
+    SDC_USE_SUPPLIED_DISPLAY_CONFIG,
+};
+use windows_sys::Win32::Foundation::LUID;
+use windows_sys::Win32::Graphics::Gdi::{
+    CreateDCW, DeleteDC, EnumDisplayDevicesW, DISPLAY_DEVICEW, DISPLAY_DEVICE_ACTIVE, HDC,
+};
+
+use crate::logic::{escape_pack_resolution, escape_unpack_resolution, fits_escape};
+
+const VIOGPU_GET_DEVICE_ID: u16 = 0;
+const VIOGPU_GET_CUSTOM_RESOLUTION: u16 = 1;
+const VIOGPU_SET_CUSTOM_RESOLUTION: u16 = 2;
+/// Début de l'identifiant matériel d'un virtio-gpu (vendeur Red Hat 1AF4, périphérique 1050).
+const VIRTIO_GPU_DEVICE_ID: &str = r"PCI\VEN_1AF4&DEV_1050";
+
+/// `VIOGPU_ESCAPE` de `viogpum.h` : `#pragma pack(1)`, `Type`, `DataLength`, puis une union de
+/// 4 octets (`ULONG Id` ou `{ USHORT X; USHORT Y }`).
+#[repr(C, packed(1))]
+#[derive(Clone, Copy)]
+struct VioGpuEscape {
+    kind: u16,
+    data_length: u16,
+    data: u32,
+}
+
+pub fn from_wide(buf: &[u16]) -> String {
+    let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..n])
+}
+
+/// Un adaptateur d'affichage reconnu comme virtio-gpu, avec le résultat de son ouverture.
+pub struct Candidate {
+    /// Nom GDI (`\\.\DISPLAY1`).
+    pub gdi_name: String,
+    pub device_id: String,
+    pub device_string: String,
+    pub active: bool,
+    /// L'adaptateur ouvert, ou la raison de l'échec.
+    pub adapter: Result<Adapter, String>,
+}
+
+/// Adaptateur ouvert par `D3DKMTOpenAdapterFromHdc` ; fermé à la destruction.
+pub struct Adapter {
+    dc: HDC,
+    handle: u32,
+}
+
+impl Drop for Adapter {
+    fn drop(&mut self) {
+        // SAFETY: handles obtenus à l'ouverture et fermés uniquement ici.
+        unsafe {
+            D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER {
+                hAdapter: self.handle,
+            });
+            DeleteDC(self.dc);
+        }
+    }
+}
+
+impl Adapter {
+    /// Un escape viogpu : renvoie le champ de données (en sortie) ou le NTSTATUS d'échec.
+    fn escape(&self, kind: u16, data_length: u16, data: u32) -> Result<u32, i32> {
+        let mut esc = VioGpuEscape {
+            kind,
+            data_length,
+            data,
+        };
+        // SAFETY: `esc` vit pendant l'appel ; la taille passée est celle de la structure.
+        let status = unsafe {
+            let mut req: D3DKMT_ESCAPE = zeroed();
+            req.hAdapter = self.handle;
+            req.pPrivateDriverData = addr_of_mut!(esc).cast();
+            req.PrivateDriverDataSize = size_of::<VioGpuEscape>() as u32;
+            D3DKMTEscape(&req)
+        };
+        if status < 0 {
+            Err(status)
+        } else {
+            Ok(esc.data)
+        }
+    }
+
+    /// Identifiant de l'adaptateur côté pilote (crée au passage l'événement de résolution).
+    pub fn device_id(&self) -> Result<u32, i32> {
+        self.escape(VIOGPU_GET_DEVICE_ID, 4, 0)
+    }
+
+    /// Mode personnalisé courant du pilote : la taille que l'hôte a demandée.
+    pub fn custom_resolution(&self) -> Result<(u16, u16), i32> {
+        self.escape(VIOGPU_GET_CUSTOM_RESOLUTION, 4, 0)
+            .map(escape_unpack_resolution)
+    }
+
+    fn set_custom_resolution(&self, x: u16, y: u16) -> Result<(), i32> {
+        self.escape(
+            VIOGPU_SET_CUSTOM_RESOLUTION,
+            4,
+            escape_pack_resolution(x, y),
+        )
+        .map(|_| ())
+    }
+}
+
+fn open(gdi_wide: &[u16; 32]) -> Result<Adapter, String> {
+    // SAFETY: nom de périphérique terminé par NUL ; les handles sont libérés en cas d'échec.
+    unsafe {
+        let dc = CreateDCW(null(), gdi_wide.as_ptr(), null(), null());
+        if dc.is_null() {
+            return Err("CreateDCW a échoué".into());
+        }
+        let mut req: D3DKMT_OPENADAPTERFROMHDC = zeroed();
+        req.hDc = dc;
+        let status = D3DKMTOpenAdapterFromHdc(&mut req);
+        if status < 0 {
+            DeleteDC(dc);
+            return Err(format!(
+                "D3DKMTOpenAdapterFromHdc a échoué (NTSTATUS 0x{:08X})",
+                status as u32
+            ));
+        }
+        Ok(Adapter {
+            dc,
+            handle: req.hAdapter,
+        })
+    }
+}
+
+/// Parcourt les adaptateurs d'affichage et renvoie ceux qui sont des virtio-gpu (actifs ou non).
+pub fn candidates() -> Vec<Candidate> {
+    let mut out = Vec::new();
+    let mut i = 0u32;
+    loop {
+        // SAFETY: structure initialisée à zéro avec sa taille ; remplie par EnumDisplayDevicesW.
+        let dd = unsafe {
+            let mut dd: DISPLAY_DEVICEW = zeroed();
+            dd.cb = size_of::<DISPLAY_DEVICEW>() as u32;
+            if EnumDisplayDevicesW(null(), i, &mut dd, 0) == 0 {
+                break;
+            }
+            dd
+        };
+        i += 1;
+        let device_id = from_wide(&dd.DeviceID);
+        if !device_id
+            .to_ascii_uppercase()
+            .starts_with(VIRTIO_GPU_DEVICE_ID)
+        {
+            continue;
+        }
+        let active = dd.StateFlags & DISPLAY_DEVICE_ACTIVE != 0;
+        let adapter = if active {
+            open(&dd.DeviceName)
+        } else {
+            Err("adaptateur inactif (DISPLAY_DEVICE_ACTIVE absent)".into())
+        };
+        out.push(Candidate {
+            gdi_name: from_wide(&dd.DeviceName),
+            device_id,
+            device_string: from_wide(&dd.DeviceString),
+            active,
+            adapter,
+        });
+    }
+    out
+}
+
+/// Nom GDI (`\\.\DISPLAYn`) de la source `id` de l'adaptateur `adapter`.
+pub fn source_gdi_name(adapter: LUID, id: u32) -> Option<String> {
+    // SAFETY: paquet initialisé avec son type et sa taille.
+    unsafe {
+        let mut n: DISPLAYCONFIG_SOURCE_DEVICE_NAME = zeroed();
+        n.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        n.header.size = size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32;
+        n.header.adapterId = adapter;
+        n.header.id = id;
+        (DisplayConfigGetDeviceInfo(&mut n.header) == 0).then(|| from_wide(&n.viewGdiDeviceName))
+    }
+}
+
+/// Fait passer l'affichage `gdi_name` à `width`×`height` : modifie la taille de la source dans
+/// la configuration active puis l'applique (`SetDisplayConfig`, comme viogpuap).
+fn apply_display_config(gdi_name: &str, width: u32, height: u32) -> Result<(), String> {
+    // SAFETY: tailles données par GetDisplayConfigBufferSizes, tampons initialisés à zéro,
+    // accès à l'union limité à `sourceMode` après vérification du type du mode.
+    unsafe {
+        let (mut np, mut nm) = (0u32, 0u32);
+        let r = GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm);
+        if r != 0 {
+            return Err(format!("GetDisplayConfigBufferSizes a échoué (code {r})"));
+        }
+        let mut paths: Vec<DISPLAYCONFIG_PATH_INFO> = vec![zeroed(); np as usize];
+        let mut modes: Vec<DISPLAYCONFIG_MODE_INFO> = vec![zeroed(); nm as usize];
+        let r = QueryDisplayConfig(
+            QDC_ONLY_ACTIVE_PATHS,
+            &mut np,
+            paths.as_mut_ptr(),
+            &mut nm,
+            modes.as_mut_ptr(),
+            null_mut(),
+        );
+        if r != 0 {
+            return Err(format!("QueryDisplayConfig a échoué (code {r})"));
+        }
+        paths.truncate(np as usize);
+        modes.truncate(nm as usize);
+        let path = paths
+            .iter()
+            .find(|p| {
+                source_gdi_name(p.sourceInfo.adapterId, p.sourceInfo.id).as_deref()
+                    == Some(gdi_name)
+            })
+            .ok_or_else(|| format!("aucun chemin actif pour {gdi_name}"))?;
+        let idx = path.sourceInfo.Anonymous.modeInfoIdx as usize;
+        let mode = modes
+            .get_mut(idx)
+            .filter(|m| m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)
+            .ok_or_else(|| format!("mode source introuvable (indice {idx})"))?;
+        mode.Anonymous.sourceMode.width = width;
+        mode.Anonymous.sourceMode.height = height;
+        let r = SetDisplayConfig(
+            np,
+            paths.as_ptr(),
+            nm,
+            modes.as_ptr(),
+            SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE,
+        );
+        if r == 0 {
+            Ok(())
+        } else {
+            Err(format!("SetDisplayConfig a échoué (code {r})"))
+        }
+    }
+}
+
+/// Règle la taille personnalisée du pilote viogpudo sur `width`×`height` puis l'applique.
+/// En cas d'échec de l'application, l'ancienne taille du pilote est rétablie (l'escape la
+/// mémorise dans le registre : il ne faut pas laisser une taille inapplicable).
+pub fn set_resolution(width: u32, height: u32) -> Result<(), String> {
+    let (x, y) = fits_escape(width, height)
+        .ok_or_else(|| format!("{width}×{height} dépasse 16 bits (limite du pilote)"))?;
+    let cands = candidates();
+    let mut last_err = "aucun adaptateur virtio-gpu (PCI\\VEN_1AF4&DEV_1050) actif".to_string();
+    for c in &cands {
+        let adapter = match &c.adapter {
+            Ok(a) => a,
+            Err(e) => {
+                last_err = format!("{} : {e}", c.gdi_name);
+                continue;
+            }
+        };
+        let previous = adapter.custom_resolution().ok();
+        if let Err(st) = adapter.set_custom_resolution(x, y) {
+            last_err = format!(
+                "{} : escape SET_CUSTOM_RESOLUTION refusé (NTSTATUS 0x{:08X} ; pilote viogpudo \
+                 trop ancien ?)",
+                c.gdi_name, st as u32
+            );
+            continue;
+        }
+        // Ce que le pilote a réellement retenu (borné par ses minimums) fait foi.
+        let (ax, ay) = adapter.custom_resolution().unwrap_or((x, y));
+        match apply_display_config(&c.gdi_name, u32::from(ax), u32::from(ay)) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                if let Some((px, py)) = previous {
+                    let _ = adapter.set_custom_resolution(px, py);
+                }
+                last_err = format!("{} : {e} (taille du pilote : {ax}×{ay})", c.gdi_name);
+            }
+        }
+    }
+    Err(last_err)
+}

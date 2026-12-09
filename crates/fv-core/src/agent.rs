@@ -69,6 +69,8 @@ pub enum AgentEvent {
         level: LogLevel,
         text: String,
     },
+    /// Rapport de diagnostic de l'agent (réponse à `AgentLink::diagnose`).
+    Diagnostics(String),
 }
 
 type Callback = dyn Fn(AgentEvent) + Send + Sync;
@@ -158,6 +160,11 @@ impl AgentLink {
     /// Demande à l'agent d'appliquer une mise à l'échelle de l'affichage (100, 125, … 200 %).
     pub fn set_display_scale(&self, percent: u32) -> Result<(), AgentError> {
         self.send(&HostMessage::SetDisplayScale { percent })
+    }
+
+    /// Demande à l'agent son rapport de diagnostic (réponse : `AgentEvent::Diagnostics`).
+    pub fn diagnose(&self) -> Result<(), AgentError> {
+        self.send(&HostMessage::Diagnose)
     }
 
     /// Envoie un `Ping` et renvoie son identifiant (la réponse arrive en `AgentEvent::Pong`).
@@ -305,6 +312,7 @@ impl Inner {
                 self.emit(AgentEvent::ScaleResult { ok, percent })
             }
             GuestMessage::Log { level, text } => self.emit(AgentEvent::Log { level, text }),
+            GuestMessage::Diagnostics { text } => self.emit(AgentEvent::Diagnostics(text)),
         }
     }
 }
@@ -438,6 +446,18 @@ mod tests {
                 ok: true,
                 percent: 200
             }
+        );
+        link.diagnose().unwrap();
+        assert_eq!(read_msg(&mut reader), HostMessage::Diagnose);
+        write_msg(
+            &mut sock,
+            &GuestMessage::Diagnostics {
+                text: "rapport\nligne 2".into(),
+            },
+        );
+        assert_eq!(
+            recv(&rx),
+            AgentEvent::Diagnostics("rapport\nligne 2".into())
         );
         let id = link.ping().unwrap();
         assert_eq!(read_msg(&mut reader), HostMessage::Ping { id });

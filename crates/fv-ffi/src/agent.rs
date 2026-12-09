@@ -65,7 +65,7 @@ impl AgentSession {
                 message,
             } => listener.on_resolution_result(ok, width, height, message),
             AgentEvent::ScaleResult { ok, percent } => listener.on_scale_result(ok, percent),
-            AgentEvent::Pong(_) | AgentEvent::Log { .. } => {}
+            AgentEvent::Pong(_) | AgentEvent::Log { .. } | AgentEvent::Diagnostics(_) => {}
         })?;
         Ok(Arc::new(Self { link }))
     }

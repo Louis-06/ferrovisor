@@ -36,6 +36,8 @@ pub enum HostMessage {
     Shutdown {
         reboot: bool,
     },
+    /// Demande un rapport de diagnostic de l'affichage (réponse : `GuestMessage::Diagnostics`).
+    Diagnose,
 }
 
 /// Niveau d'un message de journal de l'agent.
@@ -77,6 +79,11 @@ pub enum GuestMessage {
     },
     Log {
         level: LogLevel,
+        text: String,
+    },
+    /// Réponse à `Diagnose` : rapport texte lisible (affichage, service de redimensionnement,
+    /// échelle DPI, fin du journal de l'agent).
+    Diagnostics {
         text: String,
     },
 }
@@ -225,6 +232,7 @@ mod tests {
         });
         aller_retour(HostMessage::SetDisplayScale { percent: 150 });
         aller_retour(HostMessage::Shutdown { reboot: true });
+        aller_retour(HostMessage::Diagnose);
     }
 
     #[test]
@@ -253,6 +261,9 @@ mod tests {
             level: LogLevel::Warn,
             text: "t".into(),
         });
+        aller_retour(GuestMessage::Diagnostics {
+            text: "ligne 1\nligne 2 « é »".into(),
+        });
     }
 
     #[test]
@@ -260,6 +271,10 @@ mod tests {
         assert_eq!(
             encode(&HostMessage::Ping { id: 3 }).unwrap(),
             "{\"id\":3,\"type\":\"ping\",\"v\":1}\n"
+        );
+        assert_eq!(
+            encode(&HostMessage::Diagnose).unwrap(),
+            "{\"type\":\"diagnose\",\"v\":1}\n"
         );
         let m: HostMessage = decode(r#"{"v":1,"type":"shutdown","reboot":false}"#).unwrap();
         assert_eq!(m, HostMessage::Shutdown { reboot: false });

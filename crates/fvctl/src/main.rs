@@ -108,6 +108,13 @@ enum AgentCommand {
     ClipboardSet { text: String },
     /// Affiche les événements de l'agent jusqu'à Ctrl-C
     Watch,
+    /// Rapport de diagnostic de l'affichage côté Windows (mode, adaptateur, service vgpusrv,
+    /// DPI, journal de l'agent). L'app Ferrovisor tient le lien de l'agent : la fermer avant.
+    Diag,
+    /// Demande une résolution à l'agent (repli SetResolution) et affiche le résultat
+    Resolution { width: u32, height: u32 },
+    /// Demande une échelle d'affichage Windows (100, 125, 150, 175, 200…) et affiche le résultat
+    Scale { percent: u32 },
 }
 
 #[derive(Subcommand)]
@@ -191,6 +198,37 @@ fn confirm(name: &str) -> Result<bool, String> {
 }
 
 const AGENT_WAIT: Duration = Duration::from_secs(4);
+/// Délai d'attente des commandes lentes de l'agent (diagnostic, changement de résolution).
+const AGENT_SLOW_WAIT: Duration = Duration::from_secs(20);
+
+/// Message affiché quand le socket de l'agent est joignable mais que l'agent reste muet : QEMU
+/// n'accepte qu'un client sur le chardev, donc le plus probable est que l'app Ferrovisor (ou un
+/// autre `fvctl agent`) tienne déjà le lien.
+const AGENT_MUTE_HINT: &str = "L'agent ne répond pas. Causes probables : l'app Ferrovisor (ou un \
+autre « fvctl agent ») tient déjà le lien de l'agent, QEMU n'acceptant qu'un seul client sur ce \
+canal : fermez l'app Ferrovisor puis relancez la commande ; sinon l'agent n'est pas installé ou \
+pas démarré dans Windows (ouverture de session requise).";
+
+/// Attend (au plus `timeout`) un événement pour lequel `pick` renvoie une valeur.
+fn wait_event<T>(
+    events: &std::sync::Mutex<Vec<fv_core::agent::AgentEvent>>,
+    timeout: Duration,
+    pick: impl Fn(&fv_core::agent::AgentEvent) -> Option<T>,
+) -> Option<T> {
+    let end = std::time::Instant::now() + timeout;
+    loop {
+        {
+            let mut g = events.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(i) = g.iter().position(|e| pick(e).is_some()) {
+                return pick(&g.remove(i));
+            }
+        }
+        if std::time::Instant::now() >= end {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
 
 fn agent_info_json(i: &fv_core::agent::AgentInfo) -> serde_json::Value {
     json!({
@@ -305,6 +343,98 @@ fn run_agent(
             ),
             Err(e) => report(false, json!({ "error": e.to_string() }), e.to_string()),
         },
+        AgentCommand::Diag | AgentCommand::Resolution { .. } | AgentCommand::Scale { .. }
+            if !wait_for(|| link.agent_info().is_some()) =>
+        {
+            report(
+                false,
+                json!({ "connected": false, "reason": "agent muet" }),
+                AGENT_MUTE_HINT.to_string(),
+            )
+        }
+        AgentCommand::Diag => {
+            if let Err(e) = link.diagnose() {
+                return report(false, json!({ "error": e.to_string() }), e.to_string());
+            }
+            let got = wait_event(&events, AGENT_SLOW_WAIT, |e| match e {
+                AgentEvent::Diagnostics(t) => Some(t.clone()),
+                _ => None,
+            });
+            match got {
+                Some(text) => report(true, json!({ "diagnostics": text }), text),
+                None => report(
+                    false,
+                    json!({ "diagnostics": null }),
+                    "Pas de rapport de l'agent (agent trop ancien pour « Diagnose » ? \
+                     Réinstallez-le depuis le média des outils)."
+                        .to_string(),
+                ),
+            }
+        }
+        AgentCommand::Resolution { width, height } => {
+            if let Err(e) = link.request_resolution(width, height) {
+                return report(false, json!({ "error": e.to_string() }), e.to_string());
+            }
+            let got = wait_event(&events, AGENT_SLOW_WAIT, |e| match e {
+                AgentEvent::ResolutionResult {
+                    ok,
+                    width,
+                    height,
+                    message,
+                } => Some((*ok, *width, *height, message.clone())),
+                _ => None,
+            });
+            match got {
+                Some((ok, w, h, message)) => report(
+                    ok,
+                    json!({ "ok": ok, "width": w, "height": h, "message": message }),
+                    if ok {
+                        format!("Résolution appliquée : {w}×{h}")
+                    } else {
+                        format!(
+                            "Résolution non appliquée (en vigueur : {w}×{h}) : {}",
+                            if message.is_empty() {
+                                "raison inconnue"
+                            } else {
+                                &message
+                            }
+                        )
+                    },
+                ),
+                None => report(
+                    false,
+                    json!({ "ok": null }),
+                    "Pas de ResolutionResult de l'agent dans les 20 s.".to_string(),
+                ),
+            }
+        }
+        AgentCommand::Scale { percent } => {
+            if let Err(e) = link.set_display_scale(percent) {
+                return report(false, json!({ "error": e.to_string() }), e.to_string());
+            }
+            let got = wait_event(&events, AGENT_SLOW_WAIT, |e| match e {
+                AgentEvent::ScaleResult { ok, percent } => Some((*ok, *percent)),
+                _ => None,
+            });
+            match got {
+                Some((ok, p)) => report(
+                    ok,
+                    json!({ "ok": ok, "percent": p }),
+                    if ok {
+                        format!("Échelle en vigueur : {p} % (demandé : {percent} %)")
+                    } else {
+                        "Échelle non appliquée (voir « fvctl agent <vm> diag » et le journal \
+                         de l'agent)."
+                            .to_string()
+                    },
+                ),
+                None => report(
+                    false,
+                    json!({ "ok": null }),
+                    "Pas de ScaleResult de l'agent dans les 20 s.".to_string(),
+                ),
+            }
+        }
         AgentCommand::Watch => {
             eprintln!("Écoute des événements de l'agent (Ctrl-C pour quitter)...");
             loop {
