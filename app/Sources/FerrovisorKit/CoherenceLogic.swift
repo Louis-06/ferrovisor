@@ -107,6 +107,15 @@ public struct CoherenceLayout: Equatable, Sendable {
     public var framebufferPoints: CGSize { screenFrame.size }
 }
 
+/// Position globale du pointeur, indépendante de toute fenêtre.
+public enum GlobalPointer {
+    /// Point global du Mac (points, origine en bas à gauche de l'écran principal) pour un point
+    /// Quartz (`CGEvent.location` : origine en haut à gauche de l'écran principal).
+    public static func macPoint(quartz p: CGPoint, primaryHeight: CGFloat) -> CGPoint {
+        CGPoint(x: p.x, y: primaryHeight - p.y)
+    }
+}
+
 /// Ce que l'on sait de l'écran principal du Mac pour calculer la zone utile de Windows.
 public struct ScreenMetrics: Equatable, Sendable {
     public var frame: CGRect
@@ -307,6 +316,11 @@ public struct CoherenceFlow: Sendable {
     public static let leaseMs: UInt32 = 8000
     public static let resizeTimeout: Double = 15
     public static let enableTimeout: Double = 10
+    /// Durée pendant laquelle le framebuffer doit rester à la taille voulue avant `coherence on` :
+    /// un redimensionnement antérieur (fenêtre Écran) peut encore arriver juste après.
+    public static let stableDelay: Double = 0.6
+    /// Reprises permises si Windows change de résolution pendant l'entrée.
+    public static let maxRetries = 1
 
     public enum Phase: Equatable, Sendable {
         case off
@@ -330,6 +344,8 @@ public struct CoherenceFlow: Sendable {
     private var phaseSince: Double = 0
     private var lastSend: Double = -1000
     private var result: (ok: Bool, enabled: Bool, message: String)?
+    private var stableSince: Double?
+    private var retries = 0
 
     public init() {}
 
@@ -341,6 +357,8 @@ public struct CoherenceFlow: Sendable {
         phaseSince = now
         lastSend = -1000
         result = nil
+        stableSince = nil
+        retries = 0
     }
 
     /// Nouvelle taille d'écran pendant le mode : on repasse par le redimensionnement (les
@@ -350,6 +368,7 @@ public struct CoherenceFlow: Sendable {
         target = newTarget
         phase = .resizing
         phaseSince = now
+        stableSince = nil
     }
 
     /// Réponse `CoherenceResult` de l'agent.
@@ -362,9 +381,29 @@ public struct CoherenceFlow: Sendable {
         result = nil
     }
 
-    public mutating func poll(now: Double, frame: PixelSize, agentConnected: Bool) -> Action? {
+    /// Une reprise (une seule) : on repasse par le redimensionnement, puis `coherence on` repart.
+    private mutating func retry(now: Double) -> Bool {
+        guard retries < Self.maxRetries else { return false }
+        retries += 1
+        phase = .resizing
+        phaseSince = now
+        stableSince = nil
+        result = nil
+        return true
+    }
+
+    /// `resizerBusy` : une demande de redimensionnement est encore en vol (celle de la fenêtre
+    /// Écran, par exemple) ; `coherence on` attend qu'elle soit terminée.
+    public mutating func poll(
+        now: Double, frame: PixelSize, agentConnected: Bool, resizerBusy: Bool = false
+    ) -> Action? {
         guard phase != .off else { return nil }
         guard agentConnected else { return .abort("l'agent Windows est déconnecté") }
+        if frame == target {
+            if stableSince == nil { stableSince = now }
+        } else {
+            stableSince = nil
+        }
         if let r = result {
             result = nil
             if !r.ok { return .abort(r.message.isEmpty ? "l'agent a refusé la Cohérence" : r.message) }
@@ -383,7 +422,9 @@ public struct CoherenceFlow: Sendable {
         case .off:
             return nil
         case .resizing:
-            if frame == target {
+            if frame == target, !resizerBusy, let since = stableSince,
+                now - since >= Self.stableDelay
+            {
                 phase = .enabling
                 phaseSince = now
                 lastSend = now
@@ -395,6 +436,11 @@ public struct CoherenceFlow: Sendable {
             }
             return nil
         case .enabling:
+            if frame != target {
+                // Windows a changé de résolution entre-temps (redimensionnement tardif).
+                if retry(now: now) { return nil }
+                return .abort("la résolution de Windows a changé (\(frame))")
+            }
             if now - phaseSince >= Self.enableTimeout {
                 return .abort("l'agent Windows n'a pas répondu")
             }
@@ -406,7 +452,10 @@ public struct CoherenceFlow: Sendable {
         case .on:
             if frame != target {
                 // Résolution changée de l'extérieur (Windows, ou un autre client).
-                if now - phaseSince >= 3 { return .abort("la résolution de Windows a changé (\(frame))") }
+                if now - phaseSince >= 3 {
+                    if retry(now: now) { return nil }
+                    return .abort("la résolution de Windows a changé (\(frame))")
+                }
                 return nil
             }
             phaseSince = now

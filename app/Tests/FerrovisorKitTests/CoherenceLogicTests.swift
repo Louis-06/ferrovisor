@@ -115,14 +115,66 @@ private let layout = CoherenceLayout(
         var f = CoherenceFlow()
         f.begin(target: t, now: 0)
         #expect(f.poll(now: 1, frame: old, agentConnected: true) == nil)
-        #expect(f.poll(now: 2, frame: t, agentConnected: true) == .sendEnable)
-        #expect(f.poll(now: 2.5, frame: t, agentConnected: true) == nil)
+        // La taille est atteinte : on attend qu'elle soit stable avant `coherence on`.
+        #expect(f.poll(now: 2, frame: t, agentConnected: true) == nil)
+        #expect(f.poll(now: 2.7, frame: t, agentConnected: true) == .sendEnable)
+        #expect(f.poll(now: 3.0, frame: t, agentConnected: true) == nil)
         f.agentResult(ok: true, enabled: true, message: "")
-        #expect(f.poll(now: 3, frame: t, agentConnected: true) == .activated)
+        #expect(f.poll(now: 3.5, frame: t, agentConnected: true) == .activated)
         #expect(f.phase == .on)
         // Battement toutes les 2 s.
-        #expect(f.poll(now: 3.5, frame: t, agentConnected: true) == nil)
-        #expect(f.poll(now: 4.1, frame: t, agentConnected: true) == .sendEnable)
+        #expect(f.poll(now: 4.0, frame: t, agentConnected: true) == nil)
+        #expect(f.poll(now: 4.8, frame: t, agentConnected: true) == .sendEnable)
+    }
+
+    @Test func attendLeRedimensionnementEnVol() {
+        var f = CoherenceFlow()
+        f.begin(target: t, now: 0)
+        #expect(f.poll(now: 1, frame: t, agentConnected: true, resizerBusy: true) == nil)
+        #expect(f.poll(now: 3, frame: t, agentConnected: true, resizerBusy: true) == nil)
+        #expect(f.poll(now: 3.1, frame: t, agentConnected: true) == .sendEnable)
+    }
+
+    @Test func tailleTardiveDeLaFenetreEcran() {
+        var f = CoherenceFlow()
+        f.begin(target: t, now: 0)
+        #expect(f.poll(now: 1, frame: t, agentConnected: true) == nil)
+        // Un redimensionnement antérieur arrive juste avant l'envoi : la stabilité repart.
+        #expect(f.poll(now: 1.3, frame: old, agentConnected: true) == nil)
+        #expect(f.poll(now: 1.6, frame: t, agentConnected: true) == nil)
+        #expect(f.poll(now: 2.0, frame: t, agentConnected: true) == nil)
+        #expect(f.poll(now: 2.3, frame: t, agentConnected: true) == .sendEnable)
+    }
+
+    @Test func resolutionChangeePendantL_entreeUneReprise() {
+        var f = CoherenceFlow()
+        f.begin(target: t, now: 0)
+        _ = f.poll(now: 1, frame: t, agentConnected: true)
+        #expect(f.poll(now: 1.7, frame: t, agentConnected: true) == .sendEnable)
+        // Windows reprend 1024×768 : reprise une fois.
+        #expect(f.poll(now: 2, frame: old, agentConnected: true) == nil)
+        #expect(f.phase == .resizing)
+        #expect(f.poll(now: 3, frame: t, agentConnected: true) == nil)
+        #expect(f.poll(now: 3.7, frame: t, agentConnected: true) == .sendEnable)
+        // Deuxième changement : abandon.
+        if case .abort = f.poll(now: 4, frame: old, agentConnected: true) {
+        } else {
+            Issue.record("abandon attendu")
+        }
+    }
+
+    @Test func resolutionChangeeEnModeEtabliUneReprise() {
+        var f = CoherenceFlow()
+        f.begin(target: t, now: 0)
+        _ = f.poll(now: 1, frame: t, agentConnected: true)
+        _ = f.poll(now: 1.7, frame: t, agentConnected: true)
+        f.agentResult(ok: true, enabled: true, message: "")
+        #expect(f.poll(now: 2, frame: t, agentConnected: true) == .activated)
+        #expect(f.poll(now: 2.5, frame: old, agentConnected: true) == nil)
+        #expect(f.poll(now: 5.6, frame: old, agentConnected: true) == nil)
+        #expect(f.phase == .resizing)
+        #expect(f.poll(now: 6, frame: t, agentConnected: true) == nil)
+        #expect(f.poll(now: 6.7, frame: t, agentConnected: true) == .sendEnable)
     }
 
     @Test func accrocs() {
@@ -133,15 +185,18 @@ private let layout = CoherenceLayout(
         if case .abort = f.poll(now: 1, frame: t, agentConnected: false) {} else { Issue.record("agent") }
         f.begin(target: t, now: 0)
         _ = f.poll(now: 1, frame: t, agentConnected: true)
+        _ = f.poll(now: 1.7, frame: t, agentConnected: true)
         f.agentResult(ok: false, enabled: false, message: "non")
         #expect(f.poll(now: 2, frame: t, agentConnected: true) == .abort("non"))
         // Sans réponse de l'agent.
         f.begin(target: t, now: 0)
         _ = f.poll(now: 1, frame: t, agentConnected: true)
-        if case .abort = f.poll(now: 12, frame: t, agentConnected: true) {} else { Issue.record("silence") }
+        _ = f.poll(now: 1.7, frame: t, agentConnected: true)
+        if case .abort = f.poll(now: 12.5, frame: t, agentConnected: true) {} else { Issue.record("silence") }
         // Bail perdu : l'agent annonce `enabled: false` en mode établi.
         f.begin(target: t, now: 0)
         _ = f.poll(now: 1, frame: t, agentConnected: true)
+        _ = f.poll(now: 1.7, frame: t, agentConnected: true)
         f.agentResult(ok: true, enabled: true, message: "")
         _ = f.poll(now: 1.5, frame: t, agentConnected: true)
         f.agentResult(ok: true, enabled: false, message: "bail")
@@ -291,5 +346,40 @@ struct CoherencePointerTests {
         #expect(plan.created.isEmpty)
         #expect(plan.removed.isEmpty)
         #expect(plan.updated.map(\.id) == [1])
+    }
+}
+
+
+@Suite struct GlobalPointerTests {
+    /// Glisser une fenêtre Windows de 125 pt vers le haut : la NSWindow qui la reflète suit
+    /// (cadre mis à jour en retard, et même dans le mauvais sens). Les points envoyés doivent
+    /// suivre la souris, jamais le cadre.
+    @Test func glisserSansDeriveMalgreLeCadreMouvant() {
+        let screen = CGRect(x: 0, y: 0, width: 1512, height: 982)
+        let layout = CoherenceLayout(
+            screenFrame: screen, framebuffer: PixelSize(width: 3024, height: 1964))
+        var windowFrame = CGRect(x: 100, y: 300, width: 800, height: 500)
+        var sent: [(x: Int, y: Int)] = []
+        // La souris monte de y = 817 à 942 (Mac, y vers le haut) = Quartz 165 -> 40.
+        for step in 0...25 {
+            let quartzY = 165.0 - Double(step) * 5
+            let mac = GlobalPointer.macPoint(
+                quartz: CGPoint(x: 750, y: quartzY), primaryHeight: screen.height)
+            sent.append(layout.windowsPoint(forMac: mac))
+            // Le cadre bouge entre deux événements (vers le bas et à droite, comme observé).
+            windowFrame.origin.x += 1
+            windowFrame.origin.y -= 4
+        }
+        #expect(sent.first! == (x: 1500, y: 330))
+        #expect(sent.last! == (x: 1500, y: 80))
+        for (a, b) in zip(sent, sent.dropFirst()) {
+            #expect(b.x == a.x)
+            #expect(b.y == a.y - 10)  // 5 pt = 10 px vers le haut, à chaque pas
+        }
+    }
+
+    @Test func conversionQuartz() {
+        let p = GlobalPointer.macPoint(quartz: CGPoint(x: 10, y: 0), primaryHeight: 982)
+        #expect(p == CGPoint(x: 10, y: 982))
     }
 }

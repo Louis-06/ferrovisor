@@ -440,7 +440,13 @@ final class CoherenceController {
             exit("la machine virtuelle s'est arrêtée")
             return
         }
-        switch flow.poll(now: now(), frame: display.frameState.size, agentConnected: agent.isConnected) {
+        // Tant qu'une demande de redimensionnement de la fenêtre Écran est en vol, on n'envoie pas
+        // `coherence on` : sa réponse tardive écraserait la taille de la Cohérence.
+        let busy = displayModel?.resizer.isBusy ?? false
+        switch flow.poll(
+            now: now(), frame: display.frameState.size, agentConnected: agent.isConnected,
+            resizerBusy: busy)
+        {
         case .sendEnable:
             let area = layout.workArea(metrics: Self.screenMetrics(layout.screenFrame))
             if !agent.setCoherence(enabled: true, workArea: area, restore: savedSize) {
@@ -448,7 +454,8 @@ final class CoherenceController {
             }
         case .activated:
             lastListRequest = now()
-            activate()
+            // Après une reprise (résolution changée en cours de route) les fenêtres existent déjà.
+            if !activated { activate() }
         case .abort(let reason):
             exit(reason)
         case nil:
@@ -623,9 +630,19 @@ final class CoherenceController {
     /// Point de l'écran Windows (pixels) où s'est produit l'événement : sa position à lui, pas
     /// celle de la souris au moment du traitement (un clic synthétique ou une file en retard
     /// aurait sinon la position d'un événement plus récent).
+    ///
+    /// La position est **globale** (écran), jamais dérivée du cadre d'une NSWindow : pendant qu'on
+    /// glisse une fenêtre Windows, la NSWindow qui la reflète bouge (cadre mis à jour de façon
+    /// asynchrone), et une conversion locale → écran avec ce cadre mouvant ferait dériver le
+    /// pointeur. Source : `CGEvent.location` (coordonnées Quartz, au moment de l'événement), à
+    /// défaut `NSEvent.mouseLocation`.
     private func windowsPoint(of event: NSEvent) -> (x: Int, y: Int) {
-        let mac =
-            event.window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation
+        let mac: CGPoint
+        if let cg = event.cgEvent, let primary = NSScreen.screens.first {
+            mac = GlobalPointer.macPoint(quartz: cg.location, primaryHeight: primary.frame.height)
+        } else {
+            mac = NSEvent.mouseLocation
+        }
         return layout.windowsPoint(forMac: mac)
     }
 
@@ -648,7 +665,7 @@ final class CoherenceController {
             let win = event.window.map { "\($0.windowNumber)" } ?? "-"
             let clicks = bit == nil ? "" : " clics=\(event.clickCount)"
             Self.trace(
-                "souris \(tag) fenêtre=\(win) mac=\(event.locationInWindow)\(clicks) -> windows (\(p.x), \(p.y))"
+                "souris \(tag) fenêtre=\(win) local=\(event.locationInWindow)\(clicks) -> windows (\(p.x), \(p.y))"
             )
         }
         send(steps)

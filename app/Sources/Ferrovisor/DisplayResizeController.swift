@@ -83,6 +83,9 @@ final class DisplayResizeController {
         }
     }
 
+    /// Une demande de redimensionnement est en vol (réponse de Windows pas encore vue).
+    var isBusy: Bool { planner.isBusy }
+
     /// Taille de la vue (points) et facteur d'échelle de son écran.
     func viewChanged(points: CGSize, scale: CGFloat) {
         metrics = (points, scale)

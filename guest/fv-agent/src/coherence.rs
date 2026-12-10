@@ -60,7 +60,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::logic::{
     build_windows, coherence_taskbar_state, icon_to_png, maximized_target, restore_work_area,
-    Lease, SavedDesktop, TaskbarEdge, TaskbarPos, UpdateGate, WindowFacts,
+    Lease, SavedDesktop, TaskbarEdge, TaskbarPos, UpdateGate, WarnOnce, WindowFacts,
 };
 use crate::win::{log, send, send_log, wide, Role};
 
@@ -977,6 +977,8 @@ struct Co {
     /// Dernier (rectangle, rang Z) journalisé par fenêtre, et lignes écrites (plafonnées).
     seen_rects: BTreeMap<u64, (Rect, u32)>,
     rect_log_lines: u32,
+    /// Zone de travail refusée : un seul WARN par taille d'écran.
+    work_warn: WarnOnce<(u32, u32)>,
 }
 
 impl Co {
@@ -1126,8 +1128,26 @@ impl Co {
             hide_system_cursors();
         }
         if let Some(w) = self.wanted_work {
-            if work_area_now() != Some(w) && !set_work_area(w) {
-                log("WARN", "zone de travail non appliquée");
+            if work_area_now() != Some(w) {
+                if set_work_area(w) {
+                    if self.work_warn.succeeded() {
+                        log("INFO", &format!("zone de travail appliquée ({w:?})"));
+                    }
+                } else {
+                    // Réessayé à chaque passage (et donc dès que l'écran change), mais un seul
+                    // avertissement par taille d'écran : une zone plus grande que l'écran est
+                    // refusée tant que Windows n'a pas pris la résolution voulue.
+                    let s = screen_size();
+                    if self.work_warn.failed((s.width, s.height)) {
+                        log(
+                            "WARN",
+                            &format!(
+                                "zone de travail non appliquée ({w:?}, écran {}×{}) ; nouvel essai au prochain changement d'écran",
+                                s.width, s.height
+                            ),
+                        );
+                    }
+                }
             }
             // Fenêtres déjà maximisées (ou apparues maximisées) : à la taille de la zone.
             if let Some(now) = work_area_now() {
@@ -1462,6 +1482,7 @@ fn run(rx: Receiver<Cmd>) {
         constrained: BTreeMap::new(),
         seen_rects: BTreeMap::new(),
         rect_log_lines: 0,
+        work_warn: WarnOnce::default(),
     };
     // SAFETY: minuterie de fil (sans fenêtre) ; boucle de messages classique, qui sert aussi
     // aux rappels des crochets d'événements.

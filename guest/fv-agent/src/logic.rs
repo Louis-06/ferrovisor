@@ -1487,6 +1487,30 @@ impl UpdateGate {
     }
 }
 
+/// Journalise un échec une seule fois par contexte (ici : taille d'écran). Tant que l'écran ne
+/// change pas, l'échec répété (zone de travail refusée une fois par seconde) reste silencieux ;
+/// un nouvel écran, ou un succès entre-temps, ré-arme l'avertissement.
+#[derive(Debug, Default)]
+pub struct WarnOnce<K: PartialEq + Copy> {
+    last: Option<K>,
+}
+
+impl<K: PartialEq + Copy> WarnOnce<K> {
+    /// `true` si l'échec dans le contexte `key` doit être journalisé maintenant.
+    pub fn failed(&mut self, key: K) -> bool {
+        if self.last == Some(key) {
+            return false;
+        }
+        self.last = Some(key);
+        true
+    }
+
+    /// Succès : rend `true` si un échec avait été signalé (pour le dire une fois).
+    pub fn succeeded(&mut self) -> bool {
+        self.last.take().is_some()
+    }
+}
+
 /// Bail de l'hôte en mode Cohérence : l'hôte le renouvelle par ses battements.
 #[derive(Debug, Default)]
 pub struct Lease {
@@ -1960,6 +1984,20 @@ pub fn icon_to_png(bgra: &[u8], w: u32, h: u32, mask: Option<&[u8]>) -> Option<V
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn warn_once_par_ecran() {
+        let mut w = WarnOnce::<(u32, u32)>::default();
+        assert!(w.failed((1864, 1206)));
+        assert!(!w.failed((1864, 1206)));
+        assert!(!w.failed((1864, 1206)));
+        // L'écran change : on réessaie, et un nouvel échec est signalé une fois.
+        assert!(w.failed((3024, 1964)));
+        assert!(!w.failed((3024, 1964)));
+        assert!(w.succeeded());
+        assert!(!w.succeeded());
+        assert!(w.failed((3024, 1964)));
+    }
+
     use super::*;
 
     #[test]
