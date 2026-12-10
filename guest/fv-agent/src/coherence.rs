@@ -27,8 +27,8 @@ use windows_sys::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER,
-    BI_RGB, DIB_RGB_COLORS, HGDIOBJ,
+    DeleteObject, GetBitmapBits, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HGDIOBJ,
 };
 use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -45,17 +45,17 @@ use windows_sys::Win32::UI::Shell::{
     APPBARDATA, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, BringWindowToTop, CreateCursor, DestroyIcon, DispatchMessageW,
-    EnumWindows, FindWindowW, GetAncestor, GetClassLongPtrW, GetClassNameW, GetForegroundWindow,
-    GetIconInfo, GetLayeredWindowAttributes, GetMessageW, GetSystemMetrics, GetWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, PostMessageW, SendMessageTimeoutW, SetForegroundWindow, SetSystemCursor,
-    SetTimer, SetWindowPos, ShowWindow, ShowWindowAsync, SystemParametersInfoW, TranslateMessage,
-    WindowFromPoint, GA_ROOT, GCLP_HICON, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, HICON, ICONINFO,
-    ICON_BIG, LWA_ALPHA, MSG, SMTO_ABORTIFHUNG, SM_CXSCREEN, SM_CYSCREEN, SPIF_SENDCHANGE,
-    SPI_GETWORKAREA, SPI_SETCURSORS, SPI_SETWORKAREA, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
-    SWP_NOZORDER, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNA, SW_SHOWNORMAL,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WM_GETICON, WM_TIMER,
+    AllowSetForegroundWindow, BringWindowToTop, CreateCursor, DestroyCursor, DestroyIcon,
+    DispatchMessageW, EnumWindows, FindWindowW, GetAncestor, GetClassLongPtrW, GetClassNameW,
+    GetForegroundWindow, GetIconInfo, GetLayeredWindowAttributes, GetMessageW, GetSystemMetrics,
+    GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
+    IsIconic, IsWindow, IsWindowVisible, LoadCursorW, PostMessageW, SendMessageTimeoutW,
+    SetForegroundWindow, SetSystemCursor, SetTimer, SetWindowPos, ShowWindow, ShowWindowAsync,
+    SystemParametersInfoW, TranslateMessage, WindowFromPoint, GA_ROOT, GCLP_HICON, GWL_EXSTYLE,
+    GWL_STYLE, GW_OWNER, HICON, ICONINFO, ICON_BIG, LWA_ALPHA, MSG, SMTO_ABORTIFHUNG, SM_CXSCREEN,
+    SM_CYSCREEN, SPI_GETWORKAREA, SPI_SETCURSORS, SPI_SETWORKAREA, SWP_ASYNCWINDOWPOS,
+    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNA,
+    SW_SHOWNORMAL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WM_GETICON, WM_TIMER,
 };
 
 use crate::logic::{
@@ -76,11 +76,25 @@ const CHILDID_SELF: i32 = 0;
 const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
 const EVENT_SYSTEM_MINIMIZESTART: u32 = 0x0016;
 const EVENT_SYSTEM_MINIMIZEEND: u32 = 0x0017;
+const EVENT_SYSTEM_MOVESIZESTART: u32 = 0x000A;
 const EVENT_SYSTEM_MOVESIZEEND: u32 = 0x000B;
 const EVENT_OBJECT_DESTROY: u32 = 0x8001;
 const EVENT_OBJECT_NAMECHANGE: u32 = 0x800C;
 const EVENT_OBJECT_CLOAKED: u32 = 0x8017;
 const EVENT_OBJECT_UNCLOAKED: u32 = 0x8018;
+
+/// Début du déplacement ou du redimensionnement en cours par l'utilisateur (`MOVESIZESTART`,
+/// levé à `MOVESIZEEND`) : on ne lutte pas contre lui. Sécurité : au-delà de 30 s sans fin,
+/// l'événement de fin est considéré comme perdu.
+static MOVING_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
+const MOVING_MAX: Duration = Duration::from_secs(30);
+
+fn user_is_moving() -> bool {
+    MOVING_SINCE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some_and(|t| t.elapsed() < MOVING_MAX)
+}
 
 /// Un événement de fenêtre est survenu depuis la dernière énumération.
 static DIRTY: AtomicBool = AtomicBool::new(true);
@@ -322,21 +336,29 @@ fn fit_maximized(work: Rect, tried: Option<&mut BTreeMap<u64, (Rect, u8)>>) {
     tried.retain(|id, _| seen.contains(id));
 }
 
+/// Identifiants des pointeurs système (`OCR_*`) remplacés, dont `IDC_PIN`/`IDC_PERSON` (les
+/// deux derniers sont facultatifs : absents de certaines versions).
+const CURSOR_IDS: [u32; 16] = [
+    32512, 32513, 32514, 32515, 32516, 32642, 32643, 32644, 32645, 32646, 32648, 32649, 32650,
+    32651, 32671, 32672,
+];
+/// Nombre d'identifiants obligatoires (les premiers de `CURSOR_IDS`).
+const CURSOR_REQUIRED: usize = 14;
+
 /// Pointeur de Windows invisible (tous les pointeurs système remplacés par un pointeur
 /// transparent) : en Cohérence, l'image du pointeur de Windows serait dessinée dans le bureau
-/// recopié, à côté de celui du Mac. Restauré par `show_system_cursors` (rechargement depuis
-/// le registre, donc aussi après un plantage).
-fn hide_system_cursors() {
-    const IDS: [u32; 14] = [
-        32512, 32513, 32514, 32515, 32516, 32642, 32643, 32644, 32645, 32646, 32648, 32649, 32650,
-        32651,
-    ];
+/// recopié, à côté de celui du Mac (il est composé par l'invité dans le framebuffer, vérifié par
+/// capture de l'écran). Restauré par `show_system_cursors` (rechargement depuis le registre,
+/// donc aussi après un plantage). Renvoie `true` si tous les pointeurs obligatoires sont posés.
+fn hide_system_cursors() -> bool {
     let and = [0xFFu8; 128];
     let xor = [0u8; 128];
-    for id in IDS {
+    let mut done = 0;
+    let mut first_err = None;
+    for (i, id) in CURSOR_IDS.into_iter().enumerate() {
         // SAFETY: masques de 32×32 bits (128 octets) ; SetSystemCursor prend possession du
-        // pointeur créé.
-        unsafe {
+        // pointeur créé (on détruit celui qu'il refuse).
+        let err = unsafe {
             let c = CreateCursor(
                 GetModuleHandleW(null()),
                 0,
@@ -346,11 +368,88 @@ fn hide_system_cursors() {
                 and.as_ptr().cast(),
                 xor.as_ptr().cast(),
             );
-            if !c.is_null() {
-                SetSystemCursor(c, id);
+            if c.is_null() {
+                Some((id, "CreateCursor", GetLastError()))
+            } else if SetSystemCursor(c, id) == 0 {
+                let e = GetLastError();
+                DestroyCursor(c);
+                Some((id, "SetSystemCursor", e))
+            } else {
+                None
             }
+        };
+        match err {
+            None => done += 1,
+            Some(e) if i < CURSOR_REQUIRED => {
+                first_err.get_or_insert(e);
+            }
+            Some(_) => {}
         }
     }
+    let ok = first_err.is_none();
+    match first_err {
+        None => log(
+            "INFO",
+            &format!("Cohérence : {done} pointeurs système remplacés par un pointeur transparent"),
+        ),
+        Some((id, api, code)) => log(
+            "ERROR",
+            &format!(
+                "Cohérence : masquage des pointeurs incomplet ({done}/{} ; premier échec : {api} \
+                 pointeur {id}, erreur {code})",
+                CURSOR_IDS.len()
+            ),
+        ),
+    }
+    let missing = missing_hidden_cursors();
+    if missing > 0 {
+        log(
+            "WARN",
+            &format!(
+                "Cohérence : {missing} pointeurs système ne sont pas ceux qu'on vient de poser"
+            ),
+        );
+    }
+    ok
+}
+
+/// Le pointeur `h` est-il notre pointeur transparent ? Monochrome (pas de bitmap couleur), masque
+/// ET entièrement à 1 et masque XOR entièrement à 0.
+fn cursor_is_transparent(h: HICON) -> bool {
+    // SAFETY: GetIconInfo remplit deux bitmaps libérés ici ; GetBitmapBits écrit dans un tampon
+    // de la taille annoncée.
+    unsafe {
+        let mut ii: ICONINFO = zeroed();
+        if h.is_null() || GetIconInfo(h, &mut ii) == 0 {
+            return false;
+        }
+        let transparent = (|| {
+            if !ii.hbmColor.is_null() || ii.hbmMask.is_null() {
+                return false;
+            }
+            let mut bits = [0u8; 256];
+            let got = GetBitmapBits(ii.hbmMask, bits.len() as i32, bits.as_mut_ptr().cast());
+            got == 256
+                && bits[..128].iter().all(|&b| b == 0xFF)
+                && bits[128..].iter().all(|&b| b == 0)
+        })();
+        DeleteObject(ii.hbmColor as HGDIOBJ);
+        DeleteObject(ii.hbmMask as HGDIOBJ);
+        transparent
+    }
+}
+
+/// Nombre de pointeurs système obligatoires qui ne sont plus le pointeur transparent posé
+/// (`LoadCursor(NULL, id)` rend le pointeur système courant). 0 : tout est en place.
+fn missing_hidden_cursors() -> usize {
+    CURSOR_IDS[..CURSOR_REQUIRED]
+        .iter()
+        .filter(|&&id| {
+            // SAFETY: LoadCursorW(NULL, OCR_*) rend un pointeur partagé, sans effet de bord.
+            let h = unsafe { LoadCursorW(null_mut(), id as usize as *const u16) };
+            !cursor_is_transparent(h)
+        })
+        .count()
 }
 
 fn show_system_cursors() {
@@ -462,6 +561,7 @@ fn restore(saved: &SavedDesktop, with_resolution: bool, why: &str) {
         }
     }
     show_system_cursors();
+    log("INFO", "Cohérence : pointeurs système rechargés");
     set_taskbar_state(saved.taskbar_state);
     show_taskbar(true);
     // Explorer recalcule la zone de travail après le changement d'état : on pose la nôtre après.
@@ -830,11 +930,19 @@ unsafe extern "system" fn on_event(
     _thread: u32,
     _time: u32,
 ) {
+    match event {
+        EVENT_SYSTEM_MOVESIZESTART => {
+            *MOVING_SINCE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now())
+        }
+        EVENT_SYSTEM_MOVESIZEEND => *MOVING_SINCE.lock().unwrap_or_else(|e| e.into_inner()) = None,
+        _ => {}
+    }
     let system = matches!(
         event,
         EVENT_SYSTEM_FOREGROUND
             | EVENT_SYSTEM_MINIMIZESTART
             | EVENT_SYSTEM_MINIMIZEEND
+            | EVENT_SYSTEM_MOVESIZESTART
             | EVENT_SYSTEM_MOVESIZEEND
     );
     if system || (id_object == OBJID_WINDOW && id_child == CHILDID_SELF) {
@@ -864,6 +972,8 @@ struct Co {
     last_poll: Instant,
     /// Fenêtres maximisées déjà recadrées : (cible, essais).
     fitted: BTreeMap<u64, (Rect, u8)>,
+    /// Fenêtres ordinaires ramenées dans la zone de travail : (cible, essais).
+    constrained: BTreeMap<u64, (Rect, u8)>,
     /// Dernier (rectangle, rang Z) journalisé par fenêtre, et lignes écrites (plafonnées).
     seen_rects: BTreeMap<u64, (Rect, u32)>,
     rect_log_lines: u32,
@@ -877,7 +987,7 @@ impl Co {
     fn install_hooks(&mut self) {
         let ranges = [
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
-            (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
+            (EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND),
             (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
             (EVENT_OBJECT_DESTROY, EVENT_OBJECT_NAMECHANGE),
             (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
@@ -954,7 +1064,12 @@ impl Co {
             );
             self.saved = Some(saved);
             set_taskbar_state(coherence_taskbar_state(saved.taskbar_state));
-            hide_system_cursors();
+            if !hide_system_cursors() {
+                send_log(
+                    fv_agent_proto::LogLevel::Warn,
+                    "Cohérence : le pointeur de Windows n'a pas pu être masqué (voir agent.log)",
+                );
+            }
             self.install_hooks();
             self.gate.reset();
             self.icons.clear();
@@ -965,6 +1080,7 @@ impl Co {
             );
             self.wanted_work = Some(work);
             self.fitted.clear();
+            self.constrained.clear();
             self.seen_rects.clear();
             self.rect_log_lines = 0;
             self.lease.renew(now, lease_ms);
@@ -984,6 +1100,7 @@ impl Co {
             );
             self.wanted_work = work;
             self.fitted.clear();
+            self.constrained.clear();
             self.enforce(true);
             Self::coherence_result(true, true, "zone de travail mise à jour");
         }
@@ -997,6 +1114,16 @@ impl Co {
         self.last_enforce = Instant::now();
         if taskbar_visible() {
             show_taskbar(false);
+        }
+        // Windows recharge les pointeurs depuis le registre à certains changements (échelle,
+        // thème, résolution) : on les masque de nouveau.
+        let missing = missing_hidden_cursors();
+        if missing > 0 {
+            log(
+                "INFO",
+                &format!("Cohérence : {missing} pointeurs système rechargés par Windows, masqués de nouveau"),
+            );
+            hide_system_cursors();
         }
         if let Some(w) = self.wanted_work {
             if work_area_now() != Some(w) && !set_work_area(w) {
@@ -1078,7 +1205,19 @@ impl Co {
     /// oscillations : une même fenêtre qui alterne entre deux rectangles). Plafonné.
     fn log_changes(&mut self, list: &[WindowInfo]) {
         let live: BTreeSet<u64> = list.iter().map(|w| w.id).collect();
-        self.seen_rects.retain(|id, _| live.contains(id));
+        let gone: Vec<u64> = self
+            .seen_rects
+            .keys()
+            .filter(|id| !live.contains(id))
+            .copied()
+            .collect();
+        for id in gone {
+            self.seen_rects.remove(&id);
+            if self.rect_log_lines < 400 {
+                self.rect_log_lines += 1;
+                log("INFO", &format!("Cohérence : fenêtre {id:#x} disparue"));
+            }
+        }
         for w in list {
             let cur = (w.rect, w.z);
             let old = self.seen_rects.insert(w.id, cur);
@@ -1101,9 +1240,85 @@ impl Co {
         }
     }
 
+    /// Ramène dans la zone de travail les fenêtres ordinaires dont le haut passerait sous la
+    /// barre des menus du Mac (ou dont la barre de titre sortirait par le bas), sauf pendant un
+    /// déplacement de l'utilisateur (appliqué à `MOVESIZEEND`, qui marque la liste « à jour »).
+    fn constrain_windows(&mut self, facts: &[WindowFacts]) {
+        if !self.enabled || self.wanted_work.is_none() || user_is_moving() {
+            return;
+        }
+        let Some(work) = work_area_now() else { return };
+        let screen = screen_size();
+        let mut seen = BTreeSet::new();
+        for f in facts {
+            if f.style & WS_MAXIMIZE_STYLE != 0
+                || !matches!(
+                    crate::logic::classify_window(f),
+                    Some(fv_agent_proto::WindowKind::Normal | fv_agent_proto::WindowKind::Dialog)
+                )
+            {
+                continue;
+            }
+            // Plein écran (bordure absente, taille de l'écran) : laissé tel quel.
+            if f.rect.width >= screen.width && f.rect.height >= screen.height {
+                continue;
+            }
+            let h = hwnd(f.id);
+            seen.insert(f.id);
+            // SAFETY: GetWindowRect écrit un RECT.
+            let window = unsafe {
+                let mut r: RECT = zeroed();
+                if GetWindowRect(h, &mut r) == 0 {
+                    continue;
+                }
+                rect_of(&r)
+            };
+            let resizable = f.style & crate::logic::WS_THICKFRAME != 0;
+            let Some(target) = crate::logic::constrain_target(work, f.rect, window, resizable)
+            else {
+                self.constrained.remove(&f.id);
+                continue;
+            };
+            let n = match self.constrained.get(&f.id) {
+                Some((t, n)) if *t == target => *n,
+                _ => 0,
+            };
+            if n >= 3 {
+                continue;
+            }
+            self.constrained.insert(f.id, (target, n + 1));
+            log(
+                "INFO",
+                &format!(
+                    "Cohérence : fenêtre {:#x} « {} » {:?} ramenée dans la zone {:?} (cadre {:?})",
+                    f.id, f.title, f.rect, work, target
+                ),
+            );
+            let flags = if target.width == window.width && target.height == window.height {
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS
+            } else {
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS
+            };
+            // SAFETY: SetWindowPos asynchrone (ne bloque pas sur une application figée).
+            unsafe {
+                SetWindowPos(
+                    h,
+                    null_mut(),
+                    target.x,
+                    target.y,
+                    target.width as i32,
+                    target.height as i32,
+                    flags,
+                );
+            }
+        }
+        self.constrained.retain(|id, _| seen.contains(id));
+    }
+
     fn publish(&mut self, force: bool) {
         let fg = foreground_root();
         let facts = self.all_facts(fg);
+        self.constrain_windows(&facts);
         let list = build_windows(&facts, fg);
         if self.gate.should_send(self.now_ms(), &list, force) {
             self.log_changes(&list);
@@ -1244,6 +1459,7 @@ fn run(rx: Receiver<Cmd>) {
         last_enforce: Instant::now(),
         last_poll: Instant::now(),
         fitted: BTreeMap::new(),
+        constrained: BTreeMap::new(),
         seen_rects: BTreeMap::new(),
         rect_log_lines: 0,
     };

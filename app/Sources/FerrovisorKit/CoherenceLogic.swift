@@ -431,3 +431,95 @@ public enum CoherenceShortcuts {
         }
     }
 }
+
+// MARK: Souris
+
+/// Un événement de pointeur à envoyer à Windows (RFB `PointerEvent`) : position en pixels de
+/// l'écran Windows et boutons enfoncés (bit 0 gauche, 1 milieu, 2 droit).
+public struct PointerStep: Equatable, Sendable {
+    public var x: Int
+    public var y: Int
+    public var buttons: UInt8
+
+    public init(x: Int, y: Int, buttons: UInt8) {
+        self.x = x
+        self.y = y
+        self.buttons = buttons
+    }
+}
+
+/// Déroulement des événements souris envoyés à Windows. Règles :
+/// - un appui est **toujours précédé** d'un événement de position (mêmes boutons) : Windows a
+///   ainsi déjà déplacé le pointeur et survolé l'élément quand le bouton descend ;
+/// - le relâchement part à la position du relâchement, après un événement de position boutons
+///   maintenus (fin de glisser au bon endroit) ;
+/// - l'ordre est strictement déplacement → appui → relâchement ;
+/// - un état incohérent (appui reçu alors que le bouton est déjà enfoncé, ou déplacement sans
+///   bouton alors que l'on en croit un enfoncé : relâchement perdu parce qu'une fenêtre a été
+///   fermée sous le pointeur) est corrigé par un relâchement explicite plutôt que de laisser
+///   un bouton coincé dans Windows.
+public struct PointerSequencer: Sendable {
+    public private(set) var buttons: UInt8 = 0
+
+    public init() {}
+
+    public mutating func move(x: Int, y: Int, dragged: Bool) -> [PointerStep] {
+        if !dragged, buttons != 0 {
+            buttons = 0
+            return [PointerStep(x: x, y: y, buttons: 0)]
+        }
+        return [PointerStep(x: x, y: y, buttons: buttons)]
+    }
+
+    public mutating func press(bit: UInt8, x: Int, y: Int) -> [PointerStep] {
+        var out: [PointerStep] = []
+        if buttons & bit != 0 {
+            buttons &= ~bit
+            out.append(PointerStep(x: x, y: y, buttons: buttons))
+        }
+        out.append(PointerStep(x: x, y: y, buttons: buttons))
+        buttons |= bit
+        out.append(PointerStep(x: x, y: y, buttons: buttons))
+        return out
+    }
+
+    public mutating func release(bit: UInt8, x: Int, y: Int) -> [PointerStep] {
+        guard buttons & bit != 0 else { return [PointerStep(x: x, y: y, buttons: buttons)] }
+        var out = [PointerStep(x: x, y: y, buttons: buttons)]
+        buttons &= ~bit
+        out.append(PointerStep(x: x, y: y, buttons: buttons))
+        return out
+    }
+
+    /// Relâche tout (sortie de la Cohérence, application désactivée).
+    public mutating func releaseAll(x: Int, y: Int) -> [PointerStep] {
+        guard buttons != 0 else { return [] }
+        buttons = 0
+        return [PointerStep(x: x, y: y, buttons: 0)]
+    }
+}
+
+/// Écarte les listes de fenêtres de l'agent arrivées dans le désordre (les livraisons vers le
+/// fil principal ne garantissent pas l'ordre) : une liste plus ancienne que la dernière
+/// appliquée ne doit pas ressusciter une fenêtre disparue. L'agent numérote ses listes à partir
+/// de 1 ; la numérotation repart de 1 si l'assistant redémarre (le mode s'arrête alors).
+public struct WindowsSeqGate: Sendable {
+    private var last: UInt64 = 0
+
+    public init() {}
+
+    public mutating func accept(_ seq: UInt64) -> Bool {
+        guard seq > last else { return false }
+        last = seq
+        return true
+    }
+}
+
+/// Fenêtres Mac à fermer parce que la liste complète de l'agent ne les contient plus (fenêtre
+/// fantôme : info-bulle ou menu disparu côté Windows dont la fermeture aurait été perdue).
+public enum CoherencePurge {
+    public static func ghosts(open: some Collection<UInt64>, wanted: [WindowSpec]) -> [UInt64] {
+        let ids = Set(wanted.map(\.id))
+        return open.filter { !ids.contains($0) }.sorted()
+    }
+}

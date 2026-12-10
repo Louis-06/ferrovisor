@@ -226,4 +226,70 @@ struct CoherencePointerTests {
         #expect(f.maxY == 949)
         #expect(layout.windowsPoint(forMac: CGPoint(x: 0, y: f.maxY)) == (0, 66))
     }
+
+    @Test func appuiPrecedeDUnePosition() {
+        var seq = PointerSequencer()
+        // Appui : position (boutons inchangés) puis appui, à la même position.
+        let down = seq.press(bit: 1, x: 10, y: 20)
+        #expect(down == [PointerStep(x: 10, y: 20, buttons: 0), PointerStep(x: 10, y: 20, buttons: 1)])
+        // Relâchement à une autre position : déplacement bouton maintenu, puis relâchement.
+        let up = seq.release(bit: 1, x: 12, y: 21)
+        #expect(up == [PointerStep(x: 12, y: 21, buttons: 1), PointerStep(x: 12, y: 21, buttons: 0)])
+        #expect(seq.buttons == 0)
+    }
+
+    @Test func doubleClicOrdonne() {
+        var seq = PointerSequencer()
+        var all: [PointerStep] = []
+        for _ in 0..<2 {
+            all += seq.press(bit: 1, x: 5, y: 5)
+            all += seq.release(bit: 1, x: 5, y: 5)
+        }
+        #expect(all.map(\.buttons) == [0, 1, 1, 0, 0, 1, 1, 0])
+        #expect(all.allSatisfy { $0.x == 5 && $0.y == 5 })
+    }
+
+    @Test func relachementPerduCorrige() {
+        var seq = PointerSequencer()
+        _ = seq.press(bit: 1, x: 1, y: 1)
+        // Déplacement sans bouton alors qu'on en croit un enfoncé : relâché explicitement.
+        let moved = seq.move(x: 9, y: 9, dragged: false)
+        #expect(moved == [PointerStep(x: 9, y: 9, buttons: 0)])
+        #expect(seq.buttons == 0)
+        // Appui reçu alors que le bouton est déjà enfoncé : relâchement, position, appui.
+        _ = seq.press(bit: 1, x: 2, y: 2)
+        let again = seq.press(bit: 1, x: 3, y: 3)
+        #expect(again.map(\.buttons) == [0, 0, 1])
+        // Glisser : le bouton reste enfoncé.
+        let drag = seq.move(x: 4, y: 4, dragged: true)
+        #expect(drag == [PointerStep(x: 4, y: 4, buttons: 1)])
+        let released = seq.releaseAll(x: 4, y: 4)
+        #expect(released == [PointerStep(x: 4, y: 4, buttons: 0)])
+        let none = seq.releaseAll(x: 4, y: 4)
+        #expect(none.isEmpty)
+        // Relâchement sans appui : simple position.
+        let stray = seq.release(bit: 4, x: 7, y: 7)
+        #expect(stray == [PointerStep(x: 7, y: 7, buttons: 0)])
+    }
+
+    @Test func listesDansLeDesordreEcartees() {
+        var gate = WindowsSeqGate()
+        let r = [1, 3, 2, 3, 4].map { gate.accept(UInt64($0)) }
+        #expect(r == [true, true, false, false, true])
+    }
+
+    @Test func fenetresFantomesPurgees() {
+        let wanted = CoherenceSpecs.specs(from: [win(1, z: 0), win(3, z: 1)], layout: layout)
+        #expect(CoherencePurge.ghosts(open: [UInt64(3), 2, 1, 9], wanted: wanted) == [2, 9])
+        #expect(CoherencePurge.ghosts(open: [UInt64(1)], wanted: wanted).isEmpty)
+    }
+
+    @Test func changementDeCadreNeRecreePas() {
+        let a = CoherenceSpecs.specs(from: [win(1, z: 0, x: 0), win(2, z: 1)], layout: layout)
+        let b = CoherenceSpecs.specs(from: [win(2, z: 0), win(1, z: 1, x: 40, y: 10)], layout: layout)
+        let plan = CoherenceDiff.plan(old: a, new: b)
+        #expect(plan.created.isEmpty)
+        #expect(plan.removed.isEmpty)
+        #expect(plan.updated.map(\.id) == [1])
+    }
 }

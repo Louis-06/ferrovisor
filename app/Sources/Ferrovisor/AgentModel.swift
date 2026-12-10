@@ -45,7 +45,7 @@ final class AgentModel {
     @ObservationIgnored var onDragFiles: ((UInt64, [FileEntry], UInt64) -> Void)?
 
     /// Mode Cohérence : rappels posés par le contrôleur (thread principal).
-    @ObservationIgnored var onWindowsUpdate: (([WinInfo]) -> Void)?
+    @ObservationIgnored var onWindowsUpdate: ((UInt64, [WinInfo]) -> Void)?
     @ObservationIgnored var onWindowIcon: ((UInt64, Data) -> Void)?
     @ObservationIgnored var onCoherenceResult: ((Bool, Bool, String) -> Void)?
 
@@ -137,8 +137,8 @@ final class AgentModel {
         e.dragFiles = { [weak self] seq, items, total in
             Task { @MainActor in self?.onDragFiles?(seq, items, total) }
         }
-        e.windowsUpdate = { [weak self] _, windows in
-            Task { @MainActor in self?.onWindowsUpdate?(windows) }
+        e.windowsUpdate = { [weak self] seq, windows in
+            Task { @MainActor in self?.onWindowsUpdate?(seq, windows) }
         }
         e.windowIcon = { [weak self] id, png in
             Task { @MainActor in self?.onWindowIcon?(id, png) }

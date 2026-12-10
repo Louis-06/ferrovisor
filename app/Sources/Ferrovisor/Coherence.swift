@@ -206,18 +206,24 @@ final class CoherenceView: NSView {
 
     // MARK: Souris
 
-    override func mouseDown(with event: NSEvent) { controller.mouse(bit: 1, down: true) }
-    override func mouseUp(with event: NSEvent) { controller.mouse(bit: 1, down: false) }
-    override func rightMouseDown(with event: NSEvent) { controller.mouse(bit: 4, down: true) }
-    override func rightMouseUp(with event: NSEvent) { controller.mouse(bit: 4, down: false) }
-    override func otherMouseDown(with event: NSEvent) { controller.mouse(bit: 2, down: true) }
-    override func otherMouseUp(with event: NSEvent) { controller.mouse(bit: 2, down: false) }
-    override func mouseMoved(with event: NSEvent) { controller.mouse(bit: nil, down: false) }
-    override func mouseDragged(with event: NSEvent) { controller.mouse(bit: nil, down: false) }
-    override func rightMouseDragged(with event: NSEvent) { controller.mouse(bit: nil, down: false) }
-    override func otherMouseDragged(with event: NSEvent) { controller.mouse(bit: nil, down: false) }
-    override func mouseEntered(with event: NSEvent) { controller.mouse(bit: nil, down: false) }
-    override func mouseExited(with event: NSEvent) { controller.mouse(bit: nil, down: false) }
+    override func mouseDown(with event: NSEvent) { controller.mouse(event, bit: 1, down: true) }
+    override func mouseUp(with event: NSEvent) { controller.mouse(event, bit: 1, down: false) }
+    override func rightMouseDown(with event: NSEvent) { controller.mouse(event, bit: 4, down: true) }
+    override func rightMouseUp(with event: NSEvent) { controller.mouse(event, bit: 4, down: false) }
+    override func otherMouseDown(with event: NSEvent) { controller.mouse(event, bit: 2, down: true) }
+    override func otherMouseUp(with event: NSEvent) { controller.mouse(event, bit: 2, down: false) }
+    override func mouseMoved(with event: NSEvent) { controller.mouse(event, bit: nil, down: false) }
+    override func mouseDragged(with event: NSEvent) {
+        controller.mouse(event, bit: nil, down: false, dragged: true)
+    }
+    override func rightMouseDragged(with event: NSEvent) {
+        controller.mouse(event, bit: nil, down: false, dragged: true)
+    }
+    override func otherMouseDragged(with event: NSEvent) {
+        controller.mouse(event, bit: nil, down: false, dragged: true)
+    }
+    override func mouseEntered(with event: NSEvent) { controller.mouse(event, bit: nil, down: false) }
+    override func mouseExited(with event: NSEvent) { controller.mouse(event, bit: nil, down: false) }
     override func scrollWheel(with event: NSEvent) { controller.scroll(event) }
 
     // MARK: Clavier
@@ -306,7 +312,9 @@ final class CoherenceController {
     @ObservationIgnored private var keyObservers: [UInt64: NSObjectProtocol] = [:]
     @ObservationIgnored private var suppressedActivation: UInt64?
     @ObservationIgnored private var lastForeground: UInt64?
-    @ObservationIgnored private var buttons: UInt8 = 0
+    @ObservationIgnored private var pointer = PointerSequencer()
+    @ObservationIgnored private var windowsSeq = WindowsSeqGate()
+    @ObservationIgnored private var lastListRequest = 0.0
     @ObservationIgnored private var lastPointer = (x: 0, y: 0)
     @ObservationIgnored private var scrollAccumulator = (x: 0.0, y: 0.0)
     @ObservationIgnored private var dropAllowed = false
@@ -365,7 +373,9 @@ final class CoherenceController {
         flow = CoherenceFlow()
         flow.begin(target: target, now: now())
         dm.resizer.setCoherence((size: target, scalePercent: layout.displayScalePercent))
-        agent.onWindowsUpdate = { [weak self] list in self?.windowsUpdate(list) }
+        windowsSeq = WindowsSeqGate()
+        pointer = PointerSequencer()
+        agent.onWindowsUpdate = { [weak self] seq, list in self?.windowsUpdate(seq, list) }
         agent.onWindowIcon = { [weak self] id, png in self?.icon(id, png) }
         agent.onCoherenceResult = { [weak self] ok, enabled, message in
             self?.flow.agentResult(ok: ok, enabled: enabled, message: message)
@@ -380,7 +390,11 @@ final class CoherenceController {
             NotificationCenter.default.addObserver(
                 forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
             ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.keyboard?.releaseAll() }
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.keyboard?.releaseAll()
+                    self.send(self.pointer.releaseAll(x: self.lastPointer.x, y: self.lastPointer.y))
+                }
             })
         task = Task { [weak self] in
             while !Task.isCancelled {
@@ -433,11 +447,17 @@ final class CoherenceController {
                 exit("l'agent Windows est injoignable")
             }
         case .activated:
+            lastListRequest = now()
             activate()
         case .abort(let reason):
             exit(reason)
         case nil:
-            break
+            // Liste complète périodique : filet de sécurité contre une mise à jour perdue (une
+            // fenêtre fantôme est fermée par `apply`, qui ne garde que la dernière liste).
+            if activated, now() - lastListRequest >= 5 {
+                lastListRequest = now()
+                agent.listWindows()
+            }
         }
     }
 
@@ -470,7 +490,13 @@ final class CoherenceController {
 
     // MARK: Liste des fenêtres
 
-    private func windowsUpdate(_ list: [WinInfo]) {
+    private func windowsUpdate(_ seq: UInt64, _ list: [WinInfo]) {
+        // Les livraisons vers le fil principal ne sont pas ordonnées : une liste plus ancienne
+        // ressusciterait une fenêtre disparue (fantôme).
+        guard windowsSeq.accept(seq) else {
+            Self.trace("liste #\(seq) périmée ignorée")
+            return
+        }
         latest = list
         if activated { apply(list) }
     }
@@ -497,6 +523,11 @@ final class CoherenceController {
         if Self.debug, !plan.orderFront.isEmpty { Self.trace("ordre \(plan.orderFront)") }
         for id in plan.orderFront { windows[id]?.orderFront(nil) }
         specs = new
+        // Liste complète : toute NSWindow qui n'y figure pas est fermée (fantôme).
+        for id in CoherencePurge.ghosts(open: windows.keys, wanted: new) {
+            Self.trace("fenêtre fantôme \(id) fermée")
+            close(id)
+        }
         lastForeground = new.first(where: \.foreground)?.id
         if let fg = plan.newForeground, NSApp.isActive, let w = windows[fg], w.canBecomeKey {
             suppressedActivation = fg
@@ -506,6 +537,7 @@ final class CoherenceController {
     }
 
     private func make(_ s: WindowSpec) {
+        if windows[s.id] != nil { close(s.id) }
         let style: NSWindow.StyleMask = s.canBecomeKey ? [.borderless] : [.borderless, .nonactivatingPanel]
         let w: NSWindow =
             s.canBecomeKey
@@ -575,20 +607,60 @@ final class CoherenceController {
     private func becameKey(_ id: UInt64) {
         guard activated, id != suppressedActivation, id != lastForeground else { return }
         lastForeground = id
+        // Un clic sur la fenêtre : Windows l'active lui-même en recevant le clic. Une activation
+        // explicite en parallèle (AttachThreadInput, touche Alt…) perturberait ce clic.
+        if let t = NSApp.currentEvent?.type,
+            t == .leftMouseDown || t == .rightMouseDown || t == .otherMouseDown
+        {
+            Self.trace("fenêtre \(id) activée par un clic : pas de window_activate")
+            return
+        }
         agent?.windowActivate(id)
     }
 
     // MARK: Entrées
 
-    /// Position de la souris dans l'écran de Windows (pixels) ; `bit` : bouton qui change.
-    func mouse(bit: UInt8?, down: Bool) {
-        guard activated, let display else { return }
+    /// Point de l'écran Windows (pixels) où s'est produit l'événement : sa position à lui, pas
+    /// celle de la souris au moment du traitement (un clic synthétique ou une file en retard
+    /// aurait sinon la position d'un événement plus récent).
+    private func windowsPoint(of event: NSEvent) -> (x: Int, y: Int) {
+        let mac =
+            event.window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation
+        return layout.windowsPoint(forMac: mac)
+    }
+
+    /// Événement souris : `bit` = bouton qui change (1 gauche, 2 milieu, 4 droit), `down` son
+    /// sens ; sans `bit`, simple déplacement (`dragged` : un bouton est maintenu).
+    func mouse(_ event: NSEvent, bit: UInt8?, down: Bool, dragged: Bool = false) {
+        guard activated, display != nil else { return }
+        let p = windowsPoint(of: event)
+        let steps: [PointerStep]
+        let tag: String
         if let bit {
-            if down { buttons |= bit } else { buttons &= ~bit }
+            steps = down
+                ? pointer.press(bit: bit, x: p.x, y: p.y) : pointer.release(bit: bit, x: p.x, y: p.y)
+            tag = down ? "appui \(bit)" : "relâchement \(bit)"
+        } else {
+            steps = pointer.move(x: p.x, y: p.y, dragged: dragged)
+            tag = dragged ? "glisser" : "déplacement"
         }
-        let p = layout.windowsPoint(forMac: NSEvent.mouseLocation)
-        lastPointer = p
-        display.sendPointer(x: p.x, y: p.y, buttons: buttons)
+        if Self.debug {
+            let win = event.window.map { "\($0.windowNumber)" } ?? "-"
+            let clicks = bit == nil ? "" : " clics=\(event.clickCount)"
+            Self.trace(
+                "souris \(tag) fenêtre=\(win) mac=\(event.locationInWindow)\(clicks) -> windows (\(p.x), \(p.y))"
+            )
+        }
+        send(steps)
+    }
+
+    private func send(_ steps: [PointerStep]) {
+        guard let display else { return }
+        for s in steps {
+            lastPointer = (s.x, s.y)
+            display.sendPointer(x: s.x, y: s.y, buttons: s.buttons)
+            if Self.debug { Self.trace("  rfb pointeur (\(s.x), \(s.y)) boutons=\(s.buttons)") }
+        }
     }
 
     func scroll(_ event: NSEvent) {
@@ -601,7 +673,8 @@ final class CoherenceController {
         guard dx != 0 || dy != 0 else { return }
         scrollAccumulator.y -= Double(dy)
         scrollAccumulator.x -= Double(dx)
-        mouse(bit: nil, down: false)
+        let p = windowsPoint(of: event)
+        send(pointer.move(x: p.x, y: p.y, dragged: pointer.buttons != 0))
         display.sendScroll(dx: -dx, dy: dy)
     }
 
@@ -654,10 +727,7 @@ final class CoherenceController {
         keyObservers = [:]
         keyboard?.releaseAll()
         keyboard = nil
-        if buttons != 0 {
-            buttons = 0
-            display?.sendPointer(x: lastPointer.x, y: lastPointer.y, buttons: 0)
-        }
+        send(pointer.releaseAll(x: lastPointer.x, y: lastPointer.y))
         mirror?.stop()
         mirror = nil
         for w in windows.values { w.close() }

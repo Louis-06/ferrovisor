@@ -25,6 +25,18 @@ pub use fv_agent_proto::{
 };
 pub use fv_backend::transfer::DropTicket;
 
+/// Intervalle minimal entre deux demandes de montage identiques envoyées par un même lien.
+const MOUNT_MIN_INTERVAL: Duration = Duration::from_secs(10);
+
+/// `true` (et mémorise `now`) si une demande peut partir : aucune n'est partie depuis `min`.
+fn mount_due(last: &mut Option<Instant>, now: Instant, min: Duration) -> bool {
+    if last.is_some_and(|t| now.saturating_duration_since(t) < min) {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
+
 /// Délai entre deux tentatives de connexion au socket.
 const RECONNECT_DELAY: Duration = Duration::from_millis(500);
 /// Granularité de la surveillance de l'arrêt du lien.
@@ -211,6 +223,9 @@ struct Inner {
     bundle: Option<VmBundle>,
     last_mount: Mutex<Option<MountState>>,
     last_transfer: Mutex<Option<TransferState>>,
+    /// Dernières demandes de montage envoyées par ce lien (anti-rafale, voir [`mount_due`]).
+    mount_sent: Mutex<Option<Instant>>,
+    transfer_sent: Mutex<Option<Instant>>,
     /// Dépôts préparés : identifiant → instant de l'accusé de l'agent (`DropResult`). Un dépôt
     /// accusé est supprimé après `drop_margin` (l'Explorateur peut copier longtemps).
     drops: Mutex<HashMap<String, Option<Instant>>>,
@@ -262,6 +277,8 @@ impl AgentLink {
             bundle,
             last_mount: Mutex::new(None),
             last_transfer: Mutex::new(None),
+            mount_sent: Mutex::new(None),
+            transfer_sent: Mutex::new(None),
             drops: Mutex::new(HashMap::new()),
             drop_margin_ms: AtomicU64::new(fv_backend::transfer::DROP_MARGIN.as_millis() as u64),
             update_wait: Mutex::new(None),
@@ -855,6 +872,8 @@ impl Inner {
         let was_connected = lock(&self.info).take().is_some();
         *lock(&self.last_mount) = None;
         *lock(&self.last_transfer) = None;
+        *lock(&self.mount_sent) = None;
+        *lock(&self.transfer_sent) = None;
         info!("canal agent fermé");
         if was_connected && !self.closed.load(Ordering::SeqCst) {
             self.emit(AgentEvent::Disconnected);
@@ -884,12 +903,31 @@ impl Inner {
                 }
                 // À chaque Hello (même répété : l'agent a pu redémarrer) : monter le dossier
                 // partagé. Idempotent côté agent.
-                if let Err(e) = self.mount_share() {
-                    warn!("montage du dossier partagé non demandé : {e}");
+                // Les Hello arrivent en rafale (un par lien qui se connecte au relais, plus les
+                // réponses de l'agent à chacun) : une demande par type au plus toutes les
+                // `MOUNT_MIN_INTERVAL` et par lien.
+                if mount_due(
+                    &mut lock(&self.mount_sent),
+                    Instant::now(),
+                    MOUNT_MIN_INTERVAL,
+                ) {
+                    match self.mount_share() {
+                        Ok(true) => {}
+                        Ok(false) => *lock(&self.mount_sent) = None,
+                        Err(e) => warn!("montage du dossier partagé non demandé : {e}"),
+                    }
                 }
                 // Partage de transfert du glisser-déposer : idem, toujours présent.
-                if let Err(e) = self.mount_transfer() {
-                    warn!("connexion au partage de transfert non demandée : {e}");
+                if mount_due(
+                    &mut lock(&self.transfer_sent),
+                    Instant::now(),
+                    MOUNT_MIN_INTERVAL,
+                ) {
+                    match self.mount_transfer() {
+                        Ok(true) => {}
+                        Ok(false) => *lock(&self.transfer_sent) = None,
+                        Err(e) => warn!("connexion au partage de transfert non demandée : {e}"),
+                    }
                 }
             }
             GuestMessage::Pong { id } => self.emit(AgentEvent::Pong(id)),
@@ -1066,6 +1104,20 @@ mod tests {
     use std::io::{BufRead, BufReader};
     use std::os::unix::net::UnixListener;
     use std::sync::mpsc::{channel, Receiver};
+
+    #[test]
+    fn montages_en_rafale_dedoublonnes() {
+        let t0 = Instant::now();
+        let min = Duration::from_secs(10);
+        let mut last = None;
+        assert!(mount_due(&mut last, t0, min));
+        // Rafale de Hello : une seule demande.
+        for ms in [1, 50, 900, 9_999] {
+            assert!(!mount_due(&mut last, t0 + Duration::from_millis(ms), min));
+        }
+        // Plus tard (agent redémarré) : de nouveau permis.
+        assert!(mount_due(&mut last, t0 + Duration::from_secs(10), min));
+    }
 
     fn recv(rx: &Receiver<AgentEvent>) -> AgentEvent {
         rx.recv_timeout(Duration::from_secs(5))

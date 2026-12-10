@@ -1656,8 +1656,73 @@ pub fn restore_work_area(saved: &SavedDesktop, current: Size, taskbar: Option<Ta
     }
 }
 
+/// Fenêtre de coalescence des demandes de montage identiques (voir [`Coalesce`]).
+pub const MOUNT_COALESCE: Duration = Duration::from_secs(5);
+
+/// Ce qu'il faut faire d'une demande reçue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Dedup {
+    /// Exécuter.
+    Run,
+    /// Une demande identique est en cours : son résultat sera diffusé, ne rien faire.
+    InFlight,
+    /// Une demande identique vient d'aboutir : renvoyer son résultat sans rien refaire.
+    Replay(bool, String),
+}
+
+/// Coalesce les demandes identiques en rafale (un `MountShare` par client de l'hôte qui se
+/// connecte au relais) : la clé (sans mot de passe en clair dans le journal) change dès qu'un
+/// paramètre change, la fenêtre court depuis le début de la demande exécutée.
+#[derive(Debug, Default)]
+pub struct Coalesce {
+    key: Option<String>,
+    started: Option<Instant>,
+    result: Option<(bool, String)>,
+}
+
+impl Coalesce {
+    pub const fn new() -> Self {
+        Self {
+            key: None,
+            started: None,
+            result: None,
+        }
+    }
+
+    pub fn begin(&mut self, key: &str, now: Instant, window: Duration) -> Dedup {
+        let recent = self
+            .started
+            .is_some_and(|t| now.saturating_duration_since(t) < window);
+        if recent && self.key.as_deref() == Some(key) {
+            return match &self.result {
+                Some((ok, m)) => Dedup::Replay(*ok, m.clone()),
+                None => Dedup::InFlight,
+            };
+        }
+        self.key = Some(key.to_string());
+        self.started = Some(now);
+        self.result = None;
+        Dedup::Run
+    }
+
+    /// Mémorise le résultat de la demande de clé `key`. Un échec n'est pas rejoué (il faut
+    /// pouvoir réessayer) : la mémoire est oubliée.
+    pub fn finish(&mut self, key: &str, ok: bool, message: &str) {
+        if self.key.as_deref() != Some(key) {
+            return;
+        }
+        if ok {
+            self.result = Some((true, message.to_string()));
+        } else {
+            *self = Self::new();
+        }
+    }
+}
+
 /// Style `WS_MAXIMIZE`.
 pub const WS_MAXIMIZE_STYLE: u32 = 0x0100_0000;
+/// Style `WS_THICKFRAME` (fenêtre redimensionnable).
+pub const WS_THICKFRAME: u32 = 0x0004_0000;
 
 /// Rectangle de fenêtre (`SetWindowPos`, bordures invisibles comprises) à donner à une fenêtre
 /// maximisée pour que sa partie visible (`visible`, bornes DWM) couvre exactement la zone de
@@ -1689,6 +1754,47 @@ pub fn maximized_target(work: Rect, visible: Rect, window: Rect) -> Option<Rect>
         y: (work.y as i64 - top) as i32,
         width: (work.width as i64 + left + right) as u32,
         height: (work.height as i64 + top + bottom) as u32,
+    })
+}
+
+/// Hauteur de barre de titre à garder dans la zone de travail (pixels).
+pub const TITLE_BAR_MIN: i64 = 40;
+/// Hauteur minimale à laquelle une fenêtre est réduite pour tenir dans la zone.
+pub const MIN_FIT_HEIGHT: i64 = 120;
+
+/// Rectangle de fenêtre (`SetWindowPos`) à donner à une fenêtre ordinaire (ni maximisée ni
+/// plein écran) pour que sa partie visible (`visible`, bornes DWM) reste dans la zone de travail
+/// `work` : le haut jamais au-dessus de la zone (barre des menus du Mac), la barre de titre
+/// jamais sous le bas, la hauteur réduite (si `resizable`) quand le bas dépasse. Largeur et
+/// abscisse inchangées. `window` : `GetWindowRect`. `None` : rien à corriger (à 1 px près).
+pub fn constrain_target(work: Rect, visible: Rect, window: Rect, resizable: bool) -> Option<Rect> {
+    if work.width == 0 || work.height == 0 || visible.width == 0 || visible.height == 0 {
+        return None;
+    }
+    let work_top = i64::from(work.y);
+    let work_bottom = work_top + i64::from(work.height);
+    let top = i64::from(visible.y);
+    let height = i64::from(visible.height);
+    let mut new_top = top;
+    if new_top < work_top {
+        new_top = work_top;
+    }
+    // Barre de titre sous le bas de la zone : remonter (au plus haut : le haut de la zone).
+    if new_top + TITLE_BAR_MIN.min(height) > work_bottom {
+        new_top = (work_bottom - height).max(work_top);
+    }
+    let mut new_height = height;
+    if resizable && new_top + new_height > work_bottom + 1 {
+        new_height = (work_bottom - new_top).max(MIN_FIT_HEIGHT.min(height));
+    }
+    if (new_top - top).abs() <= 1 && (new_height - height).abs() <= 1 {
+        return None;
+    }
+    Some(Rect {
+        x: window.x,
+        y: (i64::from(window.y) + new_top - top) as i32,
+        width: window.width,
+        height: (i64::from(window.height) + new_height - height).max(1) as u32,
     })
 }
 
@@ -3043,6 +3149,78 @@ mod tests {
             None
         );
         assert_eq!(maximized_target(work, r(0, 0, 0, 0), r(0, 0, 0, 0)), None);
+    }
+
+    #[test]
+    fn demandes_de_montage_coalescees() {
+        let t0 = Instant::now();
+        let w = Duration::from_secs(5);
+        let mut c = Coalesce::new();
+        assert_eq!(c.begin("a", t0, w), Dedup::Run);
+        // En cours : ignorée.
+        assert_eq!(
+            c.begin("a", t0 + Duration::from_millis(10), w),
+            Dedup::InFlight
+        );
+        c.finish("a", true, "monté");
+        assert_eq!(
+            c.begin("a", t0 + Duration::from_secs(1), w),
+            Dedup::Replay(true, "monté".into())
+        );
+        // Autre paramètre : exécutée.
+        assert_eq!(c.begin("b", t0 + Duration::from_secs(1), w), Dedup::Run);
+        // Hors fenêtre : exécutée de nouveau.
+        c.finish("b", true, "ok");
+        assert_eq!(c.begin("b", t0 + Duration::from_secs(7), w), Dedup::Run);
+        // Un échec n'est pas rejoué.
+        c.finish("b", false, "refusé");
+        assert_eq!(c.begin("b", t0 + Duration::from_secs(8), w), Dedup::Run);
+    }
+
+    #[test]
+    fn fenetre_ordinaire_contrainte() {
+        let r = |x, y, width, height| Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let work = r(0, 66, 3024, 1802);
+        // Dans la zone : rien.
+        assert_eq!(
+            constrain_target(work, r(248, 66, 1578, 1099), r(240, 58, 1594, 1115), true),
+            None
+        );
+        // Explorateur au-dessus de la zone (haut à 0) : descendu de 66 px, taille gardée.
+        assert_eq!(
+            constrain_target(work, r(248, 0, 1578, 1099), r(240, -8, 1594, 1115), true),
+            Some(r(240, 58, 1594, 1115))
+        );
+        // Descendue et dépassant en bas : hauteur réduite à la zone.
+        assert_eq!(
+            constrain_target(work, r(0, 0, 800, 2000), r(-8, -8, 816, 2016), true),
+            Some(r(-8, 58, 816, 1818))
+        );
+        // Non redimensionnable : seulement déplacée.
+        assert_eq!(
+            constrain_target(work, r(0, 0, 800, 2000), r(0, 0, 800, 2000), false),
+            Some(r(0, 66, 800, 2000))
+        );
+        // Barre de titre sous le bas : remontée.
+        assert_eq!(
+            constrain_target(work, r(100, 1860, 600, 400), r(100, 1860, 600, 400), true),
+            Some(r(100, 1468, 600, 400))
+        );
+        // Bas qui dépasse un peu : hauteur réduite.
+        assert_eq!(
+            constrain_target(work, r(0, 1000, 600, 1000), r(0, 1000, 600, 1000), true),
+            Some(r(0, 1000, 600, 868))
+        );
+        // Zone ou fenêtre vide : ignoré.
+        assert_eq!(
+            constrain_target(r(0, 0, 0, 0), r(0, 0, 10, 10), r(0, 0, 10, 10), true),
+            None
+        );
     }
 
     #[test]

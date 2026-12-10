@@ -4,7 +4,7 @@
 
 use std::ptr::{null, null_mut};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fv_agent_proto::{GuestMessage, Secret};
 use windows_sys::Win32::NetworkManagement::WNet::{
@@ -19,7 +19,7 @@ use windows_sys::Win32::System::Registry::{
 
 use crate::logic::{
     drive_spec, mount_points_key, normalize_drive_letter, parse_unc, same_unc, wnet_error_text,
-    TRANSFER_TIMEOUT,
+    Coalesce, Dedup, MOUNT_COALESCE, TRANSFER_TIMEOUT,
 };
 use crate::win::{log, send, wide};
 
@@ -43,6 +43,11 @@ struct TransferTarget {
 
 static TRANSFER: Mutex<Option<TransferTarget>> = Mutex::new(None);
 
+/// Dernières demandes de montage et de connexion de transfert (rafales de `Hello` côté hôte :
+/// une demande identique en moins de `MOUNT_COALESCE` n'est pas refaite).
+static MOUNT_DEDUP: Mutex<Coalesce> = Mutex::new(Coalesce::new());
+static TRANSFER_DEDUP: Mutex<Coalesce> = Mutex::new(Coalesce::new());
+
 /// Chemin UNC du partage de transfert, une fois `MountTransfer` reçu.
 pub fn transfer_unc() -> Option<String> {
     TRANSFER
@@ -64,14 +69,37 @@ pub fn spawn_mount_transfer(unc: String, user: String, password: Secret) {
         send(GuestMessage::TransferResult { ok: false, message });
         return;
     }
+    let key = format!("{unc}|{user}|{}", password.expose());
     *TRANSFER.lock().unwrap_or_else(|e| e.into_inner()) = Some(TransferTarget {
         unc,
         user,
         password,
     });
+    match TRANSFER_DEDUP
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .begin(&key, Instant::now(), MOUNT_COALESCE)
+    {
+        Dedup::Run => {}
+        Dedup::InFlight => {
+            log(
+                "INFO",
+                "transfert : demande identique déjà en cours, ignorée",
+            );
+            return;
+        }
+        Dedup::Replay(ok, message) => {
+            log(
+                "INFO",
+                "transfert : demande identique récente, résultat rejoué",
+            );
+            send(GuestMessage::TransferResult { ok, message });
+            return;
+        }
+    }
     let spawned = std::thread::Builder::new()
         .name("fv-transfer".into())
-        .spawn(|| {
+        .spawn(move || {
             let _g = BUSY.lock().unwrap_or_else(|e| e.into_inner());
             let (ok, message) = match connect_transfer() {
                 Ok(m) => (true, m),
@@ -81,6 +109,10 @@ pub fn spawn_mount_transfer(unc: String, user: String, password: Secret) {
                 if ok { "INFO" } else { "WARN" },
                 &format!("transfert : {message}"),
             );
+            TRANSFER_DEDUP
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .finish(&key, ok, &message);
             send(GuestMessage::TransferResult { ok, message });
         });
     if let Err(e) = spawned {
@@ -222,6 +254,30 @@ fn connect_unc(unc: &str) -> Result<String, String> {
 /// Lance le montage dans un fil (l'ouverture de session SMB peut durer des secondes : on ne
 /// bloque pas la lecture du canal de l'hôte).
 pub fn spawn_mount(unc: String, user: String, password: Secret, letter: String, label: String) {
+    let key = format!("{unc}|{user}|{letter}|{label}|{}", password.expose());
+    match MOUNT_DEDUP.lock().unwrap_or_else(|e| e.into_inner()).begin(
+        &key,
+        Instant::now(),
+        MOUNT_COALESCE,
+    ) {
+        Dedup::Run => {}
+        Dedup::InFlight => {
+            log("INFO", "montage : demande identique déjà en cours, ignorée");
+            return;
+        }
+        Dedup::Replay(ok, message) => {
+            log(
+                "INFO",
+                "montage : demande identique récente, résultat rejoué",
+            );
+            send(GuestMessage::MountResult {
+                ok,
+                letter,
+                message,
+            });
+            return;
+        }
+    }
     log(
         "INFO",
         &format!("montage demandé : {unc} sur {letter} (utilisateur {user})"),
@@ -238,6 +294,10 @@ pub fn spawn_mount(unc: String, user: String, password: Secret, letter: String, 
                 if ok { "INFO" } else { "WARN" },
                 &format!("montage de {unc} : {message}"),
             );
+            MOUNT_DEDUP
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .finish(&key, ok, &message);
             send(GuestMessage::MountResult {
                 ok,
                 letter,
@@ -252,6 +312,8 @@ pub fn spawn_mount(unc: String, user: String, password: Secret, letter: String, 
 /// Lance le démontage dans un fil.
 pub fn spawn_unmount(letter: String) {
     log("INFO", &format!("démontage demandé : {letter}"));
+    // Un remontage juste après ne doit pas être pris pour un doublon.
+    *MOUNT_DEDUP.lock().unwrap_or_else(|e| e.into_inner()) = Coalesce::new();
     let _ = std::thread::Builder::new()
         .name("fv-unmount".into())
         .spawn(move || {
