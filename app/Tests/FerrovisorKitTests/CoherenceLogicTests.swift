@@ -10,7 +10,8 @@ private func win(
 ) -> WinInfo {
     WinInfo(
         id: id, pid: 1, title: "w\(id)", rect: PixelRect(x: x, y: y, width: w, height: h), z: z,
-        kind: kind, owner: 0, topmost: topmost, foreground: fg, minimized: minimized, grab: grab)
+        kind: kind, owner: 0, topmost: topmost, foreground: fg, minimized: minimized, grab: grab,
+        exePath: "", appName: "", appId: "")
 }
 
 private let layout = CoherenceLayout(

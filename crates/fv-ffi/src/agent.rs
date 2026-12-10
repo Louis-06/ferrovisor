@@ -78,6 +78,9 @@ pub trait AgentListener: Send + Sync {
     fn on_windows_update(&self, seq: u64, windows: Vec<WinInfo>);
     /// Mode Cohérence : icône PNG d'une fenêtre.
     fn on_window_icon(&self, id: u64, png: Vec<u8>);
+    /// Icône PNG d'une application Windows (phase 6b ; `app_id` et `exe_path` comme dans
+    /// `WinInfo`).
+    fn on_app_icon(&self, app_id: String, exe_path: String, png: Vec<u8>);
     /// Mode Cohérence : réponse de l'agent (`enabled` : état en vigueur ; `!enabled` après un
     /// bail expiré signifie que l'agent a tout restauré de lui-même).
     fn on_coherence_result(&self, ok: bool, enabled: bool, message: String);
@@ -117,6 +120,12 @@ pub struct WinInfo {
     pub minimized: bool,
     /// Bordures de redimensionnement invisibles de Windows (pixels) à offrir à la souris.
     pub grab: PixelMargins,
+    /// Application (phase 6b) : chemin de l'exécutable, nom affiché, AppUserModelID ; vides si
+    /// la fenêtre n'appartient à aucune application (menus, info-bulles, shell) ou si l'agent est
+    /// plus ancien.
+    pub exe_path: String,
+    pub app_name: String,
+    pub app_id: String,
 }
 
 /// Marges en pixels de l'écran Windows.
@@ -159,6 +168,9 @@ impl From<fv_core::agent::WindowInfo> for WinInfo {
                 right: w.grab.right,
                 bottom: w.grab.bottom,
             },
+            exe_path: w.exe_path,
+            app_name: w.app_name,
+            app_id: w.app_id,
         }
     }
 }
@@ -252,6 +264,11 @@ impl AgentSession {
                 listener.on_windows_update(seq, windows.into_iter().map(Into::into).collect())
             }
             AgentEvent::WindowIcon { id, png } => listener.on_window_icon(id, png),
+            AgentEvent::AppIcon {
+                app_id,
+                exe_path,
+                png,
+            } => listener.on_app_icon(app_id, exe_path, png),
             AgentEvent::CoherenceResult {
                 ok,
                 enabled,
@@ -590,6 +607,12 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(format!("icon {id} {}", png.len()));
+        }
+        fn on_app_icon(&self, app_id: String, exe_path: String, png: Vec<u8>) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("appicon {app_id} {exe_path} {}", png.len()));
         }
         fn on_coherence_result(&self, ok: bool, enabled: bool, _: String) {
             self.0

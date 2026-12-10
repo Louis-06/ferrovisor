@@ -261,8 +261,12 @@ enum AgentCommand {
         files: Vec<String>,
     },
     /// Mode Cohérence (phase 6a, test) : liste les fenêtres de premier niveau vues par l'agent
-    /// (id, pid, rectangle, ordre Z, nature, titre)
-    Windows,
+    /// (id, pid, rectangle, ordre Z, nature, titre, application)
+    Windows {
+        /// Écrit dans ce dossier les icônes d'application (PNG) reçues de l'agent
+        #[arg(long)]
+        icons: Option<PathBuf>,
+    },
     /// Mode Cohérence (test) : `on` masque la barre des tâches et règle la zone de travail ;
     /// `off` restaure. Sans l'app, le bail (`--lease-ms`) n'est pas renouvelé : l'agent restaure
     /// seul à son expiration (test de la restauration sur hôte perdu), sauf avec `--hold`.
@@ -571,7 +575,7 @@ fn run_agent(
         | AgentCommand::DragTest { .. }
         | AgentCommand::ClipboardPut { .. }
         | AgentCommand::MakeTestFile { .. }
-        | AgentCommand::Windows
+        | AgentCommand::Windows { .. }
         | AgentCommand::Coherence { .. }
         | AgentCommand::Launch { .. }
         | AgentCommand::Window { .. }
@@ -814,7 +818,7 @@ fn run_agent(
                 ),
             }
         }
-        AgentCommand::Windows => {
+        AgentCommand::Windows { icons } => {
             if let Err(e) = link.list_windows() {
                 return report(false, json!({ "error": e.to_string() }), e.to_string());
             }
@@ -822,32 +826,74 @@ fn run_agent(
                 AgentEvent::WindowsUpdate { windows, .. } => Some(windows.clone()),
                 _ => None,
             });
+            // Les icônes d'application suivent la liste (une par application, hors Cohérence).
+            let mut saved_icons: Vec<String> = Vec::new();
+            if let (Some(dir), Some(_)) = (&icons, &got) {
+                let _ = std::fs::create_dir_all(dir);
+                let end = std::time::Instant::now() + Duration::from_secs(3);
+                while std::time::Instant::now() < end {
+                    let icon = wait_event(&events, Duration::from_millis(600), |e| match e {
+                        AgentEvent::AppIcon {
+                            app_id,
+                            exe_path,
+                            png,
+                        } => Some((app_id.clone(), exe_path.clone(), png.clone())),
+                        _ => None,
+                    });
+                    let Some((app_id, exe_path, png)) = icon else {
+                        break;
+                    };
+                    let stem = std::path::Path::new(&exe_path.replace('\\', "/"))
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let file = dir.join(format!("{}-{}.png", saved_icons.len(), stem));
+                    if std::fs::write(&file, &png).is_ok() {
+                        saved_icons.push(format!(
+                            "{} ({} octets, app_id « {app_id} »)",
+                            file.display(),
+                            png.len()
+                        ));
+                    }
+                }
+            }
             match got {
                 Some(windows) => {
                     let text = windows
                         .iter()
                         .map(|w| {
                             format!(
-                                "{:#010x} pid {:>5} z{:<2} {:?}{}{} {}×{} @ {},{} « {} »",
+                                "{:#010x} pid {:>5} z{:<2} {:?}{}{}{} {}×{} @ {},{} « {} »{}",
                                 w.id,
                                 w.pid,
                                 w.z,
                                 w.kind,
                                 if w.foreground { " [premier plan]" } else { "" },
                                 if w.topmost { " [toujours dessus]" } else { "" },
+                                if w.minimized { " [réduite]" } else { "" },
                                 w.rect.width,
                                 w.rect.height,
                                 w.rect.x,
                                 w.rect.y,
-                                w.title
+                                w.title,
+                                if w.exe_path.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(
+                                        "\n    app « {} » exe {} app_id « {} »",
+                                        w.app_name, w.exe_path, w.app_id
+                                    )
+                                }
                             )
                         })
                         .collect::<Vec<_>>()
                         .join("\n");
                     let text = if windows.is_empty() {
                         "Aucune fenêtre.".to_string()
-                    } else {
+                    } else if saved_icons.is_empty() {
                         text
+                    } else {
+                        format!("{text}\nIcônes :\n  {}", saved_icons.join("\n  "))
                     };
                     let detail: Vec<serde_json::Value> = windows
                         .iter()
@@ -856,7 +902,9 @@ fn run_agent(
                                 "id": w.id, "pid": w.pid, "title": w.title, "z": w.z,
                                 "kind": format!("{:?}", w.kind).to_lowercase(),
                                 "owner": w.owner, "topmost": w.topmost,
-                                "foreground": w.foreground,
+                                "foreground": w.foreground, "minimized": w.minimized,
+                                "exe_path": w.exe_path, "app_name": w.app_name,
+                                "app_id": w.app_id,
                                 "rect": { "x": w.rect.x, "y": w.rect.y,
                                           "width": w.rect.width, "height": w.rect.height },
                             })

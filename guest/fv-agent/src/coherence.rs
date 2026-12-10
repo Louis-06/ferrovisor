@@ -49,18 +49,19 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, EnumWindows, FindWindowW, GetAncestor, GetClassLongPtrW, GetClassNameW,
     GetForegroundWindow, GetIconInfo, GetLayeredWindowAttributes, GetMessageW, GetSystemMetrics,
     GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
-    IsIconic, IsWindow, IsWindowVisible, LoadCursorW, PostMessageW, SendMessageTimeoutW,
-    SetForegroundWindow, SetSystemCursor, SetTimer, SetWindowPos, ShowWindow, ShowWindowAsync,
-    SystemParametersInfoW, TranslateMessage, WindowFromPoint, GA_ROOT, GCLP_HICON, GWL_EXSTYLE,
-    GWL_STYLE, GW_OWNER, HICON, ICONINFO, ICON_BIG, LWA_ALPHA, MSG, SMTO_ABORTIFHUNG, SM_CXSCREEN,
-    SM_CYSCREEN, SPI_GETWORKAREA, SPI_SETCURSORS, SPI_SETWORKAREA, SWP_ASYNCWINDOWPOS,
+    IsIconic, IsWindow, IsWindowVisible, LoadCursorW, PostMessageW, PrivateExtractIconsW,
+    SendMessageTimeoutW, SetForegroundWindow, SetSystemCursor, SetTimer, SetWindowPos, ShowWindow,
+    ShowWindowAsync, SystemParametersInfoW, TranslateMessage, WindowFromPoint, GA_ROOT, GCLP_HICON,
+    GWL_EXSTYLE, GWL_STYLE, GW_OWNER, HICON, ICONINFO, ICON_BIG, LWA_ALPHA, MSG, SMTO_ABORTIFHUNG,
+    SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SPI_SETCURSORS, SPI_SETWORKAREA, SWP_ASYNCWINDOWPOS,
     SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNA,
     SW_SHOWNORMAL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WM_GETICON, WM_TIMER,
 };
 
 use crate::logic::{
-    build_windows, coherence_taskbar_state, icon_to_png, maximized_target, restore_work_area,
-    Lease, SavedDesktop, TaskbarEdge, TaskbarPos, UpdateGate, WarnOnce, WindowFacts,
+    app_icon_size, build_windows, coherence_taskbar_state, icon_to_png, icon_to_png_sized,
+    maximized_target, restore_work_area, wants_app, Lease, SavedDesktop, TaskbarEdge, TaskbarPos,
+    UpdateGate, WarnOnce, WindowFacts,
 };
 use crate::win::{log, send, send_log, wide, Role};
 
@@ -716,6 +717,9 @@ fn facts_of(h: HWND) -> Option<WindowFacts> {
             rect: visible_rect(h),
             outer: outer_rect(h),
             owner: id_of(GetWindow(h, GW_OWNER)),
+            exe_path: String::new(),
+            app_name: String::new(),
+            app_id: String::new(),
         })
     }
 }
@@ -824,8 +828,9 @@ fn exe_icon(pid: u32) -> Option<HICON> {
     }
 }
 
-/// PNG d'une icône (pixels BGRA lus par `GetDIBits`, masque 1 bit pour les icônes sans alpha).
-fn icon_png(icon: HICON) -> Option<Vec<u8>> {
+/// PNG d'une icône (pixels BGRA lus par `GetDIBits`, masque 1 bit pour les icônes sans alpha) :
+/// 64 px pour une fenêtre, la taille de la source (16 à 256 px) pour une application.
+fn icon_png(icon: HICON, app: bool) -> Option<Vec<u8>> {
     // SAFETY: GetIconInfo remplit deux bitmaps que l'on libère ; GetDIBits écrit dans des
     // tampons dimensionnés d'après la taille réelle du bitmap.
     unsafe {
@@ -903,7 +908,11 @@ fn icon_png(icon: HICON) -> Option<Vec<u8>> {
             if got == 0 {
                 return None;
             }
-            icon_to_png(&bgra, w, h, mask.as_deref())
+            if app {
+                icon_to_png_sized(&bgra, w, h, mask.as_deref(), app_icon_size(w, h))
+            } else {
+                icon_to_png(&bgra, w, h, mask.as_deref())
+            }
         })();
         DeleteObject(ii.hbmColor as HGDIOBJ);
         DeleteObject(ii.hbmMask as HGDIOBJ);
@@ -919,7 +928,7 @@ fn send_icon_for(h: HWND, pid: u32) {
             None => return,
         },
     };
-    let png = icon_png(icon);
+    let png = icon_png(icon, false);
     if owned {
         // SAFETY: icône créée par SHGetFileInfoW pour nous.
         unsafe { DestroyIcon(icon) };
@@ -929,6 +938,46 @@ fn send_icon_for(h: HWND, pid: u32) {
             id: id_of(h),
             png_b64: base64_encode(&png),
         });
+    }
+}
+
+/// Icône de l'exécutable à la taille `size` (`PrivateExtractIconsW` : ressource la plus proche,
+/// jusqu'à 256 px). Propriétaire à détruire.
+fn exe_icon_sized(path: &str, size: i32) -> Option<HICON> {
+    let w = wide(path);
+    let mut icon: HICON = null_mut();
+    let mut id = 0u32;
+    // SAFETY: un seul HICON demandé, `w` terminé par un zéro.
+    let n = unsafe { PrivateExtractIconsW(w.as_ptr(), 0, size, size, &mut icon, &mut id, 1, 0) };
+    (n >= 1 && n != u32::MAX && !icon.is_null()).then_some(icon)
+}
+
+/// PNG de l'icône d'une application : l'exécutable à 256 px d'abord (la fenêtre n'offre
+/// d'ordinaire que 32 px), puis l'icône de la fenêtre, puis celle du shell. Les applications web
+/// d'un navigateur et les fenêtres de `ApplicationFrameHost` (`prefers_window_icon`) montrent leur
+/// icône dans la fenêtre : fenêtre d'abord.
+fn app_icon_png(h: HWND, pid: u32, exe_path: &str, app_id: &str) -> Option<Vec<u8>> {
+    let from_window = || {
+        window_icon(h).and_then(|i| icon_png(i, true)) // icône de la fenêtre : pas à nous
+    };
+    let from_exe = || {
+        let icon = exe_icon_sized(exe_path, 256)?;
+        let png = icon_png(icon, true);
+        // SAFETY: icône créée pour nous par PrivateExtractIconsW.
+        unsafe { DestroyIcon(icon) };
+        png
+    };
+    let from_shell = || {
+        let icon = exe_icon(pid)?;
+        let png = icon_png(icon, true);
+        // SAFETY: icône créée pour nous par SHGetFileInfoW.
+        unsafe { DestroyIcon(icon) };
+        png
+    };
+    if crate::logic::prefers_window_icon(exe_path, app_id) {
+        from_window().or_else(from_exe).or_else(from_shell)
+    } else {
+        from_exe().or_else(from_window).or_else(from_shell)
     }
 }
 
@@ -980,6 +1029,8 @@ struct Co {
     hooks: Vec<HWINEVENTHOOK>,
     seq: u64,
     icons: BTreeSet<u64>,
+    /// Applications dont l'icône a été envoyée (clé `app_key`), par session de Cohérence.
+    app_icons: BTreeSet<String>,
     /// Fenêtres de premier niveau absentes de `EnumWindows` mais bien affichées (menu Démarrer…).
     extras: BTreeSet<u64>,
     last_enforce: Instant,
@@ -1089,6 +1140,7 @@ impl Co {
             self.install_hooks();
             self.gate.reset();
             self.icons.clear();
+            self.app_icons.clear();
             self.enabled = true;
             log(
                 "INFO",
@@ -1349,9 +1401,82 @@ impl Co {
         self.constrained.retain(|id, _| seen.contains(id));
     }
 
+    /// Renseigne l'application (exécutable, nom, AppUserModelID) des fenêtres qui peuvent avoir
+    /// une icône du Dock ; oublie les processus et fenêtres disparus.
+    fn fill_apps(&mut self, facts: &mut [WindowFacts]) {
+        let pids: BTreeSet<u32> = facts.iter().map(|f| f.pid).collect();
+        let ids: BTreeSet<u64> = facts.iter().map(|f| f.id).collect();
+        crate::apps::prune(&pids, &ids);
+        for f in facts.iter_mut().filter(|f| wants_app(f)) {
+            let p = crate::apps::proc_info(f.pid);
+            f.exe_path = p.exe_path;
+            f.app_name = p.description;
+            f.app_id = crate::apps::window_aumid(f.id);
+            if f.app_id.is_empty() {
+                f.app_id = p.package_aumid;
+            }
+        }
+    }
+
+    /// Envoie l'icône d'une application dont l'hôte n'a pas encore reçu l'icône (une par passage :
+    /// l'extraction peut durer ; le passage suivant est demandé tant qu'il en reste).
+    fn send_app_icons(&mut self, list: &[WindowInfo]) -> bool {
+        let mut pending: Vec<(String, &WindowInfo)> = Vec::new();
+        for w in list {
+            let Some(key) = fv_agent_proto::app_key(&w.app_id, &w.exe_path) else {
+                continue;
+            };
+            if self.app_icons.contains(&key) {
+                continue;
+            }
+            match pending.iter_mut().find(|(k, _)| *k == key) {
+                // Une fenêtre visible rend mieux l'icône qu'une fenêtre réduite.
+                Some(slot) => {
+                    if slot.1.minimized && !w.minimized {
+                        slot.1 = w;
+                    }
+                }
+                None => pending.push((key, w)),
+            }
+        }
+        let Some((key, w)) = pending.first() else {
+            return false;
+        };
+        self.app_icons.insert(key.clone());
+        match app_icon_png(hwnd(w.id), w.pid, &w.exe_path, &w.app_id) {
+            Some(png) => {
+                log(
+                    "INFO",
+                    &format!(
+                        "Cohérence : icône de l'application « {} » ({} octets)",
+                        w.app_name,
+                        png.len()
+                    ),
+                );
+                send(GuestMessage::AppIcon {
+                    app_id: w.app_id.clone(),
+                    exe_path: w.exe_path.clone(),
+                    png_b64: base64_encode(&png),
+                });
+            }
+            None => log(
+                "WARN",
+                &format!(
+                    "Cohérence : pas d'icône pour l'application « {} » ({})",
+                    w.app_name, w.exe_path
+                ),
+            ),
+        }
+        if pending.len() > 1 {
+            DIRTY.store(true, Ordering::Release);
+        }
+        pending.len() > 1
+    }
+
     fn publish(&mut self, force: bool) {
         let fg = foreground_root();
-        let facts = self.all_facts(fg);
+        let mut facts = self.all_facts(fg);
+        self.fill_apps(&mut facts);
         self.constrain_windows(&facts);
         let list = build_windows(&facts, fg);
         if self.gate.should_send(self.now_ms(), &list, force) {
@@ -1375,6 +1500,17 @@ impl Co {
             send_icon_for(hwnd(w.id), w.pid);
             if missing.len() > 1 {
                 DIRTY.store(true, Ordering::Release);
+            }
+        }
+        // Hors Cohérence (`ListWindows` d'un essai) : on renvoie les icônes à chaque demande.
+        if self.enabled {
+            self.send_app_icons(&list);
+        } else if force {
+            self.app_icons.clear();
+            for _ in 0..16 {
+                if !self.send_app_icons(&list) {
+                    break;
+                }
             }
         }
     }
@@ -1489,6 +1625,7 @@ fn run(rx: Receiver<Cmd>) {
         hooks: Vec::new(),
         seq: 0,
         icons: BTreeSet::new(),
+        app_icons: BTreeSet::new(),
         extras: BTreeSet::new(),
         last_enforce: Instant::now(),
         last_poll: Instant::now(),

@@ -255,6 +255,31 @@ pub struct WindowInfo {
     /// redimensionnable et non maximisée ; nul sinon. Absent chez un agent plus ancien.
     #[serde(default, skip_serializing_if = "Margins::is_zero")]
     pub grab: Margins,
+    /// Chemin de l'exécutable du processus (phase 6b), tel que rendu par
+    /// `QueryFullProcessImageNameW`. Vide : fenêtre sans application (menus, info-bulles, shell…)
+    /// ou agent plus ancien.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub exe_path: String,
+    /// Nom d'application affiché (FileDescription de l'exécutable, sinon nom de fichier).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub app_name: String,
+    /// AppUserModelID de la fenêtre ou du processus s'il existe (regroupement de la barre des
+    /// tâches : PWA d'Edge, applications empaquetées) ; vide sinon.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub app_id: String,
+}
+
+/// Clé de regroupement des fenêtres en applications (phase 6b) : l'`app_id` s'il existe, sinon le
+/// chemin de l'exécutable en minuscules. `None` : fenêtre sans application. Même règle côté hôte
+/// (`AppKey.key` en Swift).
+pub fn app_key(app_id: &str, exe_path: &str) -> Option<String> {
+    if !app_id.is_empty() {
+        Some(format!("id:{app_id}"))
+    } else if !exe_path.is_empty() {
+        Some(format!("exe:{}", exe_path.to_lowercase()))
+    } else {
+        None
+    }
 }
 
 /// Octet d'indice `i` du fichier de `HostMessage::TestStreamFile` (pseudo-aléatoire, déterministe).
@@ -410,6 +435,14 @@ pub enum GuestMessage {
     /// Icône d'une fenêtre (PNG 64×64 en base64), une fois par fenêtre.
     WindowIcon {
         id: u64,
+        png_b64: String,
+    },
+    /// Icône d'une application (phase 6b), PNG en base64 (jusqu'à 256 px), envoyée une fois par
+    /// application et par session de Cohérence. L'application est désignée par les mêmes
+    /// `app_id` / `exe_path` que dans `WindowInfo` (clé : [`app_key`]).
+    AppIcon {
+        app_id: String,
+        exe_path: String,
         png_b64: String,
     },
     /// Réponse à `Coherence` : `enabled` est l'état en vigueur ; `!ok` : l'agent n'a pas pu
@@ -769,6 +802,9 @@ mod tests {
                 right: 7,
                 bottom: 7,
             },
+            exe_path: r"C:\Windows\notepad.exe".into(),
+            app_name: "Bloc-notes".into(),
+            app_id: String::new(),
         };
         aller_retour(GuestMessage::WindowsUpdate {
             seq: 5,
@@ -785,6 +821,11 @@ mod tests {
         });
         aller_retour(GuestMessage::WindowIcon {
             id: 7,
+            png_b64: base64_encode(b"\x89PNG"),
+        });
+        aller_retour(GuestMessage::AppIcon {
+            app_id: "Edge.PWA".into(),
+            exe_path: r"C:\Program Files\msedge.exe".into(),
             png_b64: base64_encode(b"\x89PNG"),
         });
         aller_retour(GuestMessage::CoherenceResult {
@@ -806,6 +847,47 @@ mod tests {
             serde_json::to_string(&WindowKind::Popup).unwrap(),
             "\"popup\""
         );
+    }
+
+    #[test]
+    fn fenetre_ancien_agent_sans_champs_application() {
+        // Un agent de la phase 6a n'envoie ni exe_path, ni app_name, ni app_id.
+        let json = r#"{"v":1,"type":"windows_update","seq":1,"windows":[{"id":1,"pid":2,"title":"t","rect":{"x":0,"y":0,"width":10,"height":10},"z":0,"kind":"normal","owner":0,"topmost":false,"foreground":false,"minimized":false}]}"#;
+        match decode::<GuestMessage>(json).unwrap() {
+            GuestMessage::WindowsUpdate { windows, .. } => {
+                assert!(windows[0].exe_path.is_empty() && windows[0].app_id.is_empty());
+            }
+            m => panic!("{m:?}"),
+        }
+        // Et un hôte ancien ne voit pas de champ superflu quand il n'y a pas d'application.
+        let w = WindowInfo {
+            id: 1,
+            pid: 1,
+            title: String::new(),
+            rect: Rect::default(),
+            z: 0,
+            kind: WindowKind::Menu,
+            owner: 0,
+            topmost: false,
+            foreground: false,
+            minimized: false,
+            grab: Margins::default(),
+            exe_path: String::new(),
+            app_name: String::new(),
+            app_id: String::new(),
+        };
+        let line = serde_json::to_string(&w).unwrap();
+        assert!(!line.contains("exe_path") && !line.contains("app_id"));
+    }
+
+    #[test]
+    fn cle_d_application() {
+        assert_eq!(app_key("A!B", r"C:\x.exe").as_deref(), Some("id:A!B"));
+        assert_eq!(
+            app_key("", r"C:\Windows\Notepad.EXE").as_deref(),
+            Some(r"exe:c:\windows\notepad.exe")
+        );
+        assert_eq!(app_key("", ""), None);
     }
 
     #[test]

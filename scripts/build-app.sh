@@ -38,15 +38,21 @@ echo "==> Assemblage de l'application"
 # FV_APP_OUT : autre emplacement de sortie (ne touche pas à une app en cours d'exécution).
 APP="${FV_APP_OUT:-build/Ferrovisor.app}"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Helpers"
 cp "$(swift build -c release --package-path app --show-bin-path)/Ferrovisor" "$APP/Contents/MacOS/Ferrovisor"
 # Relais du canal de l'agent (lancé détaché avec chaque VM Windows ; trouvé à côté de l'exécutable).
 cp target/release/fv-agent-relay "$APP/Contents/MacOS/fv-agent-relay"
+# Relais du Dock de la Cohérence (phase 6b) : exécutable commun copié dans chaque bundle relais
+# généré à l'exécution (~/Library/Application Support/Ferrovisor/AppProxies).
+cp "$(swift build -c release --package-path app --show-bin-path)/FerrovisorAppProxy" "$APP/Contents/Helpers/FerrovisorAppProxy"
 cp target/guest/fv-agent.exe "$APP/Contents/Resources/fv-agent.exe"
 cp app/Resources/Info.plist "$APP/Contents/Info.plist"
 
 echo "==> Signature ad-hoc"
 codesign --force --options runtime -s - "$APP/Contents/MacOS/fv-agent-relay"
+codesign --force --options runtime -s - "$APP/Contents/Helpers/FerrovisorAppProxy"
 codesign --force --options runtime --entitlements app/Ferrovisor.entitlements -s - "$APP"
 
+codesign --verify --deep --strict "$APP"
+[ -x "$APP/Contents/Helpers/FerrovisorAppProxy" ] || { echo "relais du Dock absent de l'application" >&2; exit 1; }
 echo "Application prête : $(cd "$(dirname "$APP")" && pwd)/$(basename "$APP")"

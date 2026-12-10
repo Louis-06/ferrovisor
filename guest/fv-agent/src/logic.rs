@@ -1366,6 +1366,7 @@ pub const WS_POPUP: u32 = 0x8000_0000;
 pub const WS_CAPTION: u32 = 0x00C0_0000;
 pub const WS_EX_TOPMOST: u32 = 0x0000_0008;
 pub const WS_EX_TRANSPARENT: u32 = 0x0000_0020;
+pub const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
 pub const WS_EX_LAYERED: u32 = 0x0008_0000;
 
 /// Durée de bail par défaut de l'hôte (`lease_ms == 0`).
@@ -1405,6 +1406,11 @@ pub struct WindowFacts {
     /// Rectangle de `GetWindowRect` (bordures de redimensionnement invisibles comprises).
     pub outer: Rect,
     pub owner: u64,
+    /// Application (phase 6b) : exécutable, FileDescription et AppUserModelID, remplis après
+    /// coup (`coherence::Co::fill_apps`) pour les seules fenêtres ordinaires.
+    pub exe_path: String,
+    pub app_name: String,
+    pub app_id: String,
 }
 
 /// Plus grande bordure invisible reconnue (pixels) : au-delà, la mesure est jugée aberrante.
@@ -1471,14 +1477,141 @@ pub fn classify_window(f: &WindowFacts) -> Option<WindowKind> {
     })
 }
 
+/// Fenêtre réduite dans la barre des tâches qui compte pour une application (phase 6b) : elle
+/// ne devient pas une NSWindow, mais reste dans la liste (`minimized`) pour que l'application
+/// garde son icône et que le menu du Dock la propose. Fenêtre visible, non masquée, avec barre de
+/// titre et titre, ni fenêtre d'outil ni classe du shell ; nature `Normal` ou `Dialog`.
+pub fn classify_minimized(f: &WindowFacts) -> Option<WindowKind> {
+    if !f.minimized || !f.visible || f.cloaked || f.title.is_empty() {
+        return None;
+    }
+    if f.style & WS_CAPTION != WS_CAPTION || f.ex_style & WS_EX_TOOLWINDOW != 0 {
+        return None;
+    }
+    if SHELL_CLASSES
+        .iter()
+        .any(|c| c.eq_ignore_ascii_case(&f.class))
+        || f.class == "#32768"
+    {
+        return None;
+    }
+    Some(if f.class == "#32770" || f.owner != 0 {
+        WindowKind::Dialog
+    } else {
+        WindowKind::Normal
+    })
+}
+
+/// Cette fenêtre (visible ou réduite) peut-elle appartenir à une application du Dock ?
+pub fn wants_app(f: &WindowFacts) -> bool {
+    matches!(
+        classify_window(f).or_else(|| classify_minimized(f)),
+        Some(WindowKind::Normal | WindowKind::Dialog)
+    )
+}
+
+/// Classes de fenêtres de dossier de l'Explorateur : les autres fenêtres d'`explorer.exe` (shell,
+/// notifications, débordement de la zone de notification) n'ont pas d'application.
+const EXPLORER_CLASSES: [&str; 2] = ["CabinetWClass", "ExploreWClass"];
+
+/// Nom affiché pour l'Explorateur de fichiers.
+pub const EXPLORER_APP_NAME: &str = "Explorateur de fichiers";
+
+/// Nom de fichier (sans dossier ni extension) d'un chemin Windows.
+pub fn file_stem(path: &str) -> String {
+    let name = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    match name.rsplit_once('.') {
+        Some((stem, _)) if !stem.is_empty() => stem.to_string(),
+        _ => name.to_string(),
+    }
+}
+
+/// Nom lisible tiré d'un AppUserModelID d'application empaquetée
+/// (`Microsoft.WindowsCalculator_8wekyb3d8bbwe!App` → `Microsoft.WindowsCalculator`), pour les
+/// fenêtres hébergées par `ApplicationFrameHost.exe` dont l'exécutable ne dit rien.
+pub fn name_from_aumid(aumid: &str) -> String {
+    let family = aumid.split('!').next().unwrap_or(aumid);
+    family.split('_').next().unwrap_or(family).to_string()
+}
+
+/// Identité d'application d'une fenêtre : `(exe_path, app_name, app_id)`, ou `None` si la fenêtre
+/// ne doit pas créer d'icône (pas d'exécutable connu, fenêtre du shell hors dossiers).
+/// `description` : FileDescription de l'exécutable (vide : inconnue).
+pub fn app_identity(
+    exe_path: &str,
+    class: &str,
+    description: &str,
+    aumid: &str,
+) -> Option<(String, String, String)> {
+    if exe_path.is_empty() {
+        return None;
+    }
+    let stem = file_stem(exe_path);
+    let lower = stem.to_ascii_lowercase();
+    if lower == "explorer" {
+        if !EXPLORER_CLASSES
+            .iter()
+            .any(|c| c.eq_ignore_ascii_case(class))
+        {
+            return None;
+        }
+        // Tous les dossiers : une seule application, quel que soit l'AppUserModelID.
+        return Some((
+            exe_path.to_string(),
+            EXPLORER_APP_NAME.to_string(),
+            String::new(),
+        ));
+    }
+    // « Notepad.exe » (description d'applications empaquetées) : sans l'extension.
+    let description = description.trim();
+    let description = description
+        .strip_suffix(".exe")
+        .or_else(|| description.strip_suffix(".EXE"))
+        .unwrap_or(description);
+    let name = if lower == "applicationframehost" && !aumid.is_empty() {
+        name_from_aumid(aumid)
+    } else if !description.is_empty() {
+        description.to_string()
+    } else {
+        stem
+    };
+    Some((exe_path.to_string(), name, aumid.to_string()))
+}
+
 /// Liste des fenêtres retenues, dans l'ordre Z reçu (dessus d'abord) : `z` est le rang parmi les
-/// fenêtres retenues. Une fenêtre au premier plan de Windows porte `foreground`.
+/// fenêtres retenues. Une fenêtre au premier plan de Windows porte `foreground`. Les fenêtres
+/// réduites d'une application y figurent aussi (`minimized`, rectangle vide).
 pub fn build_windows(facts: &[WindowFacts], foreground: u64) -> Vec<WindowInfo> {
     let mut out = Vec::new();
     for f in facts {
         let Some(kind) = classify_window(f) else {
+            if let Some(kind) = classify_minimized(f) {
+                let (exe_path, app_name, app_id) = app_fields(f);
+                out.push(WindowInfo {
+                    id: f.id,
+                    pid: f.pid,
+                    title: f.title.clone(),
+                    rect: Rect::default(),
+                    z: out.len() as u32,
+                    kind,
+                    owner: f.owner,
+                    topmost: false,
+                    foreground: false,
+                    minimized: true,
+                    grab: Margins::default(),
+                    exe_path,
+                    app_name,
+                    app_id,
+                });
+            }
             continue;
         };
+        let (exe_path, app_name, app_id) =
+            if matches!(kind, WindowKind::Normal | WindowKind::Dialog) {
+                app_fields(f)
+            } else {
+                Default::default()
+            };
         out.push(WindowInfo {
             id: f.id,
             pid: f.pid,
@@ -1491,9 +1624,17 @@ pub fn build_windows(facts: &[WindowFacts], foreground: u64) -> Vec<WindowInfo> 
             foreground: f.id == foreground,
             minimized: false,
             grab: grab_for(f, kind),
+            exe_path,
+            app_name,
+            app_id,
         });
     }
     out
+}
+
+/// Champs d'application de la liste (`exe_path`, `app_name`, `app_id`), vides sans application.
+fn app_fields(f: &WindowFacts) -> (String, String, String) {
+    app_identity(&f.exe_path, &f.class, &f.app_name, &f.app_id).unwrap_or_default()
 }
 
 /// Regroupement des envois : au plus un toutes les `WINDOWS_UPDATE_MIN_MS`, et seulement si la
@@ -1991,16 +2132,43 @@ pub fn png_encode_rgba(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
 /// d'après le masque 1 bit (`mask`, lignes de `ceil(w/32)*4` octets, 1 = transparent) quand la
 /// couleur n'en porte aucun, puis agrandissement/réduction au plus proche voisin.
 pub fn icon_to_png(bgra: &[u8], w: u32, h: u32, mask: Option<&[u8]>) -> Option<Vec<u8>> {
-    if w == 0 || h == 0 || bgra.len() < (w * h * 4) as usize {
+    icon_to_png_sized(bgra, w, h, mask, ICON_SIZE)
+}
+
+/// Faut-il préférer l'icône de la fenêtre à celle de l'exécutable pour cette application ? Oui
+/// pour les applications web d'un navigateur (AppUserModelID `…_crx_…` : l'icône de l'exécutable
+/// serait celle du navigateur) et pour les fenêtres hébergées par `ApplicationFrameHost`.
+pub fn prefers_window_icon(exe_path: &str, app_id: &str) -> bool {
+    app_id.contains("_crx_") || file_stem(exe_path).eq_ignore_ascii_case("applicationframehost")
+}
+
+/// Taille (carrée) du PNG d'une icône d'application : celle de la source, entre 16 et 256 px
+/// (jamais d'agrandissement au-delà de la source, ni de plus de 256).
+pub fn app_icon_size(w: u32, h: u32) -> u32 {
+    w.max(h).clamp(16, MAX_APP_ICON_SIZE)
+}
+
+/// Plus grande icône d'application demandée (px).
+pub const MAX_APP_ICON_SIZE: u32 = 256;
+
+/// Comme [`icon_to_png`], vers un PNG de `size` × `size` px.
+pub fn icon_to_png_sized(
+    bgra: &[u8],
+    w: u32,
+    h: u32,
+    mask: Option<&[u8]>,
+    size: u32,
+) -> Option<Vec<u8>> {
+    if w == 0 || h == 0 || size == 0 || bgra.len() < (w * h * 4) as usize {
         return None;
     }
     let has_alpha = bgra.chunks_exact(4).any(|p| p[3] != 0);
     let mask_stride = (w as usize).div_ceil(32) * 4;
-    let mut rgba = Vec::with_capacity((ICON_SIZE * ICON_SIZE * 4) as usize);
-    for oy in 0..ICON_SIZE {
-        let sy = (oy * h / ICON_SIZE) as usize;
-        for ox in 0..ICON_SIZE {
-            let sx = (ox * w / ICON_SIZE) as usize;
+    let mut rgba = Vec::with_capacity((size * size * 4) as usize);
+    for oy in 0..size {
+        let sy = (oy * h / size) as usize;
+        for ox in 0..size {
+            let sx = (ox * w / size) as usize;
             let i = (sy * w as usize + sx) * 4;
             let a = if has_alpha {
                 bgra[i + 3]
@@ -2017,7 +2185,7 @@ pub fn icon_to_png(bgra: &[u8], w: u32, h: u32, mask: Option<&[u8]>) -> Option<V
             rgba.extend_from_slice(&[bgra[i + 2], bgra[i + 1], bgra[i], a]);
         }
     }
-    Some(png_encode_rgba(ICON_SIZE, ICON_SIZE, &rgba))
+    Some(png_encode_rgba(size, size, &rgba))
 }
 
 #[cfg(test)]
@@ -2969,6 +3137,9 @@ mod tests {
                 height: 200,
             },
             owner: 0,
+            exe_path: String::new(),
+            app_name: String::new(),
+            app_id: String::new(),
         }
     }
 
@@ -3105,6 +3276,144 @@ mod tests {
     }
 
     #[test]
+    fn noms_et_chemins_d_application() {
+        assert_eq!(file_stem(r"C:\Windows\System32\notepad.exe"), "notepad");
+        assert_eq!(file_stem("a/b/c.tar.gz"), "c.tar");
+        assert_eq!(file_stem("sans_extension"), "sans_extension");
+        assert_eq!(file_stem(r"C:\x\.hidden"), ".hidden");
+        assert_eq!(
+            name_from_aumid("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"),
+            "Microsoft.WindowsCalculator"
+        );
+        assert_eq!(name_from_aumid("Chrome._crx_abc"), "Chrome.");
+    }
+
+    #[test]
+    fn identite_d_application() {
+        let ident = |exe, class, desc, id| app_identity(exe, class, desc, id);
+        // Nom = FileDescription, sinon nom de fichier.
+        assert_eq!(
+            ident(r"C:\Windows\notepad.exe", "Notepad", " Bloc-notes ", ""),
+            Some((
+                r"C:\Windows\notepad.exe".into(),
+                "Bloc-notes".into(),
+                String::new()
+            ))
+        );
+        assert_eq!(
+            ident(r"C:\x\Outil.exe", "X", "", "Id.Outil").unwrap().1,
+            "Outil"
+        );
+        assert_eq!(
+            ident(r"C:\x\Outil.exe", "X", "", "Id.Outil").unwrap().2,
+            "Id.Outil"
+        );
+        // Sans exécutable : pas d'application.
+        assert_eq!(ident("", "X", "d", "id"), None);
+        // Explorateur : seulement les dossiers, tous dans la même application.
+        let e = ident(
+            r"C:\Windows\explorer.exe",
+            "CabinetWClass",
+            "Windows Explorer",
+            "id1",
+        );
+        assert_eq!(e.as_ref().unwrap().1, EXPLORER_APP_NAME);
+        assert_eq!(e.unwrap().2, "");
+        assert_eq!(
+            ident(
+                r"C:\Windows\explorer.exe",
+                "NotifyIconOverflowWindow",
+                "",
+                ""
+            ),
+            None
+        );
+        // Fenêtres UWP : le nom vient de l'AppUserModelID.
+        assert_eq!(
+            ident(
+                r"C:\Windows\System32\ApplicationFrameHost.exe",
+                "ApplicationFrameWindow",
+                "Application Frame Host",
+                "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"
+            )
+            .unwrap()
+            .1,
+            "Microsoft.WindowsCalculator"
+        );
+    }
+
+    #[test]
+    fn fenetres_avec_application_et_reduites() {
+        let mut a = facts("Notepad");
+        a.id = 1;
+        a.exe_path = r"C:\Windows\notepad.exe".into();
+        a.app_name = "Bloc-notes".into();
+        let mut menu = facts("#32768");
+        menu.id = 2;
+        menu.exe_path = a.exe_path.clone();
+        let mut tip = facts("tooltips_class32");
+        tip.id = 3;
+        tip.exe_path = a.exe_path.clone();
+        let mut red = facts("Notepad");
+        red.id = 4;
+        red.minimized = true;
+        red.exe_path = a.exe_path.clone();
+        // Réduite sans barre de titre, sans titre, fenêtre d'outil, shell : ignorées.
+        let mut sans_titre = red.clone();
+        sans_titre.id = 5;
+        sans_titre.title = String::new();
+        let mut outil = red.clone();
+        outil.id = 6;
+        outil.ex_style = WS_EX_TOOLWINDOW;
+        let mut shell = red.clone();
+        shell.id = 7;
+        shell.class = "Shell_TrayWnd".into();
+        let list = build_windows(&[a, menu, tip, red, sans_titre, outil, shell], 1);
+        let ids: Vec<u64> = list.iter().map(|w| w.id).collect();
+        assert_eq!(ids, [1, 2, 3, 4]);
+        // Menu et info-bulle : jamais d'application.
+        assert!(list[1].exe_path.is_empty() && list[2].exe_path.is_empty());
+        assert_eq!(list[0].app_name, "Bloc-notes");
+        // La fenêtre réduite : marquée, rectangle vide, jamais au premier plan.
+        assert!(list[3].minimized && list[3].rect == Rect::default() && !list[3].foreground);
+        assert_eq!(list[3].exe_path, list[0].exe_path);
+        assert_eq!(list[3].app_name, "notepad");
+    }
+
+    #[test]
+    fn icone_de_fenetre_ou_d_executable() {
+        assert!(prefers_window_icon(
+            r"C:\Edge\msedge.exe",
+            "Chrome._crx_abcdef"
+        ));
+        assert!(prefers_window_icon(
+            r"C:\Windows\System32\ApplicationFrameHost.exe",
+            "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"
+        ));
+        assert!(!prefers_window_icon(r"C:\Edge\msedge.exe", "MSEdge"));
+        assert!(!prefers_window_icon(r"C:\Windows\notepad.exe", ""));
+        assert_eq!(
+            app_identity(r"C:\x\n.exe", "X", "Notepad.exe", "")
+                .unwrap()
+                .1,
+            "Notepad"
+        );
+    }
+
+    #[test]
+    fn taille_des_icones_d_application() {
+        assert_eq!(app_icon_size(256, 256), 256);
+        assert_eq!(app_icon_size(32, 32), 32);
+        assert_eq!(app_icon_size(8, 8), 16);
+        assert_eq!(app_icon_size(512, 512), 256);
+        let bgra = vec![255u8; 4 * 4 * 4];
+        let png = icon_to_png_sized(&bgra, 4, 4, None, 16).unwrap();
+        // IHDR : largeur et hauteur 16.
+        assert_eq!(&png[16..24], &[0, 0, 0, 16, 0, 0, 0, 16]);
+        assert!(icon_to_png_sized(&bgra, 4, 4, None, 0).is_none());
+    }
+
+    #[test]
     fn regroupement_des_envois() {
         let mut g = UpdateGate::default();
         let w = |id| WindowInfo {
@@ -3119,6 +3428,9 @@ mod tests {
             foreground: false,
             minimized: false,
             grab: Margins::default(),
+            exe_path: String::new(),
+            app_name: String::new(),
+            app_id: String::new(),
         };
         let l1 = vec![w(1)];
         assert!(g.should_send(1000, &l1, false)); // première liste

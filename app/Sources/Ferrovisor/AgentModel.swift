@@ -47,6 +47,7 @@ final class AgentModel {
     /// Mode Cohérence : rappels posés par le contrôleur (thread principal).
     @ObservationIgnored var onWindowsUpdate: ((UInt64, [WinInfo]) -> Void)?
     @ObservationIgnored var onWindowIcon: ((UInt64, Data) -> Void)?
+    @ObservationIgnored var onAppIcon: ((String, String, Data) -> Void)?
     @ObservationIgnored var onCoherenceResult: ((Bool, Bool, String) -> Void)?
 
     init(name: String, clipboardEnabled: Bool) {
@@ -142,6 +143,9 @@ final class AgentModel {
         }
         e.windowIcon = { [weak self] id, png in
             Task { @MainActor in self?.onWindowIcon?(id, png) }
+        }
+        e.appIcon = { [weak self] appId, exePath, png in
+            Task { @MainActor in self?.onAppIcon?(appId, exePath, png) }
         }
         e.coherenceResult = { [weak self] ok, enabled, message in
             Task { @MainActor in self?.onCoherenceResult?(ok, enabled, message) }

@@ -2,6 +2,7 @@ import AppKit
 import FerrovisorKit
 import IOSurface
 import Observation
+import ProxyKit
 import QuartzCore
 
 // Mode Cohérence (phase 6a) : chaque fenêtre de premier niveau de Windows devient une NSWindow
@@ -351,6 +352,8 @@ final class CoherenceController {
     @ObservationIgnored private var specs: [WindowSpec] = []
     @ObservationIgnored private var latest: [WinInfo] = []
     @ObservationIgnored private var icons: [UInt64: NSImage] = [:]
+    /// Relais du Dock : une icône par application Windows (phase 6b).
+    @ObservationIgnored private var proxies: CoherenceProxies?
     @ObservationIgnored private var hider = AppWindowHider<ObjectIdentifier>()
     @ObservationIgnored private var hiddenWindows: [ObjectIdentifier: NSWindow] = [:]
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
@@ -433,6 +436,13 @@ final class CoherenceController {
         stopDragRelay()
         agent.onWindowsUpdate = { [weak self] seq, list in self?.windowsUpdate(seq, list) }
         agent.onWindowIcon = { [weak self] id, png in self?.icon(id, png) }
+        agent.onAppIcon = { [weak self] appId, exePath, png in
+            self?.proxies?.setIcon(appId: appId, exePath: exePath, png: png)
+        }
+        let relays = CoherenceProxies(vm: vm)
+        relays.onEvent = { [weak self] key, event in self?.proxyEvent(key, event) }
+        relays.start()
+        proxies = relays
         agent.onCoherenceResult = { [weak self] ok, enabled, message in
             self?.flow.agentResult(ok: ok, enabled: enabled, message: message)
         }
@@ -501,6 +511,7 @@ final class CoherenceController {
         // Tant qu'une demande de redimensionnement de la fenêtre Écran est en vol, on n'envoie pas
         // `coherence on` : sa réponse tardive écraserait la taille de la Cohérence.
         let busy = displayModel?.resizer.isBusy ?? false
+        if activated { proxies?.pump(now: now()) }
         switch flow.poll(
             now: now(), frame: display.frameState.size, agentConnected: agent.isConnected,
             resizerBusy: busy)
@@ -608,6 +619,7 @@ final class CoherenceController {
         if Self.debug, !plan.orderFront.isEmpty { Self.trace("ordre \(plan.orderFront)") }
         for id in plan.orderFront { windows[id]?.orderFront(nil) }
         specs = new
+        proxies?.update(groups: AppGrouping.groups(from: list), now: now())
         // Liste complète : toute NSWindow qui n'y figure pas est fermée (fantôme).
         for id in CoherencePurge.ghosts(open: windows.keys, wanted: new) {
             Self.trace("fenêtre fantôme \(id) fermée")
@@ -705,6 +717,52 @@ final class CoherenceController {
             return
         }
         agent?.windowActivate(id)
+    }
+
+    // MARK: Relais du Dock
+
+    /// Ce que fait l'utilisateur avec l'icône d'une application Windows dans le Dock.
+    private func proxyEvent(_ key: String, _ event: ProxyEvent) {
+        guard activated, let group = proxies?.group(for: key) else { return }
+        switch event {
+        case .activate:
+            bringFront(group, window: nil)
+        case .window(let id):
+            bringFront(group, window: id)
+        case .close(let id):
+            agent?.windowClose(id)
+        case .quit:
+            // ⌘Q sur un relais : on ferme les fenêtres de l'application Windows (pas Ferrovisor).
+            for id in group.closeOrder { agent?.windowClose(id) }
+        case .hello:
+            break
+        }
+    }
+
+    /// Amène une application Windows devant : sa fenêtre la plus récente (ou `window`) reçoit le
+    /// premier plan de Windows ET le clavier du Mac, ses autres fenêtres passent devant les autres
+    /// applications du Mac. Le relais a cédé l'activation à Ferrovisor ; on ne l'active jamais en
+    /// retour (pas de boucle relais ↔ Ferrovisor).
+    private func bringFront(_ group: AppGroup, window: UInt64?) {
+        var target = group.activationTarget()
+        if let window, let w = group.windows.first(where: { $0.id == window }) {
+            target = ActivationTarget(id: w.id, restore: w.minimized)
+        }
+        guard let target else { return }
+        Self.trace("relais « \(group.name) » : fenêtre \(target.id)\(target.restore ? " (restaurée)" : "")")
+        // `becameKey` ne doit pas renvoyer `window_activate` pour ce que l'on fait ici.
+        suppressedActivation = target.id
+        lastForeground = target.id
+        if target.restore { agent?.windowRestore(target.id) }
+        agent?.windowActivate(target.id)
+        if let relay = proxies?.runningApplication(for: group.key) {
+            NSRunningApplication.current.activate(from: relay, options: [])
+        }
+        NSApp.activate()
+        // Du dessous au dessus : la fenêtre la plus récente finit devant.
+        for w in group.windows.reversed() { windows[w.id]?.orderFront(nil) }
+        if let w = windows[target.id], w.canBecomeKey { w.makeKeyAndOrderFront(nil) }
+        suppressedActivation = nil
     }
 
     // MARK: Entrées
@@ -914,6 +972,8 @@ final class CoherenceController {
         stopDragRelay()
         mirror?.stop()
         mirror = nil
+        proxies?.stop()
+        proxies = nil
         for w in windows.values { w.close() }
         windows = [:]
         specs = []
@@ -923,6 +983,7 @@ final class CoherenceController {
         _ = agent?.setCoherence(enabled: false, workArea: nil, restore: savedSize)
         agent?.onWindowsUpdate = nil
         agent?.onWindowIcon = nil
+        agent?.onAppIcon = nil
         agent?.onCoherenceResult = nil
         displayModel?.resizer.setCoherence(nil, restoreSize: savedSize)
         if let w = hiddenList.first(where: { $0.title == name }) ?? hiddenList.first {

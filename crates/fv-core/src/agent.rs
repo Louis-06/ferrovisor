@@ -181,6 +181,12 @@ pub enum AgentEvent {
         id: u64,
         png: Vec<u8>,
     },
+    /// Icône PNG d'une application (phase 6b, déjà décodée du base64).
+    AppIcon {
+        app_id: String,
+        exe_path: String,
+        png: Vec<u8>,
+    },
     /// Réponse de l'agent au mode Cohérence (`enabled` : état en vigueur).
     CoherenceResult {
         ok: bool,
@@ -1077,6 +1083,18 @@ impl Inner {
                     Err(e) => warn!("icône de fenêtre {id} ignorée : {e}"),
                 }
             }
+            GuestMessage::AppIcon {
+                app_id,
+                exe_path,
+                png_b64,
+            } => match fv_agent_proto::base64_decode(&png_b64) {
+                Ok(png) => self.emit(AgentEvent::AppIcon {
+                    app_id,
+                    exe_path,
+                    png,
+                }),
+                Err(e) => warn!("icône d'application {exe_path} ignorée : {e}"),
+            },
             GuestMessage::CoherenceResult {
                 ok,
                 enabled,
@@ -1919,6 +1937,25 @@ mod tests {
         );
         match recv(&rx) {
             AgentEvent::WindowIcon { id: 9, png } => assert_eq!(png, b"png"),
+            e => panic!("{e:?}"),
+        }
+        write_msg(
+            &mut sock,
+            &GuestMessage::AppIcon {
+                app_id: "A!B".into(),
+                exe_path: r"C:\a.exe".into(),
+                png_b64: fv_agent_proto::base64_encode(b"png"),
+            },
+        );
+        match recv(&rx) {
+            AgentEvent::AppIcon {
+                app_id,
+                exe_path,
+                png,
+            } => {
+                assert_eq!((app_id.as_str(), exe_path.as_str()), ("A!B", r"C:\a.exe"));
+                assert_eq!(png, b"png");
+            }
             e => panic!("{e:?}"),
         }
         write_msg(

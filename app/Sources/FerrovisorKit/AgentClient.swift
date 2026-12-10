@@ -104,6 +104,7 @@ private final class Forwarder: AgentListener, @unchecked Sendable {
     }
     func onWindowsUpdate(seq: UInt64, windows: [WinInfo]) { events.windowsUpdate(seq, windows) }
     func onWindowIcon(id: UInt64, png: Data) { events.windowIcon(id, png) }
+    func onAppIcon(appId: String, exePath: String, png: Data) { events.appIcon(appId, exePath, png) }
     func onCoherenceResult(ok: Bool, enabled: Bool, message: String) {
         events.coherenceResult(ok, enabled, message)
     }
@@ -120,6 +121,8 @@ public struct AgentFileEvents: Sendable {
     /// Mode Cohérence : liste des fenêtres, icône PNG d'une fenêtre, réponse de l'agent.
     public var windowsUpdate: @Sendable (UInt64, [WinInfo]) -> Void = { _, _ in }
     public var windowIcon: @Sendable (UInt64, Data) -> Void = { _, _ in }
+    /// Icône PNG d'une application Windows (phase 6b) : `appId`, `exePath`, PNG.
+    public var appIcon: @Sendable (String, String, Data) -> Void = { _, _, _ in }
     public var coherenceResult: @Sendable (Bool, Bool, String) -> Void = { _, _, _ in }
 
     public init() {}
