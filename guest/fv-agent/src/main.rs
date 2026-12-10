@@ -4,7 +4,7 @@
 //!   virtio-série `io.github.ferrovisor.agent.0` (réservé aux administrateurs et à SYSTEM par le
 //!   pilote vioserial), traite l'arrêt et le diagnostic système, et relaie le reste ;
 //! - `fv-agent.exe` (sans argument) : assistant de la session de l'utilisateur (presse-papiers,
-//!   résolution, échelle, montage SMB, glisser-déposer), relié au service par le tube `\\.\pipe\FerrovisorAgent`.
+//!   résolution, échelle, montage SMB, glisser-déposer, fichiers copiés ou glissés vers le Mac), relié au service par le tube `\\.\pipe\FerrovisorAgent`.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -15,6 +15,10 @@ mod logic;
 mod diag;
 #[cfg(windows)]
 mod dragdrop;
+#[cfg(windows)]
+mod dragtarget;
+#[cfg(windows)]
+mod export;
 #[cfg(windows)]
 mod io;
 #[cfg(windows)]

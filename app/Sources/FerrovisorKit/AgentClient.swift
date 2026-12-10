@@ -24,6 +24,21 @@ public struct ClipboardSyncState: Sendable {
         return text
     }
 
+    /// Comme `localChange(changeCount:text:)`, avec les fichiers du presse-papiers : des fichiers
+    /// copiés dans le Finder l'emportent sur leur nom (que le Finder place aussi en texte).
+    public mutating func localChange(changeCount: Int, text: String?, files: [URL]) -> LocalClipboard? {
+        guard changeCount != lastSeen else { return nil }
+        lastSeen = changeCount
+        if ownWrite == changeCount {
+            ownWrite = nil
+            return nil
+        }
+        ownWrite = nil
+        if !files.isEmpty { return .files(files) }
+        guard let text, !text.isEmpty else { return nil }
+        return .text(text)
+    }
+
     /// À appeler après avoir écrit le texte venu de Windows, avec le nouveau `changeCount`.
     public mutating func recordOwnWrite(changeCount: Int) {
         ownWrite = changeCount
@@ -39,6 +54,7 @@ private final class Forwarder: AgentListener, @unchecked Sendable {
     let scale: @Sendable (Bool, UInt32) -> Void
     let mount: @Sendable (Bool, String, String) -> Void
     let drop: @Sendable (String, Bool, UInt32, String) -> Void
+    let events: AgentFileEvents
 
     init(
         connected: @escaping @Sendable (AgentInfo) -> Void,
@@ -47,8 +63,10 @@ private final class Forwarder: AgentListener, @unchecked Sendable {
         resolution: @escaping @Sendable (Bool, UInt32, UInt32, String) -> Void,
         scale: @escaping @Sendable (Bool, UInt32) -> Void,
         mount: @escaping @Sendable (Bool, String, String) -> Void,
-        drop: @escaping @Sendable (String, Bool, UInt32, String) -> Void
+        drop: @escaping @Sendable (String, Bool, UInt32, String) -> Void,
+        events: AgentFileEvents
     ) {
+        self.events = events
         self.connected = connected
         self.clipboard = clipboard
         self.disconnected = disconnected
@@ -69,6 +87,33 @@ private final class Forwarder: AgentListener, @unchecked Sendable {
     func onDropResult(id: String, ok: Bool, effect: UInt32, message: String) {
         drop(id, ok, effect, message)
     }
+    func onClipboardFiles(seq: UInt64, items: [FileEntry], totalSize: UInt64, replay: Bool) {
+        events.clipboardFiles(seq, items, totalSize, replay)
+    }
+    func onExportProgress(id: String, doneBytes: UInt64, totalBytes: UInt64) {
+        events.exportProgress(id, doneBytes, totalBytes)
+    }
+    func onExportResult(id: String, ok: Bool, message: String, items: [String]) {
+        events.exportResult(id, ExportOutcome(ok: ok, message: message, items: items))
+    }
+    func onDragFiles(seq: UInt64, items: [FileEntry], totalSize: UInt64) {
+        events.dragFiles(seq, items, totalSize)
+    }
+    func onClipboardPutResult(id: String, ok: Bool, message: String) {
+        events.clipboardPut(id, ok, message)
+    }
+}
+
+/// Rappels des fichiers de Windows vers le Mac (presse-papiers, export, glisser), appelés depuis
+/// un fil d'arrière-plan.
+public struct AgentFileEvents: Sendable {
+    public var clipboardFiles: @Sendable (UInt64, [FileEntry], UInt64, Bool) -> Void = { _, _, _, _ in }
+    public var exportProgress: @Sendable (String, UInt64, UInt64) -> Void = { _, _, _ in }
+    public var exportResult: @Sendable (String, ExportOutcome) -> Void = { _, _ in }
+    public var dragFiles: @Sendable (UInt64, [FileEntry], UInt64) -> Void = { _, _, _ in }
+    public var clipboardPut: @Sendable (String, Bool, String) -> Void = { _, _, _ in }
+
+    public init() {}
 }
 
 /// Lien avec l'agent d'une VM (enveloppe de `AgentSession`). Les fermetures sont appelées depuis
@@ -86,12 +131,13 @@ public final class AgentClient: Sendable {
         onResolution: @escaping @Sendable (Bool, UInt32, UInt32, String) -> Void = { _, _, _, _ in },
         onScale: @escaping @Sendable (Bool, UInt32) -> Void = { _, _ in },
         onMount: @escaping @Sendable (Bool, String, String) -> Void = { _, _, _ in },
-        onDrop: @escaping @Sendable (String, Bool, UInt32, String) -> Void = { _, _, _, _ in }
+        onDrop: @escaping @Sendable (String, Bool, UInt32, String) -> Void = { _, _, _, _ in },
+        fileEvents: AgentFileEvents = AgentFileEvents()
     ) throws {
         let f = Forwarder(
             connected: onConnected, clipboard: onClipboard,
             disconnected: onDisconnected, resolution: onResolution, scale: onScale, mount: onMount,
-            drop: onDrop)
+            drop: onDrop, events: fileEvents)
         forwarder = f
         session = try AgentSession.open(vmName: vmName, listener: f)
     }
@@ -132,6 +178,52 @@ public final class AgentClient: Sendable {
     public func dropFiles(_ ticket: DropTicket, x: Int, y: Int) throws {
         try session.dropFiles(
             id: ticket.id, x: Int32(clamping: x), y: Int32(clamping: y), paths: ticket.uncPaths)
+    }
+
+    // MARK: Fichiers de Windows vers le Mac (phase 4b)
+
+    /// Pourquoi l'export de fichiers de Windows est impossible (`nil` : possible).
+    public func exportUnavailableReason() -> String? { session.exportUnavailableReason() }
+
+    /// Demande la copie des fichiers du presse-papiers de Windows (`seq` annoncé) dans la boîte
+    /// d'envoi ; renvoie l'identifiant de l'export.
+    public func exportClipboardFiles(seq: UInt64) throws -> String {
+        try session.exportClipboardFiles(seq: seq)
+    }
+
+    /// Idem pour le glisser Windows → Mac en cours ou terminé (`seq` annoncé).
+    public func exportDragFiles(seq: UInt64) throws -> String { try session.exportDragFiles(seq: seq) }
+
+    public func exportCancel(id: String) throws { try session.exportCancel(id: id) }
+
+    /// URL (sur le Mac) d'un élément d'un export terminé.
+    public func exportItemURL(id: String, name: String) throws -> URL {
+        URL(fileURLWithPath: try session.exportItemPath(id: id, name: name))
+    }
+
+    /// Livre l'élément `name` d'un export à l'emplacement exact `destination` (déplacement).
+    public func deliverExportItem(id: String, name: String, to destination: URL) throws {
+        try session.deliverExportItem(id: id, name: name, destPath: destination.path)
+    }
+
+    /// Supprime un export de la boîte d'envoi.
+    public func discardExport(id: String) { try? session.discardExport(id: id) }
+
+    /// Glisser Windows → Mac : pose la cible de l'agent en `(x, y)` (pixels de l'écran Windows).
+    public func dragProbe(seq: UInt64, x: Int, y: Int) throws {
+        try session.dragProbe(seq: seq, x: Int32(clamping: x), y: Int32(clamping: y))
+    }
+
+    /// Fin de la session de glisser côté Mac.
+    public func dragFinish(seq: UInt64, dropped: Bool) throws {
+        try session.dragFinish(seq: seq, dropped: dropped)
+    }
+
+    /// Copier-coller Mac → Windows : clone les fichiers dans le partage de transfert (bloquant :
+    /// hors du fil principal) et les place dans le presse-papiers de Windows.
+    @discardableResult
+    public func putClipboardFiles(urls: [URL]) throws -> String {
+        try session.putClipboardFiles(fileUrls: urls.map(DropFlow.rustURL))
     }
 
     /// Met l'agent à jour si l'empreinte annoncée dans son `Hello` diffère de l'exécutable

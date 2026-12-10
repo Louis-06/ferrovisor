@@ -19,7 +19,9 @@ use fv_agent_proto::{decode, encode, GuestMessage, HostMessage, LineSplitter, Lo
 use fv_config::VmBundle;
 use tracing::{debug, info, warn};
 
-pub use fv_agent_proto::{HostMessage as ToGuest, LogLevel as GuestLogLevel};
+pub use fv_agent_proto::{
+    ExportSource, FileItem, HostMessage as ToGuest, LogLevel as GuestLogLevel,
+};
 pub use fv_backend::transfer::DropTicket;
 
 /// Délai entre deux tentatives de connexion au socket.
@@ -119,6 +121,40 @@ pub enum AgentEvent {
     },
     /// Réponse de l'agent à une mise à jour (`ok` : en place, redémarrage en cours).
     UpdateResult {
+        ok: bool,
+        message: String,
+    },
+    /// Le presse-papiers de Windows contient des fichiers (`items` vide : plus aucun).
+    ClipboardFiles {
+        seq: u64,
+        items: Vec<FileItem>,
+        total_size: u64,
+        /// Ré-annonce de l'état existant (et non une copie de l'utilisateur à l'instant).
+        replay: bool,
+    },
+    /// Progression d'un export de fichiers de Windows.
+    ExportProgress {
+        id: String,
+        done_bytes: u64,
+        total_bytes: u64,
+    },
+    /// Fin d'un export : `items` = noms dans `outbox/<id>/` (à livrer avec
+    /// [`AgentLink::deliver_export`]). Si `!ok`, l'export est déjà supprimé de la boîte d'envoi.
+    ExportResult {
+        id: String,
+        ok: bool,
+        message: String,
+        items: Vec<String>,
+    },
+    /// Fichiers du glisser Windows → Mac en cours (`items` vide : aucun glisser de fichiers).
+    DragFiles {
+        seq: u64,
+        items: Vec<FileItem>,
+        total_size: u64,
+    },
+    /// Résultat d'un copier-coller de fichiers Mac → Windows.
+    ClipboardPutResult {
+        id: String,
         ok: bool,
         message: String,
     },
@@ -315,6 +351,101 @@ impl AgentLink {
             .map_err(|e| AgentError::Transfer(e.to_string()))?;
         lock(&self.inner.drops).insert(ticket.id.clone(), None);
         Ok(ticket)
+    }
+
+    /// L'export de fichiers de Windows est-il possible maintenant ? `Ok` ou la raison, lisible :
+    /// agent absent, Samba absent, VM lancée avant l'existence de la boîte d'envoi.
+    pub fn export_availability(&self) -> Result<(), String> {
+        self.inner.export_availability()
+    }
+
+    /// Demande à l'agent de copier les fichiers de `source` dans la boîte d'envoi. Renvoie
+    /// l'identifiant de l'export ; progression et fin arrivent en `ExportProgress` /
+    /// `ExportResult`. Les éléments sont ensuite livrés par [`AgentLink::deliver_export`] ou
+    /// [`AgentLink::deliver_export_item`], puis l'export est supprimé par
+    /// [`AgentLink::discard_export`].
+    pub fn export_files(&self, source: ExportSource) -> Result<String, AgentError> {
+        self.inner
+            .export_availability()
+            .map_err(AgentError::Transfer)?;
+        let id = fv_backend::transfer::new_id().map_err(|e| AgentError::Transfer(e.to_string()))?;
+        self.send(&HostMessage::ExportFiles {
+            id: id.clone(),
+            source,
+        })?;
+        Ok(id)
+    }
+
+    /// Annule l'export `id` (réponse : `ExportResult { ok: false }`).
+    pub fn export_cancel(&self, id: &str) -> Result<(), AgentError> {
+        self.send(&HostMessage::ExportCancel { id: id.to_string() })
+    }
+
+    /// Glisser Windows → Mac : demande à l'agent de placer sa cible de glisser-déposer en
+    /// `(x, y)` (pixels de l'écran Windows). Réponse : `AgentEvent::DragFiles`.
+    pub fn drag_probe(&self, seq: u64, x: i32, y: i32) -> Result<(), AgentError> {
+        self.send(&HostMessage::DragProbe { seq, x, y })
+    }
+
+    /// Fin du glisser côté Mac (`dropped` : déposé).
+    pub fn drag_finish(&self, seq: u64, dropped: bool) -> Result<(), AgentError> {
+        self.send(&HostMessage::DragFinish { seq, dropped })
+    }
+
+    /// Copier-coller Mac → Windows : clone `inputs` dans le partage de transfert puis demande à
+    /// l'agent de les placer dans le presse-papiers de Windows. Bloquant le temps du clonage.
+    /// Renvoie l'identifiant (réponse : `ClipboardPutResult`).
+    pub fn put_clipboard_files(&self, inputs: &[String]) -> Result<String, AgentError> {
+        let ticket = self.prepare_drop(inputs)?;
+        // Pas d'accusé de dépôt pour le presse-papiers : le dossier reste jusqu'au nettoyage
+        // de 24 h (Windows peut coller à tout moment).
+        lock(&self.inner.drops).remove(&ticket.id);
+        self.send(&HostMessage::ClipboardPutFiles {
+            id: ticket.id.clone(),
+            paths: ticket.unc_paths,
+        })?;
+        Ok(ticket.id)
+    }
+
+    fn outbox(&self) -> Result<PathBuf, AgentError> {
+        let bundle = self
+            .inner
+            .bundle
+            .as_ref()
+            .ok_or_else(|| AgentError::Transfer("lien sans bundle de VM".into()))?;
+        Ok(fv_backend::transfer::outbox_root(bundle))
+    }
+
+    /// Livre les éléments `names` d'un export terminé dans `dest_dir` (déplacement, noms
+    /// uniques) et renvoie les chemins créés.
+    pub fn deliver_export(
+        &self,
+        id: &str,
+        names: &[String],
+        dest_dir: &Path,
+    ) -> Result<Vec<PathBuf>, AgentError> {
+        fv_backend::transfer::deliver_in(&self.outbox()?, id, names, dest_dir)
+            .map_err(|e| AgentError::Transfer(e.to_string()))
+    }
+
+    /// Livre l'élément `name` d'un export terminé à l'emplacement exact `dest` (promesse de
+    /// fichier du Finder).
+    pub fn deliver_export_item(&self, id: &str, name: &str, dest: &Path) -> Result<(), AgentError> {
+        fv_backend::transfer::deliver_item_to(&self.outbox()?, id, name, dest)
+            .map_err(|e| AgentError::Transfer(e.to_string()))
+    }
+
+    /// Chemin sur le Mac de l'élément `name` d'un export terminé (vérifié : présent, jamais un
+    /// lien symbolique). Sert à annoncer des URL de fichiers sans les copier (presse-papiers).
+    pub fn export_item_path(&self, id: &str, name: &str) -> Result<PathBuf, AgentError> {
+        fv_backend::transfer::export_item(&self.outbox()?, id, name)
+            .map_err(|e| AgentError::Transfer(e.to_string()))
+    }
+
+    /// Supprime un export de la boîte d'envoi (livré, annulé ou abandonné).
+    pub fn discard_export(&self, id: &str) -> Result<(), AgentError> {
+        fv_backend::transfer::remove_drop(&self.outbox()?, id)
+            .map_err(|e| AgentError::Transfer(e.to_string()))
     }
 
     /// Demande à l'agent de déposer les éléments `paths` (UNC du ticket) au point `(x, y)` de
@@ -541,6 +672,24 @@ impl Inner {
         fv_backend::sharing::transfer_request(bundle).map(|_| ())
     }
 
+    /// L'export est possible si le transfert l'est et que le `smb.conf` de la VM en marche
+    /// contient la boîte d'envoi (VM démarrée avec une version antérieure : à redémarrer).
+    fn export_availability(&self) -> Result<(), String> {
+        self.drop_availability()?;
+        let bundle = self.bundle.as_ref().expect("drop_availability a vérifié");
+        let conf = std::fs::read_to_string(fv_backend::sharing::ShareLayout::new(bundle).conf())
+            .unwrap_or_default();
+        let marker = format!("[{}]", fv_backend::sharing::OUTBOX_SHARE);
+        if !conf.contains(&marker) {
+            return Err(
+                "la VM a été démarrée avant l'existence de la boîte d'envoi : \
+                        redémarrez-la pour copier des fichiers de Windows vers le Mac"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
     /// Supprime les dépôts accusés depuis plus de `drop_margin`.
     fn reap_drops(&self) {
         let margin = Duration::from_millis(self.drop_margin_ms.load(Ordering::Relaxed));
@@ -730,6 +879,76 @@ impl Inner {
                     effect,
                     message,
                 });
+            }
+            GuestMessage::ClipboardFiles {
+                seq,
+                items,
+                total_size,
+                replay,
+            } => {
+                info!(
+                    seq,
+                    n = items.len(),
+                    total_size,
+                    "fichiers dans le presse-papiers de Windows"
+                );
+                self.emit(AgentEvent::ClipboardFiles {
+                    seq,
+                    items,
+                    total_size,
+                    replay,
+                });
+            }
+            GuestMessage::ExportProgress {
+                id,
+                done_bytes,
+                total_bytes,
+            } => self.emit(AgentEvent::ExportProgress {
+                id,
+                done_bytes,
+                total_bytes,
+            }),
+            GuestMessage::ExportResult {
+                id,
+                ok,
+                message,
+                items,
+            } => {
+                info!(%id, ok, %message, n = items.len(), "résultat de l'export de fichiers");
+                if !ok {
+                    // Personne ne livrera cet export : on ne garde pas ses restes.
+                    if let Some(bundle) = &self.bundle {
+                        let root = fv_backend::transfer::outbox_root(bundle);
+                        let _ = fv_backend::transfer::remove_drop(&root, &id);
+                    }
+                }
+                self.emit(AgentEvent::ExportResult {
+                    id,
+                    ok,
+                    message,
+                    items,
+                });
+            }
+            GuestMessage::DragFiles {
+                seq,
+                items,
+                total_size,
+            } => {
+                info!(
+                    seq,
+                    n = items.len(),
+                    total_size,
+                    "fichiers du glisser de Windows"
+                );
+                self.emit(AgentEvent::DragFiles {
+                    seq,
+                    items,
+                    total_size,
+                });
+            }
+            GuestMessage::ClipboardPutResult { id, ok, message } => {
+                info!(%id, ok, %message, "résultat du presse-papiers de fichiers vers Windows");
+                self.emit(AgentEvent::ClipboardPutResult { id, ok, message });
             }
             GuestMessage::UpdateResult { ok, message } => {
                 info!(ok, %message, "résultat de la mise à jour de l'agent");
@@ -1308,6 +1527,207 @@ mod tests {
         }
         assert!(!on_disk.exists(), "dépôt supprimé après la marge");
         assert!(src.exists(), "la source n'est jamais touchée");
+        link.close();
+    }
+
+    #[test]
+    fn fichiers_de_windows_export_livraison_glisser_et_presse_papiers() {
+        use fv_backend::sharing::ShareLayout;
+        let dir = tempfile::Builder::new()
+            .prefix("fx")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let bundle = VmBundle::at(dir.path().join("v.fvm"));
+        bundle.create(&fv_config::VmConfig::new("v")).unwrap();
+        let layout = ShareLayout::new(&bundle);
+        fs::create_dir_all(layout.root()).unwrap();
+        fs::write(layout.password_file(), "abcdefghijklmnopqrstuvwx").unwrap();
+        fs::write(bundle.share_active_marker(), "").unwrap();
+        let listener = UnixListener::bind(bundle.agent_socket()).unwrap();
+        let (tx, rx) = channel();
+        let tx = Mutex::new(tx);
+        let link = AgentLink::connect(&bundle, move |e| {
+            let _ = tx.lock().unwrap().send(e);
+        });
+        let (mut sock, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(sock.try_clone().unwrap());
+        assert!(matches!(read_msg(&mut reader), HostMessage::Hello { .. }));
+        write_msg(&mut sock, &guest_hello());
+        assert!(matches!(recv(&rx), AgentEvent::Connected(_)));
+        let next = |r: &mut BufReader<UnixStream>| loop {
+            match read_msg(r) {
+                HostMessage::MountTransfer { .. } => continue,
+                m => return m,
+            }
+        };
+
+        // Sans boîte d'envoi dans smb.conf (VM démarrée avant la phase) : refus explicite.
+        fs::write(layout.conf(), "[global]\n[FerrovisorTransfer]\n").unwrap();
+        let e = link.export_files(ExportSource::Clipboard(1)).unwrap_err();
+        assert!(e.to_string().contains("boîte d'envoi"), "{e}");
+        fs::write(layout.conf(), "[FerrovisorTransfer]\n[FerrovisorOutbox]\n").unwrap();
+        link.export_availability().unwrap();
+
+        // L'agent annonce des fichiers copiés.
+        let items = vec![FileItem {
+            name: "a.txt".into(),
+            is_dir: false,
+            size: 5,
+        }];
+        write_msg(
+            &mut sock,
+            &GuestMessage::ClipboardFiles {
+                seq: 9,
+                items: items.clone(),
+                total_size: 5,
+                replay: false,
+            },
+        );
+        assert_eq!(
+            recv(&rx),
+            AgentEvent::ClipboardFiles {
+                seq: 9,
+                items: items.clone(),
+                total_size: 5,
+                replay: false
+            }
+        );
+
+        // Export : message, progression, résultat, livraison, nettoyage.
+        let id = link.export_files(ExportSource::Clipboard(9)).unwrap();
+        assert!(fv_backend::transfer::is_drop_id(&id));
+        assert_eq!(
+            next(&mut reader),
+            HostMessage::ExportFiles {
+                id: id.clone(),
+                source: ExportSource::Clipboard(9)
+            }
+        );
+        write_msg(
+            &mut sock,
+            &GuestMessage::ExportProgress {
+                id: id.clone(),
+                done_bytes: 2,
+                total_bytes: 5,
+            },
+        );
+        assert_eq!(
+            recv(&rx),
+            AgentEvent::ExportProgress {
+                id: id.clone(),
+                done_bytes: 2,
+                total_bytes: 5
+            }
+        );
+        let export = layout.outbox_dir().join(&id);
+        fs::create_dir_all(&export).unwrap();
+        fs::write(export.join("a.txt"), "alpha").unwrap();
+        write_msg(
+            &mut sock,
+            &GuestMessage::ExportResult {
+                id: id.clone(),
+                ok: true,
+                message: String::new(),
+                items: vec!["a.txt".into()],
+            },
+        );
+        assert!(matches!(
+            recv(&rx),
+            AgentEvent::ExportResult { ok: true, .. }
+        ));
+        let dest = dir.path().join("Bureau");
+        let out = link
+            .deliver_export(&id, &["a.txt".to_string()], &dest)
+            .unwrap();
+        assert_eq!(fs::read_to_string(&out[0]).unwrap(), "alpha");
+        link.discard_export(&id).unwrap();
+        assert!(!export.exists());
+
+        // Un export en échec est supprimé tout de suite (restes partiels).
+        let id2 = link.export_files(ExportSource::Drag(4)).unwrap();
+        let _ = next(&mut reader);
+        let partial = layout.outbox_dir().join(&id2);
+        fs::create_dir_all(&partial).unwrap();
+        fs::write(partial.join("moitie.bin"), "x").unwrap();
+        write_msg(
+            &mut sock,
+            &GuestMessage::ExportResult {
+                id: id2.clone(),
+                ok: false,
+                message: "annulé".into(),
+                items: vec![],
+            },
+        );
+        assert!(matches!(
+            recv(&rx),
+            AgentEvent::ExportResult { ok: false, .. }
+        ));
+        assert!(!partial.exists());
+        link.export_cancel(&id2).unwrap();
+        assert_eq!(
+            next(&mut reader),
+            HostMessage::ExportCancel { id: id2.clone() }
+        );
+
+        // Glisser : sonde, résultat, fin.
+        link.drag_probe(5, 1919, 40).unwrap();
+        assert_eq!(
+            next(&mut reader),
+            HostMessage::DragProbe {
+                seq: 5,
+                x: 1919,
+                y: 40
+            }
+        );
+        write_msg(
+            &mut sock,
+            &GuestMessage::DragFiles {
+                seq: 5,
+                items: items.clone(),
+                total_size: 5,
+            },
+        );
+        assert!(matches!(recv(&rx), AgentEvent::DragFiles { seq: 5, .. }));
+        link.drag_finish(5, true).unwrap();
+        assert_eq!(
+            next(&mut reader),
+            HostMessage::DragFinish {
+                seq: 5,
+                dropped: true
+            }
+        );
+
+        // Mac → Windows : clonage dans le transfert puis ClipboardPutFiles ; pas d'accusé de
+        // dépôt (le dossier reste jusqu'au nettoyage de 24 h).
+        let src = dir.path().join("copie.txt");
+        fs::write(&src, "mac").unwrap();
+        let pid = link
+            .put_clipboard_files(&[src.display().to_string()])
+            .unwrap();
+        match next(&mut reader) {
+            HostMessage::ClipboardPutFiles { id, paths } => {
+                assert_eq!(id, pid);
+                assert_eq!(paths.len(), 1);
+                assert!(
+                    paths[0].ends_with(&format!(r"\{pid}\copie.txt")),
+                    "{paths:?}"
+                );
+            }
+            m => panic!("{m:?}"),
+        }
+        assert!(layout.transfer_dir().join(&pid).join("copie.txt").is_file());
+        write_msg(
+            &mut sock,
+            &GuestMessage::ClipboardPutResult {
+                id: pid.clone(),
+                ok: true,
+                message: String::new(),
+            },
+        );
+        assert!(matches!(
+            recv(&rx),
+            AgentEvent::ClipboardPutResult { ok: true, .. }
+        ));
         link.close();
     }
 }

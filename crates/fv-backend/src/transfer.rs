@@ -370,6 +370,123 @@ pub fn prepare_drop(bundle: &VmBundle, inputs: &[String]) -> Result<DropTicket, 
 }
 
 // ---------------------------------------------------------------------------------------------
+// Boîte d'envoi (phase 4b) : fichiers de Windows vers le Mac.
+
+/// Un nom d'élément annoncé par l'agent : un seul composant, jamais un chemin (l'agent est dans
+/// un invité : ses réponses ne sont pas dignes de confiance).
+pub fn validate_export_name(name: &str) -> Result<(), BackendError> {
+    let bad = name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\0']);
+    if bad {
+        Err(err(format!("nom d'élément exporté refusé : « {name} »")))
+    } else {
+        Ok(())
+    }
+}
+
+/// Dossier `<id>/` d'un export dans `outbox_root` (identifiant valide uniquement).
+pub fn export_dir(outbox_root: &Path, id: &str) -> Result<PathBuf, BackendError> {
+    if !is_drop_id(id) {
+        return Err(err(format!("identifiant d'export invalide : {id}")));
+    }
+    Ok(outbox_root.join(id))
+}
+
+/// Chemin de l'élément `name` de l'export `id`, vérifié : il existe, n'est pas un lien
+/// symbolique (jamais suivi : l'invité pourrait en avoir posé un vers un fichier du Mac).
+pub fn export_item(outbox_root: &Path, id: &str, name: &str) -> Result<PathBuf, BackendError> {
+    validate_export_name(name)?;
+    let path = export_dir(outbox_root, id)?.join(name);
+    let meta = fs::symlink_metadata(&path)
+        .map_err(|e| BackendError::io(format!("élément exporté {}", path.display()), e))?;
+    if meta.file_type().is_symlink() {
+        return Err(err(format!("« {name} » est un lien symbolique : refusé")));
+    }
+    Ok(path)
+}
+
+/// Taille totale (octets) d'un élément exporté (fichier ou dossier, liens non suivis).
+pub fn tree_size(path: &Path) -> u64 {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if meta.is_file() {
+        return meta.len();
+    }
+    if !meta.is_dir() {
+        return 0;
+    }
+    fs::read_dir(path)
+        .map(|rd| rd.flatten().map(|e| tree_size(&e.path())).sum())
+        .unwrap_or(0)
+}
+
+/// Déplace `src` en `dst` (qui ne doit pas exister) : `rename` (même volume : instantané), sinon
+/// clonage puis suppression, sinon copie ordinaire puis suppression.
+pub fn move_item(src: &Path, dst: &Path) -> Result<Transferred, BackendError> {
+    match fs::rename(src, dst) {
+        Ok(()) => return Ok(Transferred::Cloned),
+        Err(e) => tracing::debug!(
+            "rename {} → {} : {e} ; clonage ou copie",
+            src.display(),
+            dst.display()
+        ),
+    }
+    let how = transfer_item_with(src, dst, &clonefile, &mut |_| {})?;
+    remove_tree(src)
+        .map_err(|e| BackendError::io(format!("suppression de {}", src.display()), e))?;
+    Ok(how)
+}
+
+/// Livre les éléments `names` de l'export `id` dans le dossier `dest_dir` (créé s'il manque),
+/// sous leur nom, ou « nom (2) » si ce nom y existe déjà (macOS ne distingue pas la casse).
+/// Renvoie les chemins créés, dans l'ordre. Ne supprime pas `<id>/` (voir [`remove_drop`]).
+pub fn deliver_in(
+    outbox_root: &Path,
+    id: &str,
+    names: &[String],
+    dest_dir: &Path,
+) -> Result<Vec<PathBuf>, BackendError> {
+    let sources = names
+        .iter()
+        .map(|n| export_item(outbox_root, id, n))
+        .collect::<Result<Vec<_>, _>>()?;
+    fs::create_dir_all(dest_dir)
+        .map_err(|e| BackendError::io(format!("création de {}", dest_dir.display()), e))?;
+    let mut taken: HashSet<String> = fs::read_dir(dest_dir)
+        .map_err(|e| BackendError::io(format!("lecture de {}", dest_dir.display()), e))?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_lowercase())
+        .collect();
+    let mut out = Vec::new();
+    for (name, src) in names.iter().zip(sources) {
+        let dst = dest_dir.join(unique_name(name, &mut taken));
+        move_item(&src, &dst)?;
+        out.push(dst);
+    }
+    Ok(out)
+}
+
+/// Livre l'élément `name` de l'export `id` à l'emplacement exact `dest` (qui ne doit pas exister :
+/// c'est l'URL demandée par une promesse de fichier du Finder).
+pub fn deliver_item_to(
+    outbox_root: &Path,
+    id: &str,
+    name: &str,
+    dest: &Path,
+) -> Result<(), BackendError> {
+    let src = export_item(outbox_root, id, name)?;
+    if fs::symlink_metadata(dest).is_ok() {
+        return Err(err(format!("{} existe déjà", dest.display())));
+    }
+    move_item(&src, dest).map(|_| ())
+}
+
+/// Boîte d'envoi d'une VM.
+pub fn outbox_root(bundle: &VmBundle) -> PathBuf {
+    ShareLayout::new(bundle).outbox_dir()
+}
+
+// ---------------------------------------------------------------------------------------------
 // Nettoyage.
 
 /// Supprime un dépôt (`id` valide uniquement : jamais un chemin arbitraire).
@@ -413,11 +530,10 @@ pub fn cleanup_old(transfer_root: &Path, now: SystemTime, max_age: Duration) -> 
 
 /// Nettoyage d'une VM (démarrage et arrêt) : dépôts de plus de [`MAX_AGE`].
 pub fn cleanup_bundle(bundle: &VmBundle) -> usize {
-    cleanup_old(
-        &ShareLayout::new(bundle).transfer_dir(),
-        SystemTime::now(),
-        MAX_AGE,
-    )
+    let layout = ShareLayout::new(bundle);
+    let now = SystemTime::now();
+    cleanup_old(&layout.transfer_dir(), now, MAX_AGE)
+        + cleanup_old(&layout.outbox_dir(), now, MAX_AGE)
 }
 
 #[cfg(test)]
@@ -759,5 +875,113 @@ mod tests {
         assert_eq!(fs::read_to_string(on_disk).unwrap(), "x");
         assert!(prepare_drop(&bundle, &["https://x".into()]).is_err());
         assert_eq!(cleanup_bundle(&bundle), 0);
+    }
+
+    // ----- Boîte d'envoi (phase 4b) -----
+
+    const XID: &str = "0123456789abcdef";
+
+    /// Une boîte d'envoi avec l'export `XID` contenant « a.txt », « Dossier/b.bin », « lien ».
+    fn outbox_with_export() -> (tempfile::TempDir, PathBuf) {
+        let d = tmp();
+        let root = d.path().join("outbox");
+        let e = root.join(XID);
+        fs::create_dir_all(e.join("Dossier")).unwrap();
+        fs::write(e.join("a.txt"), "alpha").unwrap();
+        fs::write(e.join("Dossier/b.bin"), [7u8; 100]).unwrap();
+        symlink("/etc/hosts", e.join("lien")).unwrap();
+        (d, root)
+    }
+
+    #[test]
+    fn noms_exportes_valides() {
+        for ok in ["a.txt", "é à.docx", ".caché", "a b (2)"] {
+            assert!(validate_export_name(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", ".", "..", "a/b", "../x", "a\\b", "a\0b"] {
+            assert!(validate_export_name(bad).is_err(), "{bad:?}");
+        }
+        assert!(export_dir(Path::new("/o"), "../..").is_err());
+        assert!(export_dir(Path::new("/o"), XID).is_ok());
+    }
+
+    #[test]
+    fn livraison_dans_un_dossier_avec_collisions() {
+        let (d, root) = outbox_with_export();
+        let dest = d.path().join("Mac/Documents");
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(dest.join("A.TXT"), "déjà là").unwrap();
+        let names = vec!["a.txt".to_string(), "Dossier".to_string()];
+        let out = deliver_in(&root, XID, &names, &dest).unwrap();
+        assert_eq!(out[0], dest.join("a (2).txt"));
+        assert_eq!(out[1], dest.join("Dossier"));
+        assert_eq!(fs::read_to_string(&out[0]).unwrap(), "alpha");
+        assert_eq!(fs::read(out[1].join("b.bin")).unwrap(), vec![7u8; 100]);
+        assert_eq!(fs::read_to_string(dest.join("A.TXT")).unwrap(), "déjà là");
+        // Déplacé : plus dans la boîte d'envoi.
+        assert!(!root.join(XID).join("a.txt").exists());
+        // Le dossier de l'export se supprime ensuite sans erreur.
+        remove_drop(&root, XID).unwrap();
+        assert!(!root.join(XID).exists());
+    }
+
+    #[test]
+    fn livraison_refuse_liens_et_noms_dangereux() {
+        let (d, root) = outbox_with_export();
+        let dest = d.path().join("dest");
+        for bad in ["lien", "../outbox", "inconnu", "Dossier/b.bin"] {
+            assert!(
+                deliver_in(&root, XID, &[bad.to_string()], &dest).is_err(),
+                "{bad}"
+            );
+        }
+        // Rien n'a été livré ni supprimé.
+        assert!(root.join(XID).join("a.txt").exists());
+        assert!(deliver_in(&root, "pas-un-id", &["a.txt".into()], &dest).is_err());
+    }
+
+    #[test]
+    fn livraison_a_un_emplacement_exact() {
+        let (d, root) = outbox_with_export();
+        let dest = d.path().join("promesse.txt");
+        deliver_item_to(&root, XID, "a.txt", &dest).unwrap();
+        assert_eq!(fs::read_to_string(&dest).unwrap(), "alpha");
+        // Une destination existante n'est jamais écrasée.
+        fs::write(d.path().join("x.txt"), "x").unwrap();
+        let again = deliver_item_to(&root, XID, "Dossier", &d.path().join("x.txt"));
+        assert!(again.is_err());
+        assert_eq!(fs::read_to_string(d.path().join("x.txt")).unwrap(), "x");
+        assert_eq!(tree_size(&root.join(XID).join("Dossier")), 100);
+    }
+
+    #[test]
+    fn clonage_impossible_repli_sur_la_copie_depuis_la_boite_d_envoi() {
+        // Un autre volume fait échouer `rename` et `clonefile` : la copie ordinaire prend le relais.
+        let (d, root) = outbox_with_export();
+        let src = root.join(XID).join("Dossier");
+        let dst = d.path().join("copie");
+        let how = transfer_item_with(
+            &src,
+            &dst,
+            &|_, _| Err(std::io::Error::other("exdev")),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(how, Transferred::Copied);
+        assert_eq!(fs::read(dst.join("b.bin")).unwrap(), vec![7u8; 100]);
+    }
+
+    #[test]
+    fn nettoyage_de_la_boite_d_envoi() {
+        let d = tmp();
+        let b = VmBundle::at(d.path().join("v.fvm"));
+        let outbox = outbox_root(&b);
+        fs::create_dir_all(outbox.join(XID)).unwrap();
+        fs::create_dir_all(outbox.join("pas-un-id")).unwrap();
+        // Récent : conservé ; plus de 24 h : supprimé ; un dossier quelconque n'est jamais touché.
+        assert_eq!(cleanup_bundle(&b), 0);
+        let later = SystemTime::now() + MAX_AGE + Duration::from_secs(60);
+        assert_eq!(cleanup_old(&outbox, later, MAX_AGE), 1);
+        assert!(outbox.join("pas-un-id").exists());
     }
 }

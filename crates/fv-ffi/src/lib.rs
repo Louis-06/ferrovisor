@@ -13,7 +13,7 @@ use fv_core::{CoreError, CreateRequest, Manager, VmInfo as CoreInfo};
 mod agent;
 mod display;
 mod snapshot;
-pub use agent::{AgentInfo, AgentListener, AgentSession, DropTicket};
+pub use agent::{AgentInfo, AgentListener, AgentSession, DropTicket, FileEntry};
 pub use display::{clamp_display_size, DisplaySession, DisplaySize, FrameSize, GuestLayoutKind};
 pub use snapshot::{ProgressListener, RestoreResult, SnapshotInfo};
 

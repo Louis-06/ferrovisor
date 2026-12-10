@@ -259,6 +259,11 @@ fn kind(msg: &HostMessage) -> &'static str {
         HostMessage::UnmountShare { .. } => "unmount_share",
         HostMessage::MountTransfer { .. } => "mount_transfer",
         HostMessage::DropFiles { .. } => "drop_files",
+        HostMessage::ExportFiles { .. } => "export_files",
+        HostMessage::ExportCancel { .. } => "export_cancel",
+        HostMessage::DragProbe { .. } => "drag_probe",
+        HostMessage::DragFinish { .. } => "drag_finish",
+        HostMessage::ClipboardPutFiles { .. } => "clipboard_put_files",
         HostMessage::UpdateAgentChunk { .. } => "update_agent_chunk",
         HostMessage::UpdateAgentCommit { .. } => "update_agent_commit",
     }

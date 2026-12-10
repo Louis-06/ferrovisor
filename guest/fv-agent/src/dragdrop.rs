@@ -395,7 +395,7 @@ fn worker(
 }
 
 /// Distribue les messages en attente du fil (ceux de COM notamment).
-fn pump_messages() {
+pub(crate) fn pump_messages() {
     // SAFETY: boucle de messages classique sur le fil appelant.
     unsafe {
         let mut msg: MSG = zeroed();
@@ -581,7 +581,7 @@ fn poll_pending() {
 // ---------------------------------------------------------------------------------------------
 // Entrées simulées.
 
-fn mouse_input(flags: u32, dx: i32, dy: i32) -> INPUT {
+pub(crate) fn mouse_input(flags: u32, dx: i32, dy: i32) -> INPUT {
     INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {
@@ -597,7 +597,7 @@ fn mouse_input(flags: u32, dx: i32, dy: i32) -> INPUT {
     }
 }
 
-fn send_inputs(inputs: &[INPUT]) -> bool {
+pub(crate) fn send_inputs(inputs: &[INPUT]) -> bool {
     // SAFETY: tableau d'INPUT valide, taille de structure exacte.
     let n = unsafe {
         SendInput(
@@ -610,7 +610,7 @@ fn send_inputs(inputs: &[INPUT]) -> bool {
 }
 
 /// Bureau virtuel : `(x, y, largeur, hauteur)`.
-fn virtual_screen() -> (i32, i32, i32, i32) {
+pub(crate) fn virtual_screen() -> (i32, i32, i32, i32) {
     // SAFETY: simples lectures de métriques système.
     unsafe {
         (
@@ -624,7 +624,7 @@ fn virtual_screen() -> (i32, i32, i32, i32) {
 
 /// Place le pointeur : position directe, puis déplacement absolu injecté (celui-ci produit les
 /// `WM_MOUSEMOVE` que la boucle d'OLE attend).
-fn move_pointer(x: i32, y: i32) {
+pub(crate) fn move_pointer(x: i32, y: i32) {
     let (vx, vy, vw, vh) = virtual_screen();
     let (nx, ny) = absolute_mouse_coords(x, y, vx, vy, vw, vh);
     // SAFETY: simple appel système.
@@ -636,7 +636,7 @@ fn move_pointer(x: i32, y: i32) {
     )]);
 }
 
-fn button(down: bool) {
+pub(crate) fn button(down: bool) {
     send_inputs(&[mouse_input(
         if down {
             MOUSEEVENTF_LEFTDOWN
@@ -693,7 +693,7 @@ fn label_of(cf: u16) -> String {
 }
 
 /// Alloue un `HGLOBAL` déplaçable contenant `bytes`.
-fn hglobal_from(bytes: &[u8]) -> WinResult<HGLOBAL> {
+pub(crate) fn hglobal_from(bytes: &[u8]) -> WinResult<HGLOBAL> {
     // SAFETY: l'allocation est verrouillée le temps de la copie ; en cas d'échec de verrouillage
     // elle est perdue (fuite négligeable d'un cas pathologique).
     unsafe {
@@ -709,7 +709,7 @@ fn hglobal_from(bytes: &[u8]) -> WinResult<HGLOBAL> {
 }
 
 /// Lit le contenu d'un `HGLOBAL` (taille réelle de l'allocation).
-fn bytes_of_hglobal(h: HGLOBAL) -> WinResult<Vec<u8>> {
+pub(crate) fn bytes_of_hglobal(h: HGLOBAL) -> WinResult<Vec<u8>> {
     // SAFETY: `h` est un HGLOBAL fourni par la cible ; verrouillé le temps de la copie.
     unsafe {
         if h.is_invalid() {

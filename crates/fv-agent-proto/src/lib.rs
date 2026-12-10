@@ -91,6 +91,39 @@ pub enum HostMessage {
         y: i32,
         paths: Vec<String>,
     },
+    /// Fichiers de Windows vers le Mac (phase 4b) : copie les éléments de `source` dans la
+    /// « boîte d'envoi » (`\\10.0.2.4\FerrovisorOutbox\<id>\`). Réponses : `ExportProgress`
+    /// (au plus 4/s) puis `ExportResult` portant le même `id`.
+    ExportFiles {
+        id: String,
+        source: ExportSource,
+    },
+    /// Annule l'export `id` en cours (réponse : `ExportResult { ok: false }`).
+    ExportCancel {
+        id: String,
+    },
+    /// Glisser Windows → Mac : l'utilisateur sort de la vue en tenant le bouton. L'agent place en
+    /// `(x, y)` (pixels de l'écran Windows) une fenêtre cible de glisser-déposer ; si un glisser
+    /// OLE est en cours, il reçoit ses fichiers. Réponse : `DragFiles` (vide si aucun glisser).
+    DragProbe {
+        seq: u64,
+        x: i32,
+        y: i32,
+    },
+    /// Fin de la session de glisser côté Mac : `dropped` = les fichiers ont été déposés. L'agent
+    /// répond au glisser OLE de Windows par copie (`dropped`) ou par aucun effet, puis retire sa
+    /// fenêtre cible.
+    DragFinish {
+        seq: u64,
+        dropped: bool,
+    },
+    /// Copier-coller Mac → Windows : place les éléments `paths` (UNC du partage de transfert,
+    /// comme `DropFiles`) dans le presse-papiers de Windows (`CF_HDROP`, copie). Réponse :
+    /// `ClipboardPutResult`.
+    ClipboardPutFiles {
+        id: String,
+        paths: Vec<String>,
+    },
     /// Mise à jour de l'agent (traitée par le **service**, jamais relayée à l'assistant) : un
     /// morceau de la nouvelle `fv-agent.exe`, à `offset` octets du début. Le morceau d'offset 0
     /// repart de zéro ; un offset qui ne suit pas le précédent fait échouer la mise à jour
@@ -105,6 +138,26 @@ pub enum HostMessage {
         sha256: String,
         size: u64,
     },
+}
+
+/// D'où l'agent prend les fichiers à exporter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportSource {
+    /// Le presse-papiers de Windows, tel qu'annoncé par `ClipboardFiles { seq }`.
+    Clipboard(u64),
+    /// Le glisser Windows → Mac annoncé par `DragFiles { seq }`.
+    Drag(u64),
+}
+
+/// Un élément (fichier ou dossier) annoncé par l'agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileItem {
+    /// Nom seul (sans dossier parent).
+    pub name: String,
+    pub is_dir: bool,
+    /// Taille en octets (pour un dossier : somme de son contenu, éventuellement partielle).
+    pub size: u64,
 }
 
 /// Niveau d'un message de journal de l'agent.
@@ -176,6 +229,46 @@ pub enum GuestMessage {
         id: String,
         ok: bool,
         effect: u32,
+        message: String,
+    },
+    /// Le presse-papiers de Windows contient des fichiers (`CF_HDROP`), ou plus aucun (`items`
+    /// vide). `seq` identifie ce contenu (numéro de séquence du presse-papiers Windows) ; les
+    /// chemins complets restent dans l'agent.
+    ClipboardFiles {
+        seq: u64,
+        items: Vec<FileItem>,
+        total_size: u64,
+        /// Ré-annonce de l'état existant (nouveau lien de l'hôte, redémarrage de l'agent) et non
+        /// d'une copie que l'utilisateur vient de faire : l'hôte ne doit pas s'en servir pour
+        /// remplacer son propre presse-papiers.
+        #[serde(default)]
+        replay: bool,
+    },
+    /// Progression d'un export (au plus 4 messages par seconde).
+    ExportProgress {
+        id: String,
+        done_bytes: u64,
+        total_bytes: u64,
+    },
+    /// Fin d'un export. `items` : noms (dans la boîte d'envoi, `<id>/<nom>`) dans l'ordre des
+    /// éléments annoncés, uniques même si deux éléments portaient le même nom.
+    ExportResult {
+        id: String,
+        ok: bool,
+        message: String,
+        items: Vec<String>,
+    },
+    /// Réponse à `DragProbe` : les éléments du glisser OLE en cours dans Windows (vide : aucun
+    /// glisser de fichiers sous le pointeur).
+    DragFiles {
+        seq: u64,
+        items: Vec<FileItem>,
+        total_size: u64,
+    },
+    /// Réponse à `ClipboardPutFiles`.
+    ClipboardPutResult {
+        id: String,
+        ok: bool,
         message: String,
     },
     /// Réponse à `UpdateAgentCommit` (ou échec d'un `UpdateAgentChunk`). `ok` : le nouvel
@@ -427,6 +520,28 @@ mod tests {
             sha256: "ab".repeat(32),
             size: 1_234_567,
         });
+        aller_retour(HostMessage::ExportFiles {
+            id: "0123456789abcdef".into(),
+            source: ExportSource::Clipboard(42),
+        });
+        aller_retour(HostMessage::ExportFiles {
+            id: "0123456789abcdef".into(),
+            source: ExportSource::Drag(u64::MAX),
+        });
+        aller_retour(HostMessage::ExportCancel { id: "ab".into() });
+        aller_retour(HostMessage::DragProbe {
+            seq: 3,
+            x: -1,
+            y: 1079,
+        });
+        aller_retour(HostMessage::DragFinish {
+            seq: 3,
+            dropped: true,
+        });
+        aller_retour(HostMessage::ClipboardPutFiles {
+            id: "ab".into(),
+            paths: vec![r"\\10.0.2.4\FerrovisorTransfer\ab\é.txt".into()],
+        });
         aller_retour(HostMessage::DropFiles {
             id: "0123456789abcdef".into(),
             x: -5,
@@ -474,6 +589,43 @@ mod tests {
                 message: String::new()
             }
         );
+    }
+
+    #[test]
+    fn format_filaire_de_l_export() {
+        let m = HostMessage::ExportFiles {
+            id: "ab".into(),
+            source: ExportSource::Clipboard(5),
+        };
+        assert_eq!(
+            encode(&m).unwrap(),
+            "{\"id\":\"ab\",\"source\":{\"clipboard\":5},\"type\":\"export_files\",\"v\":1}\n"
+        );
+        let m: HostMessage =
+            decode(r#"{"v":1,"type":"export_files","id":"x","source":{"drag":9}}"#).unwrap();
+        assert_eq!(
+            m,
+            HostMessage::ExportFiles {
+                id: "x".into(),
+                source: ExportSource::Drag(9)
+            }
+        );
+        assert!(decode::<HostMessage>(
+            r#"{"v":1,"type":"export_files","id":"x","source":{"autre":9}}"#
+        )
+        .is_err());
+        let g: GuestMessage = decode(
+            r#"{"v":1,"type":"clipboard_files","seq":2,"items":[{"name":"a","is_dir":false,"size":3}],"total_size":3}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            g,
+            GuestMessage::ClipboardFiles {
+                seq: 2,
+                replay: false,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -534,6 +686,51 @@ mod tests {
         aller_retour(GuestMessage::TransferResult {
             ok: false,
             message: "refusé".into(),
+        });
+        let items = vec![
+            FileItem {
+                name: "é a.txt".into(),
+                is_dir: false,
+                size: 12,
+            },
+            FileItem {
+                name: "Dossier".into(),
+                is_dir: true,
+                size: 1 << 40,
+            },
+        ];
+        aller_retour(GuestMessage::ClipboardFiles {
+            seq: 7,
+            items: items.clone(),
+            total_size: (1 << 40) + 12,
+            replay: true,
+        });
+        aller_retour(GuestMessage::ClipboardFiles {
+            seq: 8,
+            items: vec![],
+            total_size: 0,
+            replay: false,
+        });
+        aller_retour(GuestMessage::ExportProgress {
+            id: "ab".into(),
+            done_bytes: 5,
+            total_bytes: 10,
+        });
+        aller_retour(GuestMessage::ExportResult {
+            id: "ab".into(),
+            ok: true,
+            message: String::new(),
+            items: vec!["é a.txt".into(), "Dossier".into()],
+        });
+        aller_retour(GuestMessage::DragFiles {
+            seq: 3,
+            items,
+            total_size: 1,
+        });
+        aller_retour(GuestMessage::ClipboardPutResult {
+            id: "ab".into(),
+            ok: false,
+            message: "non".into(),
         });
         aller_retour(GuestMessage::DropResult {
             id: "0123456789abcdef".into(),

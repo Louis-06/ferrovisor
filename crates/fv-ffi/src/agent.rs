@@ -60,6 +60,39 @@ pub trait AgentListener: Send + Sync {
     /// Fin d'un glisser-déposer (`id` du `DropTicket`). `ok && effect == 0` : la cible a refusé
     /// et les fichiers ont été copiés sur le Bureau de Windows (repli) ; `!ok` : rien déposé.
     fn on_drop_result(&self, id: String, ok: bool, effect: u32, message: String);
+    /// Le presse-papiers de Windows contient des fichiers (`items` vide : plus aucun).
+    /// `replay` : ré-annonce de l'état existant (et non une copie à l'instant) : ne pas remplacer
+    /// le presse-papiers du Mac.
+    fn on_clipboard_files(&self, seq: u64, items: Vec<FileEntry>, total_size: u64, replay: bool);
+    /// Progression d'un export de fichiers de Windows (`id` rendu par `export_files`).
+    fn on_export_progress(&self, id: String, done_bytes: u64, total_bytes: u64);
+    /// Fin d'un export. `ok` : les éléments `items` (noms, dans l'ordre annoncé) sont dans la
+    /// boîte d'envoi, à livrer avec `deliver_export` ou `deliver_export_item`. `!ok` : rien à
+    /// livrer (restes déjà supprimés).
+    fn on_export_result(&self, id: String, ok: bool, message: String, items: Vec<String>);
+    /// Fichiers du glisser Windows → Mac en cours (`items` vide : aucun glisser de fichiers).
+    fn on_drag_files(&self, seq: u64, items: Vec<FileEntry>, total_size: u64);
+    /// Résultat d'un copier-coller de fichiers Mac → Windows.
+    fn on_clipboard_put_result(&self, id: String, ok: bool, message: String);
+}
+
+/// Un fichier ou dossier annoncé par l'agent (presse-papiers ou glisser de Windows).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FileEntry {
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+}
+
+fn entries(items: Vec<fv_core::agent::FileItem>) -> Vec<FileEntry> {
+    items
+        .into_iter()
+        .map(|i| FileEntry {
+            name: i.name,
+            is_dir: i.is_dir,
+            size: i.size,
+        })
+        .collect()
 }
 
 /// Dépôt préparé (fichiers clonés dans le partage de transfert), à annoncer à l'agent.
@@ -103,6 +136,31 @@ impl AgentSession {
                 effect,
                 message,
             } => listener.on_drop_result(id, ok, effect, message),
+            AgentEvent::ClipboardFiles {
+                seq,
+                items,
+                total_size,
+                replay,
+            } => listener.on_clipboard_files(seq, entries(items), total_size, replay),
+            AgentEvent::ExportProgress {
+                id,
+                done_bytes,
+                total_bytes,
+            } => listener.on_export_progress(id, done_bytes, total_bytes),
+            AgentEvent::ExportResult {
+                id,
+                ok,
+                message,
+                items,
+            } => listener.on_export_result(id, ok, message, items),
+            AgentEvent::DragFiles {
+                seq,
+                items,
+                total_size,
+            } => listener.on_drag_files(seq, entries(items), total_size),
+            AgentEvent::ClipboardPutResult { id, ok, message } => {
+                listener.on_clipboard_put_result(id, ok, message)
+            }
             AgentEvent::Pong(_)
             | AgentEvent::UpdateResult { .. }
             | AgentEvent::Log { .. }
@@ -188,6 +246,87 @@ impl AgentSession {
         self.link.drop_files(&id, x, y, paths).map_err(agent_err)
     }
 
+    /// L'export de fichiers de Windows est-il possible ? `None` si oui, sinon la raison.
+    pub fn export_unavailable_reason(&self) -> Option<String> {
+        self.link.export_availability().err()
+    }
+
+    /// Copie les fichiers du presse-papiers de Windows (`seq` de `on_clipboard_files`) dans la
+    /// boîte d'envoi. Renvoie l'identifiant de l'export ; fin : `on_export_result`.
+    pub fn export_clipboard_files(&self, seq: u64) -> Result<String, FvError> {
+        self.link
+            .export_files(fv_core::agent::ExportSource::Clipboard(seq))
+            .map_err(agent_err)
+    }
+
+    /// Copie les fichiers du glisser Windows → Mac (`seq` de `on_drag_files`).
+    pub fn export_drag_files(&self, seq: u64) -> Result<String, FvError> {
+        self.link
+            .export_files(fv_core::agent::ExportSource::Drag(seq))
+            .map_err(agent_err)
+    }
+
+    pub fn export_cancel(&self, id: String) -> Result<(), FvError> {
+        self.link.export_cancel(&id).map_err(agent_err)
+    }
+
+    /// Livre les éléments `names` d'un export terminé dans `dest_dir` (déplacement, noms
+    /// uniques) ; renvoie les chemins créés. Bloquant : hors du fil principal.
+    pub fn deliver_export(
+        &self,
+        id: String,
+        names: Vec<String>,
+        dest_dir: String,
+    ) -> Result<Vec<String>, FvError> {
+        self.link
+            .deliver_export(&id, &names, std::path::Path::new(&dest_dir))
+            .map(|v| v.into_iter().map(|p| p.display().to_string()).collect())
+            .map_err(agent_err)
+    }
+
+    /// Livre l'élément `name` à l'emplacement exact `dest_path` (promesse de fichier du Finder).
+    pub fn deliver_export_item(
+        &self,
+        id: String,
+        name: String,
+        dest_path: String,
+    ) -> Result<(), FvError> {
+        self.link
+            .deliver_export_item(&id, &name, std::path::Path::new(&dest_path))
+            .map_err(agent_err)
+    }
+
+    /// Chemin sur le Mac de l'élément `name` d'un export terminé (pour annoncer son URL).
+    pub fn export_item_path(&self, id: String, name: String) -> Result<String, FvError> {
+        self.link
+            .export_item_path(&id, &name)
+            .map(|p| p.display().to_string())
+            .map_err(agent_err)
+    }
+
+    /// Supprime un export de la boîte d'envoi (livré, annulé ou abandonné).
+    pub fn discard_export(&self, id: String) -> Result<(), FvError> {
+        self.link.discard_export(&id).map_err(agent_err)
+    }
+
+    /// Glisser Windows → Mac : place la cible de glisser-déposer de l'agent en `(x, y)` (pixels
+    /// de l'écran Windows). Réponse : `on_drag_files`.
+    pub fn drag_probe(&self, seq: u64, x: i32, y: i32) -> Result<(), FvError> {
+        self.link.drag_probe(seq, x, y).map_err(agent_err)
+    }
+
+    /// Fin du glisser côté Mac (`dropped` : déposé).
+    pub fn drag_finish(&self, seq: u64, dropped: bool) -> Result<(), FvError> {
+        self.link.drag_finish(seq, dropped).map_err(agent_err)
+    }
+
+    /// Copier-coller de fichiers Mac → Windows : clone les `file_urls` dans le partage de
+    /// transfert et les place dans le presse-papiers de Windows. Bloquant (clonage) : hors du
+    /// fil principal. Renvoie l'identifiant ; résultat : `on_clipboard_put_result`.
+    pub fn put_clipboard_files(&self, file_urls: Vec<String>) -> Result<String, FvError> {
+        self.link.put_clipboard_files(&file_urls).map_err(agent_err)
+    }
+
     /// Met à jour l'agent invité si son empreinte diffère de l'exécutable embarqué (une seule
     /// tentative par exécutable et par connexion). Bloquant (quelques secondes) : hors du fil
     /// principal.
@@ -261,6 +400,33 @@ mod tests {
                 .unwrap()
                 .push(format!("drop {id} {ok} {effect}"));
         }
+        fn on_clipboard_files(&self, seq: u64, items: Vec<FileEntry>, total: u64, _: bool) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("files {seq} {} {total}", items.len()));
+        }
+        fn on_export_progress(&self, id: String, done: u64, total: u64) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("progress {id} {done}/{total}"));
+        }
+        fn on_export_result(&self, id: String, ok: bool, _: String, items: Vec<String>) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("export {id} {ok} {}", items.join(",")));
+        }
+        fn on_drag_files(&self, seq: u64, items: Vec<FileEntry>, _: u64) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("drag {seq} {}", items.len()));
+        }
+        fn on_clipboard_put_result(&self, id: String, ok: bool, _: String) {
+            self.0.lock().unwrap().push(format!("put {id} {ok}"));
+        }
     }
 
     #[test]
@@ -327,6 +493,26 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert_eq!(rec.0.lock().unwrap()[2], "drop ab true 1");
+        // Fichiers de Windows : les événements 4b traversent l'interface, l'export est refusé
+        // sans boîte d'envoi (VM non démarrée avec la redirection SMB).
+        assert!(s.export_unavailable_reason().is_some());
+        assert!(s.export_clipboard_files(1).is_err());
+        s.drag_probe(3, 10, 20).unwrap();
+        let n = c.read(&mut buf).unwrap();
+        assert!(String::from_utf8_lossy(&buf[..n]).contains("\"type\":\"drag_probe\""));
+        c.write_all(
+            b"{\"v\":1,\"type\":\"clipboard_files\",\"seq\":4,\"items\":[{\"name\":\"a\",\"is_dir\":false,\"size\":1}],\"total_size\":1}\n\
+{\"v\":1,\"type\":\"drag_files\",\"seq\":3,\"items\":[],\"total_size\":0}\n",
+        )
+        .unwrap();
+        for _ in 0..100 {
+            if rec.0.lock().unwrap().len() >= 5 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(rec.0.lock().unwrap()[3], "files 4 1 1");
+        assert_eq!(rec.0.lock().unwrap()[4], "drag 3 0");
         s.close();
         assert!(matches!(
             s.set_clipboard("y".into()),

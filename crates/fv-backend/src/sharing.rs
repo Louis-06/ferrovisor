@@ -27,6 +27,9 @@ pub const SMB_PORT: u16 = 445;
 /// Nom du partage « transfert » (glisser-déposer, phase 4a) : lecture seule, invisible, toujours
 /// présent dans le `smb.conf` quand Samba est installé.
 pub const TRANSFER_SHARE: &str = "FerrovisorTransfer";
+/// Nom du partage « boîte d'envoi » (fichiers de Windows vers le Mac, phase 4b) : en écriture
+/// pour l'utilisateur Samba de la VM, invisible, toujours présent avec le partage de transfert.
+pub const OUTBOX_SHARE: &str = "FerrovisorOutbox";
 /// Longueur du mot de passe généré.
 pub const PASSWORD_LEN: usize = 24;
 
@@ -103,6 +106,10 @@ impl ShareLayout {
     pub fn transfer_dir(&self) -> PathBuf {
         self.root.join("transfer")
     }
+    /// Racine de la boîte d'envoi : un sous-dossier `<id>` par export (Windows → Mac).
+    pub fn outbox_dir(&self) -> PathBuf {
+        self.root.join("outbox")
+    }
     /// Lien symbolique vers le dossier partagé (quand son chemin contient `%`).
     pub fn folder_link(&self) -> PathBuf {
         self.root.join("folder")
@@ -173,7 +180,8 @@ fn conf_value(p: &Path) -> Result<String, BackendError> {
 pub type SharedEntry<'a> = (&'a SharedFolder, &'a Path);
 
 /// Génère le `smb.conf` d'une VM : partage `[Mac]` si `shared` est donné, et toujours le partage
-/// de transfert `[FerrovisorTransfer]` (lecture seule, non listé).
+/// de transfert `[FerrovisorTransfer]` (lecture seule, non listé) et la boîte d'envoi
+/// `[FerrovisorOutbox]` (écriture, non listée).
 pub fn smb_conf(
     layout: &ShareLayout,
     shared: Option<SharedEntry<'_>>,
@@ -187,6 +195,7 @@ pub fn smb_conf(
     let ncalrpc = conf_value(&layout.ncalrpc())?;
     let logs = conf_value(&layout.logs())?;
     let transfer = conf_value(&layout.transfer_dir())?;
+    let outbox = conf_value(&layout.outbox_dir())?;
     let mac_section = match shared {
         None => String::new(),
         Some((folder, share_path)) => {
@@ -250,6 +259,18 @@ browseable = no\n\
 guest ok = no\n\
 valid users = {user}\n\
 force user = {user}\n\
+\n\
+# Fichiers de Windows vers le Mac : l'agent y copie les éléments copiés ou glissés, l'hôte les\n\
+# déplace ensuite vers leur destination (rename, même volume).\n\
+[{OUTBOX_SHARE}]\n\
+path = {outbox}\n\
+read only = no\n\
+browseable = no\n\
+guest ok = no\n\
+valid users = {user}\n\
+force user = {user}\n\
+create mask = 0644\n\
+directory mask = 0755\n\
 {mac_section}"
     ))
 }
@@ -261,6 +282,7 @@ fn validate_share_name(name: &str) -> Result<&str, BackendError> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
         && !name.eq_ignore_ascii_case(TRANSFER_SHARE)
+        && !name.eq_ignore_ascii_case(OUTBOX_SHARE)
         && !name.eq_ignore_ascii_case("global");
     if ok {
         Ok(name)
@@ -406,6 +428,7 @@ pub fn write_conf(
         layout.logs(),
         layout.ncalrpc(),
         layout.transfer_dir(),
+        layout.outbox_dir(),
     ] {
         mkdir_private(&d, 0o700)?;
     }
@@ -705,15 +728,49 @@ mod tests {
         ] {
             assert!(sect.contains(&attendu), "manque « {attendu} » : {sect:?}");
         }
-        // Avec un dossier : les deux, le transfert reste en lecture seule même si [Mac] ne l'est pas.
+        // Avec un dossier : les trois, le transfert reste en lecture seule même si [Mac] ne l'est pas.
         let f = folder("/x", false);
         let c = smb_conf(&l, Some((&f, &f.path)), "louis").unwrap();
         assert!(c.contains("[Mac]") && c.contains("[FerrovisorTransfer]"));
+        assert!(c.contains("[FerrovisorOutbox]"));
         assert_eq!(c.matches("read only = yes").count(), 1);
-        assert_eq!(c.matches("browseable = no").count(), 1);
+        assert_eq!(c.matches("browseable = no").count(), 2);
         // Un dossier ne peut pas usurper le nom du partage de transfert.
         let mut f = folder("/x", false);
         f.name = "ferrovisortransfer".into();
+        assert!(smb_conf(&l, Some((&f, &f.path)), "louis").is_err());
+    }
+
+    #[test]
+    fn smb_conf_boite_d_envoi_en_ecriture() {
+        let b = bundle();
+        let l = ShareLayout::new(&b);
+        let c = smb_conf(&l, None, "louis").unwrap();
+        let sect: Vec<&str> = c
+            .lines()
+            .skip_while(|l| *l != "[FerrovisorOutbox]")
+            .skip(1)
+            .take_while(|l| !l.starts_with('['))
+            .filter(|l| !l.starts_with('#') && !l.is_empty())
+            .collect();
+        assert_eq!(
+            sect,
+            [
+                "path = /v/Mes VM, test/win11.fvm/shares/outbox",
+                "read only = no",
+                "browseable = no",
+                "guest ok = no",
+                "valid users = louis",
+                "force user = louis",
+                "create mask = 0644",
+                "directory mask = 0755",
+            ]
+        );
+        // Le partage de transfert reste en lecture seule, sans toucher à la boîte d'envoi.
+        assert_eq!(c.matches("read only = yes").count(), 1);
+        // Un dossier ne peut pas usurper le nom de la boîte d'envoi.
+        let mut f = folder("/x", false);
+        f.name = "FerrovisorOutbox".into();
         assert!(smb_conf(&l, Some((&f, &f.path)), "louis").is_err());
     }
 
@@ -724,10 +781,13 @@ mod tests {
         let l = write_conf(&b, None, "louis").unwrap();
         let conf = fs::read_to_string(l.conf()).unwrap();
         assert!(conf.contains("[FerrovisorTransfer]") && !conf.contains("[Mac]"));
-        assert_eq!(
-            fs::metadata(l.transfer_dir()).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
+        assert!(conf.contains("[FerrovisorOutbox]"));
+        for dir in [l.transfer_dir(), l.outbox_dir()] {
+            assert_eq!(
+                fs::metadata(dir).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+        }
     }
 
     #[test]

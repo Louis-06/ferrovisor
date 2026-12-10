@@ -34,6 +34,15 @@ final class AgentModel {
     @ObservationIgnored private var sync: ClipboardSyncState
     @ObservationIgnored private var clipboardEnabled: Bool
     @ObservationIgnored private var sentScale: Int?
+    /// Exports de fichiers de Windows en cours (presse-papiers, glisser).
+    @ObservationIgnored private let exports = ExportRegistry()
+    @ObservationIgnored private var clipboardExport: FileExportCoordinator?
+    @ObservationIgnored private var clipboardProviders: [ClipboardFileProvider] = []
+    @ObservationIgnored private var lastPolled = -1
+    @ObservationIgnored private var ownFilesChange: Int?
+    @ObservationIgnored private var dragSeq: UInt64 = 0
+    /// Réponse de l'agent à une sonde de glisser (posée par la vue d'affichage).
+    @ObservationIgnored var onDragFiles: ((UInt64, [FileEntry], UInt64) -> Void)?
 
     init(name: String, clipboardEnabled: Bool) {
         self.name = name
@@ -77,6 +86,7 @@ final class AgentModel {
                         self?.sentScale = nil
                         self?.mount = nil
                         self?.failPendingDrops("l'agent Windows s'est déconnecté")
+                        self?.exports.failAll("l'agent Windows s'est déconnecté")
                     }
                 },
                 onResolution: { [weak self] ok, _, _, _ in
@@ -97,7 +107,8 @@ final class AgentModel {
                         self?.finishDrop(
                             id, DropOutcome.from(ok: ok, effect: effect, message: message))
                     }
-                })
+                },
+                fileEvents: fileEvents())
         } catch {
             errorMessage = message(for: error)
             return
@@ -108,6 +119,65 @@ final class AgentModel {
                 self?.pollPasteboard()
             }
         }
+    }
+
+    private func fileEvents() -> AgentFileEvents {
+        var e = AgentFileEvents()
+        let registry = exports
+        e.exportProgress = { id, d, t in registry.progress(id: id, done: d, total: t) }
+        e.exportResult = { id, outcome in registry.complete(id: id, outcome) }
+        e.clipboardFiles = { [weak self] seq, items, total, replay in
+            Task { @MainActor in self?.receiveFiles(seq, items, total, replay: replay) }
+        }
+        e.dragFiles = { [weak self] seq, items, total in
+            Task { @MainActor in self?.onDragFiles?(seq, items, total) }
+        }
+        return e
+    }
+
+    /// Windows → Mac : annonce des fichiers copiés dans Windows. Éléments paresseux sur le
+    /// presse-papiers du Mac ; copie anticipée en arrière-plan si le volume est modeste.
+    private func receiveFiles(_ seq: UInt64, _ items: [FileEntry], _ total: UInt64, replay: Bool) {
+        guard clipboardEnabled, !replay, let client, !items.isEmpty else { return }
+        if client.exportUnavailableReason() != nil { return }
+        clipboardExport?.cancelAndDiscard()
+        let coordinator = FileExportCoordinator(
+            client: client, registry: exports, source: .clipboard(seq), items: items)
+        clipboardExport = coordinator
+        clipboardProviders = items.indices.map { ClipboardFileProvider(index: $0, coordinator: coordinator) }
+        let pbItems = clipboardProviders.map { provider -> NSPasteboardItem in
+            let item = NSPasteboardItem()
+            item.setDataProvider(provider, forTypes: [.fileURL])
+            return item
+        }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.writeObjects(pbItems)
+        sync.recordOwnWrite(changeCount: pb.changeCount)
+        ownFilesChange = pb.changeCount
+        if FileTransferFlow.shouldPrecopy(totalSize: total) {
+            Task.detached { coordinator.start() }
+        }
+    }
+
+    /// Glisser Windows → Mac : prépare l'export des fichiers annoncés par `drag_files`.
+    func dragCoordinator(seq: UInt64, items: [FileEntry]) -> FileExportCoordinator? {
+        guard let client else { return nil }
+        return FileExportCoordinator(client: client, registry: exports, source: .drag(seq), items: items)
+    }
+
+    func nextDragSeq() -> UInt64 {
+        dragSeq += 1
+        return dragSeq
+    }
+
+    func dragProbe(seq: UInt64, x: Int, y: Int) -> Bool {
+        guard isConnected, client?.exportUnavailableReason() == nil else { return false }
+        return (try? client?.dragProbe(seq: seq, x: x, y: y)) != nil
+    }
+
+    func dragFinish(seq: UInt64, dropped: Bool) {
+        try? client?.dragFinish(seq: seq, dropped: dropped)
     }
 
     /// Compare l'empreinte de l'agent à l'exécutable embarqué et le met à jour s'il diffère
@@ -228,9 +298,21 @@ final class AgentModel {
     /// Mac → Windows : envoie le texte copié sur le Mac s'il ne vient pas de Windows.
     private func pollPasteboard() {
         let pb = NSPasteboard.general
-        let text = sync.localChange(changeCount: pb.changeCount, text: pb.string(forType: .string))
-        guard let text, clipboardEnabled, isConnected else { return }
-        try? client?.setClipboard(text)
+        let count = pb.changeCount
+        guard count != lastPolled else { return }
+        lastPolled = count
+        // Ne pas relire (donc ne pas déclencher) nos propres éléments paresseux.
+        let own = count == ownFilesChange
+        let files: [URL] = own ? [] : (pb.readObjects(
+            forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? [])
+        let change = sync.localChange(
+            changeCount: count, text: own ? nil : pb.string(forType: .string), files: files)
+        guard let change, clipboardEnabled, isConnected, let client else { return }
+        switch change {
+        case .text(let text): try? client.setClipboard(text)
+        case .files(let urls):
+            Task.detached { _ = try? client.putClipboardFiles(urls: urls) }
+        }
     }
 
     /// Windows → Mac : écrit dans le presse-papiers et mémorise le compteur résultant.
@@ -263,5 +345,7 @@ final class AgentModel {
         client = nil
         info = nil
         failPendingDrops("l'agent Windows est arrêté")
+        exports.failAll("l'agent Windows est arrêté")
+        clipboardExport?.cancelAndDiscard()
     }
 }

@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 import Carbon.HIToolbox
 import FerrovisorKit
 import IOSurface
@@ -41,6 +42,11 @@ final class DisplayNSView: NSView {
     /// de touche morte vit ici, entre les frappes.
     private let keyTranslator = KeyTranslator(layout: SystemKeyLayout())
     private var buttons: UInt8 = 0
+    /// Glisser Windows → Mac (phase 4b).
+    private var dragOut = DragOutState()
+    private var dragSeq: UInt64 = 0
+    private var lastDragEvent: NSEvent?
+    private var dragPromises: DragPromiseDelegate?
     private var scrollAccumulator = (x: 0.0, y: 0.0)
     private var captured: Bool { window?.firstResponder === self }
     private var observers: [NSObjectProtocol] = []
@@ -461,9 +467,16 @@ final class DisplayNSView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         if !captured { window?.makeFirstResponder(self) }
+        dragOut.mouseDown()
+        agent()?.onDragFiles = { [weak self] seq, items, total in
+            self?.dragFilesAnnounced(seq: seq, items: items)
+        }
         setButton(1, true, event)
     }
-    override func mouseUp(with event: NSEvent) { setButton(1, false, event) }
+    override func mouseUp(with event: NSEvent) {
+        if let seq = dragOut.mouseUp() { agent()?.dragFinish(seq: seq, dropped: false) }
+        setButton(1, false, event)
+    }
     override func rightMouseDown(with event: NSEvent) {
         if !captured { window?.makeFirstResponder(self) }
         setButton(4, true, event)
@@ -475,7 +488,26 @@ final class DisplayNSView: NSView {
     }
     override func otherMouseUp(with event: NSEvent) { setButton(2, false, event) }
     override func mouseMoved(with event: NSEvent) { sendPointer(event) }
-    override func mouseDragged(with event: NSEvent) { sendPointer(event) }
+    override func mouseDragged(with event: NSEvent) {
+        sendPointer(event)
+        lastDragEvent = event
+        let p = convert(event.locationInWindow, from: nil)
+        if dragOut.mouseDragged(inside: bounds.contains(p)), let model = agent() {
+            // Point du bord de l'image sous la sortie du pointeur.
+            let edge = CGPoint(
+                x: min(max(p.x, 1), bounds.width - 1), y: min(max(p.y, 1), bounds.height - 1))
+            let size = display.size
+            if let pt = DisplayGeometry.framebufferPoint(
+                location: edge, bounds: bounds.size,
+                framebuffer: PixelSize(width: size.width, height: size.height))
+            {
+                dragSeq = model.nextDragSeq()
+                if model.dragProbe(seq: dragSeq, x: pt.x, y: pt.y) {
+                    dragOut.probeSent(seq: dragSeq)
+                }
+            }
+        }
+    }
     override func rightMouseDragged(with event: NSEvent) { sendPointer(event) }
     override func otherMouseDragged(with event: NSEvent) { sendPointer(event) }
 
@@ -605,5 +637,60 @@ struct VMDisplayView: NSViewRepresentable {
 
     static func dismantleNSView(_ nsView: DisplayNSView, coordinator: ()) {
         MainActor.assumeIsolated { nsView.shutdown() }
+    }
+}
+
+// MARK: Glisser Windows → Mac
+
+extension DisplayNSView: NSDraggingSource {
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext)
+        -> NSDragOperation
+    {
+        .copy
+    }
+
+    fileprivate func dragFilesAnnounced(seq: UInt64, items: [FileEntry]) {
+        guard dragOut.answered(seq: seq, hasFiles: !items.isEmpty) == .beginSession,
+            let model = agent(), let event = lastDragEvent,
+            let coordinator = model.dragCoordinator(seq: seq, items: items)
+        else { return }
+        dragOut.sessionStarted()
+        let delegate = DragPromiseDelegate(coordinator: coordinator)
+        dragPromises = delegate
+        let location = convert(event.locationInWindow, from: nil)
+        let dragItems = items.enumerated().map { i, entry -> NSDraggingItem in
+            let provider = NSFilePromiseProvider(
+                fileType: FileTransferFlow.fileType(name: entry.name, isDir: entry.isDir),
+                delegate: delegate)
+            provider.userInfo = i
+            let item = NSDraggingItem(pasteboardWriter: provider)
+            let icon = NSWorkspace.shared.icon(
+                for: UTType(FileTransferFlow.fileType(name: entry.name, isDir: entry.isDir)) ?? .data)
+            item.setDraggingFrame(
+                NSRect(x: location.x - 16 + CGFloat(i) * 4, y: location.y - 16 - CGFloat(i) * 4, width: 32, height: 32),
+                contents: icon)
+            return item
+        }
+        beginDraggingSession(with: dragItems, event: event, source: self)
+    }
+
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        guard let model = agent(), let delegate = dragPromises else { return }
+        let seq = dragSeq
+        // Le verdict part avant le relâchement du bouton côté Windows.
+        model.dragFinish(seq: seq, dropped: !operation.isEmpty)
+        buttons &= ~1
+        let size = display.size
+        let p = convert(window?.convertPoint(fromScreen: screenPoint) ?? .zero, from: nil)
+        let pt = DisplayGeometry.framebufferPoint(
+            location: CGPoint(x: min(max(p.x, 1), bounds.width - 1), y: min(max(p.y, 1), bounds.height - 1)),
+            bounds: bounds.size, framebuffer: PixelSize(width: size.width, height: size.height))
+        display.sendPointer(x: pt?.x ?? 0, y: pt?.y ?? 0, buttons: buttons)
+        dragPromises = nil
+        let coordinator = delegate.coordinator
+        Task.detached {
+            try? await Task.sleep(for: .seconds(120))
+            coordinator.cancelAndDiscard()
+        }
     }
 }

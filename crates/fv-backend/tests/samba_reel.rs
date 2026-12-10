@@ -301,3 +301,108 @@ fn partage_de_transfert_en_lecture_seule() {
     );
     assert!(!listing.contains("FerrovisorTransfer"), "{listing}");
 }
+
+/// Boîte d'envoi (phase 4b) : écriture autorisée (fichier, dossier, noms Unicode) avec le compte de
+/// la VM, livraison côté hôte par déplacement, partage invisible, transfert toujours en lecture
+/// seule et partage [Mac] toujours fonctionnel.
+#[test]
+fn boite_d_envoi_en_ecriture() {
+    let Some(tools) = SambaTools::locate() else {
+        eprintln!("Samba absent : test réel ignoré");
+        return;
+    };
+    if !Path::new(SMBCLIENT).is_file() {
+        eprintln!("smbclient absent : test réel ignoré");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = VmBundle::at(dir.path().join("o.fvm"));
+    let shared = dir.path().join("partage");
+    fs::create_dir_all(&shared).unwrap();
+    fs::write(shared.join("bonjour.txt"), "salut\n").unwrap();
+    let folder = SharedFolder {
+        name: "Mac".into(),
+        path: shared.clone(),
+        read_only: false,
+    };
+    let (_, creds) = sharing::prepare(&bundle, Some(&folder), &tools).expect("prepare");
+    let layout = ShareLayout::new(&bundle);
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let argv = vec![
+        tools.smbd.to_string_lossy().into_owned(),
+        "-l".into(),
+        layout.logs().to_string_lossy().into_owned(),
+        "-s".into(),
+        layout.conf().to_string_lossy().into_owned(),
+    ];
+    std::thread::spawn(move || serve(listener, argv));
+    let client_conf = dir.path().join("client.conf");
+    fs::write(&client_conf, "[global]\nclient min protocol = SMB2\n").unwrap();
+    let ok = format!("{}%{}", creds.user, creds.password);
+    let sign = ["--client-protection=sign"];
+    let on = |share: &str, cmd: &str, user: &str| {
+        smbclient_share(share, port, &client_conf, user, cmd, &sign)
+    };
+
+    // L'agent crée `<id>\` puis y copie un fichier Unicode, un dossier et son contenu.
+    let id = "0123456789abcdef";
+    fs::write(dir.path().join("src.txt"), "contenu é\n").unwrap();
+    fs::write(dir.path().join("src.bin"), vec![9u8; 300_000]).unwrap();
+    let cmd = format!(
+        "mkdir {id}; put src.txt \"{id}\\note été 日本.txt\"; mkdir {id}\\Dossier; \
+         mkdir {id}\\Dossier\\sous; put src.bin {id}\\Dossier\\sous\\gros.bin"
+    );
+    let (success, text) = on("FerrovisorOutbox", &cmd, &ok);
+    assert!(success, "{text}");
+    let export = layout.outbox_dir().join(id);
+    assert!(export.join("note été 日本.txt").is_file(), "{text}");
+    assert_eq!(
+        fs::read(export.join("Dossier/sous/gros.bin"))
+            .unwrap()
+            .len(),
+        300_000
+    );
+
+    // L'hôte livre les éléments (déplacement) dans un dossier du Mac.
+    let dest = dir.path().join("Bureau");
+    let names = vec!["note été 日本.txt".to_string(), "Dossier".to_string()];
+    let out = fv_backend::transfer::deliver_in(&layout.outbox_dir(), id, &names, &dest).unwrap();
+    assert_eq!(fs::read_to_string(&out[0]).unwrap(), "contenu é\n");
+    assert_eq!(
+        fs::read(out[1].join("sous/gros.bin")).unwrap(),
+        vec![9u8; 300_000]
+    );
+    fv_backend::transfer::remove_drop(&layout.outbox_dir(), id).unwrap();
+    assert!(!export.exists());
+
+    // Le partage est protégé : mauvais mot de passe refusé, invisible dans la liste.
+    let (success, text) = on("FerrovisorOutbox", "ls", &format!("{}%faux", creds.user));
+    assert!(!success && text.contains("LOGON_FAILURE"), "{text}");
+    let out = Command::new(SMBCLIENT)
+        .args(["-L", "127.0.0.1", "-p", &port.to_string(), "-s"])
+        .arg(&client_conf)
+        .args(["-U", &ok])
+        .output()
+        .unwrap();
+    let listing = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{listing}");
+    assert!(!listing.contains("FerrovisorOutbox"), "{listing}");
+
+    // Le transfert reste en lecture seule et le partage [Mac] (Z:) fonctionne toujours.
+    let (success, text) = on("FerrovisorTransfer", "put src.txt interdit.txt", &ok);
+    assert!(!success || text.contains("ACCESS_DENIED"), "{text}");
+    assert!(!layout.transfer_dir().join("interdit.txt").exists());
+    let (success, text) = on(
+        "Mac",
+        "ls; get bonjour.txt lu.txt; put src.txt ecrit.txt",
+        &ok,
+    );
+    assert!(success && text.contains("bonjour.txt"), "{text}");
+    assert!(shared.join("ecrit.txt").is_file());
+    assert_eq!(
+        fs::read_to_string(dir.path().join("lu.txt")).unwrap(),
+        "salut\n"
+    );
+}

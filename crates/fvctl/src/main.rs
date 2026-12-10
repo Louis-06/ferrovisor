@@ -203,6 +203,50 @@ enum AgentCommand {
         #[arg(long)]
         exe: Option<PathBuf>,
     },
+    /// Affiche les fichiers copiés dans le presse-papiers de Windows (annoncés par l'agent :
+    /// numéro de séquence, noms, tailles)
+    ClipboardFiles,
+    /// Copie les fichiers du presse-papiers de Windows (numéro `seq` de `clipboard-files`) ou d'un
+    /// glisser (`--drag`) dans la boîte d'envoi, puis les livre dans un dossier du Mac
+    Export {
+        seq: u64,
+        /// Dossier du Mac où livrer les fichiers
+        dest: PathBuf,
+        /// `seq` est celui d'un glisser Windows → Mac (`drag-probe`) et non du presse-papiers
+        #[arg(long)]
+        drag: bool,
+    },
+    /// Glisser Windows → Mac (test) : place la cible de glisser-déposer de l'agent en (x, y) ;
+    /// un glisser de fichiers doit être en cours dans Windows. Affiche les fichiers reconnus
+    DragProbe {
+        #[arg(allow_hyphen_values = true)]
+        x: i32,
+        #[arg(allow_hyphen_values = true)]
+        y: i32,
+        /// Numéro de séquence du glisser
+        #[arg(long, default_value_t = 1)]
+        seq: u64,
+    },
+    /// Test de bout en bout du glisser Windows → Mac sans souris : pose la cible en (x, y),
+    /// lance dans Windows un glisser-déposer simulé des fichiers donnés (comme `drop`) vers cette
+    /// cible, confirme le dépôt puis exporte les fichiers vers `dest` avec leurs empreintes SHA-256
+    DragTest {
+        #[arg(allow_hyphen_values = true)]
+        x: i32,
+        #[arg(allow_hyphen_values = true)]
+        y: i32,
+        /// Dossier du Mac où livrer les fichiers exportés
+        dest: PathBuf,
+        /// Fichiers ou dossiers du Mac servant de source au glisser simulé
+        #[arg(required = true)]
+        files: Vec<String>,
+    },
+    /// Copier-coller Mac → Windows (test) : place des fichiers du Mac dans le presse-papiers de
+    /// Windows (Ctrl+V dans l'Explorateur les colle)
+    ClipboardPut {
+        #[arg(required = true)]
+        files: Vec<String>,
+    },
     /// Glisser-déposer Mac → Windows (test) : clone les fichiers dans le partage de transfert
     /// puis les dépose au point (x, y) de l'écran Windows, en pixels
     Drop {
@@ -315,6 +359,9 @@ const AGENT_WAIT: Duration = Duration::from_secs(4);
 const AGENT_SLOW_WAIT: Duration = Duration::from_secs(20);
 /// Délai d'attente d'un glisser-déposer (le glisser simulé dure < 1 s, mais le repli copie).
 const AGENT_DROP_WAIT: Duration = Duration::from_secs(60);
+
+/// Délai d'attente d'un export de fichiers de Windows (copie réseau éventuellement volumineuse).
+const AGENT_EXPORT_WAIT: Duration = Duration::from_secs(600);
 
 /// Attente du redémarrage de l'agent après une mise à jour (arrêt du service, relance, Hello).
 const AGENT_RESTART_WAIT: Duration = Duration::from_secs(60);
@@ -473,6 +520,10 @@ fn run_agent(
         | AgentCommand::Resolution { .. }
         | AgentCommand::Scale { .. }
         | AgentCommand::Drop { .. }
+        | AgentCommand::Export { .. }
+        | AgentCommand::DragProbe { .. }
+        | AgentCommand::DragTest { .. }
+        | AgentCommand::ClipboardPut { .. }
         | AgentCommand::Update { .. }
             if !wait_for(|| link.agent_info().is_some()) =>
         {
@@ -622,18 +673,7 @@ fn run_agent(
             }
         }
         AgentCommand::Drop { x, y, files } => {
-            let inputs: Vec<String> = files
-                .iter()
-                .map(|f| {
-                    if f.starts_with("file://") {
-                        f.clone()
-                    } else {
-                        std::fs::canonicalize(f)
-                            .map(|p| p.display().to_string())
-                            .unwrap_or_else(|_| f.clone())
-                    }
-                })
-                .collect();
+            let inputs = absolute_inputs(&files);
             let ticket = match link.prepare_drop(&inputs) {
                 Ok(t) => t,
                 Err(e) => return report(false, json!({ "error": e.to_string() }), e.to_string()),
@@ -678,12 +718,357 @@ fn run_agent(
                 ),
             }
         }
+        AgentCommand::ClipboardFiles => {
+            // L'agent ré-annonce l'état au Hello de chaque nouveau lien.
+            let got = wait_event(&events, AGENT_WAIT, |e| match e {
+                AgentEvent::ClipboardFiles {
+                    seq,
+                    items,
+                    total_size,
+                    ..
+                } => Some((*seq, items.clone(), *total_size)),
+                _ => None,
+            });
+            match got {
+                Some((seq, items, total)) if !items.is_empty() => {
+                    let lines: Vec<String> = items
+                        .iter()
+                        .map(|i| {
+                            format!(
+                                "  {} {} ({} octets)",
+                                if i.is_dir { "[dossier]" } else { "[fichier]" },
+                                i.name,
+                                i.size
+                            )
+                        })
+                        .collect();
+                    report(
+                        true,
+                        json!({ "seq": seq, "total_size": total, "items": items.iter().map(|i|
+                            json!({ "name": i.name, "is_dir": i.is_dir, "size": i.size })).collect::<Vec<_>>() }),
+                        format!(
+                            "Presse-papiers de Windows : {} élément(s), {total} octets (séquence {seq})\n{}",
+                            items.len(),
+                            lines.join("\n")
+                        ),
+                    )
+                }
+                _ => report(
+                    true,
+                    json!({ "items": [] }),
+                    "Aucun fichier dans le presse-papiers de Windows (copiez des fichiers dans \
+                     l'Explorateur avec Ctrl+C)."
+                        .to_string(),
+                ),
+            }
+        }
+        AgentCommand::Export { seq, dest, drag } => {
+            let source = if drag {
+                fv_core::agent::ExportSource::Drag(seq)
+            } else {
+                fv_core::agent::ExportSource::Clipboard(seq)
+            };
+            match export_to(&link, &events, source, &dest, json_out) {
+                Ok(done) => report(true, done.json(), done.text()),
+                Err(e) => report(false, json!({ "ok": false, "error": e }), e),
+            }
+        }
+        AgentCommand::DragProbe { x, y, seq } => {
+            if let Err(e) = link.drag_probe(seq, x, y) {
+                return report(false, json!({ "error": e.to_string() }), e.to_string());
+            }
+            match wait_event(&events, AGENT_WAIT, |e| match e {
+                AgentEvent::DragFiles { seq: s, items, .. } if *s == seq => Some(items.clone()),
+                _ => None,
+            }) {
+                Some(items) if !items.is_empty() => report(
+                    true,
+                    json!({ "seq": seq, "items": items.iter().map(|i| i.name.clone()).collect::<Vec<_>>() }),
+                    format!(
+                        "Glisser {seq} : {} élément(s) ({}). La cible reste posée jusqu'à \
+                         drag_finish ou 2 min ; exportez avec « export --drag {seq} <dossier> ».",
+                        items.len(),
+                        items
+                            .iter()
+                            .map(|i| i.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                ),
+                Some(_) => report(
+                    false,
+                    json!({ "seq": seq, "items": [] }),
+                    "Aucun glisser de fichiers sous le pointeur (un glisser OLE doit être en \
+                     cours dans Windows)."
+                        .to_string(),
+                ),
+                None => report(
+                    false,
+                    json!({ "seq": seq, "ok": null }),
+                    "Pas de DragFiles de l'agent (agent trop ancien ?).".to_string(),
+                ),
+            }
+        }
+        AgentCommand::DragTest { x, y, dest, files } => {
+            drag_test(&link, &events, x, y, &dest, &files, json_out, &report)
+        }
+        AgentCommand::ClipboardPut { files } => {
+            let inputs = absolute_inputs(&files);
+            let id = match link.put_clipboard_files(&inputs) {
+                Ok(id) => id,
+                Err(e) => return report(false, json!({ "error": e.to_string() }), e.to_string()),
+            };
+            match wait_event(&events, AGENT_WAIT, |e| match e {
+                AgentEvent::ClipboardPutResult {
+                    id: got,
+                    ok,
+                    message,
+                } if *got == id => Some((*ok, message.clone())),
+                _ => None,
+            }) {
+                Some((ok, message)) => report(
+                    ok,
+                    json!({ "id": id, "ok": ok, "message": message }),
+                    if ok {
+                        format!(
+                            "{} élément(s) placé(s) dans le presse-papiers de Windows.",
+                            inputs.len()
+                        )
+                    } else {
+                        format!("Échec : {message}")
+                    },
+                ),
+                None => report(
+                    false,
+                    json!({ "id": id, "ok": null }),
+                    "Pas de ClipboardPutResult de l'agent.".to_string(),
+                ),
+            }
+        }
         AgentCommand::Watch => {
             eprintln!("Écoute des événements de l'agent (Ctrl-C pour quitter)...");
             loop {
                 std::thread::sleep(Duration::from_secs(3600));
             }
         }
+    }
+}
+
+/// Chemins absolus (ou URL `file://` laissées telles quelles) pour les commandes de test.
+fn absolute_inputs(files: &[String]) -> Vec<String> {
+    files
+        .iter()
+        .map(|f| {
+            if f.starts_with("file://") {
+                f.clone()
+            } else {
+                std::fs::canonicalize(f)
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|_| f.clone())
+            }
+        })
+        .collect()
+}
+
+/// Fichiers livrés par un export : chemin relatif, taille et SHA-256 de chacun.
+struct Delivered {
+    id: String,
+    message: String,
+    files: Vec<(String, u64, String)>,
+    elapsed: Duration,
+}
+
+impl Delivered {
+    fn json(&self) -> serde_json::Value {
+        json!({ "ok": true, "id": self.id, "message": self.message,
+                "seconds": self.elapsed.as_secs_f64(),
+                "files": self.files.iter().map(|(p, n, h)| json!({ "path": p, "size": n, "sha256": h })).collect::<Vec<_>>() })
+    }
+
+    fn text(&self) -> String {
+        let mut out = format!(
+            "Export {} livré en {:.1} s{}",
+            self.id,
+            self.elapsed.as_secs_f64(),
+            if self.message.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", self.message)
+            }
+        );
+        for (p, n, h) in &self.files {
+            out.push_str(&format!("\n  {h}  {n:>10}  {p}"));
+        }
+        out
+    }
+}
+
+/// Empreintes de tous les fichiers sous `path` (dossier ou fichier), chemins relatifs à `base`.
+fn hash_tree(base: &std::path::Path, path: &std::path::Path, out: &mut Vec<(String, u64, String)>) {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.is_dir() {
+        let mut kids: Vec<_> = std::fs::read_dir(path)
+            .map(|rd| rd.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default();
+        kids.sort();
+        for k in kids {
+            hash_tree(base, &k, out);
+        }
+    } else if meta.is_file() {
+        let sha = fv_backend::tools_media::sha256_file(path).unwrap_or_else(|e| e.to_string());
+        let rel = path.strip_prefix(base).unwrap_or(path);
+        out.push((rel.display().to_string(), meta.len(), sha));
+    }
+}
+
+/// Exporte `source` (boîte d'envoi), attend la fin (progression sur stderr), livre dans `dest`
+/// puis supprime l'export.
+fn export_to(
+    link: &fv_core::agent::AgentLink,
+    events: &std::sync::Mutex<Vec<fv_core::agent::AgentEvent>>,
+    source: fv_core::agent::ExportSource,
+    dest: &std::path::Path,
+    quiet: bool,
+) -> Result<Delivered, String> {
+    use fv_core::agent::AgentEvent;
+    let started = std::time::Instant::now();
+    let id = link.export_files(source).map_err(|e| e.to_string())?;
+    let end = started + AGENT_EXPORT_WAIT;
+    let mut last_progress = std::time::Instant::now();
+    let (ok, message, items) = loop {
+        let got = wait_event(events, Duration::from_millis(500), |e| match e {
+            AgentEvent::ExportResult {
+                id: got,
+                ok,
+                message,
+                items,
+            } if *got == id => Some((*ok, message.clone(), items.clone())),
+            _ => None,
+        });
+        if let Some(r) = got {
+            break r;
+        }
+        // Progression : le dernier point reçu, au plus une ligne par seconde.
+        let progress = wait_event(events, Duration::ZERO, |e| match e {
+            AgentEvent::ExportProgress {
+                id: got,
+                done_bytes,
+                total_bytes,
+            } if *got == id => Some((*done_bytes, *total_bytes)),
+            _ => None,
+        });
+        if let (Some((done, total)), false) = (progress, quiet) {
+            if last_progress.elapsed() >= Duration::from_secs(1) {
+                eprintln!("  copie : {done} / {total} octets");
+                last_progress = std::time::Instant::now();
+            }
+        }
+        if std::time::Instant::now() >= end {
+            let _ = link.export_cancel(&id);
+            return Err(format!(
+                "Pas de ExportResult de l'agent dans les {} s (agent trop ancien ?).",
+                AGENT_EXPORT_WAIT.as_secs()
+            ));
+        }
+    };
+    if !ok {
+        return Err(format!("Export refusé par l'agent : {message}"));
+    }
+    let paths = link
+        .deliver_export(&id, &items, dest)
+        .map_err(|e| e.to_string())?;
+    let _ = link.discard_export(&id);
+    let mut files = Vec::new();
+    for p in &paths {
+        hash_tree(dest, p, &mut files);
+    }
+    Ok(Delivered {
+        id,
+        message,
+        files,
+        elapsed: started.elapsed(),
+    })
+}
+
+/// Test de bout en bout du glisser Windows → Mac, sans souris.
+#[allow(clippy::too_many_arguments)]
+fn drag_test(
+    link: &fv_core::agent::AgentLink,
+    events: &std::sync::Mutex<Vec<fv_core::agent::AgentEvent>>,
+    x: i32,
+    y: i32,
+    dest: &std::path::Path,
+    files: &[String],
+    json_out: bool,
+    report: &dyn Fn(bool, serde_json::Value, String) -> Result<ExitCode, CoreError>,
+) -> Result<ExitCode, CoreError> {
+    use fv_core::agent::AgentEvent;
+    let fail = |e: String| report(false, json!({ "ok": false, "error": e }), e.clone());
+    let inputs = absolute_inputs(files);
+    let ticket = match link.prepare_drop(&inputs) {
+        Ok(t) => t,
+        Err(e) => return fail(e.to_string()),
+    };
+    // Numéro de glisser : l'horloge (unique d'un essai à l'autre).
+    let seq = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(1, |d| d.as_secs());
+    // La cible d'abord (elle doit exister avant la fenêtre de départ du glisser simulé, qui se
+    // place au-dessus d'elle), puis le glisser simulé vers le même point.
+    if let Err(e) = link.drag_probe(seq, x, y) {
+        return fail(e.to_string());
+    }
+    if let Err(e) = link.drop_files(&ticket.id, x, y, ticket.unc_paths.clone()) {
+        return fail(e.to_string());
+    }
+    let items = wait_event(events, Duration::from_secs(10), |e| match e {
+        AgentEvent::DragFiles { seq: s, items, .. } if *s == seq => Some(items.clone()),
+        _ => None,
+    });
+    let Some(items) = items.filter(|i| !i.is_empty()) else {
+        return fail("la cible n'a reçu aucun glisser de fichiers (voir agent.log)".into());
+    };
+    eprintln!(
+        "Glisser {seq} reconnu par la cible : {}",
+        items
+            .iter()
+            .map(|i| i.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    // Comme l'app après une session Mac réussie : verdict « déposé » avant le relâchement.
+    if let Err(e) = link.drag_finish(seq, true) {
+        return fail(e.to_string());
+    }
+    let dropped = wait_event(events, AGENT_DROP_WAIT, |e| match e {
+        AgentEvent::DropResult {
+            id,
+            ok,
+            effect,
+            message,
+        } if *id == ticket.id => Some((*ok, *effect, message.clone())),
+        _ => None,
+    });
+    match dropped {
+        Some((true, 1, _)) => eprintln!("Windows a livré le dépôt à la cible (effet copie)."),
+        other => {
+            return fail(format!(
+                "le glisser simulé n'a pas abouti à la cible : {other:?} (repli Bureau possible : \
+                 vérifiez le Bureau de la VM)"
+            ))
+        }
+    }
+    match export_to(
+        link,
+        events,
+        fv_core::agent::ExportSource::Drag(seq),
+        dest,
+        json_out,
+    ) {
+        Ok(d) => report(true, d.json(), d.text()),
+        Err(e) => fail(e),
     }
 }
 
@@ -772,16 +1157,15 @@ fn run_share(
                     println!("  {}", fv_core::SAMBA_MISSING);
                 }
                 if st.running {
-                    println!(
-                        "Glisser-déposer (partage de transfert) : {}",
-                        if st.forwarded {
-                            "disponible"
-                        } else if st.samba_installed {
-                            "indisponible (redémarrez la VM)"
-                        } else {
-                            "indisponible (Samba absent)"
-                        }
-                    );
+                    let availability = if st.forwarded {
+                        "disponible"
+                    } else if st.samba_installed {
+                        "indisponible (redémarrez la VM)"
+                    } else {
+                        "indisponible (Samba absent)"
+                    };
+                    println!("Glisser-déposer (partage de transfert) : {availability}");
+                    println!("Fichiers de Windows vers le Mac (boîte d'envoi) : {availability}");
                 }
                 match &st.folder {
                     None => println!("Dossier partagé : aucun"),

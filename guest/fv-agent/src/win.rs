@@ -32,13 +32,14 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAG_OVERLAPPED, OPEN_EXISTING};
 use windows_sys::Win32::System::DataExchange::{
     AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData,
-    GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
+    GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
 };
-use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
+use windows_sys::Win32::System::Ole::{CF_HDROP, CF_UNICODETEXT};
 use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
 use windows_sys::Win32::System::SystemInformation::{GetLocalTime, OSVERSIONINFOW};
 use windows_sys::Win32::System::Threading::{CreateMutexW, Sleep};
@@ -61,6 +62,8 @@ use crate::logic::{
 const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const LOG_LIMIT: u64 = 1024 * 1024;
 const WM_CLIPBOARD_SET: u32 = WM_APP + 1;
+const WM_CLIPBOARD_PUT_FILES: u32 = WM_APP + 2;
+const WM_CLIPBOARD_INITIAL: u32 = WM_APP + 3;
 const GENERIC_READ: u32 = 0x8000_0000;
 const GENERIC_WRITE: u32 = 0x4000_0000;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -250,6 +253,7 @@ fn connection_thread() {
                 let io = Arc::new(io);
                 *current_link().lock().unwrap_or_else(|e| e.into_inner()) = Some(io.clone());
                 send(hello());
+                crate::export::reannounce();
                 let end = read_lines(&io, &|| false, handle_line, |e| {
                     log("WARN", &format!("ligne ignorée : {e}"))
                 });
@@ -697,6 +701,8 @@ fn rescale_if_mode_changed() {
 static WINDOW: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 static INBOX: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 static GUARD: Mutex<EchoGuard> = Mutex::new(EchoGuard::new());
+/// Fichiers de l'hôte à placer dans le presse-papiers (déjà validés) : `(id, chemins UNC)`.
+static FILES_INBOX: Mutex<VecDeque<(String, Vec<String>)>> = Mutex::new(VecDeque::new());
 
 /// Travail d'affichage : sérialisé sur un fil dédié (les appels graphiques peuvent durer, et ne
 /// doivent jamais bloquer la lecture du tube).
@@ -743,6 +749,7 @@ fn handle_line(line: &str) {
         Ok(HostMessage::Hello { host_version }) => {
             log("INFO", &format!("hôte Ferrovisor {host_version}"));
             send(hello());
+            crate::export::reannounce();
         }
         Ok(HostMessage::Ping { id }) => send(GuestMessage::Pong { id }),
         Ok(HostMessage::ClipboardSet { text }) => {
@@ -777,6 +784,11 @@ fn handle_line(line: &str) {
         Ok(HostMessage::DropFiles { id, x, y, paths }) => {
             crate::dragdrop::queue_drop(id, x, y, paths)
         }
+        Ok(HostMessage::ExportFiles { id, source }) => crate::export::queue_export(id, source),
+        Ok(HostMessage::ExportCancel { id }) => crate::export::cancel_export(&id),
+        Ok(HostMessage::DragProbe { seq, x, y }) => crate::dragtarget::probe(seq, x, y),
+        Ok(HostMessage::DragFinish { seq, dropped }) => crate::dragtarget::finish(seq, dropped),
+        Ok(HostMessage::ClipboardPutFiles { id, paths }) => spawn_put_files(id, paths),
         Ok(HostMessage::Diagnose) => spawn_diagnose(),
         Ok(HostMessage::UpdateAgentChunk { .. } | HostMessage::UpdateAgentCommit { .. }) => log(
             "WARN",
@@ -784,6 +796,146 @@ fn handle_line(line: &str) {
         ),
         Err(e) => log("WARN", &format!("message du service ignoré : {e}")),
     }
+}
+
+/// Copier-coller Mac → Windows : valide les chemins (uniquement le dépôt `id` du partage de
+/// transfert), vérifie la connexion au partage (hors du fil de la fenêtre : peut durer), puis
+/// confie l'écriture du presse-papiers au fil de la fenêtre.
+fn spawn_put_files(id: String, paths: Vec<String>) {
+    log(
+        "INFO",
+        &format!(
+            "presse-papiers de fichiers {id} : {} élément(s)",
+            paths.len()
+        ),
+    );
+    let spawned = std::thread::Builder::new()
+        .name("fv-clip-put".into())
+        .spawn(move || {
+            let checked = crate::share::transfer_unc()
+                .ok_or_else(|| "partage de transfert non connecté".to_string())
+                .and_then(|unc| crate::logic::validate_drop_paths(&unc, &id, &paths))
+                .and_then(|()| crate::share::ensure_transfer(&paths[0]));
+            match checked {
+                Ok(()) => {
+                    FILES_INBOX
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push_back((id.clone(), paths));
+                    let hwnd = WINDOW.load(Ordering::Acquire);
+                    if hwnd.is_null() {
+                        send(GuestMessage::ClipboardPutResult {
+                            id,
+                            ok: false,
+                            message: "fenêtre du presse-papiers absente".into(),
+                        });
+                    } else {
+                        // SAFETY: PostMessageW est utilisable depuis n'importe quel thread.
+                        unsafe { PostMessageW(hwnd, WM_CLIPBOARD_PUT_FILES, 0, 0) };
+                    }
+                }
+                Err(message) => {
+                    log(
+                        "WARN",
+                        &format!("presse-papiers de fichiers {id} : {message}"),
+                    );
+                    send(GuestMessage::ClipboardPutResult {
+                        id,
+                        ok: false,
+                        message,
+                    });
+                }
+            }
+        });
+    if let Err(e) = spawned {
+        log(
+            "ERROR",
+            &format!("fil du presse-papiers de fichiers impossible : {e}"),
+        );
+    }
+}
+
+/// Chemins de `CF_HDROP` dans le presse-papiers (déjà ouvert par l'appelant).
+unsafe fn read_clipboard_files() -> Option<Vec<String>> {
+    if IsClipboardFormatAvailable(CF_HDROP as u32) == 0 {
+        return None;
+    }
+    let h = GetClipboardData(CF_HDROP as u32);
+    if h.is_null() {
+        return None;
+    }
+    let size = GlobalSize(h);
+    let p = GlobalLock(h) as *const u8;
+    if p.is_null() || size == 0 {
+        return None;
+    }
+    let bytes = std::slice::from_raw_parts(p, size).to_vec();
+    GlobalUnlock(h);
+    match crate::logic::parse_dropfiles(&bytes) {
+        Ok(paths) if !paths.is_empty() => Some(paths),
+        Ok(_) => None,
+        Err(e) => {
+            log("WARN", &format!("CF_HDROP illisible : {e}"));
+            None
+        }
+    }
+}
+
+/// Place des fichiers dans le presse-papiers (`CF_HDROP` + « Preferred DropEffect » = copie).
+unsafe fn write_clipboard_files(hwnd: HWND, id: &str, paths: &[String]) {
+    let result = (|| -> Result<(), String> {
+        let alloc = |bytes: &[u8]| -> Result<*mut c_void, String> {
+            let h = GlobalAlloc(GMEM_MOVEABLE, bytes.len().max(1));
+            if h.is_null() {
+                return Err("GlobalAlloc a échoué".into());
+            }
+            let p = GlobalLock(h) as *mut u8;
+            if p.is_null() {
+                GlobalFree(h);
+                return Err("GlobalLock a échoué".into());
+            }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
+            GlobalUnlock(h);
+            Ok(h)
+        };
+        let hdrop = alloc(&crate::logic::build_dropfiles(paths))?;
+        let effect_name = wide("Preferred DropEffect");
+        let effect_fmt = RegisterClipboardFormatW(effect_name.as_ptr());
+        let heffect = alloc(&1u32.to_le_bytes())?;
+        if !open_clipboard(hwnd) {
+            GlobalFree(hdrop);
+            GlobalFree(heffect);
+            return Err("presse-papiers occupé".into());
+        }
+        EmptyClipboard();
+        let mut err = None;
+        if SetClipboardData(CF_HDROP as u32, hdrop).is_null() {
+            GlobalFree(hdrop);
+            err = Some("SetClipboardData(CF_HDROP) a échoué");
+        }
+        if SetClipboardData(effect_fmt, heffect).is_null() {
+            GlobalFree(heffect);
+        }
+        CloseClipboard();
+        GUARD
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .record_own_write(GetClipboardSequenceNumber());
+        err.map_or(Ok(()), |e| Err(e.to_string()))
+    })();
+    let (ok, message) = match result {
+        Ok(()) => (true, String::new()),
+        Err(m) => (false, m),
+    };
+    log(
+        if ok { "INFO" } else { "WARN" },
+        &format!("presse-papiers de fichiers {id} : ok={ok} {message}"),
+    );
+    send(GuestMessage::ClipboardPutResult {
+        id: id.to_string(),
+        ok,
+        message,
+    });
 }
 
 unsafe fn open_clipboard(hwnd: HWND) -> bool {
@@ -861,6 +1013,19 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .should_forward(seq);
+            if forward && open_clipboard(hwnd) {
+                // Des fichiers copiés (CF_HDROP) : annoncés à l'hôte, qui ne les demande qu'au
+                // collage dans le Finder. Pas de texte dans ce cas (l'Explorateur n'en met pas).
+                let files = read_clipboard_files();
+                CloseClipboard();
+                match files {
+                    Some(paths) => {
+                        crate::export::clipboard_has_files(seq, paths, false);
+                        return 0;
+                    }
+                    None => crate::export::clipboard_without_files(seq),
+                }
+            }
             if forward {
                 if let Some(text) = read_clipboard_text(hwnd) {
                     let text = to_lf(&text);
@@ -884,6 +1049,28 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 let next = INBOX.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
                 let Some(text) = next else { break };
                 write_clipboard_text(hwnd, &text);
+            }
+            0
+        }
+        WM_CLIPBOARD_INITIAL => {
+            // Fichiers déjà copiés avant le démarrage de l'assistant (ou de l'agent mis à jour).
+            if open_clipboard(hwnd) {
+                let files = read_clipboard_files();
+                CloseClipboard();
+                if let Some(paths) = files {
+                    crate::export::adopt_clipboard_files(GetClipboardSequenceNumber(), paths);
+                }
+            }
+            0
+        }
+        WM_CLIPBOARD_PUT_FILES => {
+            loop {
+                let next = FILES_INBOX
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .pop_front();
+                let Some((id, paths)) = next else { break };
+                write_clipboard_files(hwnd, &id, &paths);
             }
             0
         }
@@ -966,6 +1153,7 @@ pub fn run() {
         }
         // Des textes ont pu arriver avant la création de la fenêtre.
         PostMessageW(hwnd, WM_CLIPBOARD_SET, 0, 0);
+        PostMessageW(hwnd, WM_CLIPBOARD_INITIAL, 0, 0);
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);

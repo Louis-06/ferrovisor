@@ -100,6 +100,27 @@ pub fn route_host_message(msg: &HostMessage, assistant: bool) -> Vec<Action> {
             effect: 0,
             message: ABSENT.into(),
         })],
+        HostMessage::ExportFiles { id, .. } => vec![Action::Reply(GuestMessage::ExportResult {
+            id: id.clone(),
+            ok: false,
+            message: ABSENT.into(),
+            items: Vec::new(),
+        })],
+        HostMessage::ClipboardPutFiles { id, .. } => {
+            vec![Action::Reply(GuestMessage::ClipboardPutResult {
+                id: id.clone(),
+                ok: false,
+                message: ABSENT.into(),
+            })]
+        }
+        // Pas d'assistant : aucun glisser de fichiers possible (réponse vide, jamais le silence).
+        HostMessage::DragProbe { seq, .. } => vec![Action::Reply(GuestMessage::DragFiles {
+            seq: *seq,
+            items: Vec::new(),
+            total_size: 0,
+        })],
+        // Rien à annuler ni à terminer sans assistant.
+        HostMessage::ExportCancel { .. } | HostMessage::DragFinish { .. } => Vec::new(),
     }
 }
 
@@ -1086,6 +1107,229 @@ pub fn changed<T: PartialEq>(last: &mut Option<T>, now: T) -> bool {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Fichiers de Windows vers le Mac (phase 4b) : presse-papiers, export, glisser.
+
+/// Nom du partage « boîte d'envoi » (même serveur SMB que le transfert).
+pub const OUTBOX_SHARE: &str = "FerrovisorOutbox";
+/// Au plus 4 `ExportProgress` par seconde.
+pub const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
+/// Délai maximal de la somme des tailles annoncée avec `ClipboardFiles` / `DragFiles`.
+pub const SIZE_SCAN_TIMEOUT: Duration = Duration::from_millis(1500);
+/// Nombre maximal d'éléments (fichiers et dossiers) d'un export.
+pub const MAX_EXPORT_ENTRIES: usize = 200_000;
+/// Après `DragProbe`, délai d'attente d'un glisser OLE (`DragEnter`) avant de répondre « aucun ».
+pub const DRAG_PROBE_WAIT: Duration = Duration::from_millis(1500);
+/// Un glisser Windows → Mac plus long que cela est abandonné (bouton relâché côté Windows).
+pub const DRAG_TARGET_MAX: Duration = Duration::from_secs(120);
+/// Attente du verdict de l'hôte (`DragFinish`) quand Windows livre le `Drop`.
+pub const DRAG_VERDICT_WAIT: Duration = Duration::from_millis(1500);
+/// Après `DragFinish`, délai accordé au `Drop` avant de relâcher soi-même le bouton.
+pub const DRAG_DROP_GRACE: Duration = Duration::from_secs(3);
+/// Taille (côté) de la fenêtre cible d'un glisser Windows → Mac.
+pub const DRAG_TARGET_SIZE: i32 = 32;
+/// Nombre de glissers Windows → Mac dont on garde les chemins (l'export peut venir après la fin).
+pub const DRAG_HISTORY: usize = 8;
+
+/// UNC de la boîte d'envoi d'après celui du transfert (même serveur, autre partage).
+pub fn outbox_unc(transfer_unc: &str) -> Option<String> {
+    let (server, _) = parse_unc(transfer_unc)?;
+    Some(format!(r"\\{server}\{OUTBOX_SHARE}"))
+}
+
+/// Chemin préfixé `\\?\` (longueurs > 260 caractères) : `C:\a` devient `\\?\C:\a`, un chemin
+/// réseau `\\srv\partage\x` devient `\\?\UNC\srv\partage\x`. Déjà préfixé : inchangé.
+pub fn extended_path(path: &str) -> String {
+    if path.starts_with(r"\\?\") || path.starts_with(r"\\.\") {
+        path.to_string()
+    } else if let Some(unc) = path.strip_prefix(r"\\") {
+        format!(r"\\?\UNC\{unc}")
+    } else if path.len() >= 3 && path.as_bytes()[1] == b':' {
+        format!(r"\\?\{path}")
+    } else {
+        path.to_string()
+    }
+}
+
+/// Dernier composant d'un chemin Windows (sans séparateur final).
+pub fn file_name_of(path: &str) -> &str {
+    let p = path.trim_end_matches(['\\', '/']);
+    p.rsplit(['\\', '/']).next().unwrap_or(p)
+}
+
+/// Noms uniques pour des éléments qui seront placés dans un même dossier : un doublon (sans
+/// distinguer la casse, comme Windows et macOS) devient « nom (2).ext », « nom (3).ext »…
+pub fn unique_names(names: &[String]) -> Vec<String> {
+    // Un `Vec` et non un `HashSet` : `RandomState` ferait importer bcryptprimitives.dll.
+    let mut taken: Vec<String> = Vec::new();
+    let mut claim = |candidate: &str| -> bool {
+        let key = candidate.to_lowercase();
+        if taken.contains(&key) {
+            false
+        } else {
+            taken.push(key);
+            true
+        }
+    };
+    names
+        .iter()
+        .map(|name| {
+            if claim(name) {
+                return name.clone();
+            }
+            let (stem, ext) = match name.rfind('.') {
+                Some(i) if i > 0 => (&name[..i], &name[i..]),
+                _ => (name.as_str(), ""),
+            };
+            (2..)
+                .map(|n| format!("{stem} ({n}){ext}"))
+                .find(|c| claim(c))
+                .expect("suite infinie")
+        })
+        .collect()
+}
+
+/// Chemins d'un `CF_HDROP` (structure `DROPFILES` suivie de la liste) : l'inverse de
+/// [`build_dropfiles`], qui accepte aussi la variante ANSI (`fWide` = 0).
+pub fn parse_dropfiles(data: &[u8]) -> Result<Vec<String>, String> {
+    if data.len() < DROPFILES_HEADER_LEN {
+        return Err("DROPFILES tronqué".into());
+    }
+    let u32_at = |o: usize| u32::from_le_bytes([data[o], data[o + 1], data[o + 2], data[o + 3]]);
+    let start = u32_at(0) as usize;
+    let wide = u32_at(16) != 0;
+    if start < DROPFILES_HEADER_LEN || start > data.len() {
+        return Err("décalage DROPFILES invalide".into());
+    }
+    let list = &data[start..];
+    let mut out = Vec::new();
+    if wide {
+        let units: Vec<u16> = list
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        for s in units.split(|&u| u == 0) {
+            if s.is_empty() {
+                break; // double NUL : fin de la liste
+            }
+            out.push(String::from_utf16_lossy(s));
+        }
+    } else {
+        for s in list.split(|&b| b == 0) {
+            if s.is_empty() {
+                break;
+            }
+            out.push(String::from_utf8_lossy(s).into_owned());
+        }
+    }
+    Ok(out)
+}
+
+/// Que faire d'un changement du presse-papiers au regard des fichiers ?
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilesAnnounce {
+    /// Annoncer ces fichiers (`ClipboardFiles` avec éléments).
+    Send,
+    /// Les fichiers annoncés ont disparu : `ClipboardFiles` vide.
+    SendEmpty,
+    Nothing,
+}
+
+/// `had` : des fichiers étaient annoncés ; `has` : le presse-papiers en contient maintenant.
+pub fn files_announcement(had: bool, has: bool) -> FilesAnnounce {
+    match (had, has) {
+        (_, true) => FilesAnnounce::Send,
+        (true, false) => FilesAnnounce::SendEmpty,
+        (false, false) => FilesAnnounce::Nothing,
+    }
+}
+
+/// Limiteur de progression : au plus un message par `PROGRESS_INTERVAL`, plus le message final.
+#[derive(Debug)]
+pub struct ProgressThrottle {
+    last: Option<Instant>,
+}
+
+impl ProgressThrottle {
+    pub const fn new() -> Self {
+        Self { last: None }
+    }
+
+    /// `true` si ce point de progression doit être envoyé maintenant.
+    pub fn due(&mut self, now: Instant) -> bool {
+        match self.last {
+            Some(t) if now.duration_since(t) < PROGRESS_INTERVAL => false,
+            _ => {
+                self.last = Some(now);
+                true
+            }
+        }
+    }
+}
+
+impl Default for ProgressThrottle {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Phase de la cible d'un glisser Windows → Mac.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetPhase {
+    /// Fenêtre posée, aucun glisser OLE vu pour l'instant.
+    Probing,
+    /// `DragEnter` avec des fichiers reçu : le glisser est en cours.
+    Active,
+    /// `DragFinish` reçu de l'hôte : le verdict est connu, on attend le `Drop` de Windows.
+    Finishing,
+    /// Terminé (déposé, annulé, abandonné) : la fenêtre doit disparaître.
+    Done,
+}
+
+/// Que doit faire la cible à ce tick ?
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetTick {
+    Wait,
+    /// Aucun glisser de fichiers : répondre `DragFiles` vide et retirer la fenêtre.
+    GiveUpEmpty,
+    /// Glisser trop long ou `Drop` jamais arrivé : relâcher le bouton (s'il l'est) et retirer.
+    ForceEnd,
+}
+
+/// Décision périodique de la cible. `since_probe` : depuis `DragProbe` ; `since_finish` :
+/// depuis `DragFinish` (si reçu).
+pub fn target_tick(
+    phase: TargetPhase,
+    since_probe: Duration,
+    since_finish: Option<Duration>,
+) -> TargetTick {
+    match phase {
+        TargetPhase::Probing if since_probe >= DRAG_PROBE_WAIT => TargetTick::GiveUpEmpty,
+        TargetPhase::Active if since_probe >= DRAG_TARGET_MAX => TargetTick::ForceEnd,
+        TargetPhase::Finishing if since_finish.is_some_and(|d| d >= DRAG_DROP_GRACE) => {
+            TargetTick::ForceEnd
+        }
+        _ => TargetTick::Wait,
+    }
+}
+
+/// Effet rendu à Windows : copie si l'hôte a confirmé le dépôt, aucun sinon (la source Windows ne
+/// déplace ni ne supprime jamais ses fichiers : jamais autre chose que COPY ou NONE).
+pub fn target_effect(verdict: Option<bool>) -> u32 {
+    if verdict == Some(true) {
+        1 // DROPEFFECT_COPY
+    } else {
+        0 // DROPEFFECT_NONE
+    }
+}
+
+/// Fenêtre cible de `DRAG_TARGET_SIZE` px centrée sur `(x, y)` ramené dans le bureau virtuel :
+/// `(gauche, haut)`.
+pub fn target_window_origin(x: i32, y: i32, vx: i32, vy: i32, vw: i32, vh: i32) -> (i32, i32) {
+    let (cx, cy) = clamp_to_screen(x, y, vx, vy, vw, vh);
+    (cx - DRAG_TARGET_SIZE / 2, cy - DRAG_TARGET_SIZE / 2)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1811,5 +2055,190 @@ mod tests {
         assert!(changed(&mut last, (1, 2)));
         assert!(!changed(&mut last, (1, 2)));
         assert!(changed(&mut last, (1, 3)));
+    }
+
+    // ----- Fichiers de Windows vers le Mac (phase 4b) -----
+
+    #[test]
+    fn routage_fichiers_de_windows() {
+        let export = HostMessage::ExportFiles {
+            id: "ab".into(),
+            source: fv_agent_proto::ExportSource::Clipboard(3),
+        };
+        let probe = HostMessage::DragProbe { seq: 5, x: 1, y: 2 };
+        let put = HostMessage::ClipboardPutFiles {
+            id: "cd".into(),
+            paths: vec![r"\\h\s\cd\f".into()],
+        };
+        let cancel = HostMessage::ExportCancel { id: "ab".into() };
+        let finish = HostMessage::DragFinish {
+            seq: 5,
+            dropped: false,
+        };
+        for m in [&export, &probe, &put, &cancel, &finish] {
+            assert_eq!(route_host_message(m, true), vec![Action::Forward], "{m:?}");
+        }
+        // Sans assistant : échec explicite, jamais le silence (sauf annulation/fin sans objet).
+        match &route_host_message(&export, false)[..] {
+            [Action::Reply(GuestMessage::ExportResult {
+                id,
+                ok: false,
+                message,
+                items,
+            })] => assert!(id == "ab" && message.contains("assistant") && items.is_empty()),
+            autre => panic!("{autre:?}"),
+        }
+        match &route_host_message(&probe, false)[..] {
+            [Action::Reply(GuestMessage::DragFiles { seq: 5, items, .. })] => {
+                assert!(items.is_empty())
+            }
+            autre => panic!("{autre:?}"),
+        }
+        match &route_host_message(&put, false)[..] {
+            [Action::Reply(GuestMessage::ClipboardPutResult { id, ok: false, .. })] => {
+                assert_eq!(id, "cd")
+            }
+            autre => panic!("{autre:?}"),
+        }
+        assert!(route_host_message(&cancel, false).is_empty());
+        assert!(route_host_message(&finish, false).is_empty());
+    }
+
+    #[test]
+    fn boite_d_envoi_meme_serveur() {
+        assert_eq!(
+            outbox_unc(r"\\10.0.2.4\FerrovisorTransfer").as_deref(),
+            Some(r"\\10.0.2.4\FerrovisorOutbox")
+        );
+        assert_eq!(outbox_unc("pas un unc"), None);
+    }
+
+    #[test]
+    fn chemins_etendus() {
+        assert_eq!(extended_path(r"C:\Users\a b"), r"\\?\C:\Users\a b");
+        assert_eq!(
+            extended_path(r"\\10.0.2.4\Mac\d\é.txt"),
+            r"\\?\UNC\10.0.2.4\Mac\d\é.txt"
+        );
+        assert_eq!(extended_path(r"\\?\C:\x"), r"\\?\C:\x");
+        assert_eq!(extended_path("relatif\\x"), "relatif\\x");
+    }
+
+    #[test]
+    fn noms_de_fichiers() {
+        assert_eq!(file_name_of(r"C:\Users\a\b.txt"), "b.txt");
+        assert_eq!(file_name_of(r"C:\Users\a\Dossier\"), "Dossier");
+        assert_eq!(file_name_of(r"\\h\s\é à"), "é à");
+        assert_eq!(file_name_of("seul"), "seul");
+        let n = |v: &[&str]| unique_names(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(n(&["a.txt", "b"]), ["a.txt", "b"]);
+        assert_eq!(
+            n(&["a.txt", "A.TXT", "a.txt", "b", "b"]),
+            ["a.txt", "A (2).TXT", "a (3).txt", "b", "b (2)"]
+        );
+        assert_eq!(n(&[".git", ".git"]), [".git", ".git (2)"]);
+    }
+
+    #[test]
+    fn lecture_de_dropfiles() {
+        let paths = vec![
+            r"C:\Users\Louis\é à.txt".to_string(),
+            r"\\srv\partage\Dossier".to_string(),
+        ];
+        assert_eq!(parse_dropfiles(&build_dropfiles(&paths)).unwrap(), paths);
+        // Variante ANSI (fWide = 0).
+        let mut ansi = vec![0u8; DROPFILES_HEADER_LEN];
+        ansi[0] = DROPFILES_HEADER_LEN as u8;
+        ansi.extend_from_slice(b"C:\\a.txt\0D:\\b\0\0");
+        assert_eq!(parse_dropfiles(&ansi).unwrap(), [r"C:\a.txt", r"D:\b"]);
+        // Liste vide, tronqué, décalage hors tampon.
+        assert!(parse_dropfiles(&build_dropfiles(&[])).unwrap().is_empty());
+        assert!(parse_dropfiles(&[0u8; 10]).is_err());
+        let mut bad = build_dropfiles(&paths);
+        bad[0] = 0xFF;
+        bad[1] = 0xFF;
+        assert!(parse_dropfiles(&bad).is_err());
+        // Pas de double NUL final : s'arrête proprement à la fin du tampon.
+        let mut cut = build_dropfiles(&paths);
+        cut.truncate(cut.len() - 4);
+        assert_eq!(parse_dropfiles(&cut).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn annonce_des_fichiers_du_presse_papiers() {
+        assert_eq!(files_announcement(false, true), FilesAnnounce::Send);
+        assert_eq!(files_announcement(true, true), FilesAnnounce::Send);
+        assert_eq!(files_announcement(true, false), FilesAnnounce::SendEmpty);
+        assert_eq!(files_announcement(false, false), FilesAnnounce::Nothing);
+    }
+
+    #[test]
+    fn progression_au_plus_4_par_seconde() {
+        let mut t = ProgressThrottle::new();
+        let t0 = Instant::now();
+        assert!(t.due(t0));
+        assert!(!t.due(t0 + Duration::from_millis(100)));
+        assert!(!t.due(t0 + Duration::from_millis(249)));
+        assert!(t.due(t0 + Duration::from_millis(250)));
+        assert!(!t.due(t0 + Duration::from_millis(300)));
+        let sent = (0..1000)
+            .filter(|i| t.due(t0 + Duration::from_millis(250 + i * 5)))
+            .count();
+        assert!(sent <= 21, "{sent}");
+    }
+
+    #[test]
+    fn cible_de_glisser_delais_et_effets() {
+        let ms = Duration::from_millis;
+        // Pas de glisser OLE : on abandonne au bout de DRAG_PROBE_WAIT.
+        assert_eq!(
+            target_tick(TargetPhase::Probing, ms(100), None),
+            TargetTick::Wait
+        );
+        assert_eq!(
+            target_tick(TargetPhase::Probing, DRAG_PROBE_WAIT, None),
+            TargetTick::GiveUpEmpty
+        );
+        // Glisser actif : on attend l'hôte, mais pas indéfiniment.
+        assert_eq!(
+            target_tick(TargetPhase::Active, ms(60_000), None),
+            TargetTick::Wait
+        );
+        assert_eq!(
+            target_tick(TargetPhase::Active, DRAG_TARGET_MAX, None),
+            TargetTick::ForceEnd
+        );
+        // Après DragFinish : délai pour le Drop, puis relâchement forcé.
+        assert_eq!(
+            target_tick(TargetPhase::Finishing, ms(5000), Some(ms(100))),
+            TargetTick::Wait
+        );
+        assert_eq!(
+            target_tick(TargetPhase::Finishing, ms(5000), Some(DRAG_DROP_GRACE)),
+            TargetTick::ForceEnd
+        );
+        assert_eq!(
+            target_tick(TargetPhase::Done, ms(999_999), Some(ms(999_999))),
+            TargetTick::Wait
+        );
+        // Jamais de déplacement : uniquement COPY (1) ou NONE (0).
+        assert_eq!(target_effect(Some(true)), 1);
+        assert_eq!(target_effect(Some(false)), 0);
+        assert_eq!(target_effect(None), 0);
+    }
+
+    #[test]
+    fn fenetre_cible_dans_le_bureau() {
+        // Au milieu : centrée.
+        assert_eq!(target_window_origin(500, 300, 0, 0, 1920, 1080), (484, 284));
+        // Aux bords : le centre est ramené dans l'écran (la fenêtre peut déborder dehors).
+        assert_eq!(
+            target_window_origin(5000, -40, 0, 0, 1920, 1080),
+            (1903, -16)
+        );
+        assert_eq!(
+            target_window_origin(-10, 2000, 0, 0, 1920, 1080),
+            (-16, 1063)
+        );
     }
 }

@@ -98,12 +98,31 @@ pub fn spawn_mount_transfer(unc: String, user: String, password: Secret) {
 /// se fait sans fenêtre : `WNetAddConnection2W` avec `dwFlags` = 0 (ni `CONNECT_INTERACTIVE` ni
 /// `CONNECT_PROMPT`), identifiants fournis explicitement.
 pub fn ensure_transfer(probe: &str) -> Result<(), String> {
+    ensure_share(probe, None)
+}
+
+/// Chemin UNC de la boîte d'envoi (même serveur que le transfert), une fois `MountTransfer` reçu.
+pub fn outbox_unc() -> Option<String> {
+    crate::logic::outbox_unc(&transfer_unc()?)
+}
+
+/// Comme [`ensure_transfer`], pour la boîte d'envoi (écriture) : renvoie son chemin UNC une fois
+/// la connexion vérifiée (rétablie au besoin).
+pub fn ensure_outbox() -> Result<String, String> {
+    let unc = outbox_unc().ok_or("partage de transfert non connecté (MountTransfer non reçu)")?;
+    ensure_share(&unc, Some(unc.clone()))?;
+    Ok(unc)
+}
+
+/// `probe` : chemin dont l'accessibilité prouve la connexion ; `outbox` : UNC de la boîte
+/// d'envoi à rétablir (sinon le partage de transfert).
+fn ensure_share(probe: &str, outbox: Option<String>) -> Result<(), String> {
     let (tx, rx) = std::sync::mpsc::channel();
     let probe = probe.to_string();
     std::thread::Builder::new()
         .name("fv-transfer-check".into())
         .spawn(move || {
-            let _ = tx.send(ensure_transfer_blocking(&probe));
+            let _ = tx.send(ensure_transfer_blocking(&probe, outbox.as_deref()));
         })
         .map_err(|e| format!("fil de vérification impossible : {e}"))?;
     match rx.recv_timeout(TRANSFER_TIMEOUT) {
@@ -115,7 +134,7 @@ pub fn ensure_transfer(probe: &str) -> Result<(), String> {
     }
 }
 
-fn ensure_transfer_blocking(probe: &str) -> Result<(), String> {
+fn ensure_transfer_blocking(probe: &str, outbox: Option<&str>) -> Result<(), String> {
     if accessible_path(probe) {
         return Ok(());
     }
@@ -124,7 +143,10 @@ fn ensure_transfer_blocking(probe: &str) -> Result<(), String> {
     if accessible_path(probe) {
         return Ok(());
     }
-    connect_transfer()?;
+    match outbox {
+        Some(unc) => connect_unc(unc)?,
+        None => connect_transfer()?,
+    };
     if accessible_path(probe) {
         Ok(())
     } else {
@@ -141,11 +163,29 @@ fn accessible_path(path: &str) -> bool {
 /// Connexion sans lettre (`lpLocalName` nul) au partage mémorisé. Idempotente : Windows rend
 /// succès si la connexion existe déjà. Appelé avec `BUSY` tenu.
 fn connect_transfer() -> Result<String, String> {
-    let (unc, user, password) = {
+    let unc = transfer_unc().ok_or("partage de transfert non configuré")?;
+    let result = connect_unc(&unc);
+    // La boîte d'envoi (même serveur, mêmes identifiants) : au mieux, son échec n'empêche pas le
+    // glisser-déposer Mac → Windows. Elle est de toute façon rétablie à chaque export.
+    if result.is_ok() {
+        if let Some(outbox) = crate::logic::outbox_unc(&unc) {
+            match connect_unc(&outbox) {
+                Ok(m) => log("INFO", &format!("boîte d'envoi : {m}")),
+                Err(e) => log("INFO", &format!("boîte d'envoi non connectée : {e}")),
+            }
+        }
+    }
+    result
+}
+
+/// Connexion sans lettre (`lpLocalName` nul) à `unc` avec les identifiants du transfert.
+fn connect_unc(unc: &str) -> Result<String, String> {
+    let (user, password) = {
         let g = TRANSFER.lock().unwrap_or_else(|e| e.into_inner());
         let t = g.as_ref().ok_or("partage de transfert non configuré")?;
-        (t.unc.clone(), t.user.clone(), t.password.clone())
+        (t.user.clone(), t.password.clone())
     };
+    let unc = unc.to_string();
     let remote = wide(&unc);
     let mut wuser = wide(&user);
     let mut wpass = wide(password.expose());
