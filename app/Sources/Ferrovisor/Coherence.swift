@@ -746,7 +746,10 @@ final class CoherenceController {
                 ? pointer.press(bit: bit, x: p.x, y: p.y) : pointer.release(bit: bit, x: p.x, y: p.y)
             tag = down ? "appui \(bit)" : "relâchement \(bit)"
         } else {
-            steps = pointer.move(x: p.x, y: p.y, dragged: dragged)
+            // Un « déplacement » peut arriver bouton tenu (événements synthétiques, tablettes) :
+            // seul l'état réel des boutons du Mac dit si un relâchement a été perdu.
+            let held = dragged || Self.pressedMask() & pointer.buttons != 0
+            steps = pointer.move(x: p.x, y: p.y, dragged: held)
             tag = dragged ? "glisser" : "déplacement"
         }
         if Self.debug {
