@@ -33,6 +33,15 @@
 //!   `DROP_WATCHDOG` ; au-delà il répond `DropResult { ok: false, "délai dépassé à l'étape … }`,
 //!   abandonne le fil STA bloqué et en démarre un neuf pour les dépôts suivants ;
 //! - chaque étape est journalisée (INFO) et mémorisée dans une variable atomique.
+//!
+//! # Objet de données (COM)
+//!
+//! `DropData` expose `CF_HDROP`, `Preferred DropEffect` et (si [`ENABLE_SHELL_IDLIST`])
+//! `Shell IDList Array`, mémorise tout ce que la cible y dépose par `SetData` (« Performed
+//! DropEffect », « DropDescription »…) et implémente `IDataObjectAsyncCapability` : la vue de
+//! dossier de l'Explorateur copie alors sur son propre fil et signale la fin par `EndOperation`.
+//! Le `DropResult` n'est envoyé qu'à ce moment (ou après `ASYNC_MAX_WAIT`). Chaque appel COM est
+//! journalisé (INFO, une ligne : méthode, fil, format, tymed, lindex, résultat).
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -45,26 +54,33 @@ use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::time::{Duration, Instant};
 
 use fv_agent_proto::GuestMessage;
-use windows::core::{implement, Error, Result as WinResult, BOOL, HRESULT};
+use windows::core::{implement, Error, Result as WinResult, BOOL, HRESULT, PCWSTR};
 use windows::Win32::Foundation::{
     DATA_S_SAMEFORMATETC, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS,
     DV_E_DVASPECT, DV_E_FORMATETC, DV_E_TYMED, E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, HGLOBAL,
     OLE_E_ADVISENOTSUPPORTED, S_OK,
 };
 use windows::Win32::System::Com::{
-    IAdviseSink, IDataObject, IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA, DATADIR_GET,
-    DVASPECT_CONTENT, FORMATETC, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
+    IAdviseSink, IBindCtx, IDataObject, IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA,
+    DATADIR_GET, DVASPECT_CONTENT, FORMATETC, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
 };
-use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Memory::{
+    GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
+};
 use windows::Win32::System::Ole::{
-    DoDragDrop, IDropSource, IDropSource_Impl, OleInitialize, CF_HDROP, DROPEFFECT, DROPEFFECT_COPY,
+    DoDragDrop, IDropSource, IDropSource_Impl, OleInitialize, ReleaseStgMedium, CF_HDROP,
+    DROPEFFECT, DROPEFFECT_COPY,
 };
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
-use windows::Win32::UI::Shell::SHCreateStdEnumFmtEtc;
+use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+use windows::Win32::UI::Shell::{
+    IDataObjectAsyncCapability, IDataObjectAsyncCapability_Impl, ILClone, ILFindLastID, ILFree,
+    ILGetSize, ILRemoveLastID, SHCreateStdEnumFmtEtc, SHParseDisplayName,
+};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{COLOR_WINDOW, HBRUSH};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
-use windows_sys::Win32::System::DataExchange::RegisterClipboardFormatW;
+use windows_sys::Win32::System::DataExchange::{GetClipboardFormatNameW, RegisterClipboardFormatW};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -88,9 +104,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::logic::{
-    absolute_mouse_coords, build_dropfiles, clamp_to_screen, classify_drag, drag_script,
-    drop_window_origin, outside_dx, utf16_multi_sz, validate_drop_paths, watchdog_expired,
-    DragOutcome, DragStep, DropStep, DRAG_FORCE_END_MARGIN, DRAG_TIMEOUT, DROP_WINDOW_SIZE,
+    absolute_mouse_coords, async_final, async_timed_out, build_cida, build_dropfiles, changed,
+    clamp_to_screen, classify_drag, common_parent, describe_formatetc, describe_setdata_value,
+    drag_script, drop_effect_name, drop_window_origin, format_label, hresult_name, outside_dx,
+    tymed_name, utf16_multi_sz, validate_drop_paths, watchdog_expired, AsyncFinal, AsyncOp,
+    AsyncPhase, DragOutcome, DragStep, DropStep, FormatStore, DRAG_FORCE_END_MARGIN, DRAG_TIMEOUT,
+    DROP_WINDOW_SIZE, SETDATA_MAX_BYTES,
 };
 use crate::win::{log, send, wide};
 
@@ -104,6 +123,18 @@ struct DropJob {
 
 /// Résultat d'un dépôt : `(ok, effet, message)` du `DropResult`.
 type Done = (bool, u32, String);
+
+/// Ce que le fil STA rend au superviseur à la fin de `perform`.
+enum Outcome {
+    /// `DropResult` à envoyer tout de suite.
+    Final(Done),
+    /// Copie asynchrone en cours : le `DropResult` sera envoyé par le fil STA à `EndOperation`.
+    Deferred,
+}
+
+/// Génère le format `Shell IDList Array` en plus de `CF_HDROP`. Désactivable si l'Explorateur ou le
+/// Bureau se comportent moins bien avec (le journal dit « Shell IDList Array : … »).
+const ENABLE_SHELL_IDLIST: bool = true;
 
 // ---------------------------------------------------------------------------------------------
 // Étape courante (lue par le chien de garde, écrite par tous les fils du dépôt).
@@ -189,7 +220,7 @@ fn reply(id: &str, ok: bool, effect: u32, message: String) {
 /// Fil STA courant du superviseur.
 struct Worker {
     jobs: Sender<DropJob>,
-    done: Receiver<Done>,
+    done: Receiver<Outcome>,
     /// Identifiant du fil STA (0 tant qu'il n'a pas démarré).
     tid: Arc<AtomicU32>,
     /// Levé quand le fil est abandonné : il ne répond plus et s'arrête s'il se débloque.
@@ -198,7 +229,7 @@ struct Worker {
 
 fn spawn_worker() -> Option<Worker> {
     let (jobs, job_rx) = channel::<DropJob>();
-    let (done_tx, done) = channel::<Done>();
+    let (done_tx, done) = channel::<Outcome>();
     let tid = Arc::new(AtomicU32::new(0));
     let abandoned = Arc::new(AtomicBool::new(false));
     let (t, a) = (tid.clone(), abandoned.clone());
@@ -250,8 +281,18 @@ fn supervisor(rx: Receiver<DropJob>) {
         }
         loop {
             match w.done.recv_timeout(Duration::from_millis(250)) {
-                Ok((ok, effect, message)) => {
+                Ok(Outcome::Final((ok, effect, message))) => {
                     reply(&id, ok, effect, message);
+                    break;
+                }
+                Ok(Outcome::Deferred) => {
+                    log(
+                        "INFO",
+                        &format!(
+                            "dépôt {id} : copie asynchrone de la cible en cours, \
+                             DropResult à EndOperation"
+                        ),
+                    );
                     break;
                 }
                 Err(RecvTimeoutError::Timeout) => {
@@ -319,7 +360,7 @@ fn abandon(w: &Worker) {
 /// Fil STA : un dépôt à la fois, messages pompés entre deux.
 fn worker(
     rx: Receiver<DropJob>,
-    done: Sender<Done>,
+    done: Sender<Outcome>,
     tid: Arc<AtomicU32>,
     abandoned: Arc<AtomicBool>,
 ) {
@@ -340,11 +381,11 @@ fn worker(
                     perform(&job, &abandoned)
                 }))
                 .unwrap_or_else(|_| {
-                    (
+                    Outcome::Final((
                         false,
                         0,
                         "panique pendant le dépôt (voir le journal)".into(),
-                    )
+                    ))
                 });
                 set_step(DropStep::Done);
                 if abandoned.load(Ordering::SeqCst) {
@@ -356,6 +397,7 @@ fn worker(
             Err(RecvTimeoutError::Disconnected) => break,
         }
         pump_messages();
+        poll_pending();
     }
 }
 
@@ -372,37 +414,167 @@ fn pump_messages() {
 }
 
 /// Exécute un dépôt : glisser-déposer réel, puis repli sur le Bureau si la cible refuse.
-fn perform(job: &DropJob, abandoned: &Arc<AtomicBool>) -> Done {
+fn perform(job: &DropJob, abandoned: &Arc<AtomicBool>) -> Outcome {
     set_step(DropStep::Validate);
     let Some(unc) = crate::share::transfer_unc() else {
-        return (
+        return Outcome::Final((
             false,
             0,
             "partage de transfert non connecté (MountTransfer non reçu)".into(),
-        );
+        ));
     };
     if let Err(e) = validate_drop_paths(&unc, &job.id, &job.paths) {
-        return (false, 0, e);
+        return Outcome::Final((false, 0, e));
     }
     set_step(DropStep::Transfer);
     if let Err(e) = crate::share::ensure_transfer(&job.paths[0]) {
-        return (false, 0, format!("transfert indisponible : {e}"));
+        return Outcome::Final((false, 0, format!("transfert indisponible : {e}")));
     }
-    let outcome = match drag_and_drop(job, abandoned) {
+    let (outcome, handle) = match drag_and_drop(job, abandoned) {
         Ok(o) => o,
         Err(e) => {
             log("WARN", &format!("glisser-déposer impossible : {e}"));
-            return fallback_to_desktop(job, &format!("glisser-déposer impossible ({e})"));
+            return Outcome::Final(fallback_to_desktop(
+                &job.paths,
+                &format!("glisser-déposer impossible ({e})"),
+                true,
+            ));
         }
     };
-    match outcome {
-        DragOutcome::Accepted(effect) => (true, effect, "déposé".into()),
-        DragOutcome::Refused => fallback_to_desktop(job, "la cible a refusé le dépôt"),
-        DragOutcome::Cancelled => fallback_to_desktop(job, "glisser annulé"),
-        DragOutcome::Failed(hr) => {
-            fallback_to_desktop(job, &format!("DoDragDrop a échoué (0x{:08X})", hr as u32))
+    let done = match outcome {
+        DragOutcome::Accepted(effect) => {
+            return after_accept(job, effect, handle);
+        }
+        DragOutcome::Refused => fallback_to_desktop(&job.paths, "la cible a refusé le dépôt", true),
+        DragOutcome::Cancelled => fallback_to_desktop(&job.paths, "glisser annulé", true),
+        DragOutcome::Failed(hr) => fallback_to_desktop(
+            &job.paths,
+            &format!("DoDragDrop a échoué (0x{:08X})", hr as u32),
+            true,
+        ),
+    };
+    Outcome::Final(done)
+}
+
+/// Dépôt accepté par la cible : synchrone (résultat tout de suite) ou asynchrone (la copie de la
+/// vue de dossier continue ; l'objet de données et le dossier de transfert restent vivants).
+fn after_accept(job: &DropJob, effect: u32, handle: Option<AsyncHandle>) -> Outcome {
+    let Some(handle) = handle else {
+        return Outcome::Final((true, effect, "déposé".into()));
+    };
+    let phase = handle.op.lock().unwrap_or_else(|e| e.into_inner()).phase();
+    match phase {
+        AsyncPhase::NotAsync => Outcome::Final((true, effect, "déposé".into())),
+        AsyncPhase::Ended(hr, eff) => {
+            log(
+                "INFO",
+                &format!(
+                    "dépôt {} : EndOperation déjà reçu (hresult {}, effet {})",
+                    job.id,
+                    hresult_name(hr),
+                    drop_effect_name(eff)
+                ),
+            );
+            Outcome::Final(finish_async(&job.paths, hr, eff, effect))
+        }
+        AsyncPhase::Running => {
+            log(
+                "INFO",
+                &format!(
+                    "dépôt {} : la cible copie en asynchrone (StartOperation reçu, EndOperation \
+                     attendu au plus {} s)",
+                    job.id,
+                    crate::logic::ASYNC_MAX_WAIT.as_secs()
+                ),
+            );
+            PENDING.with(|p| {
+                p.borrow_mut().push(Pending {
+                    id: job.id.clone(),
+                    paths: job.paths.clone(),
+                    drag_effect: effect,
+                    since: Instant::now(),
+                    handle,
+                });
+            });
+            Outcome::Deferred
         }
     }
+}
+
+/// Résultat final d'une copie asynchrone terminée : succès, ou repli Bureau si elle a échoué.
+fn finish_async(paths: &[String], hr: i32, effects: u32, drag_effect: u32) -> Done {
+    match async_final(hr, effects, drag_effect) {
+        AsyncFinal::Accepted(e) => (true, e, "déposé (copie de la cible terminée)".into()),
+        AsyncFinal::Fallback(reason) => fallback_to_desktop(paths, &reason, false),
+    }
+}
+
+/// Copie asynchrone en attente de `EndOperation` (propre au fil STA).
+struct Pending {
+    id: String,
+    paths: Vec<String>,
+    drag_effect: u32,
+    since: Instant,
+    /// Garde l'objet de données (et donc la cible) vivant jusqu'à la fin.
+    handle: AsyncHandle,
+}
+
+thread_local! {
+    static PENDING: RefCell<Vec<Pending>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Appelé à chaque tour du fil STA : envoie le `DropResult` des copies terminées (ou expirées).
+fn poll_pending() {
+    let list = PENDING.with(|p| std::mem::take(&mut *p.borrow_mut()));
+    if list.is_empty() {
+        return;
+    }
+    let mut keep = Vec::new();
+    for p in list {
+        let phase = p
+            .handle
+            .op
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .phase();
+        match phase {
+            AsyncPhase::Ended(hr, eff) => {
+                log(
+                    "INFO",
+                    &format!(
+                        "dépôt {} : EndOperation(hresult {}, effet {}) après {} ms",
+                        p.id,
+                        hresult_name(hr),
+                        drop_effect_name(eff),
+                        p.since.elapsed().as_millis()
+                    ),
+                );
+                let (ok, effect, message) = finish_async(&p.paths, hr, eff, p.drag_effect);
+                reply(&p.id, ok, effect, message);
+            }
+            _ if async_timed_out(p.since.elapsed()) => {
+                log(
+                    "WARN",
+                    &format!(
+                        "dépôt {} : EndOperation jamais reçu, abandon de l'attente",
+                        p.id
+                    ),
+                );
+                reply(
+                    &p.id,
+                    true,
+                    p.drag_effect,
+                    "déposé ; fin de la copie non signalée par la cible (délai dépassé)".into(),
+                );
+            }
+            _ => keep.push(p),
+        }
+    }
+    PENDING.with(|p| {
+        let mut p = p.borrow_mut();
+        keep.append(&mut p);
+        *p = keep;
+    });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -494,10 +666,29 @@ fn press_escape() {
 // ---------------------------------------------------------------------------------------------
 // COM : IDataObject et IDropSource.
 
-fn preferred_drop_effect_format() -> u16 {
-    let name = wide("Preferred DropEffect");
+fn register_format(name: &str) -> u16 {
+    let name = wide(name);
     // SAFETY: chaîne terminée par NUL.
     unsafe { RegisterClipboardFormatW(name.as_ptr()) as u16 }
+}
+
+fn preferred_drop_effect_format() -> u16 {
+    register_format("Preferred DropEffect")
+}
+
+/// Nom d'un format enregistré (`None` pour les `CF_*` prédéfinis ou inconnus).
+fn registered_format_name(cf: u16) -> Option<String> {
+    if cf < 0xC000 {
+        return None;
+    }
+    let mut buf = [0u16; 128];
+    // SAFETY: tampon de 128 u16 valide.
+    let n = unsafe { GetClipboardFormatNameW(cf as u32, buf.as_mut_ptr(), buf.len() as i32) };
+    (n > 0).then(|| String::from_utf16_lossy(&buf[..n as usize]))
+}
+
+fn label_of(cf: u16) -> String {
+    format_label(cf, registered_format_name(cf).as_deref())
 }
 
 /// Alloue un `HGLOBAL` déplaçable contenant `bytes`.
@@ -516,23 +707,97 @@ fn hglobal_from(bytes: &[u8]) -> WinResult<HGLOBAL> {
     }
 }
 
-/// Données du glisser : `CF_HDROP` (liste UNC) et `Preferred DropEffect` (copie).
-#[implement(IDataObject)]
+/// Lit le contenu d'un `HGLOBAL` (taille réelle de l'allocation).
+fn bytes_of_hglobal(h: HGLOBAL) -> WinResult<Vec<u8>> {
+    // SAFETY: `h` est un HGLOBAL fourni par la cible ; verrouillé le temps de la copie.
+    unsafe {
+        if h.is_invalid() {
+            return Err(Error::from(E_INVALIDARG));
+        }
+        let size = GlobalSize(h);
+        if size > SETDATA_MAX_BYTES {
+            return Err(Error::from(E_OUTOFMEMORY));
+        }
+        let p = GlobalLock(h);
+        if p.is_null() {
+            return Err(Error::from(E_INVALIDARG));
+        }
+        let v = std::slice::from_raw_parts(p.cast::<u8>(), size).to_vec();
+        let _ = GlobalUnlock(h);
+        Ok(v)
+    }
+}
+
+/// Journalise (INFO, une ligne) un appel COM : méthode, fil appelant, détail, résultat.
+fn com_log(object: &str, method: &str, detail: &str, result: &str) {
+    // SAFETY: appel sans argument.
+    let tid = unsafe { GetCurrentThreadId() };
+    let sep = if detail.is_empty() { "" } else { " " };
+    log(
+        "INFO",
+        &format!("COM {object}.{method} fil={tid}{sep}{detail} -> {result}"),
+    );
+}
+
+fn result_text<T>(r: &WinResult<T>) -> String {
+    match r {
+        Ok(_) => "S_OK".into(),
+        Err(e) => hresult_name(e.code().0),
+    }
+}
+
+/// Description d'un `FORMATETC` (pointeur éventuellement nul) pour le journal.
+fn describe_fe(fe: *const FORMATETC) -> String {
+    if fe.is_null() {
+        return "FORMATETC nul".into();
+    }
+    // SAFETY: pointeur non nul fourni par l'appelant COM.
+    let fe = unsafe { &*fe };
+    describe_formatetc(&label_of(fe.cfFormat), fe.dwAspect, fe.lindex, fe.tymed)
+}
+
+/// Données du glisser : `CF_HDROP` (liste UNC), `Preferred DropEffect` (copie), éventuellement
+/// `Shell IDList Array`, plus tout ce que la cible y dépose par `SetData`.
+#[implement(IDataObject, IDataObjectAsyncCapability)]
 struct DropData {
-    hdrop: Vec<u8>,
-    effect_format: u16,
+    store: Mutex<FormatStore>,
+    asyncop: Arc<Mutex<AsyncOp>>,
+}
+
+/// Ce qu'il faut garder après `DoDragDrop` pour suivre une copie asynchrone.
+struct AsyncHandle {
+    /// Garde l'objet de données vivant (la cible peut s'en servir jusqu'à `EndOperation`).
+    _data: IDataObject,
+    op: Arc<Mutex<AsyncOp>>,
 }
 
 impl DropData {
-    fn formats(&self) -> [FORMATETC; 2] {
-        let f = |cf: u16| FORMATETC {
-            cfFormat: cf,
-            ptd: null_mut(),
-            dwAspect: DVASPECT_CONTENT.0,
-            lindex: -1,
-            tymed: TYMED_HGLOBAL.0 as u32,
-        };
-        [f(CF_HDROP.0), f(self.effect_format)]
+    fn new(hdrop: Vec<u8>, idlist: Option<Vec<u8>>) -> (Self, Arc<Mutex<AsyncOp>>) {
+        let mut store = FormatStore::default();
+        store.set(CF_HDROP.0, hdrop);
+        store.set(
+            preferred_drop_effect_format(),
+            u32::to_le_bytes(DROPEFFECT_COPY.0).to_vec(),
+        );
+        if let Some(cida) = idlist {
+            store.set(register_format("Shell IDList Array"), cida);
+        }
+        let op = Arc::new(Mutex::new(AsyncOp::default()));
+        (
+            DropData {
+                store: Mutex::new(store),
+                asyncop: op.clone(),
+            },
+            op,
+        )
+    }
+
+    fn store(&self) -> std::sync::MutexGuard<'_, FormatStore> {
+        self.store.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn op(&self) -> std::sync::MutexGuard<'_, AsyncOp> {
+        self.asyncop.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Vérifie le format demandé et renvoie les octets à fournir.
@@ -545,11 +810,7 @@ impl DropData {
         if fe.dwAspect != DVASPECT_CONTENT.0 {
             return Err(Error::from(DV_E_DVASPECT));
         }
-        let data = if fe.cfFormat == CF_HDROP.0 {
-            self.hdrop.clone()
-        } else if fe.cfFormat == self.effect_format {
-            u32::to_le_bytes(DROPEFFECT_COPY.0).to_vec()
-        } else {
+        let Some(data) = self.store().get(fe.cfFormat).map(<[u8]>::to_vec) else {
             return Err(Error::from(DV_E_FORMATETC));
         };
         if fe.tymed & (TYMED_HGLOBAL.0 as u32) == 0 {
@@ -557,68 +818,310 @@ impl DropData {
         }
         Ok(data)
     }
+
+    /// `SetData` : mémorise le contenu (copie ; le support est libéré si `release`).
+    fn store_set(
+        &self,
+        fe: *const FORMATETC,
+        medium: *const STGMEDIUM,
+        release: bool,
+        detail: &mut String,
+    ) -> WinResult<()> {
+        if fe.is_null() || medium.is_null() {
+            return Err(Error::from(E_INVALIDARG));
+        }
+        // SAFETY: pointeurs non nuls fournis par l'appelant COM.
+        let (fe, med) = unsafe { (&*fe, &*medium) };
+        if med.tymed != TYMED_HGLOBAL.0 as u32 {
+            // Échec : l'appelant garde la propriété du support.
+            return Err(Error::from(DV_E_TYMED));
+        }
+        // SAFETY: `tymed` vaut HGLOBAL : le champ `hGlobal` de l'union est valide.
+        let bytes = bytes_of_hglobal(unsafe { med.u.hGlobal })?;
+        detail.push_str(&format!(
+            " {}",
+            describe_setdata_value(registered_format_name(fe.cfFormat).as_deref(), &bytes)
+        ));
+        self.store().set(fe.cfFormat, bytes);
+        if release {
+            // SAFETY: fRelease = TRUE : nous avons pris possession du support.
+            unsafe { ReleaseStgMedium(medium as *mut STGMEDIUM) };
+        }
+        Ok(())
+    }
 }
 
 #[allow(non_snake_case)]
 impl IDataObject_Impl for DropData_Impl {
     fn GetData(&self, pformatetcin: *const FORMATETC) -> WinResult<STGMEDIUM> {
-        let bytes = self.bytes_for(pformatetcin)?;
-        let hglobal = hglobal_from(&bytes)?;
-        Ok(STGMEDIUM {
-            tymed: TYMED_HGLOBAL.0 as u32,
-            u: STGMEDIUM_0 { hGlobal: hglobal },
-            pUnkForRelease: ManuallyDrop::new(None),
-        })
+        let r = self.bytes_for(pformatetcin).and_then(|bytes| {
+            let hglobal = hglobal_from(&bytes)?;
+            Ok(STGMEDIUM {
+                tymed: TYMED_HGLOBAL.0 as u32,
+                u: STGMEDIUM_0 { hGlobal: hglobal },
+                pUnkForRelease: ManuallyDrop::new(None),
+            })
+        });
+        com_log(
+            "DropData",
+            "GetData",
+            &describe_fe(pformatetcin),
+            &result_text(&r),
+        );
+        r
     }
 
-    fn GetDataHere(&self, _: *const FORMATETC, _: *mut STGMEDIUM) -> WinResult<()> {
-        Err(Error::from(E_NOTIMPL))
+    fn GetDataHere(&self, pformatetc: *const FORMATETC, _: *mut STGMEDIUM) -> WinResult<()> {
+        let r: WinResult<()> = Err(Error::from(E_NOTIMPL));
+        com_log(
+            "DropData",
+            "GetDataHere",
+            &describe_fe(pformatetc),
+            &result_text(&r),
+        );
+        r
     }
 
     fn QueryGetData(&self, pformatetc: *const FORMATETC) -> HRESULT {
-        match self.bytes_for(pformatetc) {
+        let hr = match self.bytes_for(pformatetc) {
             Ok(_) => S_OK,
             Err(e) => e.code(),
-        }
+        };
+        com_log(
+            "DropData",
+            "QueryGetData",
+            &describe_fe(pformatetc),
+            &hresult_name(hr.0),
+        );
+        hr
     }
 
-    fn GetCanonicalFormatEtc(&self, _: *const FORMATETC, out: *mut FORMATETC) -> HRESULT {
+    fn GetCanonicalFormatEtc(
+        &self,
+        pformatetcin: *const FORMATETC,
+        out: *mut FORMATETC,
+    ) -> HRESULT {
         if !out.is_null() {
             // SAFETY: pointeur de sortie fourni par l'appelant COM.
             unsafe { (*out).ptd = null_mut() };
         }
+        com_log(
+            "DropData",
+            "GetCanonicalFormatEtc",
+            &describe_fe(pformatetcin),
+            &hresult_name(DATA_S_SAMEFORMATETC.0),
+        );
         DATA_S_SAMEFORMATETC
     }
 
-    fn SetData(&self, _: *const FORMATETC, _: *const STGMEDIUM, _: BOOL) -> WinResult<()> {
-        // L'Explorateur y dépose « Performed DropEffect » : refusé sans conséquence.
-        Err(Error::from(E_NOTIMPL))
+    fn SetData(
+        &self,
+        pformatetc: *const FORMATETC,
+        pmedium: *const STGMEDIUM,
+        frelease: BOOL,
+    ) -> WinResult<()> {
+        let mut detail = format!(
+            "{} fRelease={} support={}",
+            describe_fe(pformatetc),
+            frelease.as_bool(),
+            if pmedium.is_null() {
+                "nul".to_string()
+            } else {
+                // SAFETY: pointeur non nul fourni par l'appelant COM.
+                tymed_name(unsafe { (*pmedium).tymed })
+            }
+        );
+        let r = self.store_set(pformatetc, pmedium, frelease.as_bool(), &mut detail);
+        com_log("DropData", "SetData", &detail, &result_text(&r));
+        r
     }
 
     fn EnumFormatEtc(&self, dwdirection: u32) -> WinResult<IEnumFORMATETC> {
-        if dwdirection != DATADIR_GET.0 as u32 {
-            return Err(Error::from(E_NOTIMPL));
-        }
-        let formats = self.formats();
-        // SAFETY: `formats` vit pendant l'appel ; l'énumérateur en fait sa propre copie.
-        unsafe { SHCreateStdEnumFmtEtc(&formats) }
+        let r = if dwdirection != DATADIR_GET.0 as u32 {
+            Err(Error::from(E_NOTIMPL))
+        } else {
+            let formats: Vec<FORMATETC> = self
+                .store()
+                .formats()
+                .into_iter()
+                .map(|cf| FORMATETC {
+                    cfFormat: cf,
+                    ptd: null_mut(),
+                    dwAspect: DVASPECT_CONTENT.0,
+                    lindex: -1,
+                    tymed: TYMED_HGLOBAL.0 as u32,
+                })
+                .collect();
+            // SAFETY: `formats` vit pendant l'appel ; l'énumérateur en fait sa propre copie.
+            unsafe { SHCreateStdEnumFmtEtc(&formats) }
+        };
+        let names: Vec<String> = self.store().formats().into_iter().map(label_of).collect();
+        com_log(
+            "DropData",
+            "EnumFormatEtc",
+            &format!(
+                "sens={} formats=[{}]",
+                if dwdirection == DATADIR_GET.0 as u32 {
+                    "GET"
+                } else {
+                    "SET"
+                },
+                names.join(", ")
+            ),
+            &result_text(&r),
+        );
+        r
     }
 
     fn DAdvise(
         &self,
-        _: *const FORMATETC,
+        pformatetc: *const FORMATETC,
         _: u32,
         _: windows::core::Ref<IAdviseSink>,
     ) -> WinResult<u32> {
-        Err(Error::from(OLE_E_ADVISENOTSUPPORTED))
+        let r: WinResult<u32> = Err(Error::from(OLE_E_ADVISENOTSUPPORTED));
+        com_log(
+            "DropData",
+            "DAdvise",
+            &describe_fe(pformatetc),
+            &result_text(&r),
+        );
+        r
     }
 
     fn DUnadvise(&self, _: u32) -> WinResult<()> {
+        com_log(
+            "DropData",
+            "DUnadvise",
+            "",
+            &hresult_name(OLE_E_ADVISENOTSUPPORTED.0),
+        );
         Err(Error::from(OLE_E_ADVISENOTSUPPORTED))
     }
 
     fn EnumDAdvise(&self) -> WinResult<IEnumSTATDATA> {
+        com_log(
+            "DropData",
+            "EnumDAdvise",
+            "",
+            &hresult_name(OLE_E_ADVISENOTSUPPORTED.0),
+        );
         Err(Error::from(OLE_E_ADVISENOTSUPPORTED))
+    }
+}
+
+#[allow(non_snake_case)]
+impl IDataObjectAsyncCapability_Impl for DropData_Impl {
+    fn SetAsyncMode(&self, fdoopasync: BOOL) -> WinResult<()> {
+        self.op().set_mode(fdoopasync.as_bool());
+        com_log(
+            "DropData",
+            "SetAsyncMode",
+            &format!("mode={}", fdoopasync.as_bool()),
+            "S_OK",
+        );
+        Ok(())
+    }
+
+    fn GetAsyncMode(&self) -> WinResult<BOOL> {
+        com_log("DropData", "GetAsyncMode", "", "S_OK (TRUE)");
+        Ok(BOOL(1))
+    }
+
+    fn StartOperation(&self, _: windows::core::Ref<IBindCtx>) -> WinResult<()> {
+        self.op().start();
+        com_log("DropData", "StartOperation", "", "S_OK");
+        Ok(())
+    }
+
+    fn InOperation(&self) -> WinResult<BOOL> {
+        let b = self.op().in_operation();
+        com_log("DropData", "InOperation", "", &format!("S_OK ({})", b));
+        Ok(BOOL::from(b))
+    }
+
+    fn EndOperation(
+        &self,
+        hresult: HRESULT,
+        _: windows::core::Ref<IBindCtx>,
+        dweffects: u32,
+    ) -> WinResult<()> {
+        self.op().end(hresult.0, dweffects);
+        com_log(
+            "DropData",
+            "EndOperation",
+            &format!(
+                "hresult={} effet={}",
+                hresult_name(hresult.0),
+                drop_effect_name(dweffects)
+            ),
+            "S_OK",
+        );
+        Ok(())
+    }
+}
+
+/// `Shell IDList Array` des éléments (PIDL du dossier parent commun + PIDL relatifs) ; `None` si
+/// un élément ne se laisse pas analyser (le dépôt se fait alors avec `CF_HDROP` seul).
+fn build_shell_idlist(paths: &[String]) -> Option<Vec<u8>> {
+    let parent_text = common_parent(paths)?;
+    // Tous les éléments, absolus ; libérés à la sortie.
+    struct Pidls(Vec<*mut ITEMIDLIST>);
+    impl Drop for Pidls {
+        fn drop(&mut self) {
+            for p in &self.0 {
+                // SAFETY: PIDL alloués par le shell (SHParseDisplayName / ILClone).
+                unsafe { ILFree(Some(*p)) };
+            }
+        }
+    }
+    let mut abs = Pidls(Vec::new());
+    for p in paths {
+        let w = wide(p);
+        let mut pidl: *mut ITEMIDLIST = null_mut();
+        // SAFETY: chaîne terminée par NUL ; `pidl` reçoit un PIDL à libérer.
+        let r = unsafe {
+            SHParseDisplayName(PCWSTR(w.as_ptr()), None::<&IBindCtx>, &mut pidl, 0, None)
+        };
+        if let Err(e) = r {
+            log(
+                "WARN",
+                &format!("Shell IDList Array : SHParseDisplayName « {p} » a échoué : {e}"),
+            );
+            return None;
+        }
+        abs.0.push(pidl);
+    }
+    // SAFETY: PIDL valides ; `ILGetSize` d'un suffixe de PIDL compte jusqu'au terminateur ;
+    // le clone du parent est libéré par `Pidls`.
+    unsafe {
+        let parent = ILClone(abs.0[0]);
+        if parent.is_null() {
+            return None;
+        }
+        abs.0.push(parent);
+        let _ = ILRemoveLastID(Some(parent));
+        let bytes = |p: *const ITEMIDLIST| -> Vec<u8> {
+            let n = ILGetSize(Some(p)) as usize;
+            std::slice::from_raw_parts(p.cast::<u8>(), n).to_vec()
+        };
+        let parent_bytes = bytes(parent);
+        let children: Vec<Vec<u8>> = abs.0[..paths.len()]
+            .iter()
+            .map(|p| bytes(ILFindLastID(*p)))
+            .collect();
+        if children.iter().any(Vec::is_empty) || parent_bytes.is_empty() {
+            return None;
+        }
+        log(
+            "INFO",
+            &format!(
+                "Shell IDList Array : {} élément(s), dossier « {parent_text} », PIDL parent {} octet(s)",
+                children.len(),
+                parent_bytes.len()
+            ),
+        );
+        Some(build_cida(&parent_bytes, &children))
     }
 }
 
@@ -653,12 +1156,17 @@ impl Shared {
 struct DropSource {
     started: Instant,
     shared: Arc<Shared>,
+    /// Dernier `QueryContinueDrag` journalisé (échap, état des touches, résultat) : cette méthode
+    /// est appelée en continu, seuls les changements sont journalisés (avec le nombre d'appels).
+    last_query: Mutex<Option<(bool, u32, i32)>>,
+    query_calls: AtomicU64,
+    last_feedback: Mutex<Option<u32>>,
 }
 
 #[allow(non_snake_case)]
 impl IDropSource_Impl for DropSource_Impl {
     fn QueryContinueDrag(&self, fescapepressed: BOOL, grfkeystate: MODIFIERKEYS_FLAGS) -> HRESULT {
-        if fescapepressed.as_bool()
+        let hr = if fescapepressed.as_bool()
             || self.shared.cancel.load(Ordering::Acquire)
             || self.started.elapsed() > DRAG_TIMEOUT
         {
@@ -670,10 +1178,41 @@ impl IDropSource_Impl for DropSource_Impl {
             DRAGDROP_S_DROP
         } else {
             S_OK
+        };
+        let calls = self.query_calls.fetch_add(1, Ordering::Relaxed) + 1;
+        let key = (fescapepressed.as_bool(), grfkeystate.0, hr.0);
+        let fresh = changed(
+            &mut *self.last_query.lock().unwrap_or_else(|e| e.into_inner()),
+            key,
+        );
+        if fresh {
+            com_log(
+                "DropSource",
+                "QueryContinueDrag",
+                &format!(
+                    "échap={} touches=0x{:X} (appel n°{calls})",
+                    fescapepressed.as_bool(),
+                    grfkeystate.0
+                ),
+                &hresult_name(hr.0),
+            );
         }
+        hr
     }
 
-    fn GiveFeedback(&self, _: DROPEFFECT) -> HRESULT {
+    fn GiveFeedback(&self, dweffect: DROPEFFECT) -> HRESULT {
+        let fresh = changed(
+            &mut *self.last_feedback.lock().unwrap_or_else(|e| e.into_inner()),
+            dweffect.0,
+        );
+        if fresh {
+            com_log(
+                "DropSource",
+                "GiveFeedback",
+                &format!("effet={}", drop_effect_name(dweffect.0)),
+                &hresult_name(DRAGDROP_S_USEDEFAULTCURSORS.0),
+            );
+        }
         DRAGDROP_S_USEDEFAULTCURSORS
     }
 }
@@ -684,8 +1223,12 @@ impl IDropSource_Impl for DropSource_Impl {
 /// Contexte du glisser, propre au fil STA (accédé par la procédure de fenêtre).
 struct DragCtx {
     paths: Vec<String>,
+    /// `Shell IDList Array` déjà construit (avant la fenêtre : ne pas retarder le `WM_LBUTTONDOWN`).
+    idlist: Option<Vec<u8>>,
     shared: Arc<Shared>,
     began: Cell<bool>,
+    /// Objet de données et état asynchrone, laissés ici par `begin_drag` pour `drag_and_drop`.
+    handle: RefCell<Option<AsyncHandle>>,
 }
 
 thread_local! {
@@ -796,14 +1339,14 @@ fn begin_drag(hwnd: HWND, ctx: &DragCtx) {
         return;
     }
     set_step(DropStep::DoDragDrop);
-    let data: IDataObject = DropData {
-        hdrop: build_dropfiles(&ctx.paths),
-        effect_format: preferred_drop_effect_format(),
-    }
-    .into();
+    let (data_impl, op) = DropData::new(build_dropfiles(&ctx.paths), ctx.idlist.clone());
+    let data: IDataObject = data_impl.into();
     let source: IDropSource = DropSource {
         started: Instant::now(),
         shared: ctx.shared.clone(),
+        last_query: Mutex::new(None),
+        query_calls: AtomicU64::new(0),
+        last_feedback: Mutex::new(None),
     }
     .into();
     ctx.shared.started.store(true, Ordering::Release);
@@ -823,6 +1366,7 @@ fn begin_drag(hwnd: HWND, ctx: &DragCtx) {
             hr.0 as u32, effect.0
         ),
     );
+    *ctx.handle.borrow_mut() = Some(AsyncHandle { _data: data, op });
     ctx.shared.finish(Ok(classify_drag(hr.0, effect.0)));
 }
 
@@ -1011,7 +1555,26 @@ fn input_script(shared: &Shared, hwnd: HWND, sta_tid: u32, x: i32, y: i32, dx: i
 /// Crée la fenêtre de départ, laisse le fil d'entrées appuyer dessus (ce qui lance `DoDragDrop`
 /// dans la fenêtre) et pompe les messages jusqu'à la fin. Le bouton est toujours relâché à la
 /// sortie.
-fn drag_and_drop(job: &DropJob, abandoned: &Arc<AtomicBool>) -> Result<DragOutcome, String> {
+fn drag_and_drop(
+    job: &DropJob,
+    abandoned: &Arc<AtomicBool>,
+) -> Result<(DragOutcome, Option<AsyncHandle>), String> {
+    let idlist = if ENABLE_SHELL_IDLIST {
+        let l = build_shell_idlist(&job.paths);
+        if l.is_none() {
+            log(
+                "WARN",
+                "Shell IDList Array : non disponible, CF_HDROP seul est proposé",
+            );
+        }
+        l
+    } else {
+        log(
+            "INFO",
+            "Shell IDList Array : désactivé (ENABLE_SHELL_IDLIST)",
+        );
+        None
+    };
     set_step(DropStep::Window);
     let (vx, vy, vw, vh) = virtual_screen();
     let (px, py) = clamp_to_screen(job.x, job.y, vx, vy, vw, vh);
@@ -1034,13 +1597,14 @@ fn drag_and_drop(job: &DropJob, abandoned: &Arc<AtomicBool>) -> Result<DragOutco
         abandoned: abandoned.clone(),
         outcome: Mutex::new(None),
     });
-    CTX.with(|c| {
-        *c.borrow_mut() = Some(Rc::new(DragCtx {
-            paths: job.paths.clone(),
-            shared: shared.clone(),
-            began: Cell::new(false),
-        }));
+    let ctx = Rc::new(DragCtx {
+        paths: job.paths.clone(),
+        idlist,
+        shared: shared.clone(),
+        began: Cell::new(false),
+        handle: RefCell::new(None),
     });
+    CTX.with(|c| *c.borrow_mut() = Some(ctx.clone()));
 
     // SAFETY: appel sans argument.
     let sta_tid = unsafe { GetCurrentThreadId() };
@@ -1092,7 +1656,8 @@ fn drag_and_drop(job: &DropJob, abandoned: &Arc<AtomicBool>) -> Result<DragOutco
         .unwrap_or_else(|e| e.into_inner())
         .take()
         .unwrap_or_else(|| Err("aucun résultat du glisser".into()));
-    outcome
+    let handle = ctx.handle.borrow_mut().take();
+    outcome.map(|o| (o, handle))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1120,8 +1685,10 @@ fn desktop_dir() -> Option<String> {
 }
 
 /// Copie les éléments sur le Bureau de l'utilisateur (`SHFileOperationW`, collisions renommées).
-fn fallback_to_desktop(job: &DropJob, reason: &str) -> Done {
-    set_step(DropStep::Fallback);
+fn fallback_to_desktop(paths: &[String], reason: &str, track_step: bool) -> Done {
+    if track_step {
+        set_step(DropStep::Fallback);
+    }
     log("INFO", &format!("repli sur le Bureau : {reason}"));
     let Some(desktop) = desktop_dir() else {
         return (
@@ -1130,7 +1697,7 @@ fn fallback_to_desktop(job: &DropJob, reason: &str) -> Done {
             format!("{reason} ; Bureau introuvable pour le repli"),
         );
     };
-    let from = utf16_multi_sz(&job.paths);
+    let from = utf16_multi_sz(paths);
     let to = utf16_multi_sz(std::slice::from_ref(&desktop));
     // SAFETY: structure remplie avec des listes terminées par un double NUL, valides pendant
     // l'appel (synchrone).

@@ -755,6 +755,325 @@ pub fn classify_drag(hresult: i32, effect: u32) -> DragOutcome {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// COM du glisser-déposer : formats, `SetData`, copie asynchrone, `Shell IDList Array`.
+
+/// Nom d'un format du presse-papiers prédéfini (`CF_*`).
+pub fn known_format_name(cf: u16) -> Option<&'static str> {
+    Some(match cf {
+        1 => "CF_TEXT",
+        2 => "CF_BITMAP",
+        3 => "CF_METAFILEPICT",
+        4 => "CF_SYLK",
+        5 => "CF_DIF",
+        6 => "CF_TIFF",
+        7 => "CF_OEMTEXT",
+        8 => "CF_DIB",
+        9 => "CF_PALETTE",
+        10 => "CF_PENDATA",
+        11 => "CF_RIFF",
+        12 => "CF_WAVE",
+        13 => "CF_UNICODETEXT",
+        14 => "CF_ENHMETAFILE",
+        15 => "CF_HDROP",
+        16 => "CF_LOCALE",
+        17 => "CF_DIBV5",
+        _ => return None,
+    })
+}
+
+/// Libellé d'un format pour le journal : `CF_HDROP(15)`, `«Preferred DropEffect»(49161)` (nom
+/// enregistré, fourni par l'appelant) ou `?(cf)`.
+pub fn format_label(cf: u16, registered: Option<&str>) -> String {
+    match (known_format_name(cf), registered) {
+        (Some(n), _) => format!("{n}({cf})"),
+        (None, Some(r)) if !r.is_empty() => format!("«{r}»({cf})"),
+        _ => format!("?({cf})"),
+    }
+}
+
+/// Valeurs de `TYMED` (`TYMED_HGLOBAL` = 1, …) sous forme lisible : `HGLOBAL|ISTREAM`.
+pub fn tymed_name(tymed: u32) -> String {
+    if tymed == 0 {
+        return "NULL".into();
+    }
+    const NAMES: [(u32, &str); 7] = [
+        (1, "HGLOBAL"),
+        (2, "FILE"),
+        (4, "ISTREAM"),
+        (8, "ISTORAGE"),
+        (16, "GDI"),
+        (32, "MFPICT"),
+        (64, "ENHMF"),
+    ];
+    let mut parts: Vec<String> = NAMES
+        .iter()
+        .filter(|(bit, _)| tymed & bit != 0)
+        .map(|(_, n)| (*n).to_string())
+        .collect();
+    let known: u32 = NAMES.iter().map(|(b, _)| b).sum();
+    if tymed & !known != 0 {
+        parts.push(format!("0x{:X}", tymed & !known));
+    }
+    parts.join("|")
+}
+
+/// `DVASPECT_*` lisible.
+pub fn aspect_name(aspect: u32) -> String {
+    match aspect {
+        1 => "CONTENT".into(),
+        2 => "THUMBNAIL".into(),
+        4 => "ICON".into(),
+        8 => "DOCPRINT".into(),
+        n => format!("0x{n:X}"),
+    }
+}
+
+/// `HRESULT` lisible (noms usuels de COM/OLE), sinon `0xXXXXXXXX`.
+pub fn hresult_name(hr: i32) -> String {
+    let name = match hr as u32 {
+        0 => "S_OK",
+        1 => "S_FALSE",
+        0x0004_0130 => "DATA_S_SAMEFORMATETC",
+        0x0004_0100 => "DRAGDROP_S_DROP",
+        0x0004_0101 => "DRAGDROP_S_CANCEL",
+        0x0004_0102 => "DRAGDROP_S_USEDEFAULTCURSORS",
+        0x8000_4001 => "E_NOTIMPL",
+        0x8000_4002 => "E_NOINTERFACE",
+        0x8000_4003 => "E_POINTER",
+        0x8000_4005 => "E_FAIL",
+        0x8004_0003 => "OLE_E_ADVISENOTSUPPORTED",
+        0x8004_0064 => "DV_E_FORMATETC",
+        0x8004_0068 => "DV_E_LINDEX",
+        0x8004_0069 => "DV_E_TYMED",
+        0x8004_006A => "DV_E_CLIPFORMAT",
+        0x8004_006B => "DV_E_DVASPECT",
+        0x8007_0005 => "E_ACCESSDENIED",
+        0x8007_000E => "E_OUTOFMEMORY",
+        0x8007_0057 => "E_INVALIDARG",
+        _ => return format!("0x{:08X}", hr as u32),
+    };
+    name.to_string()
+}
+
+/// `DROPEFFECT_*` lisible : `COPY(1)`, `COPY|MOVE(3)`, `NONE(0)`.
+pub fn drop_effect_name(effect: u32) -> String {
+    if effect == 0 {
+        return "NONE(0)".into();
+    }
+    let mut parts = Vec::new();
+    for (bit, n) in [(1u32, "COPY"), (2, "MOVE"), (4, "LINK")] {
+        if effect & bit != 0 {
+            parts.push(n.to_string());
+        }
+    }
+    if effect & 0x8000_0000 != 0 {
+        parts.push("SCROLL".into());
+    }
+    let known = 1 | 2 | 4 | 0x8000_0000u32;
+    if effect & !known != 0 {
+        parts.push(format!("0x{:X}", effect & !known));
+    }
+    format!("{}({effect})", parts.join("|"))
+}
+
+/// Description d'un `FORMATETC` pour le journal.
+pub fn describe_formatetc(label: &str, aspect: u32, lindex: i32, tymed: u32) -> String {
+    format!(
+        "format={label} aspect={} lindex={lindex} tymed={}",
+        aspect_name(aspect),
+        tymed_name(tymed)
+    )
+}
+
+/// Formats que l'Explorateur dépose par `SetData` et dont la valeur est un `DWORD` d'effet.
+const EFFECT_FORMATS: [&str; 4] = [
+    "Preferred DropEffect",
+    "Performed DropEffect",
+    "Logical Performed DropEffect",
+    "Paste Succeeded",
+];
+
+/// Description de la valeur reçue par `SetData` : pour un format d'effet, le `DWORD` lu avec son
+/// nom ; pour tout autre `DWORD`, sa valeur ; sinon la taille.
+pub fn describe_setdata_value(registered: Option<&str>, bytes: &[u8]) -> String {
+    let dword = bytes
+        .get(..4)
+        .filter(|_| bytes.len() == 4)
+        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    match dword {
+        Some(v) if registered.is_some_and(|n| EFFECT_FORMATS.contains(&n)) => {
+            format!("DWORD effet = {}", drop_effect_name(v))
+        }
+        Some(v) => format!("DWORD = {v} (0x{v:X})"),
+        None => format!("{} octet(s)", bytes.len()),
+    }
+}
+
+/// Taille maximale acceptée pour un format reçu par `SetData`.
+pub const SETDATA_MAX_BYTES: usize = 16 * 1024 * 1024;
+
+/// Formats mémorisés de l'`IDataObject` : ceux que nous proposons et ceux que la cible dépose
+/// par `SetData` (« Performed DropEffect », « DropDescription », …), restitués tels quels.
+#[derive(Debug, Default, Clone)]
+pub struct FormatStore {
+    entries: Vec<(u16, Vec<u8>)>,
+}
+
+impl FormatStore {
+    /// Mémorise (ou remplace) le contenu du format `cf`. L'ordre d'insertion est conservé.
+    pub fn set(&mut self, cf: u16, bytes: Vec<u8>) {
+        if let Some(e) = self.entries.iter_mut().find(|(c, _)| *c == cf) {
+            e.1 = bytes;
+        } else {
+            self.entries.push((cf, bytes));
+        }
+    }
+
+    pub fn get(&self, cf: u16) -> Option<&[u8]> {
+        self.entries
+            .iter()
+            .find(|(c, _)| *c == cf)
+            .map(|(_, b)| b.as_slice())
+    }
+
+    /// Formats mémorisés, dans l'ordre d'insertion.
+    pub fn formats(&self) -> Vec<u16> {
+        self.entries.iter().map(|(c, _)| *c).collect()
+    }
+}
+
+/// Copie asynchrone (`IDataObjectAsyncCapability`) : état partagé entre l'objet COM (appelé par la
+/// cible, éventuellement depuis un autre fil) et le fil STA qui attend la fin.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct AsyncOp {
+    /// Dernière valeur reçue par `SetAsyncMode`.
+    pub requested_mode: Option<bool>,
+    started: bool,
+    ended: Option<(i32, u32)>,
+}
+
+/// Où en est la copie asynchrone une fois `DoDragDrop` revenu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AsyncPhase {
+    /// La cible n'a jamais appelé `StartOperation` : le dépôt est synchrone.
+    NotAsync,
+    /// `StartOperation` reçu, `EndOperation` pas encore : la copie se poursuit.
+    Running,
+    /// `EndOperation(hresult, effet)` reçu.
+    Ended(i32, u32),
+}
+
+impl AsyncOp {
+    pub fn set_mode(&mut self, on: bool) {
+        self.requested_mode = Some(on);
+    }
+
+    pub fn start(&mut self) {
+        self.started = true;
+        self.ended = None;
+    }
+
+    /// `InOperation` : vrai entre `StartOperation` et `EndOperation`.
+    pub fn in_operation(&self) -> bool {
+        self.started && self.ended.is_none()
+    }
+
+    pub fn end(&mut self, hresult: i32, effects: u32) {
+        self.ended = Some((hresult, effects));
+    }
+
+    pub fn phase(&self) -> AsyncPhase {
+        match (self.started, self.ended) {
+            (_, Some((hr, e))) => AsyncPhase::Ended(hr, e),
+            (true, None) => AsyncPhase::Running,
+            (false, None) => AsyncPhase::NotAsync,
+        }
+    }
+}
+
+/// Délai maximal d'attente de `EndOperation` (la copie de la vue de dossier peut être longue).
+pub const ASYNC_MAX_WAIT: Duration = Duration::from_secs(600);
+
+pub fn async_timed_out(waited: Duration) -> bool {
+    waited > ASYNC_MAX_WAIT
+}
+
+/// Issue finale d'un dépôt asynchrone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AsyncFinal {
+    /// Copie réussie avec cet effet (jamais 0 : `ok && effect == 0` signifie « repli » pour l'hôte).
+    Accepted(u32),
+    /// Copie échouée : repli sur le Bureau, avec la raison.
+    Fallback(String),
+}
+
+/// Interprète `EndOperation(hresult, effets)` ; `drag_effect` est l'effet rendu par `DoDragDrop`.
+pub fn async_final(hresult: i32, effects: u32, drag_effect: u32) -> AsyncFinal {
+    if hresult < 0 {
+        AsyncFinal::Fallback(format!(
+            "la copie de la cible a échoué (EndOperation {})",
+            hresult_name(hresult)
+        ))
+    } else if effects != 0 {
+        AsyncFinal::Accepted(effects)
+    } else if drag_effect != 0 {
+        AsyncFinal::Accepted(drag_effect)
+    } else {
+        AsyncFinal::Fallback("EndOperation sans effet".into())
+    }
+}
+
+/// Dossier parent commun (texte) de chemins UNC, `None` s'ils n'ont pas tous le même parent.
+pub fn common_parent(paths: &[String]) -> Option<String> {
+    let mut parent: Option<&str> = None;
+    for p in paths {
+        let (dir, name) = p.rsplit_once('\\')?;
+        if dir.is_empty() || name.is_empty() {
+            return None;
+        }
+        match parent {
+            None => parent = Some(dir),
+            Some(d) if d.eq_ignore_ascii_case(dir) => {}
+            Some(_) => return None,
+        }
+    }
+    parent.map(str::to_string)
+}
+
+/// Contenu du format `Shell IDList Array` (`CIDA`) : `cidl`, `aoffset[cidl + 1]` (décalage du PIDL
+/// du dossier parent puis de chaque PIDL relatif, depuis le début de la structure), puis les
+/// PIDL, chacun terminé par son `SHITEMID` nul (`parent` et `children` les contiennent déjà).
+pub fn build_cida(parent: &[u8], children: &[Vec<u8>]) -> Vec<u8> {
+    let header = 4 * (2 + children.len());
+    let mut out =
+        Vec::with_capacity(header + parent.len() + children.iter().map(Vec::len).sum::<usize>());
+    out.extend_from_slice(&(children.len() as u32).to_le_bytes());
+    let mut offset = header;
+    out.extend_from_slice(&(offset as u32).to_le_bytes());
+    offset += parent.len();
+    for c in children {
+        out.extend_from_slice(&(offset as u32).to_le_bytes());
+        offset += c.len();
+    }
+    out.extend_from_slice(parent);
+    for c in children {
+        out.extend_from_slice(c);
+    }
+    out
+}
+
+/// Faut-il journaliser cet appel répété (`QueryContinueDrag`, `GiveFeedback`) ? Seulement quand
+/// son contenu change (sinon des milliers de lignes).
+pub fn changed<T: PartialEq>(last: &mut Option<T>, now: T) -> bool {
+    if last.as_ref() == Some(&now) {
+        false
+    } else {
+        *last = Some(now);
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1328,5 +1647,144 @@ mod tests {
             classify_drag(-2147467259, 0),
             DragOutcome::Failed(-2147467259)
         );
+    }
+
+    #[test]
+    fn noms_de_formats_com() {
+        assert_eq!(format_label(15, None), "CF_HDROP(15)");
+        assert_eq!(
+            format_label(49161, Some("Preferred DropEffect")),
+            "«Preferred DropEffect»(49161)"
+        );
+        assert_eq!(format_label(49999, None), "?(49999)");
+        assert_eq!(format_label(49999, Some("")), "?(49999)");
+        assert_eq!(tymed_name(1), "HGLOBAL");
+        assert_eq!(tymed_name(1 | 4), "HGLOBAL|ISTREAM");
+        assert_eq!(tymed_name(0), "NULL");
+        assert_eq!(tymed_name(0x100), "0x100");
+        assert_eq!(aspect_name(1), "CONTENT");
+        assert_eq!(hresult_name(0), "S_OK");
+        assert_eq!(hresult_name(0x8004_0064u32 as i32), "DV_E_FORMATETC");
+        assert_eq!(hresult_name(0x8123_4567u32 as i32), "0x81234567");
+        assert_eq!(drop_effect_name(1), "COPY(1)");
+        assert_eq!(drop_effect_name(3), "COPY|MOVE(3)");
+        assert_eq!(drop_effect_name(0), "NONE(0)");
+        assert_eq!(
+            describe_formatetc("CF_HDROP(15)", 1, -1, 1),
+            "format=CF_HDROP(15) aspect=CONTENT lindex=-1 tymed=HGLOBAL"
+        );
+    }
+
+    #[test]
+    fn valeur_de_setdata() {
+        let four = 1u32.to_le_bytes();
+        assert_eq!(
+            describe_setdata_value(Some("Performed DropEffect"), &four),
+            "DWORD effet = COPY(1)"
+        );
+        assert_eq!(
+            describe_setdata_value(Some("IsShowingLayered"), &1u32.to_le_bytes()),
+            "DWORD = 1 (0x1)"
+        );
+        assert_eq!(
+            describe_setdata_value(Some("DropDescription"), &[0u8; 1044]),
+            "1044 octet(s)"
+        );
+        assert_eq!(describe_setdata_value(None, &[]), "0 octet(s)");
+    }
+
+    #[test]
+    fn stockage_setdata() {
+        let mut s = FormatStore::default();
+        assert!(s.get(15).is_none());
+        s.set(15, vec![1, 2, 3]);
+        s.set(49200, vec![9, 0, 0, 0]);
+        assert_eq!(s.get(15), Some(&[1u8, 2, 3][..]));
+        // Remplacement : même format, ordre conservé.
+        s.set(15, vec![7]);
+        assert_eq!(s.get(15), Some(&[7u8][..]));
+        assert_eq!(s.formats(), vec![15, 49200]);
+        assert_eq!(s.get(1), None);
+        // Un format vide est un format présent.
+        s.set(2, Vec::new());
+        assert!(s.get(2).is_some());
+    }
+
+    #[test]
+    fn fin_asynchrone() {
+        let mut op = AsyncOp::default();
+        assert_eq!(op.phase(), AsyncPhase::NotAsync);
+        assert!(!op.in_operation());
+        op.set_mode(true);
+        assert_eq!(op.requested_mode, Some(true));
+        assert_eq!(op.phase(), AsyncPhase::NotAsync);
+        op.start();
+        assert!(op.in_operation());
+        assert_eq!(op.phase(), AsyncPhase::Running);
+        op.end(0, 1);
+        assert!(!op.in_operation());
+        assert_eq!(op.phase(), AsyncPhase::Ended(0, 1));
+        // EndOperation sans StartOperation (cible synchrone) : fin directe.
+        let mut op = AsyncOp::default();
+        op.end(-1, 0);
+        assert_eq!(op.phase(), AsyncPhase::Ended(-1, 0));
+
+        assert_eq!(async_final(0, 1, 1), AsyncFinal::Accepted(1));
+        assert_eq!(async_final(0, 0, 1), AsyncFinal::Accepted(1));
+        assert!(matches!(async_final(0, 0, 0), AsyncFinal::Fallback(_)));
+        match async_final(0x8000_4005u32 as i32, 1, 1) {
+            AsyncFinal::Fallback(m) => assert!(m.contains("E_FAIL"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(!async_timed_out(Duration::from_secs(600)));
+        assert!(async_timed_out(Duration::from_secs(601)));
+    }
+
+    #[test]
+    fn parent_commun() {
+        let p = |s: &str| s.to_string();
+        let a = p(r"\\10.0.2.4\FerrovisorTransfer\ab12\a.txt");
+        let b = p(r"\\10.0.2.4\FERROVISORTRANSFER\ab12\b.txt");
+        assert_eq!(
+            common_parent(&[a.clone(), b]),
+            Some(r"\\10.0.2.4\FerrovisorTransfer\ab12".into())
+        );
+        assert_eq!(
+            common_parent(&[
+                a.clone(),
+                p(r"\\10.0.2.4\FerrovisorTransfer\ab12\sub\c.txt")
+            ]),
+            None
+        );
+        assert_eq!(common_parent(&[]), None);
+        assert_eq!(common_parent(&[p("sans-separateur")]), None);
+    }
+
+    #[test]
+    fn tableau_cida() {
+        let parent = vec![5, 0, 1, 2, 3, 0, 0, 0]; // 2 octets de SHITEMID + 0 final
+        let c1 = vec![4, 0, 9, 9, 0, 0]; // 6 octets
+        let c2 = vec![3, 0, 7, 0, 0];
+        let cida = build_cida(&parent, &[c1.clone(), c2.clone()]);
+        let u32_at = |o: usize| u32::from_le_bytes(cida[o..o + 4].try_into().unwrap()) as usize;
+        assert_eq!(u32_at(0), 2); // cidl
+        assert_eq!(u32_at(4), 16); // 4 * (2 + 2)
+        assert_eq!(u32_at(8), 16 + parent.len());
+        assert_eq!(u32_at(12), 16 + parent.len() + c1.len());
+        assert_eq!(&cida[u32_at(4)..u32_at(4) + parent.len()], &parent[..]);
+        assert_eq!(&cida[u32_at(8)..u32_at(8) + c1.len()], &c1[..]);
+        assert_eq!(&cida[u32_at(12)..], &c2[..]);
+        assert_eq!(cida.len(), 16 + parent.len() + c1.len() + c2.len());
+        // Aucun élément : en-tête de 8 octets + parent.
+        let empty = build_cida(&parent, &[]);
+        assert_eq!(&empty[..8], &[0, 0, 0, 0, 8, 0, 0, 0]);
+    }
+
+    #[test]
+    fn journalisation_des_changements() {
+        let mut last = None;
+        assert!(changed(&mut last, (1, 2)));
+        assert!(!changed(&mut last, (1, 2)));
+        assert!(changed(&mut last, (1, 3)));
     }
 }
