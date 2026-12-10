@@ -268,8 +268,24 @@ impl QemuBackend {
         if !st.running && matches!(st.status.as_str(), "paused" | "prelaunch") {
             Self::qmp_call(bundle, "cont", None)?;
         }
+        Self::wake_display(bundle);
         progress(Progress::new("Restauration de la mémoire", Some(1.0)));
         Ok(())
+    }
+
+    /// Réveille l'écran de Windows après un retour à chaud : si l'instantané a été pris (ou
+    /// repris) alors que Windows avait éteint l'écran (veille de l'écran, quelques minutes
+    /// d'inactivité), l'invité reste écran éteint (image noire, changements de résolution sans
+    /// effet visible, premier appui sur le bouton ACPI absorbé par le réveil). Un simple appui
+    /// sur Maj (sans effet dans Windows) le rallume ; sans écran éteint, il est inoffensif.
+    /// Au mieux : une erreur n'invalide pas la restauration.
+    fn wake_display(bundle: &VmBundle) {
+        let key = |down: bool| json!({"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": "shift"}}});
+        std::thread::sleep(Duration::from_millis(300));
+        let args = json!({"events": [key(true), key(false)]});
+        if let Err(e) = Self::qmp_call(bundle, "input-send-event", Some(&args)) {
+            tracing::warn!(%e, "réveil de l'écran après restauration : échec ignoré");
+        }
     }
 
     pub(crate) fn live_delete(&self, bundle: &VmBundle, tag: &str) -> Result<(), BackendError> {

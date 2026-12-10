@@ -272,3 +272,35 @@ Windows Setup avec virtio-gpu `xres=3840,yres=2400` n'a pas pu être amené à l
 configuration dans nos essais (bootmgr reste figé au logo, vCPU à 100 %, sans lecture disque, même
 en 2 vCPU/4 Gio) alors qu'avec `ramfb` il démarre en moins d'une minute : le test avec virtio-gpu
 sous Windows en marche n'a donc pas pu être fait. Sans lien établi avec les instantanés.
+
+
+## Écran noir après un retour à chaud sur un vrai Windows (QEMU 11.1.4, HVF)
+
+### Symptômes
+Après `snapshot restore` (mémoire rechargée) : l'agent répond, mais le screendump/VNC est tout noir,
+`fvctl agent … resolution` répond « appliquée » sans que la taille du screendump change, et le
+premier appui sur le bouton ACPI (`fvctl stop`) est sans effet.
+
+### Cause : écran éteint par Windows (veille de l'écran), pas un défaut de QEMU
+Après quelques minutes sans entrée clavier/souris, Windows éteint l'écran (délai du plan
+d'alimentation). Le pilote viogpudo désactive alors la sortie : image noire. Reproduit **sans
+aucun instantané** sur la VM `win11-test` en marche (idle ≈ 5 à 7 min : `screendump` à zéro,
+`resolution` « appliquée » mais taille inchangée, `system_powerdown` ne fait que rallumer l'écran
+— le second appui arrête Windows). Un instantané pris dans cet état restitue exactement le même
+écran noir ; un instantané pris écran allumé revient avec l'image (identique octet pour octet) et
+la résolution se change normalement.
+Éliminé par essais : état virtio-gpu migré (les pixels des ressources et les scanouts sont dans
+le vmstate), console VNC (client connecté avant/pendant le `-S`, avec `SetDesktopSize`), ordre
+`snapshot-load`/`cont`, retour immédiat ou après 7 min, instantané après un retour, écran animé
+(Gestionnaire des tâches), 3024×1794 → 2560×1600, interruptions (virtio-série et ACPI marchent).
+Le geste qui rallume l'écran : n'importe quelle entrée (souris `abs` ou touche Maj) ; la
+résolution demandée entre-temps est alors appliquée.
+
+### Correctif
+`live_load` (fv-backend/src/snapshot.rs) envoie, juste après `cont`, un appui-relâchement de la
+touche Maj par QMP `input-send-event` (`wake_display`, au mieux : une erreur est ignorée). Sans effet
+visible si l'écran était allumé. Vérifié : instantané `tB` pris écran noir → restauration →
+écran revenu, résolution modifiable, ACPI normal.
+Limite : l'écran peut se rééteindre quelques minutes plus tard comme dans une VM en marche
+(réglage Windows « Éteindre l'écran : jamais » ou `powercfg /change monitor-timeout-ac 0`, à
+proposer plus tard dans l'agent) ; l'app devrait aussi transmettre une entrée à la reconnexion.
