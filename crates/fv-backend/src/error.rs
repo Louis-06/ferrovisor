@@ -41,6 +41,10 @@ pub enum BackendError {
         len: usize,
         max: usize,
     },
+    #[error("instantané à chaud impossible : {0}")]
+    LiveSnapshotBlocked(String),
+    #[error("instantané : {0}")]
+    Snapshot(String),
     #[error("dossier partagé : {0}")]
     Share(String),
     #[error(transparent)]

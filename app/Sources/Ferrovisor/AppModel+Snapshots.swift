@@ -1,0 +1,113 @@
+import FerrovisorKit
+import Foundation
+
+extension AppModel {
+    func loadSnapshots(_ name: String) async {
+        do {
+            snapshotUI.list[name] = try await service.listSnapshots(name)
+            snapshotUI.listError[name] = nil
+        } catch {
+            snapshotUI.listError[name] = message(for: error)
+        }
+    }
+
+    /// Exécute une opération longue sur une VM avec progression ; les erreurs vont à `onError`
+    /// (sinon à l'alerte générale).
+    private func runLong(
+        _ name: String, _ label: String,
+        _ work: (@escaping ProgressHandler) async throws -> Void,
+        onError: ((Error) -> Bool)? = nil
+    ) async {
+        pending[name] = label
+        progress[name] = nil
+        defer {
+            pending[name] = nil
+            progress[name] = nil
+        }
+        let handler: ProgressHandler = { [weak self] phase, fraction in
+            Task { @MainActor in
+                guard let self, self.pending[name] != nil else { return }
+                self.pending[name] = phase
+                self.progress[name] = fraction
+            }
+        }
+        do {
+            try await work(handler)
+        } catch {
+            if onError?(error) != true { errorMessage = message(for: error) }
+        }
+        await loadSnapshots(name)
+        await refresh()
+    }
+
+    /// Prend un instantané : à froid (VM arrêtée) ou avec la mémoire (VM en marche).
+    func takeSnapshot(_ name: String, snapshotName: String, description: String) async {
+        let live = vms.first { $0.name == name }?.state == .running
+        await runLong(
+            name, live ? "Instantané avec la mémoire…" : "Instantané…",
+            { progress in
+                _ = try await service.takeSnapshot(
+                    name, snapshotName: snapshotName, description: description, progress: progress)
+            },
+            onError: { [snapshotUI] error in
+                guard case FvError.LiveSnapshotUnsupported(let reason) = error else { return false }
+                snapshotUI.shutdownOffer = ShutdownOffer(
+                    vm: name, snapshotName: snapshotName, description: description, reason: reason)
+                return true
+            })
+    }
+
+    /// Repli : arrête Windows proprement, instantané à froid, puis redémarre la VM.
+    func takeSnapshotAfterShutdown(_ offer: ShutdownOffer) async {
+        await runLong(offer.vm, "Arrêt de Windows…") { progress in
+            _ = try await service.takeSnapshotAfterShutdown(
+                offer.vm, snapshotName: offer.snapshotName, description: offer.description, restart: true,
+                progress: progress)
+        }
+    }
+
+    func restoreSnapshot(_ target: SnapshotTarget) async {
+        let name = target.vm
+        snapshotUI.notice[name] = nil
+        snapshotUI.unstable.remove(name)
+        await runLong(
+            name, "Restauration de « \(target.snapshot.name) »…",
+            { progress in
+                let r = try await service.restoreSnapshot(
+                    name, snapshot: target.snapshot.id, progress: progress)
+                snapshotUI.notice[name] = r.warning
+            },
+            onError: { [snapshotUI, self] error in
+                if case FvError.VmUnstable = error { snapshotUI.unstable.insert(name) }
+                errorMessage = message(for: error)
+                return true
+            })
+    }
+
+    func deleteSnapshot(_ target: SnapshotTarget) async {
+        await run(target.vm, "Suppression de « \(target.snapshot.name) »…") {
+            try await service.deleteSnapshot(target.vm, snapshot: target.snapshot.id)
+        }
+        await loadSnapshots(target.vm)
+    }
+
+    /// Clone la VM de `cloneUI.source` ; la feuille reste ouverte (avec l'erreur) en cas d'échec.
+    func cloneVM() async {
+        guard let source = cloneUI.source else { return }
+        let ui = cloneUI
+        ui.working = true
+        ui.error = nil
+        do {
+            let info = try await service.cloneVM(
+                source, newName: ui.newName.trimmingCharacters(in: .whitespaces),
+                keepSnapshots: ui.keepSnapshots, freshTpm: ui.freshTPM,
+                progress: { _, _ in })
+            ui.source = nil
+            await refresh()
+            selection = info.name
+        } catch {
+            ui.error = message(for: error)
+        }
+        ui.working = false
+    }
+}

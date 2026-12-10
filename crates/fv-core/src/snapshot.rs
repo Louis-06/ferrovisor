@@ -1,0 +1,1588 @@
+//! Instantanés d'une VM : à froid (VM arrêtée) et à chaud (VM en marche, avec la mémoire).
+//!
+//! Un instantané capture **ensemble** le disque (instantané interne qcow2, id = étiquette),
+//! les variables UEFI, l'état du TPM et `config.json` (voir docs/phase-5a.md). Les trois états
+//! sont toujours restaurés ensemble : un disque restauré sans son TPM peut rendre un Windows
+//! chiffré (BitLocker) inutilisable.
+//!
+//! `snapshots/<id>/` : `meta.json`, `efi-vars.fd`, `tpm/`, `config.json`.
+
+use std::fs::{self, File};
+use std::os::fd::AsRawFd;
+use std::path::Path;
+
+use chrono::{DateTime, Utc};
+use fv_backend::{BackendError, VmState};
+use fv_config::{VmBundle, VmConfig};
+use serde::{Deserialize, Serialize};
+use tracing::{info, warn};
+
+use crate::fsutil::{clone_file, clone_tree, overwrite_in_place, remove_any};
+use crate::{CoreError, Manager, Progress, ProgressFn, StartOptions};
+
+const META: &str = "meta.json";
+const BACKUP_DIR: &str = ".restore-backup";
+const COMMITTED: &str = "committed";
+const CURRENT: &str = "current";
+const MAX_NAME_CHARS: usize = 100;
+const MAX_DESCRIPTION_CHARS: usize = 1000;
+
+/// Nature d'un instantané.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SnapshotKind {
+    /// VM arrêtée : disque, UEFI et TPM.
+    Cold,
+    /// VM en marche : en plus, la mémoire et l'état des appareils (retour sans redémarrer).
+    Live,
+}
+
+/// Matériel de la VM à l'instant de l'instantané : un instantané à chaud ne se recharge que
+/// sur une machine aux appareils identiques.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotHardware {
+    pub cpus: u32,
+    pub memory_mib: u64,
+    /// Un ISO d'installation était branché.
+    pub install_iso: bool,
+    /// Le média des outils était branché (appareil USB présent dans l'état sauvegardé).
+    pub tools_media: bool,
+}
+
+/// Métadonnées d'un instantané (`meta.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Snapshot {
+    /// Identifiant court aléatoire (8 caractères hexadécimaux) ; aussi l'étiquette qcow2.
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub created_at: DateTime<Utc>,
+    pub kind: SnapshotKind,
+    /// Instantané dont l'état courant dérivait quand celui-ci a été pris.
+    #[serde(default)]
+    pub parent: Option<String>,
+    /// Étiquette de l'instantané interne dans `disk.qcow2`.
+    pub disk_snapshot: String,
+    /// La mémoire est incluse (`kind == Live`).
+    pub vm_state: bool,
+    pub ferrovisor_version: String,
+    #[serde(default)]
+    pub hardware: Option<SnapshotHardware>,
+}
+
+/// Un instantané tel que présenté à l'utilisateur.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SnapshotEntry {
+    #[serde(flatten)]
+    pub meta: Snapshot,
+    /// Taille de la mémoire enregistrée (0 à froid).
+    pub vm_state_bytes: u64,
+    /// L'instantané interne existe encore dans le disque (faux = bundle abîmé).
+    pub disk_present: bool,
+    /// État courant de la VM : c'est le dernier instantané pris ou restauré.
+    pub current: bool,
+}
+
+/// Options de restauration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RestoreOptions {
+    /// Restaure aussi `config.json` (mémoire, vCPU, etc.) ; le nom et l'identité sont gardés.
+    pub restore_config: bool,
+    /// VM arrêtée + instantané à chaud : démarre la VM et recharge la mémoire (sinon : retour
+    /// du disque seulement, Windows démarre à froid comme après une coupure de courant).
+    pub resume_memory: bool,
+}
+
+impl Default for RestoreOptions {
+    fn default() -> Self {
+        Self {
+            restore_config: false,
+            resume_memory: true,
+        }
+    }
+}
+
+/// Résultat d'une restauration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoreOutcome {
+    pub snapshot: Snapshot,
+    /// La mémoire a été rechargée : la VM tourne dans l'état exact de l'instantané.
+    pub resumed_memory: bool,
+    /// Restauration réussie, mais avec une réserve à montrer (ex. mémoire non rechargée).
+    pub warning: Option<String>,
+}
+
+/// Étapes de la transaction de restauration à froid (pour les tests d'échec).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RestoreStep {
+    Backup,
+    Efi,
+    Tpm,
+    Config,
+    Disk,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Verrou, nommage, lecture des métadonnées
+// ---------------------------------------------------------------------------------------------
+
+/// Verrou d'opération par VM (flock sur `snapshots/.lock`) : un seul instantané, restauration
+/// ou clone à la fois, y compris entre l'app et `fvctl`. Relâché à la fermeture du fichier.
+pub(crate) struct OpLock {
+    _file: File,
+}
+
+impl OpLock {
+    pub(crate) fn acquire(bundle: &VmBundle, name: &str) -> Result<Self, CoreError> {
+        let dir = bundle.snapshots_dir();
+        fs::create_dir_all(&dir)
+            .map_err(|e| io_err(format!("création de {}", dir.display()), e))?;
+        let path = dir.join(".lock");
+        let file = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(|e| io_err(format!("ouverture de {}", path.display()), e))?;
+        // SAFETY: descripteur valide pour la durée de l'appel ; flock n'a pas d'autre effet.
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if rc != 0 {
+            let e = std::io::Error::last_os_error();
+            return Err(if e.raw_os_error() == Some(libc::EWOULDBLOCK) {
+                CoreError::Busy(name.to_string())
+            } else {
+                io_err("verrou des instantanés".into(), e)
+            });
+        }
+        Ok(Self { _file: file })
+    }
+}
+
+fn io_err(context: String, source: std::io::Error) -> CoreError {
+    CoreError::Io { context, source }
+}
+
+fn validate_snapshot_name(name: &str) -> Result<String, CoreError> {
+    let n = name.trim();
+    if n.is_empty() {
+        return Err(CoreError::InvalidSnapshotName("le nom est vide".into()));
+    }
+    if n.chars().count() > MAX_NAME_CHARS {
+        return Err(CoreError::InvalidSnapshotName(format!(
+            "plus de {MAX_NAME_CHARS} caractères"
+        )));
+    }
+    if n.chars().any(char::is_control) {
+        return Err(CoreError::InvalidSnapshotName(
+            "caractères de contrôle interdits".into(),
+        ));
+    }
+    Ok(n.to_string())
+}
+
+fn new_id(bundle: &VmBundle) -> String {
+    loop {
+        let id: String = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
+        if !bundle.snapshot_dir(&id).exists()
+            && !bundle
+                .snapshots_dir()
+                .join(format!("{id}.partial"))
+                .exists()
+        {
+            return id;
+        }
+    }
+}
+
+fn read_current(bundle: &VmBundle) -> Option<String> {
+    let s = fs::read_to_string(bundle.snapshots_dir().join(CURRENT)).ok()?;
+    Some(s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn write_current(bundle: &VmBundle, id: Option<&str>) {
+    let path = bundle.snapshots_dir().join(CURRENT);
+    let r = match id {
+        Some(id) => fs::write(&path, id),
+        None => remove_any(&path),
+    };
+    if let Err(e) = r {
+        warn!(%e, "instantané courant non enregistré");
+    }
+}
+
+fn write_meta(dir: &Path, meta: &Snapshot) -> Result<(), CoreError> {
+    let path = dir.join(META);
+    let json = serde_json::to_vec_pretty(meta).map_err(|e| {
+        io_err(
+            format!("sérialisation de {}", path.display()),
+            std::io::Error::other(e),
+        )
+    })?;
+    let tmp = dir.join("meta.json.tmp");
+    fs::write(&tmp, json).map_err(|e| io_err(format!("écriture de {}", tmp.display()), e))?;
+    fs::rename(&tmp, &path).map_err(|e| io_err(format!("écriture de {}", path.display()), e))
+}
+
+/// Lit les instantanés du bundle, du plus ancien au plus récent. Les dossiers temporaires
+/// (`*.partial`, `.restore-backup`) et les métadonnées illisibles sont ignorés.
+fn read_metas(bundle: &VmBundle) -> Vec<Snapshot> {
+    let Ok(entries) = fs::read_dir(bundle.snapshots_dir()) else {
+        return Vec::new();
+    };
+    let mut v: Vec<Snapshot> = entries
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            !n.starts_with('.') && !n.ends_with(".partial")
+        })
+        .filter_map(|e| {
+            let p = e.path().join(META);
+            match fs::read(&p)
+                .map_err(|e| e.to_string())
+                .and_then(|d| serde_json::from_slice::<Snapshot>(&d).map_err(|e| e.to_string()))
+            {
+                Ok(m) => Some(m),
+                Err(err) => {
+                    warn!(path = %p.display(), %err, "instantané ignoré");
+                    None
+                }
+            }
+        })
+        .collect();
+    v.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
+    v
+}
+
+fn find<'a>(metas: &'a [Snapshot], key: &str) -> Result<&'a Snapshot, CoreError> {
+    metas
+        .iter()
+        .find(|m| m.id == key)
+        .or_else(|| metas.iter().find(|m| m.name == key))
+        .ok_or_else(|| CoreError::SnapshotNotFound(key.to_string()))
+}
+
+fn hardware_of(config: &VmConfig, tools_attached: bool) -> SnapshotHardware {
+    SnapshotHardware {
+        cpus: config.cpus,
+        memory_mib: config.memory_mib,
+        install_iso: config.install_iso.is_some(),
+        tools_media: tools_attached,
+    }
+}
+
+/// Le matériel actuel permet-il de recharger la mémoire de l'instantané ?
+fn hardware_mismatch(snap: &Snapshot, config: &VmConfig) -> Option<String> {
+    let hw = snap.hardware.as_ref()?;
+    let mut diffs = Vec::new();
+    if hw.cpus != config.cpus {
+        diffs.push(format!("vCPU : {} → {}", hw.cpus, config.cpus));
+    }
+    if hw.memory_mib != config.memory_mib {
+        diffs.push(format!(
+            "mémoire : {} → {} Mio",
+            hw.memory_mib, config.memory_mib
+        ));
+    }
+    if hw.install_iso != config.install_iso.is_some() {
+        diffs.push("ISO d'installation branché ou retiré".into());
+    }
+    (!diffs.is_empty()).then(|| {
+        format!(
+            "le matériel de la VM a changé depuis l'instantané ({})",
+            diffs.join(", ")
+        )
+    })
+}
+
+/// Copie l'état persistant hors disque (UEFI, TPM, configuration) dans `dir`.
+fn copy_state_files(bundle: &VmBundle, dir: &Path) -> Result<(), CoreError> {
+    fs::create_dir_all(dir).map_err(|e| io_err(format!("création de {}", dir.display()), e))?;
+    let efi = bundle.efi_vars_path();
+    if efi.exists() {
+        clone_file(&efi, &dir.join("efi-vars.fd"))
+            .map_err(|e| io_err(format!("copie de {}", efi.display()), e))?;
+    }
+    let tpm = bundle.tpm_dir();
+    let dst_tpm = dir.join("tpm");
+    if tpm.is_dir() {
+        clone_tree(&tpm, &dst_tpm).map_err(|e| io_err(format!("copie de {}", tpm.display()), e))?;
+    } else {
+        fs::create_dir(&dst_tpm)
+            .map_err(|e| io_err(format!("création de {}", dst_tpm.display()), e))?;
+    }
+    fs::copy(bundle.config_path(), dir.join("config.json"))
+        .map_err(|e| io_err("copie de config.json".into(), e))?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Transaction de restauration (VM arrêtée)
+// ---------------------------------------------------------------------------------------------
+
+fn move_back(from: &Path, to: &Path) -> std::io::Result<()> {
+    remove_any(to)?;
+    if from.exists() {
+        fs::rename(from, to)?;
+    }
+    Ok(())
+}
+
+/// Remet l'état d'origine à partir de la sauvegarde `backup` (EFI, TPM, configuration).
+fn rollback(bundle: &VmBundle, backup: &Path) -> Result<(), CoreError> {
+    let mut first_err = None;
+    let mut keep = |r: std::io::Result<()>, what: &str| {
+        if let Err(e) = r {
+            warn!(%e, what, "retour arrière incomplet");
+            first_err.get_or_insert(io_err(format!("retour arrière ({what})"), e));
+        }
+    };
+    keep(
+        move_back(&backup.join("efi-vars.fd"), &bundle.efi_vars_path()),
+        "variables UEFI",
+    );
+    keep(move_back(&backup.join("tpm"), &bundle.tpm_dir()), "TPM");
+    let saved_config = backup.join("config.json");
+    if saved_config.exists() {
+        keep(
+            fs::copy(&saved_config, bundle.config_path()).map(|_| ()),
+            "configuration",
+        );
+    }
+    match first_err {
+        None => {
+            let _ = fs::remove_dir_all(backup);
+            Ok(())
+        }
+        Some(e) => Err(CoreError::Unstable(format!(
+            "{e} : la sauvegarde de l'état d'origine est conservée dans {}",
+            backup.display()
+        ))),
+    }
+}
+
+/// Termine une restauration interrompue (arrêt brutal pendant la transaction) et nettoie les
+/// dossiers temporaires d'un instantané interrompu. À appeler VM arrêtée, verrou tenu.
+fn recover_interrupted(bundle: &VmBundle) -> Result<(), CoreError> {
+    let backup = bundle.snapshots_dir().join(BACKUP_DIR);
+    if backup.exists() {
+        if backup.join(COMMITTED).exists() {
+            // Le disque était déjà restauré : on garde le nouvel état.
+            let _ = fs::remove_dir_all(&backup);
+        } else {
+            warn!("restauration interrompue : retour à l'état d'origine");
+            rollback(bundle, &backup)?;
+        }
+    }
+    if let Ok(entries) = fs::read_dir(bundle.snapshots_dir()) {
+        for e in entries.flatten() {
+            if e.file_name().to_string_lossy().ends_with(".partial") {
+                let _ = remove_any(&e.path());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Restauration à froid transactionnelle : l'état actuel (UEFI, TPM, config) est mis de côté
+/// dans `snapshots/.restore-backup/` ; le disque est restauré en **dernier** ; tout échec
+/// remet l'état d'origine. `hook` est appelé avant chaque étape (tests d'échec simulé).
+pub(crate) fn restore_cold_with(
+    manager: &Manager,
+    bundle: &VmBundle,
+    meta: &Snapshot,
+    restore_config: bool,
+    hook: &dyn Fn(RestoreStep) -> Result<(), CoreError>,
+) -> Result<(), CoreError> {
+    let dir = bundle.snapshot_dir(&meta.id);
+    let snap_efi = dir.join("efi-vars.fd");
+    let snap_tpm = dir.join("tpm");
+    for (p, what) in [
+        (&snap_efi, "variables UEFI"),
+        (&snap_tpm, "état du TPM"),
+        (&dir.join("config.json"), "configuration"),
+    ] {
+        if !p.exists() {
+            return Err(CoreError::Snapshot(format!(
+                "l'instantané « {} » est incomplet ({what} manquant) : rien n'a été modifié",
+                meta.name
+            )));
+        }
+    }
+    let new_config = if restore_config {
+        let mut c = VmBundle::at(&dir).load()?;
+        let cur = bundle.load()?;
+        c.id = cur.id;
+        c.name = cur.name;
+        c.created_at = cur.created_at;
+        Some(c)
+    } else {
+        None
+    };
+
+    hook(RestoreStep::Backup)?;
+    let backup = bundle.snapshots_dir().join(BACKUP_DIR);
+    fs::create_dir(&backup).map_err(|e| io_err(format!("création de {}", backup.display()), e))?;
+    let saved = (|| -> std::io::Result<()> {
+        if bundle.efi_vars_path().exists() {
+            fs::rename(bundle.efi_vars_path(), backup.join("efi-vars.fd"))?;
+        }
+        if bundle.tpm_dir().exists() {
+            fs::rename(bundle.tpm_dir(), backup.join("tpm"))?;
+        }
+        fs::copy(bundle.config_path(), backup.join("config.json"))?;
+        Ok(())
+    })();
+    if let Err(e) = saved {
+        rollback(bundle, &backup)?;
+        return Err(io_err("sauvegarde de l'état actuel".into(), e));
+    }
+
+    let result = (|| -> Result<(), CoreError> {
+        hook(RestoreStep::Efi)?;
+        clone_file(&snap_efi, &bundle.efi_vars_path())
+            .map_err(|e| io_err("restauration des variables UEFI".into(), e))?;
+        hook(RestoreStep::Tpm)?;
+        clone_tree(&snap_tpm, &bundle.tpm_dir())
+            .map_err(|e| io_err("restauration de l'état du TPM".into(), e))?;
+        hook(RestoreStep::Config)?;
+        if let Some(c) = &new_config {
+            bundle.save(c)?;
+        }
+        // Dernière étape faillible : si elle réussit, le reste ne peut plus échouer.
+        hook(RestoreStep::Disk)?;
+        manager
+            .backend
+            .apply_disk_snapshot(bundle, &meta.disk_snapshot)?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => {
+            let _ = fs::write(backup.join(COMMITTED), "");
+            let _ = fs::remove_dir_all(&backup);
+            Ok(())
+        }
+        Err(e) => {
+            rollback(bundle, &backup)?;
+            Err(e)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// API du gestionnaire
+// ---------------------------------------------------------------------------------------------
+
+/// Reprend la VM à la sortie, même en cas d'erreur, si c'est nous qui l'avons mise en pause.
+struct PauseGuard<'a> {
+    manager: &'a Manager,
+    bundle: &'a VmBundle,
+    paused_by_us: bool,
+}
+
+impl PauseGuard<'_> {
+    fn resume(&mut self) {
+        if std::mem::take(&mut self.paused_by_us) {
+            if let Err(e) = self.manager.backend.vm_resume(self.bundle) {
+                warn!(%e, "reprise de la VM impossible");
+            }
+        }
+    }
+}
+
+impl Drop for PauseGuard<'_> {
+    fn drop(&mut self) {
+        self.resume();
+    }
+}
+
+impl Manager {
+    /// Instantanés d'une VM, du plus ancien au plus récent.
+    pub fn snapshots(&self, name: &str) -> Result<Vec<crate::SnapshotEntry>, CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        let metas = read_metas(&bundle);
+        let current = read_current(&bundle);
+        let disk = self.backend.list_disk_snapshots(&bundle);
+        if let Err(e) = &disk {
+            warn!(%e, "liste des instantanés du disque indisponible");
+        }
+        Ok(metas
+            .into_iter()
+            .map(|meta| {
+                let found = disk
+                    .as_ref()
+                    .ok()
+                    .map(|l| l.iter().find(|s| s.tag == meta.disk_snapshot));
+                crate::SnapshotEntry {
+                    // Liste du disque indisponible : on ne prétend pas qu'il manque.
+                    disk_present: found.map_or(true, |f| f.is_some()),
+                    vm_state_bytes: found.flatten().map_or(0, |s| s.vm_state_size),
+                    current: current.as_deref() == Some(meta.id.as_str()),
+                    meta,
+                }
+            })
+            .collect())
+    }
+
+    /// Prend un instantané : à froid si la VM est arrêtée, à chaud (avec la mémoire) si elle
+    /// tourne. [`CoreError::LiveUnsupported`] si un appareil empêche le chaud : voir
+    /// [`Manager::take_snapshot_after_shutdown`].
+    pub fn take_snapshot(
+        &self,
+        name: &str,
+        snap_name: &str,
+        description: &str,
+        progress: ProgressFn<'_>,
+    ) -> Result<Snapshot, CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        let snap_name = validate_snapshot_name(snap_name)?;
+        if description.chars().count() > MAX_DESCRIPTION_CHARS {
+            return Err(CoreError::Snapshot(format!(
+                "description trop longue (plus de {MAX_DESCRIPTION_CHARS} caractères)"
+            )));
+        }
+        let _lock = OpLock::acquire(&bundle, name)?;
+        if read_metas(&bundle).iter().any(|m| m.name == snap_name) {
+            return Err(CoreError::SnapshotExists(snap_name));
+        }
+        let config = bundle.load()?;
+        let meta = match self.backend.status(&bundle) {
+            VmState::Stopped => {
+                self.take_cold(&bundle, &config, &snap_name, description, progress)?
+            }
+            VmState::Running => {
+                self.take_live(&bundle, &config, &snap_name, description, progress)?
+            }
+            other => {
+                return Err(CoreError::Snapshot(format!(
+                    "la VM est dans l'état « {other} » : réessayez dans un instant"
+                )))
+            }
+        };
+        write_current(&bundle, Some(&meta.id));
+        info!(vm = name, id = %meta.id, kind = ?meta.kind, "instantané pris");
+        progress(Progress::new("Terminé", Some(1.0)));
+        Ok(meta)
+    }
+
+    fn new_meta(
+        &self,
+        bundle: &VmBundle,
+        id: String,
+        name: &str,
+        description: &str,
+        kind: SnapshotKind,
+        hardware: SnapshotHardware,
+    ) -> Snapshot {
+        Snapshot {
+            disk_snapshot: id.clone(),
+            id,
+            name: name.to_string(),
+            description: description.trim().to_string(),
+            created_at: Utc::now(),
+            kind,
+            parent: read_current(bundle).filter(|p| bundle.snapshot_dir(p).exists()),
+            vm_state: kind == SnapshotKind::Live,
+            ferrovisor_version: env!("CARGO_PKG_VERSION").to_string(),
+            hardware: Some(hardware),
+        }
+    }
+
+    /// Instantané à froid : copie UEFI/TPM/config, puis instantané qcow2, puis métadonnées.
+    fn take_cold(
+        &self,
+        bundle: &VmBundle,
+        config: &VmConfig,
+        name: &str,
+        description: &str,
+        progress: ProgressFn<'_>,
+    ) -> Result<Snapshot, CoreError> {
+        recover_interrupted(bundle)?;
+        let id = new_id(bundle);
+        let tmp = bundle.snapshots_dir().join(format!("{id}.partial"));
+        progress(Progress::new("Copie des variables UEFI et du TPM", None));
+        if let Err(e) = copy_state_files(bundle, &tmp) {
+            let _ = remove_any(&tmp);
+            return Err(e);
+        }
+        progress(Progress::new("Instantané du disque", None));
+        if let Err(e) = self.backend.create_disk_snapshot(bundle, &id) {
+            let _ = remove_any(&tmp);
+            return Err(e.into());
+        }
+        let meta = self.new_meta(
+            bundle,
+            id,
+            name,
+            description,
+            SnapshotKind::Cold,
+            hardware_of(config, config.tools_media),
+        );
+        self.finish_snapshot_dir(bundle, &tmp, &meta)?;
+        Ok(meta)
+    }
+
+    /// Écrit les métadonnées et publie le dossier ; sinon supprime aussi l'instantané du disque.
+    fn finish_snapshot_dir(
+        &self,
+        bundle: &VmBundle,
+        tmp: &Path,
+        meta: &Snapshot,
+    ) -> Result<(), CoreError> {
+        let r = write_meta(tmp, meta).and_then(|()| {
+            fs::rename(tmp, bundle.snapshot_dir(&meta.id))
+                .map_err(|e| io_err("publication de l'instantané".into(), e))
+        });
+        if let Err(e) = r {
+            let _ = remove_any(tmp);
+            self.drop_disk_snapshot(bundle, &meta.disk_snapshot);
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Supprime l'instantané interne du disque, à froid ou à chaud selon l'état de la VM.
+    fn drop_disk_snapshot(&self, bundle: &VmBundle, tag: &str) {
+        let r = if self.backend.status(bundle) == VmState::Stopped {
+            self.backend.delete_disk_snapshot(bundle, tag)
+        } else {
+            self.backend.live_snapshot_delete(bundle, tag)
+        };
+        if let Err(e) = r {
+            warn!(%e, tag, "instantané du disque non supprimé");
+        }
+    }
+
+    /// Instantané à chaud : pause, copie UEFI/TPM/config, `snapshot-save`, reprise.
+    fn take_live(
+        &self,
+        bundle: &VmBundle,
+        config: &VmConfig,
+        name: &str,
+        description: &str,
+        progress: ProgressFn<'_>,
+    ) -> Result<Snapshot, CoreError> {
+        let state = self.backend.vm_run_state(bundle)?;
+        if !matches!(state.status.as_str(), "running" | "paused") {
+            return Err(CoreError::Snapshot(format!(
+                "la VM n'est pas dans un état permettant l'instantané (« {} »)",
+                state.status
+            )));
+        }
+        let tools_attached = self.backend.tools_media_attached(bundle)?;
+        let id = new_id(bundle);
+        let tmp = bundle.snapshots_dir().join(format!("{id}.partial"));
+        progress(Progress::new("Mise en pause de la VM", None));
+        let mut guard = PauseGuard {
+            manager: self,
+            bundle,
+            paused_by_us: state.running,
+        };
+        if state.running {
+            self.backend.vm_pause(bundle)?;
+        }
+        // Les copies se font VM en pause : UEFI et TPM sont cohérents avec la mémoire.
+        progress(Progress::new("Copie des variables UEFI et du TPM", None));
+        if let Err(e) = copy_state_files(bundle, &tmp) {
+            let _ = remove_any(&tmp);
+            return Err(e);
+        }
+        let saved = self.backend.live_snapshot_save(bundle, &id, progress);
+        guard.resume();
+        match saved {
+            Ok(_) => {}
+            Err(e) => {
+                let _ = remove_any(&tmp);
+                return Err(match e {
+                    BackendError::LiveSnapshotBlocked(m) => CoreError::LiveUnsupported(format!(
+                        "l'instantané avec la mémoire est impossible sur cette VM ({m}) ; \
+                         arrêtez Windows puis prenez un instantané à froid"
+                    )),
+                    other => other.into(),
+                });
+            }
+        }
+        let meta = self.new_meta(
+            bundle,
+            id,
+            name,
+            description,
+            SnapshotKind::Live,
+            hardware_of(config, tools_attached),
+        );
+        self.finish_snapshot_dir(bundle, &tmp, &meta)?;
+        Ok(meta)
+    }
+
+    /// Repli quand le chaud est impossible : arrêt propre de l'invité, instantané à froid, puis
+    /// redémarrage si `restart`.
+    pub fn take_snapshot_after_shutdown(
+        &self,
+        name: &str,
+        snap_name: &str,
+        description: &str,
+        restart: bool,
+        progress: ProgressFn<'_>,
+    ) -> Result<Snapshot, CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        validate_snapshot_name(snap_name)?;
+        if self.backend.status(&bundle) != VmState::Stopped {
+            progress(Progress::new("Arrêt de Windows", None));
+            self.stop(name, true)?;
+        }
+        let meta = self.take_snapshot(name, snap_name, description, progress)?;
+        if restart {
+            progress(Progress::new("Redémarrage de la VM", None));
+            self.start(name)?;
+        }
+        Ok(meta)
+    }
+
+    /// Revient à un instantané (par id ou nom). VM arrêtée : restauration transactionnelle du
+    /// disque, de l'UEFI et du TPM ; pour un instantané à chaud, la mémoire est ensuite
+    /// rechargée (VM démarrée en pause puis `snapshot-load`). VM en marche : seuls les
+    /// instantanés à chaud sont possibles (retour sans redémarrer Windows).
+    pub fn restore_snapshot(
+        &self,
+        name: &str,
+        key: &str,
+        opts: RestoreOptions,
+        progress: ProgressFn<'_>,
+    ) -> Result<RestoreOutcome, CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        let _lock = OpLock::acquire(&bundle, name)?;
+        let metas = read_metas(&bundle);
+        let meta = find(&metas, key)?.clone();
+        match self.backend.status(&bundle) {
+            VmState::Stopped => {
+                recover_interrupted(&bundle)?;
+                self.restore_stopped(&bundle, &meta, opts, progress)
+            }
+            VmState::Running => {
+                if meta.kind != SnapshotKind::Live {
+                    return Err(CoreError::Snapshot(format!(
+                        "« {} » est un instantané à froid : arrêtez la VM avant de le restaurer",
+                        meta.name
+                    )));
+                }
+                if opts.restore_config {
+                    return Err(CoreError::Snapshot(
+                        "la configuration ne peut pas être restaurée VM en marche".into(),
+                    ));
+                }
+                self.restore_live_running(&bundle, &meta, progress)
+            }
+            other => Err(CoreError::Snapshot(format!(
+                "la VM est dans l'état « {other} » : réessayez dans un instant"
+            ))),
+        }
+    }
+
+    fn check_disk_snapshot(&self, bundle: &VmBundle, meta: &Snapshot) -> Result<(), CoreError> {
+        let present = self
+            .backend
+            .list_disk_snapshots(bundle)?
+            .iter()
+            .any(|s| s.tag == meta.disk_snapshot);
+        if present {
+            Ok(())
+        } else {
+            Err(CoreError::Snapshot(format!(
+                "l'instantané « {} » n'existe plus dans le disque : supprimez-le de la liste",
+                meta.name
+            )))
+        }
+    }
+
+    fn restore_stopped(
+        &self,
+        bundle: &VmBundle,
+        meta: &Snapshot,
+        opts: RestoreOptions,
+        progress: ProgressFn<'_>,
+    ) -> Result<RestoreOutcome, CoreError> {
+        self.check_disk_snapshot(bundle, meta)?;
+        progress(Progress::new(
+            "Restauration du disque, de l'UEFI et du TPM",
+            None,
+        ));
+        restore_cold_with(self, bundle, meta, opts.restore_config, &|_| Ok(()))?;
+        write_current(bundle, Some(&meta.id));
+        let mut out = RestoreOutcome {
+            snapshot: meta.clone(),
+            resumed_memory: false,
+            warning: None,
+        };
+        if meta.kind != SnapshotKind::Live || !opts.resume_memory {
+            return Ok(out);
+        }
+        // Instantané à chaud : démarrer la VM en pause, remettre les appareils comme à la
+        // sauvegarde, puis recharger la mémoire.
+        let config = bundle.load()?;
+        if let Some(why) = hardware_mismatch(meta, &config) {
+            out.warning = Some(format!(
+                "{why} : le disque est restauré, Windows démarrera à froid (mémoire non rechargée)"
+            ));
+            return Ok(out);
+        }
+        let want_tools = meta.hardware.as_ref().is_some_and(|h| h.tools_media);
+        if want_tools && !self.tools_status().tools_iso_built {
+            out.warning = Some(
+                "le média des outils de l'instantané est introuvable : disque restauré, \
+                 mémoire non rechargée (réattachez les outils)"
+                    .into(),
+            );
+            return Ok(out);
+        }
+        if config.tools_media != want_tools {
+            let mut c = config;
+            c.tools_media = want_tools;
+            bundle.save(&c)?;
+        }
+        progress(Progress::new("Démarrage de la VM en pause", None));
+        let opts_start = StartOptions {
+            paused: true,
+            ..StartOptions::default()
+        };
+        if let Err(e) = self.backend.start(bundle, &opts_start) {
+            out.warning = Some(format!(
+                "disque restauré, mais la VM n'a pas pu démarrer pour recharger la mémoire : {e}"
+            ));
+            return Ok(out);
+        }
+        match self
+            .backend
+            .live_snapshot_load(bundle, &meta.disk_snapshot, progress)
+        {
+            Ok(()) => out.resumed_memory = true,
+            Err(e) => {
+                // La VM est incohérente : on la coupe ; le disque, lui, est bien restauré.
+                let _ = self.backend.stop(bundle, false);
+                out.warning = Some(format!(
+                    "disque restauré, mais la mémoire n'a pas pu être rechargée ({e}) : \
+                     Windows démarrera à froid"
+                ));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Retour à un instantané à chaud sur une VM en marche.
+    fn restore_live_running(
+        &self,
+        bundle: &VmBundle,
+        meta: &Snapshot,
+        progress: ProgressFn<'_>,
+    ) -> Result<RestoreOutcome, CoreError> {
+        let dir = bundle.snapshot_dir(&meta.id);
+        let snap_efi = dir.join("efi-vars.fd");
+        if !snap_efi.exists() {
+            return Err(CoreError::Snapshot(format!(
+                "l'instantané « {} » est incomplet (variables UEFI manquantes)",
+                meta.name
+            )));
+        }
+        self.check_disk_snapshot(bundle, meta)?;
+        let config = bundle.load()?;
+        if let Some(why) = hardware_mismatch(meta, &config) {
+            return Err(CoreError::Snapshot(format!(
+                "{why} : arrêtez la VM et restaurez l'instantané avec sa configuration"
+            )));
+        }
+        let want_tools = meta.hardware.as_ref().is_some_and(|h| h.tools_media);
+        let have_tools = self.backend.tools_media_attached(bundle)?;
+        let tools_iso = self.tools_status();
+        if want_tools && !have_tools && !tools_iso.tools_iso_built {
+            return Err(CoreError::Snapshot(
+                "le média des outils de l'instantané est introuvable (réattachez-le d'abord)"
+                    .into(),
+            ));
+        }
+
+        progress(Progress::new("Mise en pause de la VM", None));
+        let state = self.backend.vm_run_state(bundle)?;
+        let mut guard = PauseGuard {
+            manager: self,
+            bundle,
+            paused_by_us: state.running,
+        };
+        if state.running {
+            self.backend.vm_pause(bundle)?;
+        }
+        // Mêmes appareils qu'à la sauvegarde, sinon `snapshot-load` échoue en laissant la VM
+        // dans un état incohérent.
+        if want_tools != have_tools {
+            progress(Progress::new("Réglage du média des outils", None));
+            if want_tools {
+                self.backend
+                    .hotplug_tools_media(bundle, &tools_iso.tools_iso)?;
+            } else {
+                self.backend.hotunplug_tools_media(bundle)?;
+            }
+        }
+        // Le fichier des variables UEFI reprend le contenu de l'instantané (la mémoire du
+        // flash vient du chargement) ; sauvegarde pour le retour arrière si le chargement échoue.
+        let backup = bundle.snapshots_dir().join(BACKUP_DIR);
+        let _ = remove_any(&backup);
+        fs::create_dir(&backup)
+            .map_err(|e| io_err(format!("création de {}", backup.display()), e))?;
+        let efi = bundle.efi_vars_path();
+        let saved_efi = backup.join("efi-vars.fd");
+        let prep = fs::copy(&efi, &saved_efi)
+            .map(|_| ())
+            .and_then(|()| overwrite_in_place(&snap_efi, &efi));
+        if let Err(e) = prep {
+            let _ = overwrite_in_place(&saved_efi, &efi);
+            let _ = remove_any(&backup);
+            return Err(io_err("restauration des variables UEFI".into(), e));
+        }
+        match self
+            .backend
+            .live_snapshot_load(bundle, &meta.disk_snapshot, progress)
+        {
+            Ok(()) => {
+                guard.paused_by_us = false; // le chargement a déjà repris l'exécution
+                let _ = remove_any(&backup);
+                let mut c = bundle.load()?;
+                if c.tools_media != want_tools {
+                    c.tools_media = want_tools;
+                    bundle.save(&c)?;
+                }
+                write_current(bundle, Some(&meta.id));
+                Ok(RestoreOutcome {
+                    snapshot: meta.clone(),
+                    resumed_memory: true,
+                    warning: None,
+                })
+            }
+            Err(e) => {
+                guard.paused_by_us = false;
+                let efi_back = overwrite_in_place(&saved_efi, &efi);
+                let _ = remove_any(&backup);
+                if let Err(e2) = efi_back {
+                    warn!(%e2, "variables UEFI non remises");
+                }
+                Err(CoreError::Unstable(format!(
+                    "la restauration de la mémoire a échoué ({e}) : la VM est dans un état \
+                     incohérent, forcez son arrêt (le disque et l'instantané ne sont pas touchés \
+                     tant que la VM n'a pas écrit)"
+                )))
+            }
+        }
+    }
+
+    /// Supprime un instantané (à froid ou à chaud). Place disque : qcow2 ne la rend pas
+    /// forcément tout de suite (elle est réutilisée par le disque).
+    pub fn delete_snapshot(&self, name: &str, key: &str) -> Result<(), CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        let _lock = OpLock::acquire(&bundle, name)?;
+        let metas = read_metas(&bundle);
+        let meta = find(&metas, key)?.clone();
+        let stopped = match self.backend.status(&bundle) {
+            VmState::Stopped => {
+                recover_interrupted(&bundle)?;
+                true
+            }
+            VmState::Running => false,
+            other => {
+                return Err(CoreError::Snapshot(format!(
+                    "la VM est dans l'état « {other} » : réessayez dans un instant"
+                )))
+            }
+        };
+        // Étiquette déjà absente du disque : on ne bloque pas le nettoyage de la liste.
+        let present = self
+            .backend
+            .list_disk_snapshots(&bundle)?
+            .iter()
+            .any(|s| s.tag == meta.disk_snapshot);
+        if present {
+            if stopped {
+                self.backend
+                    .delete_disk_snapshot(&bundle, &meta.disk_snapshot)?;
+            } else {
+                self.backend
+                    .live_snapshot_delete(&bundle, &meta.disk_snapshot)?;
+            }
+        }
+        fs::remove_dir_all(bundle.snapshot_dir(&meta.id))
+            .map_err(|e| io_err("suppression du dossier de l'instantané".into(), e))?;
+        // Les enfants héritent du parent de l'instantané supprimé.
+        for mut child in metas
+            .into_iter()
+            .filter(|m| m.parent.as_deref() == Some(meta.id.as_str()))
+        {
+            child.parent = meta.parent.clone();
+            if let Err(e) = write_meta(&bundle.snapshot_dir(&child.id), &child) {
+                warn!(%e, "parent non mis à jour");
+            }
+        }
+        if read_current(&bundle).as_deref() == Some(meta.id.as_str()) {
+            write_current(&bundle, meta.parent.as_deref());
+        }
+        info!(vm = name, id = %meta.id, "instantané supprimé");
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::{manager, req, FakeBackend};
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+
+    fn noop(_: Progress) {}
+
+    fn setup() -> (tempfile::TempDir, Manager, FakeBackend, VmBundle) {
+        let d = tempfile::tempdir().unwrap();
+        let (m, fake) = manager(d.path());
+        let info = m.create(req("w")).unwrap();
+        let b = VmBundle::at(&info.path);
+        (d, m, fake, b)
+    }
+
+    fn read(p: PathBuf) -> String {
+        fs::read_to_string(p).unwrap()
+    }
+
+    /// Instantané à froid d'une VM dont l'état est « v1 », puis état modifié en « v2 ».
+    fn cold_v1_then_v2(m: &Manager, fake: &FakeBackend, b: &VmBundle) -> Snapshot {
+        fake.set_state(b, "v1");
+        let s = m.take_snapshot("w", "avant", "d", &noop).unwrap();
+        fake.set_state(b, "v2");
+        s
+    }
+
+    fn state(b: &VmBundle) -> [String; 3] {
+        [
+            read(b.disk_path()),
+            read(b.efi_vars_path()),
+            read(b.tpm_dir().join("state")),
+        ]
+    }
+
+    #[test]
+    fn metadonnees_et_nommage() {
+        let (_d, m, fake, b) = setup();
+        fake.set_state(&b, "v1");
+        let s = m
+            .take_snapshot("w", "  Avant mise à jour  ", "essai", &noop)
+            .unwrap();
+        assert_eq!(s.name, "Avant mise à jour");
+        assert_eq!((s.kind, s.vm_state), (SnapshotKind::Cold, false));
+        assert_eq!(s.id.len(), 8);
+        assert!(s.id.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(s.disk_snapshot, s.id);
+        assert_eq!(s.parent, None);
+        assert_eq!(s.hardware.as_ref().unwrap().memory_mib, 512);
+        // Contenu du dossier.
+        let dir = b.snapshot_dir(&s.id);
+        assert_eq!(read(dir.join("efi-vars.fd")), "v1");
+        assert_eq!(read(dir.join("tpm/state")), "v1");
+        assert!(dir.join("config.json").is_file() && dir.join("meta.json").is_file());
+        // JSON : champs attendus.
+        let j: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.join("meta.json")).unwrap()).unwrap();
+        for k in [
+            "id",
+            "name",
+            "description",
+            "created_at",
+            "kind",
+            "parent",
+            "disk_snapshot",
+            "vm_state",
+            "ferrovisor_version",
+        ] {
+            assert!(j.get(k).is_some(), "champ {k}");
+        }
+        assert_eq!(j["kind"], "cold");
+
+        // Le second instantané descend du premier ; noms uniques.
+        let s2 = m.take_snapshot("w", "deuxième", "", &noop).unwrap();
+        assert_eq!(s2.parent.as_deref(), Some(s.id.as_str()));
+        assert!(matches!(
+            m.take_snapshot("w", "Avant mise à jour", "", &noop),
+            Err(CoreError::SnapshotExists(_))
+        ));
+        for bad in ["", "   ", "a\nb"] {
+            assert!(matches!(
+                m.take_snapshot("w", bad, "", &noop),
+                Err(CoreError::InvalidSnapshotName(_))
+            ));
+        }
+        assert!(matches!(
+            m.take_snapshot("w", &"x".repeat(101), "", &noop),
+            Err(CoreError::InvalidSnapshotName(_))
+        ));
+        let l = m.snapshots("w").unwrap();
+        assert_eq!(l.len(), 2);
+        assert!(l.iter().all(|e| e.disk_present));
+        assert_eq!(l.iter().filter(|e| e.current).count(), 1);
+        assert!(l[1].current);
+        // Un échec de nommage n'a rien laissé (ni dossier, ni instantané disque).
+        assert_eq!(fake.disk_tags(&b).len(), 2);
+        assert!(m.snapshots("zz").is_err());
+        // Un méta illisible est ignoré.
+        fs::create_dir_all(b.snapshot_dir("zzzzzzzz")).unwrap();
+        fs::write(b.snapshot_dir("zzzzzzzz").join("meta.json"), "{").unwrap();
+        assert_eq!(m.snapshots("w").unwrap().len(), 2);
+    }
+
+    #[test]
+    fn choix_froid_ou_chaud_selon_l_etat() {
+        let (_d, m, fake, b) = setup();
+        let cold = m.take_snapshot("w", "froid", "", &noop).unwrap();
+        assert_eq!(cold.kind, SnapshotKind::Cold);
+        assert!(!fake.log().iter().any(|l| l == "live_save"));
+
+        m.start("w").unwrap();
+        let hot = m.take_snapshot("w", "chaud", "", &noop).unwrap();
+        assert_eq!((hot.kind, hot.vm_state), (SnapshotKind::Live, true));
+        // pause → sauvegarde → reprise ; la VM tourne toujours.
+        let log = fake.log();
+        let pos = |s: &str| log.iter().position(|l| l == s).unwrap();
+        assert!(pos("pause") < pos("live_save") && pos("live_save") < pos("resume"));
+        assert!(!fake.is_paused());
+        assert!(m
+            .snapshots("w")
+            .unwrap()
+            .iter()
+            .any(|e| e.meta.id == hot.id && e.vm_state_bytes > 0));
+        // Les fichiers d'état ont été copiés.
+        assert!(b.snapshot_dir(&hot.id).join("tpm/state").is_file());
+        // Un instantané à chaud sur une VM déjà en pause la laisse en pause.
+        fake.set_paused(true);
+        m.take_snapshot("w", "chaud2", "", &noop).unwrap();
+        assert!(fake.is_paused());
+    }
+
+    #[test]
+    fn chaud_impossible_laisse_la_vm_intacte_et_propose_le_repli() {
+        let (_d, m, fake, b) = setup();
+        m.start("w").unwrap();
+        fake.fail("live_save_blocked");
+        let e = m.take_snapshot("w", "x", "", &noop).unwrap_err();
+        assert!(
+            matches!(e, CoreError::LiveUnsupported(ref s) if s.contains("arrêtez Windows")),
+            "{e}"
+        );
+        assert!(!fake.is_paused(), "VM reprise");
+        assert!(fs::read_dir(b.snapshots_dir())
+            .unwrap()
+            .flatten()
+            .all(|e| e.file_name().to_string_lossy().starts_with('.')));
+        // Échec ordinaire de l'enregistrement : même nettoyage.
+        fake.clear_failures();
+        fake.fail("live_save");
+        assert!(matches!(
+            m.take_snapshot("w", "x", "", &noop),
+            Err(CoreError::Backend(_))
+        ));
+        assert!(!fake.is_paused());
+        assert!(m.snapshots("w").unwrap().is_empty());
+
+        // Repli : arrêt propre, instantané à froid, redémarrage.
+        fake.clear_failures();
+        let s = m
+            .take_snapshot_after_shutdown("w", "repli", "", true, &noop)
+            .unwrap();
+        assert_eq!(s.kind, SnapshotKind::Cold);
+        assert_eq!(m.status("w").unwrap(), VmState::Running, "redémarrée");
+        let log = fake.log();
+        let pos = |s: &str| log.iter().rposition(|l| l == s).unwrap();
+        assert!(pos("stop") < pos("create_disk") && pos("create_disk") < pos("start"));
+        m.take_snapshot_after_shutdown("w", "repli2", "", false, &noop)
+            .unwrap();
+        assert_eq!(m.status("w").unwrap(), VmState::Stopped);
+    }
+
+    #[test]
+    fn restauration_a_froid_rend_disque_uefi_et_tpm() {
+        let (_d, m, fake, b) = setup();
+        let s = cold_v1_then_v2(&m, &fake, &b);
+        assert_eq!(state(&b), ["v2", "v2", "v2"]);
+        let out = m
+            .restore_snapshot("w", &s.name, RestoreOptions::default(), &noop)
+            .unwrap();
+        assert!(!out.resumed_memory && out.warning.is_none());
+        assert_eq!(state(&b), ["v1", "v1", "v1"]);
+        assert!(!b.snapshots_dir().join(BACKUP_DIR).exists());
+        assert!(m.snapshots("w").unwrap()[0].current);
+        // Par identifiant aussi.
+        fake.set_state(&b, "v3");
+        m.restore_snapshot("w", &s.id, RestoreOptions::default(), &noop)
+            .unwrap();
+        assert_eq!(state(&b), ["v1", "v1", "v1"]);
+        assert!(matches!(
+            m.restore_snapshot("w", "inconnu", RestoreOptions::default(), &noop),
+            Err(CoreError::SnapshotNotFound(_))
+        ));
+    }
+
+    #[test]
+    fn restauration_de_la_configuration_garde_nom_et_identite() {
+        let (_d, m, fake, b) = setup();
+        let s = cold_v1_then_v2(&m, &fake, &b);
+        let before = b.load().unwrap();
+        let mut c = before.clone();
+        c.cpus = 1;
+        c.memory_mib = 256;
+        b.save(&c).unwrap();
+        m.restore_snapshot("w", &s.id, RestoreOptions::default(), &noop)
+            .unwrap();
+        assert_eq!(
+            b.load().unwrap().memory_mib,
+            256,
+            "config gardée par défaut"
+        );
+        m.restore_snapshot(
+            "w",
+            &s.id,
+            RestoreOptions {
+                restore_config: true,
+                resume_memory: true,
+            },
+            &noop,
+        )
+        .unwrap();
+        let after = b.load().unwrap();
+        assert_eq!(after.memory_mib, 512);
+        assert_eq!((after.id, after.name), (before.id, before.name));
+    }
+
+    #[test]
+    fn echec_simule_a_chaque_etape_laisse_l_etat_d_origine() {
+        for step in [
+            RestoreStep::Backup,
+            RestoreStep::Efi,
+            RestoreStep::Tpm,
+            RestoreStep::Config,
+            RestoreStep::Disk,
+        ] {
+            let (_d, m, fake, b) = setup();
+            let s = cold_v1_then_v2(&m, &fake, &b);
+            let mut c = b.load().unwrap();
+            c.cpus = 1;
+            b.save(&c).unwrap();
+            let config_before = fs::read(b.config_path()).unwrap();
+            let meta = read_metas(&b).remove(0);
+            let r = restore_cold_with(&m, &b, &meta, true, &|st| {
+                if st == step {
+                    Err(CoreError::Snapshot(format!("échec simulé à {st:?}")))
+                } else {
+                    Ok(())
+                }
+            });
+            assert!(r.is_err(), "{step:?}");
+            assert_eq!(
+                state(&b),
+                ["v2", "v2", "v2"],
+                "état intact après échec à {step:?}"
+            );
+            assert_eq!(
+                fs::read(b.config_path()).unwrap(),
+                config_before,
+                "{step:?}"
+            );
+            assert!(!b.snapshots_dir().join(BACKUP_DIR).exists(), "{step:?}");
+            assert!(!b.efi_vars_path().with_extension("fd.tmp").exists());
+            // L'instantané reste utilisable après l'échec.
+            m.restore_snapshot("w", &s.id, RestoreOptions::default(), &noop)
+                .unwrap();
+            assert_eq!(state(&b), ["v1", "v1", "v1"]);
+        }
+    }
+
+    #[test]
+    fn echec_reel_du_disque_et_instantane_incomplet() {
+        let (_d, m, fake, b) = setup();
+        let s = cold_v1_then_v2(&m, &fake, &b);
+        fake.fail("apply");
+        let e = m
+            .restore_snapshot("w", &s.id, RestoreOptions::default(), &noop)
+            .unwrap_err();
+        assert!(matches!(e, CoreError::Backend(_)));
+        assert_eq!(state(&b), ["v2", "v2", "v2"]);
+        assert!(!b.snapshots_dir().join(BACKUP_DIR).exists());
+        fake.clear_failures();
+        // Dossier d'instantané abîmé : refus avant toute modification.
+        fs::remove_dir_all(b.snapshot_dir(&s.id).join("tpm")).unwrap();
+        let e = m
+            .restore_snapshot("w", &s.id, RestoreOptions::default(), &noop)
+            .unwrap_err();
+        assert!(
+            matches!(e, CoreError::Snapshot(ref t) if t.contains("incomplet")),
+            "{e}"
+        );
+        assert_eq!(state(&b), ["v2", "v2", "v2"]);
+        // Instantané disque disparu : refus clair, la liste le signale.
+        fake.forget_disk_tags(&b);
+        assert!(matches!(
+            m.restore_snapshot("w", &s.id, RestoreOptions::default(), &noop),
+            Err(CoreError::Snapshot(ref t)) if t.contains("n'existe plus")
+        ));
+        assert!(!m.snapshots("w").unwrap()[0].disk_present);
+        // … mais on peut toujours le retirer de la liste.
+        m.delete_snapshot("w", &s.id).unwrap();
+        assert!(m.snapshots("w").unwrap().is_empty());
+    }
+
+    #[test]
+    fn restauration_interrompue_reprise_au_prochain_appel() {
+        let (_d, m, fake, b) = setup();
+        let s = cold_v1_then_v2(&m, &fake, &b);
+        // Arrêt brutal après la mise de côté et la pose de l'UEFI : pas de marqueur « committed ».
+        let backup = b.snapshots_dir().join(BACKUP_DIR);
+        fs::create_dir_all(&backup).unwrap();
+        fs::rename(b.efi_vars_path(), backup.join("efi-vars.fd")).unwrap();
+        fs::rename(b.tpm_dir(), backup.join("tpm")).unwrap();
+        fs::copy(b.config_path(), backup.join("config.json")).unwrap();
+        fs::write(b.efi_vars_path(), "à moitié restauré").unwrap();
+        fs::create_dir_all(b.snapshots_dir().join("abc.partial")).unwrap();
+        m.delete_snapshot("w", "inexistant").unwrap_err();
+        // L'appel précédent échoue sur le nom mais la récupération n'a lieu que pour une vraie opération.
+        m.take_snapshot("w", "suite", "", &noop).unwrap();
+        assert_eq!(state(&b), ["v2", "v2", "v2"]);
+        assert!(!backup.exists() && !b.snapshots_dir().join("abc.partial").exists());
+        // Avec le marqueur, le nouvel état est gardé.
+        fs::create_dir_all(&backup).unwrap();
+        fs::write(backup.join(COMMITTED), "").unwrap();
+        fs::write(backup.join("efi-vars.fd"), "vieux").unwrap();
+        m.restore_snapshot("w", &s.id, RestoreOptions::default(), &noop)
+            .unwrap();
+        assert_eq!(state(&b), ["v1", "v1", "v1"]);
+    }
+
+    #[test]
+    fn restauration_refusee_vm_en_marche_pour_un_instantane_a_froid() {
+        let (_d, m, fake, b) = setup();
+        let s = cold_v1_then_v2(&m, &fake, &b);
+        m.start("w").unwrap();
+        let e = m
+            .restore_snapshot("w", &s.id, RestoreOptions::default(), &noop)
+            .unwrap_err();
+        assert!(
+            matches!(e, CoreError::Snapshot(ref t) if t.contains("arrêtez la VM")),
+            "{e}"
+        );
+        assert_eq!(state(&b), ["v2", "v2", "v2"]);
+    }
+
+    #[test]
+    fn restauration_a_chaud_vm_en_marche() {
+        let (_d, m, fake, b) = setup();
+        m.start("w").unwrap();
+        fake.set_state(&b, "v1");
+        let s = m.take_snapshot("w", "chaud", "", &noop).unwrap();
+        fake.set_state(&b, "v2");
+        fake.clear_log();
+        let out = m
+            .restore_snapshot("w", &s.id, RestoreOptions::default(), &noop)
+            .unwrap();
+        assert!(out.resumed_memory);
+        let log = fake.log();
+        let pos = |s: &str| log.iter().position(|l| l == s).unwrap();
+        assert!(pos("pause") < pos("live_load"));
+        // Disque et UEFI : revenus ; VM en marche, non en pause.
+        assert_eq!(read(b.disk_path()), "v1");
+        assert_eq!(read(b.efi_vars_path()), "v1");
+        assert!(!fake.is_paused());
+        assert!(!b.snapshots_dir().join(BACKUP_DIR).exists());
+        assert!(m.snapshots("w").unwrap()[0].current);
+        // Config non restaurable à chaud.
+        assert!(m
+            .restore_snapshot(
+                "w",
+                &s.id,
+                RestoreOptions {
+                    restore_config: true,
+                    resume_memory: true
+                },
+                &noop
+            )
+            .is_err());
+    }
+
+    #[test]
+    fn restauration_a_chaud_echec_de_chargement_rend_l_uefi_et_signale() {
+        let (_d, m, fake, b) = setup();
+        m.start("w").unwrap();
+        fake.set_state(&b, "v1");
+        let s = m.take_snapshot("w", "chaud", "", &noop).unwrap();
+        fake.set_state(&b, "v2");
+        fake.fail("live_load");
+        let e = m
+            .restore_snapshot("w", &s.id, RestoreOptions::default(), &noop)
+            .unwrap_err();
+        assert!(
+            matches!(e, CoreError::Unstable(ref t) if t.contains("forcez son arrêt")),
+            "{e}"
+        );
+        assert_eq!(read(b.efi_vars_path()), "v2", "UEFI remis comme avant");
+        assert!(!b.snapshots_dir().join(BACKUP_DIR).exists());
+    }
+
+    #[test]
+    fn restauration_a_chaud_aligne_le_media_des_outils_et_refuse_un_materiel_different() {
+        let (_d, m, fake, b) = setup();
+        m.start("w").unwrap();
+        fake.set_tools_attached(true);
+        let s = m.take_snapshot("w", "avec outils", "", &noop).unwrap();
+        assert!(s.hardware.as_ref().unwrap().tools_media);
+        // Outils débranchés depuis : l'ISO n'existe pas → refus avant tout changement.
+        fake.set_tools_attached(false);
+        fake.clear_log();
+        let e = m
+            .restore_snapshot("w", &s.id, RestoreOptions::default(), &noop)
+            .unwrap_err();
+        assert!(
+            matches!(e, CoreError::Snapshot(ref t) if t.contains("média des outils")),
+            "{e}"
+        );
+        assert!(!fake.log().iter().any(|l| l == "live_load" || l == "pause"));
+        // Instantané sans outils, outils branchés maintenant → débranchement avant chargement.
+        fake.set_tools_attached(false);
+        let s2 = m.take_snapshot("w", "sans outils", "", &noop).unwrap();
+        fake.set_tools_attached(true);
+        fake.clear_log();
+        m.restore_snapshot("w", &s2.id, RestoreOptions::default(), &noop)
+            .unwrap();
+        let log = fake.log();
+        let pos = |s: &str| log.iter().position(|l| l == s).unwrap();
+        assert!(pos("unplug") < pos("live_load"));
+        // Matériel différent (mémoire) : refus clair.
+        let mut c = b.load().unwrap();
+        c.memory_mib = 1024;
+        b.save(&c).unwrap();
+        let e = m
+            .restore_snapshot("w", &s2.id, RestoreOptions::default(), &noop)
+            .unwrap_err();
+        assert!(
+            matches!(e, CoreError::Snapshot(ref t) if t.contains("matériel")),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn instantane_a_chaud_restaure_vm_arretee_recharge_la_memoire() {
+        let (_d, m, fake, b) = setup();
+        m.start("w").unwrap();
+        fake.set_state(&b, "v1");
+        let s = m.take_snapshot("w", "chaud", "", &noop).unwrap();
+        m.stop("w", true).unwrap();
+        fake.set_state(&b, "v2");
+        fake.clear_log();
+        let out = m
+            .restore_snapshot("w", &s.id, RestoreOptions::default(), &noop)
+            .unwrap();
+        assert!(out.resumed_memory && out.warning.is_none());
+        assert_eq!(state(&b), ["v1", "v1", "v1"]);
+        assert_eq!(fake.last_start_paused(), Some(true));
+        assert_eq!(m.status("w").unwrap(), VmState::Running);
+        // Sans rechargement demandé : disque seul, VM arrêtée.
+        m.stop("w", true).unwrap();
+        let out = m
+            .restore_snapshot(
+                "w",
+                &s.id,
+                RestoreOptions {
+                    restore_config: false,
+                    resume_memory: false,
+                },
+                &noop,
+            )
+            .unwrap();
+        assert!(!out.resumed_memory);
+        assert_eq!(m.status("w").unwrap(), VmState::Stopped);
+        // Échec du chargement : restauration du disque conservée, VM coupée, avertissement.
+        fake.fail("live_load");
+        let out = m
+            .restore_snapshot("w", &s.id, RestoreOptions::default(), &noop)
+            .unwrap();
+        assert!(
+            !out.resumed_memory
+                && out
+                    .warning
+                    .as_deref()
+                    .is_some_and(|w| w.contains("démarrera à froid"))
+        );
+        assert_eq!(m.status("w").unwrap(), VmState::Stopped);
+        assert_eq!(state(&b), ["v1", "v1", "v1"]);
+        // Matériel différent : disque seulement, avec avertissement.
+        fake.clear_failures();
+        let mut c = b.load().unwrap();
+        c.cpus = 1;
+        b.save(&c).unwrap();
+        let out = m
+            .restore_snapshot("w", &s.id, RestoreOptions::default(), &noop)
+            .unwrap();
+        assert!(
+            !out.resumed_memory
+                && out
+                    .warning
+                    .as_deref()
+                    .is_some_and(|w| w.contains("matériel"))
+        );
+    }
+
+    #[test]
+    fn suppression_a_froid_et_a_chaud_avec_reparentage() {
+        let (_d, m, fake, b) = setup();
+        let a = m.take_snapshot("w", "a", "", &noop).unwrap();
+        let bb = m.take_snapshot("w", "b", "", &noop).unwrap();
+        let c = m.take_snapshot("w", "c", "", &noop).unwrap();
+        assert_eq!(c.parent.as_deref(), Some(bb.id.as_str()));
+        m.delete_snapshot("w", "b").unwrap();
+        assert!(!b.snapshot_dir(&bb.id).exists());
+        assert!(!fake.disk_tags(&b).contains(&bb.id));
+        let l = m.snapshots("w").unwrap();
+        assert_eq!(l.len(), 2);
+        assert_eq!(
+            l[1].meta.parent.as_deref(),
+            Some(a.id.as_str()),
+            "reparenté"
+        );
+        // Suppression de l'instantané courant : le courant devient son parent.
+        m.delete_snapshot("w", &c.id).unwrap();
+        assert!(m.snapshots("w").unwrap()[0].current);
+        // VM en marche : suppression par QMP.
+        m.start("w").unwrap();
+        fake.clear_log();
+        m.delete_snapshot("w", "a").unwrap();
+        assert!(fake.log().iter().any(|l| l == "live_delete"));
+        assert!(m.snapshots("w").unwrap().is_empty());
+        assert!(matches!(
+            m.delete_snapshot("w", "a"),
+            Err(CoreError::SnapshotNotFound(_))
+        ));
+    }
+
+    #[test]
+    fn operations_exclusives_par_vm() {
+        let (_d, m, _fake, b) = setup();
+        let lock = OpLock::acquire(&b, "w").unwrap();
+        assert!(matches!(
+            m.take_snapshot("w", "x", "", &noop),
+            Err(CoreError::Busy(_))
+        ));
+        assert!(matches!(
+            m.delete_snapshot("w", "x"),
+            Err(CoreError::Busy(_))
+        ));
+        drop(lock);
+        m.take_snapshot("w", "x", "", &noop).unwrap();
+    }
+
+    #[test]
+    fn progression_signalee() {
+        let (_d, m, _fake, _b) = setup();
+        let seen = Mutex::new(Vec::new());
+        m.take_snapshot("w", "x", "", &|p| seen.lock().unwrap().push(p.phase))
+            .unwrap();
+        let v = seen.into_inner().unwrap();
+        assert!(v.iter().any(|p| p.contains("disque")) && v.last().unwrap() == "Terminé");
+    }
+}

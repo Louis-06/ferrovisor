@@ -21,6 +21,11 @@ final class AppModel {
     /// Confirmation de suppression (état porté par le modèle faute de @State, voir FerrovisorApp).
     var confirmingDelete = false
     let draft = NewVMDraft()
+    /// État de la fenêtre « Instantanés » et de la feuille « Cloner… ».
+    let snapshotUI = SnapshotUI()
+    let cloneUI = CloneUI()
+    /// Avancement (0 à 1) de l'opération en cours, par VM ; absent = indéterminé.
+    var progress: [String: Double] = [:]
 
     /// Liens avec l'agent invité, par nom de VM en marche.
     var agents: [String: AgentModel] = [:]
@@ -162,7 +167,7 @@ final class AppModel {
         agents[name]?.shutdown(reboot: true)
     }
 
-    private func run(_ name: String, _ label: String, _ work: () async throws -> Void) async {
+    func run(_ name: String, _ label: String, _ work: () async throws -> Void) async {
         pending[name] = label
         defer { pending[name] = nil }
         do {

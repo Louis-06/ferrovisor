@@ -1,6 +1,17 @@
 //! Façade haut niveau : créer, lister, démarrer, arrêter, supprimer des VM.
 
 pub mod agent;
+mod clone;
+mod fsutil;
+mod snapshot;
+#[cfg(test)]
+mod testutil;
+
+pub use clone::CloneOptions;
+pub use fv_backend::{Progress, ProgressFn};
+pub use snapshot::{
+    RestoreOptions, RestoreOutcome, Snapshot, SnapshotEntry, SnapshotHardware, SnapshotKind,
+};
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -31,6 +42,24 @@ pub enum CoreError {
     AlreadyExists(String),
     #[error("la VM « {0} » est en cours d'exécution ; arrêtez-la d'abord")]
     Running(String),
+    #[error("instantané « {0} » introuvable")]
+    SnapshotNotFound(String),
+    #[error("un instantané nommé « {0} » existe déjà")]
+    SnapshotExists(String),
+    #[error("nom d'instantané invalide : {0}")]
+    InvalidSnapshotName(String),
+    /// Refus ou échec propre : l'état de la VM est resté intact.
+    #[error("{0}")]
+    Snapshot(String),
+    /// L'instantané à chaud est impossible avec cette VM (appareil non migrable) : proposer
+    /// « Arrêter Windows et prendre l'instantané ».
+    #[error("{0}")]
+    LiveUnsupported(String),
+    /// Une restauration à chaud a échoué : la VM est dans un état incohérent, à arrêter.
+    #[error("{0}")]
+    Unstable(String),
+    #[error("une opération d'instantané est déjà en cours sur la VM « {0} »")]
+    Busy(String),
     #[error("image ISO invalide ({path}) : {reason}")]
     InvalidIso { path: PathBuf, reason: String },
     #[error("{context} : {source}")]

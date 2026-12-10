@@ -63,6 +63,14 @@ impl VmBundle {
     pub fn tpm_dir(&self) -> PathBuf {
         self.root.join("tpm")
     }
+    /// Instantanés de la VM : un sous-dossier par instantané (`meta.json`, `efi-vars.fd`,
+    /// `tpm/`, `config.json`). L'état du disque est dans `disk.qcow2` (instantanés internes).
+    pub fn snapshots_dir(&self) -> PathBuf {
+        self.root.join("snapshots")
+    }
+    pub fn snapshot_dir(&self, id: &str) -> PathBuf {
+        self.snapshots_dir().join(id)
+    }
     pub fn run_dir(&self) -> PathBuf {
         self.root.join("run")
     }
@@ -196,6 +204,10 @@ mod tests {
         assert_eq!(b.root(), Path::new("/r/win 11.fvm"));
         assert_eq!(b.disk_path(), Path::new("/r/win 11.fvm/disk.qcow2"));
         assert_eq!(b.efi_vars_path(), Path::new("/r/win 11.fvm/efi-vars.fd"));
+        assert_eq!(
+            b.snapshot_dir("ab12cd34"),
+            Path::new("/r/win 11.fvm/snapshots/ab12cd34")
+        );
         assert_eq!(b.qmp_socket(), Path::new("/r/win 11.fvm/run/qmp.sock"));
         assert_eq!(b.tpm_socket(), Path::new("/r/win 11.fvm/run/tpm.sock"));
         assert_eq!(b.vnc_socket(), Path::new("/r/win 11.fvm/run/vnc.sock"));

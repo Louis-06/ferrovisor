@@ -25,6 +25,13 @@ struct FerrovisorApp: App {
             }
         }
         .defaultSize(width: 1024, height: 768)
+
+        WindowGroup("Instantanés", id: "snapshots", for: String.self) { name in
+            if let vm = name.wrappedValue {
+                SnapshotsWindow(name: vm).environment(model)
+            }
+        }
+        .defaultSize(width: 680, height: 460)
     }
 }
 
@@ -32,6 +39,15 @@ struct FerrovisorApp: App {
 struct MachineCommands: Commands {
     let model: AppModel
     @FocusedValue(\.vmName) private var vmName
+    @Environment(\.openWindow) private var openWindow
+
+    /// VM visée par les commandes d'instantané : celle de l'écran actif, sinon la sélection.
+    private var targetVM: String? { vmName ?? model.selection }
+
+    private var canSnapshot: Bool {
+        guard let n = targetVM, let vm = model.vms.first(where: { $0.name == n }) else { return false }
+        return (vm.state == .running || vm.state == .stopped) && model.pending[n] == nil
+    }
 
     private var running: Bool {
         vmName.flatMap { n in model.vms.first { $0.name == n } }?.state == .running
@@ -51,6 +67,19 @@ struct MachineCommands: Commands {
                 if let n = vmName { model.rebootWindows(n) }
             }
             .disabled(!running || !agentConnected)
+            Divider()
+            Button("Prendre un instantané…") {
+                if let n = targetVM {
+                    model.snapshotUI.startTake(n)
+                    openWindow(id: "snapshots", value: n)
+                }
+            }
+            .keyboardShortcut("s", modifiers: [.option, .command])
+            .disabled(!canSnapshot)
+            Button("Instantanés…") {
+                if let n = targetVM { openWindow(id: "snapshots", value: n) }
+            }
+            .disabled(targetVM == nil)
         }
     }
 }

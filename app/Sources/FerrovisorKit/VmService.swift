@@ -84,6 +84,67 @@ public final class VmService: Sendable {
         try await Task.detached { [manager] in try manager.deleteVm(name: name) }.value
     }
 
+    // MARK: Instantanés et clones
+
+    public func listSnapshots(_ name: String) async throws -> [SnapshotInfo] {
+        try await Task.detached { [manager] in try manager.listSnapshots(name: name) }.value
+    }
+
+    /// Prend un instantané (à froid ou, VM en marche, avec la mémoire). Bloquant côté Rust.
+    /// Lève `FvError.LiveSnapshotUnsupported` si le chaud est impossible.
+    public func takeSnapshot(
+        _ name: String, snapshotName: String, description: String, progress: @escaping ProgressHandler
+    ) async throws -> SnapshotInfo {
+        let bridge = ProgressBridge(progress)
+        return try await Task.detached { [manager] in
+            try manager.takeSnapshot(
+                name: name, snapshotName: snapshotName, description: description, listener: bridge)
+        }.value
+    }
+
+    /// Repli : arrêt propre de Windows, instantané à froid, redémarrage optionnel.
+    public func takeSnapshotAfterShutdown(
+        _ name: String, snapshotName: String, description: String, restart: Bool,
+        progress: @escaping ProgressHandler
+    ) async throws -> SnapshotInfo {
+        let bridge = ProgressBridge(progress)
+        return try await Task.detached { [manager] in
+            try manager.takeSnapshotAfterShutdown(
+                name: name, snapshotName: snapshotName, description: description, restart: restart,
+                listener: bridge)
+        }.value
+    }
+
+    public func restoreSnapshot(
+        _ name: String, snapshot: String, restoreConfig: Bool = false, resumeMemory: Bool = true,
+        progress: @escaping ProgressHandler
+    ) async throws -> RestoreResult {
+        let bridge = ProgressBridge(progress)
+        return try await Task.detached { [manager] in
+            try manager.restoreSnapshot(
+                name: name, snapshot: snapshot, restoreConfig: restoreConfig, resumeMemory: resumeMemory,
+                listener: bridge)
+        }.value
+    }
+
+    public func deleteSnapshot(_ name: String, snapshot: String) async throws {
+        try await Task.detached { [manager] in try manager.deleteSnapshot(name: name, snapshot: snapshot) }
+            .value
+    }
+
+    /// Clone une VM arrêtée (copie instantanée APFS).
+    public func cloneVM(
+        _ name: String, newName: String, keepSnapshots: Bool, freshTpm: Bool,
+        progress: @escaping ProgressHandler
+    ) async throws -> VmInfo {
+        let bridge = ProgressBridge(progress)
+        return try await Task.detached { [manager] in
+            try manager.cloneVm(
+                name: name, newName: newName, keepSnapshots: keepSnapshots, freshTpm: freshTpm,
+                listener: bridge)
+        }.value
+    }
+
     public func doctor() async -> [ToolCheck] {
         await Task.detached { [manager] in manager.doctor() }.value
     }
@@ -96,11 +157,23 @@ public final class VmService: Sendable {
     }
 }
 
+/// Rappel de progression : phase (français) et avancement de 0 à 1 (`nil` : indéterminé).
+/// Appelé depuis un fil d'arrière-plan.
+public typealias ProgressHandler = @Sendable (String, Double?) -> Void
+
+/// Relaie les rappels UniFFI (fil d'arrière-plan) vers une fermeture.
+private final class ProgressBridge: ProgressListener, @unchecked Sendable {
+    let handler: ProgressHandler
+    init(_ handler: @escaping ProgressHandler) { self.handler = handler }
+    func onProgress(phase: String, fraction: Double?) { handler(phase, fraction) }
+}
+
 /// Message d'erreur lisible (en français) pour l'interface.
 public func message(for error: Error) -> String {
     if let e = error as? FvError {
         switch e {
-        case .InvalidConfig(let message), .Backend(let message), .Io(let message):
+        case .InvalidConfig(let message), .Backend(let message), .Io(let message),
+            .LiveSnapshotUnsupported(let message), .VmUnstable(let message), .Busy(let message):
             return message
         case .NotFound(let name):
             return "VM « \(name) » introuvable."

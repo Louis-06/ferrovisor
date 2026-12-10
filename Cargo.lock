@@ -459,13 +459,17 @@ dependencies = [
 name = "fv-core"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "fv-agent-proto",
  "fv-backend",
  "fv-config",
+ "libc",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -495,6 +499,7 @@ dependencies = [
 name = "fvctl"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "clap",
  "fv-agent-proto",
  "fv-backend",

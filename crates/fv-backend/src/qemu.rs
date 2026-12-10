@@ -13,8 +13,8 @@ use crate::process::{pid_alive, read_pid, signal, spawn_detached, tail, wait_gon
 use crate::sharing::{self, SambaTools, ShareLaunch, ShareLayout};
 use crate::tools::{ResolvedTools, Tools};
 use crate::{
-    qmp::QmpClient, qmp_execute, qmp_execute_with, Backend, BackendError, RunningVm, StartOptions,
-    VmState,
+    qmp::QmpClient, qmp_execute, qmp_execute_with, Backend, BackendError, DiskSnapshot, ProgressFn,
+    RunState, RunningVm, StartOptions, VmState,
 };
 
 /// Longueur maximale d'un chemin de socket Unix sur macOS (sun_path = 104 octets, NUL inclus).
@@ -27,6 +27,13 @@ const ORPHAN_SWTPM_MIN_AGE: Duration = Duration::from_secs(30);
 const TOOLS_NODE: &str = "fvtools";
 const TOOLS_DEVICE: &str = "fvtools-dev";
 const TOOLS_CD: &str = "fvtools-cd";
+/// Port USB fixe du lecteur des outils (xHCI) : le port fait partie de l'identité du périphérique
+/// dans l'état sauvegardé (`snapshot-load`). Sans port imposé, QEMU en donne un autre après un
+/// débranchement (la liste des ports libres tourne) et le chargement d'un instantané à chaud
+/// échoue (« Unknown section … usb-storage »). Le xHCI n'a que 4 ports : 1 et 2 pour le clavier
+/// et la tablette, 3 pour les outils (le port qu'ils prenaient déjà au démarrage) ; les CD
+/// d'installation et unattend (3 et 4) ne coexistent pas avec le média des outils.
+const TOOLS_USB_PORT: &str = "3";
 /// Nom du port virtio-série de l'agent invité.
 const AGENT_PORT_NAME: &str = "io.github.ferrovisor.agent.0";
 /// QEMU est client du relais d'agent et retente la connexion toutes les `n` ms.
@@ -221,7 +228,7 @@ pub fn build_qemu_args_with_share(
                     esc(iso)
                 ),
                 "-device",
-                &format!("usb-bot,id={TOOLS_DEVICE}"),
+                &format!("usb-bot,id={TOOLS_DEVICE},port={TOOLS_USB_PORT}"),
                 "-device",
                 &format!("scsi-cd,bus={TOOLS_DEVICE}.0,id={TOOLS_CD},drive={TOOLS_NODE}"),
             ]);
@@ -281,9 +288,9 @@ fn command_line(program: &Path, args: &[String]) -> String {
 }
 
 /// Session QMP ouverte sur une VM (`ctl` : même socket, pour régler les délais de lecture).
-struct QmpSession {
-    client: QmpClient<UnixStream>,
-    ctl: UnixStream,
+pub(crate) struct QmpSession {
+    pub(crate) client: QmpClient<UnixStream>,
+    pub(crate) ctl: UnixStream,
 }
 
 /// Backend QEMU.
@@ -319,7 +326,7 @@ impl QemuBackend {
         Some(crate::tools_media::tools_iso_path(&root.join("tools"))).filter(|p| p.is_file())
     }
 
-    fn tools(&self) -> Result<ResolvedTools, BackendError> {
+    pub(crate) fn tools(&self) -> Result<ResolvedTools, BackendError> {
         self.tools.clone().unwrap_or_else(Tools::discover).resolve()
     }
 
@@ -373,7 +380,7 @@ impl QemuBackend {
     }
 
     /// Exécute une commande QMP sur la VM en cours.
-    fn qmp_call(
+    pub(crate) fn qmp_call(
         bundle: &VmBundle,
         command: &str,
         args: Option<&serde_json::Value>,
@@ -389,7 +396,7 @@ impl QemuBackend {
     }
 
     /// Ouvre une session QMP (plusieurs commandes) sur la VM en cours.
-    fn qmp_session(bundle: &VmBundle) -> Result<QmpSession, BackendError> {
+    pub(crate) fn qmp_session(bundle: &VmBundle) -> Result<QmpSession, BackendError> {
         if !read_pid(&bundle.qemu_pid_file()).is_some_and(pid_alive) {
             return Err(BackendError::NotRunning);
         }
@@ -446,7 +453,9 @@ impl QemuBackend {
     }
 
     /// (noeud `fvtools` présent, périphérique `fvtools-dev` présent).
-    fn tools_state(client: &mut QmpClient<UnixStream>) -> Result<(bool, bool), BackendError> {
+    pub(crate) fn tools_state(
+        client: &mut QmpClient<UnixStream>,
+    ) -> Result<(bool, bool), BackendError> {
         let nodes = client.execute("query-named-block-nodes", None)?;
         let have_node = nodes
             .as_array()
@@ -664,6 +673,9 @@ impl Backend for QemuBackend {
             share.as_ref(),
         ));
         qemu_cmd.args(Self::extra_args());
+        if opts.paused {
+            qemu_cmd.arg("-S");
+        }
         qemu_cmd.current_dir(bundle.root());
         debug!(?qemu_cmd, "lancement de QEMU");
         let mut qemu = match spawn_detached(qemu_cmd, &bundle.qemu_log()) {
@@ -889,6 +901,7 @@ impl Backend for QemuBackend {
         let dev = serde_json::json!({
             "driver": "usb-bot",
             "id": TOOLS_DEVICE,
+            "port": TOOLS_USB_PORT,
         });
         let cd = serde_json::json!({
             "driver": "scsi-cd",
@@ -914,6 +927,51 @@ impl Backend for QemuBackend {
         Self::unplug_tools(&mut qmp, have_node, have_dev)
     }
 
+    fn list_disk_snapshots(&self, bundle: &VmBundle) -> Result<Vec<DiskSnapshot>, BackendError> {
+        self.disk_snapshots(bundle)
+    }
+    fn create_disk_snapshot(&self, bundle: &VmBundle, tag: &str) -> Result<(), BackendError> {
+        self.offline_snapshot_op(bundle, "-c", tag)
+    }
+    fn apply_disk_snapshot(&self, bundle: &VmBundle, tag: &str) -> Result<(), BackendError> {
+        self.offline_snapshot_op(bundle, "-a", tag)
+    }
+    fn delete_disk_snapshot(&self, bundle: &VmBundle, tag: &str) -> Result<(), BackendError> {
+        self.offline_snapshot_op(bundle, "-d", tag)
+    }
+    fn vm_run_state(&self, bundle: &VmBundle) -> Result<RunState, BackendError> {
+        Self::run_state(bundle)
+    }
+    fn vm_pause(&self, bundle: &VmBundle) -> Result<(), BackendError> {
+        Self::qmp_call(bundle, "stop", None).map(|_| ())
+    }
+    fn vm_resume(&self, bundle: &VmBundle) -> Result<(), BackendError> {
+        Self::qmp_call(bundle, "cont", None).map(|_| ())
+    }
+    fn tools_media_attached(&self, bundle: &VmBundle) -> Result<bool, BackendError> {
+        let mut qmp = Self::qmp_session(bundle)?;
+        Ok(Self::tools_state(&mut qmp.client)?.1)
+    }
+    fn live_snapshot_save(
+        &self,
+        bundle: &VmBundle,
+        tag: &str,
+        progress: ProgressFn<'_>,
+    ) -> Result<u64, BackendError> {
+        self.live_save(bundle, tag, progress)
+    }
+    fn live_snapshot_load(
+        &self,
+        bundle: &VmBundle,
+        tag: &str,
+        progress: ProgressFn<'_>,
+    ) -> Result<(), BackendError> {
+        self.live_load(bundle, tag, progress)
+    }
+    fn live_snapshot_delete(&self, bundle: &VmBundle, tag: &str) -> Result<(), BackendError> {
+        self.live_delete(bundle, tag)
+    }
+
     fn dry_run(&self, bundle: &VmBundle, opts: &StartOptions) -> Result<Vec<String>, BackendError> {
         let tools = self.tools()?;
         let mut config = bundle.load()?;
@@ -936,6 +994,9 @@ impl Backend for QemuBackend {
             share.as_ref(),
         );
         qemu_args.extend(Self::extra_args());
+        if opts.paused {
+            qemu_args.push("-S".into());
+        }
         let mut lines = vec![command_line(&tools.swtpm, &build_swtpm_args(bundle))];
         if config.os == GuestOs::Windows11Arm {
             let relay = relay_binary().unwrap_or_else(|| PathBuf::from(RELAY_BINARY));
@@ -1107,7 +1168,7 @@ mod tests {
             "-blockdev",
             "driver=raw,node-name=fvtools,read-only=on,file.driver=file,file.filename=/t/tools,,x.iso,file.read-only=on"
         )));
-        assert!(p.contains(&("-device", "usb-bot,id=fvtools-dev")));
+        assert!(p.contains(&("-device", "usb-bot,id=fvtools-dev,port=3")));
         assert!(p.contains(&(
             "-device",
             "scsi-cd,bus=fvtools-dev.0,id=fvtools-cd,drive=fvtools"
@@ -1289,11 +1350,38 @@ mod tests {
                 &b,
                 &StartOptions {
                     display_override: Some(DisplayFrontend::QemuWindow),
+                    ..StartOptions::default()
                 },
             )
             .unwrap();
         assert!(win[2].contains("-display cocoa") && !win[2].contains("-vnc"));
         // La configuration sur disque n'est pas modifiée.
         assert_eq!(b.load().unwrap().display.frontend, DisplayFrontend::App);
+    }
+
+    #[test]
+    fn demarrage_en_pause_ajoute_s() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = VmBundle::at(dir.path().join("v.fvm"));
+        b.create(&VmConfig::new("v")).unwrap();
+        let be = QemuBackend::with_tools(Tools {
+            qemu: Some("/bin/echo".into()),
+            qemu_img: Some("/bin/echo".into()),
+            swtpm: Some("/bin/echo".into()),
+            firmware_code: Some("/fw/code.fd".into()),
+            firmware_vars: Some("/fw/vars.fd".into()),
+        });
+        let normal = be.dry_run(&b, &StartOptions::default()).unwrap();
+        let paused = be
+            .dry_run(
+                &b,
+                &StartOptions {
+                    paused: true,
+                    ..StartOptions::default()
+                },
+            )
+            .unwrap();
+        assert!(!normal.last().unwrap().ends_with(" -S"));
+        assert!(paused.last().unwrap().ends_with(" -S"));
     }
 }

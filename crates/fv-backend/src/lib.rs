@@ -6,6 +6,7 @@ mod qemu;
 mod qmp;
 pub mod relay;
 pub mod sharing;
+mod snapshot;
 mod tools;
 pub mod tools_media;
 pub mod transfer;
@@ -60,6 +61,46 @@ pub struct RunningVm {
 pub struct StartOptions {
     /// Force le frontend d'affichage pour ce lancement.
     pub display_override: Option<DisplayFrontend>,
+    /// Démarre avec le processeur à l'arrêt (`-S`) : l'invité ne s'exécute pas avant `vm_resume`
+    /// (restauration d'un instantané à chaud sur une VM fraîchement lancée).
+    pub paused: bool,
+}
+
+/// Progression d'une opération longue (instantané, clone).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Progress {
+    /// Étape en cours, en français.
+    pub phase: String,
+    /// Avancement de 0 à 1 ; `None` si indéterminé.
+    pub fraction: Option<f64>,
+}
+
+impl Progress {
+    pub fn new(phase: impl Into<String>, fraction: Option<f64>) -> Self {
+        Self {
+            phase: phase.into(),
+            fraction,
+        }
+    }
+}
+
+/// Rappel de progression (appelé depuis plusieurs threads possibles).
+pub type ProgressFn<'a> = &'a (dyn Fn(Progress) + Sync);
+
+/// Instantané interne qcow2 d'un disque.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiskSnapshot {
+    pub tag: String,
+    /// Taille de l'état de la machine (mémoire) stocké avec l'instantané ; 0 si disque seul.
+    pub vm_state_size: u64,
+}
+
+/// État d'exécution du processeur virtuel d'une VM en marche.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunState {
+    pub running: bool,
+    /// Statut QMP brut (`running`, `paused`, `restore-vm`, `prelaunch`…).
+    pub status: String,
 }
 
 /// Moteur d'exécution d'une VM (QEMU aujourd'hui, VMM natif plus tard).
@@ -99,6 +140,63 @@ pub trait Backend: Send + Sync {
     /// Débranche à chaud le média des outils d'une VM en cours.
     fn hotunplug_tools_media(&self, _bundle: &VmBundle) -> Result<(), BackendError> {
         Err(BackendError::Unsupported("débranchement à chaud".into()))
+    }
+    /// Instantanés internes du disque (lecture seule : possible VM en marche).
+    fn list_disk_snapshots(&self, _bundle: &VmBundle) -> Result<Vec<DiskSnapshot>, BackendError> {
+        Err(BackendError::Unsupported("instantanés".into()))
+    }
+    /// Instantané interne du disque (VM arrêtée uniquement).
+    fn create_disk_snapshot(&self, _bundle: &VmBundle, _tag: &str) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported("instantanés".into()))
+    }
+    /// Revient à un instantané interne du disque (VM arrêtée uniquement).
+    fn apply_disk_snapshot(&self, _bundle: &VmBundle, _tag: &str) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported("instantanés".into()))
+    }
+    /// Supprime un instantané interne du disque (VM arrêtée uniquement).
+    fn delete_disk_snapshot(&self, _bundle: &VmBundle, _tag: &str) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported("instantanés".into()))
+    }
+    /// État du processeur virtuel d'une VM en marche.
+    fn vm_run_state(&self, _bundle: &VmBundle) -> Result<RunState, BackendError> {
+        Err(BackendError::Unsupported("état d'exécution".into()))
+    }
+    /// Suspend l'exécution de l'invité (VM en marche).
+    fn vm_pause(&self, _bundle: &VmBundle) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported("pause".into()))
+    }
+    /// Reprend l'exécution de l'invité.
+    fn vm_resume(&self, _bundle: &VmBundle) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported("reprise".into()))
+    }
+    /// Le média des outils est-il branché (périphérique présent) sur la VM en marche ?
+    fn tools_media_attached(&self, _bundle: &VmBundle) -> Result<bool, BackendError> {
+        Err(BackendError::Unsupported("média des outils".into()))
+    }
+    /// Instantané à chaud (disque + mémoire + appareils) d'une VM en marche. Renvoie la taille
+    /// de l'état de la machine. [`BackendError::LiveSnapshotBlocked`] si un appareil n'est pas
+    /// migrable.
+    fn live_snapshot_save(
+        &self,
+        _bundle: &VmBundle,
+        _tag: &str,
+        _progress: ProgressFn<'_>,
+    ) -> Result<u64, BackendError> {
+        Err(BackendError::Unsupported("instantané à chaud".into()))
+    }
+    /// Restaure un instantané à chaud sur une VM en marche (mêmes appareils qu'à la sauvegarde).
+    /// En cas d'échec, la VM reste dans un état incohérent : l'appelant doit le signaler.
+    fn live_snapshot_load(
+        &self,
+        _bundle: &VmBundle,
+        _tag: &str,
+        _progress: ProgressFn<'_>,
+    ) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported("instantané à chaud".into()))
+    }
+    /// Supprime un instantané (à froid ou à chaud) d'une VM en marche.
+    fn live_snapshot_delete(&self, _bundle: &VmBundle, _tag: &str) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported("instantané à chaud".into()))
     }
     /// Espace réellement occupé par le disque, en octets.
     fn disk_usage_bytes(&self, _bundle: &VmBundle) -> Result<u64, BackendError> {

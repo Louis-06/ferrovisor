@@ -35,7 +35,8 @@ echo "==> Compilation Swift"
 swift build -c release --package-path app
 
 echo "==> Assemblage de l'application"
-APP="build/Ferrovisor.app"
+# FV_APP_OUT : autre emplacement de sortie (ne touche pas à une app en cours d'exécution).
+APP="${FV_APP_OUT:-build/Ferrovisor.app}"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$(swift build -c release --package-path app --show-bin-path)/Ferrovisor" "$APP/Contents/MacOS/Ferrovisor"
@@ -48,4 +49,4 @@ echo "==> Signature ad-hoc"
 codesign --force --options runtime -s - "$APP/Contents/MacOS/fv-agent-relay"
 codesign --force --options runtime --entitlements app/Ferrovisor.entitlements -s - "$APP"
 
-echo "Application prête : $ROOT/$APP"
+echo "Application prête : $(cd "$(dirname "$APP")" && pwd)/$(basename "$APP")"

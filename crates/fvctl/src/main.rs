@@ -94,6 +94,24 @@ enum Command {
         #[command(subcommand)]
         command: ShareCommand,
     },
+    /// Instantanés d'une VM (disque + UEFI + TPM, avec la mémoire si la VM tourne)
+    Snapshot {
+        vm: String,
+        #[command(subcommand)]
+        command: SnapshotCommand,
+    },
+    /// Clone une VM arrêtée (copie instantanée APFS) sous un nouveau nom
+    Clone {
+        vm: String,
+        new_name: String,
+        /// Garde les instantanés de la VM d'origine dans le clone
+        #[arg(long)]
+        keep_snapshots: bool,
+        /// Réinitialise le TPM (par défaut il est copié). Avec BitLocker actif, Windows
+        /// demandera la clé de récupération au premier démarrage du clone.
+        #[arg(long)]
+        fresh_tpm: bool,
+    },
     /// Dialogue avec l'agent invité d'une VM en marche (débogage)
     Agent {
         vm: String,
@@ -102,6 +120,44 @@ enum Command {
     },
     /// Vérifie que les outils nécessaires sont installés
     Doctor,
+}
+
+#[derive(Subcommand)]
+enum SnapshotCommand {
+    /// Liste les instantanés
+    List,
+    /// Prend un instantané : à froid (VM arrêtée) ou à chaud avec la mémoire (VM en marche)
+    Take {
+        name: String,
+        #[arg(long, default_value = "")]
+        description: String,
+        /// Si l'instantané à chaud est impossible (ou pour l'éviter) : arrête Windows
+        /// proprement, prend un instantané à froid
+        #[arg(long)]
+        shutdown: bool,
+        /// Avec --shutdown : redémarre la VM ensuite
+        #[arg(long, requires = "shutdown")]
+        restart: bool,
+    },
+    /// Revient à un instantané (identifiant ou nom)
+    Restore {
+        snapshot: String,
+        /// Restaure aussi la configuration (mémoire, vCPU…) de l'instantané
+        #[arg(long)]
+        restore_config: bool,
+        /// VM arrêtée + instantané à chaud : ne recharge pas la mémoire (disque seul)
+        #[arg(long)]
+        no_resume: bool,
+        /// Ne demande pas de confirmation
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+    /// Supprime un instantané (identifiant ou nom)
+    Delete {
+        snapshot: String,
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -229,10 +285,16 @@ fn print_vm(v: &VmInfo) {
 }
 
 fn confirm(name: &str) -> Result<bool, String> {
+    confirm_text(&format!(
+        "Supprimer définitivement la VM « {name} » et son disque ?"
+    ))
+}
+
+fn confirm_text(question: &str) -> Result<bool, String> {
     if !std::io::stdin().is_terminal() {
         return Err("confirmation impossible hors terminal : utilisez --yes".into());
     }
-    print!("Supprimer définitivement la VM « {name} » et son disque ? [o/N] ");
+    print!("{question} [o/N] ");
     std::io::stdout().flush().map_err(|e| e.to_string())?;
     let mut line = String::new();
     std::io::stdin()
@@ -754,6 +816,203 @@ fn run_share(
     Ok(ExitCode::SUCCESS)
 }
 
+/// Affiche la progression d'une opération longue sur stderr (rien en mode JSON).
+fn progress_printer(json_out: bool) -> impl Fn(fv_core::Progress) + Sync {
+    let last = std::sync::Mutex::new(String::new());
+    move |p: fv_core::Progress| {
+        if json_out {
+            return;
+        }
+        let line = match p.fraction {
+            Some(f) if f > 0.0 && f < 1.0 => format!("{} : {:.0} %", p.phase, f * 100.0),
+            _ => p.phase.clone(),
+        };
+        let mut g = last.lock().unwrap_or_else(|e| e.into_inner());
+        // Une ligne par palier de 10 % pour ne pas inonder le terminal.
+        let key = match p.fraction {
+            Some(f) => format!("{}#{}", p.phase, (f * 10.0) as u32),
+            None => p.phase.clone(),
+        };
+        if *g != key {
+            eprintln!("{line}");
+            *g = key;
+        }
+    }
+}
+
+fn human_bytes(b: u64) -> String {
+    const MIB: f64 = 1024.0 * 1024.0;
+    if b == 0 {
+        "-".into()
+    } else if (b as f64) < 1024.0 * MIB {
+        format!("{:.0} Mio", b as f64 / MIB)
+    } else {
+        format!("{:.1} Gio", b as f64 / (1024.0 * MIB))
+    }
+}
+
+fn snapshot_json(e: &fv_core::SnapshotEntry) -> serde_json::Value {
+    serde_json::to_value(e).unwrap_or(serde_json::Value::Null)
+}
+
+fn run_snapshot(
+    manager: &Manager,
+    vm: &str,
+    command: SnapshotCommand,
+    json_out: bool,
+) -> Result<ExitCode, CoreError> {
+    let progress = progress_printer(json_out);
+    match command {
+        SnapshotCommand::List => {
+            let list = manager.snapshots(vm)?;
+            if json_out {
+                print_json(&json!(list.iter().map(snapshot_json).collect::<Vec<_>>()));
+            } else if list.is_empty() {
+                println!("Aucun instantané.");
+            } else {
+                println!(
+                    "{:<9} {:<28} {:<17} {:<12} {:>9}",
+                    "ID", "NOM", "DATE", "TYPE", "MÉMOIRE"
+                );
+                for e in &list {
+                    let local = e.meta.created_at.with_timezone(&chrono::Local);
+                    println!(
+                        "{:<9} {:<28} {:<17} {:<12} {:>9}{}{}",
+                        e.meta.id,
+                        e.meta.name,
+                        local.format("%d/%m/%Y %H:%M"),
+                        match e.meta.kind {
+                            fv_core::SnapshotKind::Cold => "à froid",
+                            fv_core::SnapshotKind::Live => "avec mémoire",
+                        },
+                        human_bytes(e.vm_state_bytes),
+                        if e.current { "  (état courant)" } else { "" },
+                        if e.disk_present {
+                            ""
+                        } else {
+                            "  (disque manquant)"
+                        },
+                    );
+                    if !e.meta.description.is_empty() {
+                        println!("          {}", e.meta.description);
+                    }
+                }
+            }
+        }
+        SnapshotCommand::Take {
+            name,
+            description,
+            shutdown,
+            restart,
+        } => {
+            let snap = if shutdown {
+                manager.take_snapshot_after_shutdown(vm, &name, &description, restart, &progress)
+            } else {
+                manager.take_snapshot(vm, &name, &description, &progress)
+            };
+            let snap = match snap {
+                Ok(s) => s,
+                Err(CoreError::LiveUnsupported(m)) => {
+                    eprintln!("fvctl : {m}");
+                    eprintln!("Relancez avec --shutdown pour arrêter Windows puis prendre un instantané à froid.");
+                    return Ok(ExitCode::from(1));
+                }
+                Err(e) => return Err(e),
+            };
+            if json_out {
+                print_json(&serde_json::to_value(&snap).unwrap_or_default());
+            } else {
+                println!(
+                    "Instantané « {} » pris ({}, id {}).",
+                    snap.name,
+                    match snap.kind {
+                        fv_core::SnapshotKind::Cold => "à froid",
+                        fv_core::SnapshotKind::Live => "avec la mémoire",
+                    },
+                    snap.id
+                );
+            }
+        }
+        SnapshotCommand::Restore {
+            snapshot,
+            restore_config,
+            no_resume,
+            yes,
+        } => {
+            if !yes {
+                match confirm_text(&format!(
+                    "Revenir à l'instantané « {snapshot} » ? L'état actuel non sauvegardé de « {vm} » sera perdu."
+                )) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        eprintln!("Annulé.");
+                        return Ok(ExitCode::from(1));
+                    }
+                    Err(e) => {
+                        eprintln!("fvctl : {e}");
+                        return Ok(ExitCode::from(2));
+                    }
+                }
+            }
+            let out = manager.restore_snapshot(
+                vm,
+                &snapshot,
+                fv_core::RestoreOptions {
+                    restore_config,
+                    resume_memory: !no_resume,
+                },
+                &progress,
+            )?;
+            if json_out {
+                print_json(&json!({
+                    "snapshot": out.snapshot,
+                    "resumed_memory": out.resumed_memory,
+                    "warning": out.warning,
+                }));
+            } else {
+                println!(
+                    "VM « {vm} » revenue à l'instantané « {} »{}.",
+                    out.snapshot.name,
+                    if out.resumed_memory {
+                        " (mémoire rechargée, Windows n'a pas redémarré)"
+                    } else {
+                        ""
+                    }
+                );
+                if let Some(w) = &out.warning {
+                    eprintln!("Attention : {w}");
+                }
+            }
+        }
+        SnapshotCommand::Delete { snapshot, yes } => {
+            if !yes {
+                match confirm_text(&format!("Supprimer l'instantané « {snapshot} » ?")) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        eprintln!("Annulé.");
+                        return Ok(ExitCode::from(1));
+                    }
+                    Err(e) => {
+                        eprintln!("fvctl : {e}");
+                        return Ok(ExitCode::from(2));
+                    }
+                }
+            }
+            manager.delete_snapshot(vm, &snapshot)?;
+            if json_out {
+                print_json(&json!({ "snapshot": snapshot, "deleted": true }));
+            } else {
+                println!("Instantané « {snapshot} » supprimé.");
+                println!(
+                    "(qcow2 ne rend pas toujours la place disque tout de suite : elle est \
+                     réutilisée par le disque.)"
+                );
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn run(cli: Cli) -> Result<ExitCode, CoreError> {
     let json_out = cli.json;
     // Le diagnostic doit fonctionner même si le dossier des VM n'existe pas.
@@ -811,6 +1070,7 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
         } => {
             let opts = StartOptions {
                 display_override: qemu_window.then_some(DisplayFrontend::QemuWindow),
+                ..StartOptions::default()
             };
             if dry_run {
                 let lines = manager.start_dry_run(&name, &opts)?;
@@ -972,6 +1232,39 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 }
             }
         },
+        Command::Snapshot { vm, command } => return run_snapshot(&manager, &vm, command, json_out),
+        Command::Clone {
+            vm,
+            new_name,
+            keep_snapshots,
+            fresh_tpm,
+        } => {
+            let progress = progress_printer(json_out);
+            let info = manager.clone_vm(
+                &vm,
+                &new_name,
+                fv_core::CloneOptions {
+                    keep_snapshots,
+                    fresh_tpm,
+                },
+                &progress,
+            )?;
+            if json_out {
+                print_json(&vm_json(&info));
+            } else {
+                println!("VM « {vm} » clonée sous « {new_name} ».");
+                println!(
+                    "Windows est en double (même nom de machine et même SID) : à éviter si les \
+                     deux VM rejoignent un même domaine."
+                );
+                if fresh_tpm {
+                    println!(
+                        "TPM réinitialisé : si BitLocker est actif, Windows demandera la clé de \
+                         récupération au premier démarrage."
+                    );
+                }
+            }
+        }
         Command::Share { vm, command } => return run_share(&manager, &vm, command, json_out),
         Command::Agent { vm, command } => return run_agent(&manager, &vm, command, json_out),
         Command::Doctor => {

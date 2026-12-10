@@ -12,8 +12,10 @@ use fv_core::{CoreError, CreateRequest, Manager, VmInfo as CoreInfo};
 
 mod agent;
 mod display;
+mod snapshot;
 pub use agent::{AgentInfo, AgentListener, AgentSession, DropTicket};
 pub use display::{clamp_display_size, DisplaySession, DisplaySize, FrameSize, GuestLayoutKind};
+pub use snapshot::{ProgressListener, RestoreResult, SnapshotInfo};
 
 uniffi::setup_scaffolding!();
 
@@ -240,6 +242,15 @@ pub enum FvError {
     Backend { message: String },
     #[error("{message}")]
     Io { message: String },
+    /// Instantané à chaud impossible : proposer « Arrêter Windows et prendre l'instantané ».
+    #[error("{message}")]
+    LiveSnapshotUnsupported { message: String },
+    /// Une restauration à chaud a échoué : la VM est incohérente, il faut forcer son arrêt.
+    #[error("{message}")]
+    VmUnstable { message: String },
+    /// Une autre opération d'instantané ou de clone est en cours sur cette VM.
+    #[error("{message}")]
+    Busy { message: String },
 }
 
 impl From<CoreError> for FvError {
@@ -249,6 +260,13 @@ impl From<CoreError> for FvError {
             CoreError::NotFound(name) => Self::NotFound { name },
             CoreError::AlreadyExists(name) => Self::AlreadyExists { name },
             CoreError::Running(_) => Self::Backend { message },
+            CoreError::SnapshotNotFound(_) | CoreError::Snapshot(_) => Self::Backend { message },
+            CoreError::SnapshotExists(_) | CoreError::InvalidSnapshotName(_) => {
+                Self::InvalidConfig { message }
+            }
+            CoreError::LiveUnsupported(_) => Self::LiveSnapshotUnsupported { message },
+            CoreError::Unstable(_) => Self::VmUnstable { message },
+            CoreError::Busy(_) => Self::Busy { message },
             CoreError::InvalidIso { .. } => Self::InvalidConfig { message },
             CoreError::Io { .. } => Self::Io { message },
             CoreError::Config(c) => config_error(c, message),
@@ -595,6 +613,72 @@ mod tests {
         assert!(matches!(
             m.delete_vm("t".into()),
             Err(FvError::NotFound { .. })
+        ));
+    }
+
+    #[test]
+    fn instantanes_et_clone_a_froid() {
+        use std::sync::Mutex;
+        struct Rec(Mutex<Vec<String>>);
+        impl ProgressListener for Rec {
+            fn on_progress(&self, phase: String, _: Option<f64>) {
+                self.0.lock().unwrap().push(phase);
+            }
+        }
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("FV_HOME", dir.path());
+        let m = FvManager::new();
+        m.create_vm(CreateVmRequest {
+            name: "s".into(),
+            iso_path: None,
+            cpus: 1,
+            memory_mib: 512,
+            disk_gib: 1,
+        })
+        .unwrap();
+        assert!(m.list_snapshots("s".into()).unwrap().is_empty());
+        let rec = Arc::new(Rec(Mutex::new(Vec::new())));
+        let snap = m
+            .take_snapshot("s".into(), "Départ".into(), "d".into(), Some(rec.clone()))
+            .unwrap();
+        assert!(!snap.is_live && snap.current && snap.disk_present);
+        assert_eq!(snap.memory_mib, 512);
+        assert!(rec.0.lock().unwrap().iter().any(|p| p.contains("disque")));
+        assert!(matches!(
+            m.take_snapshot("s".into(), "Départ".into(), String::new(), None),
+            Err(FvError::InvalidConfig { .. })
+        ));
+        let r = m
+            .restore_snapshot("s".into(), "Départ".into(), false, true, None)
+            .unwrap();
+        assert!(!r.resumed_memory && r.warning.is_none());
+        let c = m
+            .clone_vm("s".into(), "s2".into(), true, false, None)
+            .unwrap();
+        assert_eq!(c.name, "s2");
+        assert_eq!(m.list_snapshots("s2".into()).unwrap().len(), 1);
+        m.delete_snapshot("s".into(), snap.id).unwrap();
+        assert!(m.list_snapshots("s".into()).unwrap().is_empty());
+        assert!(matches!(
+            m.delete_snapshot("s".into(), "x".into()),
+            Err(FvError::Backend { .. })
+        ));
+    }
+
+    #[test]
+    fn erreurs_d_instantane() {
+        assert!(matches!(
+            FvError::from(CoreError::LiveUnsupported("x".into())),
+            FvError::LiveSnapshotUnsupported { .. }
+        ));
+        assert!(matches!(
+            FvError::from(CoreError::Unstable("x".into())),
+            FvError::VmUnstable { .. }
+        ));
+        assert!(matches!(
+            FvError::from(CoreError::Busy("x".into())),
+            FvError::Busy { .. }
         ));
     }
 

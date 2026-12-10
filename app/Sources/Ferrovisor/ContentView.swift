@@ -28,6 +28,11 @@ struct ContentView: View {
         }
         .tint(.rust)
         .sheet(isPresented: $model.showNewVM) { NewVMSheet() }
+        .sheet(
+            isPresented: Binding(
+                get: { model.cloneUI.source != nil },
+                set: { if !$0 && !model.cloneUI.working { model.cloneUI.source = nil } })
+        ) { CloneSheet() }
         .alert(
             "Erreur",
             isPresented: Binding(
@@ -94,6 +99,7 @@ extension VmState {
 
 struct SidebarView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         @Bindable var model = model
@@ -107,6 +113,13 @@ struct SidebarView: View {
                     }
                 }
                 .tag(vm.name)
+                .contextMenu {
+                    Button("Instantanés…") { openWindow(id: "snapshots", value: vm.name) }
+                    Button("Cloner…") {
+                        model.cloneUI.start(source: vm.name, existing: model.vms.map(\.name))
+                    }
+                    .disabled(vm.state != .stopped || model.pending[vm.name] != nil)
+                }
             }
         }
         .overlay {

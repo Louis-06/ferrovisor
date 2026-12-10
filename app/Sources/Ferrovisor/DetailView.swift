@@ -18,7 +18,11 @@ struct DetailView: View {
                 header
                 if let label = busyLabel {
                     HStack(spacing: 10) {
-                        ProgressView().controlSize(.small)
+                        if let f = model.progress[vm.name] {
+                            ProgressView(value: f).frame(width: 140)
+                        } else {
+                            ProgressView().controlSize(.small)
+                        }
                         Text(label)
                     }
                     .padding(10)
@@ -223,6 +227,23 @@ struct DetailView: View {
                     set: { on in Task { await model.setClipboardSharing(vm.name, on) } })
             )
             .help("Copier-coller du texte entre le Mac et Windows (nécessite l'agent Ferrovisor)")
+
+            HStack(spacing: 12) {
+                Button {
+                    openWindow(id: "snapshots", value: vm.name)
+                } label: {
+                    Label("Instantanés…", systemImage: "camera")
+                }
+                .help("Prendre un instantané, revenir à un état précédent")
+
+                Button {
+                    model.cloneUI.start(source: vm.name, existing: model.vms.map(\.name))
+                } label: {
+                    Label("Cloner…", systemImage: "square.on.square")
+                }
+                .help("Copie instantanée de la VM (arrêtée)")
+                .disabled(!idle || !isStopped)
+            }
 
             sharing(idle: idle)
 

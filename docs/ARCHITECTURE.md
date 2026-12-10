@@ -38,6 +38,8 @@ config.json     configuration (fv-config)
 disk.qcow2      disque système (qcow2 en phase 0, format maison plus tard)
 efi-vars.fd     variables UEFI (copie du gabarit EDK2, 64 Mio)
 tpm/            état du TPM 2.0 émulé (swtpm)
+snapshots/      instantanés (phase 5a) : <id>/{meta.json, efi-vars.fd, tpm/, config.json} ; le disque
+                est dans disk.qcow2 (instantanés internes), `current` = état courant
 run/            sockets et PID à l'exécution (qmp.sock, tpm.sock, vnc.sock, agent.sock,
                 agent-qemu.sock, *.pid dont agent-relay.pid)
 logs/           journaux QEMU / swtpm / relais d'agent

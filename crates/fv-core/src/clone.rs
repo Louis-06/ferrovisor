@@ -1,0 +1,266 @@
+//! Clone complet instantané d'une VM : `clonefile` du bundle entier (APFS, copie à la demande :
+//! aucune place disque au départ), puis régénération de l'identité du clone.
+
+use std::fs;
+
+use fv_backend::VmState;
+use fv_config::{VmBundle, VmConfig};
+use tracing::{info, warn};
+use uuid::Uuid;
+
+use crate::fsutil::{clone_tree, remove_any};
+use crate::snapshot::OpLock;
+use crate::{CoreError, Manager, Progress, ProgressFn, VmInfo};
+
+/// Options de clonage.
+///
+/// Par défaut le clone est **identique** : TPM copié, instantanés non copiés. Le TPM copié est
+/// le choix sûr tant qu'on ne sait pas si Windows a chiffré le disque (BitLocker scellé au TPM) :
+/// un TPM neuf demanderait alors la clé de récupération, voire rendrait le clone inutilisable.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CloneOptions {
+    /// Garde les instantanés de la VM d'origine dans le clone.
+    pub keep_snapshots: bool,
+    /// Réinitialise le TPM (état swtpm vierge) au lieu de le copier. Avec BitLocker actif,
+    /// Windows demandera la clé de récupération au premier démarrage.
+    pub fresh_tpm: bool,
+}
+
+fn io_err(context: impl Into<String>, source: std::io::Error) -> CoreError {
+    CoreError::Io {
+        context: context.into(),
+        source,
+    }
+}
+
+impl Manager {
+    /// Clone une VM arrêtée sous un nouveau nom : nouvel identifiant, `run/`, `logs/` et
+    /// `shares/` (donc nouveau mot de passe Samba, régénéré au démarrage) vides.
+    ///
+    /// Windows est en double (même SID et même nom de machine) : acceptable pour un usage
+    /// personnel, à éviter si les deux VM rejoignent un même domaine ou réseau d'entreprise.
+    pub fn clone_vm(
+        &self,
+        name: &str,
+        new_name: &str,
+        opts: CloneOptions,
+        progress: ProgressFn<'_>,
+    ) -> Result<VmInfo, CoreError> {
+        let src = self.existing_bundle(name)?;
+        let dest = self.bundle(new_name)?;
+        if dest.root().exists() {
+            return Err(CoreError::AlreadyExists(new_name.to_string()));
+        }
+        let _lock = OpLock::acquire(&src, name)?;
+        if self.backend.status(&src) != VmState::Stopped {
+            return Err(CoreError::Running(name.to_string()));
+        }
+        let mut config = src.load()?;
+        let partial = self.root.join(format!("{new_name}.fvm.partial"));
+        remove_any(&partial).map_err(|e| io_err("nettoyage d'un clone interrompu", e))?;
+
+        progress(Progress::new("Clonage du bundle", None));
+        let built = (|| -> Result<(), CoreError> {
+            clone_tree(src.root(), &partial)
+                .map_err(|e| io_err(format!("clonage de {}", src.root().display()), e))?;
+            let b = VmBundle::at(&partial);
+            progress(Progress::new("Nouvelle identité du clone", None));
+            for d in [b.run_dir(), b.logs_dir(), b.shares_dir()] {
+                remove_any(&d).map_err(|e| io_err(format!("nettoyage de {}", d.display()), e))?;
+            }
+            for d in [b.run_dir(), b.logs_dir()] {
+                fs::create_dir_all(&d)
+                    .map_err(|e| io_err(format!("création de {}", d.display()), e))?;
+            }
+            if opts.fresh_tpm {
+                remove_any(&b.tpm_dir()).map_err(|e| io_err("réinitialisation du TPM", e))?;
+                fs::create_dir_all(b.tpm_dir())
+                    .map_err(|e| io_err("création du dossier TPM", e))?;
+            }
+            if opts.keep_snapshots {
+                // Verrous et sauvegardes temporaires n'ont pas de sens dans le clone.
+                for f in [".lock", ".restore-backup"] {
+                    let _ = remove_any(&b.snapshots_dir().join(f));
+                }
+            } else {
+                progress(Progress::new("Retrait des instantanés du clone", None));
+                remove_any(&b.snapshots_dir())
+                    .map_err(|e| io_err("suppression des instantanés du clone", e))?;
+                for s in self.backend.list_disk_snapshots(&b)? {
+                    self.backend.delete_disk_snapshot(&b, &s.tag)?;
+                }
+            }
+            config.id = Uuid::new_v4();
+            config.name = new_name.to_string();
+            config.created_at = chrono::Utc::now();
+            let config: VmConfig = config.clone();
+            b.save(&config)?;
+            Ok(())
+        })();
+        if let Err(e) = built {
+            let _ = remove_any(&partial);
+            return Err(e);
+        }
+        if let Err(e) = fs::rename(&partial, dest.root()) {
+            let _ = remove_any(&partial);
+            return Err(io_err("publication du clone", e));
+        }
+        info!(source = name, clone = new_name, "VM clonée");
+        if opts.fresh_tpm {
+            warn!("TPM réinitialisé : BitLocker demandera la clé de récupération");
+        }
+        progress(Progress::new("Terminé", Some(1.0)));
+        self.info(dest)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::{manager, req};
+    use crate::{RestoreOptions, SnapshotKind};
+
+    fn noop(_: Progress) {}
+
+    #[test]
+    fn identite_regeneree_et_fichiers_exclus() {
+        let d = tempfile::tempdir().unwrap();
+        let (m, fake) = manager(d.path());
+        let info = m.create(req("src")).unwrap();
+        let sb = VmBundle::at(&info.path);
+        fake.set_state(&sb, "v1");
+        // Restes d'une exécution précédente et secrets à ne pas copier.
+        fs::create_dir_all(sb.shares_dir()).unwrap();
+        fs::write(sb.shares_dir().join("password"), "secret").unwrap();
+        fs::write(sb.logs_dir().join("qemu.log"), "log").unwrap();
+        fs::write(sb.run_dir().join("qemu.pid"), "1").unwrap();
+        let snap = m.take_snapshot("src", "s1", "", &noop).unwrap();
+
+        let c = m
+            .clone_vm("src", "copie", CloneOptions::default(), &noop)
+            .unwrap();
+        let cb = VmBundle::at(&c.path);
+        assert_eq!(c.config.name, "copie");
+        assert_ne!(c.config.id, info.config.id);
+        assert_eq!(c.config.memory_mib, info.config.memory_mib);
+        assert_eq!(c.state, VmState::Stopped);
+        // Disque, UEFI et TPM copiés (clone identique par défaut).
+        assert_eq!(fs::read_to_string(cb.disk_path()).unwrap(), "v1");
+        assert_eq!(fs::read_to_string(cb.efi_vars_path()).unwrap(), "v1");
+        assert_eq!(
+            fs::read_to_string(cb.tpm_dir().join("state")).unwrap(),
+            "v1"
+        );
+        // run/ et logs/ vides, partage Samba (mot de passe) régénérable, aucun instantané.
+        assert_eq!(fs::read_dir(cb.run_dir()).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(cb.logs_dir()).unwrap().count(), 0);
+        assert!(!cb.shares_dir().exists());
+        assert!(!cb.snapshots_dir().exists());
+        assert!(m.snapshots("copie").unwrap().is_empty());
+        assert!(
+            fake.disk_tags(&cb).is_empty(),
+            "instantanés internes du disque retirés"
+        );
+        // L'original est intact.
+        assert!(sb.shares_dir().join("password").is_file());
+        assert_eq!(m.snapshots("src").unwrap().len(), 1);
+        assert!(fake.disk_tags(&sb).contains(&snap.id));
+        assert_eq!(sb.load().unwrap().id, info.config.id);
+        // Les deux VM sont indépendantes.
+        fake.set_state(&cb, "autre");
+        assert_eq!(fs::read_to_string(sb.disk_path()).unwrap(), "v1");
+        assert_eq!(m.list().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn options_tpm_neuf_et_instantanes_gardes() {
+        let d = tempfile::tempdir().unwrap();
+        let (m, fake) = manager(d.path());
+        let info = m.create(req("src")).unwrap();
+        let sb = VmBundle::at(&info.path);
+        fake.set_state(&sb, "v1");
+        let s = m.take_snapshot("src", "s1", "", &noop).unwrap();
+        fake.set_state(&sb, "v2");
+
+        let c = m
+            .clone_vm(
+                "src",
+                "neuf",
+                CloneOptions {
+                    keep_snapshots: true,
+                    fresh_tpm: true,
+                },
+                &noop,
+            )
+            .unwrap();
+        let cb = VmBundle::at(&c.path);
+        assert!(cb.tpm_dir().is_dir());
+        assert_eq!(fs::read_dir(cb.tpm_dir()).unwrap().count(), 0, "TPM vierge");
+        assert_eq!(
+            fs::read_to_string(cb.efi_vars_path()).unwrap(),
+            "v2",
+            "UEFI gardé"
+        );
+        let l = m.snapshots("neuf").unwrap();
+        assert_eq!(l.len(), 1);
+        assert!(l[0].disk_present && l[0].meta.kind == SnapshotKind::Cold);
+        assert!(
+            !cb.snapshots_dir().join(".lock").exists()
+                || cb.snapshots_dir().join(".lock").is_file()
+        );
+        // L'instantané du clone ramène son propre TPM d'origine (copie du TPM de l'original à
+        // l'époque), indépendamment de l'original.
+        m.restore_snapshot("neuf", &s.id, RestoreOptions::default(), &noop)
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(cb.tpm_dir().join("state")).unwrap(),
+            "v1"
+        );
+        assert_eq!(
+            fs::read_to_string(sb.tpm_dir().join("state")).unwrap(),
+            "v2"
+        );
+    }
+
+    #[test]
+    fn refus_et_nettoyage_en_cas_d_echec() {
+        let d = tempfile::tempdir().unwrap();
+        let (m, fake) = manager(d.path());
+        m.create(req("src")).unwrap();
+        m.create(req("autre")).unwrap();
+        assert!(matches!(
+            m.clone_vm("src", "autre", CloneOptions::default(), &noop),
+            Err(CoreError::AlreadyExists(_))
+        ));
+        assert!(matches!(
+            m.clone_vm("src", "../mal", CloneOptions::default(), &noop),
+            Err(CoreError::Config(_))
+        ));
+        assert!(matches!(
+            m.clone_vm("zz", "x", CloneOptions::default(), &noop),
+            Err(CoreError::NotFound(_))
+        ));
+        m.start("src").unwrap();
+        assert!(matches!(
+            m.clone_vm("src", "x", CloneOptions::default(), &noop),
+            Err(CoreError::Running(_))
+        ));
+        m.stop("src", true).unwrap();
+        // Échec en cours de route (retrait d'un instantané interne) : aucun bundle à moitié fait.
+        m.take_snapshot("src", "s", "", &noop).unwrap();
+        fake.fail("delete_disk");
+        assert!(m
+            .clone_vm("src", "x", CloneOptions::default(), &noop)
+            .is_err());
+        assert_eq!(m.list().unwrap().len(), 2);
+        let leftovers: Vec<_> = fs::read_dir(m.root())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !leftovers.iter().any(|n| n.contains("partial")),
+            "{leftovers:?}"
+        );
+    }
+}
