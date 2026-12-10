@@ -139,6 +139,26 @@ le délai n'était testé que dans `QueryContinueDrag`.
    `DragEnter`/`DragOver`/`Drop` avec le pointeur exactement là où l'hôte l'a demandé.
 7. `DoDragDrop` revient, la fenêtre est détruite, `DropResult` ou repli Bureau.
 
+### Copie asynchrone de la cible (Explorateur)
+
+L'objet de données implémente `IDataObjectAsyncCapability`. Si la cible a appelé `StartOperation`
+(copie sur son propre fil, cas de l'Explorateur), l'agent **n'attend plus `EndOperation`** : test
+réel sous Windows 11, l'Explorateur copie le fichier mais ne l'appelle jamais, et l'hôte affichait
+un délai dépassé (accusé de 90 s) puis « fin non signalée ».
+
+- Dès le retour de `DoDragDrop`, l'agent envoie l'unique `DropResult { ok: true, effect: <effet de
+  DoDragDrop>, message: "déposé (copie en cours côté cible)" }`. Jamais de second `DropResult`
+  pour un même id.
+- L'objet de données et le suivi sont conservés (au plus 10 min, `ASYNC_MAX_WAIT`) :
+  - `EndOperation` en succès (HRESULT >= 0 et effet non nul, ou effet de `DoDragDrop` non nul) :
+    simple journal INFO ;
+  - `EndOperation` en échec (HRESULT d'échec, ou effet nul sans effet de repli) : journal WARN,
+    repli sur le Bureau, et `Log` de niveau warn envoyé à l'hôte (« la copie du dépôt <id> a échoué
+    côté Windows : … ») ;
+  - pas d'`EndOperation` au bout de 10 min : objet libéré, rien n'est envoyé.
+- Si `EndOperation` est déjà reçu au retour de `DoDragDrop`, le résultat est final et direct
+  (comportement inchangé).
+
 ### Garde-fous
 
 - **Minuterie indépendante de l'entrée** : si le glisser dure plus de 12 s (et que la cible n'a pas

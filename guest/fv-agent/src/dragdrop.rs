@@ -39,8 +39,12 @@
 //! `DropData` expose `CF_HDROP`, `Preferred DropEffect` et (si [`ENABLE_SHELL_IDLIST`])
 //! `Shell IDList Array`, mémorise tout ce que la cible y dépose par `SetData` (« Performed
 //! DropEffect », « DropDescription »…) et implémente `IDataObjectAsyncCapability` : la vue de
-//! dossier de l'Explorateur copie alors sur son propre fil et signale la fin par `EndOperation`.
-//! Le `DropResult` n'est envoyé qu'à ce moment (ou après `ASYNC_MAX_WAIT`). Chaque appel COM est
+//! dossier de l'Explorateur copie alors sur son propre fil et signale la fin par `EndOperation`
+//! (l'Explorateur de Windows 11 ne l'appelle en pratique jamais). Le `DropResult` part donc dès
+//! le retour de `DoDragDrop` (« copie en cours côté cible ») ; l'objet de données reste vivant
+//! pour suivre `EndOperation` : échec tardif = WARN, `Log` warn vers l'hôte et repli Bureau (pas
+//! de second `DropResult`), succès = INFO, rien au bout de `ASYNC_MAX_WAIT` = objet libéré.
+//! Chaque appel COM est
 //! journalisé (INFO, une ligne : méthode, fil, format, tymed, lindex, résultat).
 
 use std::cell::{Cell, RefCell};
@@ -53,7 +57,7 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::time::{Duration, Instant};
 
-use fv_agent_proto::GuestMessage;
+use fv_agent_proto::{GuestMessage, LogLevel};
 use windows::core::{implement, Error, Result as WinResult, BOOL, HRESULT, PCWSTR};
 use windows::Win32::Foundation::{
     DATA_S_SAMEFORMATETC, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS,
@@ -106,12 +110,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::logic::{
     absolute_mouse_coords, async_final, async_timed_out, build_cida, build_dropfiles, changed,
     clamp_to_screen, classify_drag, common_parent, describe_formatetc, describe_setdata_value,
-    drag_script, drop_effect_name, drop_window_origin, format_label, hresult_name, outside_dx,
-    tymed_name, utf16_multi_sz, validate_drop_paths, watchdog_expired, AsyncFinal, AsyncOp,
-    AsyncPhase, DragOutcome, DragStep, DropStep, FormatStore, DRAG_FORCE_END_MARGIN, DRAG_TIMEOUT,
+    drag_script, drop_effect_name, drop_window_origin, format_label, hresult_name,
+    late_failure_text, outside_dx, tymed_name, utf16_multi_sz, validate_drop_paths,
+    watchdog_expired, AsyncFinal, AsyncOp, AsyncPhase, DragOutcome, DragStep, DropStep,
+    FormatStore, ASYNC_ACK_MESSAGE, ASYNC_MAX_WAIT, DRAG_FORCE_END_MARGIN, DRAG_TIMEOUT,
     DROP_WINDOW_SIZE, SETDATA_MAX_BYTES,
 };
-use crate::win::{log, send, wide};
+use crate::win::{log, send, send_log, wide};
 
 /// Un dépôt demandé par l'hôte.
 struct DropJob {
@@ -128,8 +133,6 @@ type Done = (bool, u32, String);
 enum Outcome {
     /// `DropResult` à envoyer tout de suite.
     Final(Done),
-    /// Copie asynchrone en cours : le `DropResult` sera envoyé par le fil STA à `EndOperation`.
-    Deferred,
 }
 
 /// Génère le format `Shell IDList Array` en plus de `CF_HDROP`. Désactivable si l'Explorateur ou le
@@ -283,16 +286,6 @@ fn supervisor(rx: Receiver<DropJob>) {
             match w.done.recv_timeout(Duration::from_millis(250)) {
                 Ok(Outcome::Final((ok, effect, message))) => {
                     reply(&id, ok, effect, message);
-                    break;
-                }
-                Ok(Outcome::Deferred) => {
-                    log(
-                        "INFO",
-                        &format!(
-                            "dépôt {id} : copie asynchrone de la cible en cours, \
-                             DropResult à EndOperation"
-                        ),
-                    );
                     break;
                 }
                 Err(RecvTimeoutError::Timeout) => {
@@ -496,7 +489,8 @@ fn after_accept(job: &DropJob, effect: u32, handle: Option<AsyncHandle>) -> Outc
                     handle,
                 });
             });
-            Outcome::Deferred
+            // Accusé immédiat : l'unique DropResult de ce dépôt.
+            Outcome::Final((true, effect, ASYNC_ACK_MESSAGE.into()))
         }
     }
 }
@@ -523,7 +517,10 @@ thread_local! {
     static PENDING: RefCell<Vec<Pending>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Appelé à chaque tour du fil STA : envoie le `DropResult` des copies terminées (ou expirées).
+/// Appelé à chaque tour du fil STA : suit `EndOperation` des copies déjà accusées. Aucun
+/// `DropResult` ici (déjà envoyé) : un échec tardif est journalisé, signalé à l'hôte par un `Log`
+/// warn et suivi du repli Bureau ; un succès est seulement journalisé ; l'objet est libéré à la
+/// fin du suivi ou après `ASYNC_MAX_WAIT`.
 fn poll_pending() {
     let list = PENDING.with(|p| std::mem::take(&mut *p.borrow_mut()));
     if list.is_empty() {
@@ -539,32 +536,36 @@ fn poll_pending() {
             .phase();
         match phase {
             AsyncPhase::Ended(hr, eff) => {
-                log(
-                    "INFO",
-                    &format!(
-                        "dépôt {} : EndOperation(hresult {}, effet {}) après {} ms",
-                        p.id,
-                        hresult_name(hr),
-                        drop_effect_name(eff),
-                        p.since.elapsed().as_millis()
-                    ),
+                let detail = format!(
+                    "EndOperation(hresult {}, effet {}) après {} ms",
+                    hresult_name(hr),
+                    drop_effect_name(eff),
+                    p.since.elapsed().as_millis()
                 );
-                let (ok, effect, message) = finish_async(&p.paths, hr, eff, p.drag_effect);
-                reply(&p.id, ok, effect, message);
+                match async_final(hr, eff, p.drag_effect) {
+                    AsyncFinal::Accepted(_) => {
+                        log(
+                            "INFO",
+                            &format!("dépôt {} : copie terminée côté cible, {detail}", p.id),
+                        );
+                    }
+                    AsyncFinal::Fallback(reason) => {
+                        log("WARN", &format!("dépôt {} : {detail} : {reason}", p.id));
+                        let (_, _, fb) = fallback_to_desktop(&p.paths, &reason, false);
+                        let text = late_failure_text(&p.id, &reason, &fb);
+                        log("WARN", &text);
+                        send_log(LogLevel::Warn, &text);
+                    }
+                }
             }
             _ if async_timed_out(p.since.elapsed()) => {
                 log(
-                    "WARN",
+                    "INFO",
                     &format!(
-                        "dépôt {} : EndOperation jamais reçu, abandon de l'attente",
-                        p.id
+                        "dépôt {} : EndOperation jamais reçu en {} s, objet de données libéré",
+                        p.id,
+                        ASYNC_MAX_WAIT.as_secs()
                     ),
-                );
-                reply(
-                    &p.id,
-                    true,
-                    p.drag_effect,
-                    "déposé ; fin de la copie non signalée par la cible (délai dépassé)".into(),
                 );
             }
             _ => keep.push(p),

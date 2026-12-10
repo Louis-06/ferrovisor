@@ -180,7 +180,7 @@ pub(crate) fn send(msg: GuestMessage) {
     }
 }
 
-fn send_log(level: LogLevel, text: &str) {
+pub(crate) fn send_log(level: LogLevel, text: &str) {
     send(GuestMessage::Log {
         level,
         text: text.to_string(),

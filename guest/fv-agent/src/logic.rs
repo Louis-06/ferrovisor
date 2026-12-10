@@ -992,7 +992,9 @@ impl AsyncOp {
     }
 }
 
-/// Délai maximal d'attente de `EndOperation` (la copie de la vue de dossier peut être longue).
+/// Durée de conservation de l'objet de données après l'accusé, en attendant `EndOperation` (la
+/// copie de la vue de dossier peut être longue). Passé ce délai l'objet est libéré, sans rien
+/// envoyer à l'hôte.
 pub const ASYNC_MAX_WAIT: Duration = Duration::from_secs(600);
 
 pub fn async_timed_out(waited: Duration) -> bool {
@@ -1022,6 +1024,16 @@ pub fn async_final(hresult: i32, effects: u32, drag_effect: u32) -> AsyncFinal {
     } else {
         AsyncFinal::Fallback("EndOperation sans effet".into())
     }
+}
+
+/// Message du `DropResult` envoyé dès le retour de `DoDragDrop` quand la cible a appelé
+/// `StartOperation` (la copie se poursuit de son côté).
+pub const ASYNC_ACK_MESSAGE: &str = "déposé (copie en cours côté cible)";
+
+/// Texte du `Log` (niveau warn) envoyé à l'hôte quand la copie asynchrone échoue après l'accusé :
+/// `reason` vient de [`async_final`], `fallback` est le résultat du repli Bureau.
+pub fn late_failure_text(id: &str, reason: &str, fallback: &str) -> String {
+    format!("la copie du dépôt {id} a échoué côté Windows : {reason} ; {fallback}")
 }
 
 /// Dossier parent commun (texte) de chemins UNC, `None` s'ils n'ont pas tous le même parent.
@@ -1736,6 +1748,19 @@ mod tests {
             AsyncFinal::Fallback(m) => assert!(m.contains("E_FAIL"), "{m}"),
             other => panic!("{other:?}"),
         }
+        // Échec tardif : message explicite pour l'hôte (le DropResult est déjà parti).
+        match async_final(0x8000_4005u32 as i32, 0, 1) {
+            AsyncFinal::Fallback(reason) => {
+                let t = late_failure_text("abc", &reason, "éléments copiés sur le Bureau");
+                assert!(
+                    t.starts_with("la copie du dépôt abc a échoué côté Windows : "),
+                    "{t}"
+                );
+                assert!(t.contains("E_FAIL") && t.ends_with("sur le Bureau"), "{t}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(ASYNC_ACK_MESSAGE, "déposé (copie en cours côté cible)");
         assert!(!async_timed_out(Duration::from_secs(600)));
         assert!(async_timed_out(Duration::from_secs(601)));
     }
