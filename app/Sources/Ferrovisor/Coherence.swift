@@ -358,6 +358,9 @@ final class CoherenceController {
     @ObservationIgnored private var suppressedActivation: UInt64?
     @ObservationIgnored private var lastForeground: UInt64?
     @ObservationIgnored private var pointer = PointerSequencer()
+    @ObservationIgnored private var drag = DragRelay()
+    @ObservationIgnored private var dragMonitors: [Any] = []
+    @ObservationIgnored private var dragGuard: Timer?
     @ObservationIgnored private var windowsSeq = WindowsSeqGate()
     @ObservationIgnored private var lastListRequest = 0.0
     @ObservationIgnored private var lastPointer = (x: 0, y: 0)
@@ -426,6 +429,8 @@ final class CoherenceController {
             (size: target, scalePercent: layout.displayScalePercent), notBefore: now() + 0.8)
         windowsSeq = WindowsSeqGate()
         pointer = PointerSequencer()
+        drag.reset()
+        stopDragRelay()
         agent.onWindowsUpdate = { [weak self] seq, list in self?.windowsUpdate(seq, list) }
         agent.onWindowIcon = { [weak self] id, png in self?.icon(id, png) }
         agent.onCoherenceResult = { [weak self] ok, enabled, message in
@@ -445,6 +450,8 @@ final class CoherenceController {
                     guard let self else { return }
                     self.keyboard?.releaseAll()
                     self.send(self.pointer.releaseAll(x: self.lastPointer.x, y: self.lastPointer.y))
+                    self.drag.reset()
+                    self.stopDragRelay()
                 }
             })
         task = Task { [weak self] in
@@ -725,6 +732,12 @@ final class CoherenceController {
     /// sens ; sans `bit`, simple déplacement (`dragged` : un bouton est maintenu).
     func mouse(_ event: NSEvent, bit: UInt8?, down: Bool, dragged: Bool = false) {
         guard activated, display != nil else { return }
+        // Doublon : un relais de glisser a déjà transmis cet événement (pointeur dans la fenêtre).
+        if let bit, !down {
+            guard drag.acceptRelease(bit: bit, stamp: event.timestamp) else { return }
+        } else if bit == nil, dragged {
+            guard drag.acceptDrag(stamp: event.timestamp) else { return }
+        }
         let p = windowsPoint(of: event)
         let steps: [PointerStep]
         let tag: String
@@ -744,6 +757,76 @@ final class CoherenceController {
             )
         }
         send(steps)
+        if let bit, down {
+            drag.press(bit: bit)
+            startDragRelay()
+        } else if !drag.isActive {
+            stopDragRelay()
+        }
+    }
+
+    // MARK: Relais du glisser hors des fenêtres
+
+    private static func pressedMask() -> UInt8 {
+        let b = NSEvent.pressedMouseButtons
+        return (b & 1 != 0 ? 1 : 0) | (b & 2 != 0 ? 4 : 0) | (b & 4 != 0 ? 2 : 0)
+    }
+
+    /// Pendant qu'un bouton est tenu, relaie à l'invité mouvements et relâchement même hors des
+    /// fenêtres Cohérence (moniteur global : autres applications et bureau ; local : autres
+    /// fenêtres de l'app). Les doublons avec la livraison normale à la vue sont écartés.
+    private func startDragRelay() {
+        guard dragMonitors.isEmpty else { return }
+        let mask: NSEvent.EventTypeMask = [
+            .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+            .leftMouseUp, .rightMouseUp, .otherMouseUp,
+        ]
+        let relay: (NSEvent) -> Void = { [weak self] e in
+            MainActor.assumeIsolated { self?.relayDrag(e) }
+        }
+        if let m = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: relay) {
+            dragMonitors.append(m)
+        }
+        if let m = NSEvent.addLocalMonitorForEvents(
+            matching: mask, handler: { e in relay(e); return e })
+        {
+            dragMonitors.append(m)
+        }
+        dragGuard = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkDragLost() }
+        }
+    }
+
+    private func stopDragRelay() {
+        for m in dragMonitors { NSEvent.removeMonitor(m) }
+        dragMonitors = []
+        dragGuard?.invalidate()
+        dragGuard = nil
+    }
+
+    private func relayDrag(_ e: NSEvent) {
+        switch e.type {
+        case .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+            mouse(e, bit: nil, down: false, dragged: true)
+        case .leftMouseUp: mouse(e, bit: 1, down: false)
+        case .rightMouseUp: mouse(e, bit: 4, down: false)
+        case .otherMouseUp: mouse(e, bit: 2, down: false)
+        default: break
+        }
+    }
+
+    /// Relâchement manqué (moniteur retiré, bouton relevé hors de portée) : le système dit que
+    /// le bouton est relevé, on le relâche chez l'invité à la position courante.
+    private func checkDragLost() {
+        let gone = drag.lost(pressed: Self.pressedMask())
+        if gone != 0 {
+            let p = layout.windowsPoint(forMac: NSEvent.mouseLocation)
+            Self.trace("glisser : relâchement manqué (boutons \(gone)), relâché")
+            for bit in [UInt8(1), 2, 4] where gone & bit != 0 {
+                send(pointer.release(bit: bit, x: p.x, y: p.y))
+            }
+        }
+        if !drag.isActive { stopDragRelay() }
     }
 
     private func send(_ steps: [PointerStep]) {
@@ -824,6 +907,8 @@ final class CoherenceController {
         keyboard?.releaseAll()
         keyboard = nil
         send(pointer.releaseAll(x: lastPointer.x, y: lastPointer.y))
+        drag.reset()
+        stopDragRelay()
         mirror?.stop()
         mirror = nil
         for w in windows.values { w.close() }

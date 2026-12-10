@@ -541,4 +541,44 @@ struct CoherencePointerTests {
         let r = h.restore()
         #expect(r[0].alpha == 1 && !r[0].ignoresMouse)
     }
+
+    @Test func glisserHorsCadreTransmisSansDoublons() {
+        var d = DragRelay()
+        d.press(bit: 1)
+        #expect(d.isActive)
+        // Dans la fenêtre : la vue et le moniteur livrent le même événement, un seul passe.
+        let r1 = d.acceptDrag(stamp: 1.0)
+        #expect(r1)
+        let r2 = d.acceptDrag(stamp: 1.0)
+        #expect(!r2)
+        // Hors cadre (moniteur seul) : transmis, y compris plusieurs pas.
+        let r3 = d.acceptDrag(stamp: 1.3)
+        #expect(r3)
+        let r4 = d.acceptDrag(stamp: 1.6)
+        #expect(r4)
+        // Relâchement hors cadre transmis une fois, le glisser s'achève.
+        let r5 = d.acceptRelease(bit: 1, stamp: 2.0)
+        #expect(r5)
+        let r6 = d.acceptRelease(bit: 1, stamp: 2.0)
+        #expect(!r6)
+        #expect(!d.isActive)
+    }
+
+    @Test func glisserRelacheManqueCorrige() {
+        var d = DragRelay()
+        d.press(bit: 1)
+        d.press(bit: 4)
+        let l01o4 = d.lost(pressed: 1 | 4)
+        #expect(l01o4 == 0)
+        // Le système ne voit plus que le bouton droit : le gauche est à relâcher chez l'invité.
+        let l14 = d.lost(pressed: 4)
+        #expect(l14 == 1)
+        #expect(d.isActive)
+        let l40 = d.lost(pressed: 0)
+        #expect(l40 == 4)
+        #expect(!d.isActive)
+        d.press(bit: 2)
+        d.reset()
+        #expect(!d.isActive)
+    }
 }

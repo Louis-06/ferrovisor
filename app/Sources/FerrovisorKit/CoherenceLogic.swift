@@ -586,6 +586,59 @@ public struct PointerSequencer: Sendable {
     }
 }
 
+/// Suivi d'un glisser (bouton enfoncé) : tant qu'un bouton est tenu, la suite des événements
+/// (mouvements, relâchement) est relayée à l'invité **où que soit le pointeur** (autre fenêtre
+/// Cohérence, bureau ou fenêtre du Mac), par des moniteurs d'événements installés pour la durée du
+/// glisser. Quand le pointeur est dans la fenêtre d'appui, AppKit livre aussi l'événement à la
+/// vue : `accept` écarte ce doublon (même horodatage, même nature).
+/// Boutons : bits 1 gauche, 2 milieu, 4 droit (comme `PointerSequencer`).
+public struct DragRelay: Equatable, Sendable {
+    public private(set) var held: UInt8 = 0
+    private var last: (stamp: Double, bit: UInt8, up: Bool)?
+
+    public init() {}
+
+    /// Un glisser est en cours : les moniteurs doivent être installés.
+    public var isActive: Bool { held != 0 }
+
+    /// Appui dans une fenêtre Cohérence.
+    public mutating func press(bit: UInt8) { held |= bit }
+
+    /// Mouvement bouton(s) maintenu(s) : faux si déjà relayé, ou si aucun glisser n'est suivi.
+    public mutating func acceptDrag(stamp: Double) -> Bool {
+        guard held != 0 else { return true }  // glisser non suivi (état déjà corrigé ailleurs)
+        return fresh(stamp: stamp, bit: 0, up: false)
+    }
+
+    /// Relâchement : faux si déjà relayé. Le bouton cesse d'être suivi.
+    public mutating func acceptRelease(bit: UInt8, stamp: Double) -> Bool {
+        guard fresh(stamp: stamp, bit: bit, up: true) else { return false }
+        held &= ~bit
+        return true
+    }
+
+    /// Garde-fou : boutons suivis mais plus enfoncés d'après le système (relâchement manqué).
+    /// Retourne ces boutons et cesse de les suivre ; l'appelant envoie un relâchement.
+    public mutating func lost(pressed: UInt8) -> UInt8 {
+        let gone = held & ~pressed
+        held &= pressed
+        return gone
+    }
+
+    public mutating func reset() {
+        held = 0
+        last = nil
+    }
+
+    private mutating func fresh(stamp: Double, bit: UInt8, up: Bool) -> Bool {
+        if let l = last, l.stamp == stamp, l.bit == bit, l.up == up { return false }
+        last = (stamp, bit, up)
+        return true
+    }
+
+    public static func == (a: DragRelay, b: DragRelay) -> Bool { a.held == b.held }
+}
+
 /// Écarte les listes de fenêtres de l'agent arrivées dans le désordre (les livraisons vers le
 /// fil principal ne garantissent pas l'ordre) : une liste plus ancienne que la dernière
 /// appliquée ne doit pas ressusciter une fenêtre disparue. L'agent numérote ses listes à partir
