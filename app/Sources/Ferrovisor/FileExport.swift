@@ -15,6 +15,8 @@ final class FileExportCoordinator: @unchecked Sendable {
     let items: [FileEntry]
     private let lock = NSLock()
     private var job: ExportJob?
+    /// L'échec a-t-il déjà été signalé à l'utilisateur (une seule alerte par export) ?
+    private var failureShown = false
 
     init(client: AgentClient, registry: ExportRegistry, source: Source, items: [FileEntry]) {
         self.client = client
@@ -50,6 +52,25 @@ final class FileExportCoordinator: @unchecked Sendable {
     /// Attend la fin de l'export. Sur le fil principal, la boucle d'événements tourne et une
     /// fenêtre de progression avec Annuler apparaît si la copie dure.
     func result() -> ExportOutcome {
+        let outcome = waitForOutcome()
+        if !outcome.ok { reportFailure(outcome) }
+        return outcome
+    }
+
+    /// Signale l'échec par une alerte de l'app (au plus une fois). Le Finder, lui, affichera sa
+    /// propre alerte pour un collage sans fichier ; celle-ci en donne la raison.
+    private func reportFailure(_ outcome: ExportOutcome) {
+        lock.lock()
+        let already = failureShown
+        failureShown = true
+        lock.unlock()
+        guard !already, let alert = FileTransferFlow.failureAlert(message: outcome.message) else { return }
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated { ExportFailureAlert.show(title: alert.title, text: alert.text) }
+        }
+    }
+
+    private func waitForOutcome() -> ExportOutcome {
         let job = start()
         let timeout = FileTransferFlow.exportTimeout
         if Thread.isMainThread {
@@ -96,6 +117,25 @@ final class FileExportCoordinator: @unchecked Sendable {
         if j.outcome == nil { try? client.exportCancel(id: j.id) }
         client.discardExport(id: j.id)
         registry.remove(id: j.id)
+    }
+}
+
+/// Alerte « la copie depuis Windows a échoué » : en feuille sur la fenêtre de la VM si elle est là,
+/// sinon modale. L'app passe au premier plan (le collage se fait dans le Finder).
+@MainActor
+enum ExportFailureAlert {
+    static func show(title: String, text: String) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = text
+        alert.addButton(withTitle: "OK")
+        NSApp.activate(ignoringOtherApps: true)
+        if let window = NSApp.keyWindow ?? NSApp.mainWindow, window.isVisible {
+            alert.beginSheetModal(for: window, completionHandler: nil)
+        } else {
+            alert.runModal()
+        }
     }
 }
 

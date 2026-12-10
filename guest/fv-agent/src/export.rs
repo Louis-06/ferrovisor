@@ -2,21 +2,30 @@
 //! presse-papiers et du glisser, puis export dans la boîte d'envoi.
 //!
 //! L'agent garde les chemins complets (`seq` → liste) ; l'hôte ne reçoit que des noms et des
-//! tailles. À la demande (`ExportFiles`), les éléments sont copiés avec `CopyFileExW` (progression,
-//! annulation) dans `\\10.0.2.4\FerrovisorOutbox\<id>\` : dossiers récursifs, noms Unicode,
-//! doublons de nom de premier niveau renumérotés. Les liens symboliques et jonctions de dossiers ne
-//! sont pas suivis (boucles), les fichiers spéciaux sont ignorés. La source n'est jamais modifiée.
+//! tailles. À la demande (`ExportFiles`), les éléments sont copiés dans
+//! `\\10.0.2.4\FerrovisorOutbox\<id>\` : dossiers récursifs, noms Unicode, doublons de nom de
+//! premier niveau renumérotés. Les liens symboliques et jonctions de dossiers ne sont pas suivis
+//! (boucles), les fichiers spéciaux sont ignorés. La source n'est jamais modifiée.
+//!
+//! Seul le **flux de données principal** de chaque fichier est copié (lecture/écriture par blocs
+//! de 1 Mio, progression et annulation, date de modification conservée) : `CopyFileExW` tente de
+//! recréer aussi les flux NTFS alternatifs (`Zone.Identifier`, la « marque du Web » posée par
+//! l'Explorateur sur les fichiers venus du réseau), ce que le partage Samba de macOS refuse
+//! (`ERROR_INVALID_PARAMETER`, code 87). Ces flux ne sont jamais propagés vers le Mac.
 
 use std::collections::VecDeque;
-use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use fv_agent_proto::{ExportSource, FileItem, GuestMessage, LogLevel};
-use windows_sys::Win32::Foundation::GetLastError;
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, FILETIME, HANDLE, INVALID_HANDLE_VALUE,
+};
 use windows_sys::Win32::Storage::FileSystem::{
-    CopyFileExW, CreateDirectoryW, COPY_FILE_FAIL_IF_EXISTS, PROGRESS_CANCEL, PROGRESS_CONTINUE,
+    CreateDirectoryW, CreateFileW, DeleteFileW, GetFileTime, ReadFile, SetFileTime, WriteFile,
+    CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_SEQUENTIAL_SCAN, FILE_GENERIC_READ,
+    FILE_GENERIC_WRITE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 
 use crate::logic::{
@@ -285,7 +294,7 @@ fn plan(paths: &[String], names: &[String]) -> Result<(Vec<Entry>, u64, usize), 
     Ok((entries, total, skipped))
 }
 
-/// Contexte de la routine de progression de `CopyFileExW`.
+/// Contexte de la copie : progression et annulation.
 struct CopyCtx {
     id: String,
     /// Octets déjà copiés avant le fichier en cours.
@@ -295,34 +304,153 @@ struct CopyCtx {
     throttle: Mutex<ProgressThrottle>,
 }
 
-unsafe extern "system" fn copy_progress(
-    _total_size: i64,
-    transferred: i64,
-    _stream_size: i64,
-    _stream_transferred: i64,
-    _stream: u32,
-    _reason: u32,
-    _src: *mut c_void,
-    _dst: *mut c_void,
-    data: *const c_void,
-) -> u32 {
-    // SAFETY: `data` est le `CopyCtx` passé à CopyFileExW, vivant pendant tout l'appel.
-    let ctx = &*(data as *const CopyCtx);
-    if ctx.cancel.load(Ordering::SeqCst) != 0 {
-        return PROGRESS_CANCEL;
+/// Taille des blocs de la copie.
+const COPY_BUFFER: usize = 1024 * 1024;
+
+/// Échec de la copie d'un fichier.
+#[derive(Debug)]
+enum CopyError {
+    Cancelled,
+    /// `(étape, code Windows)`.
+    Win(&'static str, u32),
+}
+
+/// Poignée de fichier fermée à la sortie.
+struct Handle(HANDLE);
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        // SAFETY: poignée valide obtenue de CreateFileW, fermée une seule fois.
+        unsafe { CloseHandle(self.0) };
     }
-    if lock(&ctx.throttle).due(Instant::now()) {
-        send(GuestMessage::ExportProgress {
-            id: ctx.id.clone(),
-            done_bytes: ctx.base + transferred.max(0) as u64,
-            total_bytes: ctx.total,
-        });
+}
+
+fn last_error() -> u32 {
+    // SAFETY: lecture du dernier code d'erreur du fil.
+    unsafe { GetLastError() }
+}
+
+/// Copie le seul flux de données principal de `src` vers `dst` (créé, jamais écrasé), puis
+/// reporte la date de modification. Un fichier incomplet (erreur, annulation) est supprimé.
+fn copy_data_stream(src: &str, dst: &str, ctx: &CopyCtx) -> Result<(), CopyError> {
+    let (from, to) = (wide(&extended_path(src)), wide(&extended_path(dst)));
+    // SAFETY: chemins terminés par NUL ; attributs de sécurité par défaut.
+    let input = unsafe {
+        CreateFileW(
+            from.as_ptr(),
+            FILE_GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_SEQUENTIAL_SCAN,
+            std::ptr::null_mut(),
+        )
+    };
+    if input == INVALID_HANDLE_VALUE {
+        return Err(CopyError::Win("ouverture de la source", last_error()));
     }
-    PROGRESS_CONTINUE
+    let input = Handle(input);
+    // SAFETY: idem ; CREATE_NEW échoue si le fichier existe déjà.
+    let output = unsafe {
+        CreateFileW(
+            to.as_ptr(),
+            FILE_GENERIC_WRITE,
+            0,
+            std::ptr::null(),
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN,
+            std::ptr::null_mut(),
+        )
+    };
+    if output == INVALID_HANDLE_VALUE {
+        return Err(CopyError::Win("création de la destination", last_error()));
+    }
+    let output = Handle(output);
+    let result = copy_loop(&input, &output, ctx);
+    if result.is_ok() {
+        let mut modified = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        // SAFETY: poignées valides ; un échec de date n'est pas une erreur de copie.
+        unsafe {
+            if GetFileTime(
+                input.0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut modified,
+            ) != 0
+            {
+                SetFileTime(output.0, std::ptr::null(), std::ptr::null(), &modified);
+            }
+        }
+    }
+    drop(output);
+    drop(input);
+    if result.is_err() {
+        // SAFETY: chemin terminé par NUL ; fichier partiel créé ci-dessus.
+        unsafe { DeleteFileW(to.as_ptr()) };
+    }
+    result
+}
+
+fn copy_loop(input: &Handle, output: &Handle, ctx: &CopyCtx) -> Result<(), CopyError> {
+    let mut buf = vec![0u8; COPY_BUFFER];
+    let mut done = 0u64;
+    loop {
+        if ctx.cancel.load(Ordering::SeqCst) != 0 {
+            return Err(CopyError::Cancelled);
+        }
+        let mut read = 0u32;
+        // SAFETY: tampon valide pour `COPY_BUFFER` octets, appel synchrone (pas de OVERLAPPED).
+        let ok = unsafe {
+            ReadFile(
+                input.0,
+                buf.as_mut_ptr(),
+                COPY_BUFFER as u32,
+                &mut read,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(CopyError::Win("lecture de la source", last_error()));
+        }
+        if read == 0 {
+            return Ok(());
+        }
+        let mut offset = 0usize;
+        while offset < read as usize {
+            let mut written = 0u32;
+            // SAFETY: `buf[offset..read]` est initialisé ; appel synchrone.
+            let ok = unsafe {
+                WriteFile(
+                    output.0,
+                    buf.as_ptr().add(offset),
+                    read - offset as u32,
+                    &mut written,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok == 0 {
+                return Err(CopyError::Win("écriture de la destination", last_error()));
+            }
+            if written == 0 {
+                return Err(CopyError::Win("écriture de la destination", 0));
+            }
+            offset += written as usize;
+        }
+        done += u64::from(read);
+        if lock(&ctx.throttle).due(Instant::now()) {
+            send(GuestMessage::ExportProgress {
+                id: ctx.id.clone(),
+                done_bytes: ctx.base + done,
+                total_bytes: ctx.total,
+            });
+        }
+    }
 }
 
 const ERROR_ALREADY_EXISTS: u32 = 183;
-const ERROR_REQUEST_ABORTED: u32 = 1235;
 
 fn create_dir(path: &str) -> Result<(), String> {
     let w = wide(&extended_path(path));
@@ -407,29 +535,15 @@ fn run(id: &str, source: ExportSource, cancel: &Arc<AtomicI32>) -> Done {
             }
             continue;
         }
-        let (from, to) = (wide(&extended_path(&e.src)), wide(&extended_path(&dst)));
-        let mut cancel_flag = 0i32;
-        // SAFETY: chemins terminés par NUL, contexte et drapeau valides pendant l'appel.
-        let ok = unsafe {
-            CopyFileExW(
-                from.as_ptr(),
-                to.as_ptr(),
-                Some(copy_progress),
-                std::ptr::from_ref(&ctx).cast(),
-                &mut cancel_flag,
-                COPY_FILE_FAIL_IF_EXISTS,
-            )
-        };
-        if ok == 0 {
-            // SAFETY: lecture du dernier code d'erreur du fil.
-            let code = unsafe { GetLastError() };
-            if code == ERROR_REQUEST_ABORTED || cancel.load(Ordering::SeqCst) != 0 {
-                return fail("annulé".into());
+        match copy_data_stream(&e.src, &dst, &ctx) {
+            Ok(()) => {}
+            Err(CopyError::Cancelled) => return fail("annulé".into()),
+            Err(CopyError::Win(stage, code)) => {
+                return fail(format!(
+                    "copie de « {} » impossible ({stage}, code Windows {code})",
+                    e.rel
+                ));
             }
-            return fail(format!(
-                "copie de « {} » impossible (code Windows {code})",
-                e.rel
-            ));
         }
         ctx.base += e.size;
         if lock(&ctx.throttle).due(Instant::now()) {
@@ -451,6 +565,61 @@ fn run(id: &str, source: ExportSource, cancel: &Arc<AtomicI32>) -> Done {
         String::new()
     };
     (true, message, names)
+}
+
+/// Test (`HostMessage::TestStreamFile`) : crée `%TEMP%\FerrovisorTest\<name>` (`size` octets,
+/// contenu `test_file_byte`) avec un flux alternatif `:Zone.Identifier`, puis l'annonce comme
+/// fichier du presse-papiers (reproduit un fichier venu du réseau, marqué par l'Explorateur).
+pub fn make_test_stream_file(name: String, size: u64) {
+    use std::io::Write;
+    let spawned = std::thread::Builder::new()
+        .name("fv-testfile".into())
+        .spawn(move || {
+            let fail = |m: String| {
+                log("WARN", &format!("fichier de test : {m}"));
+                send_log(LogLevel::Warn, &format!("fichier de test : {m}"));
+            };
+            if name.is_empty() || name.contains(['\\', '/', ':']) {
+                return fail(format!("nom invalide « {name} »"));
+            }
+            let dir = std::env::temp_dir().join("FerrovisorTest");
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                return fail(format!("dossier impossible : {e}"));
+            }
+            let path = dir.join(&name);
+            let write = || -> std::io::Result<()> {
+                let mut f = std::io::BufWriter::new(std::fs::File::create(&path)?);
+                let mut buf = Vec::with_capacity(COPY_BUFFER);
+                let mut i = 0u64;
+                while i < size {
+                    buf.clear();
+                    let n = (size - i).min(COPY_BUFFER as u64);
+                    buf.extend((i..i + n).map(fv_agent_proto::test_file_byte));
+                    f.write_all(&buf)?;
+                    i += n;
+                }
+                f.flush()?;
+                let mut stream = path.clone().into_os_string();
+                stream.push(":Zone.Identifier");
+                std::fs::write(stream, "[ZoneTransfer]\r\nZoneId=3\r\n")
+            };
+            if let Err(e) = write() {
+                return fail(format!("création impossible : {e}"));
+            }
+            static NEXT: AtomicI32 = AtomicI32::new(0);
+            let seq = 0xFFFF_0000u32 + NEXT.fetch_add(1, Ordering::SeqCst) as u32;
+            log(
+                "INFO",
+                &format!(
+                    "fichier de test {} ({size} octets, flux Zone.Identifier) annoncé, séquence {seq}",
+                    path.display()
+                ),
+            );
+            clipboard_has_files(seq, vec![path.to_string_lossy().into_owned()], false);
+        });
+    if let Err(e) = spawned {
+        log("ERROR", &format!("fil du fichier de test impossible : {e}"));
+    }
 }
 
 /// Met l'export en file (un à la fois). La réponse est toujours un `ExportResult`.

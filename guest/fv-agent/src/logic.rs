@@ -113,6 +113,11 @@ pub fn route_host_message(msg: &HostMessage, assistant: bool) -> Vec<Action> {
                 message: ABSENT.into(),
             })]
         }
+        HostMessage::TestStreamFile { .. } => {
+            vec![Action::Reply(warn_log(&format!(
+                "fichier de test : {ABSENT}"
+            )))]
+        }
         // Pas d'assistant : aucun glisser de fichiers possible (réponse vide, jamais le silence).
         HostMessage::DragProbe { seq, .. } => vec![Action::Reply(GuestMessage::DragFiles {
             seq: *seq,

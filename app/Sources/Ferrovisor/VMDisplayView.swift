@@ -46,6 +46,17 @@ final class DisplayNSView: NSView {
     private var dragOut = DragOutState()
     private var dragSeq: UInt64 = 0
     private var lastDragEvent: NSEvent?
+    /// Dernier point envoyé à l'invité (pixels de l'écran Windows) : sert à relâcher le bouton
+    /// là où l'invité croit le pointeur.
+    private var lastPointer = (x: 0, y: 0)
+    /// Point de la dernière sonde de glisser Windows → Mac : c'est là que l'agent a posé sa cible,
+    /// et donc là que le bouton invité doit être relâché (ailleurs, le glisser de Windows se
+    /// terminerait hors de la cible, sur ce qui se trouve sous le pointeur).
+    private var dragProbePoint: (x: Int, y: Int)?
+    /// Relâchement du bouton invité en cours après un glisser Mac : les événements souris sont
+    /// ignorés (jeton : une nouvelle pression annule la fin programmée).
+    private var releasingDrag = false
+    private var releaseToken = 0
     private var dragPromises: DragPromiseDelegate?
     private var scrollAccumulator = (x: 0.0, y: 0.0)
     private var captured: Bool { window?.firstResponder === self }
@@ -253,7 +264,6 @@ final class DisplayNSView: NSView {
 
     override func resignFirstResponder() -> Bool {
         releaseAllKeys()
-        buttons = 0
         updateSubtitle(captured: false)
         window?.invalidateCursorRects(for: self)
         return true
@@ -279,9 +289,16 @@ final class DisplayNSView: NSView {
         pressedKeys.removeAll()
         translatedKeys.removeAll()
         keyTranslator.reset()
-        if buttons != 0 {
-            buttons = 0
-        }
+        releaseGuestButtons()
+    }
+
+    /// Relâche côté invité tout bouton encore enfoncé (perte du focus, fin de capture, fenêtre
+    /// qui se ferme) : sans cela, Windows garderait le bouton enfoncé et suivrait la souris comme
+    /// un glisser ou une sélection sans fin.
+    private func releaseGuestButtons() {
+        guard buttons != 0 else { return }
+        buttons = 0
+        display.sendPointer(x: lastPointer.x, y: lastPointer.y, buttons: 0)
     }
 
     // MARK: Clavier
@@ -456,7 +473,8 @@ final class DisplayNSView: NSView {
     }
 
     private func sendPointer(_ event: NSEvent) {
-        guard captured, let pt = framebufferPoint(event) else { return }
+        guard captured, !releasingDrag, let pt = framebufferPoint(event) else { return }
+        lastPointer = pt
         display.sendPointer(x: pt.x, y: pt.y, buttons: buttons)
     }
 
@@ -467,6 +485,8 @@ final class DisplayNSView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         if !captured { window?.makeFirstResponder(self) }
+        releasingDrag = false
+        releaseToken += 1
         dragOut.mouseDown()
         agent()?.onDragFiles = { [weak self] seq, items, total in
             self?.dragFilesAnnounced(seq: seq, items: items)
@@ -474,6 +494,7 @@ final class DisplayNSView: NSView {
         setButton(1, true, event)
     }
     override func mouseUp(with event: NSEvent) {
+        dragProbePoint = nil
         if let seq = dragOut.mouseUp() { agent()?.dragFinish(seq: seq, dropped: false) }
         setButton(1, false, event)
     }
@@ -504,6 +525,7 @@ final class DisplayNSView: NSView {
                 dragSeq = model.nextDragSeq()
                 if model.dragProbe(seq: dragSeq, x: pt.x, y: pt.y) {
                     dragOut.probeSent(seq: dragSeq)
+                    dragProbePoint = pt
                 }
             }
         }
@@ -655,6 +677,7 @@ extension DisplayNSView: NSDraggingSource {
             let coordinator = model.dragCoordinator(seq: seq, items: items)
         else { return }
         dragOut.sessionStarted()
+        lastDragEvent = nil
         let delegate = DragPromiseDelegate(coordinator: coordinator)
         dragPromises = delegate
         let location = convert(event.locationInWindow, from: nil)
@@ -675,22 +698,40 @@ extension DisplayNSView: NSDraggingSource {
     }
 
     func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
-        guard let model = agent(), let delegate = dragPromises else { return }
-        let seq = dragSeq
+        let dropped = !operation.isEmpty
         // Le verdict part avant le relâchement du bouton côté Windows.
-        model.dragFinish(seq: seq, dropped: !operation.isEmpty)
-        buttons &= ~1
-        let size = display.size
-        let p = convert(window?.convertPoint(fromScreen: screenPoint) ?? .zero, from: nil)
-        let pt = DisplayGeometry.framebufferPoint(
-            location: CGPoint(x: min(max(p.x, 1), bounds.width - 1), y: min(max(p.y, 1), bounds.height - 1)),
-            bounds: bounds.size, framebuffer: PixelSize(width: size.width, height: size.height))
-        display.sendPointer(x: pt?.x ?? 0, y: pt?.y ?? 0, buttons: buttons)
+        agent()?.dragFinish(seq: dragSeq, dropped: dropped)
+        finishGuestDrag()
+        guard let delegate = dragPromises else { return }
         dragPromises = nil
         let coordinator = delegate.coordinator
         Task.detached {
             try? await Task.sleep(for: .seconds(120))
             coordinator.cancelAndDiscard()
+        }
+    }
+
+    /// Fin du glisser côté invité : le pointeur retourne sur la cible de l'agent (là où le glisser
+    /// de Windows l'a laissé), bouton encore enfoncé, puis le bouton est relâché un instant plus
+    /// tard (l'invité traite le déplacement avant le relâchement). Le relâchement est répété un
+    /// peu après, par sécurité : un bouton resté enfoncé dans Windows est pire que superflu.
+    private func finishGuestDrag() {
+        let target = dragProbePoint ?? lastPointer
+        dragProbePoint = nil
+        lastPointer = target
+        buttons &= ~1
+        releasingDrag = true
+        releaseToken += 1
+        let token = releaseToken
+        display.sendPointer(x: target.x, y: target.y, buttons: 1)
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard let self, self.releaseToken == token else { return }
+            self.display.sendPointer(x: target.x, y: target.y, buttons: self.buttons)
+            try? await Task.sleep(for: .milliseconds(500))
+            guard self.releaseToken == token else { return }
+            self.display.sendPointer(x: target.x, y: target.y, buttons: self.buttons)
+            self.releasingDrag = false
         }
     }
 }

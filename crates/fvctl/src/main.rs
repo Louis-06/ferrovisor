@@ -206,6 +206,16 @@ enum AgentCommand {
     /// Affiche les fichiers copiés dans le presse-papiers de Windows (annoncés par l'agent :
     /// numéro de séquence, noms, tailles)
     ClipboardFiles,
+    /// Test : fait créer dans Windows (dossier temporaire de l'utilisateur) un fichier de `size`
+    /// octets pseudo-aléatoires avec un flux NTFS alternatif `:Zone.Identifier` (comme un fichier
+    /// venu du réseau), l'annonce comme fichier du presse-papiers et affiche le numéro de
+    /// séquence (pour `export`) et le SHA-256 attendu
+    MakeTestFile {
+        #[arg(default_value_t = 33)]
+        size: u64,
+        #[arg(long, default_value = "ferrovisor-flux.bin")]
+        name: String,
+    },
     /// Copie les fichiers du presse-papiers de Windows (numéro `seq` de `clipboard-files`) ou d'un
     /// glisser (`--drag`) dans la boîte d'envoi, puis les livre dans un dossier du Mac
     Export {
@@ -215,6 +225,9 @@ enum AgentCommand {
         /// `seq` est celui d'un glisser Windows → Mac (`drag-probe`) et non du presse-papiers
         #[arg(long)]
         drag: bool,
+        /// Test : demande l'annulation de l'export au bout de ce nombre de millisecondes
+        #[arg(long, value_name = "MS")]
+        cancel_after: Option<u64>,
     },
     /// Glisser Windows → Mac (test) : place la cible de glisser-déposer de l'agent en (x, y) ;
     /// un glisser de fichiers doit être en cours dans Windows. Affiche les fichiers reconnus
@@ -361,6 +374,8 @@ const AGENT_SLOW_WAIT: Duration = Duration::from_secs(20);
 const AGENT_DROP_WAIT: Duration = Duration::from_secs(60);
 
 /// Délai d'attente d'un export de fichiers de Windows (copie réseau éventuellement volumineuse).
+/// Test : annulation de l'export après ce délai (0 : jamais).
+static CANCEL_AFTER_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 const AGENT_EXPORT_WAIT: Duration = Duration::from_secs(600);
 
 /// Attente du redémarrage de l'agent après une mise à jour (arrêt du service, relance, Hello).
@@ -524,6 +539,7 @@ fn run_agent(
         | AgentCommand::DragProbe { .. }
         | AgentCommand::DragTest { .. }
         | AgentCommand::ClipboardPut { .. }
+        | AgentCommand::MakeTestFile { .. }
         | AgentCommand::Update { .. }
             if !wait_for(|| link.agent_info().is_some()) =>
         {
@@ -762,7 +778,60 @@ fn run_agent(
                 ),
             }
         }
-        AgentCommand::Export { seq, dest, drag } => {
+        AgentCommand::MakeTestFile { size, name } => {
+            if let Err(e) = link.send(&fv_agent_proto::HostMessage::TestStreamFile {
+                name: name.clone(),
+                size,
+            }) {
+                return report(false, json!({ "error": e.to_string() }), e.to_string());
+            }
+            let got = wait_event(&events, AGENT_SLOW_WAIT, |e| match e {
+                // Une annonce déjà connue (rejouée au Hello) peut précéder : même nom, taille voulue.
+                AgentEvent::ClipboardFiles { seq, items, .. }
+                    if *seq >= 0xFFFF_0000
+                        && items.len() == 1
+                        && items[0].name == name
+                        && items[0].size == size =>
+                {
+                    Some(*seq)
+                }
+                _ => None,
+            });
+            let Some(seq) = got else {
+                return report(
+                    false,
+                    json!({ "ok": false }),
+                    "Fichier de test non annoncé par l'agent (agent à jour ?).".to_string(),
+                );
+            };
+            use sha2::{Digest, Sha256};
+            let mut h = Sha256::new();
+            let mut buf = Vec::with_capacity(1 << 20);
+            let mut i = 0u64;
+            while i < size {
+                buf.clear();
+                let n = (size - i).min(1 << 20);
+                buf.extend((i..i + n).map(fv_agent_proto::test_file_byte));
+                h.update(&buf);
+                i += n;
+            }
+            let sha: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+            report(
+                true,
+                json!({ "seq": seq, "name": name, "size": size, "sha256": sha }),
+                format!("Fichier de test « {name} » ({size} octets) : séquence {seq}, SHA-256 attendu {sha}"),
+            )
+        }
+        AgentCommand::Export {
+            seq,
+            dest,
+            drag,
+            cancel_after,
+        } => {
+            CANCEL_AFTER_MS.store(
+                cancel_after.unwrap_or(0),
+                std::sync::atomic::Ordering::SeqCst,
+            );
             let source = if drag {
                 fv_core::agent::ExportSource::Drag(seq)
             } else {
@@ -937,6 +1006,7 @@ fn export_to(
     let id = link.export_files(source).map_err(|e| e.to_string())?;
     let end = started + AGENT_EXPORT_WAIT;
     let mut last_progress = std::time::Instant::now();
+    let mut cancelled = false;
     let (ok, message, items) = loop {
         let got = wait_event(events, Duration::from_millis(500), |e| match e {
             AgentEvent::ExportResult {
@@ -964,6 +1034,15 @@ fn export_to(
                 eprintln!("  copie : {done} / {total} octets");
                 last_progress = std::time::Instant::now();
             }
+        }
+        let cancel_after = CANCEL_AFTER_MS.load(std::sync::atomic::Ordering::SeqCst);
+        if cancel_after > 0
+            && !cancelled
+            && started.elapsed() >= Duration::from_millis(cancel_after)
+        {
+            cancelled = true;
+            eprintln!("  annulation demandée");
+            let _ = link.export_cancel(&id);
         }
         if std::time::Instant::now() >= end {
             let _ = link.export_cancel(&id);

@@ -790,6 +790,9 @@ fn handle_line(line: &str) {
         Ok(HostMessage::DragFinish { seq, dropped }) => crate::dragtarget::finish(seq, dropped),
         Ok(HostMessage::ClipboardPutFiles { id, paths }) => spawn_put_files(id, paths),
         Ok(HostMessage::Diagnose) => spawn_diagnose(),
+        Ok(HostMessage::TestStreamFile { name, size }) => {
+            crate::export::make_test_stream_file(name, size)
+        }
         Ok(HostMessage::UpdateAgentChunk { .. } | HostMessage::UpdateAgentCommit { .. }) => log(
             "WARN",
             "mise à jour reçue par l'assistant : traitée par le service",

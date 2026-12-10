@@ -4,6 +4,14 @@ import Testing
 @testable import FerrovisorKit
 
 @Suite struct FileTransferFlowTests {
+    @Test func alerteDEchecDExport() {
+        let a = FileTransferFlow.failureAlert(message: "copie de « a.txt » impossible (code Windows 87)")
+        #expect(a?.title == "Impossible de copier les fichiers depuis Windows")
+        #expect(a?.text.contains("code Windows 87") == true)
+        #expect(FileTransferFlow.failureAlert(message: "annulé") == nil)
+        #expect(FileTransferFlow.failureAlert(message: "  ")?.text.contains("aucune explication") == true)
+    }
+
     @Test func tailleLisible() {
         #expect(FileTransferFlow.sizeText(0) == "0 octets")
         #expect(FileTransferFlow.sizeText(999) == "999 octets")

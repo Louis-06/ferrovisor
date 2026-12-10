@@ -506,6 +506,7 @@ dependencies = [
  "fv-config",
  "fv-core",
  "serde_json",
+ "sha2",
  "tracing-subscriber",
 ]
 

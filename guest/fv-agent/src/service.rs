@@ -264,6 +264,7 @@ fn kind(msg: &HostMessage) -> &'static str {
         HostMessage::DragProbe { .. } => "drag_probe",
         HostMessage::DragFinish { .. } => "drag_finish",
         HostMessage::ClipboardPutFiles { .. } => "clipboard_put_files",
+        HostMessage::TestStreamFile { .. } => "test_stream_file",
         HostMessage::UpdateAgentChunk { .. } => "update_agent_chunk",
         HostMessage::UpdateAgentCommit { .. } => "update_agent_commit",
     }

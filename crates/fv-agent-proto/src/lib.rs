@@ -124,6 +124,14 @@ pub enum HostMessage {
         id: String,
         paths: Vec<String>,
     },
+    /// Test (débogage, `fvctl agent … make-test-file`) : l'assistant crée dans le dossier
+    /// temporaire de l'utilisateur un fichier `name` de `size` octets (contenu `test_file_byte`)
+    /// portant un flux NTFS alternatif `:Zone.Identifier`, puis l'annonce comme fichier du
+    /// presse-papiers (`ClipboardFiles`) pour pouvoir l'exporter.
+    TestStreamFile {
+        name: String,
+        size: u64,
+    },
     /// Mise à jour de l'agent (traitée par le **service**, jamais relayée à l'assistant) : un
     /// morceau de la nouvelle `fv-agent.exe`, à `offset` octets du début. Le morceau d'offset 0
     /// repart de zéro ; un offset qui ne suit pas le précédent fait échouer la mise à jour
@@ -138,6 +146,11 @@ pub enum HostMessage {
         sha256: String,
         size: u64,
     },
+}
+
+/// Octet d'indice `i` du fichier de `HostMessage::TestStreamFile` (pseudo-aléatoire, déterministe).
+pub fn test_file_byte(i: u64) -> u8 {
+    (i.wrapping_mul(2_654_435_761) >> 13) as u8
 }
 
 /// D'où l'agent prend les fichiers à exporter.
@@ -529,6 +542,10 @@ mod tests {
             source: ExportSource::Drag(u64::MAX),
         });
         aller_retour(HostMessage::ExportCancel { id: "ab".into() });
+        aller_retour(HostMessage::TestStreamFile {
+            name: "t.bin".into(),
+            size: 100 << 20,
+        });
         aller_retour(HostMessage::DragProbe {
             seq: 3,
             x: -1,

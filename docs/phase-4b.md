@@ -10,7 +10,11 @@ dans le Finder (⌘V) ; glisser des fichiers hors de la fenêtre Windows et les 
   VM, sur `<bundle>/shares/outbox/` (même smbd, même configuration de sécurité que la phase 3a).
 - L'invité copie les fichiers demandés dans `\\10.0.2.4\FerrovisorOutbox\<id>\` (assistant de
   session, contexte utilisateur : il voit les fichiers de l'utilisateur, y compris réseau).
-  Copie avec `CopyFileExW` (progression), dossiers récursifs, attributs simples, noms Unicode.
+  Copie du **seul flux de données principal** (CreateFileW/ReadFile/WriteFile par blocs de 1 Mio,
+  progression, annulation, date de modification conservée), dossiers récursifs, noms Unicode.
+  Pas de `CopyFileExW` : il recrée les flux NTFS alternatifs (`Zone.Identifier`, marque du Web posée
+  par l'Explorateur sur un fichier venu du réseau) et Samba/macOS refuse (code 87) ; ces flux ne
+  sont jamais propagés au Mac. Test : `fvctl agent <vm> make-test-file [taille]` puis `export`.
 - L'hôte déplace ensuite (`rename`, même volume) ou clone les fichiers vers la destination Mac.
   Nettoyage de `outbox/<id>` après livraison, et des restes de plus de 24 h au démarrage de la VM.
 - Limites : refuser proprement les chemins qui ne sont pas des fichiers (éléments virtuels du

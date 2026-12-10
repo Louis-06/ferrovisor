@@ -59,6 +59,19 @@ public enum FileTransferFlow {
         return UTType.data.identifier
     }
 
+    /// Texte de l'alerte affichée quand un export de fichiers de Windows échoue (`message` : celui de
+    /// l'agent). `nil` si l'utilisateur a lui-même annulé : rien à signaler.
+    public static func failureAlert(message: String) -> (title: String, text: String)? {
+        let reason = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        if reason == "annulé" { return nil }
+        let detail = reason.isEmpty ? "L'agent de Windows n'a donné aucune explication." : reason
+        return (
+            "Impossible de copier les fichiers depuis Windows",
+            "\(detail)\n\nLes fichiers n'ont pas été copiés sur le Mac. Si le Finder signale que "
+                + "les éléments du presse-papiers ne peuvent pas être collés, c'est la conséquence de cet échec."
+        )
+    }
+
     /// Titre de la fenêtre de progression.
     public static func progressTitle(count: Int) -> String {
         count == 1 ? "Copie d'un élément depuis Windows…" : "Copie de \(count) éléments depuis Windows…"
