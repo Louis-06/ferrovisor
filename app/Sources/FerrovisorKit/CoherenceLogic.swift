@@ -62,6 +62,17 @@ public struct CoherenceLayout: Equatable, Sendable {
         return CGRect(x: x, y: y, width: w, height: h)
     }
 
+    /// Cadre Mac de la fenêtre Windows `rect` élargi de ses bordures de saisie invisibles `grab`
+    /// (pixels Windows) : le cadre de la NSWindow, et les marges (points) à y laisser transparentes.
+    public func macFrame(for rect: WinRect, grab: PixelMargins) -> (frame: CGRect, insets: GrabInsets) {
+        let visible = macFrame(for: rect)
+        guard isValid, visible != .zero else { return (visible, GrabInsets()) }
+        let insets = GrabInsets(
+            left: CGFloat(grab.left) / scaleX, top: CGFloat(grab.top) / scaleY,
+            right: CGFloat(grab.right) / scaleX, bottom: CGFloat(grab.bottom) / scaleY)
+        return (insets.expanding(visible), insets)
+    }
+
     /// Point de l'écran Windows (pixels) sous un point global du Mac (`NSEvent.mouseLocation`).
     /// Borné à l'écran Windows.
     public func windowsPoint(forMac p: CGPoint) -> (x: Int, y: Int) {
@@ -189,11 +200,15 @@ public struct WindowSpec: Equatable, Sendable {
     public var z: Int
     public var kind: WinKind
     public var foreground: Bool
+    /// Marges (points) de `frame` qui prolongent la fenêtre visible : bordures de redimensionnement
+    /// invisibles de Windows. Transparentes à l'affichage, elles reçoivent la souris.
+    public var insets: GrabInsets
 
     public init(
         id: UInt64, title: String, frame: CGRect, level: WindowLevelKind, z: Int, kind: WinKind,
-        foreground: Bool
+        foreground: Bool, insets: GrabInsets = GrabInsets()
     ) {
+        self.insets = insets
         self.id = id
         self.title = title
         self.frame = frame
@@ -227,14 +242,15 @@ public enum CoherenceSpecs {
             .filter { !$0.minimized && $0.rect.width > 0 && $0.rect.height > 0 }
             .sorted { $0.z < $1.z }
             .map { w in
-                WindowSpec(
-                    id: w.id, title: w.title,
-                    frame: layout.macFrame(
-                        for: WinRect(
-                            x: Int(w.rect.x), y: Int(w.rect.y), width: Int(w.rect.width),
-                            height: Int(w.rect.height))),
+                let placed = layout.macFrame(
+                    for: WinRect(
+                        x: Int(w.rect.x), y: Int(w.rect.y), width: Int(w.rect.width),
+                        height: Int(w.rect.height)),
+                    grab: GrabPolicy.margins(for: w))
+                return WindowSpec(
+                    id: w.id, title: w.title, frame: placed.frame,
                     level: level(kind: w.kind, topmost: w.topmost), z: Int(w.z), kind: w.kind,
-                    foreground: w.foreground)
+                    foreground: w.foreground, insets: placed.insets)
             }
     }
 }
@@ -264,7 +280,8 @@ public enum CoherenceDiff {
         let newIDs = Set(new.map(\.id))
         for spec in new {
             if let previous = oldByID[spec.id] {
-                if previous.frame != spec.frame || previous.title != spec.title
+                if previous.frame != spec.frame || previous.insets != spec.insets
+                    || previous.title != spec.title
                     || previous.level != spec.level || previous.kind != spec.kind
                 {
                     plan.updated.append(spec)
@@ -314,7 +331,12 @@ public struct CoherenceFlow: Sendable {
     public static let heartbeat: Double = 2
     /// Bail demandé à l'agent : quatre battements.
     public static let leaseMs: UInt32 = 8000
-    public static let resizeTimeout: Double = 15
+    public static let resizeTimeout: Double = 20
+    /// Instants (depuis le début de l'étape de redimensionnement) où l'écran de l'invité est
+    /// réveillé et la demande de résolution refaite : Windows éteint l'écran après quelques minutes
+    /// d'inactivité et n'y applique alors pas les changements de résolution. Le premier réveil est
+    /// fait par l'appelant à l'entrée (avant toute demande), `begin` le compte.
+    public static let wakeDelays: [Double] = [0, 3.5, 7, 10.5]
     public static let enableTimeout: Double = 10
     /// Durée pendant laquelle le framebuffer doit rester à la taille voulue avant `coherence on` :
     /// un redimensionnement antérieur (fenêtre Écran) peut encore arriver juste après.
@@ -332,6 +354,9 @@ public struct CoherenceFlow: Sendable {
     public enum Action: Equatable, Sendable {
         /// Envoyer `coherence { enabled: true, … }` (première fois ou battement).
         case sendEnable
+        /// Réveiller l'écran de l'invité (appui-relâchement de Maj) puis refaire la demande de
+        /// résolution si elle avait été refusée.
+        case wake
         /// Le mode est établi : montrer les fenêtres.
         case activated
         /// Arrêter le mode (restaurer côté Mac ; l'agent restaure seul à la fin du bail ou à
@@ -346,6 +371,7 @@ public struct CoherenceFlow: Sendable {
     private var result: (ok: Bool, enabled: Bool, message: String)?
     private var stableSince: Double?
     private var retries = 0
+    private var wakesDone = 0
 
     public init() {}
 
@@ -359,6 +385,8 @@ public struct CoherenceFlow: Sendable {
         result = nil
         stableSince = nil
         retries = 0
+        // L'appelant réveille l'écran à l'entrée, avant toute demande de résolution.
+        wakesDone = 1
     }
 
     /// Nouvelle taille d'écran pendant le mode : on repasse par le redimensionnement (les
@@ -369,6 +397,7 @@ public struct CoherenceFlow: Sendable {
         phase = .resizing
         phaseSince = now
         stableSince = nil
+        wakesDone = 0
     }
 
     /// Réponse `CoherenceResult` de l'agent.
@@ -389,6 +418,7 @@ public struct CoherenceFlow: Sendable {
         phaseSince = now
         stableSince = nil
         result = nil
+        wakesDone = 0
         return true
     }
 
@@ -433,6 +463,14 @@ public struct CoherenceFlow: Sendable {
             if now - phaseSince >= Self.resizeTimeout {
                 return .abort(
                     "Windows n'a pas pris la résolution \(target) (en vigueur : \(frame))")
+            }
+            // Écran de l'invité en veille : le réveiller (puis redemander la résolution) tant que
+            // la taille n'est pas prise, avant d'abandonner.
+            if frame != target, wakesDone < Self.wakeDelays.count,
+                now - phaseSince >= Self.wakeDelays[wakesDone]
+            {
+                wakesDone += 1
+                return .wake
             }
             return nil
         case .enabling:
@@ -570,5 +608,171 @@ public enum CoherencePurge {
     public static func ghosts(open: some Collection<UInt64>, wanted: [WindowSpec]) -> [UInt64] {
         let ids = Set(wanted.map(\.id))
         return open.filter { !ids.contains($0) }.sorted()
+    }
+}
+
+// MARK: Bordures de redimensionnement invisibles
+
+/// Marges (points, y vers le haut : `top` est en haut de la fenêtre côté Mac) d'une NSWindow de
+/// Cohérence qui dépassent de la fenêtre Windows visible : ses bordures de redimensionnement
+/// invisibles (`GetWindowRect` − cadre DWM). Transparentes à l'affichage, elles reçoivent la
+/// souris pour que l'utilisateur puisse saisir un bord comme sous Windows.
+public struct GrabInsets: Equatable, Sendable {
+    public var left: CGFloat
+    public var top: CGFloat
+    public var right: CGFloat
+    public var bottom: CGFloat
+
+    public init(left: CGFloat = 0, top: CGFloat = 0, right: CGFloat = 0, bottom: CGFloat = 0) {
+        self.left = left
+        self.top = top
+        self.right = right
+        self.bottom = bottom
+    }
+
+    public var isZero: Bool { left == 0 && top == 0 && right == 0 && bottom == 0 }
+
+    /// `visible` (fenêtre visible) élargi de ces marges.
+    public func expanding(_ visible: CGRect) -> CGRect {
+        CGRect(
+            x: visible.minX - left, y: visible.minY - bottom,
+            width: visible.width + left + right, height: visible.height + top + bottom)
+    }
+
+    /// Fenêtre visible dans une vue de cadre `bounds` (le cadre élargi).
+    public func visible(in bounds: CGRect) -> CGRect {
+        CGRect(
+            x: bounds.minX + left, y: bounds.minY + bottom,
+            width: max(0, bounds.width - left - right), height: max(0, bounds.height - top - bottom))
+    }
+}
+
+public enum GrabPolicy {
+    /// Bordure maximale acceptée (pixels) : au-delà, la mesure de l'agent est jugée aberrante.
+    public static let maxPixels: UInt32 = 48
+
+    /// Marges de saisie à donner à la NSWindow de `w` : seulement une fenêtre ordinaire ou une
+    /// boîte de dialogue (l'agent n'en annonce que pour les fenêtres redimensionnables et non
+    /// maximisées ; on ne se fie pas à lui pour le reste), plafonnées.
+    public static func margins(for w: WinInfo) -> PixelMargins {
+        guard w.kind == .normal || w.kind == .dialog, !w.minimized else {
+            return PixelMargins(left: 0, top: 0, right: 0, bottom: 0)
+        }
+        return PixelMargins(
+            left: min(w.grab.left, maxPixels), top: min(w.grab.top, maxPixels),
+            right: min(w.grab.right, maxPixels), bottom: min(w.grab.bottom, maxPixels))
+    }
+}
+
+/// Forme du pointeur sur une poignée de redimensionnement.
+public enum ResizeCursorKind: Equatable, Sendable {
+    /// Bords gauche et droit.
+    case horizontal
+    /// Bords haut et bas.
+    case vertical
+    /// Coins haut-gauche et bas-droit (↖↘).
+    case diagonalNWSE
+    /// Coins haut-droit et bas-gauche (↗↙).
+    case diagonalNESW
+}
+
+public enum GrabGeometry {
+    /// Zones de pointeur de redimensionnement d'une vue de cadre `bounds` (y vers le haut) dont les
+    /// marges transparentes sont `insets` : les marges plus `inside` points à l'intérieur de la
+    /// fenêtre visible, coins d'au moins `corner` points. Sans marge : aucune (fenêtre non
+    /// redimensionnable ou maximisée). Les zones ne se recouvrent pas.
+    public static func cursorRects(
+        bounds: CGRect, insets: GrabInsets, inside: CGFloat = 3, corner: CGFloat = 12
+    ) -> [(rect: CGRect, kind: ResizeCursorKind)] {
+        guard !insets.isZero else { return [] }
+        let l = insets.left + inside
+        let r = insets.right + inside
+        let t = insets.top + inside
+        let b = insets.bottom + inside
+        let cl = max(l, corner)
+        let cr = max(r, corner)
+        let ct = max(t, corner)
+        let cb = max(b, corner)
+        let x0 = bounds.minX, x1 = bounds.maxX, y0 = bounds.minY, y1 = bounds.maxY
+        var out: [(CGRect, ResizeCursorKind)] = []
+        func add(_ rect: CGRect, _ kind: ResizeCursorKind) {
+            if rect.width > 0, rect.height > 0 { out.append((rect, kind)) }
+        }
+        add(CGRect(x: x0, y: y1 - ct, width: cl, height: ct), .diagonalNWSE)
+        add(CGRect(x: x1 - cr, y: y1 - ct, width: cr, height: ct), .diagonalNESW)
+        add(CGRect(x: x0, y: y0, width: cl, height: cb), .diagonalNESW)
+        add(CGRect(x: x1 - cr, y: y0, width: cr, height: cb), .diagonalNWSE)
+        add(CGRect(x: x0 + cl, y: y1 - t, width: x1 - x0 - cl - cr, height: t), .vertical)
+        add(CGRect(x: x0 + cl, y: y0, width: x1 - x0 - cl - cr, height: b), .vertical)
+        add(CGRect(x: x0, y: y0 + cb, width: l, height: y1 - y0 - ct - cb), .horizontal)
+        add(CGRect(x: x1 - r, y: y0 + cb, width: r, height: y1 - y0 - ct - cb), .horizontal)
+        return out
+    }
+
+    /// Forme du pointeur au point `p` de la vue (`nil` : pas une poignée).
+    public static func cursorKind(
+        at p: CGPoint, bounds: CGRect, insets: GrabInsets
+    ) -> ResizeCursorKind? {
+        cursorRects(bounds: bounds, insets: insets).first { $0.rect.contains(p) }?.kind
+    }
+}
+
+// MARK: Réveil de l'écran de l'invité
+
+/// Limite la fréquence des réveils de l'écran de l'invité déclenchés par l'interface (ouverture
+/// de la fenêtre Écran, survol).
+public struct WakeThrottle: Sendable {
+    private var last: Double?
+
+    public init() {}
+
+    /// `true` si un réveil peut partir maintenant (et l'enregistre).
+    public mutating func allow(now: Double, minInterval: Double) -> Bool {
+        if let last, now - last < minInterval { return false }
+        last = now
+        return true
+    }
+}
+
+// MARK: Fenêtres de l'app masquées pendant la Cohérence
+
+/// Mémoire des fenêtres de l'app (Écran, liste des VM…) rendues transparentes pendant la
+/// Cohérence. Toute sortie du mode (normale, abandon, erreur, déconnexion, VM arrêtée) doit les
+/// rendre toutes : `restore` est idempotent, ne rend jamais une fenêtre transparente (une valeur
+/// mémorisée quasi nulle vient d'une fenêtre déjà masquée) et `hide` n'écrase jamais l'état
+/// mémorisé d'une fenêtre déjà masquée.
+public struct AppWindowHider<ID: Hashable>: Sendable where ID: Sendable {
+    public struct Saved: Equatable, Sendable {
+        public var id: ID
+        public var alpha: Double
+        public var ignoresMouse: Bool
+    }
+
+    private var saved: [Saved] = []
+
+    public init() {}
+
+    public var isHiding: Bool { !saved.isEmpty }
+
+    /// Mémorise les fenêtres données (`id`, opacité, insensible à la souris) ; renvoie celles à
+    /// masquer (pas déjà masquées).
+    public mutating func hide(_ windows: [(id: ID, alpha: Double, ignoresMouse: Bool)]) -> [ID] {
+        var out: [ID] = []
+        for w in windows where !saved.contains(where: { $0.id == w.id }) {
+            saved.append(Saved(id: w.id, alpha: w.alpha, ignoresMouse: w.ignoresMouse))
+            out.append(w.id)
+        }
+        return out
+    }
+
+    /// État à rendre à chaque fenêtre masquée ; vide la mémoire.
+    public mutating func restore() -> [Saved] {
+        defer { saved = [] }
+        return saved.map {
+            let wasHidden = $0.alpha < 0.5
+            return Saved(
+                id: $0.id, alpha: wasHidden ? 1 : $0.alpha,
+                ignoresMouse: wasHidden ? false : $0.ignoresMouse)
+        }
     }
 }

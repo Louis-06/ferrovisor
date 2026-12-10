@@ -199,6 +199,21 @@ pub struct Rect {
     pub height: u32,
 }
 
+/// Marges en pixels autour d'un rectangle (côté gauche, haut, droit, bas).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Margins {
+    pub left: u32,
+    pub top: u32,
+    pub right: u32,
+    pub bottom: u32,
+}
+
+impl Margins {
+    pub fn is_zero(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Taille en pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Size {
@@ -236,6 +251,10 @@ pub struct WindowInfo {
     pub topmost: bool,
     pub foreground: bool,
     pub minimized: bool,
+    /// Bordures de redimensionnement invisibles (écart `GetWindowRect` − cadre DWM) d'une fenêtre
+    /// redimensionnable et non maximisée ; nul sinon. Absent chez un agent plus ancien.
+    #[serde(default, skip_serializing_if = "Margins::is_zero")]
+    pub grab: Margins,
 }
 
 /// Octet d'indice `i` du fichier de `HostMessage::TestStreamFile` (pseudo-aléatoire, déterministe).
@@ -744,6 +763,12 @@ mod tests {
             topmost: false,
             foreground: true,
             minimized: false,
+            grab: Margins {
+                left: 7,
+                top: 0,
+                right: 7,
+                bottom: 7,
+            },
         };
         aller_retour(GuestMessage::WindowsUpdate {
             seq: 5,

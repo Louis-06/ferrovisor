@@ -101,6 +101,8 @@ final class DisplayNSView: NSView {
             return
         }
         window.title = vmName
+        // L'écran de Windows est peut-être éteint (veille) : le rallumer à l'ouverture.
+        display.wakeGuest()
         updateSubtitle()
         layer?.contentsScale = window.backingScaleFactor
         updateFilters()
@@ -183,6 +185,12 @@ final class DisplayNSView: NSView {
             // Mode Cohérence : le miroir lit à ma place ; reprise par une copie complète.
             if !surfaces.isEmpty { surfaces = [] }
             return
+        }
+        if display.needsFullRefresh {
+            // Reprise après la Cohérence (aboutie ou non) : copie complète, sans attendre une
+            // modification de l'image.
+            display.needsFullRefresh = false
+            surfaces = []
         }
         _ = display.withFrame { f -> Void in
             guard f.width > 0, f.height > 0 else { return }
@@ -392,8 +400,14 @@ final class DisplayNSView: NSView {
         addTrackingArea(
             NSTrackingArea(
                 rect: .zero,
-                options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect],
+                options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
                 owner: self, userInfo: nil))
+    }
+
+    /// Survol sans capture : le pointeur de Windows ne suit pas (deux pointeurs à l'écran), mais
+    /// l'écran de l'invité est réveillé s'il dormait (au plus une fois toutes les 10 s).
+    override func mouseEntered(with event: NSEvent) {
+        if !captured { display.wakeGuest() }
     }
 
     override func scrollWheel(with event: NSEvent) {

@@ -20,6 +20,8 @@ final class DisplayResizeController {
     /// Mode Cohérence : taille de bureau imposée (pixels) et mise à l'échelle de Windows (%) ;
     /// ils priment sur la fenêtre et sur le mode Fixe tant qu'ils sont posés.
     private var coherence: (size: PixelSize, scalePercent: Int)?
+    /// Instant avant lequel la taille de la Cohérence n'est pas demandée (réveil de l'écran).
+    private var coherenceNotBefore = 0.0
 
     private let agent: () -> AgentModel?
     private let remember: (ResizePath?) -> Void
@@ -75,13 +77,20 @@ final class DisplayResizeController {
     /// Pose (ou retire, avec `nil`) la taille imposée par la Cohérence. Au retrait, le mode Auto
     /// redemande de lui-même la taille de la fenêtre ; en mode Fixe, la résolution d'avant est
     /// restaurée par l'agent (`restore_size`), la demande explicite `restoreSize` est un filet.
-    func setCoherence(_ value: (size: PixelSize, scalePercent: Int)?, restoreSize: PixelSize? = nil) {
+    func setCoherence(
+        _ value: (size: PixelSize, scalePercent: Int)?, restoreSize: PixelSize? = nil,
+        notBefore: Double = 0
+    ) {
         coherence = value
+        coherenceNotBefore = notBefore
         refreshWanted()
         if value == nil, !auto, let size = restoreSize {
             planner.want(clampedDisplaySize(size), now: now())
         }
     }
+
+    /// Refait la demande de taille refusée (après le réveil de l'écran de l'invité).
+    func retryRejected() { planner.retryRejected(now: now()) }
 
     /// Une demande de redimensionnement est en vol (réponse de Windows pas encore vue).
     var isBusy: Bool { planner.isBusy }
@@ -96,7 +105,7 @@ final class DisplayResizeController {
 
     private func refreshWanted() {
         if let coherence {
-            planner.want(clampedDisplaySize(coherence.size), now: now())
+            planner.want(clampedDisplaySize(coherence.size), now: max(now(), coherenceNotBefore))
             return
         }
         guard auto, let m = metrics, m.points.width > 0, m.points.height > 0 else {

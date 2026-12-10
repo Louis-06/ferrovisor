@@ -5,11 +5,12 @@ import Testing
 
 private func win(
     _ id: UInt64, z: UInt32, x: Int32 = 0, y: Int32 = 0, w: UInt32 = 100, h: UInt32 = 50,
-    kind: WinKind = .normal, fg: Bool = false, topmost: Bool = false, minimized: Bool = false
+    kind: WinKind = .normal, fg: Bool = false, topmost: Bool = false, minimized: Bool = false,
+    grab: PixelMargins = PixelMargins(left: 0, top: 0, right: 0, bottom: 0)
 ) -> WinInfo {
     WinInfo(
         id: id, pid: 1, title: "w\(id)", rect: PixelRect(x: x, y: y, width: w, height: h), z: z,
-        kind: kind, owner: 0, topmost: topmost, foreground: fg, minimized: minimized)
+        kind: kind, owner: 0, topmost: topmost, foreground: fg, minimized: minimized, grab: grab)
 }
 
 private let layout = CoherenceLayout(
@@ -177,10 +178,45 @@ private let layout = CoherenceLayout(
         #expect(f.poll(now: 6.7, frame: t, agentConnected: true) == .sendEnable)
     }
 
+    @Test func ecranEnVeilleReveilleEtRedemande() {
+        var f = CoherenceFlow()
+        f.begin(target: t, now: 0)  // premier réveil fait par l'appelant
+        #expect(f.poll(now: 1, frame: old, agentConnected: true) == nil)
+        #expect(f.poll(now: 3.4, frame: old, agentConnected: true) == nil)
+        #expect(f.poll(now: 3.5, frame: old, agentConnected: true) == .wake)
+        #expect(f.poll(now: 3.6, frame: old, agentConnected: true) == nil)
+        #expect(f.poll(now: 7, frame: old, agentConnected: true) == .wake)
+        #expect(f.poll(now: 10.5, frame: old, agentConnected: true) == .wake)
+        #expect(f.poll(now: 12, frame: old, agentConnected: true) == nil)  // plus de réveil
+        // La résolution est finalement prise : on continue normalement.
+        #expect(f.poll(now: 13, frame: t, agentConnected: true) == nil)
+        #expect(f.poll(now: 13.7, frame: t, agentConnected: true) == .sendEnable)
+        // Sans fin : abandon, mais après les réveils.
+        f.begin(target: t, now: 0)
+        if case .abort = f.poll(now: 20, frame: old, agentConnected: true) {} else { Issue.record("abandon") }
+    }
+
+    @Test func pasDeReveilQuandLaTailleEstPrise() {
+        var f = CoherenceFlow()
+        f.begin(target: t, now: 0)
+        #expect(f.poll(now: 4, frame: t, agentConnected: true) == nil)
+        #expect(f.poll(now: 4.7, frame: t, agentConnected: true) == .sendEnable)
+    }
+
+    @Test func repriseReveilleDeSuite() {
+        var f = CoherenceFlow()
+        f.begin(target: t, now: 0)
+        _ = f.poll(now: 1, frame: t, agentConnected: true)
+        _ = f.poll(now: 1.7, frame: t, agentConnected: true)
+        // Windows reprend l'ancienne résolution : reprise, avec réveil immédiat.
+        #expect(f.poll(now: 2, frame: old, agentConnected: true) == nil)
+        #expect(f.poll(now: 2.1, frame: old, agentConnected: true) == .wake)
+    }
+
     @Test func accrocs() {
         var f = CoherenceFlow()
         f.begin(target: t, now: 0)
-        if case .abort = f.poll(now: 16, frame: old, agentConnected: true) {} else { Issue.record("délai") }
+        if case .abort = f.poll(now: 21, frame: old, agentConnected: true) {} else { Issue.record("délai") }
         f.begin(target: t, now: 0)
         if case .abort = f.poll(now: 1, frame: t, agentConnected: false) {} else { Issue.record("agent") }
         f.begin(target: t, now: 0)
@@ -381,5 +417,128 @@ struct CoherencePointerTests {
     @Test func conversionQuartz() {
         let p = GlobalPointer.macPoint(quartz: CGPoint(x: 10, y: 0), primaryHeight: 982)
         #expect(p == CGPoint(x: 10, y: 982))
+    }
+}
+
+
+@Suite struct GrabTests {
+    let ins = GrabInsets(left: 4, top: 0, right: 4, bottom: 4)
+
+    @Test func cadreElargiEtMarges() {
+        // 200 % : 8 px Windows = 4 pt.
+        let (frame, insets) = layout.macFrame(
+            for: WinRect(x: 200, y: 100, width: 400, height: 300),
+            grab: PixelMargins(left: 8, top: 0, right: 8, bottom: 8))
+        #expect(insets == ins)
+        #expect(frame == CGRect(x: 96, y: 900 - 50 - 150 - 4, width: 208, height: 154))
+        #expect(insets.visible(in: CGRect(origin: .zero, size: frame.size))
+            == CGRect(x: 4, y: 4, width: 200, height: 150))
+        // Sans marge : cadre inchangé.
+        let (f0, i0) = layout.macFrame(
+            for: WinRect(x: 200, y: 100, width: 400, height: 300),
+            grab: PixelMargins(left: 0, top: 0, right: 0, bottom: 0))
+        #expect(i0.isZero && f0 == CGRect(x: 100, y: 700, width: 200, height: 150))
+    }
+
+    @Test func specsPortentLesMarges() {
+        let g = PixelMargins(left: 8, top: 0, right: 8, bottom: 8)
+        let specs = CoherenceSpecs.specs(
+            from: [
+                win(1, z: 0, x: 200, y: 100, w: 400, h: 300, grab: g),
+                win(2, z: 1, x: 0, y: 0, kind: .menu, grab: g),
+                win(3, z: 2, x: 0, y: 0, minimized: true, grab: g),
+            ], layout: layout)
+        #expect(specs.count == 2)
+        #expect(specs[0].insets == ins)
+        // Un menu n'a jamais de marge, même si l'agent en annonçait.
+        #expect(specs[1].insets.isZero)
+        // Marge aberrante plafonnée (48 px = 24 pt).
+        let big = CoherenceSpecs.specs(
+            from: [win(4, z: 0, grab: PixelMargins(left: 900, top: 0, right: 0, bottom: 0))],
+            layout: layout)
+        #expect(big[0].insets.left == 24)
+    }
+
+    @Test func changementDeMargeMetAJour() {
+        let a = WindowSpec(
+            id: 1, title: "a", frame: CGRect(x: 0, y: 0, width: 10, height: 10), level: .normal,
+            z: 0, kind: .normal, foreground: false)
+        var b = a
+        b.insets = ins
+        #expect(CoherenceDiff.plan(old: [a], new: [b]).updated.count == 1)
+        #expect(CoherenceDiff.plan(old: [b], new: [b]).isEmpty)
+    }
+
+    @Test func zonesDeCurseur() {
+        let b = CGRect(x: 0, y: 0, width: 208, height: 154)
+        #expect(GrabGeometry.cursorRects(bounds: b, insets: GrabInsets()).isEmpty)
+        #expect(GrabGeometry.cursorKind(at: CGPoint(x: 1, y: 80), bounds: b, insets: ins) == .horizontal)
+        #expect(GrabGeometry.cursorKind(at: CGPoint(x: 207, y: 80), bounds: b, insets: ins) == .horizontal)
+        #expect(GrabGeometry.cursorKind(at: CGPoint(x: 100, y: 1), bounds: b, insets: ins) == .vertical)
+        #expect(GrabGeometry.cursorKind(at: CGPoint(x: 100, y: 152), bounds: b, insets: ins) == .vertical)
+        // Coins : haut-gauche et bas-droit ↖↘, haut-droit et bas-gauche ↗↙.
+        #expect(GrabGeometry.cursorKind(at: CGPoint(x: 2, y: 152), bounds: b, insets: ins) == .diagonalNWSE)
+        #expect(GrabGeometry.cursorKind(at: CGPoint(x: 206, y: 2), bounds: b, insets: ins) == .diagonalNWSE)
+        #expect(GrabGeometry.cursorKind(at: CGPoint(x: 206, y: 152), bounds: b, insets: ins) == .diagonalNESW)
+        #expect(GrabGeometry.cursorKind(at: CGPoint(x: 2, y: 2), bounds: b, insets: ins) == .diagonalNESW)
+        // Centre de la fenêtre : pas une poignée.
+        #expect(GrabGeometry.cursorKind(at: CGPoint(x: 100, y: 80), bounds: b, insets: ins) == nil)
+        // Les zones ne se recouvrent pas.
+        let z = GrabGeometry.cursorRects(bounds: b, insets: ins)
+        for i in z.indices {
+            for j in z.indices where i < j {
+                let o = z[i].rect.intersection(z[j].rect)
+                #expect(o.isNull || o.width * o.height == 0)
+            }
+        }
+    }
+}
+
+@Suite struct WakeAndRestoreTests {
+    @Test func limiteDeFrequenceDuReveil() {
+        var t = WakeThrottle()
+        let a = t.allow(now: 100, minInterval: 10)
+        let b = t.allow(now: 105, minInterval: 10)
+        let c = t.allow(now: 110, minInterval: 10)
+        #expect(a && !b && c)
+    }
+
+    @Test func relancerRetireLeRefusEtReessaie() {
+        var p = ResizePlanner()
+        let target = PixelSize(width: 2880, height: 1800)
+        let frame = FrameState(size: PixelSize(width: 1024, height: 768), resizeCount: 1)
+        p.want(target, now: 0)
+        let a1 = p.poll(now: 1, frame: frame, agentAvailable: false)
+        // Pas de réponse : refus.
+        let a2 = p.poll(now: 5, frame: frame, agentAvailable: false)
+        let a3 = p.poll(now: 9, frame: frame, agentAvailable: false)
+        p.retryRejected(now: 10)
+        let a4 = p.poll(now: 10.1, frame: frame, agentAvailable: false)  // anti-rebond
+        let a5 = p.poll(now: 10.4, frame: frame, agentAvailable: false)
+        #expect(a1 == .sendVirtio(target) && a2 == nil && a3 == nil && a4 == nil)
+        #expect(a5 == .sendVirtio(target))
+    }
+
+    @Test func fenetresDeLApp() {
+        var h = AppWindowHider<Int>()
+        let first = h.hide([(1, 1, false), (2, 0.9, true)])
+        // Un second masquage ne mémorise pas l'état « déjà masqué ».
+        let second = h.hide([(1, 0, true), (3, 1, false)])
+        #expect(first == [1, 2] && second == [3])
+        let r = h.restore()
+        #expect(r.map(\.id) == [1, 2, 3])
+        #expect(r[0].alpha == 1 && !r[0].ignoresMouse)
+        #expect(r[1].alpha == 0.9 && r[1].ignoresMouse)
+        #expect(!h.isHiding)
+        let again = h.restore()
+        #expect(again.isEmpty)
+    }
+
+    @Test func fenetreDejaTransparenteRetrouveSaVisibilite() {
+        var h = AppWindowHider<Int>()
+        // Reste d'une entrée avortée : fenêtre déjà à alpha 0 et sans souris.
+        _ = h.hide([(1, 0, true)])
+        let r = h.restore()
+        #expect(r[0].alpha == 1 && !r[0].ignoresMouse)
     }
 }

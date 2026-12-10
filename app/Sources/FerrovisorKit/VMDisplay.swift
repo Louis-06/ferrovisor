@@ -32,6 +32,21 @@ public final class VMDisplay: @unchecked Sendable {
     /// copie complète à sa reprise.
     public nonisolated(unsafe) var readerSuspended = false
 
+    /// La vue Écran doit refaire une copie complète à sa prochaine lecture (reprise après la
+    /// Cohérence, ou toute autre suspension).
+    public nonisolated(unsafe) var needsFullRefresh = false
+
+    /// Dernier pointeur envoyé (pixels, boutons) : le réveil de l'écran de l'invité le rejoue.
+    private nonisolated(unsafe) var lastPointer: (x: Int, y: Int, buttons: UInt8)?
+    private nonisolated(unsafe) var wakeThrottle = WakeThrottle()
+
+    /// Rend la lecture des images à la vue Écran et lui fait refaire une copie complète. À appeler
+    /// à toute sortie de la Cohérence, même si elle n'a pas abouti.
+    public func resumeReader() {
+        readerSuspended = false
+        needsFullRefresh = true
+    }
+
     private init(session: DisplaySession) {
         self.session = session
         self.handle = session.displayHandle()
@@ -71,12 +86,38 @@ public final class VMDisplay: @unchecked Sendable {
     /// Tape un caractère par traduction vers la disposition de l'invité ; `false` si inconnu.
     public func sendChar(_ character: String) -> Bool { session.sendChar(ch: character) }
     public func sendPointer(x: Int, y: Int, buttons: UInt8) {
+        lastPointer = (x, y, buttons)
         session.sendPointer(x: UInt32(max(0, x)), y: UInt32(max(0, y)), buttons: buttons)
     }
     public func sendScroll(dx: Int, dy: Int) {
         session.sendScroll(dx: Int32(clamping: dx), dy: Int32(clamping: dy))
     }
     public func close() { session.close() }
+
+    /// Réveille l'écran de l'invité : Windows l'éteint après quelques minutes sans entrée et, écran
+    /// éteint, n'applique pas les changements de résolution (image noire, souris sans effet).
+    /// Appui-relâchement de Maj (sans effet dans Windows), et pointeur rejoué à son dernier point
+    /// (même position, mêmes boutons). `force` : sans limite de fréquence. Renvoie `false` si la
+    /// limite l'a refusé. Thread principal.
+    @discardableResult
+    public func wakeGuest(force: Bool = false, minInterval: Double = 10) -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        if !force {
+            guard wakeThrottle.allow(now: now, minInterval: minInterval) else { return false }
+        } else {
+            _ = wakeThrottle.allow(now: now, minInterval: 0)
+        }
+        // Maj gauche (code macOS 56).
+        session.sendKey(keycode: 56, down: true)
+        if let p = lastPointer {
+            session.sendPointer(x: UInt32(max(0, p.x)), y: UInt32(max(0, p.y)), buttons: p.buttons)
+        }
+        let session = session
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.08) {
+            session.sendKey(keycode: 56, down: false)
+        }
+        return true
+    }
 
     /// Verrouille le framebuffer le temps de `body` (le thread de lecture RFB est suspendu) et
     /// y donne un accès direct aux pixels, sans copie. À appeler depuis un seul thread à la

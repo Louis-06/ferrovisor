@@ -115,6 +115,17 @@ pub struct WinInfo {
     pub topmost: bool,
     pub foreground: bool,
     pub minimized: bool,
+    /// Bordures de redimensionnement invisibles de Windows (pixels) à offrir à la souris.
+    pub grab: PixelMargins,
+}
+
+/// Marges en pixels de l'écran Windows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, uniffi::Record)]
+pub struct PixelMargins {
+    pub left: u32,
+    pub top: u32,
+    pub right: u32,
+    pub bottom: u32,
 }
 
 impl From<fv_core::agent::WindowInfo> for WinInfo {
@@ -142,6 +153,12 @@ impl From<fv_core::agent::WindowInfo> for WinInfo {
             topmost: w.topmost,
             foreground: w.foreground,
             minimized: w.minimized,
+            grab: PixelMargins {
+                left: w.grab.left,
+                top: w.grab.top,
+                right: w.grab.right,
+                bottom: w.grab.bottom,
+            },
         }
     }
 }

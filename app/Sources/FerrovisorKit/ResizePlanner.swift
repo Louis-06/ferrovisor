@@ -70,6 +70,14 @@ public struct ResizePlanner: Sendable {
         }
     }
 
+    /// Retente la taille voulue même si elle avait été refusée (écran de l'invité réveillé entre-temps).
+    /// Sans effet pendant une demande en vol.
+    public mutating func retryRejected(now: Double) {
+        guard inFlight == nil else { return }
+        rejected = nil
+        changedAt = now
+    }
+
     /// Plus de taille voulue (mode « fixe ») ; une demande en vol reste suivie.
     public mutating func clearWanted() {
         desired = nil

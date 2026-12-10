@@ -3,7 +3,9 @@
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use fv_agent_proto::{GuestMessage, HostMessage, LogLevel, Rect, Size, WindowInfo, WindowKind};
+use fv_agent_proto::{
+    GuestMessage, HostMessage, LogLevel, Margins, Rect, Size, WindowInfo, WindowKind,
+};
 
 /// Nom du service Windows.
 pub const SERVICE_NAME: &str = "FerrovisorAgent";
@@ -1400,7 +1402,42 @@ pub struct WindowFacts {
     pub cloaked: bool,
     pub minimized: bool,
     pub rect: Rect,
+    /// Rectangle de `GetWindowRect` (bordures de redimensionnement invisibles comprises).
+    pub outer: Rect,
     pub owner: u64,
+}
+
+/// Plus grande bordure invisible reconnue (pixels) : au-delà, la mesure est jugée aberrante.
+pub const MAX_GRAB_MARGIN: u32 = 48;
+
+/// Bordures de redimensionnement invisibles : écart entre `GetWindowRect` (`outer`) et le cadre
+/// visible DWM (`visible`), côté par côté, jamais négatif ni supérieur à `MAX_GRAB_MARGIN`.
+pub fn grab_margins(outer: &Rect, visible: &Rect) -> Margins {
+    let side = |d: i64| d.clamp(0, i64::from(MAX_GRAB_MARGIN)) as u32;
+    let (ox, oy) = (i64::from(outer.x), i64::from(outer.y));
+    let (vx, vy) = (i64::from(visible.x), i64::from(visible.y));
+    let (oright, obottom) = (ox + i64::from(outer.width), oy + i64::from(outer.height));
+    let (vright, vbottom) = (
+        vx + i64::from(visible.width),
+        vy + i64::from(visible.height),
+    );
+    Margins {
+        left: side(vx - ox),
+        top: side(vy - oy),
+        right: side(oright - vright),
+        bottom: side(obottom - vbottom),
+    }
+}
+
+/// Bordures de saisie à offrir au Mac pour cette fenêtre : seulement une fenêtre ordinaire ou une
+/// boîte de dialogue redimensionnable (`WS_THICKFRAME`) et non maximisée.
+pub fn grab_for(f: &WindowFacts, kind: WindowKind) -> Margins {
+    let resizable = f.style & WS_THICKFRAME != 0 && f.style & WS_MAXIMIZE_STYLE == 0;
+    if resizable && matches!(kind, WindowKind::Normal | WindowKind::Dialog) {
+        grab_margins(&f.outer, &f.rect)
+    } else {
+        Margins::default()
+    }
 }
 
 /// Nature d'une fenêtre retenue, ou `None` si elle ne doit pas apparaître sur le Mac.
@@ -1453,6 +1490,7 @@ pub fn build_windows(facts: &[WindowFacts], foreground: u64) -> Vec<WindowInfo> 
             topmost: f.ex_style & WS_EX_TOPMOST != 0,
             foreground: f.id == foreground,
             minimized: false,
+            grab: grab_for(f, kind),
         });
     }
     out
@@ -2924,8 +2962,73 @@ mod tests {
                 width: 300,
                 height: 200,
             },
+            outer: Rect {
+                x: 10,
+                y: 20,
+                width: 300,
+                height: 200,
+            },
             owner: 0,
         }
+    }
+
+    #[test]
+    fn bordures_de_saisie() {
+        let visible = Rect {
+            x: 100,
+            y: 50,
+            width: 800,
+            height: 600,
+        };
+        // Windows 11 : bordures invisibles à gauche, à droite et en bas, pas en haut.
+        let outer = Rect {
+            x: 92,
+            y: 50,
+            width: 816,
+            height: 608,
+        };
+        assert_eq!(
+            grab_margins(&outer, &visible),
+            Margins {
+                left: 8,
+                top: 0,
+                right: 8,
+                bottom: 8
+            }
+        );
+        // Jamais négatif, plafonné.
+        let inside = Rect {
+            x: 110,
+            y: 60,
+            width: 10,
+            height: 10,
+        };
+        assert_eq!(grab_margins(&inside, &visible), Margins::default());
+        let huge = Rect {
+            x: 0,
+            y: 0,
+            width: 5000,
+            height: 5000,
+        };
+        assert_eq!(grab_margins(&huge, &visible).left, MAX_GRAB_MARGIN);
+
+        let mut f = facts("Notepad");
+        f.rect = visible;
+        f.outer = outer;
+        assert_eq!(grab_for(&f, WindowKind::Normal).left, 8);
+        assert_eq!(grab_for(&f, WindowKind::Dialog).bottom, 8);
+        // Ni menu, ni maximisée, ni sans cadre épais : pas de bordure.
+        assert!(grab_for(&f, WindowKind::Menu).is_zero());
+        assert!(grab_for(&f, WindowKind::Popup).is_zero());
+        let mut g = f.clone();
+        g.style |= WS_MAXIMIZE_STYLE;
+        assert!(grab_for(&g, WindowKind::Normal).is_zero());
+        let mut g = f.clone();
+        g.style &= !WS_THICKFRAME;
+        assert!(grab_for(&g, WindowKind::Normal).is_zero());
+        // Reportée dans la liste envoyée à l'hôte.
+        let list = build_windows(&[f], 0);
+        assert_eq!(list[0].grab.right, 8);
     }
 
     #[test]
@@ -3015,6 +3118,7 @@ mod tests {
             topmost: false,
             foreground: false,
             minimized: false,
+            grab: Margins::default(),
         };
         let l1 = vec![w(1)];
         assert!(g.should_send(1000, &l1, false)); // première liste

@@ -639,6 +639,19 @@ fn title(h: HWND) -> String {
     String::from_utf16_lossy(&b[..n.max(0) as usize])
 }
 
+/// Rectangle complet de la fenêtre (`GetWindowRect`, bordures invisibles comprises).
+fn outer_rect(h: HWND) -> Rect {
+    // SAFETY: l'API écrit un RECT.
+    unsafe {
+        let mut r: RECT = zeroed();
+        if GetWindowRect(h, &mut r) != 0 {
+            rect_of(&r)
+        } else {
+            Rect::default()
+        }
+    }
+}
+
 /// Rectangle visible (sans ombres) : bornes DWM, sinon `GetWindowRect`.
 fn visible_rect(h: HWND) -> Rect {
     // SAFETY: les deux API écrivent un RECT.
@@ -701,6 +714,7 @@ fn facts_of(h: HWND) -> Option<WindowFacts> {
             cloaked: cloaked != 0,
             minimized: IsIconic(h) != 0,
             rect: visible_rect(h),
+            outer: outer_rect(h),
             owner: id_of(GetWindow(h, GW_OWNER)),
         })
     }

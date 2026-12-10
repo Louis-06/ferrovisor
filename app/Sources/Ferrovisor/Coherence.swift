@@ -40,7 +40,7 @@ final class FrameMirror: NSObject {
     func stop() {
         link?.invalidate()
         link = nil
-        display.readerSuspended = false
+        display.resumeReader()
     }
 
     @objc private func tick(_ link: CADisplayLink) {
@@ -123,8 +123,11 @@ final class CoherencePanel: NSPanel {
 @MainActor
 final class CoherenceView: NSView {
     private unowned let controller: CoherenceController
+    /// Partie visible de la fenêtre Windows : rogne le framebuffer et laisse transparentes les
+    /// marges de saisie (bordures de redimensionnement invisibles de Windows).
+    private let clipLayer = CALayer()
     private let fbLayer = CALayer()
-    private var geometry: (layout: CoherenceLayout, windowFrame: CGRect)?
+    private var geometry: (layout: CoherenceLayout, windowFrame: CGRect, insets: GrabInsets)?
 
     init(controller: CoherenceController) {
         self.controller = controller
@@ -132,11 +135,14 @@ final class CoherenceView: NSView {
         wantsLayer = true
         layer?.masksToBounds = true
         layer?.backgroundColor = NSColor.black.cgColor
+        clipLayer.masksToBounds = true
+        clipLayer.backgroundColor = NSColor.black.cgColor
+        layer?.addSublayer(clipLayer)
         fbLayer.contentsGravity = .resize
         fbLayer.magnificationFilter = .nearest
         fbLayer.minificationFilter = .nearest
         fbLayer.anchorPoint = .zero
-        layer?.addSublayer(fbLayer)
+        clipLayer.addSublayer(fbLayer)
         registerForDraggedTypes([.fileURL])
     }
 
@@ -151,9 +157,11 @@ final class CoherenceView: NSView {
     }
 
     /// Place le framebuffer pour que le pixel (0, 0) de Windows tombe sur le coin de l'écran.
-    func setGeometry(layout: CoherenceLayout, windowFrame: CGRect) {
-        geometry = (layout, windowFrame)
+    func setGeometry(layout: CoherenceLayout, windowFrame: CGRect, insets: GrabInsets) {
+        let changed = geometry?.insets != insets
+        geometry = (layout, windowFrame, insets)
         applyGeometry()
+        if changed { window?.invalidateCursorRects(for: self) }
     }
 
     private func applyGeometry() {
@@ -161,7 +169,15 @@ final class CoherenceView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let origin = g.layout.framebufferOrigin(inWindow: g.windowFrame)
-        fbLayer.frame = CGRect(origin: origin, size: g.layout.framebufferPoints)
+        let inner = g.insets.visible(in: bounds)
+        // Marges de saisie : presque transparentes (un pixel tout à fait transparent laisserait
+        // passer la souris au bureau du Mac), sans rien dessiner de visible.
+        layer?.backgroundColor =
+            g.insets.isZero ? NSColor.black.cgColor : NSColor.black.withAlphaComponent(0.02).cgColor
+        clipLayer.frame = inner
+        fbLayer.frame = CGRect(
+            origin: CGPoint(x: origin.x - inner.minX, y: origin.y - inner.minY),
+            size: g.layout.framebufferPoints)
         fbLayer.contentsScale = window?.backingScaleFactor ?? 2
         CATransaction.commit()
     }
@@ -191,7 +207,23 @@ final class CoherenceView: NSView {
     override func resetCursorRects() {
         // Le pointeur de Windows est rendu invisible par l'agent (sinon il serait dessiné dans
         // l'image, décalé de celui du Mac) : on montre la flèche du Mac.
-        addCursorRect(bounds, cursor: .arrow)
+        let insets = geometry?.insets ?? GrabInsets()
+        let zones = GrabGeometry.cursorRects(bounds: bounds, insets: insets)
+        guard !zones.isEmpty else {
+            addCursorRect(bounds, cursor: .arrow)
+            return
+        }
+        // Poignées de redimensionnement autour, flèche à l'intérieur (zones sans recouvrement).
+        for z in zones { addCursorRect(z.rect, cursor: z.kind.cursor) }
+        let band = (
+            l: insets.left + 3, r: insets.right + 3, t: insets.top + 3, b: insets.bottom + 3
+        )
+        addCursorRect(
+            CGRect(
+                x: bounds.minX + band.l, y: bounds.minY + band.b,
+                width: max(0, bounds.width - band.l - band.r),
+                height: max(0, bounds.height - band.t - band.b)),
+            cursor: .arrow)
     }
 
     override func updateTrackingAreas() {
@@ -265,6 +297,18 @@ final class CoherenceView: NSView {
     }
 }
 
+extension ResizeCursorKind {
+    /// Pointeur Mac de la poignée (curseurs de cadre de fenêtre de macOS 15).
+    var cursor: NSCursor {
+        switch self {
+        case .horizontal: return .resizeLeftRight
+        case .vertical: return .resizeUpDown
+        case .diagonalNWSE: return .frameResize(position: .topLeft, directions: .all)
+        case .diagonalNESW: return .frameResize(position: .topRight, directions: .all)
+        }
+    }
+}
+
 /// Élément de menu à fermeture (menu du Dock).
 final class ClosureMenuItem: NSMenuItem {
     private let handler: () -> Void
@@ -307,7 +351,8 @@ final class CoherenceController {
     @ObservationIgnored private var specs: [WindowSpec] = []
     @ObservationIgnored private var latest: [WinInfo] = []
     @ObservationIgnored private var icons: [UInt64: NSImage] = [:]
-    @ObservationIgnored private var hidden: [(window: NSWindow, alpha: CGFloat, ignores: Bool)] = []
+    @ObservationIgnored private var hider = AppWindowHider<ObjectIdentifier>()
+    @ObservationIgnored private var hiddenWindows: [ObjectIdentifier: NSWindow] = [:]
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var keyObservers: [UInt64: NSObjectProtocol] = [:]
     @ObservationIgnored private var suppressedActivation: UInt64?
@@ -347,6 +392,8 @@ final class CoherenceController {
 
     func enter(_ vm: String) {
         guard activeVM == nil, let model else { return }
+        // Reste d'une entrée précédente : l'Écran doit être visible avant toute chose.
+        restoreAppWindows()
         if let reason = unavailableReason(for: vm) {
             model.errorMessage = "Cohérence impossible : \(reason)."
             return
@@ -372,7 +419,11 @@ final class CoherenceController {
         progress = "Passage à la résolution de l'écran du Mac…"
         flow = CoherenceFlow()
         flow.begin(target: target, now: now())
-        dm.resizer.setCoherence((size: target, scalePercent: layout.displayScalePercent))
+        // Écran de Windows peut-être en veille (il n'applique alors pas la résolution) : le
+        // réveiller avant toute demande ; la demande part un peu plus tard, le temps du réveil.
+        display.wakeGuest(force: true)
+        dm.resizer.setCoherence(
+            (size: target, scalePercent: layout.displayScalePercent), notBefore: now() + 0.8)
         windowsSeq = WindowsSeqGate()
         pointer = PointerSequencer()
         agent.onWindowsUpdate = { [weak self] seq, list in self?.windowsUpdate(seq, list) }
@@ -447,6 +498,10 @@ final class CoherenceController {
             now: now(), frame: display.frameState.size, agentConnected: agent.isConnected,
             resizerBusy: busy)
         {
+        case .wake:
+            Self.trace("réveil de l'écran de l'invité, demande de résolution refaite")
+            display.wakeGuest(force: true)
+            displayModel?.resizer.retryRejected()
         case .sendEnable:
             let area = layout.workArea(metrics: Self.screenMetrics(layout.screenFrame))
             if !agent.setCoherence(enabled: true, workArea: area, restore: savedSize) {
@@ -487,12 +542,28 @@ final class CoherenceController {
     /// Cache les fenêtres de l'app (Écran, liste des VM…) : transparentes et insensibles à la
     /// souris. Elles ne sont pas fermées (la fenêtre Écran garde ainsi sa session).
     private func hideAppWindows() {
-        hidden = NSApp.windows.filter { $0.isVisible && !($0 is CoherenceWindow) && !($0 is CoherencePanel) }
-            .map { ($0, $0.alphaValue, $0.ignoresMouseEvents) }
-        for h in hidden {
-            h.window.alphaValue = 0
-            h.window.ignoresMouseEvents = true
+        let candidates = NSApp.windows.filter {
+            $0.isVisible && !($0 is CoherenceWindow) && !($0 is CoherencePanel)
         }
+        let ids = hider.hide(
+            candidates.map { (ObjectIdentifier($0), Double($0.alphaValue), $0.ignoresMouseEvents) })
+        for w in candidates where ids.contains(ObjectIdentifier(w)) {
+            hiddenWindows[ObjectIdentifier(w)] = w
+            w.alphaValue = 0
+            w.ignoresMouseEvents = true
+        }
+    }
+
+    /// Rend visibles et sensibles à la souris les fenêtres de l'app masquées (idempotent), et
+    /// rend à la vue Écran la lecture du framebuffer (copie complète à la reprise).
+    private func restoreAppWindows() {
+        for saved in hider.restore() {
+            guard let w = hiddenWindows[saved.id] else { continue }
+            w.alphaValue = CGFloat(saved.alpha)
+            w.ignoresMouseEvents = saved.ignoresMouse
+        }
+        hiddenWindows = [:]
+        display?.resumeReader()
     }
 
     // MARK: Liste des fenêtres
@@ -588,7 +659,11 @@ final class CoherenceController {
             Self.trace("fenêtre \(s.id) « \(s.title) » : cadre \(w.frame) au lieu de \(s.frame)")
             w.setFrame(s.frame, display: false)
         }
-        v.setGeometry(layout: layout, windowFrame: s.frame)
+        // Marges de saisie : fenêtre non opaque (le centre reste opaque et noir, les bords presque
+        // transparents).
+        w.isOpaque = s.insets.isZero
+        w.backgroundColor = s.insets.isZero ? .black : .clear
+        v.setGeometry(layout: layout, windowFrame: s.frame, insets: s.insets)
     }
 
     /// `FV_DEBUG_COHERENCE=1` : journal des changements de cadre et d'ordre (stderr).
@@ -736,6 +811,10 @@ final class CoherenceController {
     /// sortie non voulue, affichée à l'utilisateur. Sans effet si le mode n'est pas actif.
     func exit(_ reason: String?) {
         guard activeVM != nil else { return }
+        // D'abord : quoi qu'il arrive ensuite, l'Écran redevient visible et lit de nouveau.
+        let name = activeVM
+        let hiddenList = Array(hiddenWindows.values)
+        restoreAppWindows()
         task?.cancel()
         task = nil
         for o in observers { NotificationCenter.default.removeObserver(o) }
@@ -758,15 +837,9 @@ final class CoherenceController {
         agent?.onWindowIcon = nil
         agent?.onCoherenceResult = nil
         displayModel?.resizer.setCoherence(nil, restoreSize: savedSize)
-        for h in hidden {
-            h.window.alphaValue = h.alpha
-            h.window.ignoresMouseEvents = h.ignores
-        }
-        let name = activeVM
-        if let w = hidden.first(where: { $0.window.title == name })?.window ?? hidden.first?.window {
+        if let w = hiddenList.first(where: { $0.title == name }) ?? hiddenList.first {
             w.makeKeyAndOrderFront(nil)
         }
-        hidden = []
         activated = false
         progress = nil
         flow.end()
