@@ -139,6 +139,10 @@ final class KeyboardForwarder {
     /// traité (à laisser au Mac).
     func performKeyEquivalent(_ event: NSEvent) -> Bool {
         guard event.type == .keyDown else { return false }
+        // Les raccourcis des menus de l'app (⌃⌘C Cohérence…) passent avant l'invité.
+        if Self.menuOwns(event), NSApp.mainMenu?.performKeyEquivalent(with: event) == true {
+            return true
+        }
         // Mode Traduire : seuls ⌘ et Ctrl sont des raccourcis ; le reste passe par `keyDown`.
         if translating, !event.modifierFlags.contains(.command),
             !event.modifierFlags.contains(.control)
@@ -152,6 +156,38 @@ final class KeyboardForwarder {
             display.sendKey(event.keyCode, down: false)
         }
         return true
+    }
+
+    /// Actions d'édition standard : ⌘C, ⌘V… restent à l'invité (ce sont ses raccourcis).
+    private static let guestEditActions: Set<Selector> = [
+        #selector(NSText.copy(_:)), #selector(NSText.cut(_:)), #selector(NSText.paste(_:)),
+        #selector(NSText.selectAll(_:)), #selector(NSText.delete(_:)),
+        Selector(("undo:")), Selector(("redo:")), Selector(("pasteAsPlainText:")),
+    ]
+
+    /// Un élément activé du menu principal de l'app a ce raccourci (hors édition standard).
+    static func menuOwns(_ event: NSEvent) -> Bool {
+        guard let menu = NSApp.mainMenu,
+            let key = event.charactersIgnoringModifiers?.lowercased(), !key.isEmpty
+        else { return false }
+        let wanted = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        func search(_ m: NSMenu) -> Bool {
+            for item in m.items {
+                if let sub = item.submenu, search(sub) { return true }
+                guard item.isEnabled, !item.isHidden, !item.keyEquivalent.isEmpty,
+                    item.keyEquivalent.lowercased() == key
+                else { continue }
+                let mask = item.keyEquivalentModifierMask.intersection([
+                    .command, .control, .option, .shift,
+                ])
+                if mask == wanted {
+                    if let a = item.action, guestEditActions.contains(a) { continue }
+                    return true
+                }
+            }
+            return false
+        }
+        return search(menu)
     }
 
     private func press(_ code: UInt16) {

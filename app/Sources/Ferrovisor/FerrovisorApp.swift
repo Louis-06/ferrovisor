@@ -102,7 +102,9 @@ struct PresentationCommands: Commands {
     private var reason: String? { model.coherence.unavailableReason(for: target) }
 
     var body: some Commands {
-        CommandMenu("Présentation") {
+        // Dans le menu Présentation du système (pas de second menu du même nom).
+        CommandGroup(after: .toolbar) {
+            Divider()
             if model.coherence.isActive {
                 Button("Quitter la Cohérence") { model.coherence.exit(nil) }
                     .keyboardShortcut("c", modifiers: [.control, .command])

@@ -11,7 +11,7 @@
 //! (battement) à temps, y compris la résolution d'avant s'il l'a donnée, (c) au démarrage de
 //! l'assistant s'il reste un fichier d'état (assistant tué, Windows redémarré en Cohérence).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::path::PathBuf;
@@ -22,7 +22,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use fv_agent_proto::{base64_encode, GuestMessage, HostMessage, Rect, Size, WindowInfo};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
@@ -31,6 +31,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, DIB_RGB_COLORS, HGDIOBJ,
 };
 use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{
     AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
     PROCESS_QUERY_LIMITED_INFORMATION,
@@ -44,21 +45,22 @@ use windows_sys::Win32::UI::Shell::{
     APPBARDATA, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, BringWindowToTop, DestroyIcon, DispatchMessageW, EnumWindows,
-    FindWindowW, GetAncestor, GetClassLongPtrW, GetClassNameW, GetForegroundWindow, GetIconInfo,
-    GetMessageW, GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, PostMessageW,
-    SendMessageTimeoutW, SetForegroundWindow, SetTimer, ShowWindow, ShowWindowAsync,
-    SystemParametersInfoW, TranslateMessage, WindowFromPoint, GA_ROOT, GCLP_HICON, GWL_EXSTYLE,
-    GWL_STYLE, GW_OWNER, HICON, ICONINFO, ICON_BIG, MSG, SMTO_ABORTIFHUNG, SM_CXSCREEN,
-    SM_CYSCREEN, SPIF_SENDCHANGE, SPI_GETWORKAREA, SPI_SETWORKAREA, SW_HIDE, SW_MINIMIZE,
-    SW_RESTORE, SW_SHOWNA, SW_SHOWNORMAL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE,
-    WM_GETICON, WM_TIMER,
+    AllowSetForegroundWindow, BringWindowToTop, CreateCursor, DestroyIcon, DispatchMessageW,
+    EnumWindows, FindWindowW, GetAncestor, GetClassLongPtrW, GetClassNameW, GetForegroundWindow,
+    GetIconInfo, GetLayeredWindowAttributes, GetMessageW, GetSystemMetrics, GetWindow,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
+    IsWindowVisible, PostMessageW, SendMessageTimeoutW, SetForegroundWindow, SetSystemCursor,
+    SetTimer, SetWindowPos, ShowWindow, ShowWindowAsync, SystemParametersInfoW, TranslateMessage,
+    WindowFromPoint, GA_ROOT, GCLP_HICON, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, HICON, ICONINFO,
+    ICON_BIG, LWA_ALPHA, MSG, SMTO_ABORTIFHUNG, SM_CXSCREEN, SM_CYSCREEN, SPIF_SENDCHANGE,
+    SPI_GETWORKAREA, SPI_SETCURSORS, SPI_SETWORKAREA, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
+    SWP_NOZORDER, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNA, SW_SHOWNORMAL,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WM_GETICON, WM_TIMER,
 };
 
 use crate::logic::{
-    build_windows, coherence_taskbar_state, icon_to_png, restore_work_area, Lease, SavedDesktop,
-    TaskbarEdge, TaskbarPos, UpdateGate, WindowFacts,
+    build_windows, coherence_taskbar_state, icon_to_png, maximized_target, restore_work_area,
+    Lease, SavedDesktop, TaskbarEdge, TaskbarPos, UpdateGate, WindowFacts,
 };
 use crate::win::{log, send, send_log, wide, Role};
 
@@ -68,6 +70,7 @@ const ENFORCE_EVERY: Duration = Duration::from_millis(1000);
 /// Énumération de sécurité même sans événement (ordre Z, titres).
 const POLL_EVERY: Duration = Duration::from_millis(500);
 const ASFW_ANY: u32 = u32::MAX;
+const WS_MAXIMIZE_STYLE: u32 = crate::logic::WS_MAXIMIZE_STYLE;
 const OBJID_WINDOW: i32 = 0;
 const CHILDID_SELF: i32 = 0;
 const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
@@ -251,9 +254,108 @@ fn set_work_area(a: Rect) -> bool {
             SPI_SETWORKAREA,
             0,
             (&mut r as *mut RECT).cast::<c_void>(),
-            SPIF_SENDCHANGE,
+            0,
         ) != 0
     }
+}
+
+/// Fenêtres maximisées recadrées sur la zone de travail `work` : Windows ne les redimensionne
+/// pas quand `SPI_SETWORKAREA` change (une fenêtre maximisée avant l'entrée en Cohérence garde la
+/// taille de l'écran entier, ou de l'ancienne zone). `tried` mémorise (cible, essais) par fenêtre
+/// pour ne pas lutter contre une application qui refuse (trois essais par cible).
+fn fit_maximized(work: Rect, tried: Option<&mut BTreeMap<u64, (Rect, u8)>>) {
+    let mut local = BTreeMap::new();
+    let tried = tried.unwrap_or(&mut local);
+    let mut seen = BTreeSet::new();
+    for f in snapshot() {
+        if f.style & WS_MAXIMIZE_STYLE == 0 || f.minimized || f.cloaked {
+            continue;
+        }
+        if !matches!(
+            crate::logic::classify_window(&f),
+            Some(fv_agent_proto::WindowKind::Normal | fv_agent_proto::WindowKind::Dialog)
+        ) {
+            continue;
+        }
+        let h = hwnd(f.id);
+        // SAFETY: GetWindowRect écrit un RECT.
+        let window = unsafe {
+            let mut r: RECT = zeroed();
+            if GetWindowRect(h, &mut r) == 0 {
+                continue;
+            }
+            rect_of(&r)
+        };
+        seen.insert(f.id);
+        let Some(target) = maximized_target(work, f.rect, window) else {
+            tried.remove(&f.id);
+            continue;
+        };
+        let n = match tried.get(&f.id) {
+            Some((t, n)) if *t == target => *n,
+            _ => 0,
+        };
+        if n >= 3 {
+            continue;
+        }
+        tried.insert(f.id, (target, n + 1));
+        log(
+            "INFO",
+            &format!(
+                "Cohérence : fenêtre maximisée « {} » {:?} recadrée sur {:?}",
+                f.title, f.rect, work
+            ),
+        );
+        // SAFETY: SetWindowPos asynchrone (ne bloque pas sur une application figée).
+        unsafe {
+            SetWindowPos(
+                h,
+                null_mut(),
+                target.x,
+                target.y,
+                target.width as i32,
+                target.height as i32,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+            );
+        }
+    }
+    tried.retain(|id, _| seen.contains(id));
+}
+
+/// Pointeur de Windows invisible (tous les pointeurs système remplacés par un pointeur
+/// transparent) : en Cohérence, l'image du pointeur de Windows serait dessinée dans le bureau
+/// recopié, à côté de celui du Mac. Restauré par `show_system_cursors` (rechargement depuis
+/// le registre, donc aussi après un plantage).
+fn hide_system_cursors() {
+    const IDS: [u32; 14] = [
+        32512, 32513, 32514, 32515, 32516, 32642, 32643, 32644, 32645, 32646, 32648, 32649, 32650,
+        32651,
+    ];
+    let and = [0xFFu8; 128];
+    let xor = [0u8; 128];
+    for id in IDS {
+        // SAFETY: masques de 32×32 bits (128 octets) ; SetSystemCursor prend possession du
+        // pointeur créé.
+        unsafe {
+            let c = CreateCursor(
+                GetModuleHandleW(null()),
+                0,
+                0,
+                32,
+                32,
+                and.as_ptr().cast(),
+                xor.as_ptr().cast(),
+            );
+            if !c.is_null() {
+                SetSystemCursor(c, id);
+            }
+        }
+    }
+}
+
+fn show_system_cursors() {
+    // SAFETY: SPI_SETCURSORS recharge les pointeurs depuis le registre.
+    unsafe { SystemParametersInfoW(SPI_SETCURSORS, 0, null_mut(), 0) };
 }
 
 fn appbar() -> APPBARDATA {
@@ -313,11 +415,28 @@ fn show_taskbar(show: bool) {
     }
 }
 
+/// Barre des tâches réellement montrée : fenêtre visible **et** au moins 8 px à l'écran. En
+/// masquage automatique elle reste « visible » (IsWindowVisible) mais hors de l'écran, à un
+/// liseré près : la prendre pour visible la ferait masquer chaque seconde, et chaque masquage
+/// fait recalculer la zone de travail par l'Explorateur (les fenêtres maximisées oscillaient
+/// alors entre l'ancienne et la nouvelle zone).
 fn taskbar_visible() -> bool {
-    taskbar_windows()
-        .into_iter()
-        // SAFETY: lecture de l'état d'une fenêtre.
-        .any(|h| unsafe { IsWindowVisible(h) } != 0)
+    let screen = screen_size();
+    taskbar_windows().into_iter().any(|h| {
+        // SAFETY: lecture de l'état d'une fenêtre ; RECT écrit par GetWindowRect.
+        unsafe {
+            if IsWindowVisible(h) == 0 {
+                return false;
+            }
+            let mut r: RECT = zeroed();
+            if GetWindowRect(h, &mut r) == 0 {
+                return true;
+            }
+            let w = r.right.min(screen.width as i32) - r.left.max(0);
+            let hgt = r.bottom.min(screen.height as i32) - r.top.max(0);
+            w >= 8 && hgt >= 8
+        }
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -342,14 +461,44 @@ fn restore(saved: &SavedDesktop, with_resolution: bool, why: &str) {
             }
         }
     }
+    show_system_cursors();
     set_taskbar_state(saved.taskbar_state);
     show_taskbar(true);
     // Explorer recalcule la zone de travail après le changement d'état : on pose la nôtre après.
     std::thread::sleep(Duration::from_millis(300));
     let autohide = saved.taskbar_state & crate::logic::ABS_AUTOHIDE != 0;
-    let target = restore_work_area(saved, screen_size(), taskbar_pos(autohide));
-    if !set_work_area(target) {
-        log("WARN", "zone de travail non rétablie");
+    // L'hôte rétablit la résolution en même temps qu'il envoie `coherence off` : la zone d'avant
+    // (à la taille de l'écran d'alors) peut dépasser l'écran pendant le changement et être
+    // refusée par `SPI_SETWORKAREA`. On recalcule la cible à chaque essai, et on réessaie tant
+    // que l'écran bouge.
+    let mut applied = None;
+    let mut last_err = 0;
+    for attempt in 0..10 {
+        let screen = screen_size();
+        let target = restore_work_area(saved, screen, taskbar_pos(autohide));
+        if work_area_now() == Some(target) {
+            applied = Some(target);
+            break;
+        }
+        if set_work_area(target) {
+            applied = Some(target);
+            break;
+        }
+        // SAFETY: lecture du dernier code d'erreur du fil.
+        last_err = unsafe { GetLastError() };
+        if attempt < 9 {
+            std::thread::sleep(Duration::from_millis(400));
+        }
+    }
+    match applied {
+        Some(target) => fit_maximized(target, None),
+        None => log(
+            "WARN",
+            &format!(
+                "zone de travail non rétablie (erreur {last_err}, écran {:?})",
+                screen_size()
+            ),
+        ),
     }
     if let Some(p) = state_path() {
         let _ = std::fs::remove_file(p);
@@ -428,13 +577,26 @@ fn facts_of(h: HWND) -> Option<WindowFacts> {
         );
         let mut pid = 0u32;
         GetWindowThreadProcessId(h, &mut pid);
+        let mut ex_style = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+        // Fenêtre à calque d'opacité 0 (surcouches d'Edge, de Chromium) : invisible, mais
+        // elle intercepterait la souris côté Mac. Traitée comme « transparente aux clics »,
+        // ce que le filtre écarte déjà.
+        if ex_style & crate::logic::WS_EX_LAYERED != 0 {
+            let (mut key, mut alpha, mut flags) = (0u32, 0u8, 0u32);
+            if GetLayeredWindowAttributes(h, &mut key, &mut alpha, &mut flags) != 0
+                && flags & LWA_ALPHA != 0
+                && alpha == 0
+            {
+                ex_style |= crate::logic::WS_EX_TRANSPARENT;
+            }
+        }
         Some(WindowFacts {
             id: id_of(h),
             pid,
             class: class_name(h),
             title: title(h),
             style: GetWindowLongPtrW(h, GWL_STYLE) as u32,
-            ex_style: GetWindowLongPtrW(h, GWL_EXSTYLE) as u32,
+            ex_style,
             visible: true,
             cloaked: cloaked != 0,
             minimized: IsIconic(h) != 0,
@@ -700,6 +862,11 @@ struct Co {
     extras: BTreeSet<u64>,
     last_enforce: Instant,
     last_poll: Instant,
+    /// Fenêtres maximisées déjà recadrées : (cible, essais).
+    fitted: BTreeMap<u64, (Rect, u8)>,
+    /// Dernier (rectangle, rang Z) journalisé par fenêtre, et lignes écrites (plafonnées).
+    seen_rects: BTreeMap<u64, (Rect, u32)>,
+    rect_log_lines: u32,
 }
 
 impl Co {
@@ -787,11 +954,19 @@ impl Co {
             );
             self.saved = Some(saved);
             set_taskbar_state(coherence_taskbar_state(saved.taskbar_state));
+            hide_system_cursors();
             self.install_hooks();
             self.gate.reset();
             self.icons.clear();
             self.enabled = true;
+            log(
+                "INFO",
+                &format!("Cohérence : zone de travail demandée {work:?}"),
+            );
             self.wanted_work = Some(work);
+            self.fitted.clear();
+            self.seen_rects.clear();
+            self.rect_log_lines = 0;
             self.lease.renew(now, lease_ms);
             self.enforce(true);
             DIRTY.store(true, Ordering::Release);
@@ -803,7 +978,12 @@ impl Co {
             s.restore_size = Some(r);
         }
         if work.is_some() && work != self.wanted_work {
+            log(
+                "INFO",
+                &format!("Cohérence : zone de travail mise à jour {work:?}"),
+            );
             self.wanted_work = work;
+            self.fitted.clear();
             self.enforce(true);
             Self::coherence_result(true, true, "zone de travail mise à jour");
         }
@@ -821,6 +1001,10 @@ impl Co {
         if let Some(w) = self.wanted_work {
             if work_area_now() != Some(w) && !set_work_area(w) {
                 log("WARN", "zone de travail non appliquée");
+            }
+            // Fenêtres déjà maximisées (ou apparues maximisées) : à la taille de la zone.
+            if let Some(now) = work_area_now() {
+                fit_maximized(now, Some(&mut self.fitted));
             }
         }
     }
@@ -890,11 +1074,39 @@ impl Co {
         crate::logic::merge_extras(enumerated, extra_facts, foreground)
     }
 
+    /// Journalise les changements de rectangle ou d'ordre Z de chaque fenêtre (détection des
+    /// oscillations : une même fenêtre qui alterne entre deux rectangles). Plafonné.
+    fn log_changes(&mut self, list: &[WindowInfo]) {
+        let live: BTreeSet<u64> = list.iter().map(|w| w.id).collect();
+        self.seen_rects.retain(|id, _| live.contains(id));
+        for w in list {
+            let cur = (w.rect, w.z);
+            let old = self.seen_rects.insert(w.id, cur);
+            if old == Some(cur) || self.rect_log_lines >= 400 {
+                continue;
+            }
+            self.rect_log_lines += 1;
+            let what = match old {
+                None => "nouvelle".to_string(),
+                Some((r, z)) if r == w.rect => format!("z {z} -> {}", w.z),
+                Some((r, z)) => format!("{r:?} z {z} -> {:?} z {}", w.rect, w.z),
+            };
+            log(
+                "INFO",
+                &format!(
+                    "Cohérence : fenêtre {:#x} « {} » {:?} {what}",
+                    w.id, w.title, w.kind
+                ),
+            );
+        }
+    }
+
     fn publish(&mut self, force: bool) {
         let fg = foreground_root();
         let facts = self.all_facts(fg);
         let list = build_windows(&facts, fg);
         if self.gate.should_send(self.now_ms(), &list, force) {
+            self.log_changes(&list);
             self.seq += 1;
             send(GuestMessage::WindowsUpdate {
                 seq: self.seq,
@@ -1031,6 +1243,9 @@ fn run(rx: Receiver<Cmd>) {
         extras: BTreeSet::new(),
         last_enforce: Instant::now(),
         last_poll: Instant::now(),
+        fitted: BTreeMap::new(),
+        seen_rects: BTreeMap::new(),
+        rect_log_lines: 0,
     };
     // SAFETY: minuterie de fil (sans fenêtre) ; boucle de messages classique, qui sert aussi
     // aux rappels des crochets d'événements.

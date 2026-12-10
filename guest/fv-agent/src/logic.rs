@@ -1656,6 +1656,42 @@ pub fn restore_work_area(saved: &SavedDesktop, current: Size, taskbar: Option<Ta
     }
 }
 
+/// Style `WS_MAXIMIZE`.
+pub const WS_MAXIMIZE_STYLE: u32 = 0x0100_0000;
+
+/// Rectangle de fenêtre (`SetWindowPos`, bordures invisibles comprises) à donner à une fenêtre
+/// maximisée pour que sa partie visible (`visible`, bornes DWM) couvre exactement la zone de
+/// travail `work`. `window` : `GetWindowRect`. `None` : elle y est déjà (à 1 px près).
+pub fn maximized_target(work: Rect, visible: Rect, window: Rect) -> Option<Rect> {
+    if work.width == 0 || work.height == 0 || visible.width == 0 || visible.height == 0 {
+        return None;
+    }
+    let near = |a: i64, b: i64| (a - b).abs() <= 1;
+    if near(visible.x as i64, work.x as i64)
+        && near(visible.y as i64, work.y as i64)
+        && near(visible.width as i64, work.width as i64)
+        && near(visible.height as i64, work.height as i64)
+    {
+        return None;
+    }
+    // Épaisseur des bordures invisibles de chaque côté (négative impossible : bornes DWM
+    // incluses dans le rectangle de la fenêtre ; on borne à 0 par prudence).
+    let left = (visible.x as i64 - window.x as i64).max(0);
+    let top = (visible.y as i64 - window.y as i64).max(0);
+    let right = ((window.x as i64 + window.width as i64)
+        - (visible.x as i64 + visible.width as i64))
+        .max(0);
+    let bottom = ((window.y as i64 + window.height as i64)
+        - (visible.y as i64 + visible.height as i64))
+        .max(0);
+    Some(Rect {
+        x: (work.x as i64 - left) as i32,
+        y: (work.y as i64 - top) as i32,
+        width: (work.width as i64 + left + right) as u32,
+        height: (work.height as i64 + top + bottom) as u32,
+    })
+}
+
 /// Étendue réellement cliquable d'une fenêtre de shell à fond transparent (menu Démarrer,
 /// Recherche : leur rectangle couvre toute la zone de travail alors que seul un panneau est
 /// visible). `inside(x, y)` dit si le point appartient encore à la fenêtre (test de position de
@@ -2971,6 +3007,42 @@ mod tests {
                 ..full
             }
         );
+    }
+
+    #[test]
+    fn fenetre_maximisee_recadree() {
+        let r = |x, y, width, height| Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let work = r(0, 66, 3024, 1802);
+        // Déjà ajustée (à 1 px près) : rien à faire.
+        assert_eq!(
+            maximized_target(work, r(0, 66, 3024, 1802), r(-8, 58, 3040, 1818)),
+            None
+        );
+        assert_eq!(
+            maximized_target(work, r(0, 67, 3024, 1801), r(-8, 58, 3040, 1818)),
+            None
+        );
+        // Maximisée sur tout l'écran : bordures invisibles de 8 px à gauche, droite et bas.
+        assert_eq!(
+            maximized_target(work, r(0, 0, 3024, 1964), r(-8, 0, 3040, 1972)),
+            Some(r(-8, 66, 3040, 1810))
+        );
+        // Sans bordures invisibles.
+        assert_eq!(
+            maximized_target(work, r(0, 0, 3024, 1964), r(0, 0, 3024, 1964)),
+            Some(work)
+        );
+        // Zone vide ou fenêtre vide : ignoré.
+        assert_eq!(
+            maximized_target(r(0, 0, 0, 0), r(0, 0, 10, 10), r(0, 0, 10, 10)),
+            None
+        );
+        assert_eq!(maximized_target(work, r(0, 0, 0, 0), r(0, 0, 0, 0)), None);
     }
 
     #[test]

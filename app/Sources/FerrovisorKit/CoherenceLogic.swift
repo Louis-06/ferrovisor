@@ -75,6 +75,10 @@ public struct CoherenceLayout: Equatable, Sendable {
 
     /// Zone de travail de Windows (pixels) correspondant à la zone utile du Mac (`visibleFrame` :
     /// hors barre des menus, encoche et Dock).
+    public func workArea(metrics: ScreenMetrics) -> WinRect {
+        workArea(visibleFrame: WorkAreaPolicy.usableFrame(metrics))
+    }
+
     public func workArea(visibleFrame: CGRect) -> WinRect {
         guard isValid else { return WinRect(x: 0, y: 0, width: 0, height: 0) }
         let v = visibleFrame.intersection(screenFrame)
@@ -101,6 +105,60 @@ public struct CoherenceLayout: Equatable, Sendable {
 
     /// Taille (points) du framebuffer entier une fois posé sur l'écran.
     public var framebufferPoints: CGSize { screenFrame.size }
+}
+
+/// Ce que l'on sait de l'écran principal du Mac pour calculer la zone utile de Windows.
+public struct ScreenMetrics: Equatable, Sendable {
+    public var frame: CGRect
+    /// `NSScreen.visibleFrame` : peut être transitoirement faux (barre des menus masquée ou
+    /// application inactive, Dock en cours d'apparition).
+    public var visibleFrame: CGRect
+    /// `NSScreen.safeAreaInsets.top` (encoche), 0 sans encoche.
+    public var safeAreaTop: CGFloat
+    /// Hauteur mesurée de la barre des menus (`NSMenu.menuBarHeight`), 0 si inconnue.
+    public var menuBarHeight: CGFloat
+    /// Dock en masquage automatique : il ne réserve alors aucune place.
+    public var dockAutoHide: Bool
+
+    public init(
+        frame: CGRect, visibleFrame: CGRect, safeAreaTop: CGFloat = 0, menuBarHeight: CGFloat = 0,
+        dockAutoHide: Bool = false
+    ) {
+        self.frame = frame
+        self.visibleFrame = visibleFrame
+        self.safeAreaTop = safeAreaTop
+        self.menuBarHeight = menuBarHeight
+        self.dockAutoHide = dockAutoHide
+    }
+}
+
+public enum WorkAreaPolicy {
+    /// Hauteur minimale réservée en haut de l'écran principal (barre des menus standard).
+    public static let minimumMenuBar: CGFloat = 24
+
+    /// Zone utile (points, y vers le haut) : l'écran moins la barre des menus (jamais 0 : le
+    /// plus grand de l'écart `visibleFrame`, de l'encoche, de la barre mesurée et de 24 pt) et
+    /// moins le Dock seulement s'il n'est pas en masquage automatique.
+    public static func usableFrame(_ m: ScreenMetrics) -> CGRect {
+        let f = m.frame
+        guard f.width > 0, f.height > 0 else { return f }
+        let v = m.visibleFrame.intersection(f)
+        let valid = !v.isNull && v.width > 0 && v.height > 0
+        let top = max(
+            valid ? max(0, f.maxY - v.maxY) : 0, m.safeAreaTop, m.menuBarHeight, minimumMenuBar)
+        var left: CGFloat = 0
+        var right: CGFloat = 0
+        var bottom: CGFloat = 0
+        if valid, !m.dockAutoHide {
+            left = max(0, v.minX - f.minX)
+            right = max(0, f.maxX - v.maxX)
+            bottom = max(0, v.minY - f.minY)
+        }
+        let r = CGRect(
+            x: f.minX + left, y: f.minY + bottom, width: f.width - left - right,
+            height: f.height - bottom - top)
+        return r.width > 0 && r.height > 0 ? r : f
+    }
 }
 
 /// Niveau d'une fenêtre côté Mac.

@@ -150,3 +150,80 @@ private let layout = CoherenceLayout(
         #expect(f.poll(now: 3, frame: t, agentConnected: true) == nil)
     }
 }
+
+@Suite("Zone utile de l'écran du Mac")
+struct WorkAreaPolicyTests {
+    let frame = CGRect(x: 0, y: 0, width: 1512, height: 982)
+
+    @Test func visibleFrameNormale() {
+        // Barre des menus 33 pt, Dock fixe de 48 pt en bas.
+        let m = ScreenMetrics(
+            frame: frame, visibleFrame: CGRect(x: 0, y: 48, width: 1512, height: 901))
+        #expect(WorkAreaPolicy.usableFrame(m) == CGRect(x: 0, y: 48, width: 1512, height: 901))
+    }
+
+    @Test func barreDesMenusAbsenteDeVisibleFrame() {
+        // Cas observé : visibleFrame (0, 48, 1512, 934) sans barre des menus, Dock en masquage
+        // automatique. Haut = encoche/barre mesurée (33), bas = 0.
+        let m = ScreenMetrics(
+            frame: frame, visibleFrame: CGRect(x: 0, y: 48, width: 1512, height: 934),
+            safeAreaTop: 32, menuBarHeight: 33, dockAutoHide: true)
+        let u = WorkAreaPolicy.usableFrame(m)
+        #expect(u == CGRect(x: 0, y: 0, width: 1512, height: 949))
+        let layout = CoherenceLayout(
+            screenFrame: frame, framebuffer: PixelSize(width: 3024, height: 1964))
+        #expect(layout.workArea(metrics: m) == WinRect(x: 0, y: 66, width: 3024, height: 1898))
+    }
+
+    @Test func jamaisZeroEnHaut() {
+        let m = ScreenMetrics(frame: frame, visibleFrame: frame)
+        #expect(WorkAreaPolicy.usableFrame(m).maxY == frame.maxY - WorkAreaPolicy.minimumMenuBar)
+    }
+
+    @Test func dockFixeSansBarreDansVisibleFrame() {
+        let m = ScreenMetrics(
+            frame: frame, visibleFrame: CGRect(x: 0, y: 48, width: 1512, height: 934),
+            menuBarHeight: 33)
+        #expect(WorkAreaPolicy.usableFrame(m) == CGRect(x: 0, y: 48, width: 1512, height: 901))
+    }
+
+    @Test func dockLateralFixe() {
+        let m = ScreenMetrics(
+            frame: frame, visibleFrame: CGRect(x: 60, y: 0, width: 1452, height: 949),
+            menuBarHeight: 33)
+        #expect(WorkAreaPolicy.usableFrame(m) == CGRect(x: 60, y: 0, width: 1452, height: 949))
+        let auto = ScreenMetrics(
+            frame: frame, visibleFrame: CGRect(x: 60, y: 0, width: 1452, height: 949),
+            menuBarHeight: 33, dockAutoHide: true)
+        #expect(WorkAreaPolicy.usableFrame(auto) == CGRect(x: 0, y: 0, width: 1512, height: 949))
+    }
+
+    @Test func visibleFrameInvalide() {
+        let m = ScreenMetrics(frame: frame, visibleFrame: .zero, menuBarHeight: 33)
+        #expect(WorkAreaPolicy.usableFrame(m) == CGRect(x: 0, y: 0, width: 1512, height: 949))
+    }
+}
+
+@Suite("Souris en Cohérence")
+struct CoherencePointerTests {
+    let layout = CoherenceLayout(
+        screenFrame: CGRect(x: 0, y: 0, width: 1512, height: 982),
+        framebuffer: PixelSize(width: 3024, height: 1964))
+
+    @Test func coinsEtCentre() {
+        // Origine Mac en bas à gauche, Windows en haut à gauche.
+        #expect(layout.windowsPoint(forMac: CGPoint(x: 0, y: 982)) == (0, 0))
+        #expect(layout.windowsPoint(forMac: CGPoint(x: 756, y: 491)) == (1512, 982))
+        #expect(layout.windowsPoint(forMac: CGPoint(x: 1511.9, y: 0.1)) == (3023, 1963))
+        #expect(layout.windowsPoint(forMac: CGPoint(x: 2000, y: -50)) == (3023, 1963))
+    }
+
+    @Test func pointeurSousLaBarreDesMenus() {
+        // La barre des menus (33 pt) fait partie de l'écran Windows : y = 982 - 16 → pixel 32.
+        #expect(layout.windowsPoint(forMac: CGPoint(x: 10, y: 966)).y == 32)
+        // Même point dans une fenêtre Windows placée à y = 66 (sous la barre des menus).
+        let f = layout.macFrame(for: WinRect(x: 0, y: 66, width: 100, height: 100))
+        #expect(f.maxY == 949)
+        #expect(layout.windowsPoint(forMac: CGPoint(x: 0, y: f.maxY)) == (0, 66))
+    }
+}

@@ -125,9 +125,6 @@ final class CoherenceView: NSView {
     private unowned let controller: CoherenceController
     private let fbLayer = CALayer()
     private var geometry: (layout: CoherenceLayout, windowFrame: CGRect)?
-    private static let blankCursor: NSCursor = {
-        NSCursor(image: NSImage(size: NSSize(width: 1, height: 1)), hotSpot: .zero)
-    }()
 
     init(controller: CoherenceController) {
         self.controller = controller
@@ -192,8 +189,9 @@ final class CoherenceView: NSView {
     }
 
     override func resetCursorRects() {
-        // Windows dessine son pointeur dans l'image : celui du Mac est masqué.
-        addCursorRect(bounds, cursor: Self.blankCursor)
+        // Le pointeur de Windows est rendu invisible par l'agent (sinon il serait dessiné dans
+        // l'image, décalé de celui du Mac) : on montre la flèche du Mac.
+        addCursorRect(bounds, cursor: .arrow)
     }
 
     override func updateTrackingAreas() {
@@ -376,7 +374,7 @@ final class CoherenceController {
             NotificationCenter.default.addObserver(
                 forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
             ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.exit("la configuration des écrans a changé") }
+                MainActor.assumeIsolated { self?.screenParametersChanged() }
             })
         observers.append(
             NotificationCenter.default.addObserver(
@@ -392,6 +390,36 @@ final class CoherenceController {
         }
     }
 
+    /// Mesures de l'écran principal, relues à chaque battement : `visibleFrame` seul est peu sûr
+    /// (barre des menus absente quand l'app n'est pas active, Dock qui apparaît).
+    static func screenMetrics(_ fallback: CGRect) -> ScreenMetrics {
+        guard let screen = NSScreen.screens.first else {
+            return ScreenMetrics(frame: fallback, visibleFrame: fallback)
+        }
+        CFPreferencesAppSynchronize("com.apple.dock" as CFString)
+        let autohide =
+            (CFPreferencesCopyAppValue("autohide" as CFString, "com.apple.dock" as CFString)
+                as? Bool) ?? false
+        return ScreenMetrics(
+            frame: screen.frame, visibleFrame: screen.visibleFrame,
+            safeAreaTop: screen.safeAreaInsets.top,
+            menuBarHeight: NSStatusBar.system.thickness, dockAutoHide: autohide)
+    }
+
+    /// Changement de configuration : si l'écran principal garde la même géométrie (Dock, barre des
+    /// menus), seule la zone de travail est renvoyée tout de suite ; sinon on quitte.
+    private func screenParametersChanged() {
+        guard let screen = NSScreen.screens.first, screen.frame == layout.screenFrame,
+            let agent
+        else {
+            exit("la configuration des écrans a changé")
+            return
+        }
+        guard activated else { return }
+        let area = layout.workArea(metrics: Self.screenMetrics(layout.screenFrame))
+        _ = agent.setCoherence(enabled: true, workArea: area, restore: savedSize)
+    }
+
     private func tick() {
         guard let display, let agent, activeVM != nil else { return }
         if display.isClosed {
@@ -400,8 +428,7 @@ final class CoherenceController {
         }
         switch flow.poll(now: now(), frame: display.frameState.size, agentConnected: agent.isConnected) {
         case .sendEnable:
-            let visible = NSScreen.screens.first?.visibleFrame ?? layout.screenFrame
-            let area = layout.workArea(visibleFrame: visible)
+            let area = layout.workArea(metrics: Self.screenMetrics(layout.screenFrame))
             if !agent.setCoherence(enabled: true, workArea: area, restore: savedSize) {
                 exit("l'agent Windows est injoignable")
             }
@@ -467,6 +494,7 @@ final class CoherenceController {
         for id in plan.removed { close(id) }
         for s in plan.created { make(s) }
         for s in plan.updated { update(s) }
+        if Self.debug, !plan.orderFront.isEmpty { Self.trace("ordre \(plan.orderFront)") }
         for id in plan.orderFront { windows[id]?.orderFront(nil) }
         specs = new
         lastForeground = new.first(where: \.foreground)?.id
@@ -515,10 +543,24 @@ final class CoherenceController {
         w.level = nsLevel(s.level)
         w.ignoresMouseEvents = s.ignoresMouse
         w.setFrame(s.frame, display: false)
+        if w.frame != s.frame {
+            // AppKit a déplacé ou rogné la fenêtre (barre des menus, écran) : le contenu et la
+            // souris seraient décalés. On réimpose, et on le dit en mode débogage.
+            Self.trace("fenêtre \(s.id) « \(s.title) » : cadre \(w.frame) au lieu de \(s.frame)")
+            w.setFrame(s.frame, display: false)
+        }
         v.setGeometry(layout: layout, windowFrame: s.frame)
     }
 
+    /// `FV_DEBUG_COHERENCE=1` : journal des changements de cadre et d'ordre (stderr).
+    static let debug = ProcessInfo.processInfo.environment["FV_DEBUG_COHERENCE"] == "1"
+    static func trace(_ text: String) {
+        guard debug else { return }
+        FileHandle.standardError.write(Data("[cohérence] \(text)\n".utf8))
+    }
+
     private func update(_ s: WindowSpec) {
+        Self.trace("maj \(s.id) « \(s.title) » \(s.frame) z=\(s.z)")
         guard let w = windows[s.id], let v = w.contentView as? CoherenceView else { return }
         configure(w, v, s)
     }
