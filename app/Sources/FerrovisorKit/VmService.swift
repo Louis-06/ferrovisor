@@ -173,7 +173,8 @@ public func message(for error: Error) -> String {
     if let e = error as? FvError {
         switch e {
         case .InvalidConfig(let message), .Backend(let message), .Io(let message),
-            .LiveSnapshotUnsupported(let message), .VmUnstable(let message), .Busy(let message):
+            .LiveSnapshotUnsupported(let message), .VmUnstable(let message), .Busy(let message),
+            .MemoryNotRestorable(let message):
             return message
         case .NotFound(let name):
             return "VM « \(name) » introuvable."

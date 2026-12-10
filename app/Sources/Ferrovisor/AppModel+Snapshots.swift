@@ -66,7 +66,8 @@ extension AppModel {
         }
     }
 
-    func restoreSnapshot(_ target: SnapshotTarget) async {
+    /// `diskOnly` : restaure uniquement le disque d'un instantané avec mémoire (accord explicite).
+    func restoreSnapshot(_ target: SnapshotTarget, diskOnly: Bool = false) async {
         let name = target.vm
         snapshotUI.notice[name] = nil
         snapshotUI.unstable.remove(name)
@@ -74,10 +75,14 @@ extension AppModel {
             name, "Restauration de « \(target.snapshot.name) »…",
             { progress in
                 let r = try await service.restoreSnapshot(
-                    name, snapshot: target.snapshot.id, progress: progress)
+                    name, snapshot: target.snapshot.id, resumeMemory: !diskOnly, progress: progress)
                 snapshotUI.notice[name] = r.warning
             },
             onError: { [snapshotUI, self] error in
+                if case FvError.MemoryNotRestorable(let reason) = error {
+                    snapshotUI.diskOnlyOffer = DiskOnlyOffer(target: target, reason: reason)
+                    return true
+                }
                 if case FvError.VmUnstable = error { snapshotUI.unstable.insert(name) }
                 errorMessage = message(for: error)
                 return true

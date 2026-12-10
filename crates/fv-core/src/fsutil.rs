@@ -2,7 +2,7 @@
 //! une copie classique (volume non APFS, autre volume).
 
 use std::ffi::CString;
-use std::fs::{self, File, OpenOptions};
+use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -76,15 +76,6 @@ pub fn clone_tree(src: &Path, dst: &Path) -> io::Result<()> {
     }
 }
 
-/// Écrase le contenu d'un fichier en gardant son inode (`dst` est ouvert par QEMU : un
-/// remplacement par rename ou clonefile laisserait QEMU sur l'ancien fichier).
-pub fn overwrite_in_place(src: &Path, dst: &Path) -> io::Result<()> {
-    let mut from = File::open(src)?;
-    let mut to = OpenOptions::new().write(true).truncate(true).open(dst)?;
-    io::copy(&mut from, &mut to)?;
-    to.sync_all()
-}
-
 /// Supprime un fichier ou un dossier, sans erreur s'il n'existe pas.
 pub fn remove_any(p: &Path) -> io::Result<()> {
     match fs::symlink_metadata(p) {
@@ -115,19 +106,6 @@ mod tests {
         // Le clone est indépendant de la source.
         fs::write(dst.join("a"), b"X").unwrap();
         assert_eq!(fs::read(src.join("a")).unwrap(), b"A");
-    }
-
-    #[test]
-    fn ecrasement_en_place_garde_l_inode() {
-        use std::os::unix::fs::MetadataExt;
-        let d = tempfile::tempdir().unwrap();
-        let (a, b) = (d.path().join("a"), d.path().join("b"));
-        fs::write(&a, b"nouveau").unwrap();
-        fs::write(&b, b"ancien contenu plus long").unwrap();
-        let ino = fs::metadata(&b).unwrap().ino();
-        overwrite_in_place(&a, &b).unwrap();
-        assert_eq!(fs::read(&b).unwrap(), b"nouveau");
-        assert_eq!(fs::metadata(&b).unwrap().ino(), ino);
     }
 
     #[test]

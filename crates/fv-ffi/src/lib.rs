@@ -248,6 +248,10 @@ pub enum FvError {
     /// Une restauration à chaud a échoué : la VM est incohérente, il faut forcer son arrêt.
     #[error("{message}")]
     VmUnstable { message: String },
+    /// La mémoire d'un instantané ne peut pas être rechargée : rien n'a été modifié ; l'app peut
+    /// proposer la restauration « disque seul » (Windows redémarre comme après une coupure).
+    #[error("{message}")]
+    MemoryNotRestorable { message: String },
     /// Une autre opération d'instantané ou de clone est en cours sur cette VM.
     #[error("{message}")]
     Busy { message: String },
@@ -266,6 +270,7 @@ impl From<CoreError> for FvError {
             }
             CoreError::LiveUnsupported(_) => Self::LiveSnapshotUnsupported { message },
             CoreError::Unstable(_) => Self::VmUnstable { message },
+            CoreError::MemoryNotRestorable(_) => Self::MemoryNotRestorable { message },
             CoreError::Busy(_) => Self::Busy { message },
             CoreError::InvalidIso { .. } => Self::InvalidConfig { message },
             CoreError::Io { .. } => Self::Io { message },
@@ -675,6 +680,10 @@ mod tests {
         assert!(matches!(
             FvError::from(CoreError::Unstable("x".into())),
             FvError::VmUnstable { .. }
+        ));
+        assert!(matches!(
+            FvError::from(CoreError::MemoryNotRestorable("x".into())),
+            FvError::MemoryNotRestorable { .. }
         ));
         assert!(matches!(
             FvError::from(CoreError::Busy("x".into())),

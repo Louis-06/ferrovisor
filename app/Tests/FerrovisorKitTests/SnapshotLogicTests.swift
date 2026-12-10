@@ -37,6 +37,8 @@ import Testing
         #expect(SnapshotLogic.restoreConfirmation(running: true, isLive: true).contains("sans redémarrer"))
         #expect(SnapshotLogic.restoreConfirmation(running: false, isLive: true).contains("mémoire rechargée"))
         #expect(!SnapshotLogic.restoreConfirmation(running: false, isLive: false).contains("mémoire"))
+        // Le disque seul d'un instantané avec mémoire n'est jamais silencieux.
+        #expect(SnapshotLogic.diskOnlyConfirmation.contains("coupure de courant"))
     }
 
     @Test func nomDeVM() {

@@ -38,10 +38,15 @@ public enum SnapshotLogic {
         if isLive && !running {
             text += " La VM démarrera dans l'état exact de l'instantané (mémoire rechargée)."
         } else if isLive {
-            text += " Windows reprendra là où il en était, sans redémarrer."
+            text += " La VM sera arrêtée puis relancée dans l'état de l'instantané : Windows reprendra là où il en était, sans redémarrer."
         }
         return text
     }
+
+    /// Confirmation de la restauration « disque seul » d'un instantané avec mémoire : jamais
+    /// proposée sans que l'utilisateur l'accepte explicitement.
+    public static let diskOnlyConfirmation =
+        "Seul le disque sera restauré : Windows redémarrera comme après une coupure de courant (la mémoire de l'instantané ne sera pas rechargée) et peut signaler un arrêt incorrect."
 
     /// Texte de confirmation avant de supprimer un instantané.
     public static let deleteConfirmation =

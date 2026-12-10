@@ -145,9 +145,12 @@ enum SnapshotCommand {
         /// Restaure aussi la configuration (mémoire, vCPU…) de l'instantané
         #[arg(long)]
         restore_config: bool,
-        /// VM arrêtée + instantané à chaud : ne recharge pas la mémoire (disque seul)
-        #[arg(long)]
-        no_resume: bool,
+        /// Instantané à chaud : ne restaure QUE le disque (VM arrêtée requise) ; Windows
+        /// redémarre comme après une coupure de courant. Sans cette option, un instantané avec
+        /// mémoire n'est jamais restauré à moitié : si la mémoire ne peut pas être rechargée,
+        /// la commande échoue sans rien modifier.
+        #[arg(long, alias = "no-resume")]
+        disk_only: bool,
         /// Ne demande pas de confirmation
         #[arg(long, short = 'y')]
         yes: bool,
@@ -936,12 +939,17 @@ fn run_snapshot(
         SnapshotCommand::Restore {
             snapshot,
             restore_config,
-            no_resume,
+            disk_only,
             yes,
         } => {
             if !yes {
+                let extra = if disk_only {
+                    " Seul le disque est restauré : Windows redémarrera comme après une coupure de courant."
+                } else {
+                    ""
+                };
                 match confirm_text(&format!(
-                    "Revenir à l'instantané « {snapshot} » ? L'état actuel non sauvegardé de « {vm} » sera perdu."
+                    "Revenir à l'instantané « {snapshot} » ? L'état actuel non sauvegardé de « {vm} » sera perdu.{extra}"
                 )) {
                     Ok(true) => {}
                     Ok(false) => {
@@ -959,7 +967,7 @@ fn run_snapshot(
                 &snapshot,
                 fv_core::RestoreOptions {
                     restore_config,
-                    resume_memory: !no_resume,
+                    resume_memory: !disk_only,
                 },
                 &progress,
             )?;

@@ -58,6 +58,11 @@ pub enum CoreError {
     /// Une restauration à chaud a échoué : la VM est dans un état incohérent, à arrêter.
     #[error("{0}")]
     Unstable(String),
+    /// La mémoire d'un instantané à chaud ne peut pas être rechargée (matériel changé, média
+    /// des outils absent, chargement en échec) : rien n'a été modifié ; seule la restauration
+    /// explicite « disque seul » (Windows redémarre comme après une coupure de courant) reste.
+    #[error("{0}")]
+    MemoryNotRestorable(String),
     #[error("une opération d'instantané est déjà en cours sur la VM « {0} »")]
     Busy(String),
     #[error("image ISO invalide ({path}) : {reason}")]

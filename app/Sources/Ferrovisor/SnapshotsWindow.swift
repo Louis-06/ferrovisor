@@ -73,6 +73,22 @@ struct SnapshotsWindow: View {
             Text(SnapshotLogic.restoreConfirmation(running: running, isLive: target.snapshot.isLive))
         }
         .confirmationDialog(
+            "La mémoire de l'instantané ne peut pas être rechargée",
+            isPresented: Binding(
+                get: { ui.diskOnlyOffer?.target.vm == name }, set: { if !$0 { ui.diskOnlyOffer = nil } }),
+            titleVisibility: .visible, presenting: ui.diskOnlyOffer
+        ) { offer in
+            // Le disque seul exige une VM arrêtée ; aucun bouton par défaut : choix explicite.
+            if !running {
+                Button("Restaurer le disque seul (Windows redémarrera)", role: .destructive) {
+                    Task { await model.restoreSnapshot(offer.target, diskOnly: true) }
+                }
+            }
+            Button("Annuler", role: .cancel) {}
+        } message: { offer in
+            Text("\(offer.reason)\n\(running ? "Arrêtez la VM pour pouvoir restaurer le disque seul." : SnapshotLogic.diskOnlyConfirmation)")
+        }
+        .confirmationDialog(
             "Supprimer cet instantané ?",
             isPresented: Binding(
                 get: { ui.deleteTarget?.vm == name }, set: { if !$0 { ui.deleteTarget = nil } }),

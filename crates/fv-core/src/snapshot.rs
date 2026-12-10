@@ -17,7 +17,7 @@ use fv_config::{VmBundle, VmConfig};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
-use crate::fsutil::{clone_file, clone_tree, overwrite_in_place, remove_any};
+use crate::fsutil::{clone_file, clone_tree, remove_any};
 use crate::{CoreError, Manager, Progress, ProgressFn, StartOptions};
 
 const META: &str = "meta.json";
@@ -388,12 +388,31 @@ fn recover_interrupted(bundle: &VmBundle) -> Result<(), CoreError> {
 /// Restauration à froid transactionnelle : l'état actuel (UEFI, TPM, config) est mis de côté
 /// dans `snapshots/.restore-backup/` ; le disque est restauré en **dernier** ; tout échec
 /// remet l'état d'origine. `hook` est appelé avant chaque étape (tests d'échec simulé).
+#[cfg(test)]
 pub(crate) fn restore_cold_with(
     manager: &Manager,
     bundle: &VmBundle,
     meta: &Snapshot,
     restore_config: bool,
     hook: &dyn Fn(RestoreStep) -> Result<(), CoreError>,
+) -> Result<(), CoreError> {
+    restore_cold_inner(manager, bundle, meta, restore_config, hook, false)
+}
+
+/// Fichier de sauvegarde du disque dans `.restore-backup/` (restauration avec la mémoire).
+const DISK_BACKUP: &str = "disk.qcow2";
+
+/// Cœur de [`restore_cold_with`]. `keep_backup` : la restauration sera suivie du rechargement de
+/// la mémoire, qui peut échouer ; le disque d'origine est alors cloné (APFS : instantané et sans
+/// place) dans `.restore-backup/` qui est **conservé** après succès, pour un retour arrière
+/// complet par [`undo_kept_restore`] ; l'appelant le supprime une fois la mémoire rechargée.
+fn restore_cold_inner(
+    manager: &Manager,
+    bundle: &VmBundle,
+    meta: &Snapshot,
+    restore_config: bool,
+    hook: &dyn Fn(RestoreStep) -> Result<(), CoreError>,
+    keep_backup: bool,
 ) -> Result<(), CoreError> {
     let dir = bundle.snapshot_dir(&meta.id);
     let snap_efi = dir.join("efi-vars.fd");
@@ -432,6 +451,9 @@ pub(crate) fn restore_cold_with(
             fs::rename(bundle.tpm_dir(), backup.join("tpm"))?;
         }
         fs::copy(bundle.config_path(), backup.join("config.json"))?;
+        if keep_backup {
+            clone_file(&bundle.disk_path(), &backup.join(DISK_BACKUP))?;
+        }
         Ok(())
     })();
     if let Err(e) = saved {
@@ -460,14 +482,27 @@ pub(crate) fn restore_cold_with(
     match result {
         Ok(()) => {
             let _ = fs::write(backup.join(COMMITTED), "");
-            let _ = fs::remove_dir_all(&backup);
+            if !keep_backup {
+                let _ = fs::remove_dir_all(&backup);
+            }
             Ok(())
         }
         Err(e) => {
+            // Le disque d'origine n'a pas été touché : seul le disque sauvegardé est inutile.
+            let _ = fs::remove_file(backup.join(DISK_BACKUP));
             rollback(bundle, &backup)?;
             Err(e)
         }
     }
+}
+
+/// Défait une restauration terminée dont la sauvegarde a été conservée (`keep_backup`) : remet le
+/// disque, l'UEFI, le TPM et la configuration d'origine. VM arrêtée, verrou tenu.
+fn undo_kept_restore(bundle: &VmBundle) -> Result<(), CoreError> {
+    let backup = bundle.snapshots_dir().join(BACKUP_DIR);
+    move_back(&backup.join(DISK_BACKUP), &bundle.disk_path())
+        .map_err(|e| io_err("retour arrière du disque".into(), e))?;
+    rollback(bundle, &backup)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -766,12 +801,23 @@ impl Manager {
                         meta.name
                     )));
                 }
-                if opts.restore_config {
+                if !opts.resume_memory {
                     return Err(CoreError::Snapshot(
-                        "la configuration ne peut pas être restaurée VM en marche".into(),
+                        "la restauration « disque seul » demande une VM arrêtée".into(),
                     ));
                 }
-                self.restore_live_running(&bundle, &meta, progress)
+                // QEMU ne sait charger la mémoire que dans un processus neuf : le contrôleur
+                // NVMe d'une VM qui a tourné refuse de recevoir un état (assertion fatale,
+                // voir docs/phase-5a.md). Tout est vérifié AVANT d'arrêter la VM.
+                self.check_disk_snapshot(&bundle, &meta)?;
+                self.preflight_memory(&bundle, &meta, opts.restore_config)?;
+                progress(Progress::new(
+                    "Arrêt de la VM avant le retour en arrière",
+                    None,
+                ));
+                self.backend.stop(&bundle, false)?;
+                recover_interrupted(&bundle)?;
+                self.restore_stopped(&bundle, &meta, opts, progress)
             }
             other => Err(CoreError::Snapshot(format!(
                 "la VM est dans l'état « {other} » : réessayez dans un instant"
@@ -795,6 +841,78 @@ impl Manager {
         }
     }
 
+    /// Vérifie, sans rien modifier, que la mémoire de l'instantané pourra être rechargée.
+    fn preflight_memory(
+        &self,
+        bundle: &VmBundle,
+        meta: &Snapshot,
+        restore_config: bool,
+    ) -> Result<(), CoreError> {
+        let config = if restore_config {
+            VmBundle::at(bundle.snapshot_dir(&meta.id)).load()?
+        } else {
+            bundle.load()?
+        };
+        let refuse = |why: String| {
+            CoreError::MemoryNotRestorable(format!(
+                "{why} : impossible de recharger la mémoire de l'instantané « {} ». Rien n'a été \
+                 modifié. Pour ne restaurer que le disque (Windows redémarrera comme après une \
+                 coupure de courant), demandez explicitement la restauration « disque seul »",
+                meta.name
+            ))
+        };
+        if let Some(why) = hardware_mismatch(meta, &config) {
+            return Err(refuse(why));
+        }
+        let want_tools = meta.hardware.as_ref().is_some_and(|h| h.tools_media);
+        // Même critère que le démarrage (qemu.rs) : le fichier ISO existe. (`tools_iso_built`
+        // exige en plus que l'ISO ait été générée par CET exécutable : faux dès que l'app et
+        // fvctl diffèrent, alors que la VM démarre très bien avec cette ISO.)
+        if want_tools && !self.tools_status().tools_iso.is_file() {
+            return Err(refuse(
+                "le média des outils de l'instantané est introuvable (réattachez les outils)"
+                    .into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Démarre la VM en pause avec le matériel de l'instantané puis charge la mémoire (processus
+    /// QEMU neuf : seul cas où `snapshot-load` est fiable). Sur échec, la VM est coupée.
+    fn reload_memory(
+        &self,
+        bundle: &VmBundle,
+        meta: &Snapshot,
+        progress: ProgressFn<'_>,
+    ) -> Result<(), String> {
+        let want_tools = meta.hardware.as_ref().is_some_and(|h| h.tools_media);
+        let mut config = bundle.load().map_err(|e| e.to_string())?;
+        if config.tools_media != want_tools {
+            config.tools_media = want_tools;
+            bundle.save(&config).map_err(|e| e.to_string())?;
+        }
+        progress(Progress::new("Démarrage de la VM en pause", None));
+        let opts_start = StartOptions {
+            paused: true,
+            ..StartOptions::default()
+        };
+        self.backend
+            .start(bundle, &opts_start)
+            .map_err(|e| format!("la VM n'a pas pu démarrer : {e}"))?;
+        let r = self
+            .backend
+            .live_snapshot_load(bundle, &meta.disk_snapshot, progress);
+        if let Err(e) = r {
+            let _ = self.backend.stop(bundle, false);
+            return Err(format!("chargement de la mémoire en échec : {e}"));
+        }
+        Ok(())
+    }
+
+    /// VM arrêtée. Instantané à froid : disque, UEFI, TPM. Instantané à chaud : par défaut la
+    /// mémoire est rechargée (VM démarrée en pause dans un QEMU neuf) ; **jamais** de retour
+    /// du disque seul sans `resume_memory = false` explicite, et si le rechargement échoue tout
+    /// est remis dans l'état d'origine (disque cloné au préalable).
     fn restore_stopped(
         &self,
         bundle: &VmBundle,
@@ -803,170 +921,56 @@ impl Manager {
         progress: ProgressFn<'_>,
     ) -> Result<RestoreOutcome, CoreError> {
         self.check_disk_snapshot(bundle, meta)?;
+        let with_memory = meta.kind == SnapshotKind::Live && opts.resume_memory;
+        if with_memory {
+            self.preflight_memory(bundle, meta, opts.restore_config)?;
+        }
         progress(Progress::new(
             "Restauration du disque, de l'UEFI et du TPM",
             None,
         ));
-        restore_cold_with(self, bundle, meta, opts.restore_config, &|_| Ok(()))?;
-        write_current(bundle, Some(&meta.id));
+        restore_cold_inner(
+            self,
+            bundle,
+            meta,
+            opts.restore_config,
+            &|_| Ok(()),
+            with_memory,
+        )?;
         let mut out = RestoreOutcome {
             snapshot: meta.clone(),
             resumed_memory: false,
             warning: None,
         };
-        if meta.kind != SnapshotKind::Live || !opts.resume_memory {
-            return Ok(out);
-        }
-        // Instantané à chaud : démarrer la VM en pause, remettre les appareils comme à la
-        // sauvegarde, puis recharger la mémoire.
-        let config = bundle.load()?;
-        if let Some(why) = hardware_mismatch(meta, &config) {
-            out.warning = Some(format!(
-                "{why} : le disque est restauré, Windows démarrera à froid (mémoire non rechargée)"
-            ));
-            return Ok(out);
-        }
-        let want_tools = meta.hardware.as_ref().is_some_and(|h| h.tools_media);
-        if want_tools && !self.tools_status().tools_iso_built {
-            out.warning = Some(
-                "le média des outils de l'instantané est introuvable : disque restauré, \
-                 mémoire non rechargée (réattachez les outils)"
-                    .into(),
-            );
-            return Ok(out);
-        }
-        if config.tools_media != want_tools {
-            let mut c = config;
-            c.tools_media = want_tools;
-            bundle.save(&c)?;
-        }
-        progress(Progress::new("Démarrage de la VM en pause", None));
-        let opts_start = StartOptions {
-            paused: true,
-            ..StartOptions::default()
-        };
-        if let Err(e) = self.backend.start(bundle, &opts_start) {
-            out.warning = Some(format!(
-                "disque restauré, mais la VM n'a pas pu démarrer pour recharger la mémoire : {e}"
-            ));
-            return Ok(out);
-        }
-        match self
-            .backend
-            .live_snapshot_load(bundle, &meta.disk_snapshot, progress)
-        {
-            Ok(()) => out.resumed_memory = true,
-            Err(e) => {
-                // La VM est incohérente : on la coupe ; le disque, lui, est bien restauré.
-                let _ = self.backend.stop(bundle, false);
-                out.warning = Some(format!(
-                    "disque restauré, mais la mémoire n'a pas pu être rechargée ({e}) : \
-                     Windows démarrera à froid"
-                ));
+        if !with_memory {
+            write_current(bundle, Some(&meta.id));
+            if meta.kind == SnapshotKind::Live {
+                out.warning = Some(
+                    "disque seul : la mémoire de l'instantané n'a pas été rechargée, Windows \
+                     démarrera comme après une coupure de courant"
+                        .into(),
+                );
             }
+            return Ok(out);
         }
-        Ok(out)
-    }
-
-    /// Retour à un instantané à chaud sur une VM en marche.
-    fn restore_live_running(
-        &self,
-        bundle: &VmBundle,
-        meta: &Snapshot,
-        progress: ProgressFn<'_>,
-    ) -> Result<RestoreOutcome, CoreError> {
-        let dir = bundle.snapshot_dir(&meta.id);
-        let snap_efi = dir.join("efi-vars.fd");
-        if !snap_efi.exists() {
-            return Err(CoreError::Snapshot(format!(
-                "l'instantané « {} » est incomplet (variables UEFI manquantes)",
-                meta.name
-            )));
-        }
-        self.check_disk_snapshot(bundle, meta)?;
-        let config = bundle.load()?;
-        if let Some(why) = hardware_mismatch(meta, &config) {
-            return Err(CoreError::Snapshot(format!(
-                "{why} : arrêtez la VM et restaurez l'instantané avec sa configuration"
-            )));
-        }
-        let want_tools = meta.hardware.as_ref().is_some_and(|h| h.tools_media);
-        let have_tools = self.backend.tools_media_attached(bundle)?;
-        let tools_iso = self.tools_status();
-        if want_tools && !have_tools && !tools_iso.tools_iso_built {
-            return Err(CoreError::Snapshot(
-                "le média des outils de l'instantané est introuvable (réattachez-le d'abord)"
-                    .into(),
-            ));
-        }
-
-        progress(Progress::new("Mise en pause de la VM", None));
-        let state = self.backend.vm_run_state(bundle)?;
-        let mut guard = PauseGuard {
-            manager: self,
-            bundle,
-            paused_by_us: state.running,
-        };
-        if state.running {
-            self.backend.vm_pause(bundle)?;
-        }
-        // Mêmes appareils qu'à la sauvegarde, sinon `snapshot-load` échoue en laissant la VM
-        // dans un état incohérent.
-        if want_tools != have_tools {
-            progress(Progress::new("Réglage du média des outils", None));
-            if want_tools {
-                self.backend
-                    .hotplug_tools_media(bundle, &tools_iso.tools_iso)?;
-            } else {
-                self.backend.hotunplug_tools_media(bundle)?;
-            }
-        }
-        // Le fichier des variables UEFI reprend le contenu de l'instantané (la mémoire du
-        // flash vient du chargement) ; sauvegarde pour le retour arrière si le chargement échoue.
-        let backup = bundle.snapshots_dir().join(BACKUP_DIR);
-        let _ = remove_any(&backup);
-        fs::create_dir(&backup)
-            .map_err(|e| io_err(format!("création de {}", backup.display()), e))?;
-        let efi = bundle.efi_vars_path();
-        let saved_efi = backup.join("efi-vars.fd");
-        let prep = fs::copy(&efi, &saved_efi)
-            .map(|_| ())
-            .and_then(|()| overwrite_in_place(&snap_efi, &efi));
-        if let Err(e) = prep {
-            let _ = overwrite_in_place(&saved_efi, &efi);
-            let _ = remove_any(&backup);
-            return Err(io_err("restauration des variables UEFI".into(), e));
-        }
-        match self
-            .backend
-            .live_snapshot_load(bundle, &meta.disk_snapshot, progress)
-        {
+        match self.reload_memory(bundle, meta, progress) {
             Ok(()) => {
-                guard.paused_by_us = false; // le chargement a déjà repris l'exécution
-                let _ = remove_any(&backup);
-                let mut c = bundle.load()?;
-                if c.tools_media != want_tools {
-                    c.tools_media = want_tools;
-                    bundle.save(&c)?;
-                }
+                let _ = remove_any(&bundle.snapshots_dir().join(BACKUP_DIR));
                 write_current(bundle, Some(&meta.id));
-                Ok(RestoreOutcome {
-                    snapshot: meta.clone(),
-                    resumed_memory: true,
-                    warning: None,
-                })
+                out.resumed_memory = true;
+                Ok(out)
             }
-            Err(e) => {
-                guard.paused_by_us = false;
-                let efi_back = overwrite_in_place(&saved_efi, &efi);
-                let _ = remove_any(&backup);
-                if let Err(e2) = efi_back {
-                    warn!(%e2, "variables UEFI non remises");
-                }
-                Err(CoreError::Unstable(format!(
-                    "la restauration de la mémoire a échoué ({e}) : la VM est dans un état \
-                     incohérent, forcez son arrêt (le disque et l'instantané ne sont pas touchés \
-                     tant que la VM n'a pas écrit)"
+            Err(why) => {
+                undo_kept_restore(bundle).map_err(|e| {
+                    CoreError::Unstable(format!(
+                        "{why} ; le retour à l'état d'origine a échoué aussi ({e})"
+                    ))
+                })?;
+                Err(CoreError::MemoryNotRestorable(format!(
+                    "{why}. La VM est arrêtée et son disque, son UEFI, son TPM et sa \
+                     configuration sont revenus à l'état d'avant la restauration. Pour ne \
+                     restaurer que le disque (Windows redémarrera comme après une coupure de \
+                     courant), demandez explicitement la restauration « disque seul »"
                 )))
             }
         }
@@ -1371,8 +1375,15 @@ mod tests {
         assert_eq!(state(&b), ["v2", "v2", "v2"]);
     }
 
+    /// Pose un fichier ISO des outils (contenu quelconque, sans marqueur de génération).
+    fn put_tools_iso(d: &Path) {
+        let iso = fv_backend::tools_media::tools_iso_path(&d.join("tools"));
+        fs::create_dir_all(iso.parent().unwrap()).unwrap();
+        fs::write(iso, b"iso").unwrap();
+    }
+
     #[test]
-    fn restauration_a_chaud_vm_en_marche() {
+    fn restauration_a_chaud_vm_en_marche_passe_par_un_processus_neuf() {
         let (_d, m, fake, b) = setup();
         m.start("w").unwrap();
         fake.set_state(&b, "v1");
@@ -1382,92 +1393,129 @@ mod tests {
         let out = m
             .restore_snapshot("w", &s.id, RestoreOptions::default(), &noop)
             .unwrap();
-        assert!(out.resumed_memory);
+        assert!(out.resumed_memory && out.warning.is_none());
+        // Jamais de `snapshot-load` dans le QEMU en marche (assertion NVMe fatale) : arrêt,
+        // démarrage en pause d'un processus neuf, puis chargement.
         let log = fake.log();
         let pos = |s: &str| log.iter().position(|l| l == s).unwrap();
-        assert!(pos("pause") < pos("live_load"));
-        // Disque et UEFI : revenus ; VM en marche, non en pause.
-        assert_eq!(read(b.disk_path()), "v1");
-        assert_eq!(read(b.efi_vars_path()), "v1");
-        assert!(!fake.is_paused());
+        assert!(pos("stop") < pos("start") && pos("start") < pos("live_load"));
+        assert!(!log.iter().any(|l| l == "pause"));
+        assert_eq!(fake.last_start_paused(), Some(true));
+        assert_eq!(state(&b), ["v1", "v1", "v1"]);
+        assert_eq!(m.status("w").unwrap(), VmState::Running);
         assert!(!b.snapshots_dir().join(BACKUP_DIR).exists());
         assert!(m.snapshots("w").unwrap()[0].current);
-        // Config non restaurable à chaud.
-        assert!(m
+        // La configuration peut être restaurée aussi (VM de toute façon relancée).
+        m.restore_snapshot(
+            "w",
+            &s.id,
+            RestoreOptions {
+                restore_config: true,
+                resume_memory: true,
+            },
+            &noop,
+        )
+        .unwrap();
+        // « Disque seul » demande une VM arrêtée.
+        let e = m
             .restore_snapshot(
                 "w",
                 &s.id,
                 RestoreOptions {
-                    restore_config: true,
-                    resume_memory: true
+                    restore_config: false,
+                    resume_memory: false,
                 },
-                &noop
+                &noop,
             )
-            .is_err());
+            .unwrap_err();
+        assert!(
+            matches!(e, CoreError::Snapshot(ref t) if t.contains("arrêtée")),
+            "{e}"
+        );
     }
 
     #[test]
-    fn restauration_a_chaud_echec_de_chargement_rend_l_uefi_et_signale() {
+    fn echec_du_chargement_remet_tout_dans_l_etat_d_origine() {
         let (_d, m, fake, b) = setup();
         m.start("w").unwrap();
         fake.set_state(&b, "v1");
         let s = m.take_snapshot("w", "chaud", "", &noop).unwrap();
+        m.stop("w", true).unwrap();
         fake.set_state(&b, "v2");
         fake.fail("live_load");
         let e = m
             .restore_snapshot("w", &s.id, RestoreOptions::default(), &noop)
             .unwrap_err();
         assert!(
-            matches!(e, CoreError::Unstable(ref t) if t.contains("forcez son arrêt")),
+            matches!(e, CoreError::MemoryNotRestorable(ref t)
+                if t.contains("disque seul") && t.contains("état d'avant")),
             "{e}"
         );
-        assert_eq!(read(b.efi_vars_path()), "v2", "UEFI remis comme avant");
+        // Disque, UEFI, TPM d'origine ; VM arrêtée ; aucune sauvegarde qui traîne.
+        assert_eq!(state(&b), ["v2", "v2", "v2"]);
+        assert_eq!(m.status("w").unwrap(), VmState::Stopped);
         assert!(!b.snapshots_dir().join(BACKUP_DIR).exists());
+        // Même échec VM en marche : la VM est arrêtée (QEMU neuf coupé) et l'état d'origine
+        // (celui de la VM avant le retour) est remis.
+        m.start("w").unwrap();
+        fake.set_state(&b, "v3");
+        let e = m
+            .restore_snapshot("w", &s.id, RestoreOptions::default(), &noop)
+            .unwrap_err();
+        assert!(matches!(e, CoreError::MemoryNotRestorable(_)), "{e}");
+        assert_eq!(state(&b), ["v3", "v3", "v3"]);
+        assert_eq!(m.status("w").unwrap(), VmState::Stopped);
     }
 
     #[test]
-    fn restauration_a_chaud_aligne_le_media_des_outils_et_refuse_un_materiel_different() {
-        let (_d, m, fake, b) = setup();
+    fn media_des_outils_et_materiel_verifies_avant_toute_modification() {
+        let (d, m, fake, b) = setup();
         m.start("w").unwrap();
         fake.set_tools_attached(true);
         let s = m.take_snapshot("w", "avec outils", "", &noop).unwrap();
         assert!(s.hardware.as_ref().unwrap().tools_media);
-        // Outils débranchés depuis : l'ISO n'existe pas → refus avant tout changement.
-        fake.set_tools_attached(false);
+        fake.set_state(&b, "v2");
+        fake.clear_log();
+        // Aucune ISO des outils : refus avant d'arrêter la VM ou de toucher au disque.
+        let e = m
+            .restore_snapshot("w", &s.id, RestoreOptions::default(), &noop)
+            .unwrap_err();
+        assert!(
+            matches!(e, CoreError::MemoryNotRestorable(ref t) if t.contains("média des outils")),
+            "{e}"
+        );
+        assert!(!fake.log().iter().any(|l| l == "stop" || l == "live_load"));
+        assert_eq!(m.status("w").unwrap(), VmState::Running);
+        assert_eq!(read(b.disk_path()), "v2");
+        // Une ISO présente mais NON générée par cet exécutable (marqueur absent : cas de fvctl
+        // face à une ISO de l'app) suffit : c'est le critère du démarrage de la VM.
+        put_tools_iso(d.path());
+        assert!(!m.tools_status().tools_iso_built);
+        let out = m
+            .restore_snapshot("w", &s.id, RestoreOptions::default(), &noop)
+            .unwrap();
+        assert!(out.resumed_memory);
+        assert!(
+            b.load().unwrap().tools_media,
+            "matériel de l'instantané remis"
+        );
+        // Matériel différent (mémoire) : refus clair, avant tout changement.
+        let mut c = b.load().unwrap();
+        c.memory_mib = 1024;
+        b.save(&c).unwrap();
         fake.clear_log();
         let e = m
             .restore_snapshot("w", &s.id, RestoreOptions::default(), &noop)
             .unwrap_err();
         assert!(
-            matches!(e, CoreError::Snapshot(ref t) if t.contains("média des outils")),
+            matches!(e, CoreError::MemoryNotRestorable(ref t) if t.contains("matériel")),
             "{e}"
         );
-        assert!(!fake.log().iter().any(|l| l == "live_load" || l == "pause"));
-        // Instantané sans outils, outils branchés maintenant → débranchement avant chargement.
-        fake.set_tools_attached(false);
-        let s2 = m.take_snapshot("w", "sans outils", "", &noop).unwrap();
-        fake.set_tools_attached(true);
-        fake.clear_log();
-        m.restore_snapshot("w", &s2.id, RestoreOptions::default(), &noop)
-            .unwrap();
-        let log = fake.log();
-        let pos = |s: &str| log.iter().position(|l| l == s).unwrap();
-        assert!(pos("unplug") < pos("live_load"));
-        // Matériel différent (mémoire) : refus clair.
-        let mut c = b.load().unwrap();
-        c.memory_mib = 1024;
-        b.save(&c).unwrap();
-        let e = m
-            .restore_snapshot("w", &s2.id, RestoreOptions::default(), &noop)
-            .unwrap_err();
-        assert!(
-            matches!(e, CoreError::Snapshot(ref t) if t.contains("matériel")),
-            "{e}"
-        );
+        assert!(!fake.log().iter().any(|l| l == "stop" || l == "live_load"));
     }
 
     #[test]
-    fn instantane_a_chaud_restaure_vm_arretee_recharge_la_memoire() {
+    fn instantane_a_chaud_vm_arretee_jamais_le_disque_seul_par_defaut() {
         let (_d, m, fake, b) = setup();
         m.start("w").unwrap();
         fake.set_state(&b, "v1");
@@ -1482,8 +1530,19 @@ mod tests {
         assert_eq!(state(&b), ["v1", "v1", "v1"]);
         assert_eq!(fake.last_start_paused(), Some(true));
         assert_eq!(m.status("w").unwrap(), VmState::Running);
-        // Sans rechargement demandé : disque seul, VM arrêtée.
+        // Matériel différent : REFUS par défaut, rien n'est touché (ni disque, ni UEFI).
         m.stop("w", true).unwrap();
+        fake.set_state(&b, "v2");
+        let mut c = b.load().unwrap();
+        c.cpus = 1;
+        b.save(&c).unwrap();
+        let e = m
+            .restore_snapshot("w", &s.id, RestoreOptions::default(), &noop)
+            .unwrap_err();
+        assert!(matches!(e, CoreError::MemoryNotRestorable(_)), "{e}");
+        assert_eq!(state(&b), ["v2", "v2", "v2"]);
+        assert_eq!(m.status("w").unwrap(), VmState::Stopped);
+        // Option explicite « disque seul » : disque restauré, VM arrêtée, avertissement clair.
         let out = m
             .restore_snapshot(
                 "w",
@@ -1496,36 +1555,12 @@ mod tests {
             )
             .unwrap();
         assert!(!out.resumed_memory);
-        assert_eq!(m.status("w").unwrap(), VmState::Stopped);
-        // Échec du chargement : restauration du disque conservée, VM coupée, avertissement.
-        fake.fail("live_load");
-        let out = m
-            .restore_snapshot("w", &s.id, RestoreOptions::default(), &noop)
-            .unwrap();
-        assert!(
-            !out.resumed_memory
-                && out
-                    .warning
-                    .as_deref()
-                    .is_some_and(|w| w.contains("démarrera à froid"))
-        );
-        assert_eq!(m.status("w").unwrap(), VmState::Stopped);
+        assert!(out
+            .warning
+            .as_deref()
+            .is_some_and(|w| w.contains("coupure de courant")));
         assert_eq!(state(&b), ["v1", "v1", "v1"]);
-        // Matériel différent : disque seulement, avec avertissement.
-        fake.clear_failures();
-        let mut c = b.load().unwrap();
-        c.cpus = 1;
-        b.save(&c).unwrap();
-        let out = m
-            .restore_snapshot("w", &s.id, RestoreOptions::default(), &noop)
-            .unwrap();
-        assert!(
-            !out.resumed_memory
-                && out
-                    .warning
-                    .as_deref()
-                    .is_some_and(|w| w.contains("matériel"))
-        );
+        assert_eq!(m.status("w").unwrap(), VmState::Stopped);
     }
 
     #[test]

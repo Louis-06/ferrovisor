@@ -18,6 +18,14 @@ struct ShutdownOffer: Identifiable, Equatable {
     var id: String { vm }
 }
 
+/// Proposition (jamais appliquée d'office) de restaurer le disque seul quand la mémoire d'un
+/// instantané ne peut pas être rechargée.
+struct DiskOnlyOffer: Identifiable, Equatable {
+    let target: SnapshotTarget
+    let reason: String
+    var id: String { target.id }
+}
+
 /// État de la fenêtre « Instantanés » (thread principal). Porté par le modèle : pas de @State
 /// (le plugin de macros SwiftUI est absent des Command Line Tools).
 @MainActor @Observable
@@ -31,6 +39,7 @@ final class SnapshotUI {
     var restoreTarget: SnapshotTarget?
     var deleteTarget: SnapshotTarget?
     var shutdownOffer: ShutdownOffer?
+    var diskOnlyOffer: DiskOnlyOffer?
     /// Réserve affichée après une restauration réussie (mémoire non rechargée, etc.), par VM.
     var notice: [String: String] = [:]
     /// La VM est dans un état incohérent après une restauration à chaud ratée : arrêt forcé.

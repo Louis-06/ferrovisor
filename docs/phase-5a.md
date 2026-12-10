@@ -104,27 +104,23 @@ de l'agent), `virtio-balloon-pci`, `virtio-rng-pci`, `virtio-net-pci` (slirp), p
   **identique octet pour octet** à celle d'avant la sauvegarde (même MD5) ; l'invité répond
   ensuite normalement au clavier.
 - Avec le média des outils branché (usb-bot + scsi-cd) : la sauvegarde réussit aussi.
-- `snapshot-load` sur une VM **fraîchement démarrée** (ou démarrée avec `-S`) fonctionne : c'est
-  ce qui sert à restaurer un instantané à chaud quand la VM est arrêtée.
+- `snapshot-load` sur une VM **fraîchement démarrée avec `-S`** fonctionne : c'est le seul
+  chemin utilisé pour restaurer un instantané à chaud (voir « Correction après essai sur une VM
+  de type win11 » plus bas : le chargement dans un QEMU qui a déjà fait tourner l'invité plante).
 - Pièges rencontrés (tous traités dans le code) :
   1. `snapshot-save` / `-load` / `-delete` exigent des **noms de noeuds** et le paramètre `devices`
      (même pour `snapshot-delete`) ; le noeud du disque (`-drive id=disk0`) a un nom automatique
      `#blockNNN` qui change à chaque démarrage : on le relit par `query-block` à chaque appel.
   2. **Les appareils doivent être identiques** à la sauvegarde et au chargement, sinon
      `Unknown section or instance '0000:00:03.0/3/usb-storage' 0. Make sure that your current VM
-     setup matches your saved VM setup, including any hotplugged devices`, et la VM reste dans
-     l'état `restore-vm` (arrêtée, incohérente ; un second chargement correct peut la rattraper).
-     Cause principale : le média des outils branché/débranché à chaud. Corrigé de deux façons :
-     (a) à la restauration, le média est rebranché/débranché **avant** `snapshot-load` pour
-     retrouver l'état de la sauvegarde ; (b) le périphérique est maintenant sur un **port USB
-     imposé** (`port=3`, ligne de commande et branchement à chaud) car QEMU attribue sinon un autre
-     port après un débranchement (liste des ports libres tournante) et le chargement échoue.
-     Les VM démarrées avec une version antérieure ont le périphérique sur un port automatique
-     (le même, 3, tant qu'aucun cycle débranchement/rebranchement n'a eu lieu).
+     setup matches your saved VM setup, including any hotplugged devices`. Le chargement se faisant
+     maintenant toujours dans un QEMU neuf lancé avec la configuration de l'instantané, le média
+     des outils est simplement mis (ou non) dans la ligne de commande de ce QEMU ; le
+     périphérique reste sur un **port USB imposé** (`port=3`) pour que le port soit le même à
+     la sauvegarde et au chargement.
   3. Un changement de matériel (mémoire, vCPU, ISO branché) rend l'instantané à chaud non
-     rechargeable : vérifié avant toute modification (VM en marche : refus ; VM arrêtée : le disque
-     est restauré, la mémoire n'est pas rechargée et un avertissement est renvoyé).
-  4. Le fichier `efi-vars.fd` n'est pas dans le vmstate comme *fichier* (le contenu du flash est
+     rechargeable : **refus** avant toute modification (voir plus bas, restauration « disque seul »).
+4. Le fichier `efi-vars.fd` n'est pas dans le vmstate comme *fichier* (le contenu du flash est
      migré avec la RAM) : il est copié VM en pause dans l'instantané, et réécrit **sur place**
      (même inode, QEMU le garde ouvert) avant `snapshot-load` pour que le fichier reste cohérent.
 - Conséquences à connaître : après un retour à chaud, l'horloge de l'invité est celle de
@@ -150,16 +146,26 @@ n'existe que pendant une restauration. Noms uniques par VM, 100 caractères.
   en marche → chaud (pause QMP, copie UEFI/TPM/config, `snapshot-save`, reprise ; la VM est toujours
   reprise, même en cas d'erreur ; une VM déjà en pause reste en pause). Jamais de disque seul d'une
   VM en marche. Jamais `qemu-img snapshot` sur un disque ouvert (état vérifié dans le backend).
-- **Restauration VM arrêtée** (froid ou chaud) : transaction — l'état actuel (UEFI, TPM, config si
-  demandée) est mis de côté dans `.restore-backup/`, UEFI/TPM/config sont posés, **le disque est
-  restauré en dernier** (seule étape qui ne se défait pas) ; tout échec remet l'état d'origine ;
-  une restauration interrompue (arrêt brutal) est défaite ou validée au prochain appel
-  (marqueur `committed`). Pour un instantané à chaud, la VM est ensuite démarrée **en pause**
-  (`-S`, nouvelle option `StartOptions::paused`) puis `snapshot-load`. Échec du chargement : VM
-  coupée, disque tout de même restauré, avertissement (Windows démarrera à froid).
-- **Restauration VM en marche** : instantanés à chaud uniquement (« retour sans redémarrer
-  Windows ») ; un instantané à froid demande d'arrêter la VM. Échec du chargement : UEFI remis,
-  erreur `Unstable` (« forcez l'arrêt »). La configuration ne se restaure pas à chaud.
+- **Restauration d'un instantané à froid** (VM arrêtée obligatoirement) : transaction — l'état
+  actuel (UEFI, TPM, config si demandée) est mis de côté dans `.restore-backup/`, UEFI/TPM/config
+  sont posés, **le disque est restauré en dernier** (seule étape qui ne se défait pas) ; tout
+  échec remet l'état d'origine ; une restauration interrompue (arrêt brutal) est défaite ou
+  validée au prochain appel (marqueur `committed`).
+- **Restauration d'un instantané à chaud** (VM en marche ou arrêtée — même chemin) :
+  1. vérifications **avant toute modification** (matériel identique, ISO des outils présente) ;
+     sinon erreur `MemoryNotRestorable` et rien n'est touché (VM en marche : elle n'est pas arrêtée) ;
+  2. VM en marche : arrêt immédiat (`quit`) du QEMU courant ;
+  3. transaction ci-dessus **avec en plus un clone APFS du disque** (`.restore-backup/disk.qcow2`,
+     instantané et sans place) ;
+  4. QEMU **neuf** démarré en pause (`-S`) avec le matériel de l'instantané, `snapshot-load`,
+     `cont` ;
+  5. si 4 échoue : VM coupée et **retour arrière complet** (disque, UEFI, TPM, config) ; erreur
+     `MemoryNotRestorable` qui propose le disque seul. Windows n'est jamais laissé dans un état
+     « VM en marche sans mémoire » sans accord.
+- **Disque seul** (`fvctl snapshot <vm> restore <x> --disk-only`, ou bouton explicite de l'app
+  après un refus, avec le texte « Windows redémarrera comme après une coupure de courant ») :
+  seul cas où le disque d'un instantané avec mémoire est restauré sans la mémoire ; VM arrêtée
+  obligatoire ; un avertissement est renvoyé. Jamais déclenché automatiquement.
 - **Suppression** : `qemu-img snapshot -d` (VM arrêtée) ou `snapshot-delete` (VM en marche) puis
   dossier ; les enfants sont rattachés au parent. qcow2 ne rend pas la place tout de suite.
 - **Clone** (`clone_vm`, VM arrêtée) : `clonefile` du bundle entier (repli copie si non APFS) dans
@@ -194,8 +200,75 @@ n'existe que pendant une restauration. Noms uniques par VM, 100 caractères.
 ## Limites
 
 - Instantané à chaud lié à la ligne de commande QEMU : tout changement futur d'appareils
-  l'invalide (le chargement échoue proprement à l'avance si c'est détectable : matériel de la
-  config ; sinon, après démarrage en pause, repli sur le disque seul).
+  l'invalide (refus à l'avance si c'est détectable : matériel de la config ; sinon, échec du
+  chargement et retour arrière complet).
+- Le retour à un instantané à chaud arrête puis relance le processus QEMU (~2 s) : l'écran de
+  l'app se reconnecte ; Windows, lui, reprend sans redémarrer.
 - Le xHCI n'a que 4 ports : le média des outils (port 3) ne coexiste pas avec l'ISO d'installation
   et le média unattend (ports 3 et 4) — comme avant.
-- Les tests avec un vrai Windows (BitLocker, agent, Samba après retour à chaud) restent à faire.
+- Les tests avec un Windows installé complet (BitLocker, agent, Samba, virtio-gpu 3840x2400
+  avec pilote) restent à faire ; voir les résultats réels ci-dessous.
+
+
+## Correction après essai sur une VM de type win11 (QEMU 11.1.4, HVF)
+
+### Symptômes observés sur la vraie VM Windows 11
+1. `snapshot take` VM en marche : OK. 2. `restore` VM en marche : QEMU meurt
+(`Assertion failed: (!auto_alloc || *pptr == NULL), function vmstate_load_next, vmstate.c:290`,
+précédée d'un `HV_BAD_ARGUMENT` hvf-all.c:123). 3. `restore` VM arrêtée : message « média des
+outils introuvable » alors que les outils étaient attachés, et disque restauré **sans** mémoire.
+
+### Cause 1 — plantage du chargement à chaud (reproduit, cause identifiée)
+`snapshot-load` dans un QEMU dont l'invité a déjà tourné fait échouer une assertion de
+`migration/vmstate.c` : les champs `aer_reqs`, `sq` et `cq` du contrôleur **NVMe**
+(`hw/nvme/ctrl.c`, `VMSTATE_VARRAY_OF_POINTER_TO_STRUCT_*_ALLOC`) exigent un tableau de pointeurs
+NULL, or un contrôleur initialisé par Windows a déjà ses files d'E/S et ses requêtes AER
+(Event Request) allouées. C'est un défaut de QEMU (le chargement n'est valable que dans un
+processus neuf) ; le shell UEFI ne laisse pas assez d'état, d'où des essais « qui passaient ».
+- Reproduit avec Windows Setup (WinPE : TPM, NVMe, xHCI initialisés par Windows) : `take` puis
+  `restore` VM en marche → même assertion, QEMU mort. Avec `-trace vmstate_load*` la dernière
+  ligne avant l'abandon est `vmstate_load_state_field nvme:aer_reqs`.
+- Le même instantané chargé dans un QEMU neuf lancé avec `-S` : chargement réussi, écran
+  identique octet pour octet à celui de la sauvegarde, invité réactif après `cont`.
+- Le `HV_BAD_ARGUMENT` (hv_vm_unmap, branche « région non alignée / hors RAM » de
+  `hvf_set_phys_mem`) n'a pas été reproduit ; il accompagne l'arrêt brutal et n'apparaît pas
+  dans le chemin « QEMU neuf ». À surveiller sur Windows complet (voir limites).
+
+### Correctif
+La restauration à chaud passe **toujours** par un QEMU neuf (`-S`) : VM en marche → vérifications,
+arrêt, transaction, démarrage en pause, `snapshot-load`, `cont`. Plus aucun `snapshot-load` dans
+un QEMU qui a tourné. Les hotplug/hotunplug du média des outils avant chargement et la copie
+en place de `efi-vars.fd` n'ont plus lieu d'être et ont été retirés.
+
+### Cause 2 — « média des outils introuvable »
+Le contrôle utilisait `tools_iso_built`, qui compare un marqueur (version du générateur + chemin
+et empreinte de l'agent invité trouvé par **l'exécutable courant**) : faux dès que `fvctl` et
+l'app ne trouvent pas le même `fv-agent.exe`, alors que le démarrage de la VM ne demande que
+l'existence du fichier ISO. Le contrôle est aligné sur le démarrage (`tools_iso.is_file()`).
+Reproduit avec une ISO présente sans marqueur (`fvctl tools status` : « construit : non » alors
+que « Attaché à : … ») ; test `media_des_outils_et_materiel_verifies_avant_toute_modification`.
+
+### Disque seul : jamais sans accord
+Un instantané avec mémoire n'est plus jamais restauré en « disque seul » (équivalent d'une
+coupure de courant) sans option explicite : `--disk-only` (fvctl) ou bouton confirmé de l'app
+après refus. Par défaut : erreur claire, rien de modifié ; et si le rechargement de la mémoire
+échoue après coup, retour arrière complet (clone APFS du disque).
+
+### Résultats des essais (VM de test, FV_HOME temporaire, `win11` non touchée)
+| Variante | Avant | Après |
+|---|---|---|
+| UEFI shell, 6 Gio, 4 vCPU, TPM, virtio-gpu 3840x2400, outils, Samba ; restore VM en marche | OK | OK (QEMU neuf) |
+| même VM, restore VM arrêtée | OK | OK |
+| Windows Setup (WinPE), 4 Gio, ramfb, TPM, NVMe ; restore VM en marche | **plantage NVMe** | OK, écran identique, ~2,3 s |
+| même, `-S` + `snapshot-load` dans un QEMU neuf | OK | OK |
+| WinPE 6 Gio, 4 vCPU, config fvctl (os autre que Windows), restore VM arrêtée | non testé | OK |
+| matériel changé (vCPU), restore par défaut | disque restauré sans mémoire | refus, rien modifié |
+| même, `--disk-only` | n/a | disque seul + avertissement |
+| `--disk-only` VM en marche | n/a | refus (VM arrêtée requise) |
+| échec simulé du chargement (tests) | disque restauré, avertissement | retour arrière complet |
+| avec/sans TPM, sans outils | sans effet sur le plantage (NVMe) | |
+
+Windows Setup avec virtio-gpu `xres=3840,yres=2400` n'a pas pu être amené à l'écran de
+configuration dans nos essais (bootmgr reste figé au logo, vCPU à 100 %, sans lecture disque, même
+en 2 vCPU/4 Gio) alors qu'avec `ramfb` il démarre en moins d'une minute : le test avec virtio-gpu
+sous Windows en marche n'a donc pas pu être fait. Sans lien établi avec les instantanés.
