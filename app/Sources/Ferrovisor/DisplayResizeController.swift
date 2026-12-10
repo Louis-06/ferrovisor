@@ -17,6 +17,9 @@ final class DisplayResizeController {
     private var lastReported: PixelSize?
     private var lastRemembered: ResizePath?
     private var seenAgentFailures = 0
+    /// Mode Cohérence : taille de bureau imposée (pixels) et mise à l'échelle de Windows (%) ;
+    /// ils priment sur la fenêtre et sur le mode Fixe tant qu'ils sont posés.
+    private var coherence: (size: PixelSize, scalePercent: Int)?
 
     private let agent: () -> AgentModel?
     private let remember: (ResizePath?) -> Void
@@ -69,6 +72,17 @@ final class DisplayResizeController {
         refreshWanted()
     }
 
+    /// Pose (ou retire, avec `nil`) la taille imposée par la Cohérence. Au retrait, le mode Auto
+    /// redemande de lui-même la taille de la fenêtre ; en mode Fixe, la résolution d'avant est
+    /// restaurée par l'agent (`restore_size`), la demande explicite `restoreSize` est un filet.
+    func setCoherence(_ value: (size: PixelSize, scalePercent: Int)?, restoreSize: PixelSize? = nil) {
+        coherence = value
+        refreshWanted()
+        if value == nil, !auto, let size = restoreSize {
+            planner.want(clampedDisplaySize(size), now: now())
+        }
+    }
+
     /// Taille de la vue (points) et facteur d'échelle de son écran.
     func viewChanged(points: CGSize, scale: CGFloat) {
         metrics = (points, scale)
@@ -78,6 +92,10 @@ final class DisplayResizeController {
     private func now() -> Double { ProcessInfo.processInfo.systemUptime }
 
     private func refreshWanted() {
+        if let coherence {
+            planner.want(clampedDisplaySize(coherence.size), now: now())
+            return
+        }
         guard auto, let m = metrics, m.points.width > 0, m.points.height > 0 else {
             planner.clearWanted()
             return
@@ -124,6 +142,10 @@ final class DisplayResizeController {
 
     /// Mise à l'échelle de Windows : 200 % en Retina automatique (facteur 2), 100 % sinon.
     private func pushScale(to agent: AgentModel?) {
+        if let coherence, let agent {
+            agent.setDesiredScale(coherence.scalePercent)
+            return
+        }
         guard let agent, let m = metrics else { return }
         agent.setDesiredScale(
             DisplayGeometry.displayScalePercent(auto: auto, retina: retina, backingScale: m.scale))

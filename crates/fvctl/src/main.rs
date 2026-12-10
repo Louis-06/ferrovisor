@@ -260,6 +260,37 @@ enum AgentCommand {
         #[arg(required = true)]
         files: Vec<String>,
     },
+    /// Mode Cohérence (phase 6a, test) : liste les fenêtres de premier niveau vues par l'agent
+    /// (id, pid, rectangle, ordre Z, nature, titre)
+    Windows,
+    /// Mode Cohérence (test) : `on` masque la barre des tâches et règle la zone de travail ;
+    /// `off` restaure. Sans l'app, le bail (`--lease-ms`) n'est pas renouvelé : l'agent restaure
+    /// seul à son expiration (test de la restauration sur hôte perdu), sauf avec `--hold`.
+    Coherence {
+        /// `on` ou `off`
+        state: String,
+        /// Zone de travail `x,y,largeur,hauteur` (pixels Windows ; défaut : tout l'écran)
+        #[arg(long, value_name = "X,Y,L,H")]
+        work_area: Option<String>,
+        /// Bail en millisecondes (défaut de l'agent : 8000 ; minimum 3000)
+        #[arg(long, default_value_t = 60_000)]
+        lease_ms: u32,
+        /// Résolution à rétablir si le bail expire (`LxH`)
+        #[arg(long, value_name = "LxH")]
+        restore_size: Option<String>,
+        /// Reste en vie ce nombre de secondes en renouvelant le bail toutes les 2 s (comme l'app),
+        /// affiche les changements de fenêtres, puis laisse l'agent restaurer à l'arrêt du
+        /// battement (sans `off`)
+        #[arg(long, value_name = "SECONDES")]
+        hold: Option<u64>,
+    },
+    /// Test : lance un programme ou un document dans la session de Windows (ShellExecute)
+    Launch { target: String },
+    /// Test : commande sur une fenêtre (`id` de `windows`, décimal ou 0x…) :
+    /// activate, close, minimize ou restore
+    Window { id: String, action: String },
+    /// Test : ouvre le menu Démarrer de Windows
+    StartMenu,
     /// Glisser-déposer Mac → Windows (test) : clone les fichiers dans le partage de transfert
     /// puis les dépose au point (x, y) de l'écran Windows, en pixels
     Drop {
@@ -540,6 +571,11 @@ fn run_agent(
         | AgentCommand::DragTest { .. }
         | AgentCommand::ClipboardPut { .. }
         | AgentCommand::MakeTestFile { .. }
+        | AgentCommand::Windows
+        | AgentCommand::Coherence { .. }
+        | AgentCommand::Launch { .. }
+        | AgentCommand::Window { .. }
+        | AgentCommand::StartMenu
         | AgentCommand::Update { .. }
             if !wait_for(|| link.agent_info().is_some()) =>
         {
@@ -778,6 +814,226 @@ fn run_agent(
                 ),
             }
         }
+        AgentCommand::Windows => {
+            if let Err(e) = link.list_windows() {
+                return report(false, json!({ "error": e.to_string() }), e.to_string());
+            }
+            let got = wait_event(&events, AGENT_WAIT, |e| match e {
+                AgentEvent::WindowsUpdate { windows, .. } => Some(windows.clone()),
+                _ => None,
+            });
+            match got {
+                Some(windows) => {
+                    let text = windows
+                        .iter()
+                        .map(|w| {
+                            format!(
+                                "{:#010x} pid {:>5} z{:<2} {:?}{}{} {}×{} @ {},{} « {} »",
+                                w.id,
+                                w.pid,
+                                w.z,
+                                w.kind,
+                                if w.foreground { " [premier plan]" } else { "" },
+                                if w.topmost { " [toujours dessus]" } else { "" },
+                                w.rect.width,
+                                w.rect.height,
+                                w.rect.x,
+                                w.rect.y,
+                                w.title
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let text = if windows.is_empty() {
+                        "Aucune fenêtre.".to_string()
+                    } else {
+                        text
+                    };
+                    let detail: Vec<serde_json::Value> = windows
+                        .iter()
+                        .map(|w| {
+                            json!({
+                                "id": w.id, "pid": w.pid, "title": w.title, "z": w.z,
+                                "kind": format!("{:?}", w.kind).to_lowercase(),
+                                "owner": w.owner, "topmost": w.topmost,
+                                "foreground": w.foreground,
+                                "rect": { "x": w.rect.x, "y": w.rect.y,
+                                          "width": w.rect.width, "height": w.rect.height },
+                            })
+                        })
+                        .collect();
+                    report(true, json!({ "windows": detail }), text)
+                }
+                None => report(
+                    false,
+                    json!({ "windows": null }),
+                    "Pas de liste de fenêtres de l'agent (agent trop ancien ? « fvctl agent <vm> \
+                     update »)."
+                        .to_string(),
+                ),
+            }
+        }
+        AgentCommand::Coherence {
+            state,
+            work_area,
+            lease_ms,
+            restore_size,
+            hold,
+        } => {
+            let parse = |t: &str, sep: char, n: usize| -> Option<Vec<i64>> {
+                let v: Option<Vec<i64>> = t.split(sep).map(|p| p.trim().parse().ok()).collect();
+                v.filter(|v| v.len() == n)
+            };
+            let area = match work_area.as_deref().map(|t| parse(t, ',', 4)) {
+                None => None,
+                Some(Some(v)) => Some(fv_agent_proto::Rect {
+                    x: v[0] as i32,
+                    y: v[1] as i32,
+                    width: v[2].max(0) as u32,
+                    height: v[3].max(0) as u32,
+                }),
+                Some(None) => {
+                    return report(
+                        false,
+                        json!({ "error": "work-area invalide" }),
+                        "--work-area attend « x,y,largeur,hauteur ».".to_string(),
+                    )
+                }
+            };
+            let restore = match restore_size.as_deref().map(|t| parse(t, 'x', 2)) {
+                None => None,
+                Some(Some(v)) => Some(fv_agent_proto::Size {
+                    width: v[0].max(0) as u32,
+                    height: v[1].max(0) as u32,
+                }),
+                Some(None) => {
+                    return report(
+                        false,
+                        json!({ "error": "restore-size invalide" }),
+                        "--restore-size attend « LxH ».".to_string(),
+                    )
+                }
+            };
+            let enabled = match state.as_str() {
+                "on" => true,
+                "off" => false,
+                _ => {
+                    return report(
+                        false,
+                        json!({ "error": "état invalide" }),
+                        "L'état doit être « on » ou « off ».".to_string(),
+                    )
+                }
+            };
+            let send = |on: bool| link.set_coherence(on, area, lease_ms, restore);
+            if let Err(e) = send(enabled) {
+                return report(false, json!({ "error": e.to_string() }), e.to_string());
+            }
+            let got = wait_event(&events, AGENT_SLOW_WAIT, |e| match e {
+                AgentEvent::CoherenceResult {
+                    ok,
+                    enabled,
+                    message,
+                } => Some((*ok, *enabled, message.clone())),
+                _ => None,
+            });
+            let Some((ok, now_enabled, message)) = got else {
+                return report(
+                    false,
+                    json!({ "ok": null }),
+                    "Pas de CoherenceResult de l'agent : renouvellement sans changement d'une \
+                     Cohérence déjà active, ou agent trop ancien (« fvctl agent <vm> update »)."
+                        .to_string(),
+                );
+            };
+            if let (true, true, Some(secs)) = (ok, enabled, hold) {
+                let end = std::time::Instant::now() + Duration::from_secs(secs);
+                while std::time::Instant::now() < end {
+                    std::thread::sleep(Duration::from_secs(2));
+                    let _ = send(true);
+                    let mut g = events.lock().unwrap_or_else(|p| p.into_inner());
+                    for e in g.drain(..) {
+                        if let AgentEvent::WindowsUpdate { seq, windows } = e {
+                            println!("fenêtres #{seq} : {}", windows.len());
+                        }
+                    }
+                }
+            }
+            report(
+                ok,
+                json!({ "ok": ok, "enabled": now_enabled, "message": message }),
+                if ok {
+                    format!(
+                        "Cohérence {}{}",
+                        if now_enabled {
+                            "activée"
+                        } else {
+                            "désactivée"
+                        },
+                        if message.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({message})")
+                        }
+                    )
+                } else {
+                    format!("Cohérence refusée : {message}")
+                },
+            )
+        }
+        AgentCommand::Launch { target } => {
+            if let Err(e) = link.launch_app(&target) {
+                return report(false, json!({ "error": e.to_string() }), e.to_string());
+            }
+            match wait_event(&events, AGENT_SLOW_WAIT, |e| match e {
+                AgentEvent::LaunchResult { ok, message } => Some((*ok, message.clone())),
+                _ => None,
+            }) {
+                Some((ok, message)) => report(ok, json!({ "ok": ok, "message": message }), message),
+                None => report(
+                    false,
+                    json!({ "ok": null }),
+                    "Pas de LaunchResult de l'agent.".to_string(),
+                ),
+            }
+        }
+        AgentCommand::Window { id, action } => {
+            let parsed = id
+                .strip_prefix("0x")
+                .map_or_else(|| id.parse::<u64>(), |h| u64::from_str_radix(h, 16));
+            let Ok(wid) = parsed else {
+                return report(
+                    false,
+                    json!({ "error": "id invalide" }),
+                    format!("Identifiant de fenêtre invalide : « {id} »."),
+                );
+            };
+            let r = match action.as_str() {
+                "activate" => link.window_activate(wid),
+                "close" => link.window_close(wid),
+                "minimize" => link.window_minimize(wid),
+                "restore" => link.window_restore(wid),
+                _ => {
+                    return report(
+                        false,
+                        json!({ "error": "action invalide" }),
+                        "Action : activate, close, minimize ou restore.".to_string(),
+                    )
+                }
+            };
+            match r {
+                Ok(()) => report(true, json!({ "sent": true }), format!("{action} envoyé.")),
+                Err(e) => report(false, json!({ "error": e.to_string() }), e.to_string()),
+            }
+        }
+        AgentCommand::StartMenu => match link.start_menu() {
+            Ok(()) => report(
+                true,
+                json!({ "sent": true }),
+                "Menu Démarrer demandé.".into(),
+            ),
+            Err(e) => report(false, json!({ "error": e.to_string() }), e.to_string()),
+        },
         AgentCommand::MakeTestFile { size, name } => {
             if let Err(e) = link.send(&fv_agent_proto::HostMessage::TestStreamFile {
                 name: name.clone(),

@@ -3,7 +3,7 @@
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use fv_agent_proto::{GuestMessage, HostMessage, LogLevel};
+use fv_agent_proto::{GuestMessage, HostMessage, LogLevel, Rect, Size, WindowInfo, WindowKind};
 
 /// Nom du service Windows.
 pub const SERVICE_NAME: &str = "FerrovisorAgent";
@@ -126,6 +126,28 @@ pub fn route_host_message(msg: &HostMessage, assistant: bool) -> Vec<Action> {
         })],
         // Rien à annuler ni à terminer sans assistant.
         HostMessage::ExportCancel { .. } | HostMessage::DragFinish { .. } => Vec::new(),
+        HostMessage::Coherence { enabled: true, .. } => {
+            vec![Action::Reply(GuestMessage::CoherenceResult {
+                ok: false,
+                enabled: false,
+                message: ABSENT.into(),
+            })]
+        }
+        // Rien n'a été modifié sans assistant : rien à restaurer.
+        HostMessage::Coherence { enabled: false, .. }
+        | HostMessage::WindowActivate { .. }
+        | HostMessage::WindowClose { .. }
+        | HostMessage::WindowMinimize { .. }
+        | HostMessage::WindowRestore { .. }
+        | HostMessage::StartMenu => Vec::new(),
+        HostMessage::ListWindows => vec![Action::Reply(GuestMessage::WindowsUpdate {
+            seq: 0,
+            windows: Vec::new(),
+        })],
+        HostMessage::LaunchApp { .. } => vec![Action::Reply(GuestMessage::LaunchResult {
+            ok: false,
+            message: ABSENT.into(),
+        })],
     }
 }
 
@@ -1335,6 +1357,465 @@ pub fn target_window_origin(x: i32, y: i32, vx: i32, vy: i32, vw: i32, vh: i32) 
     (cx - DRAG_TARGET_SIZE / 2, cy - DRAG_TARGET_SIZE / 2)
 }
 
+// ---------------------------------------------------------------------------------------------
+// Mode Cohérence (phase 6a) : filtre des fenêtres, bail de l'hôte, restauration, icônes.
+
+pub const WS_POPUP: u32 = 0x8000_0000;
+pub const WS_CAPTION: u32 = 0x00C0_0000;
+pub const WS_EX_TOPMOST: u32 = 0x0000_0008;
+pub const WS_EX_TRANSPARENT: u32 = 0x0000_0020;
+pub const WS_EX_LAYERED: u32 = 0x0008_0000;
+
+/// Durée de bail par défaut de l'hôte (`lease_ms == 0`).
+pub const DEFAULT_LEASE_MS: u32 = 8000;
+/// Plus petit bail accepté (un battement de 2 s doit pouvoir le renouveler).
+pub const MIN_LEASE_MS: u32 = 3000;
+/// Intervalle minimal entre deux `WindowsUpdate` (30 Hz).
+pub const WINDOWS_UPDATE_MIN_MS: u64 = 33;
+/// Côté des icônes envoyées à l'hôte.
+pub const ICON_SIZE: u32 = 64;
+
+/// Classes de fenêtres du shell qui ne sont jamais des fenêtres d'application (bureau, barres
+/// des tâches) ou qui n'ont pas d'existence visuelle (méthodes de saisie).
+const SHELL_CLASSES: [&str; 7] = [
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "IME",
+    "MSCTFIME UI",
+    "FerrovisorDragTarget",
+];
+
+/// Ce que l'agent sait d'une fenêtre de premier niveau (rempli par les API Windows).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowFacts {
+    pub id: u64,
+    pub pid: u32,
+    pub class: String,
+    pub title: String,
+    pub style: u32,
+    pub ex_style: u32,
+    pub visible: bool,
+    pub cloaked: bool,
+    pub minimized: bool,
+    pub rect: Rect,
+    pub owner: u64,
+}
+
+/// Nature d'une fenêtre retenue, ou `None` si elle ne doit pas apparaître sur le Mac.
+pub fn classify_window(f: &WindowFacts) -> Option<WindowKind> {
+    if !f.visible || f.cloaked || f.minimized || f.rect.width == 0 || f.rect.height == 0 {
+        return None;
+    }
+    if SHELL_CLASSES
+        .iter()
+        .any(|c| c.eq_ignore_ascii_case(&f.class))
+    {
+        return None;
+    }
+    let lower = f.class.to_ascii_lowercase();
+    let tooltip = lower.starts_with("tooltips_class32") || lower == "tooltip";
+    // Calque transparent aux clics (surcouche) : rien à montrer ni à cliquer.
+    if !tooltip && f.ex_style & WS_EX_LAYERED != 0 && f.ex_style & WS_EX_TRANSPARENT != 0 {
+        return None;
+    }
+    let caption = f.style & WS_CAPTION == WS_CAPTION;
+    Some(if f.class == "#32768" {
+        WindowKind::Menu
+    } else if tooltip {
+        WindowKind::Tooltip
+    } else if f.class == "#32770" || (f.owner != 0 && caption) {
+        WindowKind::Dialog
+    } else if f.style & WS_POPUP != 0 && !caption {
+        WindowKind::Popup
+    } else {
+        WindowKind::Normal
+    })
+}
+
+/// Liste des fenêtres retenues, dans l'ordre Z reçu (dessus d'abord) : `z` est le rang parmi les
+/// fenêtres retenues. Une fenêtre au premier plan de Windows porte `foreground`.
+pub fn build_windows(facts: &[WindowFacts], foreground: u64) -> Vec<WindowInfo> {
+    let mut out = Vec::new();
+    for f in facts {
+        let Some(kind) = classify_window(f) else {
+            continue;
+        };
+        out.push(WindowInfo {
+            id: f.id,
+            pid: f.pid,
+            title: f.title.clone(),
+            rect: f.rect,
+            z: out.len() as u32,
+            kind,
+            owner: f.owner,
+            topmost: f.ex_style & WS_EX_TOPMOST != 0,
+            foreground: f.id == foreground,
+            minimized: false,
+        });
+    }
+    out
+}
+
+/// Regroupement des envois : au plus un toutes les `WINDOWS_UPDATE_MIN_MS`, et seulement si la
+/// liste a changé depuis le dernier envoi.
+#[derive(Debug, Default)]
+pub struct UpdateGate {
+    last: Option<Vec<WindowInfo>>,
+    last_sent_ms: u64,
+}
+
+impl UpdateGate {
+    /// `force` : envoyer même sans changement (réponse à `ListWindows`, première liste).
+    pub fn should_send(&mut self, now_ms: u64, list: &[WindowInfo], force: bool) -> bool {
+        let changed = self.last.as_deref() != Some(list);
+        let due = self.last.is_none()
+            || now_ms.saturating_sub(self.last_sent_ms) >= WINDOWS_UPDATE_MIN_MS;
+        if (changed && due) || force {
+            self.last = Some(list.to_vec());
+            self.last_sent_ms = now_ms;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Oublie la dernière liste (nouvelle session de cohérence : tout renvoyer).
+    pub fn reset(&mut self) {
+        self.last = None;
+    }
+}
+
+/// Bail de l'hôte en mode Cohérence : l'hôte le renouvelle par ses battements.
+#[derive(Debug, Default)]
+pub struct Lease {
+    until_ms: Option<u64>,
+}
+
+pub fn effective_lease_ms(requested: u32) -> u32 {
+    if requested == 0 {
+        DEFAULT_LEASE_MS
+    } else {
+        requested.max(MIN_LEASE_MS)
+    }
+}
+
+impl Lease {
+    pub fn renew(&mut self, now_ms: u64, requested_ms: u32) {
+        self.until_ms = Some(now_ms + u64::from(effective_lease_ms(requested_ms)));
+    }
+
+    pub fn clear(&mut self) {
+        self.until_ms = None;
+    }
+
+    #[cfg(test)]
+    pub fn active(&self) -> bool {
+        self.until_ms.is_some()
+    }
+
+    pub fn expired(&self, now_ms: u64) -> bool {
+        self.until_ms.is_some_and(|t| now_ms >= t)
+    }
+}
+
+pub const ABS_AUTOHIDE: u32 = 1;
+#[cfg(test)]
+pub const ABS_ALWAYSONTOP: u32 = 2;
+
+/// État de la barre des tâches pendant la Cohérence : masquage automatique ajouté.
+pub fn coherence_taskbar_state(saved: u32) -> u32 {
+    saved | ABS_AUTOHIDE
+}
+
+/// Bord de l'écran occupé par la barre des tâches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskbarEdge {
+    Left,
+    Top,
+    Right,
+    Bottom,
+}
+
+/// Position de la barre des tâches (rectangle à l'écran, bord, masquage automatique).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskbarPos {
+    pub edge: TaskbarEdge,
+    pub rect: Rect,
+    pub autohide: bool,
+}
+
+/// Ce qu'il faut pour tout remettre comme avant la Cohérence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SavedDesktop {
+    /// `ABM_GETSTATE` avant la Cohérence.
+    pub taskbar_state: u32,
+    pub work_area: Rect,
+    pub screen: Size,
+    /// Taille à rétablir si l'hôte disparaît (`restore_size` du message).
+    pub restore_size: Option<Size>,
+}
+
+impl SavedDesktop {
+    /// Forme texte du fichier d'état (survit à un redémarrage de l'agent ou de Windows).
+    pub fn to_text(self) -> String {
+        let w = self.work_area;
+        let mut t = format!(
+            "taskbar_state={}\nwork_area={},{},{},{}\nscreen={}x{}\n",
+            self.taskbar_state, w.x, w.y, w.width, w.height, self.screen.width, self.screen.height
+        );
+        if let Some(r) = self.restore_size {
+            t.push_str(&format!("restore_size={}x{}\n", r.width, r.height));
+        }
+        t
+    }
+
+    pub fn from_text(text: &str) -> Option<Self> {
+        let mut state = None;
+        let mut work = None;
+        let mut screen = None;
+        let mut restore = None;
+        for line in text.lines() {
+            let (k, v) = line.split_once('=')?;
+            let nums = |sep: char| -> Option<Vec<i64>> {
+                v.split(sep).map(|p| p.trim().parse().ok()).collect()
+            };
+            match k.trim() {
+                "taskbar_state" => state = v.trim().parse().ok(),
+                "work_area" => {
+                    if let [x, y, w, h] = nums(',')?[..] {
+                        work = Some(Rect {
+                            x: i32::try_from(x).ok()?,
+                            y: i32::try_from(y).ok()?,
+                            width: u32::try_from(w).ok()?,
+                            height: u32::try_from(h).ok()?,
+                        });
+                    }
+                }
+                "screen" | "restore_size" => {
+                    if let [w, h] = nums('x')?[..] {
+                        let s = Size {
+                            width: u32::try_from(w).ok()?,
+                            height: u32::try_from(h).ok()?,
+                        };
+                        if k.trim() == "screen" {
+                            screen = Some(s);
+                        } else {
+                            restore = Some(s);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Some(Self {
+            taskbar_state: state?,
+            work_area: work?,
+            screen: screen?,
+            restore_size: restore,
+        })
+    }
+}
+
+/// Zone de travail à rétablir à la sortie. Même taille d'écran qu'à l'entrée : la zone
+/// mémorisée. Sinon (résolution changée entre-temps) : l'écran entier moins la barre des tâches
+/// visible (rien si elle se masque automatiquement ou est inconnue).
+pub fn restore_work_area(saved: &SavedDesktop, current: Size, taskbar: Option<TaskbarPos>) -> Rect {
+    if saved.screen == current {
+        return saved.work_area;
+    }
+    let full = Rect {
+        x: 0,
+        y: 0,
+        width: current.width,
+        height: current.height,
+    };
+    let Some(t) = taskbar.filter(|t| !t.autohide) else {
+        return full;
+    };
+    match t.edge {
+        TaskbarEdge::Bottom => Rect {
+            height: current.height.saturating_sub(t.rect.height),
+            ..full
+        },
+        TaskbarEdge::Top => Rect {
+            y: t.rect.height as i32,
+            height: current.height.saturating_sub(t.rect.height),
+            ..full
+        },
+        TaskbarEdge::Left => Rect {
+            x: t.rect.width as i32,
+            width: current.width.saturating_sub(t.rect.width),
+            ..full
+        },
+        TaskbarEdge::Right => Rect {
+            width: current.width.saturating_sub(t.rect.width),
+            ..full
+        },
+    }
+}
+
+/// Étendue réellement cliquable d'une fenêtre de shell à fond transparent (menu Démarrer,
+/// Recherche : leur rectangle couvre toute la zone de travail alors que seul un panneau est
+/// visible). `inside(x, y)` dit si le point appartient encore à la fenêtre (test de position de
+/// Windows). Recherche dichotomique, du centre vers chaque bord ; le rectangle d'origine est
+/// rendu tel quel si le centre n'appartient pas à la fenêtre.
+pub fn refine_extent(rect: Rect, inside: impl Fn(i32, i32) -> bool) -> Rect {
+    if rect.width == 0 || rect.height == 0 {
+        return rect;
+    }
+    let cx = rect.x + (rect.width / 2) as i32;
+    let cy = rect.y + (rect.height / 2) as i32;
+    if !inside(cx, cy) {
+        return rect;
+    }
+    // Plus éloigné point intérieur de `from` vers `to` (le segment est supposé convexe).
+    let edge = |from: i32, to: i32, f: &dyn Fn(i32) -> bool| -> i32 {
+        if f(to) {
+            return to;
+        }
+        let (mut lo, mut hi) = (from, to);
+        while (hi - lo).abs() > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if f(mid) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    };
+    let right = rect.x + rect.width as i32 - 1;
+    let bottom = rect.y + rect.height as i32 - 1;
+    let l = edge(cx, rect.x, &|x| inside(x, cy));
+    let r = edge(cx, right, &|x| inside(x, cy));
+    let t = edge(cy, rect.y, &|y| inside(cx, y));
+    let b = edge(cy, bottom, &|y| inside(cx, y));
+    Rect {
+        x: l,
+        y: t,
+        width: (r - l + 1) as u32,
+        height: (b - t + 1) as u32,
+    }
+}
+
+/// Ajoute à la liste énumérée (ordre Z, dessus d'abord) les fenêtres que `EnumWindows` ne
+/// montre pas aux processus sans UIAccess (menu Démarrer, Recherche : bandes supérieures du
+/// shell), au-dessus de toutes les autres, celle du premier plan d'abord. Les doublons sont
+/// ignorés.
+pub fn merge_extras(
+    mut enumerated: Vec<WindowFacts>,
+    extras: Vec<WindowFacts>,
+    foreground: u64,
+) -> Vec<WindowFacts> {
+    let mut extra: Vec<WindowFacts> = extras
+        .into_iter()
+        .filter(|e| !enumerated.iter().any(|f| f.id == e.id))
+        .collect();
+    extra.sort_by_key(|e| e.id != foreground);
+    extra.dedup_by_key(|e| e.id);
+    extra.append(&mut enumerated);
+    extra
+}
+
+/// CRC-32 (IEEE) pour les blocs PNG.
+pub fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in data {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+fn adler32(data: &[u8]) -> u32 {
+    let (mut a, mut b) = (1u32, 0u32);
+    for &x in data {
+        a = (a + u32::from(x)) % 65521;
+        b = (b + a) % 65521;
+    }
+    (b << 16) | a
+}
+
+fn png_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    let mut body = kind.to_vec();
+    body.extend_from_slice(data);
+    out.extend_from_slice(&body);
+    out.extend_from_slice(&crc32(&body).to_be_bytes());
+}
+
+/// PNG RGBA 8 bits (blocs deflate « stockés », sans compression : les icônes sont petites).
+pub fn png_encode_rgba(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+    let stride = width as usize * 4;
+    let mut raw = Vec::with_capacity((stride + 1) * height as usize);
+    for row in rgba.chunks(stride).take(height as usize) {
+        raw.push(0); // filtre « aucun »
+        raw.extend_from_slice(row);
+    }
+    let mut z = vec![0x78, 0x01];
+    let blocks: Vec<&[u8]> = raw.chunks(65535).collect();
+    for (i, block) in blocks.iter().enumerate() {
+        z.push(u8::from(i + 1 == blocks.len()));
+        z.extend_from_slice(&(block.len() as u16).to_le_bytes());
+        z.extend_from_slice(&(!(block.len() as u16)).to_le_bytes());
+        z.extend_from_slice(block);
+    }
+    if blocks.is_empty() {
+        z.extend_from_slice(&[1, 0, 0, 0xFF, 0xFF]);
+    }
+    z.extend_from_slice(&adler32(&raw).to_be_bytes());
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    png_chunk(&mut png, b"IHDR", &ihdr);
+    png_chunk(&mut png, b"IDAT", &z);
+    png_chunk(&mut png, b"IEND", &[]);
+    png
+}
+
+/// Icône `w`×`h` en BGRA (comme rendue par GDI) vers un PNG de `ICON_SIZE` px : alpha reconstruit
+/// d'après le masque 1 bit (`mask`, lignes de `ceil(w/32)*4` octets, 1 = transparent) quand la
+/// couleur n'en porte aucun, puis agrandissement/réduction au plus proche voisin.
+pub fn icon_to_png(bgra: &[u8], w: u32, h: u32, mask: Option<&[u8]>) -> Option<Vec<u8>> {
+    if w == 0 || h == 0 || bgra.len() < (w * h * 4) as usize {
+        return None;
+    }
+    let has_alpha = bgra.chunks_exact(4).any(|p| p[3] != 0);
+    let mask_stride = (w as usize).div_ceil(32) * 4;
+    let mut rgba = Vec::with_capacity((ICON_SIZE * ICON_SIZE * 4) as usize);
+    for oy in 0..ICON_SIZE {
+        let sy = (oy * h / ICON_SIZE) as usize;
+        for ox in 0..ICON_SIZE {
+            let sx = (ox * w / ICON_SIZE) as usize;
+            let i = (sy * w as usize + sx) * 4;
+            let a = if has_alpha {
+                bgra[i + 3]
+            } else {
+                let opaque = mask
+                    .and_then(|m| m.get(sy * mask_stride + sx / 8))
+                    .map_or(true, |byte| byte & (0x80 >> (sx % 8)) == 0);
+                if opaque {
+                    255
+                } else {
+                    0
+                }
+            };
+            rgba.extend_from_slice(&[bgra[i + 2], bgra[i + 1], bgra[i], a]);
+        }
+    }
+    Some(png_encode_rgba(ICON_SIZE, ICON_SIZE, &rgba))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2244,6 +2725,400 @@ mod tests {
         assert_eq!(
             target_window_origin(-10, 2000, 0, 0, 1920, 1080),
             (-16, 1063)
+        );
+    }
+    fn facts(class: &str) -> WindowFacts {
+        WindowFacts {
+            id: 100,
+            pid: 7,
+            class: class.into(),
+            title: "t".into(),
+            style: 0x10CF_0000, // WS_VISIBLE | WS_OVERLAPPEDWINDOW
+            ex_style: 0,
+            visible: true,
+            cloaked: false,
+            minimized: false,
+            rect: Rect {
+                x: 10,
+                y: 20,
+                width: 300,
+                height: 200,
+            },
+            owner: 0,
+        }
+    }
+
+    #[test]
+    fn filtre_des_fenetres() {
+        assert_eq!(classify_window(&facts("Notepad")), Some(WindowKind::Normal));
+        // Invisible, cloquée, minimisée, vide : écartées.
+        let mut f = facts("Notepad");
+        f.visible = false;
+        assert_eq!(classify_window(&f), None);
+        let mut f = facts("Notepad");
+        f.cloaked = true;
+        assert_eq!(classify_window(&f), None);
+        let mut f = facts("Notepad");
+        f.minimized = true;
+        assert_eq!(classify_window(&f), None);
+        let mut f = facts("Notepad");
+        f.rect.width = 0;
+        assert_eq!(classify_window(&f), None);
+        // Bureau et barres des tâches.
+        for c in [
+            "Progman",
+            "WorkerW",
+            "Shell_TrayWnd",
+            "Shell_SecondaryTrayWnd",
+            "shell_traywnd",
+            "FerrovisorDragTarget",
+        ] {
+            assert_eq!(classify_window(&facts(c)), None, "{c}");
+        }
+        // Les fenêtres du shell utiles (menu Démarrer) restent.
+        let mut f = facts("Windows.UI.Core.CoreWindow");
+        f.style = WS_POPUP | 0x1000_0000;
+        assert_eq!(classify_window(&f), Some(WindowKind::Popup));
+        // Surcouche transparente aux clics : écartée ; info-bulle identique : gardée.
+        let mut f = facts("Overlay");
+        f.ex_style = WS_EX_LAYERED | WS_EX_TRANSPARENT;
+        assert_eq!(classify_window(&f), None);
+        let mut f = facts("tooltips_class32");
+        f.ex_style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST;
+        assert_eq!(classify_window(&f), Some(WindowKind::Tooltip));
+    }
+
+    #[test]
+    fn nature_des_fenetres() {
+        assert_eq!(classify_window(&facts("#32768")), Some(WindowKind::Menu));
+        assert_eq!(classify_window(&facts("#32770")), Some(WindowKind::Dialog));
+        let mut f = facts("Foo");
+        f.owner = 5; // propriétaire + barre de titre
+        assert_eq!(classify_window(&f), Some(WindowKind::Dialog));
+        f.style = WS_POPUP; // propriétaire sans barre de titre : panneau
+        assert_eq!(classify_window(&f), Some(WindowKind::Popup));
+        // Popup avec barre de titre : fenêtre ordinaire.
+        let mut f = facts("Foo");
+        f.style = WS_POPUP | WS_CAPTION;
+        assert_eq!(classify_window(&f), Some(WindowKind::Normal));
+    }
+
+    #[test]
+    fn liste_ordonnee_et_premier_plan() {
+        let mut a = facts("A");
+        a.id = 1;
+        let mut hidden = facts("B");
+        hidden.id = 2;
+        hidden.visible = false;
+        let mut c = facts("C");
+        c.id = 3;
+        c.ex_style = WS_EX_TOPMOST;
+        let list = build_windows(&[a, hidden, c], 3);
+        assert_eq!(list.len(), 2);
+        assert_eq!((list[0].id, list[0].z, list[0].foreground), (1, 0, false));
+        assert_eq!((list[1].id, list[1].z, list[1].foreground), (3, 1, true));
+        assert!(list[1].topmost && !list[0].topmost);
+        assert_eq!(list[0].rect.x, 10);
+    }
+
+    #[test]
+    fn regroupement_des_envois() {
+        let mut g = UpdateGate::default();
+        let w = |id| WindowInfo {
+            id,
+            pid: 1,
+            title: String::new(),
+            rect: Rect::default(),
+            z: 0,
+            kind: WindowKind::Normal,
+            owner: 0,
+            topmost: false,
+            foreground: false,
+            minimized: false,
+        };
+        let l1 = vec![w(1)];
+        assert!(g.should_send(1000, &l1, false)); // première liste
+        assert!(!g.should_send(1100, &l1, false)); // inchangée
+        assert!(g.should_send(1100, &l1, true)); // forcée
+        let l2 = vec![w(1), w(2)];
+        assert!(!g.should_send(1110, &l2, false)); // trop tôt (< 33 ms)
+        assert!(g.should_send(1140, &l2, false)); // changée et due
+        g.reset();
+        assert!(g.should_send(1141, &l2, false)); // tout renvoyer après reset
+    }
+
+    #[test]
+    fn bail_de_l_hote() {
+        let mut l = Lease::default();
+        assert!(!l.active() && !l.expired(1_000_000));
+        l.renew(1000, 0);
+        assert!(l.active() && !l.expired(1000 + 7999) && l.expired(1000 + 8000));
+        // Un battement renouvelle.
+        l.renew(5000, 0);
+        assert!(!l.expired(12_000) && l.expired(13_000));
+        // Bail explicite, borné par le bas.
+        assert_eq!(effective_lease_ms(100), MIN_LEASE_MS);
+        assert_eq!(effective_lease_ms(60_000), 60_000);
+        l.clear();
+        assert!(!l.active() && !l.expired(u64::MAX));
+    }
+
+    #[test]
+    fn etat_de_la_coherence_persistant() {
+        let saved = SavedDesktop {
+            taskbar_state: ABS_ALWAYSONTOP,
+            work_area: Rect {
+                x: 0,
+                y: 0,
+                width: 2560,
+                height: 1560,
+            },
+            screen: Size {
+                width: 2560,
+                height: 1600,
+            },
+            restore_size: Some(Size {
+                width: 1280,
+                height: 800,
+            }),
+        };
+        assert_eq!(SavedDesktop::from_text(&saved.to_text()), Some(saved));
+        let sans = SavedDesktop {
+            restore_size: None,
+            ..saved
+        };
+        assert_eq!(SavedDesktop::from_text(&sans.to_text()), Some(sans));
+        assert_eq!(SavedDesktop::from_text("n'importe quoi"), None);
+        assert_eq!(SavedDesktop::from_text(""), None);
+        assert_eq!(coherence_taskbar_state(ABS_ALWAYSONTOP), 3);
+        assert_eq!(coherence_taskbar_state(3), 3);
+    }
+
+    #[test]
+    fn zone_de_travail_restauree() {
+        let saved = SavedDesktop {
+            taskbar_state: 0,
+            work_area: Rect {
+                x: 0,
+                y: 0,
+                width: 2560,
+                height: 1560,
+            },
+            screen: Size {
+                width: 2560,
+                height: 1600,
+            },
+            restore_size: None,
+        };
+        // Même écran : la zone d'origine, quoi que dise la barre des tâches.
+        assert_eq!(
+            restore_work_area(&saved, saved.screen, None),
+            saved.work_area
+        );
+        // Écran différent : écran entier moins la barre visible.
+        let cur = Size {
+            width: 1280,
+            height: 800,
+        };
+        let bar = |edge, w, h, autohide| TaskbarPos {
+            edge,
+            rect: Rect {
+                x: 0,
+                y: 0,
+                width: w,
+                height: h,
+            },
+            autohide,
+        };
+        let full = Rect {
+            x: 0,
+            y: 0,
+            width: 1280,
+            height: 800,
+        };
+        assert_eq!(restore_work_area(&saved, cur, None), full);
+        assert_eq!(
+            restore_work_area(&saved, cur, Some(bar(TaskbarEdge::Bottom, 1280, 48, true))),
+            full
+        );
+        assert_eq!(
+            restore_work_area(&saved, cur, Some(bar(TaskbarEdge::Bottom, 1280, 48, false))),
+            Rect {
+                height: 752,
+                ..full
+            }
+        );
+        assert_eq!(
+            restore_work_area(&saved, cur, Some(bar(TaskbarEdge::Top, 1280, 40, false))),
+            Rect {
+                y: 40,
+                height: 760,
+                ..full
+            }
+        );
+        assert_eq!(
+            restore_work_area(&saved, cur, Some(bar(TaskbarEdge::Left, 60, 800, false))),
+            Rect {
+                x: 60,
+                width: 1220,
+                ..full
+            }
+        );
+        assert_eq!(
+            restore_work_area(&saved, cur, Some(bar(TaskbarEdge::Right, 60, 800, false))),
+            Rect {
+                width: 1220,
+                ..full
+            }
+        );
+    }
+
+    #[test]
+    fn png_valide() {
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+        assert_eq!(adler32(b"Wikipedia"), 0x11E6_0398);
+        let png = png_encode_rgba(2, 1, &[255, 0, 0, 255, 0, 255, 0, 128]);
+        assert_eq!(&png[..8], &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+        // IHDR : 13 octets, 2×1, 8 bits, RGBA.
+        assert_eq!(&png[8..16], &[0, 0, 0, 13, b'I', b'H', b'D', b'R']);
+        assert_eq!(&png[16..24], &[0, 0, 0, 2, 0, 0, 0, 1]);
+        assert_eq!(&png[24..29], &[8, 6, 0, 0, 0]);
+        // Les CRC de chaque bloc sont justes ; le fichier se termine par IEND.
+        let mut i = 8;
+        let mut kinds = Vec::new();
+        while i < png.len() {
+            let n = u32::from_be_bytes(png[i..i + 4].try_into().unwrap()) as usize;
+            let body = &png[i + 4..i + 8 + n];
+            let crc = u32::from_be_bytes(png[i + 8 + n..i + 12 + n].try_into().unwrap());
+            assert_eq!(crc32(body), crc);
+            kinds.push(String::from_utf8_lossy(&body[..4]).to_string());
+            i += 12 + n;
+        }
+        assert_eq!(kinds, ["IHDR", "IDAT", "IEND"]);
+        // Données zlib : en-tête, un bloc stocké final de 1 filtre + 8 octets, Adler-32.
+        let idat = &png[33..33 + 4 + 2 + 5 + 9 + 4 + 4];
+        assert_eq!(&idat[8..10], &[0x78, 0x01]);
+        assert_eq!(&idat[10..15], &[1, 9, 0, 0xF6, 0xFF]);
+    }
+
+    #[test]
+    fn icone_vers_png() {
+        // 2×2 BGRA sans alpha : le masque rend le coin (1,1) transparent.
+        let px = [10u8, 20, 30, 0].repeat(4);
+        // Lignes de 4 octets ; bit 0x40 = pixel 1 transparent (ligne 0 et ligne 1).
+        let mask = [0x40u8, 0, 0, 0, 0x40, 0, 0, 0];
+        let png = icon_to_png(&px, 2, 2, Some(&mask)).unwrap();
+        assert_eq!(&png[..4], &[0x89, b'P', b'N', b'G']);
+        assert!(icon_to_png(&px, 0, 2, None).is_none());
+        assert!(icon_to_png(&px[..8], 2, 2, None).is_none());
+        // Une icône avec alpha garde son alpha (pas de masque requis).
+        let with_alpha = [1u8, 2, 3, 200].repeat(4);
+        assert!(icon_to_png(&with_alpha, 2, 2, None).is_some());
+    }
+
+    #[test]
+    fn routage_de_la_coherence() {
+        let on = HostMessage::Coherence {
+            enabled: true,
+            work_area: None,
+            lease_ms: 0,
+            restore_size: None,
+        };
+        let off = HostMessage::Coherence {
+            enabled: false,
+            work_area: None,
+            lease_ms: 0,
+            restore_size: None,
+        };
+        for m in [
+            on.clone(),
+            off.clone(),
+            HostMessage::WindowActivate { id: 1 },
+            HostMessage::WindowClose { id: 1 },
+            HostMessage::ListWindows,
+            HostMessage::StartMenu,
+            HostMessage::LaunchApp {
+                target: "notepad.exe".into(),
+            },
+        ] {
+            assert_eq!(route_host_message(&m, true), vec![Action::Forward], "{m:?}");
+        }
+        // Sans assistant : refus explicite de l'activation, rien à restaurer à la désactivation.
+        assert!(matches!(
+            &route_host_message(&on, false)[..],
+            [Action::Reply(GuestMessage::CoherenceResult {
+                ok: false,
+                enabled: false,
+                ..
+            })]
+        ));
+        assert!(route_host_message(&off, false).is_empty());
+        assert!(matches!(
+            &route_host_message(&HostMessage::ListWindows, false)[..],
+            [Action::Reply(GuestMessage::WindowsUpdate { .. })]
+        ));
+        assert!(matches!(
+            &route_host_message(&HostMessage::LaunchApp { target: "x".into() }, false)[..],
+            [Action::Reply(GuestMessage::LaunchResult { ok: false, .. })]
+        ));
+    }
+    #[test]
+    fn etendue_d_une_fenetre_transparente() {
+        // Panneau 192..832 × 48..708 dans une fenêtre 0,0 1024×720.
+        let panel = |x: i32, y: i32| (192..832).contains(&x) && (48..708).contains(&y);
+        let win = Rect {
+            x: 0,
+            y: 0,
+            width: 1024,
+            height: 720,
+        };
+        assert_eq!(
+            refine_extent(win, panel),
+            Rect {
+                x: 192,
+                y: 48,
+                width: 640,
+                height: 660
+            }
+        );
+        // Fenêtre pleine : inchangée ; centre extérieur : inchangée.
+        assert_eq!(refine_extent(win, |_, _| true), win);
+        assert_eq!(refine_extent(win, |_, _| false), win);
+        // Origine négative (écran secondaire), petit panneau.
+        let w2 = Rect {
+            x: -500,
+            y: -300,
+            width: 1000,
+            height: 600,
+        };
+        let small = |x: i32, y: i32| (-100..100).contains(&x) && (-50..70).contains(&y);
+        assert_eq!(
+            refine_extent(w2, small),
+            Rect {
+                x: -100,
+                y: -50,
+                width: 200,
+                height: 120
+            }
+        );
+        assert_eq!(refine_extent(Rect::default(), |_, _| true), Rect::default());
+    }
+
+    #[test]
+    fn fenetres_hors_enumeration() {
+        let mk = |id: u64| {
+            let mut f = facts("Windows.UI.Core.CoreWindow");
+            f.id = id;
+            f
+        };
+        let merged = merge_extras(vec![mk(1), mk(2)], vec![mk(7), mk(2), mk(8), mk(8)], 8);
+        let ids: Vec<u64> = merged.iter().map(|f| f.id).collect();
+        // Le premier plan d'abord, les doublons (déjà énumérés ou répétés) écartés.
+        assert_eq!(ids, [8, 7, 1, 2]);
+        assert_eq!(
+            merge_extras(vec![mk(1)], vec![], 0).len(),
+            1,
+            "sans supplément : inchangé"
         );
     }
 }

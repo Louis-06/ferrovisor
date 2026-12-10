@@ -44,6 +44,11 @@ final class AgentModel {
     /// Réponse de l'agent à une sonde de glisser (posée par la vue d'affichage).
     @ObservationIgnored var onDragFiles: ((UInt64, [FileEntry], UInt64) -> Void)?
 
+    /// Mode Cohérence : rappels posés par le contrôleur (thread principal).
+    @ObservationIgnored var onWindowsUpdate: (([WinInfo]) -> Void)?
+    @ObservationIgnored var onWindowIcon: ((UInt64, Data) -> Void)?
+    @ObservationIgnored var onCoherenceResult: ((Bool, Bool, String) -> Void)?
+
     init(name: String, clipboardEnabled: Bool) {
         self.name = name
         self.clipboardEnabled = clipboardEnabled
@@ -132,8 +137,47 @@ final class AgentModel {
         e.dragFiles = { [weak self] seq, items, total in
             Task { @MainActor in self?.onDragFiles?(seq, items, total) }
         }
+        e.windowsUpdate = { [weak self] _, windows in
+            Task { @MainActor in self?.onWindowsUpdate?(windows) }
+        }
+        e.windowIcon = { [weak self] id, png in
+            Task { @MainActor in self?.onWindowIcon?(id, png) }
+        }
+        e.coherenceResult = { [weak self] ok, enabled, message in
+            Task { @MainActor in self?.onCoherenceResult?(ok, enabled, message) }
+        }
         return e
     }
+
+    // MARK: Mode Cohérence
+
+    /// Envoie une commande de Cohérence à l'agent ; `false` si l'agent n'est pas joignable.
+    @discardableResult
+    private func coherenceCommand(_ body: (AgentClient) throws -> Void) -> Bool {
+        guard isConnected, let client else { return false }
+        do {
+            try body(client)
+            return true
+        } catch {
+            errorMessage = message(for: error)
+            return false
+        }
+    }
+
+    @discardableResult
+    func setCoherence(enabled: Bool, workArea: WinRect?, restore: PixelSize?) -> Bool {
+        coherenceCommand {
+            try $0.setCoherence(
+                enabled: enabled, workArea: workArea, leaseMs: CoherenceFlow.leaseMs,
+                restore: restore)
+        }
+    }
+    func windowActivate(_ id: UInt64) { coherenceCommand { try $0.windowActivate(id) } }
+    func windowClose(_ id: UInt64) { coherenceCommand { try $0.windowClose(id) } }
+    func windowMinimize(_ id: UInt64) { coherenceCommand { try $0.windowMinimize(id) } }
+    func windowRestore(_ id: UInt64) { coherenceCommand { try $0.windowRestore(id) } }
+    func listWindows() { coherenceCommand { try $0.listWindows() } }
+    func startMenu() { coherenceCommand { try $0.startMenu() } }
 
     /// Windows → Mac : annonce des fichiers copiés dans Windows. Éléments paresseux sur le
     /// presse-papiers du Mac ; copie anticipée en arrière-plan si le volume est modeste.

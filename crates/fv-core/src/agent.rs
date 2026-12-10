@@ -20,7 +20,8 @@ use fv_config::VmBundle;
 use tracing::{debug, info, warn};
 
 pub use fv_agent_proto::{
-    ExportSource, FileItem, HostMessage as ToGuest, LogLevel as GuestLogLevel,
+    ExportSource, FileItem, HostMessage as ToGuest, LogLevel as GuestLogLevel, Rect, Size,
+    WindowInfo, WindowKind,
 };
 pub use fv_backend::transfer::DropTicket;
 
@@ -155,6 +156,27 @@ pub enum AgentEvent {
     /// Résultat d'un copier-coller de fichiers Mac → Windows.
     ClipboardPutResult {
         id: String,
+        ok: bool,
+        message: String,
+    },
+    /// Liste complète des fenêtres de premier niveau de Windows (mode Cohérence).
+    WindowsUpdate {
+        seq: u64,
+        windows: Vec<WindowInfo>,
+    },
+    /// Icône PNG d'une fenêtre (déjà décodée du base64).
+    WindowIcon {
+        id: u64,
+        png: Vec<u8>,
+    },
+    /// Réponse de l'agent au mode Cohérence (`enabled` : état en vigueur).
+    CoherenceResult {
+        ok: bool,
+        enabled: bool,
+        message: String,
+    },
+    /// Résultat d'un lancement de test (`LaunchApp`).
+    LaunchResult {
         ok: bool,
         message: String,
     },
@@ -298,6 +320,57 @@ impl AgentLink {
     /// Demande à l'agent d'appliquer une mise à l'échelle de l'affichage (100, 125, … 200 %).
     pub fn set_display_scale(&self, percent: u32) -> Result<(), AgentError> {
         self.send(&HostMessage::SetDisplayScale { percent })
+    }
+
+    /// Mode Cohérence : active (ou désactive) le masquage de la barre des tâches et la zone de
+    /// travail. À renvoyer à intervalle régulier tant que le mode dure (bail `lease_ms`, voir
+    /// [`HostMessage::Coherence`]).
+    pub fn set_coherence(
+        &self,
+        enabled: bool,
+        work_area: Option<Rect>,
+        lease_ms: u32,
+        restore_size: Option<Size>,
+    ) -> Result<(), AgentError> {
+        self.send(&HostMessage::Coherence {
+            enabled,
+            work_area,
+            lease_ms,
+            restore_size,
+        })
+    }
+
+    pub fn window_activate(&self, id: u64) -> Result<(), AgentError> {
+        self.send(&HostMessage::WindowActivate { id })
+    }
+
+    pub fn window_close(&self, id: u64) -> Result<(), AgentError> {
+        self.send(&HostMessage::WindowClose { id })
+    }
+
+    pub fn window_minimize(&self, id: u64) -> Result<(), AgentError> {
+        self.send(&HostMessage::WindowMinimize { id })
+    }
+
+    pub fn window_restore(&self, id: u64) -> Result<(), AgentError> {
+        self.send(&HostMessage::WindowRestore { id })
+    }
+
+    /// Demande la liste des fenêtres (réponse : `AgentEvent::WindowsUpdate`).
+    pub fn list_windows(&self) -> Result<(), AgentError> {
+        self.send(&HostMessage::ListWindows)
+    }
+
+    /// Ouvre le menu Démarrer de Windows.
+    pub fn start_menu(&self) -> Result<(), AgentError> {
+        self.send(&HostMessage::StartMenu)
+    }
+
+    /// Test : lance `target` dans la session de l'utilisateur (réponse : `LaunchResult`).
+    pub fn launch_app(&self, target: &str) -> Result<(), AgentError> {
+        self.send(&HostMessage::LaunchApp {
+            target: target.to_string(),
+        })
     }
 
     /// Demande à l'agent son rapport de diagnostic (réponse : `AgentEvent::Diagnostics`).
@@ -956,6 +1029,30 @@ impl Inner {
                     let _ = tx.send((ok, message.clone()));
                 }
                 self.emit(AgentEvent::UpdateResult { ok, message });
+            }
+            GuestMessage::WindowsUpdate { seq, windows } => {
+                self.emit(AgentEvent::WindowsUpdate { seq, windows })
+            }
+            GuestMessage::WindowIcon { id, png_b64 } => {
+                match fv_agent_proto::base64_decode(&png_b64) {
+                    Ok(png) => self.emit(AgentEvent::WindowIcon { id, png }),
+                    Err(e) => warn!("icône de fenêtre {id} ignorée : {e}"),
+                }
+            }
+            GuestMessage::CoherenceResult {
+                ok,
+                enabled,
+                message,
+            } => {
+                info!(ok, enabled, %message, "résultat du mode Cohérence");
+                self.emit(AgentEvent::CoherenceResult {
+                    ok,
+                    enabled,
+                    message,
+                });
+            }
+            GuestMessage::LaunchResult { ok, message } => {
+                self.emit(AgentEvent::LaunchResult { ok, message })
             }
         }
     }
@@ -1727,6 +1824,66 @@ mod tests {
         assert!(matches!(
             recv(&rx),
             AgentEvent::ClipboardPutResult { ok: true, .. }
+        ));
+
+        // Cohérence : commandes de l'hôte, liste des fenêtres, icône et bail.
+        let area = Rect {
+            x: 0,
+            y: 50,
+            width: 2000,
+            height: 1000,
+        };
+        link.set_coherence(true, Some(area), 8000, None).unwrap();
+        assert_eq!(
+            next(&mut reader),
+            HostMessage::Coherence {
+                enabled: true,
+                work_area: Some(area),
+                lease_ms: 8000,
+                restore_size: None
+            }
+        );
+        link.window_activate(9).unwrap();
+        assert_eq!(next(&mut reader), HostMessage::WindowActivate { id: 9 });
+        link.list_windows().unwrap();
+        assert_eq!(next(&mut reader), HostMessage::ListWindows);
+        write_msg(
+            &mut sock,
+            &GuestMessage::WindowsUpdate {
+                seq: 3,
+                windows: vec![],
+            },
+        );
+        assert!(matches!(
+            recv(&rx),
+            AgentEvent::WindowsUpdate { seq: 3, .. }
+        ));
+        write_msg(
+            &mut sock,
+            &GuestMessage::WindowIcon {
+                id: 9,
+                png_b64: fv_agent_proto::base64_encode(b"png"),
+            },
+        );
+        match recv(&rx) {
+            AgentEvent::WindowIcon { id: 9, png } => assert_eq!(png, b"png"),
+            e => panic!("{e:?}"),
+        }
+        write_msg(
+            &mut sock,
+            &GuestMessage::CoherenceResult {
+                ok: true,
+                enabled: true,
+                message: String::new(),
+            },
+        );
+        assert!(matches!(
+            recv(&rx),
+            AgentEvent::CoherenceResult {
+                ok: true,
+                enabled: true,
+                ..
+            }
         ));
         link.close();
     }

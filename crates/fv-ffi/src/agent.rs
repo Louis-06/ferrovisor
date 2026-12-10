@@ -74,6 +74,76 @@ pub trait AgentListener: Send + Sync {
     fn on_drag_files(&self, seq: u64, items: Vec<FileEntry>, total_size: u64);
     /// Résultat d'un copier-coller de fichiers Mac → Windows.
     fn on_clipboard_put_result(&self, id: String, ok: bool, message: String);
+    /// Mode Cohérence : liste complète des fenêtres de premier niveau (dessus d'abord).
+    fn on_windows_update(&self, seq: u64, windows: Vec<WinInfo>);
+    /// Mode Cohérence : icône PNG d'une fenêtre.
+    fn on_window_icon(&self, id: u64, png: Vec<u8>);
+    /// Mode Cohérence : réponse de l'agent (`enabled` : état en vigueur ; `!enabled` après un
+    /// bail expiré signifie que l'agent a tout restauré de lui-même).
+    fn on_coherence_result(&self, ok: bool, enabled: bool, message: String);
+}
+
+/// Rectangle en pixels de l'écran Windows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, uniffi::Record)]
+pub struct PixelRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Nature d'une fenêtre Windows (voir `fv_agent_proto::WindowKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum WinKind {
+    Normal,
+    Popup,
+    Menu,
+    Tooltip,
+    Dialog,
+}
+
+/// Une fenêtre de premier niveau de Windows (mode Cohérence).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WinInfo {
+    pub id: u64,
+    pub pid: u32,
+    pub title: String,
+    pub rect: PixelRect,
+    pub z: u32,
+    pub kind: WinKind,
+    pub owner: u64,
+    pub topmost: bool,
+    pub foreground: bool,
+    pub minimized: bool,
+}
+
+impl From<fv_core::agent::WindowInfo> for WinInfo {
+    fn from(w: fv_core::agent::WindowInfo) -> Self {
+        use fv_core::agent::WindowKind as K;
+        Self {
+            id: w.id,
+            pid: w.pid,
+            title: w.title,
+            rect: PixelRect {
+                x: w.rect.x,
+                y: w.rect.y,
+                width: w.rect.width,
+                height: w.rect.height,
+            },
+            z: w.z,
+            kind: match w.kind {
+                K::Normal => WinKind::Normal,
+                K::Popup => WinKind::Popup,
+                K::Menu => WinKind::Menu,
+                K::Tooltip => WinKind::Tooltip,
+                K::Dialog => WinKind::Dialog,
+            },
+            owner: w.owner,
+            topmost: w.topmost,
+            foreground: w.foreground,
+            minimized: w.minimized,
+        }
+    }
 }
 
 /// Un fichier ou dossier annoncé par l'agent (presse-papiers ou glisser de Windows).
@@ -161,7 +231,17 @@ impl AgentSession {
             AgentEvent::ClipboardPutResult { id, ok, message } => {
                 listener.on_clipboard_put_result(id, ok, message)
             }
+            AgentEvent::WindowsUpdate { seq, windows } => {
+                listener.on_windows_update(seq, windows.into_iter().map(Into::into).collect())
+            }
+            AgentEvent::WindowIcon { id, png } => listener.on_window_icon(id, png),
+            AgentEvent::CoherenceResult {
+                ok,
+                enabled,
+                message,
+            } => listener.on_coherence_result(ok, enabled, message),
             AgentEvent::Pong(_)
+            | AgentEvent::LaunchResult { .. }
             | AgentEvent::UpdateResult { .. }
             | AgentEvent::Log { .. }
             | AgentEvent::Diagnostics(_)
@@ -327,6 +407,59 @@ impl AgentSession {
         self.link.put_clipboard_files(&file_urls).map_err(agent_err)
     }
 
+    /// Mode Cohérence : active (ou désactive) le masquage de la barre des tâches et la zone de
+    /// travail `work_area` (pixels Windows). À renvoyer toutes les 2 s environ tant que le mode
+    /// dure : sans renouvellement pendant `lease_ms`, l'agent restaure tout lui-même, y compris
+    /// `restore_size` (largeur, hauteur) s'il est donné.
+    pub fn set_coherence(
+        &self,
+        enabled: bool,
+        work_area: Option<PixelRect>,
+        lease_ms: u32,
+        restore_width: u32,
+        restore_height: u32,
+    ) -> Result<(), FvError> {
+        let area = work_area.map(|r| fv_core::agent::Rect {
+            x: r.x,
+            y: r.y,
+            width: r.width,
+            height: r.height,
+        });
+        let restore = (restore_width > 0 && restore_height > 0).then_some(fv_core::agent::Size {
+            width: restore_width,
+            height: restore_height,
+        });
+        self.link
+            .set_coherence(enabled, area, lease_ms, restore)
+            .map_err(agent_err)
+    }
+
+    pub fn window_activate(&self, id: u64) -> Result<(), FvError> {
+        self.link.window_activate(id).map_err(agent_err)
+    }
+
+    pub fn window_close(&self, id: u64) -> Result<(), FvError> {
+        self.link.window_close(id).map_err(agent_err)
+    }
+
+    pub fn window_minimize(&self, id: u64) -> Result<(), FvError> {
+        self.link.window_minimize(id).map_err(agent_err)
+    }
+
+    pub fn window_restore(&self, id: u64) -> Result<(), FvError> {
+        self.link.window_restore(id).map_err(agent_err)
+    }
+
+    /// Demande la liste des fenêtres (réponse : `on_windows_update`).
+    pub fn list_windows(&self) -> Result<(), FvError> {
+        self.link.list_windows().map_err(agent_err)
+    }
+
+    /// Ouvre le menu Démarrer de Windows.
+    pub fn start_menu(&self) -> Result<(), FvError> {
+        self.link.start_menu().map_err(agent_err)
+    }
+
     /// Met à jour l'agent invité si son empreinte diffère de l'exécutable embarqué (une seule
     /// tentative par exécutable et par connexion). Bloquant (quelques secondes) : hors du fil
     /// principal.
@@ -427,6 +560,26 @@ mod tests {
         fn on_clipboard_put_result(&self, id: String, ok: bool, _: String) {
             self.0.lock().unwrap().push(format!("put {id} {ok}"));
         }
+        fn on_windows_update(&self, seq: u64, windows: Vec<WinInfo>) {
+            self.0.lock().unwrap().push(format!(
+                "windows {seq} {} {:?} {}",
+                windows.len(),
+                windows.first().map(|w| w.kind),
+                windows.first().map_or(0, |w| w.rect.width)
+            ));
+        }
+        fn on_window_icon(&self, id: u64, png: Vec<u8>) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("icon {id} {}", png.len()));
+        }
+        fn on_coherence_result(&self, ok: bool, enabled: bool, _: String) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("coherence {ok} {enabled}"));
+        }
     }
 
     #[test]
@@ -513,6 +666,41 @@ mod tests {
         }
         assert_eq!(rec.0.lock().unwrap()[3], "files 4 1 1");
         assert_eq!(rec.0.lock().unwrap()[4], "drag 3 0");
+        // Cohérence : commande, liste des fenêtres, icône et réponse traversent l'interface.
+        s.set_coherence(
+            true,
+            Some(PixelRect {
+                x: 0,
+                y: 40,
+                width: 1000,
+                height: 700,
+            }),
+            8000,
+            1280,
+            800,
+        )
+        .unwrap();
+        let n = c.read(&mut buf).unwrap();
+        let line = String::from_utf8_lossy(&buf[..n]).to_string();
+        assert!(line.contains("\"type\":\"coherence\"") && line.contains("\"restore_size\""));
+        s.window_activate(77).unwrap();
+        let n = c.read(&mut buf).unwrap();
+        assert!(String::from_utf8_lossy(&buf[..n]).contains("\"window_activate\""));
+        c.write_all(
+            b"{\"v\":1,\"type\":\"windows_update\",\"seq\":9,\"windows\":[{\"id\":77,\"pid\":1,\"title\":\"t\",\"rect\":{\"x\":1,\"y\":2,\"width\":300,\"height\":200},\"z\":0,\"kind\":\"menu\",\"owner\":0,\"topmost\":false,\"foreground\":true,\"minimized\":false}]}\n\
+{\"v\":1,\"type\":\"window_icon\",\"id\":77,\"png_b64\":\"cG5n\"}\n\
+{\"v\":1,\"type\":\"coherence_result\",\"ok\":true,\"enabled\":true,\"message\":\"\"}\n",
+        )
+        .unwrap();
+        for _ in 0..100 {
+            if rec.0.lock().unwrap().len() >= 8 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(rec.0.lock().unwrap()[5], "windows 9 1 Some(Menu) 300");
+        assert_eq!(rec.0.lock().unwrap()[6], "icon 77 3");
+        assert_eq!(rec.0.lock().unwrap()[7], "coherence true true");
         s.close();
         assert!(matches!(
             s.set_clipboard("y".into()),

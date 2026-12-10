@@ -41,9 +41,12 @@ final class AppModel {
 
     let service = VmService()
     let limits: HostLimits
+    /// Mode Cohérence (fenêtres de Windows sur le bureau du Mac).
+    let coherence = CoherenceController()
 
     init() {
         limits = service.hostLimits()
+        coherence.model = self
     }
 
     func openNewVM() {

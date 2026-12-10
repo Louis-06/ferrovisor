@@ -102,6 +102,11 @@ private final class Forwarder: AgentListener, @unchecked Sendable {
     func onClipboardPutResult(id: String, ok: Bool, message: String) {
         events.clipboardPut(id, ok, message)
     }
+    func onWindowsUpdate(seq: UInt64, windows: [WinInfo]) { events.windowsUpdate(seq, windows) }
+    func onWindowIcon(id: UInt64, png: Data) { events.windowIcon(id, png) }
+    func onCoherenceResult(ok: Bool, enabled: Bool, message: String) {
+        events.coherenceResult(ok, enabled, message)
+    }
 }
 
 /// Rappels des fichiers de Windows vers le Mac (presse-papiers, export, glisser), appelés depuis
@@ -112,6 +117,10 @@ public struct AgentFileEvents: Sendable {
     public var exportResult: @Sendable (String, ExportOutcome) -> Void = { _, _ in }
     public var dragFiles: @Sendable (UInt64, [FileEntry], UInt64) -> Void = { _, _, _ in }
     public var clipboardPut: @Sendable (String, Bool, String) -> Void = { _, _, _ in }
+    /// Mode Cohérence : liste des fenêtres, icône PNG d'une fenêtre, réponse de l'agent.
+    public var windowsUpdate: @Sendable (UInt64, [WinInfo]) -> Void = { _, _ in }
+    public var windowIcon: @Sendable (UInt64, Data) -> Void = { _, _ in }
+    public var coherenceResult: @Sendable (Bool, Bool, String) -> Void = { _, _, _ in }
 
     public init() {}
 }
@@ -145,6 +154,23 @@ public final class AgentClient: Sendable {
     public var info: AgentInfo? { session.agentInfo() }
 
     public func setClipboard(_ text: String) throws { try session.setClipboard(text: text) }
+    /// Active la Cohérence (ou la renouvelle : à renvoyer toutes les 2 s). Voir `CoherenceFlow`.
+    public func setCoherence(
+        enabled: Bool, workArea: WinRect?, leaseMs: UInt32, restore: PixelSize?
+    ) throws {
+        let area = workArea.map {
+            PixelRect(x: Int32($0.x), y: Int32($0.y), width: UInt32($0.width), height: UInt32($0.height))
+        }
+        try session.setCoherence(
+            enabled: enabled, workArea: area, leaseMs: leaseMs,
+            restoreWidth: UInt32(restore?.width ?? 0), restoreHeight: UInt32(restore?.height ?? 0))
+    }
+    public func windowActivate(_ id: UInt64) throws { try session.windowActivate(id: id) }
+    public func windowClose(_ id: UInt64) throws { try session.windowClose(id: id) }
+    public func windowMinimize(_ id: UInt64) throws { try session.windowMinimize(id: id) }
+    public func windowRestore(_ id: UInt64) throws { try session.windowRestore(id: id) }
+    public func listWindows() throws { try session.listWindows() }
+    public func startMenu() throws { try session.startMenu() }
     public func shutdown(reboot: Bool) throws { try session.shutdown(reboot: reboot) }
     public func requestResolution(width: UInt32, height: UInt32) throws {
         try session.requestResolution(width: width, height: height)

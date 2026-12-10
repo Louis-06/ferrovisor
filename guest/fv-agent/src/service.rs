@@ -267,6 +267,14 @@ fn kind(msg: &HostMessage) -> &'static str {
         HostMessage::TestStreamFile { .. } => "test_stream_file",
         HostMessage::UpdateAgentChunk { .. } => "update_agent_chunk",
         HostMessage::UpdateAgentCommit { .. } => "update_agent_commit",
+        HostMessage::Coherence { .. } => "coherence",
+        HostMessage::WindowActivate { .. } => "window_activate",
+        HostMessage::WindowClose { .. } => "window_close",
+        HostMessage::WindowMinimize { .. } => "window_minimize",
+        HostMessage::WindowRestore { .. } => "window_restore",
+        HostMessage::ListWindows => "list_windows",
+        HostMessage::StartMenu => "start_menu",
+        HostMessage::LaunchApp { .. } => "launch_app",
     }
 }
 
@@ -282,7 +290,10 @@ fn handle_host_line(line: &str) {
     // Les morceaux de mise à jour (une quarantaine de lignes) ne sont pas journalisés un à un.
     if !matches!(
         msg,
-        HostMessage::Ping { .. } | HostMessage::Hello { .. } | HostMessage::UpdateAgentChunk { .. }
+        HostMessage::Ping { .. }
+            | HostMessage::Hello { .. }
+            | HostMessage::UpdateAgentChunk { .. }
+            | HostMessage::Coherence { enabled: true, .. }
     ) {
         log("INFO", &format!("hôte → {}", kind(&msg)));
     }

@@ -1,0 +1,124 @@
+# Phase 6a — Mode Cohérence (premier jalon)
+
+Objectif : comme Parallels. Les fenêtres des applications Windows apparaissent directement sur le
+bureau du Mac, chacune dans sa propre fenêtre macOS, sans le fond d'écran ni la barre des tâches
+de Windows. On entre et on sort du mode par le menu Présentation (⌃⌘C) ou un bouton de la fenêtre.
+
+## Principe : correspondance 1:1 des coordonnées
+
+- En Cohérence, le bureau Windows prend **exactement la taille de l'écran principal du Mac** en
+  pixels (points × facteur Retina, cf. phase 2c : SetDesktopSize + plafond de 3840×2400 ; si l'écran
+  dépasse le plafond, échelle Windows et facteur de correspondance à documenter). Le point
+  (x, y) de Windows correspond au point (x / s, y / s) de l'écran du Mac (s = facteur Retina),
+  origine en haut à gauche de l'écran principal (hors barre des menus : voir plus bas).
+- L'hôte crée une **NSWindow sans bordure** par fenêtre Windows de premier niveau visible, placée
+  exactement au rectangle correspondant, et y affiche **la région du framebuffer** (VNC existant)
+  de ce rectangle. La composition de Windows est donc conservée telle quelle (ombres exclues : on
+  utilise DwmGetWindowAttribute(DWMWA_EXTENDED_FRAME_BOUNDS) pour le rectangle visible).
+- Les entrées (souris absolue, molette, clavier) reçues par ces fenêtres sont envoyées à l'invité
+  aux coordonnées globales correspondantes : l'utilisateur interagit avec les vraies barres de titre
+  Windows (déplacer, redimensionner, fermer) ; l'agent signale le nouveau rectangle et l'hôte suit.
+- La barre des menus du Mac (et l'encoche) : la zone haute de l'écran Mac correspondante est
+  exclue du bureau Windows via la zone de travail (SystemParametersInfo SPI_SETWORKAREA) pour que
+  les fenêtres maximisées ne passent pas dessous ; idem pour le Dock si visible (lire
+  NSScreen.visibleFrame et l'envoyer à l'agent).
+
+## Agent invité (assistant de session)
+
+- Suivi des fenêtres : SetWinEventHook (EVENT_OBJECT_SHOW/HIDE/DESTROY/LOCATIONCHANGE/
+  NAMECHANGE, EVENT_SYSTEM_FOREGROUND, MINIMIZESTART/END) + EnumWindows au démarrage. Filtre :
+  visibles, non cloquées (DWMWA_CLOAKED), non minimisées, rectangle non vide, pas la barre des
+  tâches ni le Bureau (Progman/WorkerW/Shell_TrayWnd/Shell_SecondaryTrayWnd), fenêtres
+  propriétaires incluses (menus, boîtes de dialogue, info-bulles, menus contextuels `#32768`,
+  menu Démarrer et Rechercher : ce sont des fenêtres du shell → les inclure pour qu'ils soient
+  utilisables).
+- Message `windows_update { seq, windows: [{ id (HWND), pid, title, rect (DWM), z (ordre, 0 = au
+  dessus), kind: normal|popup|menu|tooltip|dialog, owner, topmost, foreground, minimized }] }`,
+  regroupé (au plus 30 Hz, différentiel ou complet : choisir, complet au début).
+- Icône de l'application (WM_GETICON / GetClassLongPtr / SHGetFileInfo sur l'exe) : message
+  `window_icon { id, png }` (une fois par fenêtre, 64 px), pour le Dock (jalon 6b) et le
+  sélecteur de fenêtres.
+- Commandes hôte → invité : `coherence { enabled, work_area: rect }` (masque la barre des tâches
+  (ABM_SETSTATE autohide + masquage) et règle la zone de travail ; à la sortie tout est restauré,
+  y compris après plantage de l'hôte : état mémorisé et restauré si l'hôte se déconnecte ou au
+  redémarrage de l'assistant), `window_activate { id }` (SetForegroundWindow avec les
+  contournements habituels : AttachThreadInput/AllowSetForegroundWindow ou ALT simulé),
+  `window_close { id }` (WM_CLOSE), `window_minimize/restore`.
+
+## App Mac
+
+- Contrôleur Cohérence : diff des listes → créer / déplacer / redimensionner / ordonner / fermer les
+  NSWindow. Niveau des fenêtres : normal pour `normal`/`dialog`, `.popUpMenu` pour menus et
+  info-bulles. Ordre Z : respecter `z` entre fenêtres Windows ; une fenêtre Windows au premier
+  plan dans Windows → NSWindow orderFront + app active si l'utilisateur vient de cliquer dedans.
+- Clic dans une NSWindow inactive : la rendre clé ET transmettre le clic (acceptsFirstMouse).
+  Activation côté Mac (clic, ⌘Tab, Mission Control) → `window_activate`.
+- Fenêtres transparentes au clic hors de la zone utile (ombres) : non nécessaire si on découpe au
+  rectangle DWM.
+- Rendu : chaque fenêtre dessine sa sous-région du même framebuffer partagé (CALayer.contents avec
+  contentsRect, ou IOSurface partagée) — pas de copie par fenêtre ; rafraîchissement sur les
+  rectangles modifiés VNC qui intersectent.
+- Clavier : les touches vont à l'invité quand une fenêtre Cohérence est clé (même traduction que
+  la fenêtre normale) ; ⌘Q / ⌘Tab / ⌘Espace restent au Mac.
+- Entrée/sortie : bascule ⌃⌘C et menu Présentation ▸ Cohérence ; la fenêtre Ferrovisor normale
+  se cache en Cohérence et revient à la sortie (avec la résolution précédente). Prérequis :
+  agent connecté (sinon menu grisé avec explication).
+- Menu de l'icône du Dock Ferrovisor : liste des fenêtres Windows (titres), « Menu Démarrer »
+  (envoie la touche Windows), « Quitter la Cohérence ».
+- Presse-papiers, glisser-déposer (phases 3–4b) : doivent continuer à marcher depuis/vers les
+  fenêtres Cohérence (les sources/cibles de glisser sont ces NSWindow).
+
+## Hors de ce jalon (6b)
+
+Icône Dock par application Windows, multi-écrans, Mission Control fin, transparence
+réelle des coins arrondis, fenêtres Windows minimisées dans le Dock.
+
+## Critères de fin
+
+- fmt, clippy -D warnings (hôte + aarch64-pc-windows-gnullvm), cargo test, swift test
+  (`--package-path app -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing`),
+  build-guest.sh, build-app.sh (FV_APP_OUT temporaire).
+- Tests purs : filtre des fenêtres, conversion de coordonnées (Retina, zone de travail), diff de
+  listes, ordre Z.
+- Essais réels de l'agent sur **win11-test uniquement** : `fvctl agent win11-test windows` affiche
+  la liste (ouvrir le Bloc-notes et l'Explorateur via des commandes de test de l'agent, pas de
+  frappes à l'aveugle), `coherence on/off` masque/restaure la barre des tâches (captures).
+- La validation dans l'app sera faite par l'utilisateur sur win11.
+
+## Mise en œuvre
+
+### Ce qui est fait
+
+- **Protocole** (`fv-agent-proto`, `fv-core::agent`, `fv-ffi`) : messages de la spec (`windows_update`, `window_icon`, `coherence`, `window_activate/close/minimize/restore`) plus `coherence_result`, et pour les essais `list_windows`, `start_menu`, `launch_app`/`launch_result`. `fvctl agent <vm> windows | coherence on|off [--hold] | window <id> <action> | launch | start-menu`.
+- **Agent** (`guest/fv-agent/src/coherence.rs`, thread `fv-coherence`) : crochets `SetWinEventHook` + sondage de secours (500 ms), liste complète à 30 Hz au plus sans doublon, filtre et classement purs dans `logic.rs` (testés), icônes PNG 64 px, barre des tâches masquée (`SW_HIDE` + masquage automatique, réappliqué chaque seconde), zone de travail (`SPI_SETWORKAREA`).
+- **App** : `CoherenceLogic.swift` (géométrie, différences de listes, ordre Z, déroulement `CoherenceFlow`, raccourcis réservés ; testés), `Coherence.swift` (miroir du framebuffer, fenêtres, entrées, sortie, menu du Dock), `KeyboardForwarder.swift` (clavier extrait de la vue Écran, partagé), menu « Présentation ▸ Cohérence » (⌃⌘C), grisé avec la raison si impossible.
+
+### Choix
+
+- **Bail (lease) plutôt que détection de déconnexion.** Le relais `fv-agent-relay` survit à l'app : l'agent ne voit jamais l'app tomber. L'hôte renvoie donc `coherence { enabled: true }` toutes les 2 s ; sans renouvellement pendant `lease_ms` (8 s ; 3 s minimum côté agent), l'agent restaure seul barre des tâches, zone de travail et résolution (`restore_size`). Un fichier d'état (`%LOCALAPPDATA%\Ferrovisor\coherence.state`), écrit avant toute modification, permet aussi de restaurer au redémarrage de l'assistant (plantage de l'agent, reboot).
+- **Pas de réponse aux battements** : `coherence_result` n'est envoyé qu'à la première activation, à un changement de zone de travail et à la désactivation/perte du bail.
+- **Ordre d'entrée** : redimensionnement à la taille de l'écran du Mac (pixels, plafonnée par `clampedDisplaySize`), attente que le framebuffer l'ait (15 s max), puis `coherence on`. Le facteur utilisé pour les coordonnées est le rapport réel framebuffer/écran (pas le facteur Retina), l'échelle de Windows en est déduite.
+- **Rendu** : un miroir unique lit le framebuffer (double tampon d'IOSurface) ; chaque fenêtre porte une sous-couche montrant l'image entière décalée de −rect (`contentsGravity .resize`), rognée par la fenêtre. Pas de `contentsRect` (orientation ambiguë) ni de copie par fenêtre. La vue Écran cesse de lire pendant ce temps (`VMDisplay.readerSuspended`) : la zone modifiée est « depuis la dernière lecture », deux lecteurs se la voleraient.
+- **Fenêtre Écran masquée par transparence** (alpha 0, sans souris) et non fermée : sa session reste ouverte, et SwiftUI ne déclenche pas `onDisappear`/`closeDisplay`.
+- **Menu Démarrer / Recherche** : `EnumWindows` ne les renvoie pas (fenêtres `Windows.UI.Core.CoreWindow` du shell). L'agent les retrouve via les événements et des sondes `WindowFromPoint` sur l'écran, et réduit leur rectangle (transparent, plein écran) à la partie cliquable par dichotomie (`refine_extent`).
+- `dwmapi.dll` ajoutée à la liste des DLL système de `build-guest.sh` ; `BTreeSet` plutôt que `HashSet` (évite `bcryptprimitives.dll`).
+- Icônes PNG non compressées (blocs « stored »), redimensionnement au plus proche voisin : suffisant à 64 px, sans dépendance.
+
+### Vérifié (VM jetable `win11-test`)
+
+Liste des fenêtres (Bloc-notes, Explorateur, menu Démarrer), `launch`, `window activate`, barre des tâches masquée puis restaurée par `coherence off`, restauration par expiration du bail (résolution 1280×800 → 1024×768 incluse), restauration après plantage de l'assistant (fichier d'état), envoi des icônes. Tests purs : `cargo test` (agent, proto, core, ffi) et `swift test` (géométrie, différences, ordre Z, flux d'entrée).
+
+### Limites connues
+
+- L'interface de l'app (fenêtres, clavier, souris, Dock) n'a pas pu être essayée dans cette session (pas de seconde instance de l'app) : elle compile, sa logique est testée, mais à valider à la main (ci-dessous).
+- Un seul écran (écran principal) ; pas de Mission Control, d'icônes Dock par application, de coins arrondis transparents ni de fenêtres minimisées dans le Dock (6b).
+- Le glisser Windows → Mac depuis une fenêtre de Cohérence n'est pas géré (le dépôt Mac → Windows l'est) ; le presse-papiers (texte et fichiers) est inchangé.
+- La barre des tâches peut réapparaître jusqu'à 1 s (réappliquée chaque seconde). La touche Windows bascule le menu Démarrer : sensible aux doubles envois.
+- Plein écran de la fenêtre Écran : la Cohérence est refusée (quittez le plein écran d'abord). Un changement de configuration des écrans la quitte.
+
+### À valider dans l'app
+
+1. Ouvrir l'Écran d'une VM avec agent connecté, ⌃⌘C : l'écran passe à la résolution du Mac, la fenêtre disparaît, chaque fenêtre Windows apparaît, sans fond d'écran ni barre des tâches.
+2. Souris et clavier dans les fenêtres (⌘Q, ⌘Tab, ⌘Espace restent au Mac), menus contextuels et Démarrer (menu du Dock), premier clic sur une fenêtre inactive.
+3. Presse-papiers texte/fichiers et dépôt de fichiers depuis le Finder.
+4. Sortie par ⌃⌘C, par le Dock, en quittant l'app (⌘Q) et en la tuant (`kill -9`) : barre des tâches, zone de travail et résolution reviennent (par bail, en moins de 10 s, dans le dernier cas).

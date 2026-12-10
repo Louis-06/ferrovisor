@@ -4,6 +4,11 @@ import SwiftUI
 struct FerrovisorApp: App {
     // Pas de @State : le plugin de macros SwiftUI (SwiftUIMacros) est absent des Command Line Tools.
     private let model = AppModel()
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+
+    init() {
+        AppDelegate.model = model
+    }
 
     var body: some Scene {
         WindowGroup("Ferrovisor") {
@@ -17,6 +22,7 @@ struct FerrovisorApp: App {
                     .keyboardShortcut("n")
             }
             MachineCommands(model: model)
+            PresentationCommands(model: model)
         }
 
         WindowGroup("Écran", id: "display", for: String.self) { name in
@@ -80,6 +86,33 @@ struct MachineCommands: Commands {
                 if let n = targetVM { openWindow(id: "snapshots", value: n) }
             }
             .disabled(targetVM == nil)
+        }
+    }
+}
+
+/// Menu « Présentation » : mode Cohérence (⌃⌘C).
+struct PresentationCommands: Commands {
+    let model: AppModel
+    @FocusedValue(\.vmName) private var vmName
+
+    /// VM visée : celle de l'écran actif ; en Cohérence la fenêtre Écran est cachée et ne porte plus
+    /// le focus, on retombe alors sur la VM en Cohérence, puis sur la sélection.
+    private var target: String? { vmName ?? model.coherence.activeVM ?? model.selection }
+
+    private var reason: String? { model.coherence.unavailableReason(for: target) }
+
+    var body: some Commands {
+        CommandMenu("Présentation") {
+            if model.coherence.isActive {
+                Button("Quitter la Cohérence") { model.coherence.exit(nil) }
+                    .keyboardShortcut("c", modifiers: [.control, .command])
+            } else {
+                Button(reason.map { "Cohérence (indisponible : \($0))" } ?? "Cohérence") {
+                    if let n = target { model.coherence.enter(n) }
+                }
+                .keyboardShortcut("c", modifiers: [.control, .command])
+                .disabled(reason != nil)
+            }
         }
     }
 }

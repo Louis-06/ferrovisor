@@ -26,6 +26,12 @@ public final class VMDisplay: @unchecked Sendable {
     /// Mode clavier courant (lu à chaque frappe, thread principal uniquement).
     public nonisolated(unsafe) var keyboardMode: KeyboardMode = .translate
 
+    /// Lecteur des images suspendu (thread principal uniquement) : en mode Cohérence, c'est le
+    /// miroir du framebuffer qui lit les images (la zone modifiée est « depuis la lecture
+    /// précédente » : deux lecteurs se voleraient leurs zones). La vue Écran fait alors une
+    /// copie complète à sa reprise.
+    public nonisolated(unsafe) var readerSuspended = false
+
     private init(session: DisplaySession) {
         self.session = session
         self.handle = session.displayHandle()

@@ -12,6 +12,8 @@
 mod logic;
 
 #[cfg(windows)]
+mod coherence;
+#[cfg(windows)]
 mod diag;
 #[cfg(windows)]
 mod dragdrop;

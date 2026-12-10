@@ -146,6 +146,96 @@ pub enum HostMessage {
         sha256: String,
         size: u64,
     },
+    /// Mode Cohérence (phase 6a) : `enabled` masque la barre des tâches de Windows et règle la
+    /// zone de travail sur `work_area` (pixels de l'écran Windows) ; la liste des fenêtres est
+    /// alors suivie et envoyée (`WindowsUpdate`). **Bail** : l'hôte renvoie ce message à
+    /// intervalle régulier (battement) ; si `lease_ms` (0 : 8 000 ms) s'écoule sans nouveau
+    /// message, l'agent considère l'hôte perdu et restaure tout (barre des tâches, zone de
+    /// travail, et `restore_size` s'il est donné et que la résolution a changé). `enabled: false`
+    /// restaure tout de suite. Réponse : `CoherenceResult` (au premier message d'une série et à
+    /// chaque changement d'état ; pas à chaque battement).
+    Coherence {
+        enabled: bool,
+        #[serde(default)]
+        work_area: Option<Rect>,
+        #[serde(default)]
+        lease_ms: u32,
+        #[serde(default)]
+        restore_size: Option<Size>,
+    },
+    /// Met la fenêtre `id` (HWND annoncé par `WindowsUpdate`) au premier plan.
+    WindowActivate {
+        id: u64,
+    },
+    /// Demande la fermeture de la fenêtre `id` (`WM_CLOSE`).
+    WindowClose {
+        id: u64,
+    },
+    /// Minimise la fenêtre `id`.
+    WindowMinimize {
+        id: u64,
+    },
+    /// Restaure la fenêtre `id` (minimisée ou maximisée).
+    WindowRestore {
+        id: u64,
+    },
+    /// Demande une liste des fenêtres tout de suite (réponse : `WindowsUpdate`), cohérence ou non.
+    ListWindows,
+    /// Ouvre le menu Démarrer (touche Windows).
+    StartMenu,
+    /// Test (débogage, `fvctl agent … launch`) : lance `target` (exécutable, document, URL)
+    /// dans la session de l'utilisateur, par `ShellExecute`. Réponse : `LaunchResult`.
+    LaunchApp {
+        target: String,
+    },
+}
+
+/// Rectangle en pixels de l'écran Windows (origine en haut à gauche).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Taille en pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Size {
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Nature d'une fenêtre de premier niveau (détermine son niveau côté Mac).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowKind {
+    Normal,
+    /// Fenêtre sans barre de titre (menu Démarrer, panneaux, notifications).
+    Popup,
+    /// Menu (`#32768`, menu contextuel, liste déroulante).
+    Menu,
+    Tooltip,
+    Dialog,
+}
+
+/// Une fenêtre de premier niveau de Windows, telle que vue par l'agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowInfo {
+    /// `HWND`.
+    pub id: u64,
+    pub pid: u32,
+    pub title: String,
+    /// Rectangle visible (`DWMWA_EXTENDED_FRAME_BOUNDS`, sans les ombres).
+    pub rect: Rect,
+    /// Ordre Z : 0 = au-dessus de toutes les autres.
+    pub z: u32,
+    pub kind: WindowKind,
+    /// `HWND` de la fenêtre propriétaire (0 : aucune).
+    pub owner: u64,
+    pub topmost: bool,
+    pub foreground: bool,
+    pub minimized: bool,
 }
 
 /// Octet d'indice `i` du fichier de `HostMessage::TestStreamFile` (pseudo-aléatoire, déterministe).
@@ -288,6 +378,30 @@ pub enum GuestMessage {
     /// exécutable est en place et l'agent redémarre dans quelques secondes (un nouveau `Hello`
     /// suivra, avec la nouvelle empreinte).
     UpdateResult {
+        ok: bool,
+        message: String,
+    },
+    /// Liste complète des fenêtres de premier niveau utilisables (mode Cohérence, ou réponse à
+    /// `ListWindows`). `seq` croît à chaque envoi. Envoyée à la demande et à chaque changement
+    /// (regroupés, 30 Hz au plus).
+    WindowsUpdate {
+        seq: u64,
+        windows: Vec<WindowInfo>,
+    },
+    /// Icône d'une fenêtre (PNG 64×64 en base64), une fois par fenêtre.
+    WindowIcon {
+        id: u64,
+        png_b64: String,
+    },
+    /// Réponse à `Coherence` : `enabled` est l'état en vigueur ; `!ok` : l'agent n'a pas pu
+    /// l'établir (rien n'est resté modifié) ou l'a perdu (bail expiré : `enabled: false`).
+    CoherenceResult {
+        ok: bool,
+        enabled: bool,
+        message: String,
+    },
+    /// Réponse à `LaunchApp`.
+    LaunchResult {
         ok: bool,
         message: String,
     },
@@ -568,6 +682,105 @@ mod tests {
                 r"\\10.0.2.4\FerrovisorTransfer\0123456789abcdef\Dossier".into(),
             ],
         });
+    }
+
+    #[test]
+    fn messages_de_la_coherence() {
+        aller_retour(HostMessage::Coherence {
+            enabled: true,
+            work_area: Some(Rect {
+                x: 0,
+                y: 76,
+                width: 3024,
+                height: 1888,
+            }),
+            lease_ms: 8000,
+            restore_size: Some(Size {
+                width: 2560,
+                height: 1600,
+            }),
+        });
+        aller_retour(HostMessage::Coherence {
+            enabled: false,
+            work_area: None,
+            lease_ms: 0,
+            restore_size: None,
+        });
+        aller_retour(HostMessage::WindowActivate { id: 0x1234 });
+        aller_retour(HostMessage::WindowClose { id: 1 });
+        aller_retour(HostMessage::WindowMinimize { id: 2 });
+        aller_retour(HostMessage::WindowRestore { id: 3 });
+        aller_retour(HostMessage::ListWindows);
+        aller_retour(HostMessage::StartMenu);
+        aller_retour(HostMessage::LaunchApp {
+            target: "notepad.exe".into(),
+        });
+        // Format filaire stable et champs optionnels absents tolérés.
+        let line = encode(&HostMessage::WindowActivate { id: 42 }).unwrap();
+        assert_eq!(line, "{\"id\":42,\"type\":\"window_activate\",\"v\":1}\n");
+        let m: HostMessage = decode(r#"{"v":1,"type":"coherence","enabled":true}"#).unwrap();
+        assert_eq!(
+            m,
+            HostMessage::Coherence {
+                enabled: true,
+                work_area: None,
+                lease_ms: 0,
+                restore_size: None
+            }
+        );
+        let w = WindowInfo {
+            id: 0x30a2e,
+            pid: 4242,
+            title: "Sans titre - Bloc-notes".into(),
+            rect: Rect {
+                x: -8,
+                y: 10,
+                width: 800,
+                height: 600,
+            },
+            z: 0,
+            kind: WindowKind::Normal,
+            owner: 0,
+            topmost: false,
+            foreground: true,
+            minimized: false,
+        };
+        aller_retour(GuestMessage::WindowsUpdate {
+            seq: 5,
+            windows: vec![
+                w.clone(),
+                WindowInfo {
+                    kind: WindowKind::Menu,
+                    owner: w.id,
+                    z: 1,
+                    foreground: false,
+                    ..w
+                },
+            ],
+        });
+        aller_retour(GuestMessage::WindowIcon {
+            id: 7,
+            png_b64: base64_encode(b"\x89PNG"),
+        });
+        aller_retour(GuestMessage::CoherenceResult {
+            ok: true,
+            enabled: true,
+            message: String::new(),
+        });
+        aller_retour(GuestMessage::LaunchResult {
+            ok: false,
+            message: "introuvable".into(),
+        });
+        let line = encode(&GuestMessage::WindowsUpdate {
+            seq: 1,
+            windows: vec![],
+        })
+        .unwrap();
+        assert!(line.contains("\"type\":\"windows_update\""));
+        assert_eq!(
+            serde_json::to_string(&WindowKind::Popup).unwrap(),
+            "\"popup\""
+        );
     }
 
     #[test]

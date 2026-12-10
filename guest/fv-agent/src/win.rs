@@ -365,7 +365,7 @@ fn test_then_apply(dm: &DEVMODEW) -> Result<(), i32> {
 ///
 /// Renvoie `(ok, largeur effective, hauteur effective, message)` ; le message détaille la voie
 /// qui a fonctionné, ou les échecs de chacune.
-fn apply_resolution(width: u32, height: u32) -> (bool, u32, u32, String) {
+pub(crate) fn apply_resolution(width: u32, height: u32) -> (bool, u32, u32, String) {
     let Some(cur) = current_mode() else {
         return (false, 0, 0, "mode d'affichage courant illisible".into());
     };
@@ -790,6 +790,18 @@ fn handle_line(line: &str) {
         Ok(HostMessage::DragFinish { seq, dropped }) => crate::dragtarget::finish(seq, dropped),
         Ok(HostMessage::ClipboardPutFiles { id, paths }) => spawn_put_files(id, paths),
         Ok(HostMessage::Diagnose) => spawn_diagnose(),
+        Ok(
+            m @ (HostMessage::Coherence { .. }
+            | HostMessage::WindowActivate { .. }
+            | HostMessage::WindowClose { .. }
+            | HostMessage::WindowMinimize { .. }
+            | HostMessage::WindowRestore { .. }
+            | HostMessage::ListWindows
+            | HostMessage::StartMenu
+            | HostMessage::LaunchApp { .. }),
+        ) => {
+            crate::coherence::handle(&m);
+        }
         Ok(HostMessage::TestStreamFile { name, size }) => {
             crate::export::make_test_stream_file(name, size)
         }
@@ -1117,6 +1129,9 @@ pub fn run() {
     let (tx, rx) = channel();
     let _ = OUTBOX.set(Mutex::new(tx));
     std::thread::spawn(move || writer_thread(rx));
+    // Avant toute connexion à l'hôte : restaure d'abord un état de Cohérence laissé par un
+    // assistant précédent (tué, ou Windows redémarré en Cohérence).
+    crate::coherence::start();
     let (dtx, drx) = channel();
     let _ = DISPLAY_TX.set(Mutex::new(dtx));
     std::thread::spawn(move || display_worker(drx));

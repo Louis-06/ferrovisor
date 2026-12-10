@@ -1,0 +1,1056 @@
+//! Mode Cohérence côté invité (phase 6a) : suivi des fenêtres de premier niveau, masquage de la
+//! barre des tâches, zone de travail, commandes de fenêtre, et restauration garantie.
+//!
+//! Un fil dédié (`fv-coherence`) possède les crochets `SetWinEventHook` (qui exigent une boucle
+//! de messages sur le fil qui les installe) et reçoit les ordres du tube par un canal. Il ne
+//! fait rien tant que l'hôte n'a pas activé la Cohérence, sauf répondre à `ListWindows`.
+//!
+//! **Restauration** : l'état d'avant (barre des tâches, zone de travail, taille d'écran) est
+//! écrit dans `%LOCALAPPDATA%\Ferrovisor\coherence.state` avant toute modification. Il est
+//! restauré (a) à `Coherence { enabled: false }`, (b) si l'hôte ne renouvelle pas son bail
+//! (battement) à temps, y compris la résolution d'avant s'il l'a donnée, (c) au démarrage de
+//! l'assistant s'il reste un fichier d'état (assistant tué, Windows redémarré en Cohérence).
+
+use std::collections::BTreeSet;
+use std::ffi::c_void;
+use std::mem::{size_of, zeroed};
+use std::path::PathBuf;
+use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use fv_agent_proto::{base64_encode, GuestMessage, HostMessage, Rect, Size, WindowInfo};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows_sys::Win32::Graphics::Dwm::{
+    DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+};
+use windows_sys::Win32::Graphics::Gdi::{
+    DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER,
+    BI_RGB, DIB_RGB_COLORS, HGDIOBJ,
+};
+use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows_sys::Win32::System::Threading::{
+    AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
+    PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    keybd_event, KEYEVENTF_KEYUP, VK_LWIN, VK_MENU,
+};
+use windows_sys::Win32::UI::Shell::{
+    SHAppBarMessage, SHGetFileInfoW, ShellExecuteW, ABM_GETSTATE, ABM_GETTASKBARPOS, ABM_SETSTATE,
+    APPBARDATA, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    AllowSetForegroundWindow, BringWindowToTop, DestroyIcon, DispatchMessageW, EnumWindows,
+    FindWindowW, GetAncestor, GetClassLongPtrW, GetClassNameW, GetForegroundWindow, GetIconInfo,
+    GetMessageW, GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, PostMessageW,
+    SendMessageTimeoutW, SetForegroundWindow, SetTimer, ShowWindow, ShowWindowAsync,
+    SystemParametersInfoW, TranslateMessage, WindowFromPoint, GA_ROOT, GCLP_HICON, GWL_EXSTYLE,
+    GWL_STYLE, GW_OWNER, HICON, ICONINFO, ICON_BIG, MSG, SMTO_ABORTIFHUNG, SM_CXSCREEN,
+    SM_CYSCREEN, SPIF_SENDCHANGE, SPI_GETWORKAREA, SPI_SETWORKAREA, SW_HIDE, SW_MINIMIZE,
+    SW_RESTORE, SW_SHOWNA, SW_SHOWNORMAL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE,
+    WM_GETICON, WM_TIMER,
+};
+
+use crate::logic::{
+    build_windows, coherence_taskbar_state, icon_to_png, restore_work_area, Lease, SavedDesktop,
+    TaskbarEdge, TaskbarPos, UpdateGate, WindowFacts,
+};
+use crate::win::{log, send, send_log, wide, Role};
+
+const TICK_MS: u32 = 33;
+/// Revérification (barre des tâches, zone de travail) pendant la Cohérence.
+const ENFORCE_EVERY: Duration = Duration::from_millis(1000);
+/// Énumération de sécurité même sans événement (ordre Z, titres).
+const POLL_EVERY: Duration = Duration::from_millis(500);
+const ASFW_ANY: u32 = u32::MAX;
+const OBJID_WINDOW: i32 = 0;
+const CHILDID_SELF: i32 = 0;
+const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
+const EVENT_SYSTEM_MINIMIZESTART: u32 = 0x0016;
+const EVENT_SYSTEM_MINIMIZEEND: u32 = 0x0017;
+const EVENT_SYSTEM_MOVESIZEEND: u32 = 0x000B;
+const EVENT_OBJECT_DESTROY: u32 = 0x8001;
+const EVENT_OBJECT_NAMECHANGE: u32 = 0x800C;
+const EVENT_OBJECT_CLOAKED: u32 = 0x8017;
+const EVENT_OBJECT_UNCLOAKED: u32 = 0x8018;
+
+/// Un événement de fenêtre est survenu depuis la dernière énumération.
+static DIRTY: AtomicBool = AtomicBool::new(true);
+/// Fenêtres citées par les événements (premier plan, affichage) : candidates aux « fenêtres hors
+/// énumération » (menu Démarrer, Recherche).
+static EVENT_WINDOWS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// Ordre donné au fil de la Cohérence.
+enum Cmd {
+    Coherence {
+        enabled: bool,
+        work_area: Option<Rect>,
+        lease_ms: u32,
+        restore_size: Option<Size>,
+    },
+    Activate(u64),
+    Close(u64),
+    Minimize(u64),
+    Restore(u64),
+    List,
+    StartMenu,
+}
+
+static TX: OnceLock<Mutex<Sender<Cmd>>> = OnceLock::new();
+
+fn push(cmd: Cmd) {
+    if let Some(tx) = TX.get() {
+        let _ = tx.lock().unwrap_or_else(|e| e.into_inner()).send(cmd);
+    }
+}
+
+fn hwnd(id: u64) -> HWND {
+    id as usize as HWND
+}
+
+fn id_of(h: HWND) -> u64 {
+    h as usize as u64
+}
+
+/// Démarre le fil de la Cohérence. À appeler au lancement de l'assistant, avant la connexion au
+/// service : un état laissé par une session précédente est restauré d'abord.
+pub fn start() {
+    let (tx, rx) = channel();
+    let _ = TX.set(Mutex::new(tx));
+    restore_leftover();
+    if let Err(e) = std::thread::Builder::new()
+        .name("fv-coherence".into())
+        .spawn(move || run(rx))
+    {
+        log("ERROR", &format!("fil de la Cohérence impossible : {e}"));
+    }
+}
+
+/// Traite un message de l'hôte relatif à la Cohérence ; `false` s'il n'en relève pas.
+pub fn handle(msg: &HostMessage) -> bool {
+    match msg {
+        HostMessage::Coherence {
+            enabled,
+            work_area,
+            lease_ms,
+            restore_size,
+        } => push(Cmd::Coherence {
+            enabled: *enabled,
+            work_area: *work_area,
+            lease_ms: *lease_ms,
+            restore_size: *restore_size,
+        }),
+        HostMessage::WindowActivate { id } => push(Cmd::Activate(*id)),
+        HostMessage::WindowClose { id } => push(Cmd::Close(*id)),
+        HostMessage::WindowMinimize { id } => push(Cmd::Minimize(*id)),
+        HostMessage::WindowRestore { id } => push(Cmd::Restore(*id)),
+        HostMessage::ListWindows => push(Cmd::List),
+        HostMessage::StartMenu => push(Cmd::StartMenu),
+        HostMessage::LaunchApp { target } => spawn_launch(target.clone()),
+        _ => return false,
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------------------------
+// Lancement de test.
+
+fn spawn_launch(target: String) {
+    log("INFO", &format!("lancement demandé : {target}"));
+    let spawned = std::thread::Builder::new()
+        .name("fv-launch".into())
+        .spawn(move || {
+            // SAFETY: initialisation COM du fil, avant tout ShellExecute.
+            unsafe { CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) };
+            let verb = wide("open");
+            let file = wide(&target);
+            // SAFETY: chaînes terminées par NUL valides pendant l'appel.
+            let r = unsafe {
+                ShellExecuteW(
+                    null_mut(),
+                    verb.as_ptr(),
+                    file.as_ptr(),
+                    null(),
+                    null(),
+                    SW_SHOWNORMAL,
+                )
+            } as usize;
+            let (ok, message) = if r > 32 {
+                (true, format!("{target} lancé"))
+            } else {
+                (false, format!("ShellExecute a échoué (code {r})"))
+            };
+            log(
+                if ok { "INFO" } else { "WARN" },
+                &format!("lancement de {target} : {message}"),
+            );
+            send(GuestMessage::LaunchResult { ok, message });
+        });
+    if let Err(e) = spawned {
+        send(GuestMessage::LaunchResult {
+            ok: false,
+            message: format!("fil de lancement impossible : {e}"),
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fichier d'état et mesures du bureau.
+
+fn state_path() -> Option<PathBuf> {
+    Some(
+        crate::win::log_path_for(Role::Assistant)?
+            .parent()?
+            .join("coherence.state"),
+    )
+}
+
+fn screen_size() -> Size {
+    // SAFETY: lecture de métriques système.
+    unsafe {
+        Size {
+            width: GetSystemMetrics(SM_CXSCREEN).max(0) as u32,
+            height: GetSystemMetrics(SM_CYSCREEN).max(0) as u32,
+        }
+    }
+}
+
+fn rect_of(r: &RECT) -> Rect {
+    Rect {
+        x: r.left,
+        y: r.top,
+        width: (r.right - r.left).max(0) as u32,
+        height: (r.bottom - r.top).max(0) as u32,
+    }
+}
+
+fn work_area_now() -> Option<Rect> {
+    // SAFETY: SPI_GETWORKAREA écrit un RECT.
+    unsafe {
+        let mut r: RECT = zeroed();
+        (SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut r as *mut RECT).cast(), 0) != 0)
+            .then(|| rect_of(&r))
+    }
+}
+
+fn set_work_area(a: Rect) -> bool {
+    let mut r = RECT {
+        left: a.x,
+        top: a.y,
+        right: a.x + a.width as i32,
+        bottom: a.y + a.height as i32,
+    };
+    // SAFETY: SPI_SETWORKAREA lit un RECT ; changement non persistant, diffusé aux fenêtres.
+    unsafe {
+        SystemParametersInfoW(
+            SPI_SETWORKAREA,
+            0,
+            (&mut r as *mut RECT).cast::<c_void>(),
+            SPIF_SENDCHANGE,
+        ) != 0
+    }
+}
+
+fn appbar() -> APPBARDATA {
+    // SAFETY: structure de données brutes, cbSize renseigné.
+    let mut d: APPBARDATA = unsafe { zeroed() };
+    d.cbSize = size_of::<APPBARDATA>() as u32;
+    d
+}
+
+fn taskbar_state() -> u32 {
+    let mut d = appbar();
+    // SAFETY: `d` valide pour la durée de l'appel.
+    unsafe { SHAppBarMessage(ABM_GETSTATE, &mut d) as u32 }
+}
+
+fn set_taskbar_state(state: u32) {
+    let mut d = appbar();
+    d.lParam = state as LPARAM;
+    // SAFETY: `d` valide pour la durée de l'appel.
+    unsafe { SHAppBarMessage(ABM_SETSTATE, &mut d) };
+}
+
+fn taskbar_pos(autohide: bool) -> Option<TaskbarPos> {
+    let mut d = appbar();
+    // SAFETY: `d` valide pour la durée de l'appel.
+    let ok = unsafe { SHAppBarMessage(ABM_GETTASKBARPOS, &mut d) } != 0;
+    ok.then(|| TaskbarPos {
+        edge: match d.uEdge {
+            0 => TaskbarEdge::Left,
+            1 => TaskbarEdge::Top,
+            2 => TaskbarEdge::Right,
+            _ => TaskbarEdge::Bottom,
+        },
+        rect: rect_of(&d.rc),
+        autohide,
+    })
+}
+
+/// Fenêtres de la barre des tâches (principale et secondaires).
+fn taskbar_windows() -> Vec<HWND> {
+    let mut out = Vec::new();
+    for class in ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"] {
+        let c = wide(class);
+        // SAFETY: nom de classe terminé par NUL.
+        let h = unsafe { FindWindowW(c.as_ptr(), null()) };
+        if !h.is_null() {
+            out.push(h);
+        }
+    }
+    out
+}
+
+fn show_taskbar(show: bool) {
+    for h in taskbar_windows() {
+        // SAFETY: fenêtre du shell trouvée à l'instant ; ShowWindow tolère un handle périmé.
+        unsafe { ShowWindow(h, if show { SW_SHOWNA } else { SW_HIDE }) };
+    }
+}
+
+fn taskbar_visible() -> bool {
+    taskbar_windows()
+        .into_iter()
+        // SAFETY: lecture de l'état d'une fenêtre.
+        .any(|h| unsafe { IsWindowVisible(h) } != 0)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Restauration.
+
+/// Remet barre des tâches et zone de travail comme avant ; `with_resolution` : rétablit d'abord
+/// la taille d'écran d'avant (hôte perdu).
+fn restore(saved: &SavedDesktop, with_resolution: bool, why: &str) {
+    log("INFO", &format!("Cohérence : restauration ({why})"));
+    if with_resolution {
+        if let Some(s) = saved.restore_size {
+            let cur = screen_size();
+            if cur != s {
+                let (ok, w, h, m) = crate::win::apply_resolution(s.width, s.height);
+                log(
+                    if ok { "INFO" } else { "WARN" },
+                    &format!(
+                        "résolution d'avant {}×{} : ok={ok} ({w}×{h}) {m}",
+                        s.width, s.height
+                    ),
+                );
+            }
+        }
+    }
+    set_taskbar_state(saved.taskbar_state);
+    show_taskbar(true);
+    // Explorer recalcule la zone de travail après le changement d'état : on pose la nôtre après.
+    std::thread::sleep(Duration::from_millis(300));
+    let autohide = saved.taskbar_state & crate::logic::ABS_AUTOHIDE != 0;
+    let target = restore_work_area(saved, screen_size(), taskbar_pos(autohide));
+    if !set_work_area(target) {
+        log("WARN", "zone de travail non rétablie");
+    }
+    if let Some(p) = state_path() {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+fn restore_leftover() {
+    let Some(p) = state_path() else { return };
+    let Ok(text) = std::fs::read_to_string(&p) else {
+        return;
+    };
+    match SavedDesktop::from_text(&text) {
+        Some(saved) => restore(&saved, true, "état laissé par une session précédente"),
+        None => {
+            log(
+                "WARN",
+                "fichier d'état de la Cohérence illisible : supprimé",
+            );
+            let _ = std::fs::remove_file(&p);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Énumération des fenêtres.
+
+fn class_name(h: HWND) -> String {
+    let mut b = [0u16; 256];
+    // SAFETY: tampon et longueur valides.
+    let n = unsafe { GetClassNameW(h, b.as_mut_ptr(), b.len() as i32) };
+    String::from_utf16_lossy(&b[..n.max(0) as usize])
+}
+
+fn title(h: HWND) -> String {
+    let mut b = [0u16; 256];
+    // SAFETY: tampon et longueur valides.
+    let n = unsafe { GetWindowTextW(h, b.as_mut_ptr(), b.len() as i32) };
+    String::from_utf16_lossy(&b[..n.max(0) as usize])
+}
+
+/// Rectangle visible (sans ombres) : bornes DWM, sinon `GetWindowRect`.
+fn visible_rect(h: HWND) -> Rect {
+    // SAFETY: les deux API écrivent un RECT.
+    unsafe {
+        let mut r: RECT = zeroed();
+        if DwmGetWindowAttribute(
+            h,
+            DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+            (&mut r as *mut RECT).cast(),
+            size_of::<RECT>() as u32,
+        ) == 0
+        {
+            return rect_of(&r);
+        }
+        if GetWindowRect(h, &mut r) != 0 {
+            rect_of(&r)
+        } else {
+            Rect::default()
+        }
+    }
+}
+
+fn facts_of(h: HWND) -> Option<WindowFacts> {
+    // SAFETY: lectures d'attributs de fenêtre sur un handle issu d'EnumWindows (une fenêtre
+    // détruite entre-temps fait simplement échouer l'appel).
+    unsafe {
+        if IsWindowVisible(h) == 0 {
+            return None;
+        }
+        let mut cloaked = 0u32;
+        DwmGetWindowAttribute(
+            h,
+            DWMWA_CLOAKED as u32,
+            (&mut cloaked as *mut u32).cast(),
+            size_of::<u32>() as u32,
+        );
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(h, &mut pid);
+        Some(WindowFacts {
+            id: id_of(h),
+            pid,
+            class: class_name(h),
+            title: title(h),
+            style: GetWindowLongPtrW(h, GWL_STYLE) as u32,
+            ex_style: GetWindowLongPtrW(h, GWL_EXSTYLE) as u32,
+            visible: true,
+            cloaked: cloaked != 0,
+            minimized: IsIconic(h) != 0,
+            rect: visible_rect(h),
+            owner: id_of(GetWindow(h, GW_OWNER)),
+        })
+    }
+}
+
+unsafe extern "system" fn enum_proc(h: HWND, lp: LPARAM) -> i32 {
+    // SAFETY: `lp` est le pointeur du Vec passé par `snapshot`, vivant pendant EnumWindows.
+    let out = unsafe { &mut *(lp as *mut Vec<WindowFacts>) };
+    if let Some(f) = facts_of(h) {
+        out.push(f);
+    }
+    1
+}
+
+/// Fenêtres de premier niveau visibles, du dessus au dessous.
+fn snapshot() -> Vec<WindowFacts> {
+    let mut out: Vec<WindowFacts> = Vec::new();
+    // SAFETY: le rappel ne conserve pas le pointeur ; EnumWindows est synchrone.
+    unsafe {
+        EnumWindows(
+            Some(enum_proc),
+            (&mut out as *mut Vec<WindowFacts>) as LPARAM,
+        )
+    };
+    out
+}
+
+/// Fenêtre de premier niveau sous le point `(x, y)` de l'écran (0 : aucune).
+fn hit_root(x: i32, y: i32) -> u64 {
+    // SAFETY: appels de position sans pointeur autre que la structure passée par valeur.
+    unsafe {
+        let h = WindowFromPoint(POINT { x, y });
+        if h.is_null() {
+            0
+        } else {
+            id_of(GetAncestor(h, GA_ROOT))
+        }
+    }
+}
+
+fn is_toplevel(h: HWND) -> bool {
+    // SAFETY: lecture de la hiérarchie d'une fenêtre éventuellement périmée.
+    unsafe { !h.is_null() && IsWindow(h) != 0 && GetAncestor(h, GA_ROOT) == h }
+}
+
+fn foreground_root() -> u64 {
+    // SAFETY: appels sans pointeur.
+    unsafe {
+        let f = GetForegroundWindow();
+        if f.is_null() {
+            0
+        } else {
+            id_of(GetAncestor(f, GA_ROOT))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Icônes.
+
+fn window_icon(h: HWND) -> Option<HICON> {
+    // SAFETY: messages et lectures de classe avec délai (une fenêtre bloquée ne nous bloque pas).
+    unsafe {
+        let mut r: usize = 0;
+        if SendMessageTimeoutW(
+            h,
+            WM_GETICON,
+            ICON_BIG as usize,
+            0,
+            SMTO_ABORTIFHUNG,
+            50,
+            &mut r,
+        ) != 0
+            && r != 0
+        {
+            return Some(r as HICON);
+        }
+        let c = GetClassLongPtrW(h, GCLP_HICON);
+        (c != 0).then_some(c as HICON)
+    }
+}
+
+/// Icône de l'exécutable du processus de `pid` (propriétaire à détruire).
+fn exe_icon(pid: u32) -> Option<HICON> {
+    // SAFETY: OpenProcess/QueryFullProcessImageNameW/SHGetFileInfoW avec tampons valides.
+    unsafe {
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if p.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; 520];
+        let mut n = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(p, 0, buf.as_mut_ptr(), &mut n) != 0;
+        windows_sys::Win32::Foundation::CloseHandle(p);
+        if !ok {
+            return None;
+        }
+        let mut info: SHFILEINFOW = zeroed();
+        let r = SHGetFileInfoW(
+            buf.as_ptr(),
+            0,
+            &mut info,
+            size_of::<SHFILEINFOW>() as u32,
+            SHGFI_ICON | SHGFI_LARGEICON,
+        );
+        (r != 0 && !info.hIcon.is_null()).then_some(info.hIcon)
+    }
+}
+
+/// PNG d'une icône (pixels BGRA lus par `GetDIBits`, masque 1 bit pour les icônes sans alpha).
+fn icon_png(icon: HICON) -> Option<Vec<u8>> {
+    // SAFETY: GetIconInfo remplit deux bitmaps que l'on libère ; GetDIBits écrit dans des
+    // tampons dimensionnés d'après la taille réelle du bitmap.
+    unsafe {
+        let mut ii: ICONINFO = zeroed();
+        if GetIconInfo(icon, &mut ii) == 0 {
+            return None;
+        }
+        let result = (|| {
+            if ii.hbmColor.is_null() {
+                return None;
+            }
+            let mut bm: BITMAP = zeroed();
+            if GetObjectW(
+                ii.hbmColor as HGDIOBJ,
+                size_of::<BITMAP>() as i32,
+                (&mut bm as *mut BITMAP).cast(),
+            ) == 0
+                || bm.bmWidth <= 0
+                || bm.bmHeight <= 0
+                || bm.bmWidth > 512
+                || bm.bmHeight > 512
+            {
+                return None;
+            }
+            let (w, h) = (bm.bmWidth as u32, bm.bmHeight as u32);
+            let dc = GetDC(null_mut());
+            let mut info: BITMAPINFO = zeroed();
+            info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+            info.bmiHeader.biWidth = w as i32;
+            info.bmiHeader.biHeight = -(h as i32); // de haut en bas
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            info.bmiHeader.biCompression = BI_RGB;
+            let mut bgra = vec![0u8; (w * h * 4) as usize];
+            let got = GetDIBits(
+                dc,
+                ii.hbmColor,
+                0,
+                h,
+                bgra.as_mut_ptr().cast(),
+                &mut info,
+                DIB_RGB_COLORS,
+            );
+            let mut mask: Option<Vec<u8>> = None;
+            if got != 0 && !ii.hbmMask.is_null() {
+                // 1 bit par pixel : GetDIBits écrit aussi une palette de deux entrées, qui
+                // doit avoir sa place derrière l'en-tête.
+                #[repr(C)]
+                struct Info1 {
+                    header: BITMAPINFOHEADER,
+                    palette: [u32; 2],
+                }
+                let mut mi: Info1 = zeroed();
+                mi.header.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+                mi.header.biWidth = w as i32;
+                mi.header.biHeight = -(h as i32);
+                mi.header.biPlanes = 1;
+                mi.header.biBitCount = 1;
+                mi.header.biCompression = BI_RGB;
+                let mut m = vec![0u8; (w as usize).div_ceil(32) * 4 * h as usize];
+                if GetDIBits(
+                    dc,
+                    ii.hbmMask,
+                    0,
+                    h,
+                    m.as_mut_ptr().cast(),
+                    (&mut mi as *mut Info1).cast::<BITMAPINFO>(),
+                    DIB_RGB_COLORS,
+                ) != 0
+                {
+                    mask = Some(m);
+                }
+            }
+            ReleaseDC(null_mut(), dc);
+            if got == 0 {
+                return None;
+            }
+            icon_to_png(&bgra, w, h, mask.as_deref())
+        })();
+        DeleteObject(ii.hbmColor as HGDIOBJ);
+        DeleteObject(ii.hbmMask as HGDIOBJ);
+        result
+    }
+}
+
+fn send_icon_for(h: HWND, pid: u32) {
+    let (icon, owned) = match window_icon(h) {
+        Some(i) => (i, false),
+        None => match exe_icon(pid) {
+            Some(i) => (i, true),
+            None => return,
+        },
+    };
+    let png = icon_png(icon);
+    if owned {
+        // SAFETY: icône créée par SHGetFileInfoW pour nous.
+        unsafe { DestroyIcon(icon) };
+    }
+    if let Some(png) = png {
+        send(GuestMessage::WindowIcon {
+            id: id_of(h),
+            png_b64: base64_encode(&png),
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fil de la Cohérence.
+
+unsafe extern "system" fn on_event(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    hwnd_event: HWND,
+    id_object: i32,
+    id_child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    let system = matches!(
+        event,
+        EVENT_SYSTEM_FOREGROUND
+            | EVENT_SYSTEM_MINIMIZESTART
+            | EVENT_SYSTEM_MINIMIZEEND
+            | EVENT_SYSTEM_MOVESIZEEND
+    );
+    if system || (id_object == OBJID_WINDOW && id_child == CHILDID_SELF) {
+        DIRTY.store(true, Ordering::Release);
+        if !hwnd_event.is_null() {
+            let mut g = EVENT_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+            if g.len() < 64 {
+                g.push(id_of(hwnd_event));
+            }
+        }
+    }
+}
+
+struct Co {
+    start: Instant,
+    enabled: bool,
+    saved: Option<SavedDesktop>,
+    wanted_work: Option<Rect>,
+    lease: Lease,
+    gate: UpdateGate,
+    hooks: Vec<HWINEVENTHOOK>,
+    seq: u64,
+    icons: BTreeSet<u64>,
+    /// Fenêtres de premier niveau absentes de `EnumWindows` mais bien affichées (menu Démarrer…).
+    extras: BTreeSet<u64>,
+    last_enforce: Instant,
+    last_poll: Instant,
+}
+
+impl Co {
+    fn now_ms(&self) -> u64 {
+        self.start.elapsed().as_millis() as u64
+    }
+
+    fn install_hooks(&mut self) {
+        let ranges = [
+            (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+            (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
+            (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
+            (EVENT_OBJECT_DESTROY, EVENT_OBJECT_NAMECHANGE),
+            (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
+        ];
+        for (lo, hi) in ranges {
+            // SAFETY: rappel `extern "system"` de durée de vie statique ; hors processus, sur ce
+            // fil (qui a une boucle de messages).
+            let h = unsafe {
+                SetWinEventHook(
+                    lo,
+                    hi,
+                    null_mut(),
+                    Some(on_event),
+                    0,
+                    0,
+                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                )
+            };
+            if h.is_null() {
+                log("WARN", &format!("SetWinEventHook {lo:#x}-{hi:#x} a échoué"));
+            } else {
+                self.hooks.push(h);
+            }
+        }
+    }
+
+    fn remove_hooks(&mut self) {
+        for h in self.hooks.drain(..) {
+            // SAFETY: crochet installé par ce fil.
+            unsafe { UnhookWinEvent(h) };
+        }
+    }
+
+    fn coherence_result(ok: bool, enabled: bool, message: &str) {
+        send(GuestMessage::CoherenceResult {
+            ok,
+            enabled,
+            message: message.to_string(),
+        });
+    }
+
+    fn enable(&mut self, work: Option<Rect>, lease_ms: u32, restore_size: Option<Size>) {
+        let now = self.now_ms();
+        if !self.enabled {
+            let screen = screen_size();
+            let work = work.unwrap_or(Rect {
+                x: 0,
+                y: 0,
+                width: screen.width,
+                height: screen.height,
+            });
+            let saved = SavedDesktop {
+                taskbar_state: taskbar_state(),
+                work_area: work_area_now().unwrap_or(work),
+                screen: screen_size(),
+                restore_size,
+            };
+            if let Some(p) = state_path() {
+                if let Err(e) = std::fs::write(&p, saved.to_text()) {
+                    // Sans état persistant, la restauration après plantage n'est pas garantie :
+                    // on refuse plutôt que de risquer de laisser Windows sans barre des tâches.
+                    let m = format!("état de restauration non écrit ({e})");
+                    log("ERROR", &m);
+                    Self::coherence_result(false, false, &m);
+                    return;
+                }
+            }
+            log(
+                "INFO",
+                &format!(
+                    "Cohérence activée : barre des tâches {:#x}, zone {:?}, écran {}×{}",
+                    saved.taskbar_state, saved.work_area, saved.screen.width, saved.screen.height
+                ),
+            );
+            self.saved = Some(saved);
+            set_taskbar_state(coherence_taskbar_state(saved.taskbar_state));
+            self.install_hooks();
+            self.gate.reset();
+            self.icons.clear();
+            self.enabled = true;
+            self.wanted_work = Some(work);
+            self.lease.renew(now, lease_ms);
+            self.enforce(true);
+            DIRTY.store(true, Ordering::Release);
+            Self::coherence_result(true, true, "");
+            return;
+        }
+        self.lease.renew(now, lease_ms);
+        if let (Some(s), Some(r)) = (self.saved.as_mut(), restore_size) {
+            s.restore_size = Some(r);
+        }
+        if work.is_some() && work != self.wanted_work {
+            self.wanted_work = work;
+            self.enforce(true);
+            Self::coherence_result(true, true, "zone de travail mise à jour");
+        }
+    }
+
+    /// Barre des tâches masquée et zone de travail voulue ; `force` : sans attendre l'intervalle.
+    fn enforce(&mut self, force: bool) {
+        if !force && self.last_enforce.elapsed() < ENFORCE_EVERY {
+            return;
+        }
+        self.last_enforce = Instant::now();
+        if taskbar_visible() {
+            show_taskbar(false);
+        }
+        if let Some(w) = self.wanted_work {
+            if work_area_now() != Some(w) && !set_work_area(w) {
+                log("WARN", "zone de travail non appliquée");
+            }
+        }
+    }
+
+    fn disable(&mut self, with_resolution: bool, why: &str, notify: bool) {
+        if !self.enabled {
+            return;
+        }
+        self.remove_hooks();
+        self.enabled = false;
+        self.lease.clear();
+        if let Some(saved) = self.saved.take() {
+            restore(&saved, with_resolution, why);
+        }
+        if notify {
+            Self::coherence_result(true, false, why);
+        }
+    }
+
+    /// Liste complète : énumération, plus les fenêtres que `EnumWindows` cache aux processus sans
+    /// UIAccess (bandes supérieures du shell). Elles sont retrouvées par les événements et par
+    /// des sondes de position sur l'écran, et ramenées à leur partie réellement cliquable.
+    fn all_facts(&mut self, foreground: u64) -> Vec<WindowFacts> {
+        let enumerated = snapshot();
+        let known: BTreeSet<u64> = enumerated.iter().map(|f| f.id).collect();
+        let mut candidates: Vec<u64> =
+            std::mem::take(&mut *EVENT_WINDOWS.lock().unwrap_or_else(|e| e.into_inner()));
+        candidates.push(foreground);
+        let screen = screen_size();
+        for fx in [1, 2, 3] {
+            for fy in [1, 2, 3] {
+                let (x, y) = (
+                    (screen.width * fx / 4) as i32,
+                    (screen.height * fy / 4) as i32,
+                );
+                candidates.push(hit_root(x, y));
+            }
+        }
+        for c in candidates {
+            if c != 0 && !known.contains(&c) && is_toplevel(hwnd(c)) {
+                self.extras.insert(c);
+            }
+        }
+        // SAFETY: IsWindow tolère n'importe quel handle.
+        self.extras
+            .retain(|&c| !known.contains(&c) && unsafe { IsWindow(hwnd(c)) } != 0);
+        let mut extra_facts = Vec::new();
+        for &c in &self.extras {
+            let Some(mut f) = facts_of(hwnd(c)) else {
+                continue;
+            };
+            if crate::logic::classify_window(&f).is_none() {
+                continue;
+            }
+            if f.class == "Windows.UI.Core.CoreWindow" {
+                let r = f.rect;
+                let center = (r.x + (r.width / 2) as i32, r.y + (r.height / 2) as i32);
+                // Fenêtre dont le centre n'est pas à elle : fond transparent d'une autre fenêtre
+                // du shell (Recherche derrière Démarrer), rien à montrer.
+                if hit_root(center.0, center.1) != c {
+                    continue;
+                }
+                f.rect = crate::logic::refine_extent(r, |x, y| hit_root(x, y) == c);
+            }
+            extra_facts.push(f);
+        }
+        crate::logic::merge_extras(enumerated, extra_facts, foreground)
+    }
+
+    fn publish(&mut self, force: bool) {
+        let fg = foreground_root();
+        let facts = self.all_facts(fg);
+        let list = build_windows(&facts, fg);
+        if self.gate.should_send(self.now_ms(), &list, force) {
+            self.seq += 1;
+            send(GuestMessage::WindowsUpdate {
+                seq: self.seq,
+                windows: list.clone(),
+            });
+        }
+        // Icônes : une par fenêtre, une nouvelle fenêtre par passage au plus (la recherche d'une
+        // icône peut durer) ; le passage suivant est demandé tant qu'il en reste.
+        let live: BTreeSet<u64> = list.iter().map(|w| w.id).collect();
+        self.icons.retain(|id| live.contains(id));
+        let missing: Vec<&WindowInfo> = list
+            .iter()
+            .filter(|w| !self.icons.contains(&w.id))
+            .collect();
+        if let Some(w) = missing.first() {
+            self.icons.insert(w.id);
+            send_icon_for(hwnd(w.id), w.pid);
+            if missing.len() > 1 {
+                DIRTY.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    fn tick(&mut self) {
+        if self.enabled {
+            if self.lease.expired(self.now_ms()) {
+                send_log(
+                    fv_agent_proto::LogLevel::Warn,
+                    "Cohérence : l'hôte ne renouvelle plus son bail, restauration",
+                );
+                self.disable(true, "hôte perdu (bail expiré)", true);
+                return;
+            }
+            self.enforce(false);
+            let dirty = DIRTY.swap(false, Ordering::AcqRel);
+            if dirty || self.last_poll.elapsed() >= POLL_EVERY {
+                self.last_poll = Instant::now();
+                self.publish(false);
+            }
+        }
+    }
+
+    fn command(&mut self, cmd: Cmd) {
+        match cmd {
+            Cmd::Coherence {
+                enabled: true,
+                work_area,
+                lease_ms,
+                restore_size,
+            } => self.enable(work_area, lease_ms, restore_size),
+            Cmd::Coherence { enabled: false, .. } => {
+                if self.enabled {
+                    self.disable(false, "désactivée par l'hôte", true);
+                } else {
+                    Self::coherence_result(true, false, "");
+                }
+            }
+            Cmd::Activate(id) => activate(hwnd(id)),
+            Cmd::Close(id) => {
+                // SAFETY: PostMessageW tolère un handle périmé.
+                unsafe { PostMessageW(hwnd(id), WM_CLOSE, 0, 0) };
+            }
+            Cmd::Minimize(id) => {
+                // SAFETY: idem.
+                unsafe { ShowWindowAsync(hwnd(id), SW_MINIMIZE) };
+            }
+            Cmd::Restore(id) => {
+                // SAFETY: idem.
+                unsafe { ShowWindowAsync(hwnd(id), SW_RESTORE) };
+            }
+            Cmd::List => self.publish(true),
+            Cmd::StartMenu => tap_key(VK_LWIN),
+        }
+        DIRTY.store(true, Ordering::Release);
+    }
+}
+
+fn tap_key(vk: u16) {
+    // SAFETY: événements clavier synthétiques.
+    unsafe {
+        keybd_event(vk as u8, 0, 0, 0);
+        keybd_event(vk as u8, 0, KEYEVENTF_KEYUP, 0);
+    }
+}
+
+/// Met `h` au premier plan malgré le verrou de premier plan de Windows : autorisation, rattachement
+/// du fil de saisie du premier plan, puis, en dernier recours, un appui sur Alt.
+fn activate(h: HWND) {
+    // SAFETY: appels de gestion de fenêtres sur un handle qui peut être périmé (ils échouent
+    // alors sans effet) ; le rattachement des fils est défait avant de sortir.
+    unsafe {
+        if IsIconic(h) != 0 {
+            ShowWindow(h, SW_RESTORE);
+        }
+        AllowSetForegroundWindow(ASFW_ANY);
+        let fg = GetForegroundWindow();
+        let fg_thread = if fg.is_null() {
+            0
+        } else {
+            GetWindowThreadProcessId(fg, null_mut())
+        };
+        let me = GetCurrentThreadId();
+        let attached =
+            fg_thread != 0 && fg_thread != me && AttachThreadInput(me, fg_thread, 1) != 0;
+        BringWindowToTop(h);
+        let mut ok = SetForegroundWindow(h) != 0;
+        if attached {
+            AttachThreadInput(me, fg_thread, 0);
+        }
+        if !ok {
+            tap_key(VK_MENU);
+            ok = SetForegroundWindow(h) != 0;
+        }
+        if !ok {
+            log(
+                "WARN",
+                &format!("premier plan refusé pour la fenêtre {:#x}", id_of(h)),
+            );
+        }
+    }
+}
+
+fn run(rx: Receiver<Cmd>) {
+    let mut co = Co {
+        start: Instant::now(),
+        enabled: false,
+        saved: None,
+        wanted_work: None,
+        lease: Lease::default(),
+        gate: UpdateGate::default(),
+        hooks: Vec::new(),
+        seq: 0,
+        icons: BTreeSet::new(),
+        extras: BTreeSet::new(),
+        last_enforce: Instant::now(),
+        last_poll: Instant::now(),
+    };
+    // SAFETY: minuterie de fil (sans fenêtre) ; boucle de messages classique, qui sert aussi
+    // aux rappels des crochets d'événements.
+    unsafe {
+        SetTimer(null_mut(), 0, TICK_MS, None);
+        let mut msg: MSG = zeroed();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            if msg.message == WM_TIMER && msg.hwnd.is_null() {
+                loop {
+                    match rx.try_recv() {
+                        Ok(cmd) => co.command(cmd),
+                        Err(TryRecvError::Empty) => break,
+                        Err(TryRecvError::Disconnected) => return,
+                    }
+                }
+                co.tick();
+            } else {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+}
