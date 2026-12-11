@@ -26,7 +26,9 @@ final class DisplayResizeController {
     private let agent: () -> AgentModel?
     private let remember: (ResizePath?) -> Void
     private let onSize: (PixelSize?) -> Void
+    private let virtioOnly: () -> Bool
 
+    /// `virtioOnly` : la VM tourne en 3D (viogpu3d), seul `SetDesktopSize` peut changer la taille.
     /// `agent` : lien courant avec l'agent de la VM ; `remember` : mémorise le chemin qui a
     /// fonctionné (par VM, en mémoire) ; `onSize` : taille courante du framebuffer (`nil` à
     /// la fermeture).
@@ -34,9 +36,11 @@ final class DisplayResizeController {
         remembered: ResizePath?,
         agent: @escaping () -> AgentModel?,
         remember: @escaping (ResizePath?) -> Void,
-        onSize: @escaping (PixelSize?) -> Void
+        onSize: @escaping (PixelSize?) -> Void,
+        virtioOnly: @escaping () -> Bool = { false }
     ) {
-        planner = ResizePlanner(remembered: remembered)
+        planner = ResizePlanner(remembered: virtioOnly() ? nil : remembered, virtioOnly: virtioOnly())
+        self.virtioOnly = virtioOnly
         lastRemembered = remembered
         self.agent = agent
         self.remember = remember
@@ -124,11 +128,12 @@ final class DisplayResizeController {
             lastReported = frame.size
             onSize(frame.size)
         }
+        planner.virtioOnly = virtioOnly()
         let agent = agent()
         pushScale(to: agent)
         if let failures = agent?.resolutionFailures, failures != seenAgentFailures {
             seenAgentFailures = failures
-            planner.agentResolutionResult(ok: false)
+            planner.agentResolutionResult(ok: false, now: now())
         }
         let action = planner.poll(
             now: now(), frame: frame, agentAvailable: agent?.isConnected ?? false)

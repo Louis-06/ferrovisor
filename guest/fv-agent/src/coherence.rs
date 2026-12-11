@@ -515,6 +515,41 @@ fn show_taskbar(show: bool) {
     }
 }
 
+/// Rétablit l'état d'avant (masquage automatique) de la barre des tâches et le **vérifie**.
+///
+/// Après un arrêt de la VM pendant la Cohérence, la restauration de l'état laissé tourne au
+/// lancement de l'assistant, parfois avant que l'Explorateur ait créé `Shell_TrayWnd` :
+/// `ABM_SETSTATE` est alors sans effet, et le masquage automatique de la Cohérence, enregistré
+/// par l'Explorateur (StuckRects3), subsistait à tous les démarrages suivants (barre des tâches
+/// « absente » jusqu'au survol du bord de l'écran ou à l'ouverture du menu Démarrer). On attend
+/// donc la barre (30 s au plus), puis on réessaie jusqu'à ce que `ABM_GETSTATE` confirme.
+fn restore_taskbar_state(state: u32) {
+    let want = state & crate::logic::ABS_AUTOHIDE;
+    for attempt in 0..60 {
+        if !taskbar_windows().is_empty() {
+            set_taskbar_state(state);
+            std::thread::sleep(Duration::from_millis(250));
+            if taskbar_state() & crate::logic::ABS_AUTOHIDE == want {
+                if attempt > 0 {
+                    log(
+                        "INFO",
+                        &format!(
+                            "Cohérence : état de la barre des tâches rétabli (essai {})",
+                            attempt + 1
+                        ),
+                    );
+                }
+                return;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    log(
+        "WARN",
+        "Cohérence : état de la barre des tâches non rétabli (barre absente ou refus d'Explorateur)",
+    );
+}
+
 /// Barre des tâches réellement montrée : fenêtre visible **et** au moins 8 px à l'écran. En
 /// masquage automatique elle reste « visible » (IsWindowVisible) mais hors de l'écran, à un
 /// liseré près : la prendre pour visible la ferait masquer chaque seconde, et chaque masquage
@@ -563,7 +598,7 @@ fn restore(saved: &SavedDesktop, with_resolution: bool, why: &str) {
     }
     show_system_cursors();
     log("INFO", "Cohérence : pointeurs système rechargés");
-    set_taskbar_state(saved.taskbar_state);
+    restore_taskbar_state(saved.taskbar_state);
     show_taskbar(true);
     // Explorer recalcule la zone de travail après le changement d'état : on pose la nôtre après.
     std::thread::sleep(Duration::from_millis(300));

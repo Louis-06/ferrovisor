@@ -29,9 +29,19 @@ public struct FrameState: Equatable, Sendable {
 ///   utilisé directement ensuite, sans attendre 3 s.
 /// - Une taille qui a échoué sur tous les chemins n'est pas redemandée tant que la taille
 ///   voulue ou celle du framebuffer (changement venu de l'invité) ne change pas.
+/// - Mode « virtio seul » (accélération 3D, pilote viogpu3d) : la résolution suit l'EDID que QEMU
+///   publie après `SetDesktopSize`, l'agent n'a aucun moyen d'imposer une taille (pas d'escape
+///   `SET_CUSTOM_RESOLUTION`, `ChangeDisplaySettingsEx` ne connaît que les modes de l'EDID). Le
+///   repli par l'agent est donc coupé (et la mémoire « agent » ignorée), l'attente est plus
+///   longue et une taille restée sans effet est redemandée toutes les `retryAfter` s au lieu
+///   d'être abandonnée.
 public struct ResizePlanner: Sendable {
     public static let debounce: Double = 0.3
     public static let verifyTimeout: Double = 3
+    /// Attente de la réponse de Windows en mode virtio seul (3D : 1,5 à 4 s mesurés).
+    public static let virtioOnlyTimeout: Double = 8
+    /// Délai avant de redemander une taille restée sans effet (mode virtio seul).
+    public static let retryAfter: Double = 10
 
     public enum Action: Equatable, Sendable {
         case sendVirtio(PixelSize)
@@ -52,10 +62,15 @@ public struct ResizePlanner: Sendable {
     private var changedAt: Double = 0
     private var inFlight: InFlight?
     private var rejected: PixelSize?
+    private var rejectedAt: Double = 0
     private var lastCount: UInt64?
 
-    public init(remembered: ResizePath? = nil) {
+    /// Pas de repli par l'agent (voir le mode « virtio seul » ci-dessus).
+    public var virtioOnly: Bool
+
+    public init(remembered: ResizePath? = nil, virtioOnly: Bool = false) {
         self.remembered = remembered
+        self.virtioOnly = virtioOnly
     }
 
     /// Nouvelle taille voulue (déjà arrondie/bornée), à l'instant `now`.
@@ -87,13 +102,14 @@ public struct ResizePlanner: Sendable {
     public var isBusy: Bool { inFlight != nil }
 
     /// Retour de l'agent à `SetResolution` : un refus met fin à l'attente tout de suite.
-    public mutating func agentResolutionResult(ok: Bool) {
+    public mutating func agentResolutionResult(ok: Bool, now: Double = 0) {
         guard let f = inFlight, f.path == .agent, !ok else { return }
-        fail(f)
+        fail(f, now: now)
     }
 
     /// À appeler périodiquement. Renvoie l'envoi à effectuer, s'il y en a un.
     public mutating func poll(now: Double, frame: FrameState, agentAvailable: Bool) -> Action? {
+        let agentAvailable = agentAvailable && !virtioOnly
         let guestChanged = lastCount.map { $0 != frame.resizeCount } ?? false
         lastCount = frame.resizeCount
 
@@ -103,13 +119,13 @@ public struct ResizePlanner: Sendable {
                 remembered = f.path
                 inFlight = nil
                 rejected = nil
-            } else if now - f.sentAt >= Self.verifyTimeout {
+            } else if now - f.sentAt >= (virtioOnly ? Self.virtioOnlyTimeout : Self.verifyTimeout) {
                 if f.path == .virtio && agentAvailable {
                     inFlight = InFlight(
                         path: .agent, target: f.target, sentAt: now, startCount: f.startCount)
                     return .sendAgent(f.target)
                 }
-                fail(f)
+                fail(f, now: now)
                 return nil
             } else {
                 return nil
@@ -120,6 +136,9 @@ public struct ResizePlanner: Sendable {
             rejected = nil
         }
 
+        if virtioOnly, rejected != nil, now - rejectedAt >= Self.retryAfter {
+            rejected = nil
+        }
         guard let target = desired, target != frame.size, target != rejected,
             now - changedAt >= Self.debounce
         else { return nil }
@@ -133,9 +152,10 @@ public struct ResizePlanner: Sendable {
         return .sendVirtio(target)
     }
 
-    private mutating func fail(_ f: InFlight) {
+    private mutating func fail(_ f: InFlight, now: Double) {
         inFlight = nil
         rejected = f.target
+        rejectedAt = now
         // L'agent n'a pas fonctionné : on réessaiera d'abord par virtio la prochaine fois.
         if f.path == .agent { remembered = nil }
     }

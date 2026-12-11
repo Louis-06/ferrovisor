@@ -254,7 +254,10 @@ final class AppModel {
             remembered: resizePaths[name],
             agent: { [weak self] in self?.agents[name] },
             remember: { [weak self] in self?.resizePaths[name] = $0 },
-            onSize: { [weak self] in self?.displaySizes[name] = $0 })
+            onSize: { [weak self] in self?.displaySizes[name] = $0 },
+            virtioOnly: { [weak self] in
+                self?.vms.first { $0.name == name }?.displayGpu3d ?? false
+            })
         let m = DisplayModel(name: name, resizer: resizer)
         displayModels[name] = m
         return m

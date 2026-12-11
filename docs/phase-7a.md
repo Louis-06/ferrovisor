@@ -281,8 +281,8 @@ Remarque : `fvctl agent … exec` sans réponse ne l'indique plus que par un dé
   `scripts/lib/qemu-fv-scanout.patch` (scanout VNC).
 - Le patch de scanout recopie désormais le blob toutes les 33 ms (`FV_REFRESH_MS`, comparaison
   `memcmp`, rien n'est envoyé si l'image est identique) : la copie faite au seul `SET_SCANOUT_BLOB`
-  précédait la fin du rendu GPU, la barre des tâches restait absente de l'image VNC tant qu'on
-  n'ouvrait pas le menu Démarrer.
+  précédait la fin du rendu GPU. (Ce n'était **pas** la cause de la « barre des tâches absente » :
+  voir « Barre des tâches absente » plus bas.)
 - Le backend trouve le QEMU 3D seul : `~/.ferrovisor/qemu-3d-next/bin/qemu-system-aarch64-d3d`, puis
   `~/Library/Application Support/Ferrovisor/qemu-3d-next/…`, puis `Contents/Resources/qemu-3d/…` dans
   l'app. Plus de variable obligatoire : Neptune et Venus sont toujours activés, `hostmem` vaut la
@@ -316,7 +316,29 @@ Remarque : `fvctl agent … exec` sans réponse ne l'indique plus que par un dé
   (`ChangeDisplaySettingsEx`, 23 modes) fonctionne aussi. Le scanout démarre à 1024×768 puis suit.
 - L'escape `VioGpuEscape` de l'agent faisait 8 octets ; viogpu3d exige 108 octets
   (`STATUS_INVALID_BUFFER_SIZE`) : corrigé (diagnostic « pilote trop ancien » supprimé).
-- Cohérence et mise à l'échelle (`scale`) en 3D : non testées spécifiquement, à valider dans l'app.
+- Cohérence et mise à l'échelle (`scale`) en 3D : validées par `SetDesktopSize` (voir ci-dessous).
+
+#### Résolution qui ne suivait pas la fenêtre (1440×900 figé) : cause et correctif
+
+Constat sur win11-test (app ouverte) : Windows restait à 1440×900 alors que la fenêtre demandait
+3024×1794 (Retina). Le chemin VNC `SetDesktopSize` n'était pas en cause : `egl-headless` annonce bien
+ExtendedDesktopSize et, mesuré avec `vnc_resize`/`vnc_watch` (exemples `fv-display`) sur le QEMU 3D,
+Windows suit en 1,5 à 3,5 s : 2760×1688, 3024×1794 (fenêtre), 3024×1964 (Cohérence), 3840×2160,
+1920×1080. Au démarrage, l'app envoie la taille dès l'attache (QEMU publie l'EDID, Windows démarre
+directement en 3024×1794 : 3840×2160 → 1024×768 à 11,5 s → 3024×1794 à 12,8 s, échelle 200 %, DPI 192).
+
+Cause : `ResizePlanner` mémorise **par VM, en mémoire de l'app** le chemin qui a fonctionné. Une VM
+d'abord utilisée en 2D laisse `agent` en mémoire (escape viogpudo) ; en 3D le planificateur
+passait directement par l'agent, qui échoue forcément (viogpu3d n'a pas d'escape
+`SET_CUSTOM_RESOLUTION` : 0xC0000206 ; `ChangeDisplaySettingsEx` ne connaît que les modes de
+l'EDID, `DISP_CHANGE_BADMODE`/« mode non listé »). La taille était alors marquée refusée et jamais
+redemandée tant que l'invité ne changeait pas de taille de lui-même. L'échelle 200 % tentée à 1440×900
+n'était accordée qu'à 150 % (réappliquée ensuite par l'agent au changement de mode).
+
+Correctif : mode **« virtio seul »** du planificateur (`virtioOnly`, déduit de `displayGpu3d` de la VM) :
+mémoire « agent » ignorée, aucun repli par l'agent, attente de 8 s (au lieu de 3 s), et une taille sans
+effet est **redemandée toutes les 10 s** au lieu d'être abandonnée. Tests unitaires ajoutés
+(`ResizePlannerTests`). Mode 2D inchangé.
 
 ### Entrées et performances (win11-test, 1440×900, M5)
 
@@ -326,6 +348,32 @@ Remarque : `fvctl agent … exec` sans réponse ne l'indique plus que par un dé
   déplacement -> image 4 ms en moyenne (8 max) ; QEMU ~34 % CPU, 1,1 Gio RSS. Le goulot attendu est la
   copie CPU du blob (`memcpy` + `memcmp` à 33 ms) puis l'encodage VNC. **Piste** : partager la texture
   Metal par IOSurface avec la fenêtre Écran de l'app (zéro copie, 60 images/s), sans passer par VNC.
+
+### Barre des tâches absente : masquage automatique laissé par la Cohérence
+
+Diagnostic (VM win11-test en 3D, QEMU 3D inchangé) : une capture **faite dans Windows**
+(`CopyFromScreen` lancé dans la session, composition de DWM) n'avait pas non plus la barre ; `Shell_TrayWnd`
+était à `0,1792,3024,1888` (écran de 1794 px de haut) : la barre était en **masquage automatique**
+(`SHAppBarMessage(ABM_GETSTATE) = 1`, `StuckRects3` octet 8 = 3), elle ne s'affiche qu'au survol du bord ou à l'ouverture du
+menu Démarrer. Ce n'était donc ni des rectangles sales, ni un autre plan/blob (le scanout, MPO et
+`OverlayTestMode` n'ont pas été touchés ; recopie toutes les 33 ms inchangée). Après `ABM_SETSTATE` = 0, la
+barre est visible (`docs/phase-7a-3d-retina-barre.png`).
+
+Origine : la Cohérence active le masquage automatique et l'Explorateur l'enregistre. Si la VM
+s'arrête pendant la Cohérence (arrêt forcé, hôte perdu), la restauration « état laissé par une session
+précédente » s'exécute au lancement de l'assistant, parfois **avant** que l'Explorateur ait créé la barre :
+`ABM_SETSTATE` est sans effet, l'état reste « masquage automatique » (reproduit : Cohérence, arrêt forcé,
+redémarrage → état 1). La Cohérence suivante enregistrait ensuite cet état pollué comme « état d'avant ».
+Correctif (`guest/fv-agent/src/coherence.rs`, `restore_taskbar_state`) : attendre `Shell_TrayWnd` (30 s au
+plus), poser l'état puis le vérifier par `ABM_GETSTATE`, réessayer. Vérifié : restauration avec le nouvel
+agent (barre visible). Le chemin « attente de la barre » n'a pas été observé en conditions réelles
+(l'Explorateur était déjà là). Une VM déjà polluée doit être corrigée une fois (Paramètres > Personnalisation >
+Barre des tâches > Comportements > masquer automatiquement, décoché).
+
+Piège de test : l'app ouverte **rétrograde** l'agent invité à son agent embarqué à chaque connexion
+(empreinte différente) ; pour essayer un nouvel agent il faut reconstruire l'app ou agir juste après `agent update`.
+Un démarrage après deux arrêts forcés a aussi laissé « Display output is not active » pendant 6 min
+(invité sans scanout, agent absent) ; un nouvel arrêt forcé puis démarrage a résolu.
 
 ### Risques connus
 
@@ -342,7 +390,7 @@ Remarque : `fvctl agent … exec` sans réponse ne l'indique plus que par un dé
    avec filigrane « Mode test ».
 3. Fenêtre Écran en 3D : redimensionnement, Retina, clavier/souris, barre des tâches visible sans
    ouvrir le menu Démarrer, fluidité.
-4. Cohérence et échelle en 3D (non testés).
+4. Cohérence et échelle en 3D : SetDesktopSize 3024×1964 validé hors app ; à confirmer dans l'app (échelle 200 %, plein écran).
 5. Désactivation : l'app désinstalle le pilote, arrête Windows, repasse en 2D ; le démarrage suivant
    affiche le bureau 2D sans erreur 43.
 6. Vulkan/D3D11 depuis l'app (`C:\fvprobe\vk_probe.exe`, `d3d11_probe.exe` sur win11-test).

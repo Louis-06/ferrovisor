@@ -116,4 +116,34 @@ import Testing
         p.clearWanted()
         #expect(p.poll(now: 5, frame: frame(b, 0), agentAvailable: true) == nil)
     }
+
+    // MARK: mode virtio seul (3D)
+
+    @Test func virtioSeulIgnoreLaMemoireAgent() {
+        var p = ResizePlanner(remembered: .agent, virtioOnly: true)
+        p.want(a, now: 0)
+        #expect(p.poll(now: 1, frame: frame(b, 0), agentAvailable: true) == .sendVirtio(a))
+    }
+
+    @Test func virtioSeulPasDeRepliAgentEtRedemande() {
+        var p = ResizePlanner(virtioOnly: true)
+        p.want(a, now: 0)
+        #expect(p.poll(now: 1, frame: frame(b, 0), agentAvailable: true) == .sendVirtio(a))
+        // Toujours en attente à 7 s ; à 9 s (8 s écoulées) : échec, jamais d'envoi à l'agent.
+        #expect(p.poll(now: 8.9, frame: frame(b, 0), agentAvailable: true) == nil)
+        #expect(p.isBusy)
+        #expect(p.poll(now: 9.1, frame: frame(b, 0), agentAvailable: true) == nil)
+        #expect(!p.isBusy)
+        // Refusée un temps, puis redemandée par virtio après `retryAfter`.
+        #expect(p.poll(now: 15, frame: frame(b, 0), agentAvailable: true) == nil)
+        #expect(p.poll(now: 19.2, frame: frame(b, 0), agentAvailable: true) == .sendVirtio(a))
+    }
+
+    @Test func virtioSeulSuccesLentAccepte() {
+        var p = ResizePlanner(virtioOnly: true)
+        p.want(a, now: 0)
+        #expect(p.poll(now: 1, frame: frame(b, 0), agentAvailable: true) == .sendVirtio(a))
+        #expect(p.poll(now: 6, frame: frame(a, 1), agentAvailable: true) == nil)
+        #expect(p.remembered == .virtio)
+    }
 }
