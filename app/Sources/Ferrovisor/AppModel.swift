@@ -170,6 +170,62 @@ final class AppModel {
         agents[name]?.shutdown(reboot: true)
     }
 
+    // MARK: Accélération 3D (expérimental)
+
+    /// Pourquoi la 3D est indisponible (QEMU 3D absent), `nil` si possible.
+    var gpu3dUnavailableReason: String? { service.gpu3dUnavailableReason() }
+
+    /// Message de la dernière opération sur le pilote 3D, par VM.
+    var gpuDriverMessage: [String: String] = [:]
+
+    /// Active la 3D (VM arrêtée). La désactivation passe par `disableGpu3d` quand le pilote est
+    /// installé dans Windows.
+    func setGpu3d(_ name: String, _ enabled: Bool) async {
+        await run(name, enabled ? "Activation de la 3D…" : "Retour à l'affichage 2D…") {
+            try await service.setDisplayGpu3d(name, enabled)
+        }
+    }
+
+    /// Installe le pilote 3D dans Windows (agent connecté) : certificat, mode test, pilote, puis
+    /// redémarrage de Windows. `testsigning` : l'utilisateur a confirmé l'activation du mode test.
+    func installGpuDriver(_ name: String, testsigning: Bool) async {
+        guard let client = agents[name]?.gpuClient else {
+            errorMessage = "L'agent Ferrovisor n'est pas connecté : démarrez Windows et attendez l'agent."
+            return
+        }
+        gpuDriverMessage[name] = nil
+        await run(name, "Installation du pilote 3D dans Windows… (quelques minutes)") {
+            let r = try await Task.detached { try client.installGpuDriver(testsigning: testsigning) }.value
+            gpuDriverMessage[name] = r.message
+            if !r.ok { errorMessage = "Pilote 3D : \(r.message)" }
+            else if r.rebootRequired { rebootWindows(name) }
+        }
+    }
+
+    /// Désinstalle le pilote 3D (agent connecté), arrête Windows puis repasse la VM en 2D.
+    func disableGpu3d(_ name: String) async {
+        guard let client = agents[name]?.gpuClient else {
+            errorMessage = "Pour revenir au 2D, démarrez la VM, attendez l'agent, puis relancez cette action."
+            return
+        }
+        gpuDriverMessage[name] = nil
+        await run(name, "Désinstallation du pilote 3D… (quelques minutes)") {
+            let r = try await Task.detached { try client.uninstallGpuDriver(testsigning: false) }.value
+            gpuDriverMessage[name] = r.message
+            guard r.ok else {
+                errorMessage = "Pilote 3D : \(r.message)"
+                return
+            }
+            _ = agents[name]?.shutdown(reboot: false)
+            for _ in 0..<60 {
+                try await Task.sleep(for: .seconds(2))
+                await refresh()
+                if vms.first(where: { $0.name == name })?.state == .stopped { break }
+            }
+            try await service.setDisplayGpu3d(name, false)
+        }
+    }
+
     func run(_ name: String, _ label: String, _ work: () async throws -> Void) async {
         pending[name] = label
         defer { pending[name] = nil }

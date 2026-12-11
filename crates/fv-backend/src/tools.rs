@@ -45,7 +45,10 @@ impl ResolvedTools {
             fv_config::GpuMode::Virtio => Ok(&self.qemu),
             fv_config::GpuMode::Virgl => self.qemu_3d.as_deref().ok_or_else(|| {
                 BackendError::MissingTools(
-                    "QEMU 3D (scripts/build-qemu-3d.sh ; FV_QEMU_3D=<chemin de qemu-system-aarch64>)"
+                    "QEMU 3D introuvable : il est nécessaire à l'accélération 3D (expérimental). \
+                     Construisez-le avec scripts/build-qemu-3d.sh (installé dans \
+                     ~/.ferrovisor/qemu-3d-next) ou indiquez son lanceur avec \
+                     FV_QEMU_3D=<chemin de qemu-system-aarch64-d3d> ; sinon repassez la VM en 2D."
                         .into(),
                 )
             }),
@@ -53,11 +56,14 @@ impl ResolvedTools {
     }
 }
 
-/// Emplacements habituels du QEMU 3D, relatifs au dossier personnel.
+/// Emplacements habituels du QEMU 3D unique (Venus + Neptune/DXMT), relatifs au dossier personnel.
+/// Le lanceur `-d3d` pose les variables de DXMT et de MoltenVK avant d'exécuter QEMU.
 const QEMU_3D_HOME_PATHS: [&str; 2] = [
-    ".ferrovisor/qemu-3d/bin/qemu-system-aarch64",
-    "Library/Application Support/Ferrovisor/qemu-3d/bin/qemu-system-aarch64",
+    ".ferrovisor/qemu-3d-next/bin/qemu-system-aarch64-d3d",
+    "Library/Application Support/Ferrovisor/qemu-3d-next/bin/qemu-system-aarch64-d3d",
 ];
+/// Emplacement dans l'app (`Contents/Resources`), relatif au dossier de l'exécutable.
+const QEMU_3D_BUNDLE_PATH: &str = "../Resources/qemu-3d/bin/qemu-system-aarch64-d3d";
 
 impl Tools {
     /// Découvre les outils à partir de l'environnement du processus.
@@ -82,13 +88,22 @@ impl Tools {
             })
             .or_else(|| find_binary("qemu-img", &path_dirs));
         let swtpm = non_empty("FV_SWTPM").or_else(|| find_binary("swtpm", &path_dirs));
-        let qemu_3d = non_empty("FV_QEMU_3D").or_else(|| {
-            let home = non_empty("HOME")?;
-            QEMU_3D_HOME_PATHS
-                .iter()
-                .map(|rel| home.join(rel))
-                .find(|p| is_executable(p))
-        });
+        let qemu_3d = non_empty("FV_QEMU_3D")
+            .or_else(|| {
+                let home = non_empty("HOME")?;
+                QEMU_3D_HOME_PATHS
+                    .iter()
+                    .map(|rel| home.join(rel))
+                    .find(|p| is_executable(p))
+            })
+            .or_else(|| {
+                let exe = non_empty("FV_EXE_DIR").or_else(|| {
+                    std::env::current_exe()
+                        .ok()
+                        .and_then(|p| p.parent().map(Path::to_path_buf))
+                })?;
+                Some(exe.join(QEMU_3D_BUNDLE_PATH)).filter(|p| is_executable(p))
+            });
 
         let mut fw_dirs: Vec<PathBuf> = Vec::new();
         if let Some(d) = non_empty("FV_FIRMWARE_DIR") {
@@ -251,6 +266,19 @@ mod tests {
         assert_eq!(t.swtpm, Some(bin.join("swtpm")));
         assert_eq!(t.firmware_code, Some(fw.join(FIRMWARE_CODE)));
         assert!(t.resolve().is_ok());
+    }
+
+    #[test]
+    fn qemu_3d_dans_le_dossier_personnel() {
+        let d = tempfile::tempdir().unwrap();
+        let q = d.path().join(QEMU_3D_HOME_PATHS[0]);
+        touch_exec(&q);
+        let home: OsString = d.path().into();
+        let env = |k: &str| (k == "HOME").then(|| home.clone());
+        assert_eq!(Tools::discover_with(&env).qemu_3d, Some(q));
+        let none: OsString = d.path().join("vide").into();
+        let env = |k: &str| (k == "HOME" || k == "FV_EXE_DIR").then(|| none.clone());
+        assert_eq!(Tools::discover_with(&env).qemu_3d, None);
     }
 
     #[test]

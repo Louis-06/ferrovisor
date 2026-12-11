@@ -44,6 +44,13 @@ pub enum CoreError {
     AlreadyExists(String),
     #[error("la VM « {0} » est en cours d'exécution ; arrêtez-la d'abord")]
     Running(String),
+    /// Retour au 2D refusé : le pilote 3D est installé dans Windows (erreur 43 sinon).
+    #[error(
+        "le pilote 3D est installé dans Windows de « {0} » : désinstallez-le d'abord \
+         (démarrez la VM en 3D, puis « fvctl agent {0} gpu-driver uninstall » ou le réglage \
+         de l'app), sinon l'affichage échouera (erreur 43)"
+    )]
+    GpuDriverInstalled(String),
     #[error("instantané « {0} » introuvable")]
     SnapshotNotFound(String),
     #[error("un instantané nommé « {0} » existe déjà")]
@@ -449,8 +456,10 @@ impl Manager {
         self.info(bundle)
     }
 
-    /// Choisit la carte graphique de l'invité (persisté ; effet au prochain démarrage). Phase 7a :
-    /// `Virgl` exige le QEMU 3D et le pilote `viogpu3d` dans l'invité.
+    /// Choisit la carte graphique de l'invité (persisté, VM arrêtée ; effet au prochain
+    /// démarrage). `Virgl` (accélération 3D, expérimental) exige le QEMU 3D et le pilote
+    /// `viogpu3d` dans l'invité ; le retour à `Virtio` est refusé tant que Ferrovisor sait ce
+    /// pilote installé (voir [`Manager::set_gpu_driver_installed`]).
     pub fn set_display_gpu(
         &self,
         name: &str,
@@ -459,7 +468,28 @@ impl Manager {
         let bundle = self.existing_bundle(name)?;
         let mut config = bundle.load()?;
         if config.display.gpu != gpu {
+            if !matches!(self.info(bundle.clone())?.state, VmState::Stopped) {
+                return Err(CoreError::Running(name.to_string()));
+            }
+            if gpu == fv_config::GpuMode::Virtio && config.display.gpu_driver_installed {
+                return Err(CoreError::GpuDriverInstalled(name.to_string()));
+            }
             config.display.gpu = gpu;
+            bundle.save(&config)?;
+        }
+        self.info(bundle)
+    }
+
+    /// Mémorise que le pilote 3D est (ou n'est plus) installé dans Windows (persisté).
+    pub fn set_gpu_driver_installed(
+        &self,
+        name: &str,
+        installed: bool,
+    ) -> Result<VmInfo, CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        let mut config = bundle.load()?;
+        if config.display.gpu_driver_installed != installed {
+            config.display.gpu_driver_installed = installed;
             bundle.save(&config)?;
         }
         self.info(bundle)
@@ -825,6 +855,25 @@ mod tests {
             m.set_keyboard_mode("zz", KeyboardMode::Translate),
             Err(CoreError::NotFound(_))
         ));
+    }
+
+    #[test]
+    fn gpu_3d_refuse_le_retour_au_2d_avec_le_pilote() {
+        let d = tempfile::tempdir().unwrap();
+        let m = manager(d.path());
+        m.create(req("g")).unwrap();
+        m.set_display_gpu("g", fv_config::GpuMode::Virgl).unwrap();
+        m.set_gpu_driver_installed("g", true).unwrap();
+        assert!(matches!(
+            m.set_display_gpu("g", fv_config::GpuMode::Virtio),
+            Err(CoreError::GpuDriverInstalled(_))
+        ));
+        m.set_gpu_driver_installed("g", false).unwrap();
+        m.set_display_gpu("g", fv_config::GpuMode::Virtio).unwrap();
+        assert_eq!(
+            m.get("g").unwrap().config.display.gpu,
+            fv_config::GpuMode::Virtio
+        );
     }
 
     #[test]

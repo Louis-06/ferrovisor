@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Phase 7a (suite) : pile hôte Direct3D 11 pour l'accélération 3D de Windows 11 ARM, construite
+# QEMU 3D UNIQUE de Ferrovisor (référence ; scripts/build-qemu-3d.sh y délègue). Phase 7a (suite) : pile hôte Direct3D 11 pour l'accélération 3D de Windows 11 ARM, construite
 # depuis les sources dans un préfixe SÉPARÉ de `build-qemu-3d.sh` :
 #
 #   QEMU 11.1.4 + virglrenderer (utmapp, Venus + Neptune) + DXMT (D3D11 -> Metal) + ANGLE/libepoxy
@@ -123,6 +123,9 @@ fi
 if want virgl; then
     say "virglrenderer utmapp macos-next ($VIRGL_REV) : Venus + Neptune (D3D dlopen : libdxmt-native)"
     git_pin virglrenderer "$VIRGL_URL" "$VIRGL_REV"
+    # Correctifs Venus sous HVF/ANGLE (bit IDLE initial de vkr_ring, interrogation des clôtures sans fil de synchro,
+    # repli vrend sans contexte de synchro) : voir scripts/lib/virgl-venus-hvf.patch. Revenir d'abord à la révision figée.
+    git -C virglrenderer reset -q --hard "$VIRGL_REV" && git -C virglrenderer apply "$ROOT/scripts/lib/virgl-venus-hvf.patch"
     (cd virglrenderer && rm -rf build && CPPFLAGS="-I$PREFIX/include" LDFLAGS="-L$PREFIX/lib" \
         meson setup build --prefix="$PREFIX" --buildtype=release -Dplatforms=egl -Dvenus=true -Dneptune=true -Dtests=false \
         && meson compile -C build && meson install -C build)
@@ -155,6 +158,9 @@ export NPT_D3D11_LIBRARY_PATH="\${NPT_D3D11_LIBRARY_PATH:-\$P/lib/libdxmt-native
 export NPT_DXGI_LIBRARY_PATH="\${NPT_DXGI_LIBRARY_PATH:-\$P/lib/libdxmt-native.dylib}"
 export NPT_D3D12_LIBRARY_PATH="\${NPT_D3D12_LIBRARY_PATH:-\$P/lib/libdxmt-native.dylib}"
 export RENDER_SERVER_EXEC_PATH="\${RENDER_SERVER_EXEC_PATH:-\$P/libexec/virgl_render_server}"
+# Venus : le serveur de rendu charge libMoltenVK.dylib par son nom nu (Homebrew core). Un lanceur /bin/sh perd
+# les variables DYLD_* héritées (SIP) : on les (re)pose ici, après le démarrage du shell.
+export DYLD_FALLBACK_LIBRARY_PATH="\${DYLD_FALLBACK_LIBRARY_PATH:+\$DYLD_FALLBACK_LIBRARY_PATH:}$BREW/lib:/usr/local/lib"
 exec "\$P/bin/qemu-system-aarch64" "\$@"
 EOF
     chmod +x "$PREFIX/bin/qemu-system-aarch64-d3d"

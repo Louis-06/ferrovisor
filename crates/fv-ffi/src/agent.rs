@@ -206,6 +206,43 @@ pub struct DropTicket {
 #[derive(uniffi::Object)]
 pub struct AgentSession {
     link: AgentLink,
+    vm_name: String,
+}
+
+/// État ou compte rendu d'une opération sur le pilote 3D (viogpu3d) de Windows.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct GpuDriverInfo {
+    pub ok: bool,
+    /// Étape en cause en cas d'échec (`fichiers`, `certificat`, `testsigning`, `secureboot`…).
+    pub step: String,
+    pub message: String,
+    /// Windows doit redémarrer pour que le changement prenne effet.
+    pub reboot_required: bool,
+    /// Mode test de Windows actif.
+    pub testsigning: bool,
+    /// Secure Boot actif (`None` : inconnu).
+    pub secure_boot: Option<bool>,
+    pub certificate: bool,
+    /// Pilote 3D présent dans le magasin de pilotes de Windows.
+    pub driver_installed: bool,
+    /// Adaptateur graphique vu par Windows (nom | état | code d'erreur | version).
+    pub adapter: String,
+}
+
+impl From<fv_core::agent::GpuDriverReport> for GpuDriverInfo {
+    fn from(r: fv_core::agent::GpuDriverReport) -> Self {
+        Self {
+            ok: r.ok,
+            step: r.step,
+            message: r.message,
+            reboot_required: r.reboot_required,
+            testsigning: r.status.testsigning,
+            secure_boot: r.status.secure_boot,
+            certificate: r.status.certificate,
+            driver_installed: r.status.published_name.is_some(),
+            adapter: r.status.adapter,
+        }
+    }
 }
 
 #[uniffi::export]
@@ -277,12 +314,13 @@ impl AgentSession {
             AgentEvent::Pong(_)
             | AgentEvent::LaunchResult { .. }
             | AgentEvent::ExecResult { .. }
+            | AgentEvent::GpuDriverResult(_)
             | AgentEvent::UpdateResult { .. }
             | AgentEvent::Log { .. }
             | AgentEvent::Diagnostics(_)
             | AgentEvent::TransferResult { .. } => {}
         })?;
-        Ok(Arc::new(Self { link }))
+        Ok(Arc::new(Self { link, vm_name }))
     }
 
     /// L'agent s'est-il annoncé depuis la dernière connexion ?
@@ -514,9 +552,50 @@ impl AgentSession {
         Ok(AgentUpdateOutcome { updated, message })
     }
 
+    /// Le paquet du pilote 3D est-il disponible (embarqué dans l'app ou `target/guest`) ?
+    pub fn gpu_driver_package_available(&self) -> bool {
+        fv_backend::tools_media::find_gpu_driver_dir().is_some()
+    }
+
+    /// État du pilote 3D dans Windows (lecture seule). Bloquant : hors du fil principal.
+    pub fn gpu_driver_status(&self) -> Result<GpuDriverInfo, FvError> {
+        self.gpu_driver_op(fv_agent_proto::GpuDriverAction::Status, false)
+    }
+
+    /// Installe le pilote 3D dans Windows (envoi du paquet, certificat de test, mode test si
+    /// `testsigning`, `pnputil`). Ne redémarre pas Windows (`reboot_required`). Bloquant (jusqu'à
+    /// plusieurs minutes) : hors du fil principal. À n'appeler qu'après confirmation de l'utilisateur.
+    pub fn install_gpu_driver(&self, testsigning: bool) -> Result<GpuDriverInfo, FvError> {
+        self.gpu_driver_op(fv_agent_proto::GpuDriverAction::Install, testsigning)
+    }
+
+    /// Désinstalle le pilote 3D (retour au pilote 2D) ; `testsigning` désactive aussi le mode test.
+    pub fn uninstall_gpu_driver(&self, testsigning: bool) -> Result<GpuDriverInfo, FvError> {
+        self.gpu_driver_op(fv_agent_proto::GpuDriverAction::Uninstall, testsigning)
+    }
+
     /// Ferme le lien (aussi fait à la libération de l'objet).
     pub fn close(&self) {
         self.link.close();
+    }
+}
+
+impl AgentSession {
+    fn gpu_driver_op(
+        &self,
+        action: fv_agent_proto::GpuDriverAction,
+        testsigning: bool,
+    ) -> Result<GpuDriverInfo, FvError> {
+        use fv_agent_proto::GpuDriverAction;
+        let r = self
+            .link
+            .gpu_driver(action, None, testsigning)
+            .map_err(agent_err)?;
+        if r.ok && action != GpuDriverAction::Status {
+            let _ = Manager::new()
+                .set_gpu_driver_installed(&self.vm_name, action == GpuDriverAction::Install);
+        }
+        Ok(r.into())
     }
 }
 

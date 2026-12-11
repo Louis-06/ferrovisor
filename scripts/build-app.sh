@@ -46,6 +46,15 @@ cp target/release/fv-agent-relay "$APP/Contents/MacOS/fv-agent-relay"
 # généré à l'exécution (~/Library/Application Support/Ferrovisor/AppProxies).
 cp "$(swift build -c release --package-path app --show-bin-path)/FerrovisorAppProxy" "$APP/Contents/Helpers/FerrovisorAppProxy"
 cp target/guest/fv-agent.exe "$APP/Contents/Resources/fv-agent.exe"
+# Paquet du pilote 3D (phase 7a, sans les .pdb) : installé dans Windows par l'agent.
+if [ -d target/guest/viogpu3d-arm64 ]; then
+  mkdir -p "$APP/Contents/Resources/viogpu3d-arm64"
+  for f in target/guest/viogpu3d-arm64/*; do
+    case "$f" in *.pdb) ;; *) cp "$f" "$APP/Contents/Resources/viogpu3d-arm64/" ;; esac
+  done
+else
+  echo "avertissement : target/guest/viogpu3d-arm64 absent, l'app n'embarquera pas le pilote 3D" >&2
+fi
 cp app/Resources/Info.plist "$APP/Contents/Info.plist"
 
 echo "==> Signature ad-hoc"

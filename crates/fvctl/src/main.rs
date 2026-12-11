@@ -59,8 +59,10 @@ enum Command {
     },
     /// Retire l'ISO d'installation et le média unattend (VM arrêtée)
     Eject { name: String },
-    /// Carte graphique de l'invité (phase 7a) : `virtio` (2D, défaut) ou `virgl` (3D, essai :
-    /// QEMU 3D + pilote viogpu3d). Sans argument, affiche le réglage. Effet au prochain démarrage.
+    /// Accélération 3D (expérimental) : `virtio` (2D, défaut) ou `virgl` (3D : QEMU 3D unique,
+    /// Vulkan + Direct3D 11, pilote viogpu3d et mode test de Windows : voir
+    /// `fvctl agent <vm> gpu-driver`). VM arrêtée ; effet au prochain démarrage. Sans argument,
+    /// affiche le réglage.
     Gpu {
         name: String,
         /// `virtio` ou `virgl`
@@ -305,6 +307,22 @@ enum AgentCommand {
         /// Délai maximal en secondes (défaut : 120 ; maximum 1800)
         #[arg(long, default_value_t = 120)]
         timeout: u64,
+    },
+    /// Pilote 3D (viogpu3d, expérimental) dans Windows : `status`, `install` ou `uninstall`.
+    /// `install` envoie le paquet (target/guest/viogpu3d-arm64 ou Resources de l'app), installe le
+    /// certificat de test, active le mode test de Windows (`--testsigning`, nécessaire la première
+    /// fois : Windows n'accepte sinon pas ce pilote) et le pilote ; la VM doit tourner en mode 3D
+    /// (`fvctl gpu <vm> virgl`, QEMU 3D). `uninstall` revient au pilote 2D (`--testsigning` retire
+    /// aussi le mode test). `--reboot` redémarre Windows ensuite.
+    GpuDriver {
+        /// `status`, `install` ou `uninstall`
+        action: String,
+        /// Autorise l'activation (install) ou la désactivation (uninstall) du mode test de Windows
+        #[arg(long)]
+        testsigning: bool,
+        /// Redémarre Windows après une opération réussie
+        #[arg(long)]
+        reboot: bool,
     },
     /// Test : commande sur une fenêtre (`id` de `windows`, décimal ou 0x…) :
     /// activate, close, minimize ou restore
@@ -595,6 +613,7 @@ fn run_agent(
         | AgentCommand::Coherence { .. }
         | AgentCommand::Launch { .. }
         | AgentCommand::Exec { .. }
+        | AgentCommand::GpuDriver { .. }
         | AgentCommand::Window { .. }
         | AgentCommand::StartMenu
         | AgentCommand::Update { .. }
@@ -687,6 +706,56 @@ fn run_agent(
                     json!({ "ok": null }),
                     "Pas de ScaleResult de l'agent dans les 20 s.".to_string(),
                 ),
+            }
+        }
+        AgentCommand::GpuDriver {
+            action,
+            testsigning,
+            reboot,
+        } => {
+            use fv_agent_proto::GpuDriverAction;
+            let act = match action.as_str() {
+                "status" => GpuDriverAction::Status,
+                "install" => GpuDriverAction::Install,
+                "uninstall" => GpuDriverAction::Uninstall,
+                other => {
+                    return report(
+                        false,
+                        json!({ "error": "action inconnue" }),
+                        format!("action inconnue : « {other} » (status, install ou uninstall)"),
+                    )
+                }
+            };
+            match link.gpu_driver(act, None, testsigning) {
+                Ok(r) => {
+                    if r.ok && act != GpuDriverAction::Status {
+                        let _ =
+                            manager.set_gpu_driver_installed(vm, act == GpuDriverAction::Install);
+                    }
+                    let st = &r.status;
+                    let text = format!(
+                        "{}{}\nMode test : {} ; Secure Boot : {} ; certificat : {} ; pilote publié : {} ; adaptateur : {}",
+                        if r.ok { "" } else { "ÉCHEC (étape « " },
+                        if r.ok { r.message.clone() } else { format!("{} ») : {}", r.step, r.message) },
+                        if st.testsigning { "actif" } else { "inactif" },
+                        match st.secure_boot { Some(true) => "actif", Some(false) => "inactif", None => "inconnu" },
+                        if st.certificate { "oui" } else { "non" },
+                        st.published_name.as_deref().unwrap_or("aucun"),
+                        if st.adapter.is_empty() { "?" } else { &st.adapter },
+                    );
+                    let detail = json!({
+                        "ok": r.ok, "step": r.step, "message": r.message,
+                        "reboot_required": r.reboot_required,
+                        "testsigning": st.testsigning, "secure_boot": st.secure_boot,
+                        "certificate": st.certificate, "published_name": st.published_name,
+                        "adapter": st.adapter,
+                    });
+                    if r.ok && reboot && act != GpuDriverAction::Status {
+                        let _ = link.shutdown(true);
+                    }
+                    report(r.ok, detail, text)
+                }
+                Err(e) => report(false, json!({ "error": e.to_string() }), e.to_string()),
             }
         }
         AgentCommand::Update { exe } => {
@@ -1961,6 +2030,14 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                         )));
                     };
                     manager.set_display_gpu(&name, g)?;
+                    if g == fv_core::GpuMode::Virgl
+                        && fv_backend::Tools::discover().qemu_3d.is_none()
+                    {
+                        eprintln!(
+                            "Attention : QEMU 3D introuvable (scripts/build-qemu-3d.sh, ou \
+                             FV_QEMU_3D=<lanceur qemu-system-aarch64-d3d>) : la VM ne démarrera pas en 3D."
+                        );
+                    }
                     g
                 }
             };

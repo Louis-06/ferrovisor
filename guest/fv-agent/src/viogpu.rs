@@ -34,15 +34,21 @@ const VIOGPU_SET_CUSTOM_RESOLUTION: u16 = 2;
 /// Début de l'identifiant matériel d'un virtio-gpu (vendeur Red Hat 1AF4, périphérique 1050).
 const VIRTIO_GPU_DEVICE_ID: &str = r"PCI\VEN_1AF4&DEV_1050";
 
-/// `VIOGPU_ESCAPE` de `viogpum.h` : `#pragma pack(1)`, `Type`, `DataLength`, puis une union de
-/// 4 octets (`ULONG Id` ou `{ USHORT X; USHORT Y }`).
+/// `VIOGPU_ESCAPE` de `viogpum.h` : `#pragma pack(1)`, `Type`, `DataLength`, puis une union dont
+/// seuls les 4 premiers octets servent ici (`ULONG Id` ou `{ USHORT X; USHORT Y }`).
+/// Le pilote 3D (viogpu3d) exige un tampon d'au moins `sizeof(VIOGPU_ESCAPE)` = 108 octets
+/// (union de 104 octets) et refuse sinon `STATUS_INVALID_BUFFER_SIZE` ; viogpudo accepte un tampon
+/// plus grand. Le tampon est donc complété à 108 octets.
 #[repr(C, packed(1))]
 #[derive(Clone, Copy)]
 struct VioGpuEscape {
     kind: u16,
     data_length: u16,
     data: u32,
+    _union_padding: [u8; 100],
 }
+
+const _: () = assert!(size_of::<VioGpuEscape>() == 108);
 
 pub fn from_wide(buf: &[u16]) -> String {
     let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
@@ -85,6 +91,7 @@ impl Adapter {
             kind,
             data_length,
             data,
+            _union_padding: [0; 100],
         };
         // SAFETY: `esc` vit pendant l'appel ; la taille passée est celle de la structure.
         let status = unsafe {

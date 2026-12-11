@@ -276,6 +276,8 @@ fn kind(msg: &HostMessage) -> &'static str {
         HostMessage::StartMenu => "start_menu",
         HostMessage::LaunchApp { .. } => "launch_app",
         HostMessage::Exec { .. } => "exec",
+        HostMessage::GpuDriverFile { .. } => "gpu_driver_file",
+        HostMessage::GpuDriver { .. } => "gpu_driver",
     }
 }
 
@@ -294,6 +296,7 @@ fn handle_host_line(line: &str) {
         HostMessage::Ping { .. }
             | HostMessage::Hello { .. }
             | HostMessage::UpdateAgentChunk { .. }
+            | HostMessage::GpuDriverFile { .. }
             | HostMessage::Coherence { enabled: true, .. }
     ) {
         log("INFO", &format!("hôte → {}", kind(&msg)));
@@ -317,6 +320,7 @@ fn handle_host_line(line: &str) {
                 Action::Diagnose => spawn("fv-diagnose", diagnose_job),
                 Action::Update => crate::update::handle(&msg, send_port),
                 Action::Exec => crate::exec::handle(&msg, send_port),
+                Action::GpuDriver => crate::gpudriver::handle(&msg, send_port),
             }
         }
         if !retry {

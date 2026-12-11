@@ -26,6 +26,8 @@ mod exec;
 #[cfg(windows)]
 mod export;
 #[cfg(windows)]
+mod gpudriver;
+#[cfg(windows)]
 mod io;
 #[cfg(windows)]
 mod service;

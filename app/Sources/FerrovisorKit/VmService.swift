@@ -80,6 +80,17 @@ public final class VmService: Sendable {
         }.value
     }
 
+    /// Active ou coupe l'accélération 3D (expérimental ; VM arrêtée ; persisté). Refusé tant que le
+    /// pilote 3D est installé dans Windows.
+    public func setDisplayGpu3d(_ name: String, _ enabled: Bool) async throws {
+        try await Task.detached { [manager] in
+            try manager.setDisplayGpu3d(name: name, enabled: enabled)
+        }.value
+    }
+
+    /// Pourquoi la 3D est indisponible sur ce Mac (`nil` : QEMU 3D présent).
+    public func gpu3dUnavailableReason() -> String? { manager.gpu3dUnavailableReason() }
+
     public func delete(_ name: String) async throws {
         try await Task.detached { [manager] in try manager.deleteVm(name: name) }.value
     }

@@ -139,6 +139,10 @@ pub struct VmInfo {
     pub display_resize: DisplayResize,
     /// Haute résolution (un pixel invité par pixel physique).
     pub display_retina: bool,
+    /// Accélération 3D (expérimental) activée : QEMU 3D, `virtio-gpu-gl`, pilote viogpu3d.
+    pub display_gpu3d: bool,
+    /// Pilote 3D installé dans Windows d'après Ferrovisor.
+    pub gpu_driver_installed: bool,
     /// Dossier du Mac partagé avec l'invité (Samba), s'il y en a un.
     pub share_folder: Option<String>,
     pub share_read_only: bool,
@@ -176,6 +180,8 @@ impl From<CoreInfo> for VmInfo {
             clipboard_sharing: c.sharing.clipboard,
             display_resize: c.display.resize.into(),
             display_retina: c.display.retina,
+            display_gpu3d: c.display.gpu == fv_core::GpuMode::Virgl,
+            gpu_driver_installed: c.display.gpu_driver_installed,
             share_folder: c
                 .sharing
                 .folder()
@@ -263,7 +269,7 @@ impl From<CoreError> for FvError {
         match e {
             CoreError::NotFound(name) => Self::NotFound { name },
             CoreError::AlreadyExists(name) => Self::AlreadyExists { name },
-            CoreError::Running(_) => Self::Backend { message },
+            CoreError::Running(_) | CoreError::GpuDriverInstalled(_) => Self::Backend { message },
             CoreError::SnapshotNotFound(_) | CoreError::Snapshot(_) => Self::Backend { message },
             CoreError::SnapshotExists(_) | CoreError::InvalidSnapshotName(_) => {
                 Self::InvalidConfig { message }
@@ -405,6 +411,27 @@ impl FvManager {
     pub fn set_display_resize(&self, name: String, mode: DisplayResize) -> Result<(), FvError> {
         self.manager.set_display_resize(&name, mode.into())?;
         Ok(())
+    }
+
+    /// Active ou coupe l'accélération 3D (expérimental ; VM arrêtée ; au prochain démarrage).
+    /// Le retour au 2D est refusé tant que le pilote 3D est installé dans Windows.
+    pub fn set_display_gpu3d(&self, name: String, enabled: bool) -> Result<(), FvError> {
+        let gpu = if enabled {
+            fv_core::GpuMode::Virgl
+        } else {
+            fv_core::GpuMode::Virtio
+        };
+        self.manager.set_display_gpu(&name, gpu)?;
+        Ok(())
+    }
+
+    /// Le QEMU 3D est-il installé ? (`None` : oui ; sinon le message à afficher.)
+    pub fn gpu3d_unavailable_reason(&self) -> Option<String> {
+        fv_backend::Tools::discover().qemu_3d.is_none().then(|| {
+            "QEMU 3D introuvable : construisez-le avec scripts/build-qemu-3d.sh (installé dans \
+             ~/.ferrovisor/qemu-3d-next)."
+                .to_string()
+        })
     }
 
     /// Active ou coupe la haute résolution Retina (persisté).

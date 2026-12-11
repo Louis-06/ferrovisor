@@ -269,3 +269,88 @@ Remarque : `fvctl agent … exec` sans réponse ne l'indique plus que par un dé
 - **Non vérifié** : interaction souris/clavier dans la session 3D (`send-key meta_l` envoyé, menu Démarrer non vu : bureau en mode Cohérence/sans barre ?),
   fenêtre de l'app Ferrovisor elle-même (le protocole est le même VNC que le mode 2D, `FV.app` construite avec `FV_APP_OUT` mais non pilotée),
   arrêt ACPI de `win11-test` parfois > 60 s (`fvctl stop --force` nécessaire une fois).
+
+## Intégration dans l'app
+
+### QEMU 3D unique
+
+- `scripts/build-qemu-3d-d3d.sh` est la **seule** référence (préfixe `~/.ferrovisor/qemu-3d-next`) ;
+  `scripts/build-qemu-3d.sh` n'est plus qu'un alias. Tout est compilé depuis les sources : QEMU 11.1.4
+  + commit Neptune, virglrenderer `macos-next` (Venus + Neptune) **+ `scripts/lib/virgl-venus-hvf.patch`**
+  (correctifs Venus pour HVF : ring initialement inactif, fences non asynchrones), DXMT, et
+  `scripts/lib/qemu-fv-scanout.patch` (scanout VNC).
+- Le patch de scanout recopie désormais le blob toutes les 33 ms (`FV_REFRESH_MS`, comparaison
+  `memcmp`, rien n'est envoyé si l'image est identique) : la copie faite au seul `SET_SCANOUT_BLOB`
+  précédait la fin du rendu GPU, la barre des tâches restait absente de l'image VNC tant qu'on
+  n'ouvrait pas le menu Démarrer.
+- Le backend trouve le QEMU 3D seul : `~/.ferrovisor/qemu-3d-next/bin/qemu-system-aarch64-d3d`, puis
+  `~/Library/Application Support/Ferrovisor/qemu-3d-next/…`, puis `Contents/Resources/qemu-3d/…` dans
+  l'app. Plus de variable obligatoire : Neptune et Venus sont toujours activés, `hostmem` vaut la
+  moitié de la RAM arrondie à la puissance de deux, entre 2 et 4 Gio (1 Gio ne suffit pas à 3840×2400 :
+  `RESOURCE_MAP_BLOB` refusé, écran « Display output is not active »). Débogage seulement :
+  `FV_QEMU_3D`, `FV_3D_HOSTMEM`, `FV_3D_NEPTUNE=0`. Message clair si le QEMU 3D est absent.
+- Venus et D3D11 revalidés sur le QEMU unique (vk_probe : triangle Venus/Apple M5 OK ; d3d11_probe OK).
+
+### Réglage et pilote dans l'app
+
+- Réglages de la VM, section « Accélération 3D (expérimental) » : interrupteur (VM arrêtée), texte
+  d'explication (pilote 3D + mode test de Windows, Secure Boot désactivé), état du pilote, boutons
+  d'installation et de désinstallation (agent connecté). `fvctl gpu` reste.
+- Installation (`fvctl agent <vm> gpu-driver install`, ou l'app après confirmation) : l'hôte envoie le
+  paquet `viogpu3d-arm64` (embarqué dans `Contents/Resources/viogpu3d-arm64` par `build-app.sh`, ou
+  `target/guest/viogpu3d-arm64`) par messages dédiés `GpuDriverFile` / `GpuDriver`, puis l'agent
+  (service) vérifie les SHA-256, refuse si Secure Boot est actif, active `bcdedit testsigning`
+  (seulement si l'utilisateur l'a accepté), ajoute le certificat à Root et TrustedPublisher, sauvegarde
+  le service 2D, `pnputil /add-driver /install`, puis Windows redémarre.
+- Désinstallation (`… uninstall`) : suppression du pilote du magasin, du certificat, restauration du
+  service 2D, retrait du mode test si demandé. L'app enchaîne ensuite l'arrêt de Windows puis le
+  retour à gpu virtio ; `set_display_gpu` refuse le retour au 2D tant que `gpu_driver_installed`
+  (sinon erreur 43 / écran noir). Cycle complet validé sur win11-test : retour à « Red Hat VirtIO GPU
+  DOD controller », puis réinstallation (3D controller, code 0).
+
+### Résolution, Retina, Cohérence
+
+- viogpu3d n'a pas d'escape `SET_CUSTOM_RESOLUTION` : la résolution suit l'EDID. Le chemin VNC
+  `SetDesktopSize` (donc le redimensionnement de la fenêtre Écran et Retina) fonctionne : 1280×800,
+  1920×1080, 2880×1800, 3840×2160 mesurés, Windows suit en 50 à 700 ms. Le repli de l'agent
+  (`ChangeDisplaySettingsEx`, 23 modes) fonctionne aussi. Le scanout démarre à 1024×768 puis suit.
+- L'escape `VioGpuEscape` de l'agent faisait 8 octets ; viogpu3d exige 108 octets
+  (`STATUS_INVALID_BUFFER_SIZE`) : corrigé (diagnostic « pilote trop ancien » supprimé).
+- Cohérence et mise à l'échelle (`scale`) en 3D : non testées spécifiquement, à valider dans l'app.
+
+### Entrées et performances (win11-test, 1440×900, M5)
+
+- Clic sur le bouton Démarrer par VNC : le menu s'ouvre ; Bloc-notes lancé par l'agent, nouvel onglet
+  cliqué, « Bonjour Ferrovisor 3D » saisi par VNC et vérifié sur la capture (`fvctl screenshot`).
+- `vnc_perf` (exemple de `fv-display`, pointeur en cercle) : ~33 images/s au plus, latence
+  déplacement -> image 4 ms en moyenne (8 max) ; QEMU ~34 % CPU, 1,1 Gio RSS. Le goulot attendu est la
+  copie CPU du blob (`memcpy` + `memcmp` à 33 ms) puis l'encodage VNC. **Piste** : partager la texture
+  Metal par IOSurface avec la fenêtre Écran de l'app (zéro copie, 60 images/s), sans passer par VNC.
+
+### Risques connus
+
+- Un seul plantage `Assertion failed: (isv), hvf_handle_exception` observé au tout premier démarrage
+  avec hostmem=1G (non reproduit ensuite avec 2G/4G).
+- Une ancienne app (agent embarqué plus vieux) peut remplacer l'agent par une version sans
+  `GpuDriver` : relancer l'app construite.
+- Secure Boot actif : l'installation est refusée (message explicite).
+
+### Points à valider dans l'app
+
+1. Réglages > Accélération 3D : l'interrupteur est grisé VM démarrée ; message si QEMU 3D absent.
+2. Installer le pilote : dialogue de confirmation (mode test), progression, redémarrage, bureau 3D
+   avec filigrane « Mode test ».
+3. Fenêtre Écran en 3D : redimensionnement, Retina, clavier/souris, barre des tâches visible sans
+   ouvrir le menu Démarrer, fluidité.
+4. Cohérence et échelle en 3D (non testés).
+5. Désactivation : l'app désinstalle le pilote, arrête Windows, repasse en 2D ; le démarrage suivant
+   affiche le bureau 2D sans erreur 43.
+6. Vulkan/D3D11 depuis l'app (`C:\fvprobe\vk_probe.exe`, `d3d11_probe.exe` sur win11-test).
+
+### Vérifications de l'intégration
+
+`swift test --package-path app` passe tel quel avec Xcode 27.2 (sans `-plugin-path` : le
+swift-testing de la chaîne Xcode est trouvé seul ; l'ancien chemin des Command Line Tools n'est plus
+nécessaire). `cargo clippy --workspace --all-targets -D warnings`, clippy de `fv-agent` pour
+`aarch64-pc-windows-gnullvm`, `cargo test --workspace --exclude fv-display`, `build-guest.sh` et
+`build-app.sh` (dossier temporaire) passent.

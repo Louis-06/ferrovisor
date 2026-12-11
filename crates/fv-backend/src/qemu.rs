@@ -274,11 +274,22 @@ pub fn build_qemu_args_with_share(
     a
 }
 
+/// Taille de la fenêtre mémoire des blobs 3D (`hostmem`, BAR de `virtio-gpu-gl`) pour une VM de
+/// `memory_mib` Mio : la moitié de la RAM, arrondie à la puissance de deux inférieure, entre 2 et
+/// 4 Gio (16 Gio de RAM -> 4G ; 8 Gio -> 4G ; 4 à 6 Gio -> 2G). 1 Gio ne suffit pas : l'écran de
+/// connexion à 3840x2400 et DWM épuisent la fenêtre (RESOURCE_MAP_BLOB refusé, écran inactif),
+/// mesuré sur win11-test. Ce n'est qu'un espace d'adressage : la mémoire n'est consommée qu'à
+/// l'usage.
+pub fn hostmem_mib(memory_mib: u64) -> u64 {
+    let half = (memory_mib / 2).clamp(2048, 4096);
+    1 << (63 - half.leading_zeros())
+}
+
 /// Périphérique graphique de l'invité. Windows 11 : virtio-gpu 2D (pilote viogpudo), ou, avec
-/// `display.gpu = "virgl"` (phase 7a), `virtio-gpu-gl-pci` avec blobs et Venus (pilote viogpu3d,
-/// QEMU 3D). `FV_3D_NEPTUNE=1` ajoute le contexte Neptune (D3D11 : exige `libdxmt-native.dylib`
-/// côté hôte, virglrenderer compilé avec `-Dneptune=true`). `FV_3D_HOSTMEM` (défaut `512M`)
-/// règle la fenêtre mémoire des blobs. Les autres invités gardent `ramfb`.
+/// `display.gpu = "virgl"` (accélération 3D, expérimental), `virtio-gpu-gl-pci` avec blobs,
+/// Venus (Vulkan) et Neptune (Direct3D 11 par DXMT) : pilote viogpu3d, QEMU 3D unique.
+/// `FV_3D_HOSTMEM` (débogage) remplace la taille calculée par [`hostmem_mib`] ;
+/// `FV_3D_NEPTUNE=0` désactive Neptune. Les autres invités gardent `ramfb`.
 pub fn gpu_device_arg(config: &VmConfig) -> String {
     if config.os != GuestOs::Windows11Arm {
         return "ramfb".into();
@@ -289,11 +300,11 @@ pub fn gpu_device_arg(config: &VmConfig) -> String {
             let hostmem = std::env::var("FV_3D_HOSTMEM")
                 .ok()
                 .filter(|v| !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric()))
-                .unwrap_or_else(|| "512M".into());
-            let neptune = if std::env::var_os("FV_3D_NEPTUNE").is_some_and(|v| v == "1") {
-                ",neptune=on"
-            } else {
+                .unwrap_or_else(|| format!("{}M", hostmem_mib(config.memory_mib)));
+            let neptune = if std::env::var_os("FV_3D_NEPTUNE").is_some_and(|v| v == "0") {
                 ""
+            } else {
+                ",neptune=on"
             };
             format!(
                 "virtio-gpu-gl-pci,xres=3840,yres=2400,blob=on,hostmem={hostmem},venus=on{neptune}"
@@ -1395,7 +1406,11 @@ mod tests {
         assert!(
             dev.1.contains("blob=on") && dev.1.contains("venus=on") && dev.1.contains("hostmem=")
         );
-        assert!(!dev.1.contains("neptune"));
+        assert!(dev.1.contains("neptune=on"));
+        // RAM par défaut de VmConfig::new : hostmem = RAM/4 en puissance de deux.
+        assert!(dev
+            .1
+            .contains(&format!("hostmem={}M", hostmem_mib(c.memory_mib))));
         assert!(p.contains(&("-display", "egl-headless,gl=es")));
         assert!(a.iter().any(|s| s == "-vnc"));
         // Fenêtre QEMU demandée : cocoa GL, sans VNC.
@@ -1409,6 +1424,16 @@ mod tests {
         let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"), None);
         assert!(pairs(&a).contains(&("-device", "virtio-gpu-pci,xres=3840,yres=2400")));
         assert!(a.iter().any(|s| s == "-vnc"));
+    }
+
+    #[test]
+    fn hostmem_selon_la_ram() {
+        assert_eq!(hostmem_mib(16384), 4096);
+        assert_eq!(hostmem_mib(32768), 4096);
+        assert_eq!(hostmem_mib(8192), 4096);
+        assert_eq!(hostmem_mib(6144), 2048);
+        assert_eq!(hostmem_mib(4096), 2048);
+        assert_eq!(hostmem_mib(2048), 2048);
     }
 
     #[test]

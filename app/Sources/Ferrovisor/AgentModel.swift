@@ -59,6 +59,9 @@ final class AgentModel {
 
     var isConnected: Bool { info != nil }
 
+    /// Le client de l'agent, pour les opérations longues sur le pilote 3D (`nil` : non connecté).
+    var gpuClient: AgentClient? { isConnected ? client : nil }
+
     var statusText: String {
         guard let i = info else { return "non connecté" }
         let base = "connecté (version \(i.agentVersion), Windows \(i.osVersion))"

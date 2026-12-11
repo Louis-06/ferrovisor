@@ -198,6 +198,8 @@ pub enum AgentEvent {
         ok: bool,
         message: String,
     },
+    /// Réponse de l'agent à une opération sur le pilote 3D (ou échec d'un envoi de fichier).
+    GpuDriverResult(GpuDriverReport),
     /// Résultat d'une exécution de test (`Exec`, phase 7a).
     ExecResult {
         id: u64,
@@ -207,6 +209,22 @@ pub enum AgentEvent {
         output: String,
     },
 }
+
+/// Compte rendu d'une opération sur le pilote 3D dans Windows (`GuestMessage::GpuDriverResult`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GpuDriverReport {
+    pub ok: bool,
+    /// Étape en cause en cas d'échec (`fichiers`, `certificat`, `testsigning`, `secureboot`, `pnputil`…).
+    pub step: String,
+    pub message: String,
+    /// Windows doit redémarrer pour que le changement prenne effet.
+    pub reboot_required: bool,
+    pub status: fv_agent_proto::GpuDriverStatus,
+}
+
+/// Délai d'attente de la réponse de l'agent à une opération sur le pilote 3D (certificats,
+/// `pnputil`, `bcdedit` : de quelques secondes à quelques minutes).
+const GPU_DRIVER_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Taille d'un morceau de mise à jour (octets avant base64) : ~43 Kio par ligne, très en deçà
 /// de la file du relais (512 lignes) pour un exécutable de ~1,2 Mio.
@@ -248,6 +266,10 @@ struct Inner {
     update_wait: Mutex<Option<std::sync::mpsc::Sender<(bool, String)>>>,
     /// Une mise à jour à la fois.
     updating: Mutex<()>,
+    /// Attend la réponse de l'agent à l'opération sur le pilote 3D en cours.
+    gpu_wait: Mutex<Option<std::sync::mpsc::Sender<GpuDriverReport>>>,
+    /// Une opération sur le pilote 3D à la fois.
+    gpu_busy: Mutex<()>,
     /// Empreintes d'exécutable déjà proposées pendant cette connexion au relais.
     update_tried: Mutex<Vec<String>>,
     closed: AtomicBool,
@@ -296,6 +318,8 @@ impl AgentLink {
             drops: Mutex::new(HashMap::new()),
             drop_margin_ms: AtomicU64::new(fv_backend::transfer::DROP_MARGIN.as_millis() as u64),
             update_wait: Mutex::new(None),
+            gpu_wait: Mutex::new(None),
+            gpu_busy: Mutex::new(()),
             updating: Mutex::new(()),
             update_tried: Mutex::new(Vec::new()),
             closed: AtomicBool::new(false),
@@ -412,6 +436,20 @@ impl AgentLink {
             command: command.to_string(),
             timeout_ms,
         })
+    }
+
+    /// Opération sur le pilote 3D (viogpu3d) dans Windows. `Install` envoie d'abord le paquet
+    /// (dossier `package` ou [`fv_backend::tools_media::find_gpu_driver_dir`]) par morceaux, puis
+    /// attend le compte rendu du service (certificats, mode test si `testsigning`, `pnputil`).
+    /// `Uninstall` : retour au pilote 2D ; `testsigning` désactive aussi le mode test. Bloquant
+    /// (jusqu'à plusieurs minutes) : hors du fil principal. L'agent doit être connecté.
+    pub fn gpu_driver(
+        &self,
+        action: fv_agent_proto::GpuDriverAction,
+        package: Option<&Path>,
+        testsigning: bool,
+    ) -> Result<GpuDriverReport, AgentError> {
+        self.inner.gpu_driver(action, package, testsigning)
     }
 
     /// Demande à l'agent son rapport de diagnostic (réponse : `AgentEvent::Diagnostics`).
@@ -676,6 +714,84 @@ impl Inner {
         let stream = guard.as_mut().ok_or(AgentError::NotConnected)?;
         stream.write_all(line.as_bytes())?;
         Ok(())
+    }
+
+    fn gpu_driver(
+        &self,
+        action: fv_agent_proto::GpuDriverAction,
+        package: Option<&Path>,
+        testsigning: bool,
+    ) -> Result<GpuDriverReport, AgentError> {
+        use fv_agent_proto::{GpuDriverAction, GpuDriverFileInfo};
+        let _one = self.gpu_busy.try_lock().map_err(|_| {
+            AgentError::Update("une opération sur le pilote 3D est déjà en cours".into())
+        })?;
+        if lock(&self.info).is_none() {
+            return Err(AgentError::NotConnected);
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        *lock(&self.gpu_wait) = Some(tx);
+        let result = (|| {
+            let mut files = Vec::new();
+            if action == GpuDriverAction::Install {
+                let dir = match package {
+                    Some(p) => p.to_path_buf(),
+                    None => fv_backend::tools_media::find_gpu_driver_dir().ok_or_else(|| {
+                        AgentError::Update(
+                            "paquet du pilote 3D introuvable (FV_GPU_DRIVER_DIR, ou                              scripts/build-viogpu3d.sh : target/guest/viogpu3d-arm64)"
+                                .into(),
+                        )
+                    })?,
+                };
+                for name in fv_backend::tools_media::GPU_DRIVER_FILES {
+                    let path = dir.join(name);
+                    let Ok(data) = std::fs::read(&path) else {
+                        // Les cinq premiers sont indispensables (le service le revérifie).
+                        continue;
+                    };
+                    let mut offset = 0usize;
+                    for chunk in data.chunks(UPDATE_CHUNK) {
+                        self.send(&HostMessage::GpuDriverFile {
+                            name: name.to_string(),
+                            offset: offset as u64,
+                            data_b64: fv_agent_proto::base64_encode(chunk),
+                        })?;
+                        offset += chunk.len();
+                        // Un échec précoce (disque, nom) est déjà arrivé : inutile de continuer.
+                        if let Ok(r) = rx.try_recv() {
+                            return Ok(r);
+                        }
+                    }
+                    if data.is_empty() {
+                        self.send(&HostMessage::GpuDriverFile {
+                            name: name.to_string(),
+                            offset: 0,
+                            data_b64: String::new(),
+                        })?;
+                    }
+                    files.push(GpuDriverFileInfo {
+                        name: name.to_string(),
+                        size: data.len() as u64,
+                        sha256: fv_backend::tools_media::sha256_bytes(&data),
+                    });
+                }
+            }
+            self.send(&HostMessage::GpuDriver {
+                id: 1,
+                action,
+                files,
+                testsigning,
+            })?;
+            rx.recv_timeout(GPU_DRIVER_TIMEOUT).map_err(|_| {
+                AgentError::Update(format!(
+                    "pas de réponse de l'agent dans les {} s (agent trop ancien ? : « fvctl agent \
+                     <vm> update »)",
+                    GPU_DRIVER_TIMEOUT.as_secs()
+                ))
+            })
+        })();
+        *lock(&self.gpu_wait) = None;
+        result
     }
 
     /// Envoie `exe` à l'agent par morceaux et attend son `UpdateResult`.
@@ -1127,6 +1243,27 @@ impl Inner {
             }
             GuestMessage::LaunchResult { ok, message } => {
                 self.emit(AgentEvent::LaunchResult { ok, message })
+            }
+            GuestMessage::GpuDriverResult {
+                id: _,
+                ok,
+                step,
+                message,
+                reboot_required,
+                status,
+            } => {
+                info!(ok, %step, %message, "résultat de l'opération sur le pilote 3D");
+                let report = GpuDriverReport {
+                    ok,
+                    step,
+                    message,
+                    reboot_required,
+                    status,
+                };
+                if let Some(tx) = lock(&self.gpu_wait).as_ref() {
+                    let _ = tx.send(report.clone());
+                }
+                self.emit(AgentEvent::GpuDriverResult(report));
             }
             GuestMessage::ExecResult {
                 id,

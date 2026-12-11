@@ -39,6 +39,8 @@ pub enum Action {
     Update,
     /// Exécution de test (`Exec`, phase 7a) : toujours traitée par le service lui-même.
     Exec,
+    /// Pilote 3D (`GpuDriverFile` / `GpuDriver`) : traité par le service lui-même.
+    GpuDriver,
 }
 
 fn warn_log(text: &str) -> GuestMessage {
@@ -62,6 +64,9 @@ pub fn route_host_message(msg: &HostMessage, assistant: bool) -> Vec<Action> {
             vec![Action::Update]
         }
         HostMessage::Exec { .. } => vec![Action::Exec],
+        HostMessage::GpuDriverFile { .. } | HostMessage::GpuDriver { .. } => {
+            vec![Action::GpuDriver]
+        }
         _ if assistant => vec![Action::Forward],
         HostMessage::ClipboardSet { .. } => {
             vec![Action::Reply(warn_log(&format!(
@@ -382,6 +387,66 @@ pub fn service_state_name(s: u32) -> &'static str {
         7 => "en pause",
         _ => "inconnu",
     }
+}
+
+/// Fichiers acceptés dans le paquet du pilote 3D (`GpuDriverFile`) : liste fermée, jamais de
+/// chemin.
+pub const GPU_DRIVER_FILES: [&str; 9] = [
+    "viogpu3d.sys",
+    "viogpu3d.inf",
+    "viogpu3d.cat",
+    "fv-test-signing.cer",
+    "neptune_umd.dll",
+    "vulkan_virtio.dll",
+    "virtio_icd.json",
+    "vgpusrv.exe",
+    "viogpuap.exe",
+];
+
+/// Nom de fichier du paquet 3D autorisé ?
+pub fn gpu_driver_file_allowed(name: &str) -> bool {
+    GPU_DRIVER_FILES.contains(&name)
+}
+
+/// Sortie de `bcdedit /enum {current}` : le mode test est-il actif ? (valeur « Yes » ou
+/// traduite : la ligne `testsigning` ne figure que s'il a été réglé).
+pub fn parse_testsigning(bcdedit: &str) -> bool {
+    bcdedit.lines().any(|l| {
+        let mut it = l.split_whitespace();
+        it.next()
+            .is_some_and(|k| k.eq_ignore_ascii_case("testsigning"))
+            && it.next().is_some_and(|v| {
+                ["yes", "oui", "ja", "si", "sí", "sim", "true", "on"]
+                    .contains(&v.to_lowercase().as_str())
+            })
+    })
+}
+
+/// Sortie de `reg query …\SecureBoot\State /v UEFISecureBootEnabled` : `Some(actif)`.
+pub fn parse_secure_boot(reg: &str) -> Option<bool> {
+    let l = reg.lines().find(|l| l.contains("UEFISecureBootEnabled"))?;
+    Some(l.split_whitespace().last()?.eq_ignore_ascii_case("0x1"))
+}
+
+/// Sortie de `pnputil /enum-drivers` : nom publié (`oemNN.inf`) du bloc dont le nom d'origine est
+/// `original` (libellés traduits : seule la présence du nom d'origine et d'un `oemNN.inf` compte).
+pub fn parse_published_name(pnputil: &str, original: &str) -> Option<String> {
+    let text = pnputil.replace("\r\n", "\n");
+    text.split("\n\n").find_map(|block| {
+        if !block.to_lowercase().contains(&original.to_lowercase()) {
+            return None;
+        }
+        block
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '.'))
+            .find(|w| {
+                let w = w.to_ascii_lowercase();
+                w.starts_with("oem")
+                    && w.ends_with(".inf")
+                    && w[3..w.len() - 4].chars().all(|c| c.is_ascii_digit())
+                    && w.len() > 7
+            })
+            .map(str::to_ascii_lowercase)
+    })
 }
 
 /// Résolution `(x, y)` portée par le champ de données d'un `VIOGPU_ESCAPE` (deux `USHORT`
@@ -3950,5 +4015,30 @@ mod tests {
             1,
             "sans supplément : inchangé"
         );
+    }
+
+    #[test]
+    fn pilote_3d_analyse_des_sorties() {
+        assert!(gpu_driver_file_allowed("viogpu3d.sys"));
+        assert!(!gpu_driver_file_allowed("..\\evil.exe"));
+        assert!(parse_testsigning("loader\r\ntestsigning         Yes\r\n"));
+        assert!(parse_testsigning("testsigning   Oui"));
+        assert!(!parse_testsigning("nx  OptIn\n"));
+        assert!(!parse_testsigning("testsigning  No"));
+        assert_eq!(
+            parse_secure_boot("    UEFISecureBootEnabled    REG_DWORD    0x0\r\n"),
+            Some(false)
+        );
+        assert_eq!(
+            parse_secure_boot("UEFISecureBootEnabled REG_DWORD 0x1"),
+            Some(true)
+        );
+        assert_eq!(parse_secure_boot("erreur"), None);
+        let out = "Published Name:     oem3.inf\r\nOriginal Name:      viogpudo.inf\r\n\r\nPublished Name:     oem14.inf\r\nOriginal Name:      viogpu3d.inf\r\nProvider Name:      Red Hat\r\n\r\n";
+        assert_eq!(
+            parse_published_name(out, "viogpu3d.inf").as_deref(),
+            Some("oem14.inf")
+        );
+        assert_eq!(parse_published_name(out, "absent.inf"), None);
     }
 }

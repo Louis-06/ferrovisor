@@ -79,6 +79,11 @@ pub struct DisplayConfig {
     /// Carte graphique (défaut : virtio-gpu 2D).
     #[serde(default)]
     pub gpu: GpuMode,
+    /// Pilote 3D (viogpu3d) installé dans Windows d'après Ferrovisor (renseigné par
+    /// l'installation/la désinstallation depuis l'hôte). Tant qu'il l'est, repasser la VM en 2D
+    /// sans le désinstaller donnerait l'erreur 43 (même périphérique PCI).
+    #[serde(default)]
+    pub gpu_driver_installed: bool,
 }
 
 impl Default for DisplayConfig {
@@ -90,6 +95,7 @@ impl Default for DisplayConfig {
             resize: ResizeMode::default(),
             retina: true,
             gpu: GpuMode::default(),
+            gpu_driver_installed: false,
         }
     }
 }

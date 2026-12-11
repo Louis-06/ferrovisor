@@ -1,0 +1,93 @@
+diff --git a/src/venus/vkr_ring.c b/src/venus/vkr_ring.c
+index dc6b578..7bc79df 100644
+--- a/src/venus/vkr_ring.c
++++ b/src/venus/vkr_ring.c
+@@ -266,11 +266,14 @@ vkr_ring_thread(void *arg)
+ 
+    uint64_t last_submit = vkr_ring_now();
+    uint32_t relax_iter = 0;
++   /* vkr_ring_start sets VK_RING_STATUS_IDLE_BIT_MESA */
++   bool initial_idle = true;
+    int ret = 0;
+    while (ring->started) {
+       bool wait = false;
+       if (vkr_ring_now() >= last_submit + ring->idle_timeout) {
+          ring->pending_notify = false;
++         initial_idle = false;
+          vkr_ring_set_status_bits(ring, VK_RING_STATUS_IDLE_BIT_MESA);
+          wait = ring->buffer.cur == vkr_ring_load_tail(ring);
+          if (!wait)
+@@ -301,6 +304,11 @@ vkr_ring_thread(void *arg)
+ 
+       const uint32_t cmd_size = vkr_ring_load_tail(ring) - ring->buffer.cur;
+       if (cmd_size) {
++         if (initial_idle) {
++            vkr_ring_unset_status_bits(ring, VK_RING_STATUS_IDLE_BIT_MESA);
++            initial_idle = false;
++         }
++
+          if (cmd_size > ring->buffer.size) {
+             vkr_log("%s: cmd_size(%u) > ring->buffer.size(%u)", __func__, cmd_size,
+                     ring->buffer.size);
+@@ -355,6 +363,10 @@ vkr_ring_start(struct vkr_ring *ring)
+ 
+    assert(!ring->started);
+    ring->started = true;
++   /* Le pilote n'envoie la notification de réveil qu'après avoir vu le bit IDLE :
++    * on le positionne dès le départ (correctif Ferrovisor, repris de la référence
++    * milesbuckton) ; le fil le retire à la première commande ou à idle_timeout. */
++   vkr_ring_set_status_bits(ring, VK_RING_STATUS_IDLE_BIT_MESA);
+    ret = thrd_create(&ring->thread, vkr_ring_thread, ring);
+    if (ret != thrd_success)
+       ring->started = false;
+diff --git a/src/virglrenderer.c b/src/virglrenderer.c
+index 09c204c..d6d38aa 100644
+--- a/src/virglrenderer.c
++++ b/src/virglrenderer.c
+@@ -773,10 +773,14 @@ static bool
+ virgl_context_foreach_retire_fences(struct virgl_context *ctx,
+                                     UNUSED void* data)
+ {
++   /* Sans VIRGL_RENDERER_THREAD_SYNC (pas d'eventfd sous macOS), aucun fil ne retire les
++    * clôtures du serveur de rendu : on les interroge ici même avec ASYNC_FENCE_CB. */
++   const bool poll_async = !(state.flags & VIRGL_RENDERER_THREAD_SYNC);
++
+    /* vrend contexts are polled explicitly by the caller */
+    if (ctx->capset_id != VIRTGPU_DRM_CAPSET_VIRGL &&
+        ctx->capset_id != VIRTGPU_DRM_CAPSET_VIRGL2 &&
+-       !(state.flags & VIRGL_RENDERER_ASYNC_FENCE_CB))
++       (!(state.flags & VIRGL_RENDERER_ASYNC_FENCE_CB) || poll_async))
+    {
+       assert(ctx->retire_fences);
+       ctx->retire_fences(ctx);
+diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
+index 7ea111b..c452869 100644
+--- a/src/vrend/vrend_renderer.c
++++ b/src/vrend/vrend_renderer.c
+@@ -7549,6 +7549,8 @@ static void vrend_renderer_use_threaded_sync(void)
+    vrend_state.sync_context = vrend_clicbs->create_gl_context_surfaceless(0, &ctx_params);
+    if (vrend_state.sync_context == NULL) {
+       virgl_error("Failed to create sync opengl context\n");
++      /* les clôtures sont alors retirées par vrend_renderer_check_fences() */
++      vrend_state.use_async_fence_cb = false;
+       return;
+    }
+ 
+@@ -7557,6 +7559,8 @@ static void vrend_renderer_use_threaded_sync(void)
+       if (vrend_state.eventfd == -1) {
+          virgl_error("Failed to create eventfd\n");
+          vrend_clicbs->destroy_gl_context_surfaceless(vrend_state.sync_context);
++         vrend_state.sync_context = NULL;
++         vrend_state.use_async_fence_cb = false;
+          return;
+       }
+    }
+@@ -7578,6 +7582,8 @@ static void vrend_renderer_use_threaded_sync(void)
+       mtx_destroy(&vrend_state.fence_mutex);
+       cnd_destroy(&vrend_state.poll_cond);
+       mtx_destroy(&vrend_state.poll_mutex);
++      vrend_state.sync_context = NULL;
++      vrend_state.use_async_fence_cb = false;
+    }
+ }
+ 

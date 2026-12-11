@@ -8,10 +8,13 @@
          virgl_renderer_force_ctx_0();
          qemu_console_gl_scanout_texture(
              g->parent_obj.scanout[ss.scanout_id].con, info.tex_id,
-@@ -1011,7 +1012,84 @@
-         return;
-     }
- }
+@@ -1008,9 +1009,159 @@
+     ret = virtio_gpu_virgl_unmap_resource_blob(g, res, cmd_suspended);
+     if (ret) {
+         cmd->error = VIRTIO_GPU_RESP_ERR_UNSPEC;
++        return;
++    }
++}
 +
 +#ifdef CONFIG_DARWIN
 +/*
@@ -25,7 +28,7 @@
 +                                    struct virtio_gpu_set_scanout_blob *ss,
 +                                    struct virtio_gpu_virgl_resource *res,
 +                                    struct virtio_gpu_framebuffer *fb,
-+                                    uint32_t *error)
++                                    uint32_t *error, bool only_if_changed)
 +{
 +    struct virtio_gpu_scanout *scanout = &g->parent_obj.scanout[ss->scanout_id];
 +    QemuConsole *con = scanout->con;
@@ -36,7 +39,7 @@
 +    pixman_image_t *src;
 +    DisplaySurface *ds;
 +    unsigned bytes_pp = PIXMAN_FORMAT_BPP(fb->format) / 8;
- 
++
 +    if (res->base.dmabuf_fd < 0 || fstat(res->base.dmabuf_fd, &st) < 0 ||
 +        st.st_size <= 0) {
 +        qemu_log_mask(LOG_GUEST_ERROR, "%s: blob %d has no shared memory fd\n",
@@ -76,6 +79,28 @@
 +        qemu_console_set_surface(con, ds);
 +    }
 +
++    if (only_if_changed) {
++        /* Rafraichissement periodique : rien a faire si le GPU n'a rien ecrit de nouveau. */
++        const uint8_t *s0 = (const uint8_t *)map + fb->offset +
++                            (size_t)r->y * fb->stride + (size_t)r->x * bytes_pp;
++        const uint8_t *d0 = (const uint8_t *)pixman_image_get_data(ds->image);
++        int dstride = pixman_image_get_stride(ds->image);
++        uint32_t y;
++        bool changed = false;
++
++        for (y = 0; y < r->height; y++) {
++            if (memcmp(s0 + (size_t)y * fb->stride, d0 + (size_t)y * dstride,
++                       (size_t)r->width * bytes_pp)) {
++                changed = true;
++                break;
++            }
++        }
++        if (!changed) {
++            munmap(map, map_len);
++            return true;
++        }
++    }
++
 +    src = pixman_image_create_bits(fb->format, fb->width, fb->height,
 +                                   (uint32_t *)((uint8_t *)map + fb->offset),
 +                                   fb->stride);
@@ -88,12 +113,72 @@
 +    qemu_console_update(con, 0, 0, r->width, r->height);
 +    return true;
 +}
-+#endif
 +
++/*
++ * Le GPU Metal remplit le blob de facon asynchrone : la copie faite a SET_SCANOUT_BLOB peut preceder
++ * la fin du rendu (barre des taches absente, image en retard), et DWM ne re-presente pas une image
++ * inchangee. Une minuterie recopie donc le blob courant tant que le scanout est actif, et ne
++ * previent les afficheurs que si le contenu a change.
++ */
++#define FV_REFRESH_MS 33
++static QEMUTimer *fv_refresh_timer;
++static VirtIOGPU *fv_refresh_g;
++static struct virtio_gpu_set_scanout_blob fv_refresh_ss;
++
++static void virgl_scanout_refresh_stop(void)
++{
++    if (fv_refresh_timer) {
++        timer_del(fv_refresh_timer);
++    }
++}
++
++static void virgl_scanout_refresh_tick(void *opaque)
++{
++    struct virtio_gpu_virgl_resource *res;
++    struct virtio_gpu_framebuffer cfb = { 0 };
++    uint32_t error = 0;
++
++    if (!fv_refresh_g) {
+         return;
+     }
++    res = virtio_gpu_virgl_find_resource(fv_refresh_g, fv_refresh_ss.resource_id);
++    if (!res || !virtio_gpu_scanout_blob_to_fb(&cfb, &fv_refresh_ss,
++                                               res->base.blob_size) ||
++        !virgl_scanout_blob_copy(fv_refresh_g, &fv_refresh_ss, res, &cfb,
++                                 &error, true)) {
++        return; /* resource detruite ou scanout invalide : on s'arrete */
++    }
++    timer_mod(fv_refresh_timer,
++              qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + FV_REFRESH_MS);
++}
++
++static void virgl_scanout_refresh_start(VirtIOGPU *g,
++                                        struct virtio_gpu_set_scanout_blob *ss)
++{
++    fv_refresh_g = g;
++    fv_refresh_ss = *ss;
++    if (!fv_refresh_timer) {
++        fv_refresh_timer = timer_new_ms(QEMU_CLOCK_REALTIME,
++                                        virgl_scanout_refresh_tick, NULL);
++    }
++    timer_mod(fv_refresh_timer,
++              qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + FV_REFRESH_MS);
+ }
++#endif
+ 
  static void virgl_cmd_set_scanout_blob(VirtIOGPU *g,
                                         struct virtio_gpu_ctrl_command *cmd)
- {
-@@ -1048,8 +1126,23 @@
+@@ -1033,6 +1184,9 @@
+     }
+ 
+     if (ss.resource_id == 0) {
++#ifdef CONFIG_DARWIN
++        virgl_scanout_refresh_stop();
++#endif
+         virtio_gpu_disable_scanout(g, ss.scanout_id);
+         return;
+     }
+@@ -1048,8 +1202,24 @@
          qemu_log_mask(LOG_GUEST_ERROR, "%s: resource does not exist %d\n",
                        __func__, ss.resource_id);
          cmd->error = VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID;
@@ -108,8 +193,9 @@
 +            return;
 +        }
 +        g->parent_obj.enable = 1;
-+        if (virgl_scanout_blob_copy(g, &ss, res, &cfb, &cmd->error)) {
++        if (virgl_scanout_blob_copy(g, &ss, res, &cfb, &cmd->error, false)) {
 +            virtio_gpu_update_scanout(g, ss.scanout_id, &res->base, &cfb, &ss.r);
++            virgl_scanout_refresh_start(g, &ss);
 +        }
          return;
      }

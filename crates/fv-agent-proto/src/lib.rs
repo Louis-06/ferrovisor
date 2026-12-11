@@ -197,6 +197,65 @@ pub enum HostMessage {
         command: String,
         timeout_ms: u64,
     },
+    /// Pilote 3D (traité par le **service**) : un morceau du fichier `name` du paquet viogpu3d, à
+    /// `offset` octets du début (le morceau d'offset 0 repart de zéro ; un offset qui ne suit pas
+    /// le précédent, ou un nom hors de la liste autorisée, fait échouer avec `GpuDriverResult`).
+    /// Les morceaux réussis ne reçoivent aucune réponse.
+    GpuDriverFile {
+        name: String,
+        offset: u64,
+        data_b64: String,
+    },
+    /// Pilote 3D (traité par le service) : `action` sur le paquet déposé par `GpuDriverFile`
+    /// (`files` : tailles et SHA-256 attendus, revérifiés sur disque). `testsigning` : à
+    /// l'installation, active le mode test de Windows (`bcdedit`) ; à la désinstallation, le
+    /// désactive. Réponse : `GpuDriverResult` (l'installation peut durer plusieurs minutes).
+    GpuDriver {
+        id: u64,
+        action: GpuDriverAction,
+        #[serde(default)]
+        files: Vec<GpuDriverFileInfo>,
+        #[serde(default)]
+        testsigning: bool,
+    },
+}
+
+/// Opération demandée par `HostMessage::GpuDriver`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpuDriverAction {
+    /// Ne modifie rien : renvoie l'état (mode test, certificat, pilote, adaptateur).
+    Status,
+    /// Certificat (Root + TrustedPublisher), mode test si demandé, `pnputil /add-driver /install`.
+    Install,
+    /// Retire le pilote 3D (retour au pilote 2D), certificat, et mode test si demandé.
+    Uninstall,
+}
+
+/// Fichier du paquet viogpu3d : nom, taille et empreinte SHA-256 (hexadécimal).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GpuDriverFileInfo {
+    pub name: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+/// État du pilote 3D dans Windows.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GpuDriverStatus {
+    /// Mode test de Windows (`testsigning`) actif dans la configuration de démarrage.
+    pub testsigning: bool,
+    /// Démarrage sécurisé (Secure Boot) actif : interdit le mode test.
+    #[serde(default)]
+    pub secure_boot: Option<bool>,
+    /// Certificat de signature de test présent dans le magasin Root.
+    pub certificate: bool,
+    /// Nom publié (`oemNN.inf`) du pilote viogpu3d s'il est dans le magasin de pilotes.
+    #[serde(default)]
+    pub published_name: Option<String>,
+    /// Adaptateur graphique virtio vu par Windows (« nom | état | code d'erreur »), s'il est lu.
+    #[serde(default)]
+    pub adapter: String,
 }
 
 /// Rectangle en pixels de l'écran Windows (origine en haut à gauche).
@@ -474,6 +533,17 @@ pub enum GuestMessage {
         exit_code: i64,
         timed_out: bool,
         output: String,
+    },
+    /// Réponse à `GpuDriver` (ou échec d'un `GpuDriverFile`, `id` = 0). `step` : étape en cause
+    /// en cas d'échec (`fichiers`, `certificat`, `testsigning`, `secureboot`, `pnputil`…).
+    /// `reboot_required` : Windows doit redémarrer pour que le changement prenne effet.
+    GpuDriverResult {
+        id: u64,
+        ok: bool,
+        step: String,
+        message: String,
+        reboot_required: bool,
+        status: GpuDriverStatus,
     },
 }
 
@@ -862,6 +932,35 @@ mod tests {
             exit_code: -1,
             timed_out: true,
             output: "sortie\r\n".into(),
+        });
+        aller_retour(HostMessage::GpuDriver {
+            id: 3,
+            action: GpuDriverAction::Install,
+            files: vec![GpuDriverFileInfo {
+                name: "viogpu3d.sys".into(),
+                size: 10,
+                sha256: "ab".repeat(32),
+            }],
+            testsigning: true,
+        });
+        aller_retour(HostMessage::GpuDriverFile {
+            name: "viogpu3d.inf".into(),
+            offset: 0,
+            data_b64: base64_encode(b"x"),
+        });
+        aller_retour(GuestMessage::GpuDriverResult {
+            id: 3,
+            ok: true,
+            step: String::new(),
+            message: "installé".into(),
+            reboot_required: true,
+            status: GpuDriverStatus {
+                testsigning: true,
+                secure_boot: Some(false),
+                certificate: true,
+                published_name: Some("oem14.inf".into()),
+                adapter: "Red Hat VirtIO GPU 3D controller | OK | 0".into(),
+            },
         });
         aller_retour(GuestMessage::LaunchResult {
             ok: false,

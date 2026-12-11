@@ -808,6 +808,10 @@ fn handle_line(line: &str) {
         Ok(HostMessage::Exec { .. }) => {
             log("WARN", "exec reçu par l'assistant : traité par le service")
         }
+        Ok(HostMessage::GpuDriverFile { .. } | HostMessage::GpuDriver { .. }) => log(
+            "WARN",
+            "pilote 3D reçu par l'assistant : traité par le service",
+        ),
         Ok(HostMessage::UpdateAgentChunk { .. } | HostMessage::UpdateAgentCommit { .. }) => log(
             "WARN",
             "mise à jour reçue par l'assistant : traitée par le service",

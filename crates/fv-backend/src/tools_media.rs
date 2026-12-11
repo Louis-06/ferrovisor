@@ -94,6 +94,53 @@ pub fn find_agent_exe_in(env: Option<&std::ffi::OsStr>, exe_dir: Option<&Path>) 
     .find(|p| p.is_file())
 }
 
+/// Nom du dossier du paquet du pilote 3D (`target/guest/viogpu3d-arm64`, `Resources/…` dans l'app).
+pub const GPU_DRIVER_DIR_NAME: &str = "viogpu3d-arm64";
+/// Fichiers du paquet envoyés à l'agent (`scripts/build-viogpu3d.sh`) ; les quatre premiers
+/// sont indispensables, les autres complètent le pilote en mode utilisateur (UMD, service).
+pub const GPU_DRIVER_FILES: [&str; 9] = [
+    "viogpu3d.sys",
+    "viogpu3d.inf",
+    "viogpu3d.cat",
+    "fv-test-signing.cer",
+    "neptune_umd.dll",
+    "vulkan_virtio.dll",
+    "virtio_icd.json",
+    "vgpusrv.exe",
+    "viogpuap.exe",
+];
+
+/// Cherche le paquet du pilote 3D : `FV_GPU_DRIVER_DIR`, puis `<exécutable>/../Resources/viogpu3d-arm64`
+/// (app), puis `<exécutable>/../guest/viogpu3d-arm64` (layout `target/release` → `target/guest`).
+pub fn find_gpu_driver_dir() -> Option<PathBuf> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    find_gpu_driver_dir_in(
+        std::env::var_os("FV_GPU_DRIVER_DIR").as_deref(),
+        exe_dir.as_deref(),
+    )
+}
+
+/// Cœur de [`find_gpu_driver_dir`], paramétrable pour les tests.
+pub fn find_gpu_driver_dir_in(
+    env: Option<&std::ffi::OsStr>,
+    exe_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    let complete = |d: &Path| GPU_DRIVER_FILES[..5].iter().all(|f| d.join(f).is_file());
+    if let Some(p) = env.filter(|p| !p.is_empty()) {
+        let p = PathBuf::from(p);
+        return complete(&p).then_some(p);
+    }
+    let dir = exe_dir?;
+    [
+        dir.join("../Resources").join(GPU_DRIVER_DIR_NAME),
+        dir.join("../guest").join(GPU_DRIVER_DIR_NAME),
+    ]
+    .into_iter()
+    .find(|d| complete(d))
+}
+
 /// Contenu attendu de `generator.txt` : version du générateur et empreinte de l'agent inclus.
 fn marker_content(agent: Option<&Path>) -> String {
     let agent = agent
@@ -833,6 +880,27 @@ mod tests {
         assert!(s.contains("sc stop vgpusrv"));
         assert!(s.contains(r#"vgpusrv.exe" -u"#));
         assert!(s.find("-u").unwrap() < s.find("rmdir").unwrap());
+    }
+
+    #[test]
+    fn recherche_du_paquet_du_pilote_3d() {
+        let d = tempfile::tempdir().unwrap();
+        let bin = d.path().join("MacOS");
+        fs::create_dir_all(&bin).unwrap();
+        assert_eq!(find_gpu_driver_dir_in(None, Some(&bin)), None);
+        let pkg = d.path().join("guest").join(GPU_DRIVER_DIR_NAME);
+        fs::create_dir_all(&pkg).unwrap();
+        // Incomplet : refusé.
+        fs::write(pkg.join("viogpu3d.sys"), "x").unwrap();
+        assert_eq!(find_gpu_driver_dir_in(None, Some(&bin)), None);
+        for f in &GPU_DRIVER_FILES[..5] {
+            fs::write(pkg.join(f), "x").unwrap();
+        }
+        assert!(find_gpu_driver_dir_in(None, Some(&bin)).is_some());
+        assert_eq!(
+            find_gpu_driver_dir_in(Some(pkg.as_os_str()), None),
+            Some(pkg)
+        );
     }
 
     #[test]

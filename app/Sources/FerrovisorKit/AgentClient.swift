@@ -156,6 +156,19 @@ public final class AgentClient: Sendable {
 
     public var info: AgentInfo? { session.agentInfo() }
 
+    /// Le paquet du pilote 3D (viogpu3d) est-il embarqué dans l'app ?
+    public func gpuDriverPackageAvailable() -> Bool { session.gpuDriverPackageAvailable() }
+
+    /// Les trois opérations sont bloquantes (jusqu'à plusieurs minutes) : à appeler hors du fil
+    /// principal.
+    public func gpuDriverStatus() throws -> GpuDriverInfo { try session.gpuDriverStatus() }
+    public func installGpuDriver(testsigning: Bool) throws -> GpuDriverInfo {
+        try session.installGpuDriver(testsigning: testsigning)
+    }
+    public func uninstallGpuDriver(testsigning: Bool) throws -> GpuDriverInfo {
+        try session.uninstallGpuDriver(testsigning: testsigning)
+    }
+
     public func setClipboard(_ text: String) throws { try session.setClipboard(text: text) }
     /// Active la Cohérence (ou la renouvelle : à renvoyer toutes les 2 s). Voir `CoherenceFlow`.
     public func setCoherence(

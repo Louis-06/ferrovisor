@@ -5,6 +5,8 @@ struct DetailView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
     let vm: VmInfo
+    @State private var confirmingDriverInstall = false
+    @State private var confirmingGpuDisable = false
 
     private var busyLabel: String? { model.pending[vm.name] }
     private var isStopped: Bool { vm.state == .stopped }
@@ -89,6 +91,92 @@ struct DetailView: View {
     private var agentText: String {
         guard isRunning else { return "VM arrêtée" }
         return model.agents[vm.name]?.statusText ?? "non connecté"
+    }
+
+    /// Section « Accélération 3D (expérimental) » : QEMU 3D (Venus/Vulkan et D3D11 par Neptune),
+    /// pilote viogpu3d dans Windows.
+    private func gpu3d(idle: Bool) -> some View {
+        let agent = model.agents[vm.name]
+        let connected = isRunning && agent?.isConnected == true
+        let unavailable = model.gpu3dUnavailableReason
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("Accélération 3D (expérimental)").font(.headline)
+            Toggle(
+                "Activer l'accélération 3D",
+                isOn: Binding(
+                    get: { vm.displayGpu3d },
+                    set: { on in
+                        if on { Task { await model.setGpu3d(vm.name, true) } }
+                        else if vm.gpuDriverInstalled { confirmingGpuDisable = true }
+                        else { Task { await model.setGpu3d(vm.name, false) } }
+                    })
+            )
+            .disabled(!idle || !isStopped && !vm.displayGpu3d || (unavailable != nil && !vm.displayGpu3d))
+            .help("Réglage à modifier VM arrêtée ; effectif au prochain démarrage")
+            Text(
+                "Vulkan et Direct3D 11 accélérés par le GPU du Mac. Nécessite le pilote 3D dans Windows "
+                    + "et le mode test de Windows (signature de pilotes de test) ; Secure Boot doit être "
+                    + "désactivé. Fonctionnalité expérimentale."
+            )
+            .font(.callout).foregroundStyle(.secondary)
+            if let reason = unavailable {
+                Label(reason, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            }
+            if vm.displayGpu3d {
+                Text(vm.gpuDriverInstalled ? "Pilote 3D : installé dans Windows" : "Pilote 3D : non installé")
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 12) {
+                    Button {
+                        confirmingDriverInstall = true
+                    } label: {
+                        Label(vm.gpuDriverInstalled ? "Réinstaller le pilote 3D" : "Installer le pilote 3D", systemImage: "square.and.arrow.down")
+                    }
+                    .disabled(!idle || !connected)
+                    .help("VM démarrée avec l'agent connecté ; Windows redémarre ensuite")
+                    Button {
+                        confirmingGpuDisable = true
+                    } label: {
+                        Label("Désinstaller le pilote 3D", systemImage: "trash")
+                    }
+                    .disabled(!idle || !connected || !vm.gpuDriverInstalled)
+                }
+                if !connected {
+                    Text("Démarrez la VM et attendez l'agent pour installer ou désinstaller le pilote.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                if let m = model.gpuDriverMessage[vm.name] {
+                    Text(m).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+            }
+        }
+        .confirmationDialog(
+            "Installer le pilote 3D dans « \(vm.name) » ?", isPresented: $confirmingDriverInstall,
+            titleVisibility: .visible
+        ) {
+            Button("Activer le mode test et installer") {
+                Task { await model.installGpuDriver(vm.name, testsigning: true) }
+            }
+        } message: {
+            Text(
+                "Le pilote est signé par un certificat de test : Windows doit passer en mode test "
+                    + "(filigrane « Mode test » sur le bureau, signature de pilotes moins stricte). "
+                    + "Le certificat sera ajouté aux autorités de confiance de Windows et la VM "
+                    + "redémarrera. Secure Boot doit être désactivé dans la VM.")
+        }
+        .confirmationDialog(
+            "Revenir à l'affichage 2D ?", isPresented: $confirmingGpuDisable, titleVisibility: .visible
+        ) {
+            Button("Désinstaller le pilote et revenir au 2D") {
+                Task { await model.disableGpu3d(vm.name) }
+            }
+        } message: {
+            Text(
+                vm.gpuDriverInstalled
+                    ? "Le pilote 3D sera désinstallé de Windows (la VM doit tourner avec l'agent connecté), "
+                        + "puis Windows s'arrêtera et la VM repassera en 2D. Sans cela, l'écran resterait noir "
+                        + "(erreur 43)."
+                    : "La VM repassera en affichage 2D au prochain démarrage.")
+        }
     }
 
     /// Section « Partage » : dossier du Mac monté comme lecteur dans Windows (via l'agent).
@@ -245,6 +333,7 @@ struct DetailView: View {
                 .disabled(!idle || !isStopped)
             }
 
+            gpu3d(idle: idle)
             sharing(idle: idle)
 
             if vm.toolsAttached || model.toolsHint[vm.name] != nil {
