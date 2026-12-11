@@ -96,3 +96,103 @@ sous macOS), ou D-Bus (non supporté sous macOS). Étude détaillée et décisio
 - Agent invité : commande `exec` ajoutée (`fvctl agent <vm> exec '<cmd>'`).
 - Invité win11-test : `neptune_umd.dll` et `vulkan_virtio.dll` (ARM64) compilés avec MSVC. Le KMD échoue : les toolsets `WindowsKernelModeDriver10.0` sont introuvables. Le WDK 26100 (winget) s'installe sans son VSIX pour les Build Tools ; l'ajout du composant `Component.Microsoft.Windows.DriverKit.BuildTools` n'a pas suffi ; la réinstallation du WDK (`--force`) échoue (code 2008). Piste : installer le VSIX WDK à la main depuis le WDK ou utiliser Visual Studio Community complet.
 - Non fait : installation du pilote, désactivation de Secure Boot, tests, mesures.
+
+## Journal — essai sur win11-test (suite et résultats)
+
+### Pilote : le KMD se construit, signé en mode test
+
+- **Cause du blocage MSB8020** : les toolsets `WindowsKernelModeDriver10.0` etc. viennent du composant individuel
+  « Windows Driver Kit » de **Visual Studio** ; les Build Tools ne l'ont pas (le WDK `wdksetup.exe` journalise
+  `WDKVsixComponentRequired=1`). Solution retenue : **Visual Studio 2022 Community** (installeur officiel Microsoft,
+  SHA-256 identique à celui du manifeste winget), `C:\VS2022`, composants `Workload.NativeDesktop`,
+  `VC.Tools.ARM64/ARM64EC`, `Windows11SDK.26100`, **`Component.Microsoft.Windows.DriverKit`** et les bibliothèques
+  **Spectre ARM64/ARM64EC** (MSB8040 sinon). Les Build Tools ont été désinstallés (`vswhere -latest` hésitait entre les deux).
+  `scripts/build-viogpu3d.sh` installe désormais cet ensemble. Il vérifie aussi Python (`Python312-arm64\Lib\encodings` :
+  une installation interrompue avait laissé un Python sans bibliothèque standard, d'où une erreur `encodings` dans git_sha1_gen).
+  Pièges rencontrés : MSBuild/vctip résiduels bloquent `vs_Community modify` (code 8006) ; `winget` Python code 1601/1603 tant que
+  l'installateur MSI est occupé.
+- **Résultat** : `target/guest/viogpu3d-arm64/` : `viogpu3d.sys` + `.inf` + `.cat` (signés par `CN=Ferrovisor Test Signing (phase 7a)`,
+  certificat généré dans l'invité), `neptune_umd.dll`, `vulkan_virtio.dll`, `virtio_icd.json`, `vgpusrv.exe`, `viogpuap.exe`, `.cer`.
+- **Installation** : certificat dans `Root` et `TrustedPublisher` (`certutil -addstore`), `pnputil /add-driver viogpu3d.inf /install`.
+  Le périphérique est le même `PCI\VEN_1AF4&DEV_1050` : le pilote s'installe aussi en mode `virtio` mais **échoue (code 43)** sans
+  `virtio-gpu-gl` (attendu). En mode `virgl` : « Red Hat VirtIO GPU 3D controller », état démarré.
+
+### Trois obstacles côté hôte/pilote, dans l'ordre
+
+1. **Binaire `fvctl` périmé** (sans `-display cocoa,gl=es`) : `The display backend does not have OpenGL support enabled`. Reconstruit.
+2. **`libMoltenVK.dylib` introuvable** par le serveur de rendu virglrenderer (`vkr: failed to open libvulkan`, chargement par nom nu) →
+   `vkCreateInstance = -1`. Correction dans le backend (`qemu.rs`) : en mode `virgl`, `DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/lib:/usr/local/lib`
+   (MoltenVK vient de Homebrew core). Attention : un lanceur `/bin/sh` (cas de `qemu-system-aarch64-d3d`) perd les variables `DYLD_*` (SIP).
+3. **Alignement des blobs sur la page hôte (16 Kio)** : QEMU refuse (`virtio_gpu_virgl_map_resource_blob: blob N size 0x21000 offset … not
+   host-page aligned`, réponse `0x1200`) tout blob dont taille ou offset n'est pas multiple de 16 Kio sous HVF. Le KMD `viogpu3d` découpe la fenêtre
+   hostmem par pages de 4 Kio et ne tient pas compte de `VIRTIO_GPU_F_BLOB_ALIGNMENT` : toute carte Venus **et** Neptune échoue
+   (`RES_INFO escape failed 0xc00000a3`, `failed to create ring`). **Correctif** (`scripts/lib/guest-patch-viogpu3d-hostpage.ps1`, appliqué
+   automatiquement par la construction) : `ShmemAlloc`/`ShmemFree` en blocs de 4 pages alignés sur 4 pages, et taille des blobs arrondie à 16 Kio
+   dans le constructeur d'allocation blob. Ce correctif est local à nos sources construites (non remonté en amont).
+
+### Vulkan (Venus → MoltenVK → Metal), QEMU `~/.ferrovisor/qemu-3d` : **OK**
+
+`vk_probe.exe` (étendu : rendu d'un triangle hors écran 64×64 RGBA8 avec shaders SPIR-V, `guest/3d-probes/tri_*.h`, relecture des pixels) :
+
+```
+vkCreateInstance = 0 ; 1 GPU
+GPU 0 : Virtio-GPU Venus (Apple M5) | type 1 (intégré) | API 1.1.357 | vendeur 0x106b
+  maxImageDimension2D=32768, 4 familles de files (graphics|compute|transfer), tas de 16384 Mio
+  vkCreateDevice = 0
+  rendu triangle 64x64 : pixel centre (0,255,0,255), coin (0,0,0,255) ; verts 1352, noirs 2744, autres 0
+  RESULTAT TRIANGLE : OK
+```
+
+Le GPU Metal de l'hôte est donc bien utilisé depuis Windows ARM, par le chemin ICD Vulkan Venus (le chargeur Vulkan Windows n'a pas été
+testé : la sonde charge l'ICD directement).
+
+### Direct3D 11 (Neptune → DXMT → Metal), QEMU `~/.ferrovisor/qemu-3d-next` : **OK**
+
+Lancement sans modification du code : `FV_QEMU_3D=~/.ferrovisor/qemu-3d-next/bin/qemu-system-aarch64-d3d FV_3D_NEPTUNE=1 FV_3D_HOSTMEM=4G fvctl start win11-test`
+(`virtio-gpu-gl-pci,blob=on,hostmem=4G,venus=on,neptune=on` + `-display cocoa,gl=es`). Journal hôte : « Neptune renderer initialized », contexte Neptune
+créé pour `dwm.exe` (le bureau Windows lui-même passe par `neptune_umd.dll`).
+
+`d3d11_probe.exe` :
+
+```
+neptune: Neptune device created successfully
+D3D11CreateDevice(matériel) = 0x00000000, niveau 0xb000      (11_0 ; dxdiag : 11_1,11_0,10_1,10_0,9_3,9_2,9_1)
+Adaptateur : Red Hat VirtIO GPU 3D controller | vendeur 0x1af4 | périph 0x1050 | mémoire dédiée 4096 Mio
+CreateTexture2D / CreateRenderTargetView / Map = 0x0 ; pixel (0,0) = 255 0 0 255 -> OK
+```
+
+`dxdiag /t` : carte « Red Hat VirtIO GPU 3D controller », pilote `neptune_umd.dll` 100.6.101.58000, DDI 11.1, **WDDM 2.2**, mémoire dédiée 4096 Mio ;
+« DirectX Version: DirectX 12 » est celle du système Windows, pas une prise en charge D3D12 par le pilote (D3D12 absent côté hôte).
+Sans le correctif d'alignement, le même test échouait (`D3D11CreateDevice = 0x80004005`, § ci-dessus). `edge://gpu` n'a pas été exploité :
+Edge se lance mais la fenêtre QEMU reste noire (voir plus bas), donc rien à lire.
+
+### Affichage : encore noir
+
+La fenêtre `QEMU win11-test` (`-display cocoa,gl=es`) reste **noire** avec le pilote 3D (pas de bureau), alors que le rendu hors écran et les
+lectures sont corrects. Avec le premier démarrage (KMD non corrigé), l'image était corrompue (bandes noires/grises). Le chemin scanout
+(guest → ressource scanout → texture ANGLE/Metal → `cocoa`) n'est pas fonctionnel dans cette configuration ; pistes : `VIRGL_LOG_LEVEL=debug`
+sur `set_scanout`/`resource_flush`, tester `xres/yres` réduits (le défaut 3840×2400 dépasse peut-être une limite), vérifier `-display cocoa`
+avec `gl=on`, ou capture de la texture. Captures dans le scratchpad : `qemu1.png` (démarrage corrompu), `qemu-d3d-desktop.png` / `qemu-d3d-edge.png` (noir).
+Observation : `screencapture -l` n'a plus pu capturer la fenêtre lors du dernier démarrage (« could not create image from window »).
+
+### Limites et pistes
+
+- **D3D12/D3D9/OpenGL** : inchangé (§ 1). `d3d11_probe` tourne en natif ARM64 ; les jeux x64 émulés exigent un UMD **ARM64X** (`build-viogpu3d.sh vm arm64x`, non essayé).
+- **Piles séparées** : Venus fonctionne avec `qemu-3d` (correctifs HVF/MoltenVK de la référence), D3D11 avec `qemu-3d-next` ; non testé : Venus dans `qemu-3d-next`.
+  Un seul mode à la fois par VM tant que les deux QEMU ne sont pas fusionnés.
+- **Agent invité** : après chaque démarrage de win11-test, `fvctl agent … exec` répondait « agent trop ancien » jusqu'à un `agent update` (le service
+  démarré reste l'ancien `fv-agent.exe` ; l'`update` le remplace pour la session). À investiguer (l'empreinte remontée est celle du nouvel exécutable).
+- **D3D11 via DXMT (hôte)** : voir `docs/phase-7a-d3d11.md` (Xcode + Metal Toolchain, LLVM 15 exact) ; il suffit de ne pas oublier `libdxmt-native.dylib` dans le préfixe.
+- **Intégration à l'app (affichage sans VNC)** : le VNC QEMU n'accepte pas le GL ; pistes concrètes, de la plus simple à la plus lourde :
+  1. garder la fenêtre QEMU `cocoa,gl=es` pour le mode 3D (aujourd'hui) et l'afficher par l'app comme fenêtre séparée ;
+  2. `-display dbus` n'est pas disponible sous macOS (la liste `-display help` du QEMU 3D : `none, egl-headless, curses, cocoa, dbus`, mais dbus exige libdbus/gio et un
+     chemin dma-buf/texture Linux) ; `egl-headless` fonctionne sans fenêtre mais n'expose l'image qu'à travers D-Bus/SPICE (absents) ;
+  3. patch QEMU : un `DisplayChangeListener` qui, au `gl_scanout_texture`/`gl_update`, lit la texture ANGLE (ou son `IOSurface` via
+     `EGL_ANGLE_iosurface_client_buffer`) et la publie en mémoire partagée (`IOSurface` global) ; l'app l'affiche dans un `CALayer` ou lit l'`IOSurface`
+     sans copie. C'est la voie propre pour l'app, à coût de développement moyen (≈ 300 lignes côté QEMU) ;
+  4. mode « copie » : `gl_scanout_get_image`/`dpy_gl_update` → copie CPU vers le framebuffer VNC existant (simple mais ruine une partie du gain).
+- **Backend Ferrovisor** : `display.gpu = "d3d11"` non ajouté : les variables `FV_QEMU_3D`, `FV_3D_NEPTUNE`, `FV_3D_HOSTMEM` suffisent aujourd'hui ;
+  la seule modification du code est `DYLD_FALLBACK_LIBRARY_PATH` pour MoltenVK en mode `virgl`.
+- **État de la VM** : `win11-test` est arrêtée (arrêt propre), mode GPU `virgl` (elle démarre normalement dans ce mode ; en mode `virtio` le pilote
+  viogpu3d est en erreur 43 — repasser par `fvctl gpu win11-test virtio` et désinstaller `oem14.inf` pour retrouver le 2D). VS 2022 Community (~15 Go) est
+  installé dans l'invité ; le serveur HTTP temporaire est arrêté.

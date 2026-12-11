@@ -22,6 +22,8 @@ Set-Location C:\fvsrc\build-viogpu3d
 }
 "@ | Set-Content config.psd1
 git config --global --add safe.directory '*'
+# Correctif Apple Silicon : blobs et offsets alignés sur la page hôte de 16 Kio (voir docs/phase-7a.md)
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\fvbuild\patch-hostpage.ps1
 $ErrorActionPreference = 'Continue'
 & .\build.ps1 -Target all -Arch $arch -Sign test -CertFile $pfx *>&1 | Tee-Object -FilePath C:\fvbuild\build-$arch.log
 "EXIT=$LASTEXITCODE"

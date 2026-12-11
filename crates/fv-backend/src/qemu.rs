@@ -708,6 +708,18 @@ impl Backend for QemuBackend {
             qemu_cmd.arg("-S");
         }
         qemu_cmd.current_dir(bundle.root());
+        if config.display.gpu == GpuMode::Virgl {
+            // virglrenderer (Venus) charge `libMoltenVK.dylib` par son nom nu : sans ce chemin de
+            // repli le serveur de rendu échoue (« failed to open libvulkan »). Homebrew core.
+            let mut paths = std::env::var("DYLD_FALLBACK_LIBRARY_PATH").unwrap_or_default();
+            for dir in ["/opt/homebrew/lib", "/usr/local/lib"] {
+                if !paths.is_empty() {
+                    paths.push(':');
+                }
+                paths.push_str(dir);
+            }
+            qemu_cmd.env("DYLD_FALLBACK_LIBRARY_PATH", paths);
+        }
         debug!(?qemu_cmd, "lancement de QEMU");
         let mut qemu = match spawn_detached(qemu_cmd, &bundle.qemu_log()) {
             Ok(c) => c,

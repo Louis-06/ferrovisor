@@ -7,7 +7,7 @@
 #
 # Étapes (idempotentes) :
 #  1. outils officiels Microsoft installés dans l'invité par l'agent (fvctl agent … exec) :
-#     Visual Studio 2022 Build Tools (MSVC x64/ARM64/ARM64EC, SDK 26100), WDK 26100 (winget), Git, Python ;
+#     Visual Studio 2022 Community (MSVC, SDK 26100, composant Windows Driver Kit), WDK 26100 (winget), Git, Python ;
 #  2. sources (git, révisions figées) : utmapp/build-viogpu3d (recette), utmapp/viogpu-wddm@neptune
 #     (KMD), utmapp/mesa@neptune (UMD) ;
 #  3. construction par la recette officielle build.ps1, signée par un certificat de test GÉNÉRÉ dans
@@ -33,7 +33,7 @@ gx() { "$FVCTL" agent "$VM" exec "$@"; }     # exécution dans l'invité (LocalS
 "$FVCTL" agent "$VM" status >/dev/null || { echo "La VM $VM doit tourner avec l'agent (fvctl start $VM)." >&2; exit 1; }
 
 STAGE="$(mktemp -d)"
-cp "$ROOT/scripts/lib/guest-build-viogpu3d.ps1" "$STAGE/"
+cp "$ROOT/scripts/lib/guest-build-viogpu3d.ps1" "$ROOT/scripts/lib/guest-patch-viogpu3d-hostpage.ps1" "$STAGE/"
 python3 - "$STAGE" "$PORT" <<'PY' &
 import http.server, os, sys
 root, port = sys.argv[1], int(sys.argv[2])
@@ -55,16 +55,20 @@ trap 'kill $SRV 2>/dev/null; rm -rf "$STAGE"' EXIT
 sleep 1
 
 echo "==> Outils de compilation dans l'invité"
-if ! gx 'if exist C:\BuildTools\VC\Tools\MSVC (echo MSVC-OK)' | grep -q MSVC-OK; then
-    gx 'mkdir C:\fvbuild & curl.exe -L -s -o C:\fvbuild\vs_BuildTools.exe https://aka.ms/vs/17/release/vs_buildtools.exe' >/dev/null
-    gx --timeout 1800 'C:\fvbuild\vs_BuildTools.exe --quiet --wait --norestart --nocache --installPath C:\BuildTools --add Microsoft.VisualStudio.Workload.VCTools --add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add Microsoft.VisualStudio.Component.VC.Tools.ARM64 --add Microsoft.VisualStudio.Component.VC.Tools.ARM64EC --add Microsoft.VisualStudio.Component.Windows11SDK.26100' >/dev/null || true
+# Visual Studio 2022 Community (installeur officiel Microsoft, hash/signature vérifiés par winget/Microsoft) :
+# les Build Tools ne suffisent pas, le composant « Windows Driver Kit » (VSIX WDK, toolsets
+# WindowsKernelModeDriver10.0 etc.) n'existe que pour une édition complète de Visual Studio.
+VS_COMPONENTS='--add Microsoft.VisualStudio.Workload.NativeDesktop --add Microsoft.VisualStudio.Component.VC.Tools.ARM64 --add Microsoft.VisualStudio.Component.VC.Tools.ARM64EC --add Microsoft.VisualStudio.Component.Windows11SDK.26100 --add Microsoft.VisualStudio.Component.VC.Runtimes.ARM64.Spectre --add Microsoft.VisualStudio.Component.VC.Runtimes.ARM64EC.Spectre --add Component.Microsoft.Windows.DriverKit'
+if ! gx 'if exist C:\VS2022\VC\Tools\MSVC (echo MSVC-OK)' | grep -q MSVC-OK; then
+    gx 'mkdir C:\fvbuild & curl.exe -L -s -o C:\fvbuild\vs_Community.exe https://download.microsoft.com/download/f3f04bbe-7fdf-4462-9a07-dc3fb104a498/3c293b2b-0c9a-4193-bcb4-0da5b5e29e6c/vs_Community.exe' >/dev/null
+    gx --timeout 1800 "C:\\fvbuild\\vs_Community.exe --quiet --wait --norestart --nocache --installPath C:\\VS2022 $VS_COMPONENTS" >/dev/null || true
 fi
 WINGET_ARGS='--silent --accept-package-agreements --accept-source-agreements --disable-interactivity'
 gx 'if exist "C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\km\wdm.h" (echo WDK-OK)' | grep -q WDK-OK ||
     gx --timeout 1800 "$WINGET install --id Microsoft.WindowsWDK.10.0.26100 $WINGET_ARGS" >/dev/null
 gx 'if exist "C:\Program Files\Git\cmd\git.exe" (echo GIT-OK)' | grep -q GIT-OK ||
     gx --timeout 900 "$WINGET install --id Git.Git $WINGET_ARGS" >/dev/null
-gx 'if exist "C:\Program Files\Python312\python.exe" (echo PY-OK)' | grep -q PY-OK ||
+gx 'if exist "C:\Program Files\Python312-arm64\Lib\encodings" (echo PY-OK)' | grep -q PY-OK ||
     gx --timeout 900 "$WINGET install --id Python.Python.3.12 $WINGET_ARGS --scope machine" >/dev/null
 
 echo "==> Sources (révisions figées)"
@@ -72,7 +76,7 @@ GIT='"C:\Program Files\Git\cmd\git.exe"'
 gx --timeout 1500 "mkdir C:\\fvsrc & cd /d C:\\fvsrc & if not exist build-viogpu3d $GIT clone --depth 1 https://github.com/utmapp/build-viogpu3d & if not exist viogpu-wddm ($GIT init viogpu-wddm & cd viogpu-wddm & $GIT remote add origin https://github.com/utmapp/viogpu-wddm & $GIT fetch --depth 1 origin $KMD_REV & $GIT checkout FETCH_HEAD & cd ..) & if not exist mesa ($GIT init mesa & cd mesa & $GIT remote add origin https://github.com/utmapp/mesa & $GIT fetch --depth 1 origin $UMD_REV & $GIT checkout FETCH_HEAD & cd ..)" >/dev/null
 
 echo "==> Construction ($ARCH) : plusieurs dizaines de minutes au premier passage"
-gx "curl.exe -s -o C:\\fvbuild\\guest-build.ps1 http://10.0.2.2:$PORT/guest-build-viogpu3d.ps1 & del /q C:\\fvbuild\\run.log 2>nul & set FV_ARCH=$ARCH& start \"\" /b cmd /c \"powershell -NoProfile -ExecutionPolicy Bypass -File C:\\fvbuild\\guest-build.ps1 > C:\\fvbuild\\run.log 2>&1 < NUL\"" >/dev/null
+gx "curl.exe -s -o C:\\fvbuild\\guest-build.ps1 http://10.0.2.2:$PORT/guest-build-viogpu3d.ps1 & curl.exe -s -o C:\\fvbuild\\patch-hostpage.ps1 http://10.0.2.2:$PORT/guest-patch-viogpu3d-hostpage.ps1 & del /q C:\\fvbuild\\run.log 2>nul & set FV_ARCH=$ARCH& start \"\" /b cmd /c \"powershell -NoProfile -ExecutionPolicy Bypass -File C:\\fvbuild\\guest-build.ps1 > C:\\fvbuild\\run.log 2>&1 < NUL\"" >/dev/null
 until gx 'findstr /c:"EXIT=" C:\fvbuild\run.log' 2>/dev/null | grep -q "EXIT="; do sleep 20; done
 gx 'powershell -NoProfile -Command "Get-Content C:\fvbuild\run.log -Tail 15"'
 gx 'findstr /c:"EXIT=0" C:\fvbuild\run.log' | grep -q "EXIT=0" || { echo "Échec de la construction (voir C:\\fvbuild\\build-$ARCH.log dans l'invité)" >&2; exit 1; }
