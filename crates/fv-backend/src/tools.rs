@@ -21,6 +21,8 @@ pub struct Tools {
     pub swtpm: Option<PathBuf>,
     pub firmware_code: Option<PathBuf>,
     pub firmware_vars: Option<PathBuf>,
+    /// QEMU 3D (phase 7a : virglrenderer + ANGLE, Venus), facultatif : `scripts/build-qemu-3d.sh`.
+    pub qemu_3d: Option<PathBuf>,
 }
 
 /// Outils tous présents.
@@ -31,7 +33,31 @@ pub struct ResolvedTools {
     pub swtpm: PathBuf,
     pub firmware_code: PathBuf,
     pub firmware_vars: PathBuf,
+    /// QEMU 3D s'il est installé (jamais exigé).
+    pub qemu_3d: Option<PathBuf>,
 }
+
+impl ResolvedTools {
+    /// QEMU à lancer pour la carte graphique choisie : le QEMU 3D pour `virgl` (erreur claire
+    /// s'il n'est pas installé), le QEMU habituel sinon.
+    pub fn qemu_for(&self, gpu: fv_config::GpuMode) -> Result<&Path, BackendError> {
+        match gpu {
+            fv_config::GpuMode::Virtio => Ok(&self.qemu),
+            fv_config::GpuMode::Virgl => self.qemu_3d.as_deref().ok_or_else(|| {
+                BackendError::MissingTools(
+                    "QEMU 3D (scripts/build-qemu-3d.sh ; FV_QEMU_3D=<chemin de qemu-system-aarch64>)"
+                        .into(),
+                )
+            }),
+        }
+    }
+}
+
+/// Emplacements habituels du QEMU 3D, relatifs au dossier personnel.
+const QEMU_3D_HOME_PATHS: [&str; 2] = [
+    ".ferrovisor/qemu-3d/bin/qemu-system-aarch64",
+    "Library/Application Support/Ferrovisor/qemu-3d/bin/qemu-system-aarch64",
+];
 
 impl Tools {
     /// Découvre les outils à partir de l'environnement du processus.
@@ -56,6 +82,13 @@ impl Tools {
             })
             .or_else(|| find_binary("qemu-img", &path_dirs));
         let swtpm = non_empty("FV_SWTPM").or_else(|| find_binary("swtpm", &path_dirs));
+        let qemu_3d = non_empty("FV_QEMU_3D").or_else(|| {
+            let home = non_empty("HOME")?;
+            QEMU_3D_HOME_PATHS
+                .iter()
+                .map(|rel| home.join(rel))
+                .find(|p| is_executable(p))
+        });
 
         let mut fw_dirs: Vec<PathBuf> = Vec::new();
         if let Some(d) = non_empty("FV_FIRMWARE_DIR") {
@@ -78,6 +111,7 @@ impl Tools {
             swtpm,
             firmware_code: find_fw(FIRMWARE_CODE),
             firmware_vars: find_fw(FIRMWARE_VARS),
+            qemu_3d,
         }
     }
 
@@ -95,6 +129,7 @@ impl Tools {
         let swtpm = need(self.swtpm, "swtpm");
         let firmware_code = need(self.firmware_code, FIRMWARE_CODE);
         let firmware_vars = need(self.firmware_vars, FIRMWARE_VARS);
+        let qemu_3d = self.qemu_3d;
         match (qemu, qemu_img, swtpm, firmware_code, firmware_vars) {
             (Some(qemu), Some(qemu_img), Some(swtpm), Some(firmware_code), Some(firmware_vars)) => {
                 Ok(ResolvedTools {
@@ -103,6 +138,7 @@ impl Tools {
                     swtpm,
                     firmware_code,
                     firmware_vars,
+                    qemu_3d,
                 })
             }
             _ => Err(BackendError::MissingTools(missing.join(", "))),

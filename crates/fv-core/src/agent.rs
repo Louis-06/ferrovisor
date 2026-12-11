@@ -198,6 +198,14 @@ pub enum AgentEvent {
         ok: bool,
         message: String,
     },
+    /// Résultat d'une exécution de test (`Exec`, phase 7a).
+    ExecResult {
+        id: u64,
+        ok: bool,
+        exit_code: i64,
+        timed_out: bool,
+        output: String,
+    },
 }
 
 /// Taille d'un morceau de mise à jour (octets avant base64) : ~43 Kio par ligne, très en deçà
@@ -393,6 +401,16 @@ impl AgentLink {
     pub fn launch_app(&self, target: &str) -> Result<(), AgentError> {
         self.send(&HostMessage::LaunchApp {
             target: target.to_string(),
+        })
+    }
+
+    /// Test (phase 7a) : exécute `command` (`cmd.exe /C`) dans le service de l'agent, en
+    /// LocalSystem (réponse : `ExecResult`).
+    pub fn exec(&self, id: u64, command: &str, timeout_ms: u64) -> Result<(), AgentError> {
+        self.send(&HostMessage::Exec {
+            id,
+            command: command.to_string(),
+            timeout_ms,
         })
     }
 
@@ -1110,6 +1128,19 @@ impl Inner {
             GuestMessage::LaunchResult { ok, message } => {
                 self.emit(AgentEvent::LaunchResult { ok, message })
             }
+            GuestMessage::ExecResult {
+                id,
+                ok,
+                exit_code,
+                timed_out,
+                output,
+            } => self.emit(AgentEvent::ExecResult {
+                id,
+                ok,
+                exit_code,
+                timed_out,
+                output,
+            }),
         }
     }
 }

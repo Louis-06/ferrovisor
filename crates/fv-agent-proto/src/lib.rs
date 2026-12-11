@@ -188,6 +188,15 @@ pub enum HostMessage {
     LaunchApp {
         target: String,
     },
+    /// Test (phase 7a, `fvctl agent … exec`) : exécute `command` par `cmd.exe /C` dans le **service**
+    /// (LocalSystem, session 0, sans bureau), sortie standard et erreur réunies, au plus
+    /// `timeout_ms` ms. Réponse : `ExecResult`. Équivalent, pour l'hôte, de la mise à jour de
+    /// l'agent (qui remplace déjà un exécutable exécuté en LocalSystem) : réservé au débogage.
+    Exec {
+        id: u64,
+        command: String,
+        timeout_ms: u64,
+    },
 }
 
 /// Rectangle en pixels de l'écran Windows (origine en haut à gauche).
@@ -456,6 +465,15 @@ pub enum GuestMessage {
     LaunchResult {
         ok: bool,
         message: String,
+    },
+    /// Réponse à `Exec` : `exit_code` vaut -1 si le processus n'a pas pu démarrer ou a dépassé le
+    /// délai (`timed_out`) ; `output` est la fin de la sortie (256 Kio au plus).
+    ExecResult {
+        id: u64,
+        ok: bool,
+        exit_code: i64,
+        timed_out: bool,
+        output: String,
     },
 }
 
@@ -832,6 +850,18 @@ mod tests {
             ok: true,
             enabled: true,
             message: String::new(),
+        });
+        aller_retour(HostMessage::Exec {
+            id: 7,
+            command: "bcdedit /set testsigning on".into(),
+            timeout_ms: 5000,
+        });
+        aller_retour(GuestMessage::ExecResult {
+            id: 7,
+            ok: false,
+            exit_code: -1,
+            timed_out: true,
+            output: "sortie\r\n".into(),
         });
         aller_retour(GuestMessage::LaunchResult {
             ok: false,

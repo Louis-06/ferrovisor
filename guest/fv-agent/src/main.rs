@@ -22,6 +22,8 @@ mod dragdrop;
 #[cfg(windows)]
 mod dragtarget;
 #[cfg(windows)]
+mod exec;
+#[cfg(windows)]
 mod export;
 #[cfg(windows)]
 mod io;

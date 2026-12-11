@@ -275,6 +275,7 @@ fn kind(msg: &HostMessage) -> &'static str {
         HostMessage::ListWindows => "list_windows",
         HostMessage::StartMenu => "start_menu",
         HostMessage::LaunchApp { .. } => "launch_app",
+        HostMessage::Exec { .. } => "exec",
     }
 }
 
@@ -315,6 +316,7 @@ fn handle_host_line(line: &str) {
                 Action::Shutdown { reboot } => spawn("fv-shutdown", move || do_shutdown(reboot)),
                 Action::Diagnose => spawn("fv-diagnose", diagnose_job),
                 Action::Update => crate::update::handle(&msg, send_port),
+                Action::Exec => crate::exec::handle(&msg, send_port),
             }
         }
         if !retry {

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use fv_config::{DisplayFrontend, GuestOs, VmBundle, VmConfig};
+use fv_config::{DisplayFrontend, GpuMode, GuestOs, VmBundle, VmConfig};
 use tracing::{debug, info, warn};
 
 use crate::process::{pid_alive, read_pid, signal, spawn_detached, tail, wait_gone};
@@ -155,13 +155,10 @@ pub fn build_qemu_args_with_share(
     // Windows 11 : virtio-gpu (pilote viogpudo) ; autres invités : ramfb. La taille de démarrage
     // 3840x2400 fixe la mémoire d'écran du pilote (~37 Mio) et donc la plus grande résolution
     // acceptable ensuite (Retina compris) ; l'app redimensionne dès la connexion de l'écran.
+    let gpu_device = gpu_device_arg(config);
     push(&[
         "-device",
-        if config.os == GuestOs::Windows11Arm {
-            "virtio-gpu-pci,xres=3840,yres=2400"
-        } else {
-            "ramfb"
-        },
+        &gpu_device,
         "-device",
         "qemu-xhci,id=xhci",
         "-device",
@@ -247,7 +244,13 @@ pub fn build_qemu_args_with_share(
         None => push(&["-nic", "user,model=virtio-net-pci"]),
     }
     push(&["-rtc", "base=localtime"]);
+    // GPU 3D (phase 7a) : `virtio-gpu-gl` exige un affichage QEMU compatible GL, or le VNC de QEMU
+    // est « incompatible with the GL context ». L'image 3D n'est donc affichée que par la fenêtre
+    // QEMU (`-display cocoa,gl=es`, ANGLE/Metal) ; l'app ne peut pas la lire par VNC (voir
+    // docs/phase-7a.md, « Affichage »). Sur les autres invités `display.gpu` est ignoré.
+    let virgl = config.os == GuestOs::Windows11Arm && config.display.gpu == GpuMode::Virgl;
     match config.display.frontend {
+        _ if virgl => push(&["-display", "cocoa,gl=es"]),
         DisplayFrontend::QemuWindow => push(&["-display", "cocoa"]),
         // lock-key-sync=off : sinon QEMU déduit l'état de Verr. maj. de la casse du keysym.
         // Ferrovisor envoie des scancodes physiques avec un keysym toujours en minuscule,
@@ -265,6 +268,34 @@ pub fn build_qemu_args_with_share(
     ]);
     push(&["-pidfile", &bundle.qemu_pid_file().to_string_lossy()]);
     a
+}
+
+/// Périphérique graphique de l'invité. Windows 11 : virtio-gpu 2D (pilote viogpudo), ou, avec
+/// `display.gpu = "virgl"` (phase 7a), `virtio-gpu-gl-pci` avec blobs et Venus (pilote viogpu3d,
+/// QEMU 3D). `FV_3D_NEPTUNE=1` ajoute le contexte Neptune (D3D11 : exige `libdxmt-native.dylib`
+/// côté hôte, virglrenderer compilé avec `-Dneptune=true`). `FV_3D_HOSTMEM` (défaut `512M`)
+/// règle la fenêtre mémoire des blobs. Les autres invités gardent `ramfb`.
+pub fn gpu_device_arg(config: &VmConfig) -> String {
+    if config.os != GuestOs::Windows11Arm {
+        return "ramfb".into();
+    }
+    match config.display.gpu {
+        GpuMode::Virtio => "virtio-gpu-pci,xres=3840,yres=2400".into(),
+        GpuMode::Virgl => {
+            let hostmem = std::env::var("FV_3D_HOSTMEM")
+                .ok()
+                .filter(|v| !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric()))
+                .unwrap_or_else(|| "512M".into());
+            let neptune = if std::env::var_os("FV_3D_NEPTUNE").is_some_and(|v| v == "1") {
+                ",neptune=on"
+            } else {
+                ""
+            };
+            format!(
+                "virtio-gpu-gl-pci,xres=3840,yres=2400,blob=on,hostmem={hostmem},venus=on{neptune}"
+            )
+        }
+    }
 }
 
 /// Met entre apostrophes un argument s'il contient des caractères spéciaux pour le shell.
@@ -659,7 +690,7 @@ impl Backend for QemuBackend {
         }
 
         // 2. QEMU
-        let mut qemu_cmd = Command::new(&tools.qemu);
+        let mut qemu_cmd = Command::new(tools.qemu_for(config.display.gpu)?);
         let tools_iso = self.tools_iso();
         let share = Self::prepare_share(bundle, &config);
         if config.tools_media && tools_iso.is_none() {
@@ -1002,7 +1033,10 @@ impl Backend for QemuBackend {
             let relay = relay_binary().unwrap_or_else(|| PathBuf::from(RELAY_BINARY));
             lines.push(command_line(&relay, &build_relay_args(bundle)));
         }
-        lines.push(command_line(&tools.qemu, &qemu_args));
+        lines.push(command_line(
+            tools.qemu_for(config.display.gpu)?,
+            &qemu_args,
+        ));
         Ok(lines)
     }
 }
@@ -1330,6 +1364,51 @@ mod tests {
     }
 
     #[test]
+    fn gpu_virgl_utilise_gl_et_la_fenetre_qemu() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = VmBundle::at(dir.path().join("v.fvm"));
+        let mut c = VmConfig::new("v");
+        c.os = GuestOs::Windows11Arm;
+        c.display.gpu = GpuMode::Virgl;
+        let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"), None);
+        let p = pairs(&a);
+        let dev = p
+            .iter()
+            .find(|(k, v)| *k == "-device" && v.starts_with("virtio-gpu-gl-pci"))
+            .expect("périphérique GL");
+        assert!(
+            dev.1.contains("blob=on") && dev.1.contains("venus=on") && dev.1.contains("hostmem=")
+        );
+        assert!(!dev.1.contains("neptune"));
+        assert!(p.contains(&("-display", "cocoa,gl=es")));
+        assert!(!a.iter().any(|s| s == "-vnc"));
+        // Mode par défaut inchangé.
+        c.display.gpu = GpuMode::Virtio;
+        let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"), None);
+        assert!(pairs(&a).contains(&("-device", "virtio-gpu-pci,xres=3840,yres=2400")));
+        assert!(a.iter().any(|s| s == "-vnc"));
+    }
+
+    #[test]
+    fn qemu_3d_exige_pour_virgl() {
+        let tools = ResolvedTools {
+            qemu: "/q".into(),
+            qemu_img: "/i".into(),
+            swtpm: "/s".into(),
+            firmware_code: "/c".into(),
+            firmware_vars: "/v".into(),
+            qemu_3d: None,
+        };
+        assert_eq!(tools.qemu_for(GpuMode::Virtio).unwrap(), Path::new("/q"));
+        assert!(tools.qemu_for(GpuMode::Virgl).is_err());
+        let t3 = ResolvedTools {
+            qemu_3d: Some("/q3".into()),
+            ..tools
+        };
+        assert_eq!(t3.qemu_for(GpuMode::Virgl).unwrap(), Path::new("/q3"));
+    }
+
+    #[test]
     fn dry_run_avec_surcharge_du_frontend() {
         let dir = tempfile::tempdir().unwrap();
         let b = VmBundle::at(dir.path().join("v.fvm"));
@@ -1340,6 +1419,7 @@ mod tests {
             swtpm: Some("/bin/echo".into()),
             firmware_code: Some("/fw/code.fd".into()),
             firmware_vars: Some("/fw/vars.fd".into()),
+            qemu_3d: Some("/bin/echo".into()),
         };
         let be = QemuBackend::with_tools(tools);
         let app = be.dry_run(&b, &StartOptions::default()).unwrap();
@@ -1370,6 +1450,7 @@ mod tests {
             swtpm: Some("/bin/echo".into()),
             firmware_code: Some("/fw/code.fd".into()),
             firmware_vars: Some("/fw/vars.fd".into()),
+            qemu_3d: None,
         });
         let normal = be.dry_run(&b, &StartOptions::default()).unwrap();
         let paused = be

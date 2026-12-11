@@ -30,6 +30,28 @@ pub enum DisplayFrontend {
     QemuWindow,
 }
 
+/// Carte graphique de l'invité (phase 7a).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpuMode {
+    /// `virtio-gpu-pci` 2D (pilote viogpudo) avec le QEMU habituel : mode par défaut.
+    #[default]
+    Virtio,
+    /// `virtio-gpu-gl-pci` 3D (essai, phase 7a) avec le QEMU 3D (virglrenderer + ANGLE,
+    /// Venus/MoltenVK) : exige le pilote `viogpu3d` dans l'invité. Voir `docs/phase-7a.md`.
+    Virgl,
+}
+
+impl GpuMode {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "virtio" | "2d" => Some(Self::Virtio),
+            "virgl" | "3d" => Some(Self::Virgl),
+            _ => None,
+        }
+    }
+}
+
 /// Comportement de la résolution de l'invité par rapport à la fenêtre Écran.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -54,6 +76,9 @@ pub struct DisplayConfig {
     /// Haute résolution : un pixel invité par pixel physique du Mac (Retina).
     #[serde(default = "default_true")]
     pub retina: bool,
+    /// Carte graphique (défaut : virtio-gpu 2D).
+    #[serde(default)]
+    pub gpu: GpuMode,
 }
 
 impl Default for DisplayConfig {
@@ -64,6 +89,7 @@ impl Default for DisplayConfig {
             frontend: DisplayFrontend::default(),
             resize: ResizeMode::default(),
             retina: true,
+            gpu: GpuMode::default(),
         }
     }
 }
@@ -398,6 +424,22 @@ mod tests {
         let s = serde_json::to_string(&c).unwrap();
         assert!(s.contains("\"physical\""));
         assert_eq!(serde_json::from_str::<VmConfig>(&s).unwrap(), c);
+    }
+
+    #[test]
+    fn affichage_gpu_par_defaut_virtio() {
+        let json = r#"{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","name":"x","os":"windows11_arm",
+            "cpus":2,"memory_mib":2048,"disk_gib":8,"install_iso":null,
+            "display":{"width":1280,"height":720},
+            "created_at":"2026-01-01T00:00:00Z"}"#;
+        let mut c: VmConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(c.display.gpu, GpuMode::Virtio);
+        c.display.gpu = GpuMode::Virgl;
+        let s = serde_json::to_string(&c).unwrap();
+        assert!(s.contains("\"gpu\":\"virgl\""));
+        assert_eq!(serde_json::from_str::<VmConfig>(&s).unwrap(), c);
+        assert_eq!(GpuMode::parse("3d"), Some(GpuMode::Virgl));
+        assert_eq!(GpuMode::parse("x"), None);
     }
 
     #[test]

@@ -276,6 +276,7 @@ impl AgentSession {
             } => listener.on_coherence_result(ok, enabled, message),
             AgentEvent::Pong(_)
             | AgentEvent::LaunchResult { .. }
+            | AgentEvent::ExecResult { .. }
             | AgentEvent::UpdateResult { .. }
             | AgentEvent::Log { .. }
             | AgentEvent::Diagnostics(_)

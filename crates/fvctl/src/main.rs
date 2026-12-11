@@ -59,6 +59,13 @@ enum Command {
     },
     /// Retire l'ISO d'installation et le média unattend (VM arrêtée)
     Eject { name: String },
+    /// Carte graphique de l'invité (phase 7a) : `virtio` (2D, défaut) ou `virgl` (3D, essai :
+    /// QEMU 3D + pilote viogpu3d). Sans argument, affiche le réglage. Effet au prochain démarrage.
+    Gpu {
+        name: String,
+        /// `virtio` ou `virgl`
+        mode: Option<String>,
+    },
     /// Capture l'écran d'une VM en cours dans un fichier PNG
     Screenshot { name: String, file: PathBuf },
     /// Envoie une combinaison de touches (qcodes QEMU, ex. : shift f10)
@@ -290,6 +297,15 @@ enum AgentCommand {
     },
     /// Test : lance un programme ou un document dans la session de Windows (ShellExecute)
     Launch { target: String },
+    /// Test (phase 7a) : exécute une commande dans Windows par le service de l'agent (LocalSystem,
+    /// session 0, `cmd.exe /C`) et affiche sa sortie ; code de sortie = celui de la commande.
+    Exec {
+        /// Commande (une seule chaîne, ex. « bcdedit /set testsigning on »)
+        command: String,
+        /// Délai maximal en secondes (défaut : 120 ; maximum 1800)
+        #[arg(long, default_value_t = 120)]
+        timeout: u64,
+    },
     /// Test : commande sur une fenêtre (`id` de `windows`, décimal ou 0x…) :
     /// activate, close, minimize ou restore
     Window { id: String, action: String },
@@ -578,6 +594,7 @@ fn run_agent(
         | AgentCommand::Windows { .. }
         | AgentCommand::Coherence { .. }
         | AgentCommand::Launch { .. }
+        | AgentCommand::Exec { .. }
         | AgentCommand::Window { .. }
         | AgentCommand::StartMenu
         | AgentCommand::Update { .. }
@@ -1042,6 +1059,41 @@ fn run_agent(
                     false,
                     json!({ "ok": null }),
                     "Pas de LaunchResult de l'agent.".to_string(),
+                ),
+            }
+        }
+        AgentCommand::Exec { command, timeout } => {
+            let timeout = timeout.min(1800);
+            let wait = Duration::from_secs(timeout + 15);
+            let exec_id = u64::from(std::process::id());
+            if let Err(e) = link.exec(exec_id, &command, timeout * 1000) {
+                return report(false, json!({ "error": e.to_string() }), e.to_string());
+            }
+            match wait_event(&events, wait, |e| match e {
+                AgentEvent::ExecResult {
+                    id,
+                    ok,
+                    exit_code,
+                    timed_out,
+                    output,
+                } if *id == exec_id => Some((*ok, *exit_code, *timed_out, output.clone())),
+                _ => None,
+            }) {
+                Some((ok, exit_code, timed_out, output)) => report(
+                    ok,
+                    json!({ "ok": ok, "exit_code": exit_code, "timed_out": timed_out,
+                            "output": output }),
+                    if timed_out {
+                        format!("{output}\n[délai dépassé]")
+                    } else {
+                        format!("{output}\n[code de sortie {exit_code}]")
+                    },
+                ),
+                None => report(
+                    false,
+                    json!({ "ok": null }),
+                    "Pas de ExecResult de l'agent (agent trop ancien : « fvctl agent <vm> update » ?)."
+                        .to_string(),
                 ),
             }
         }
@@ -1897,6 +1949,29 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 print_json(&vm_json(&info));
             } else {
                 println!("ISO d'installation et média unattend retirés de « {name} ».");
+            }
+        }
+        Command::Gpu { name, mode } => {
+            let gpu = match mode.as_deref() {
+                None => manager.get(&name)?.config.display.gpu,
+                Some(m) => {
+                    let Some(g) = fv_core::GpuMode::parse(m) else {
+                        return Err(CoreError::Snapshot(format!(
+                            "mode GPU inconnu : « {m} » (virtio ou virgl)"
+                        )));
+                    };
+                    manager.set_display_gpu(&name, g)?;
+                    g
+                }
+            };
+            let label = match gpu {
+                fv_core::GpuMode::Virtio => "virtio",
+                fv_core::GpuMode::Virgl => "virgl",
+            };
+            if json_out {
+                print_json(&json!({ "name": name, "gpu": label }));
+            } else {
+                println!("GPU de « {name} » : {label} (effet au prochain démarrage)");
             }
         }
         Command::Screenshot { name, file } => {

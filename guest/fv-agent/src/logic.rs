@@ -37,6 +37,8 @@ pub enum Action {
     /// Mise à jour de l'agent (`UpdateAgentChunk` / `UpdateAgentCommit`) : toujours traitée par
     /// le service lui-même, avec ou sans assistant ; jamais relayée.
     Update,
+    /// Exécution de test (`Exec`, phase 7a) : toujours traitée par le service lui-même.
+    Exec,
 }
 
 fn warn_log(text: &str) -> GuestMessage {
@@ -59,6 +61,7 @@ pub fn route_host_message(msg: &HostMessage, assistant: bool) -> Vec<Action> {
         HostMessage::UpdateAgentChunk { .. } | HostMessage::UpdateAgentCommit { .. } => {
             vec![Action::Update]
         }
+        HostMessage::Exec { .. } => vec![Action::Exec],
         _ if assistant => vec![Action::Forward],
         HostMessage::ClipboardSet { .. } => {
             vec![Action::Reply(warn_log(&format!(
@@ -3877,6 +3880,18 @@ mod tests {
             [Action::Reply(GuestMessage::LaunchResult { ok: false, .. })]
         ));
     }
+
+    #[test]
+    fn exec_traite_par_le_service_avec_ou_sans_assistant() {
+        let m = HostMessage::Exec {
+            id: 1,
+            command: "whoami".into(),
+            timeout_ms: 1000,
+        };
+        assert_eq!(route_host_message(&m, true), vec![Action::Exec]);
+        assert_eq!(route_host_message(&m, false), vec![Action::Exec]);
+    }
+
     #[test]
     fn etendue_d_une_fenetre_transparente() {
         // Panneau 192..832 × 48..708 dans une fenêtre 0,0 1024×720.

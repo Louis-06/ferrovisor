@@ -31,7 +31,9 @@ pub use fv_backend::{doctor, DoctorCheck};
 const AUTOKEY_DISK_THRESHOLD: u64 = 1024 * 1024 * 1024;
 pub use fv_backend::sharing::SAMBA_MISSING;
 pub use fv_backend::StartOptions;
-pub use fv_config::{vms_root, DisplayFrontend, GuestLayout, GuestOs, KeyboardMode, ResizeMode};
+pub use fv_config::{
+    vms_root, DisplayFrontend, GpuMode, GuestLayout, GuestOs, KeyboardMode, ResizeMode,
+};
 
 /// Erreurs de la façade.
 #[derive(Debug, thiserror::Error)]
@@ -442,6 +444,22 @@ impl Manager {
         let mut config = bundle.load()?;
         if config.display.resize != mode {
             config.display.resize = mode;
+            bundle.save(&config)?;
+        }
+        self.info(bundle)
+    }
+
+    /// Choisit la carte graphique de l'invité (persisté ; effet au prochain démarrage). Phase 7a :
+    /// `Virgl` exige le QEMU 3D et le pilote `viogpu3d` dans l'invité.
+    pub fn set_display_gpu(
+        &self,
+        name: &str,
+        gpu: fv_config::GpuMode,
+    ) -> Result<VmInfo, CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        let mut config = bundle.load()?;
+        if config.display.gpu != gpu {
+            config.display.gpu = gpu;
             bundle.save(&config)?;
         }
         self.info(bundle)
