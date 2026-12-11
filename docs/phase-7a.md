@@ -196,3 +196,76 @@ Observation : `screencapture -l` n'a plus pu capturer la fenêtre lors du dernie
 - **État de la VM** : `win11-test` est arrêtée (arrêt propre), mode GPU `virgl` (elle démarre normalement dans ce mode ; en mode `virtio` le pilote
   viogpu3d est en erreur 43 — repasser par `fvctl gpu win11-test virtio` et désinstaller `oem14.inf` pour retrouver le 2D). VS 2022 Community (~15 Go) est
   installé dans l'invité ; le serveur HTTP temporaire est arrêté.
+
+## Journal — affichage 3D (écran noir résolu)
+
+### Diagnostic du scanout (trace QEMU `-trace virtio_gpu_cmd_*`)
+
+Séquence vue au démarrage de `win11-test` en mode `virgl` + Neptune : UEFI en `RESOURCE_CREATE_2D` + `SET_SCANOUT` + `RESOURCE_FLUSH`
+(visible), puis le pilote `viogpu3d` crée trois blobs de 3 Mio (1024×768 B8G8R8A8, `RESOURCE_CREATE_BLOB`) et présente **uniquement par
+`SET_SCANOUT_BLOB`** en tournant sur les trois (aucun `RESOURCE_FLUSH`). Cause de l'image noire :
+
+1. `virgl_cmd_set_scanout_blob` (QEMU) exige un **dma-buf** (`virtio_gpu_update_dmabuf` → `gl_scanout_dmabuf`). Sous macOS il n'y a pas de dma-buf :
+   le blob d'un contexte Neptune/DXMT est un **segment de mémoire partagée** (`VIRGL_RESOURCE_FD_SHM`, `info.fd`) que le GPU Metal remplit
+   (mémoire unifiée). Ni `cocoa,gl=es` ni `egl-headless` n'implémentent le chemin dma-buf sur ce QEMU : la commande est « réussie » mais aucun
+   afficheur n'est prévenu (noir). (Le virglrenderer `macos-next` offre en plus `virgl_renderer_create_handle_for_scanout` → `MTLTexture` ; non
+   nécessaire ici.)
+2. Le premier démarrage corrompu venait de l'ancien KMD non aligné (corrigé depuis, `guest-patch-viogpu3d-hostpage.ps1`).
+
+Comparaison UTM : UTM n'utilise pas l'afficheur de QEMU, mais CocoaSpice (vue Metal) qui reçoit la `MTLTexture` produite par
+`virgl_renderer_create_handle_for_scanout` ; le correctif QEMU d'UTM pour Neptune n'est pas public (voir § 1).
+
+### Correctif QEMU (`scripts/lib/qemu-fv-scanout.patch`, appliqué par `build-qemu-3d.sh` et `build-qemu-3d-d3d.sh`)
+
+- `hw/display/virtio-gpu-virgl.c` (Darwin) : `SET_SCANOUT_BLOB` projette le segment partagé (`mmap` du descripteur), **copie le rectangle**
+  (pixman, toute conversion de format) dans une surface 2D classique de la console et prévient les afficheurs (`qemu_console_update`).
+  Les afficheurs n'ont donc besoin d'aucun support dma-buf/GL pour ce chemin : VNC, `egl-headless` et `cocoa` fonctionnent.
+- `ui/egl-headless.c` + `ui/egl-helpers.c` + `ui/egl-context.c` : `egl-headless` plantait sous macOS (SIGSEGV dans `glGenTextures` d'ANGLE).
+  L'ANGLE construit ici utilise le **backend OpenGL/CGL** (valeur par défaut quand `angle_enable_gl=true` ; pas Metal, contrairement à ce
+  que disait la première rédaction) : EGL doit être initialisé **sur le fil de la boucle principale** (le thread de `qemu_init` est le fil
+  Cocoa) et le contexte rendu courant avec une **surface pbuffer 1×1** (jamais « sans surface »). `egl-headless` fait donc son `egl_init` dans une
+  bottom-half de la boucle principale, comme `ui/cocoa.m`.
+
+### Résultat
+
+`-display egl-headless,gl=es -vnc unix:…` + virtio-gpu-gl (Neptune) : **le VNC fonctionne avec le GPU 3D**, `fvctl screenshot` montre le
+bureau Windows rendu par DWM via Neptune/DXMT (`docs/phase-7a-bureau-3d.png`, 1024×768 ; la résolution suit le mode choisi par Windows).
+**Le chemin d'affichage de l'app est donc inchangé** : même lecture VNC (`crates/fv-display`, `VMDisplay.swift`), mêmes entrées clavier/souris,
+presse-papiers et curseur ; seul le backend QEMU change (`crates/fv-backend/src/qemu.rs` : `virgl` + frontend `app` → `egl-headless,gl=es` + `-vnc` ;
+frontend `QemuWindow` → `cocoa,gl=es` comme avant). Le mode 2D (`virtio`) est inchangé (test unitaire).
+
+### Options évaluées pour l'affichage (et pourquoi pas IOSurface pour l'instant)
+
+| Option | Verdict |
+| --- | --- |
+| `egl-headless` + VNC (retenue) | ≈ 60 lignes de correctif, zéro changement dans l'app ; coût : une copie CPU du bloc (1080p ≈ 8 Mio) par présentation, puis encodage VNC (identique au mode 2D) |
+| Afficheur QEMU « ferrovisor » exportant une `IOSurface` | zéro copie côté app mais exige : afficheur C neuf (~300 lignes), export Mach/XPC, canal de contrôle (taille, curseur), entrées par QMP `input-send-event` (VNC perdu), vue Metal dans l'app. À faire si le débit VNC devient limitant (4K, 60 i/s) ; le blob SHM étant déjà CPU-visible, on pourrait y copier directement vers une `IOSurface` partagée |
+| `-display dbus` | non porté sous macOS (libdbus + dma-buf Linux) |
+| spice-gl | pas de client macOS, GL spice exige dma-buf/texture partagée Linux |
+
+### Anomalie « agent trop ancien » après chaque démarrage : **pas un bug de l'agent**
+
+Le journal du service invité (`C:\ProgramData\Ferrovisor\service.log`, via `fvctl agent … diag`) montre, à chaque connexion,
+`update_agent_commit` d'un exécutable de **2 036 736 octets (SHA-256 82d1eaab…)** juste après (ou avant) notre mise à jour (c9de96a2…, 2 080 256 octets).
+82d1… est exactement le `fv-agent.exe` embarqué dans `build/Ferrovisor.app` (construite à 08:15, avant l'ajout de `exec`) : l'**app Ferrovisor
+ouverte** se connecte au relais d'agent de la VM en cours (multi-clients) et applique `update_agent_if_needed` (empreinte **différente** de celle
+embarquée → remplacement). Elle **rétrograde** donc l'agent récent à son agent embarqué, plus ancien, qui ne connaît pas `exec`
+(« unknown variant `exec` » dans le journal). Ce n'est pas l'absence d'app mais sa présence avec un bundle périmé. Solutions : reconstruire
+l'app (`scripts/build-app.sh`) avant de relancer, ou fermer l'app pendant les essais de développement. Le comportement « mise à jour si l'empreinte
+diffère » est volontaire (pas de numéro de version ordonné : `agent_version` vaut toujours `0.1.0`) ; pas modifié.
+Remarque : `fvctl agent … exec` sans réponse ne l'indique plus que par un délai ; le message « agent trop ancien » n'apparaît qu'à l'expiration.
+
+### Reste à faire pour l'intégration complète
+
+- **Empaquetage du QEMU 3D dans l'app** : `~/.ferrovisor/qemu-3d-next` (QEMU patché + `libvirglrenderer`, `libdxmt-native`, ANGLE, `virgl_render_server`,
+  lanceur à variables `NPT_*`/`RENDER_SERVER_EXEC_PATH`) à copier dans `Contents/Resources` avec rpath relatifs ; MoltenVK (Homebrew) à embarquer ou
+  documenter (`DYLD_FALLBACK_LIBRARY_PATH`) ; fusionner Venus et Neptune dans un seul QEMU (aujourd'hui `qemu-3d` = Venus avec correctifs HVF,
+  `qemu-3d-next` = D3D11) ; `FV_3D_NEPTUNE`/`FV_3D_HOSTMEM` à remplacer par un réglage `display.gpu = "d3d11"`.
+- **Installation du pilote** par l'installateur des outils : `viogpu3d` (certificat de test, `testsigning`, Secure Boot désactivé, correctif d'alignement
+  hôte 16 Kio) à livrer sur le média FV_TOOLS ; repli 2D si le QEMU 3D est absent.
+- **Interface** : choix du mode (2D / Vulkan / D3D11) par VM, avertissement « mode test » ; pas de bascule à chaud (au prochain démarrage).
+- **Performances** : copie CPU + VNC à mesurer ; piste `IOSurface` (tableau ci-dessus) si insuffisant. Le correctif `qemu-fv-scanout.patch` n'a été
+  construit et vérifié que dans `qemu-3d-next` (appliqué aussi à `build-qemu-3d.sh`, non reconstruit).
+- **Non vérifié** : interaction souris/clavier dans la session 3D (`send-key meta_l` envoyé, menu Démarrer non vu : bureau en mode Cohérence/sans barre ?),
+  fenêtre de l'app Ferrovisor elle-même (le protocole est le même VNC que le mode 2D, `FV.app` construite avec `FV_APP_OUT` mais non pilotée),
+  arrêt ACPI de `win11-test` parfois > 60 s (`fvctl stop --force` nécessaire une fois).

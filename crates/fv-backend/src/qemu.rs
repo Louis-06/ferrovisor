@@ -244,23 +244,27 @@ pub fn build_qemu_args_with_share(
         None => push(&["-nic", "user,model=virtio-net-pci"]),
     }
     push(&["-rtc", "base=localtime"]);
-    // GPU 3D (phase 7a) : `virtio-gpu-gl` exige un affichage QEMU compatible GL, or le VNC de QEMU
-    // est « incompatible with the GL context ». L'image 3D n'est donc affichée que par la fenêtre
-    // QEMU (`-display cocoa,gl=es`, ANGLE/Metal) ; l'app ne peut pas la lire par VNC (voir
-    // docs/phase-7a.md, « Affichage »). Sur les autres invités `display.gpu` est ignoré.
+    // GPU 3D (phase 7a) : `virtio-gpu-gl` exige un affichage QEMU compatible GL. `cocoa,gl=es`
+    // (fenêtre QEMU, ANGLE/Metal) n'accepte pas le VNC (« incompatible with the GL context »),
+    // mais `egl-headless` (même ANGLE, sans fenêtre) relit chaque image dans la surface 2D de la
+    // console : le VNC, donc l'app, fonctionne alors sans changement. Le scanout de Neptune
+    // (blob en mémoire partagée) est copié dans cette surface par notre correctif QEMU
+    // (`scripts/lib/qemu-fv-scanout.patch`). Sur les autres invités `display.gpu` est ignoré.
     let virgl = config.os == GuestOs::Windows11Arm && config.display.gpu == GpuMode::Virgl;
     match config.display.frontend {
-        _ if virgl => push(&["-display", "cocoa,gl=es"]),
+        DisplayFrontend::QemuWindow if virgl => push(&["-display", "cocoa,gl=es"]),
         DisplayFrontend::QemuWindow => push(&["-display", "cocoa"]),
         // lock-key-sync=off : sinon QEMU déduit l'état de Verr. maj. de la casse du keysym.
         // Ferrovisor envoie des scancodes physiques avec un keysym toujours en minuscule,
         // donc « Maj + g » ferait basculer Verr. maj. et produirait une minuscule.
-        DisplayFrontend::App => push(&[
-            "-display",
-            "none",
-            "-vnc",
-            &format!("unix:{},lock-key-sync=off", esc(&bundle.vnc_socket())),
-        ]),
+        DisplayFrontend::App => {
+            push(&[
+                "-display",
+                if virgl { "egl-headless,gl=es" } else { "none" },
+                "-vnc",
+                &format!("unix:{},lock-key-sync=off", esc(&bundle.vnc_socket())),
+            ]);
+        }
     }
     push(&[
         "-qmp",
@@ -1376,7 +1380,7 @@ mod tests {
     }
 
     #[test]
-    fn gpu_virgl_utilise_gl_et_la_fenetre_qemu() {
+    fn gpu_virgl_utilise_egl_headless_et_vnc() {
         let dir = tempfile::tempdir().unwrap();
         let b = VmBundle::at(dir.path().join("v.fvm"));
         let mut c = VmConfig::new("v");
@@ -1392,8 +1396,14 @@ mod tests {
             dev.1.contains("blob=on") && dev.1.contains("venus=on") && dev.1.contains("hostmem=")
         );
         assert!(!dev.1.contains("neptune"));
-        assert!(p.contains(&("-display", "cocoa,gl=es")));
+        assert!(p.contains(&("-display", "egl-headless,gl=es")));
+        assert!(a.iter().any(|s| s == "-vnc"));
+        // Fenêtre QEMU demandée : cocoa GL, sans VNC.
+        c.display.frontend = DisplayFrontend::QemuWindow;
+        let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"), None);
+        assert!(pairs(&a).contains(&("-display", "cocoa,gl=es")));
         assert!(!a.iter().any(|s| s == "-vnc"));
+        c.display.frontend = DisplayFrontend::App;
         // Mode par défaut inchangé.
         c.display.gpu = GpuMode::Virtio;
         let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"), None);

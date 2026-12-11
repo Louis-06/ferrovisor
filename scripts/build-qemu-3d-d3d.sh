@@ -134,7 +134,7 @@ if want qemu; then
     [ -d mb_qemu/.git ] || git clone -q --filter=blob:none --single-branch -b master "$MB_QEMU_URL" mb_qemu
     git -C mb_qemu format-patch -1 "$MB_QEMU_REV" --stdout -- . ':!audio/coreaudio.m' ':!hw/audio/hda-codec.c' ':!hw/core/machine.c' > mbqemu.patch
     rm -rf qemu-$QEMU_VERSION && tar xf qemu-$QEMU_VERSION.tar.xz
-    (cd qemu-$QEMU_VERSION && patch -p1 < ../mbqemu.patch >/dev/null && mkdir build && cd build \
+    (cd qemu-$QEMU_VERSION && patch -p1 < ../mbqemu.patch >/dev/null && patch -p1 < "$ROOT/scripts/lib/qemu-fv-scanout.patch" >/dev/null && mkdir build && cd build \
         && ../configure --prefix="$PREFIX" --target-list=aarch64-softmmu --disable-docs --disable-guest-agent \
             --disable-sdl --disable-gtk --enable-cocoa --enable-opengl --enable-virglrenderer --enable-slirp \
             --enable-curses --enable-fdt=system --disable-pvg --disable-werror \

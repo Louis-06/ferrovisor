@@ -1,0 +1,261 @@
+--- a/hw/display/virtio-gpu-virgl.c
++++ b/hw/display/virtio-gpu-virgl.c
+@@ -629,6 +629,7 @@
+         }
+         qemu_console_resize(g->parent_obj.scanout[ss.scanout_id].con,
+                             ss.r.width, ss.r.height);
++        g->parent_obj.scanout[ss.scanout_id].ds = NULL;
+         virgl_renderer_force_ctx_0();
+         qemu_console_gl_scanout_texture(
+             g->parent_obj.scanout[ss.scanout_id].con, info.tex_id,
+@@ -1011,7 +1012,84 @@
+         return;
+     }
+ }
++
++#ifdef CONFIG_DARWIN
++/*
++ * Ferrovisor : sur macOS un blob de scanout (swap-chain de Neptune/DXMT) n'est ni un dma-buf ni
++ * une texture GL : c'est un segment de memoire partagee (descripteur SHM de virglrenderer) rempli
++ * par le GPU Metal (memoire unifiee). On le projette, on copie le rectangle dans une surface
++ * d'affichage QEMU classique (x8r8g8b8) puis on previent les afficheurs (VNC, egl-headless, cocoa).
++ * Aucun afficheur n'a donc besoin de gl_scanout_dmabuf.
++ */
++static bool virgl_scanout_blob_copy(VirtIOGPU *g,
++                                    struct virtio_gpu_set_scanout_blob *ss,
++                                    struct virtio_gpu_virgl_resource *res,
++                                    struct virtio_gpu_framebuffer *fb,
++                                    uint32_t *error)
++{
++    struct virtio_gpu_scanout *scanout = &g->parent_obj.scanout[ss->scanout_id];
++    QemuConsole *con = scanout->con;
++    struct virtio_gpu_rect *r = &ss->r;
++    struct stat st;
++    size_t map_len, need;
++    void *map;
++    pixman_image_t *src;
++    DisplaySurface *ds;
++    unsigned bytes_pp = PIXMAN_FORMAT_BPP(fb->format) / 8;
+ 
++    if (res->base.dmabuf_fd < 0 || fstat(res->base.dmabuf_fd, &st) < 0 ||
++        st.st_size <= 0) {
++        qemu_log_mask(LOG_GUEST_ERROR, "%s: blob %d has no shared memory fd\n",
++                      __func__, ss->resource_id);
++        *error = VIRTIO_GPU_RESP_ERR_UNSPEC;
++        return false;
++    }
++    if (bytes_pp != 4 || r->width == 0 || r->height == 0) {
++        qemu_log_mask(LOG_GUEST_ERROR, "%s: unsupported scanout format\n", __func__);
++        *error = VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER;
++        return false;
++    }
++    map_len = MIN((size_t)st.st_size, (size_t)res->base.blob_size);
++    need = (size_t)fb->offset + (size_t)fb->stride * (r->y + r->height - 1) +
++           (size_t)(r->x + r->width) * bytes_pp;
++    if (need > map_len) {
++        qemu_log_mask(LOG_GUEST_ERROR, "%s: scanout beyond blob (%zu > %zu)\n",
++                      __func__, need, map_len);
++        *error = VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER;
++        return false;
++    }
++    map = mmap(NULL, map_len, PROT_READ, MAP_SHARED, res->base.dmabuf_fd, 0);
++    if (map == MAP_FAILED) {
++        qemu_log_mask(LOG_GUEST_ERROR, "%s: mmap failed: %s\n", __func__,
++                      strerror(errno));
++        *error = VIRTIO_GPU_RESP_ERR_UNSPEC;
++        return false;
++    }
++
++    /* Sortir du mode texture GL (egl-headless, cocoa) avant de revenir a une surface. */
++    ds = qemu_console_surface(con);
++    if (!ds || ds != scanout->ds || surface_width(ds) != r->width ||
++        surface_height(ds) != r->height) {
++        qemu_console_gl_scanout_disable(con);
++        ds = qemu_create_displaysurface(r->width, r->height);
++        scanout->ds = ds;
++        qemu_console_set_surface(con, ds);
++    }
++
++    src = pixman_image_create_bits(fb->format, fb->width, fb->height,
++                                   (uint32_t *)((uint8_t *)map + fb->offset),
++                                   fb->stride);
++    if (src) {
++        pixman_image_composite(PIXMAN_OP_SRC, src, NULL, ds->image,
++                               r->x, r->y, 0, 0, 0, 0, r->width, r->height);
++        pixman_image_unref(src);
++    }
++    munmap(map, map_len);
++    qemu_console_update(con, 0, 0, r->width, r->height);
++    return true;
++}
++#endif
++
+ static void virgl_cmd_set_scanout_blob(VirtIOGPU *g,
+                                        struct virtio_gpu_ctrl_command *cmd)
+ {
+@@ -1048,8 +1126,23 @@
+         qemu_log_mask(LOG_GUEST_ERROR, "%s: resource does not exist %d\n",
+                       __func__, ss.resource_id);
+         cmd->error = VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID;
++        return;
++    }
++#ifdef CONFIG_DARWIN
++    {
++        struct virtio_gpu_framebuffer cfb = { 0 };
++
++        if (!virtio_gpu_scanout_blob_to_fb(&cfb, &ss, res->base.blob_size)) {
++            cmd->error = VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER;
++            return;
++        }
++        g->parent_obj.enable = 1;
++        if (virgl_scanout_blob_copy(g, &ss, res, &cfb, &cmd->error)) {
++            virtio_gpu_update_scanout(g, ss.scanout_id, &res->base, &cfb, &ss.r);
++        }
+         return;
+     }
++#endif
+     if (res->base.dmabuf_fd < 0) {
+         qemu_log_mask(LOG_GUEST_ERROR, "%s: resource not backed by dmabuf %d\n",
+                       __func__, ss.resource_id);
+--- a/ui/egl-context.c
++++ b/ui/egl-context.c
+@@ -33,8 +33,17 @@
+ int qemu_egl_make_context_current(DisplayGLCtx *dgc,
+                                   QEMUGLContext ctx)
+ {
+-   if (!eglMakeCurrent(qemu_egl_display,
+-                       EGL_NO_SURFACE, EGL_NO_SURFACE, ctx)) {
++   EGLSurface surface = EGL_NO_SURFACE;
++
++#ifdef CONFIG_DARWIN
++   /*
++    * ANGLE (macOS) plante en rendant courant un contexte sans surface
++    * (glGenTextures sans contexte CGL) : on utilise la surface pbuffer 1x1
++    * creee par egl_init(), comme le fait deja ui/cocoa.m.
++    */
++   surface = ctx ? qemu_egl_dummy_surface : EGL_NO_SURFACE;
++#endif
++   if (!eglMakeCurrent(qemu_egl_display, surface, surface, ctx)) {
+         error_report("egl: eglMakeCurrent failed: %s", qemu_egl_get_error_string());
+         return -1;
+    }
+--- a/ui/egl-helpers.c
++++ b/ui/egl-helpers.c
+@@ -231,6 +231,7 @@
+ /* ---------------------------------------------------------------------- */
+ 
+ EGLContext qemu_egl_rn_ctx;
++EGLSurface qemu_egl_dummy_surface = EGL_NO_SURFACE;
+ 
+ #ifdef CONFIG_GBM
+ 
+@@ -763,6 +764,18 @@
+         error_setg(errp, "egl: egl_init_ctx failed");
+         return false;
+     }
++    {
++        static const EGLint pb_attrs[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
++
++        qemu_egl_dummy_surface = eglCreatePbufferSurface(qemu_egl_display,
++                                                         qemu_egl_config,
++                                                         pb_attrs);
++        if (qemu_egl_dummy_surface == EGL_NO_SURFACE) {
++            error_setg(errp, "egl: eglCreatePbufferSurface failed: %s",
++                       qemu_egl_get_error_string());
++            return false;
++        }
++    }
+ #elif defined(WIN32)
+     if (qemu_egl_init_dpy_win32(EGL_DEFAULT_DISPLAY, mode) < 0) {
+         error_setg(errp, "egl: init failed");
+--- a/include/ui/egl-helpers.h
++++ b/include/ui/egl-helpers.h
+@@ -41,6 +41,7 @@
+                        int x, int y, double scale_x, double scale_y);
+ 
+ extern EGLContext qemu_egl_rn_ctx;
++extern EGLSurface qemu_egl_dummy_surface;
+ 
+ #ifdef CONFIG_GBM
+ 
+--- a/ui/egl-headless.c
++++ b/ui/egl-headless.c
+@@ -6,6 +6,8 @@
+ #include "ui/egl-helpers.h"
+ #include "ui/egl-context.h"
+ #include "ui/shader.h"
++#include "qemu/main-loop.h"
++#include "system/system.h"
+ 
+ typedef struct egl_dpy {
+     DisplayChangeListener dcl;
+@@ -205,9 +207,40 @@
+     .dpy_gl_ctx_destroy      = qemu_egl_destroy_context,
+     .dpy_gl_ctx_make_current = qemu_egl_make_context_current,
+ };
++
++#ifdef CONFIG_DARWIN
++/*
++ * macOS : le thread qui execute qemu_init() (thread Cocoa) n'est pas celui de la boucle
++ * principale ; or ANGLE (backend OpenGL/CGL) exige que tout EGL/GL serve sur le thread qui
++ * l'a initialise (sinon glGenTextures sans contexte courant : SIGSEGV). Comme ui/cocoa.m, on
++ * initialise donc EGL et les shaders dans une bottom-half de la boucle principale.
++ */
++static DisplayGLMode egl_pending_mode = DISPLAY_GL_MODE_ON;
++static char *egl_pending_rendernode;
++
++static void egl_headless_late_init_bh(void *opaque)
++{
++    egl_init(egl_pending_rendernode, egl_pending_mode, &error_fatal);
++    eglMakeCurrent(qemu_egl_display, qemu_egl_dummy_surface,
++                   qemu_egl_dummy_surface, qemu_egl_rn_ctx);
++    for (guint i = 0; egl_dpys && i < egl_dpys->len; i++) {
++        egl_dpy *edpy = g_ptr_array_index(egl_dpys, i);
++
++        edpy->gls = qemu_gl_init_shader();
++    }
++}
+ 
+ static void early_egl_headless_init(DisplayOptions *opts)
+ {
++    if (opts->has_gl) {
++        egl_pending_mode = opts->gl;
++    }
++    egl_pending_rendernode = g_strdup(opts->u.egl_headless.rendernode);
++    display_opengl = 1;
++}
++#else
++static void early_egl_headless_init(DisplayOptions *opts)
++{
+     DisplayGLMode mode = DISPLAY_GL_MODE_ON;
+ 
+     if (opts->has_gl) {
+@@ -216,6 +249,7 @@
+ 
+     egl_init(opts->u.egl_headless.rendernode, mode, &error_fatal);
+ }
++#endif
+ 
+ static void egl_headless_init(DisplayState *ds, DisplayOptions *opts)
+ {
+@@ -234,7 +268,9 @@
+         }
+ 
+         edpy = g_new0(egl_dpy, 1);
++#ifndef CONFIG_DARWIN
+         edpy->gls = qemu_gl_init_shader();
++#endif
+         ctx = g_new0(DisplayGLCtx, 1);
+         ctx->ops = &eglctx_ops;
+         edpy->ctx = ctx;
+@@ -242,6 +278,10 @@
+         qemu_console_register_listener(con, &edpy->dcl, &egl_ops);
+         g_ptr_array_add(egl_dpys, edpy);
+     }
++#ifdef CONFIG_DARWIN
++    aio_bh_schedule_oneshot(qemu_get_aio_context(), egl_headless_late_init_bh,
++                            NULL);
++#endif
+ }
+ 
+ static void egl_headless_cleanup(void)
