@@ -15,6 +15,7 @@ windows-sys = { version = "0.61", features = [
     "Wdk_Graphics_Direct3D",
     "Wdk_System_SystemServices",
     "Win32_Devices_Display",
+    "Win32_Globalization",
     "Win32_Graphics_Dwm",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

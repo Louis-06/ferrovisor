@@ -155,15 +155,34 @@ func wait(timeout: Double = 5, _ condition: @Sendable () -> Bool) async throws {
     }
 
     @Test func cheminEtIdentifiantStables() {
-        let a = ProxyBundle.bundleURL(support: support, vm: "win11", key: "exe:x")
-        let b = ProxyBundle.bundleURL(support: support, vm: "win11", key: "exe:x")
+        let a = ProxyBundle.bundleURL(support: support, vm: "win11", key: "exe:x", name: "Bloc-notes")
+        let b = ProxyBundle.bundleURL(support: support, vm: "win11", key: "exe:x", name: "Bloc-notes")
         #expect(a == b)
-        #expect(a.path.hasPrefix("/S/Ferrovisor/AppProxies/win11/") && a.path.hasSuffix(".app"))
-        #expect(a.lastPathComponent.count == 16 + 4)
-        #expect(ProxyBundle.bundleURL(support: support, vm: "win11", key: "exe:y") != a)
-        #expect(ProxyBundle.bundleURL(support: support, vm: "autre", key: "exe:x") != a)
+        let hash = ProxyBundle.hash(key: "exe:x")
+        #expect(hash.count == 16)
+        // Dossier stable par hash, bundle nommé d'après l'application (le Dock affiche ce nom).
+        #expect(a.path == "/S/Ferrovisor/AppProxies/win11/\(hash)/Bloc-notes.app")
+        #expect(
+            ProxyBundle.appDirectory(support: support, vm: "win11", key: "exe:x")
+                == a.deletingLastPathComponent())
+        // Le nom change : même dossier, autre fichier.
+        let renamed = ProxyBundle.bundleURL(support: support, vm: "win11", key: "exe:x", name: "Notepad")
+        #expect(renamed.deletingLastPathComponent() == a.deletingLastPathComponent() && renamed != a)
+        #expect(ProxyBundle.bundleURL(support: support, vm: "win11", key: "exe:y", name: "Bloc-notes") != a)
+        #expect(ProxyBundle.bundleURL(support: support, vm: "autre", key: "exe:x", name: "Bloc-notes") != a)
         let id = ProxyBundle.identifier(vm: "win 11", key: "exe:x")
-        #expect(id == "io.github.ferrovisor.proxy.win-11.\(ProxyBundle.hash(key: "exe:x"))")
+        #expect(id == "io.github.ferrovisor.proxy.win-11.\(hash)")
+    }
+
+    @Test func nomDeFichierNettoye() {
+        #expect(ProxyBundle.fileName(forName: "Explorateur de fichiers") == "Explorateur de fichiers")
+        #expect(ProxyBundle.fileName(forName: "A/B: C\\D") == "A-B- C-D")
+        #expect(ProxyBundle.fileName(forName: "  .caché  ") == "caché")
+        #expect(ProxyBundle.fileName(forName: "Mon  \n  App.app") == "Mon App")
+        #expect(ProxyBundle.fileName(forName: "") == "Application Windows")
+        #expect(ProxyBundle.fileName(forName: " ... ") == "Application Windows")
+        #expect(ProxyBundle.fileName(forName: String(repeating: "é", count: 300)).count == 100)
+        #expect(ProxyBundle.fileName(forName: "Microsoft Edge") == "Microsoft Edge")
     }
 
     @Test func infoPlist() throws {
@@ -211,7 +230,8 @@ func wait(timeout: Double = 5, _ condition: @Sendable () -> Bool) async throws {
         try FileManager.default.copyItem(atPath: "/usr/bin/true", toPath: exe.path)
         let s = spec()
         let url = try ProxyBundle.write(s, support: dir, executable: exe, icon: samplePNG())
-        #expect(url == ProxyBundle.bundleURL(support: dir, vm: "win11", key: s.key))
+        #expect(url == ProxyBundle.bundleURL(support: dir, vm: "win11", key: s.key, name: s.name))
+        #expect(url.lastPathComponent == "Bloc-notes.app")
         let fm = FileManager.default
         #expect(fm.isExecutableFile(atPath: url.appendingPathComponent("Contents/MacOS/FerrovisorAppProxy").path))
         #expect(fm.fileExists(atPath: url.appendingPathComponent("Contents/Resources/AppIcon.icns").path))
@@ -236,6 +256,18 @@ func wait(timeout: Double = 5, _ condition: @Sendable () -> Bool) async throws {
         let siblings = try fm.contentsOfDirectory(atPath: url.deletingLastPathComponent().path)
         #expect(siblings.filter { $0.hasSuffix(".tmp") }.isEmpty)
         #expect(!ProxyBundle.isCurrent(at: dir.appendingPathComponent("absent.app"), s))
+        // Renommage : nouveau fichier dans le même dossier, l'ancien disparaît ; l'ancien format
+        // `<hash>.app` est nettoyé aussi.
+        let legacy = ProxyBundle.appDirectory(support: dir, vm: "win11", key: s.key)
+            .deletingLastPathComponent()
+            .appendingPathComponent("\(ProxyBundle.hash(key: s.key)).app")
+        try fm.createDirectory(at: legacy, withIntermediateDirectories: true)
+        let renamed = try ProxyBundle.write(
+            spec(name: "Notepad"), support: dir, executable: exe, icon: samplePNG())
+        #expect(renamed.lastPathComponent == "Notepad.app" && renamed.deletingLastPathComponent() == url.deletingLastPathComponent())
+        #expect(!fm.fileExists(atPath: url.path))
+        #expect(!fm.fileExists(atPath: legacy.path))
+        #expect(fm.fileExists(atPath: renamed.path))
         #expect(throws: ProxyBundle.BuildError.noExecutable) {
             try ProxyBundle.write(s, support: dir, executable: dir.appendingPathComponent("rien"), icon: nil)
         }

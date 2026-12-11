@@ -168,12 +168,18 @@ final class CoherenceProxies {
         connection.send(command)
     }
 
+    /// PNG de l'icône d'une application, gardé à côté de ses bundles (`AppProxies/<vm>/<hash>.png`).
+    private func iconFile(_ key: String) -> URL {
+        ProxyPaths.proxiesDirectory(support: support, vm: vm)
+            .appendingPathComponent("\(ProxyBundle.hash(key: key)).png")
+    }
+
     private func sendIcon(_ key: String) {
         guard let png = icons[key], let connection = connections[key] else { return }
         // Écrit à côté du bundle : sert aussi de cache lisible (et au relais d'adopter l'icône).
-        let dir = ProxyPaths.proxiesDirectory(support: support, vm: vm)
-        let file = dir.appendingPathComponent("\(ProxyBundle.hash(key: key)).png")
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = iconFile(key)
+        try? FileManager.default.createDirectory(
+            at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         if (try? png.write(to: file, options: .atomic)) != nil {
             connection.send(ProxyCommand.icon(path: file.path))
         }
@@ -189,14 +195,16 @@ final class CoherenceProxies {
         launching.insert(key)
         cancelled.remove(key)
         let png = icons[key]
+        let cachedIcon = iconFile(key)
         let support = self.support
         let vm = self.vm
         let digest = executableDigest
         let name = group.name
         Task.detached(priority: .utility) {
-            let url = ProxyBundle.bundleURL(support: support, vm: vm, key: key)
-            // Sans icône reçue, on garde celle d'un bundle déjà généré (session précédente).
-            let iconDigest = png.map(ProxyBundle.sha256Hex) ?? Self.existingIconDigest(url)
+            let url = ProxyBundle.bundleURL(support: support, vm: vm, key: key, name: name)
+            // Sans icône reçue, on reprend le PNG gardé à côté des bundles (session précédente).
+            let png = png ?? (try? Data(contentsOf: cachedIcon))
+            let iconDigest = png.map(ProxyBundle.sha256Hex) ?? ""
             let spec = ProxyBundle.Spec(
                 vm: vm, key: key, name: name, iconDigest: iconDigest, executableDigest: digest)
             var failure: String?
@@ -207,17 +215,10 @@ final class CoherenceProxies {
                     failure = "bundle : \(error)"
                 }
             }
+            // Bundles obsolètes (ancien `<hash>.app`, ancien nom) : nettoyés avant le lancement.
+            ProxyBundle.removeStale(support: support, vm: vm, key: key, keep: url)
             await self.launched(key, url: url, failure: failure)
         }
-    }
-
-    nonisolated private static func existingIconDigest(_ bundle: URL) -> String {
-        let plist = bundle.appendingPathComponent("Contents/Info.plist")
-        guard let data = try? Data(contentsOf: plist),
-            let dict = try? PropertyListSerialization.propertyList(from: data, format: nil)
-                as? [String: Any]
-        else { return "" }
-        return dict["FVIconDigest"] as? String ?? ""
     }
 
     private func launched(_ key: String, url: URL, failure: String?) {

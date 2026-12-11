@@ -10,25 +10,34 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use windows::core::GUID;
+use windows::core::PCWSTR;
 use windows::Win32::Foundation::PROPERTYKEY;
+use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Variant::VT_LPWSTR;
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
+use windows::Win32::UI::Shell::{
+    FOLDERID_AppsFolder, IShellItem, SHCreateItemInKnownFolder, KF_FLAG_DEFAULT,
+    SIGDN_NORMALDISPLAY,
+};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
 use windows_sys::Win32::Storage::FileSystem::{
-    GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+    GetFileVersionInfoExW, GetFileVersionInfoSizeExW, VerQueryValueW, FILE_VER_GET_LOCALISED,
 };
 use windows_sys::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows_sys::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
+use crate::logic::translation_order;
 use crate::win::wide;
 
 /// Ce que l'on sait d'un processus (lu une fois, tant qu'il a des fenêtres).
 #[derive(Debug, Clone, Default)]
 pub struct ProcInfo {
     pub exe_path: String,
-    /// FileDescription de l'exécutable (vide : absente ou illisible).
+    /// FileDescription de l'exécutable, dans la langue de l'utilisateur si le fichier la fournit
+    /// (vide : absente ou illisible).
     pub description: String,
     /// AppUserModelID du paquet (application empaquetée), sinon vide.
     pub package_aumid: String,
@@ -108,7 +117,9 @@ fn read_proc(pid: u32) -> ProcInfo {
     }
 }
 
-/// FileDescription du bloc de version d'un exécutable (vide si absent).
+/// FileDescription du bloc de version d'un exécutable (vide si absent), dans la langue de
+/// l'interface de l'utilisateur : version localisée (fichiers MUI : `FILE_VER_GET_LOCALISED`),
+/// puis traduction préférée du bloc (`logic::translation_order`).
 fn file_description(path: &str) -> String {
     let w = wide(path);
     // SAFETY: les API de version lisent `w` (terminé par un zéro) et écrivent dans `data`, dont la
@@ -116,12 +127,19 @@ fn file_description(path: &str) -> String {
     // dans `data`, vivant pendant la lecture.
     unsafe {
         let mut handle = 0u32;
-        let size = GetFileVersionInfoSizeW(w.as_ptr(), &mut handle);
+        let size = GetFileVersionInfoSizeExW(FILE_VER_GET_LOCALISED, w.as_ptr(), &mut handle);
         if size == 0 || size > 4 * 1024 * 1024 {
             return String::new();
         }
         let mut data = vec![0u8; size as usize];
-        if GetFileVersionInfoW(w.as_ptr(), 0, size, data.as_mut_ptr().cast()) == 0 {
+        if GetFileVersionInfoExW(
+            FILE_VER_GET_LOCALISED,
+            w.as_ptr(),
+            0,
+            size,
+            data.as_mut_ptr().cast(),
+        ) == 0
+        {
             return String::new();
         }
         // Langues du bloc (couples langue, page de codes), puis valeurs usuelles.
@@ -136,7 +154,7 @@ fn file_description(path: &str) -> String {
                 langs.push((*pairs.add(i * 2), *pairs.add(i * 2 + 1)));
             }
         }
-        langs.extend([(0x0409, 0x04B0), (0x040C, 0x04B0), (0x0000, 0x04B0)]);
+        let langs = translation_order(&langs, GetUserDefaultUILanguage());
         for (lang, cp) in langs {
             let sub = wide(&format!(
                 "\\StringFileInfo\\{lang:04X}{cp:04X}\\FileDescription"
@@ -204,5 +222,52 @@ fn read_window_aumid(id: u64) -> String {
             return String::new();
         }
         p.to_string().unwrap_or_default().trim().to_string()
+    }
+}
+
+/// Noms d'affichage du shell par AppUserModelID (les absences aussi : une recherche par
+/// application, pas par passage).
+static SHELL_NAMES: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+/// Nom d'affichage du shell pour un AppUserModelID, dans la langue de l'utilisateur (« Bloc-notes »,
+/// « Microsoft Edge »), comme la barre des tâches : l'élément `shell:AppsFolder\<AUMID>`. Vide si
+/// le shell ne connaît pas cet identifiant (application Win32 sans raccourci, PWA…). En cache.
+pub fn shell_name(aumid: &str) -> String {
+    if aumid.is_empty() {
+        return String::new();
+    }
+    if let Some(v) = SHELL_NAMES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(aumid)
+    {
+        return v.clone();
+    }
+    let v = read_shell_name(aumid);
+    SHELL_NAMES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(aumid.to_string(), v.clone());
+    v
+}
+
+fn read_shell_name(aumid: &str) -> String {
+    let w = wide(aumid);
+    // SAFETY: COM est initialisé sur ce fil (fil de la Cohérence) ; `w` se termine par un zéro ;
+    // la chaîne rendue par GetDisplayName appartient à l'appelant (CoTaskMemFree).
+    unsafe {
+        let Ok(item) = SHCreateItemInKnownFolder::<_, IShellItem>(
+            &FOLDERID_AppsFolder,
+            KF_FLAG_DEFAULT,
+            PCWSTR(w.as_ptr()),
+        ) else {
+            return String::new();
+        };
+        let Ok(name) = item.GetDisplayName(SIGDN_NORMALDISPLAY) else {
+            return String::new();
+        };
+        let text = name.to_string().unwrap_or_default().trim().to_string();
+        CoTaskMemFree(Some(name.0 as *const c_void));
+        text
     }
 }

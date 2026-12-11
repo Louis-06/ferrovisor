@@ -360,6 +360,8 @@ final class CoherenceController {
     @ObservationIgnored private var keyObservers: [UInt64: NSObjectProtocol] = [:]
     @ObservationIgnored private var suppressedActivation: UInt64?
     @ObservationIgnored private var lastForeground: UInt64?
+    /// Activation d'une fenêtre restaurée dont la NSWindow n'existe pas encore (voir `ActivationGate`).
+    @ObservationIgnored private var gate = ActivationGate()
     @ObservationIgnored private var pointer = PointerSequencer()
     @ObservationIgnored private var drag = DragRelay()
     @ObservationIgnored private var dragMonitors: [Any] = []
@@ -511,7 +513,10 @@ final class CoherenceController {
         // Tant qu'une demande de redimensionnement de la fenêtre Écran est en vol, on n'envoie pas
         // `coherence on` : sa réponse tardive écraserait la taille de la Cohérence.
         let busy = displayModel?.resizer.isBusy ?? false
-        if activated { proxies?.pump(now: now()) }
+        if activated {
+            proxies?.pump(now: now())
+            settlePending()
+        }
         switch flow.poll(
             now: now(), frame: display.frameState.size, agentConnected: agent.isConnected,
             resizerBusy: busy)
@@ -625,11 +630,42 @@ final class CoherenceController {
             Self.trace("fenêtre fantôme \(id) fermée")
             close(id)
         }
-        lastForeground = new.first(where: \.foreground)?.id
-        if let fg = plan.newForeground, NSApp.isActive, let w = windows[fg], w.canBecomeKey {
+        // Activation en attente : on garde la fenêtre attendue pour « premier plan » et on ne rend
+        // clé aucune autre fenêtre le temps qu'elle apparaisse.
+        let waiting = gate.pending?.window
+        lastForeground = waiting ?? new.first(where: \.foreground)?.id
+        if let fg = plan.newForeground, waiting == nil, NSApp.isActive, let w = windows[fg],
+            w.canBecomeKey
+        {
             suppressedActivation = fg
             w.makeKey()
             suppressedActivation = nil
+        }
+        settlePending()
+    }
+
+    /// Suite d'une activation en attente : la NSWindow de la fenêtre restaurée est apparue (on met
+    /// l'application devant, fenêtre clé, et on redemande le premier plan à Windows au cas où la
+    /// première demande aurait précédé la restauration), ou le délai est dépassé.
+    private func settlePending() {
+        guard let p = gate.pending else { return }
+        let resolution = gate.resolve(
+            now: now(), windowReady: windows[p.window] != nil,
+            windowKnown: latest.contains { $0.id == p.window })
+        switch resolution {
+        case .ready(let id, let key):
+            Self.trace("activation en attente : fenêtre \(id) apparue, mise devant")
+            guard let group = proxies?.group(for: key) else { return }
+            suppressedActivation = id
+            lastForeground = id
+            agent?.windowActivate(id)
+            raise(group, target: id)
+            suppressedActivation = nil
+        case .expired(let id):
+            Self.trace("activation en attente de la fenêtre \(id) : délai dépassé")
+            lastForeground = latest.first(where: \.foreground)?.id
+        case .gone, nil:
+            break
         }
     }
 
@@ -699,6 +735,8 @@ final class CoherenceController {
     }
 
     private func close(_ id: UInt64) {
+        // Fermer la fenêtre clé : AppKit en choisit une autre ; Windows a déjà fait son choix.
+        if windows[id]?.isKeyWindow == true { gate.noteProgrammaticChange(now: now()) }
         if let o = keyObservers.removeValue(forKey: id) { NotificationCenter.default.removeObserver(o) }
         windows.removeValue(forKey: id)?.close()
         icons.removeValue(forKey: id)
@@ -707,6 +745,10 @@ final class CoherenceController {
     /// Une fenêtre prend le focus du Mac : Windows doit activer la même.
     private func becameKey(_ id: UInt64) {
         guard activated, id != suppressedActivation, id != lastForeground else { return }
+        guard gate.shouldForwardKey(window: id, now: now()) else {
+            Self.trace("fenêtre \(id) devenue clé sans action de l'utilisateur : pas de window_activate")
+            return
+        }
         lastForeground = id
         // Un clic sur la fenêtre : Windows l'active lui-même en recevant le clic. Une activation
         // explicite en parallèle (AttachThreadInput, touche Alt…) perturberait ce clic.
@@ -716,6 +758,7 @@ final class CoherenceController {
             Self.trace("fenêtre \(id) activée par un clic : pas de window_activate")
             return
         }
+        Self.trace("window_activate \(id) (fenêtre devenue clé)")
         agent?.windowActivate(id)
     }
 
@@ -755,14 +798,27 @@ final class CoherenceController {
         lastForeground = target.id
         if target.restore { agent?.windowRestore(target.id) }
         agent?.windowActivate(target.id)
+        if windows[target.id] == nil {
+            // Fenêtre réduite : sa NSWindow apparaîtra avec la prochaine liste de Windows. D'ici là
+            // la clé ne doit pas aller à une autre application (voir `ActivationGate`).
+            gate.begin(window: target.id, key: group.key, now: now())
+        } else {
+            gate.cancel()
+        }
+        raise(group, target: target.id)
+        suppressedActivation = nil
+    }
+
+    /// Place les fenêtres de l'application devant les autres applications du Mac et rend clé
+    /// `target` (si elle a une NSWindow). Ferrovisor est activé, jamais le relais.
+    private func raise(_ group: AppGroup, target: UInt64) {
         if let relay = proxies?.runningApplication(for: group.key) {
             NSRunningApplication.current.activate(from: relay, options: [])
         }
         NSApp.activate()
         // Du dessous au dessus : la fenêtre la plus récente finit devant.
         for w in group.windows.reversed() { windows[w.id]?.orderFront(nil) }
-        if let w = windows[target.id], w.canBecomeKey { w.makeKeyAndOrderFront(nil) }
-        suppressedActivation = nil
+        if let w = windows[target], w.canBecomeKey { w.makeKeyAndOrderFront(nil) }
     }
 
     // MARK: Entrées
@@ -979,6 +1035,7 @@ final class CoherenceController {
         specs = []
         latest = []
         icons = [:]
+        gate = ActivationGate()
         // L'agent restaure aussi seul (bail expiré) : ce message ne fait qu'aller plus vite.
         _ = agent?.setCoherence(enabled: false, workArea: nil, restore: savedSize)
         agent?.onWindowsUpdate = nil

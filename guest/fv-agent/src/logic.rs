@@ -1411,6 +1411,9 @@ pub struct WindowFacts {
     pub exe_path: String,
     pub app_name: String,
     pub app_id: String,
+    /// Nom d'affichage du shell pour l'AppUserModelID (« Bloc-notes », dans la langue de
+    /// l'utilisateur) ; vide s'il n'y en a pas.
+    pub app_localized: String,
 }
 
 /// Plus grande bordure invisible reconnue (pixels) : au-delà, la mesure est jugée aberrante.
@@ -1534,13 +1537,43 @@ pub fn name_from_aumid(aumid: &str) -> String {
     family.split('_').next().unwrap_or(family).to_string()
 }
 
+/// Ordre dans lequel lire les traductions d'un bloc de version : la langue de l'interface de
+/// l'utilisateur (`ui_lang`, identifiant de langue Windows) d'abord, puis la même langue
+/// primaire (fr-CA pour fr-FR), puis les traductions du fichier dans leur ordre, enfin l'anglais
+/// américain et le neutre (sans doublon).
+pub fn translation_order(found: &[(u16, u16)], ui_lang: u16) -> Vec<(u16, u16)> {
+    let primary = |l: u16| l & 0x03FF;
+    let mut out: Vec<(u16, u16)> = Vec::new();
+    let mut push = |t: (u16, u16)| {
+        if !out.contains(&t) {
+            out.push(t);
+        }
+    };
+    for t in found.iter().filter(|t| t.0 == ui_lang) {
+        push(*t);
+    }
+    for t in found.iter().filter(|t| primary(t.0) == primary(ui_lang)) {
+        push(*t);
+    }
+    for t in found {
+        push(*t);
+    }
+    for t in [(0x0409, 0x04B0), (0x0000, 0x04B0)] {
+        push(t);
+    }
+    out
+}
+
 /// Identité d'application d'une fenêtre : `(exe_path, app_name, app_id)`, ou `None` si la fenêtre
 /// ne doit pas créer d'icône (pas d'exécutable connu, fenêtre du shell hors dossiers).
-/// `description` : FileDescription de l'exécutable (vide : inconnue).
+/// `description` : FileDescription de l'exécutable, dans la langue de l'utilisateur si le fichier
+/// la fournit (vide : inconnue) ; `localized` : nom d'affichage du shell pour l'AppUserModelID
+/// (vide : inconnu). Le nom du shell passe avant tout (sauf l'Explorateur).
 pub fn app_identity(
     exe_path: &str,
     class: &str,
     description: &str,
+    localized: &str,
     aumid: &str,
 ) -> Option<(String, String, String)> {
     if exe_path.is_empty() {
@@ -1568,7 +1601,10 @@ pub fn app_identity(
         .strip_suffix(".exe")
         .or_else(|| description.strip_suffix(".EXE"))
         .unwrap_or(description);
-    let name = if lower == "applicationframehost" && !aumid.is_empty() {
+    let localized = localized.trim();
+    let name = if !localized.is_empty() {
+        localized.to_string()
+    } else if lower == "applicationframehost" && !aumid.is_empty() {
         name_from_aumid(aumid)
     } else if !description.is_empty() {
         description.to_string()
@@ -1634,7 +1670,14 @@ pub fn build_windows(facts: &[WindowFacts], foreground: u64) -> Vec<WindowInfo> 
 
 /// Champs d'application de la liste (`exe_path`, `app_name`, `app_id`), vides sans application.
 fn app_fields(f: &WindowFacts) -> (String, String, String) {
-    app_identity(&f.exe_path, &f.class, &f.app_name, &f.app_id).unwrap_or_default()
+    app_identity(
+        &f.exe_path,
+        &f.class,
+        &f.app_name,
+        &f.app_localized,
+        &f.app_id,
+    )
+    .unwrap_or_default()
 }
 
 /// Regroupement des envois : au plus un toutes les `WINDOWS_UPDATE_MIN_MS`, et seulement si la
@@ -3140,6 +3183,7 @@ mod tests {
             exe_path: String::new(),
             app_name: String::new(),
             app_id: String::new(),
+            app_localized: String::new(),
         }
     }
 
@@ -3290,7 +3334,7 @@ mod tests {
 
     #[test]
     fn identite_d_application() {
-        let ident = |exe, class, desc, id| app_identity(exe, class, desc, id);
+        let ident = |exe, class, desc, id| app_identity(exe, class, desc, "", id);
         // Nom = FileDescription, sinon nom de fichier.
         assert_eq!(
             ident(r"C:\Windows\notepad.exe", "Notepad", " Bloc-notes ", ""),
@@ -3393,10 +3437,77 @@ mod tests {
         assert!(!prefers_window_icon(r"C:\Edge\msedge.exe", "MSEdge"));
         assert!(!prefers_window_icon(r"C:\Windows\notepad.exe", ""));
         assert_eq!(
-            app_identity(r"C:\x\n.exe", "X", "Notepad.exe", "")
+            app_identity(r"C:\x\n.exe", "X", "Notepad.exe", "", "")
                 .unwrap()
                 .1,
             "Notepad"
+        );
+    }
+
+    #[test]
+    fn nom_localise_du_shell_prioritaire() {
+        // « Notepad » (FileDescription anglaise) devient « Bloc-notes » (nom du shell).
+        let n = app_identity(
+            r"C:\Program Files\WindowsApps\n\Notepad.exe",
+            "Notepad",
+            "Notepad.exe",
+            " Bloc-notes ",
+            "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App",
+        )
+        .unwrap();
+        assert_eq!(n.1, "Bloc-notes");
+        // UWP : le nom du shell remplace celui tiré de l'AppUserModelID.
+        let c = app_identity(
+            r"C:\Windows\System32\ApplicationFrameHost.exe",
+            "ApplicationFrameWindow",
+            "Application Frame Host",
+            "Calculatrice",
+            "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+        )
+        .unwrap();
+        assert_eq!(c.1, "Calculatrice");
+        // L'Explorateur garde son nom fixe, même avec un nom du shell.
+        let e = app_identity(
+            r"C:\Windows\explorer.exe",
+            "CabinetWClass",
+            "",
+            "Explorateur",
+            "",
+        )
+        .unwrap();
+        assert_eq!(e.1, EXPLORER_APP_NAME);
+        // Sans nom du shell : FileDescription, puis nom de fichier.
+        let m = app_identity(
+            r"C:\Edge\msedge.exe",
+            "Chrome_WidgetWin_1",
+            "Microsoft Edge",
+            "",
+            "MSEdge",
+        )
+        .unwrap();
+        assert_eq!(m.1, "Microsoft Edge");
+    }
+
+    #[test]
+    fn ordre_des_traductions_du_bloc_de_version() {
+        const FR: u16 = 0x040C;
+        const EN: u16 = 0x0409;
+        // La langue de l'utilisateur d'abord, même si le fichier la déclare en second.
+        assert_eq!(
+            translation_order(&[(EN, 0x04B0), (FR, 0x04B0)], FR),
+            vec![(FR, 0x04B0), (EN, 0x04B0), (0, 0x04B0)]
+        );
+        // Même langue primaire (français du Canada) avant les autres.
+        assert_eq!(
+            translation_order(&[(EN, 0x04B0), (0x0C0C, 0x04B0)], FR)[0],
+            (0x0C0C, 0x04B0)
+        );
+        // Aucune traduction déclarée : anglais puis neutre.
+        assert_eq!(translation_order(&[], FR), vec![(EN, 0x04B0), (0, 0x04B0)]);
+        // Sans doublon.
+        assert_eq!(
+            translation_order(&[(EN, 0x04B0)], EN),
+            vec![(EN, 0x04B0), (0, 0x04B0)]
         );
     }
 

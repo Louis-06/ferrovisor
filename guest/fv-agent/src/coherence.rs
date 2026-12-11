@@ -720,6 +720,7 @@ fn facts_of(h: HWND) -> Option<WindowFacts> {
             exe_path: String::new(),
             app_name: String::new(),
             app_id: String::new(),
+            app_localized: String::new(),
         })
     }
 }
@@ -1415,6 +1416,7 @@ impl Co {
             if f.app_id.is_empty() {
                 f.app_id = p.package_aumid;
             }
+            f.app_localized = crate::apps::shell_name(&f.app_id);
         }
     }
 
@@ -1577,33 +1579,69 @@ fn tap_key(vk: u16) {
     }
 }
 
-/// Met `h` au premier plan malgré le verrou de premier plan de Windows : autorisation, rattachement
-/// du fil de saisie du premier plan, puis, en dernier recours, un appui sur Alt.
+/// `fg` est `h` ou une fenêtre possédée par `h` (boîte de dialogue modale qui a pris le focus) :
+/// l'application de `h` est bien au premier plan.
+fn is_foreground_of(fg: HWND, h: HWND) -> bool {
+    let mut cur = fg;
+    // SAFETY: GetWindow sur un handle qui peut être périmé : renvoie NULL.
+    for _ in 0..8 {
+        if cur.is_null() {
+            return false;
+        }
+        if cur == h {
+            return true;
+        }
+        cur = unsafe { GetWindow(cur, GW_OWNER) };
+    }
+    false
+}
+
+/// Met `h` au premier plan malgré le verrou de premier plan de Windows : restauration d'une
+/// fenêtre réduite (et attente de la fin de l'animation, sinon la fenêtre reste derrière celle qui
+/// avait le focus), autorisation, rattachement du fil de saisie du premier plan, puis, en dernier
+/// recours, un appui sur Alt ; jusqu'à trois essais, vérifiés par `GetForegroundWindow`.
 fn activate(h: HWND) {
     // SAFETY: appels de gestion de fenêtres sur un handle qui peut être périmé (ils échouent
     // alors sans effet) ; le rattachement des fils est défait avant de sortir.
     unsafe {
         if IsIconic(h) != 0 {
             ShowWindow(h, SW_RESTORE);
+            // La restauration est animée : on attend (au plus 300 ms) qu'elle soit faite.
+            for _ in 0..30 {
+                if IsIconic(h) == 0 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
         }
-        AllowSetForegroundWindow(ASFW_ANY);
-        let fg = GetForegroundWindow();
-        let fg_thread = if fg.is_null() {
-            0
-        } else {
-            GetWindowThreadProcessId(fg, null_mut())
-        };
-        let me = GetCurrentThreadId();
-        let attached =
-            fg_thread != 0 && fg_thread != me && AttachThreadInput(me, fg_thread, 1) != 0;
-        BringWindowToTop(h);
-        let mut ok = SetForegroundWindow(h) != 0;
-        if attached {
-            AttachThreadInput(me, fg_thread, 0);
-        }
-        if !ok {
-            tap_key(VK_MENU);
-            ok = SetForegroundWindow(h) != 0;
+        let mut ok = false;
+        for attempt in 0..3 {
+            AllowSetForegroundWindow(ASFW_ANY);
+            let fg = GetForegroundWindow();
+            let fg_thread = if fg.is_null() {
+                0
+            } else {
+                GetWindowThreadProcessId(fg, null_mut())
+            };
+            let me = GetCurrentThreadId();
+            let attached =
+                fg_thread != 0 && fg_thread != me && AttachThreadInput(me, fg_thread, 1) != 0;
+            BringWindowToTop(h);
+            let mut accepted = SetForegroundWindow(h) != 0;
+            if attached {
+                AttachThreadInput(me, fg_thread, 0);
+            }
+            if !accepted {
+                tap_key(VK_MENU);
+                accepted = SetForegroundWindow(h) != 0;
+            }
+            ok = accepted && is_foreground_of(GetForegroundWindow(), h);
+            if ok {
+                break;
+            }
+            if attempt < 2 {
+                std::thread::sleep(Duration::from_millis(40));
+            }
         }
         if !ok {
             log(

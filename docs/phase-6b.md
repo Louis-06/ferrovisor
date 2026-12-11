@@ -9,7 +9,7 @@ fenêtre réduite dans Windows → vignette dans le Dock ; dernière fenêtre fe
 
 - Le Dock n'affiche qu'une icône par processus macOS. Ferrovisor génère donc, par application
   Windows (clé : chemin de l'exécutable côté Windows, normalisé en minuscules ; à défaut pid),
-  un **bundle relais** minimal dans `~/Library/Application Support/Ferrovisor/AppProxies/<vm>/<hash>.app` :
+  un **bundle relais** minimal dans `~/Library/Application Support/Ferrovisor/AppProxies/<vm>/<hash>/<Nom>.app` :
   - un seul exécutable commun (cible SwiftPM `FerrovisorAppProxy`, embarqué dans
     Ferrovisor.app/Contents/Helpers/), copié ou lié en dur dans chaque bundle ;
   - Info.plist : CFBundleName = nom de l'application Windows (FileDescription de l'exe, sinon
@@ -109,3 +109,52 @@ fenêtre réduite dans Windows → vignette dans le Dock ; dernière fenêtre fe
 5. Sortie de la Cohérence (⌃⌘C), arrêt de la VM, ⌘Q de Ferrovisor et `kill -9` de Ferrovisor : tous les relais disparaissent (en moins de 2 s ; `pgrep FerrovisorAppProxy`).
 6. Arrêt forcé d'un relais depuis le Dock : il n'est pas relancé tant que l'application garde ses fenêtres.
 7. L'activation coopérative (`yieldActivation` / `activate(from:)`) rend bien Ferrovisor actif après un clic sur un relais sur le macOS de l'utilisateur ; sinon, repli à envisager (`NSApp.activate(ignoringOtherApps:)` côté Ferrovisor).
+
+## Premier essai réel (win11) : corrections
+
+Essai : une icône par application avec la vraie icône, clic sur une fenêtre masquée derrière une
+autre, menu du Dock, « Quitter », sortie de Cohérence : tout fonctionne. Quatre défauts relevés,
+corrigés ci-dessous (non revalidés dans l'app : tests purs, clippy et builds seulement).
+
+1. **Fenêtre réduite restaurée mais restée derrière** (Explorateur réduit, Bloc-notes devant).
+   Cause (hypothèse confirmée par la lecture du code) : à l'activation, la NSWindow de la fenêtre
+   réduite n'existe pas ; `NSApp.activate()` rend clé la dernière NSWindow existante (Bloc-notes) et
+   `becameKey` renvoyait `window_activate(Bloc-notes)`, qui remettait Bloc-notes devant.
+   - Hôte : `ActivationGate` (FerrovisorKit, pur, `ActivationGateTests`). `bringFront` ouvre une
+     **activation en attente** (≤ 2 s) quand la NSWindow cible n'existe pas ; tant qu'elle dure,
+     aucune clé n'est renvoyée à Windows (`becameKey`) et la liste de Windows ne rend clé aucune
+     autre fenêtre (`lastForeground` reste sur la cible). Quand la NSWindow apparaît
+     (`windows_update`), `settlePending` redemande `window_activate`, place l'application devant et
+     rend la fenêtre clé ; délai dépassé ou fenêtre disparue : l'attente est abandonnée (`tick`
+     vérifie aussi l'échéance).
+   - Agent : `activate` restaure une fenêtre réduite puis **attend la fin de l'animation** (≤ 300 ms,
+     `IsIconic`), réessaie jusqu'à 3 fois (`AllowSetForegroundWindow`, `AttachThreadInput`, Alt
+     simulé en dernier recours : déjà en place) et vérifie par `GetForegroundWindow` (la fenêtre ou
+     l'une de ses fenêtres possédées) ; avertissement journalisé si le premier plan est refusé.
+2. **Info-bulle du Dock = hash** : le bundle est maintenant `AppProxies/<vm>/<hash>/<Nom>.app`
+   (dossier stable par hash, nom de fichier = nom de l'application nettoyé : `/ : \` → `-`,
+   caractères de contrôle et espaces multiples compactés, point initial et `.app` retirés, 100
+   caractères, « Application Windows » à défaut ; `ProxyBundle.fileName`). Nom changé : nouveau
+   fichier dans le même dossier, l'ancien est supprimé ; l'ancien `<hash>.app` aussi
+   (`ProxyBundle.removeStale`, appelé à chaque lancement, relais arrêté). Info.plist inchangé
+   (`CFBundleName`/`CFBundleDisplayName`). Le PNG de l'icône est relu dans `AppProxies/<vm>/<hash>.png`
+   quand il n'est pas encore reçu (évite un bundle sans icône après renommage).
+3. **Noms localisés** (agent) : ordre de priorité du nom = Explorateur (fixe) > nom d'affichage du
+   shell pour l'AppUserModelID (`SHCreateItemInKnownFolder(FOLDERID_AppsFolder, aumid)` puis
+   `GetDisplayName(SIGDN_NORMALDISPLAY)`, mis en cache, absences comprises ; nouveau champ
+   `WindowFacts.app_localized`) > FileDescription localisée (`GetFileVersionInfoExW` avec
+   `FILE_VER_GET_LOCALISED` pour les fichiers MUI, puis table de traduction dans l'ordre de
+   `logic::translation_order` : langue de l'interface de l'utilisateur, même langue primaire,
+   traductions du fichier, anglais, neutre) > nom de fichier. Pour `ApplicationFrameHost`, le nom du
+   shell remplace celui tiré de l'AppUserModelID. Attendu : « Bloc-notes », « Explorateur de
+   fichiers », « Microsoft Edge ». **Non essayé sur une VM** (aucune frappe à l'aveugle) : à
+   vérifier sur win11 avec le nouvel agent ; sinon repli silencieux sur le comportement précédent.
+4. **`window_activate` répétés sans action** : aucune boucle trouvée côté Ferrovisor (les seuls
+   émetteurs sont `becameKey`, `bringFront`, le menu du Dock et l'attente ci-dessus ; l'agent
+   n'active jamais seul). L'alternance Edge z0 ↔ z1 avec un Popup de la zone de notification vient
+   probablement de Windows lui-même. Une source possible côté Mac a toutefois été fermée : quand la
+   fenêtre clé est fermée, AppKit en choisit une autre et `becameKey` l'envoyait à Windows ; un
+   silence de 0,5 s suit désormais toute fermeture de la fenêtre clé
+   (`ActivationGate.noteProgrammaticChange`). Avec `FV_DEBUG_COHERENCE=1`, chaque `window_activate`
+   envoyé sur une clé est tracé (« window_activate N (fenêtre devenue clé) »), ainsi que ceux
+   bloqués : en cas de répétition, le journal dira si Ferrovisor en est l'origine.

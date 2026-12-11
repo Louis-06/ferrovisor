@@ -4,7 +4,8 @@ import ImageIO
 import UniformTypeIdentifiers
 
 // Bundles relais du Dock (phase 6b) : un `.app` minimal par application Windows, dans
-// `~/Library/Application Support/Ferrovisor/AppProxies/<vm>/<hash>.app`. L'exécutable est
+// `~/Library/Application Support/Ferrovisor/AppProxies/<vm>/<hash>/<Nom>.app` (le Dock affiche le
+// nom du fichier .app : le dossier `<hash>` garde un chemin stable, le nom change avec l'application). L'exécutable est
 // commun (`FerrovisorAppProxy`, copié dans chaque bundle) ; l'Info.plist porte le nom et
 // l'identifiant ; l'icône (`AppIcon.icns`) vient du PNG de l'agent. Signature ad hoc.
 
@@ -22,10 +23,56 @@ public enum ProxyBundle {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// Chemin stable du bundle d'une application : même VM et même clé, même chemin.
-    public static func bundleURL(support: URL, vm: String, key: String) -> URL {
+    /// Dossier stable d'une application (par hash) : contient un seul bundle, nommé d'après elle.
+    public static func appDirectory(support: URL, vm: String, key: String) -> URL {
         ProxyPaths.proxiesDirectory(support: support, vm: vm)
+            .appendingPathComponent(hash(key: key), isDirectory: true)
+    }
+
+    /// Nom de fichier du bundle : le Dock affiche ce nom (sans `.app`) dans l'info-bulle. Le nom
+    /// de l'application nettoyé pour le système de fichiers (`/` et `:` interdits, pas de point
+    /// initial, espaces compactés, 100 caractères au plus) ; « Application Windows » à défaut.
+    public static func fileName(forName name: String) -> String {
+        var text = ""
+        for scalar in name.unicodeScalars {
+            if scalar == "/" || scalar == ":" || scalar == "\\" {
+                text.unicodeScalars.append("-")
+            } else if scalar.properties.generalCategory == .control
+                || scalar.properties.generalCategory == .format
+            {
+                text.unicodeScalars.append(" ")
+            } else {
+                text.unicodeScalars.append(scalar)
+            }
+        }
+        var words = text.split(whereSeparator: { $0 == " " || $0 == "\t" }).joined(separator: " ")
+        while words.hasPrefix(".") { words.removeFirst() }
+        if words.lowercased().hasSuffix(".app") { words.removeLast(4) }
+        words = words.trimmingCharacters(in: .whitespaces)
+        if words.count > 100 { words = String(words.prefix(100)).trimmingCharacters(in: .whitespaces) }
+        return words.isEmpty ? "Application Windows" : words
+    }
+
+    /// Chemin du bundle d'une application : dossier stable par hash, nom de fichier = nom de
+    /// l'application.
+    public static func bundleURL(support: URL, vm: String, key: String, name: String) -> URL {
+        appDirectory(support: support, vm: vm, key: key)
+            .appendingPathComponent("\(fileName(forName: name)).app", isDirectory: true)
+    }
+
+    /// Supprime les bundles obsolètes d'une application : l'ancien `<hash>.app` (avant le nom
+    /// lisible) et tout autre `.app` du dossier `<hash>` que `keep` (nom changé). À ne pas appeler
+    /// pendant que le relais obsolète tourne.
+    public static func removeStale(support: URL, vm: String, key: String, keep: URL?) {
+        let fm = FileManager.default
+        let dir = appDirectory(support: support, vm: vm, key: key)
+        let legacy = ProxyPaths.proxiesDirectory(support: support, vm: vm)
             .appendingPathComponent("\(hash(key: key)).app", isDirectory: true)
+        try? fm.removeItem(at: legacy)
+        let items = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+        for item in items where item.pathExtension == "app" && item.standardizedFileURL != keep?.standardizedFileURL {
+            try? fm.removeItem(at: item)
+        }
     }
 
     public static func identifier(vm: String, key: String) -> String {
@@ -107,7 +154,8 @@ public enum ProxyBundle {
         case codesign(String)
     }
 
-    /// Crée (ou remplace) le bundle de `spec` à `bundleURL(support:vm:key:)` et le signe (ad hoc).
+    /// Crée (ou remplace) le bundle de `spec` à `bundleURL(support:vm:key:name:)`, le signe (ad hoc) et
+    /// supprime les bundles obsolètes de la même application (ancien nom, ancien format).
     /// `icon` : PNG de l'agent. À ne pas appeler pendant que ce relais tourne. Bloquant
     /// (`codesign`) : à lancer hors du fil principal. Renvoie l'URL du bundle.
     @discardableResult
@@ -116,7 +164,7 @@ public enum ProxyBundle {
     ) throws -> URL {
         let fm = FileManager.default
         guard fm.isExecutableFile(atPath: executable.path) else { throw BuildError.noExecutable }
-        let final = bundleURL(support: support, vm: spec.vm, key: spec.key)
+        let final = bundleURL(support: support, vm: spec.vm, key: spec.key, name: spec.name)
         let parent = final.deletingLastPathComponent()
         try fm.createDirectory(at: parent, withIntermediateDirectories: true)
         // Construit à côté puis remplace : jamais de bundle à moitié écrit au chemin stable.
@@ -137,6 +185,7 @@ public enum ProxyBundle {
         if sign { try codesign(temp) }
         if fm.fileExists(atPath: final.path) { try fm.removeItem(at: final) }
         try fm.moveItem(at: temp, to: final)
+        removeStale(support: support, vm: spec.vm, key: spec.key, keep: final)
         return final
     }
 
