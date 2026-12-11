@@ -275,14 +275,12 @@ pub fn build_qemu_args_with_share(
 }
 
 /// Taille de la fenêtre mémoire des blobs 3D (`hostmem`, BAR de `virtio-gpu-gl`) pour une VM de
-/// `memory_mib` Mio : la moitié de la RAM, arrondie à la puissance de deux inférieure, entre 2 et
-/// 4 Gio (16 Gio de RAM -> 4G ; 8 Gio -> 4G ; 4 à 6 Gio -> 2G). 1 Gio ne suffit pas : l'écran de
-/// connexion à 3840x2400 et DWM épuisent la fenêtre (RESOURCE_MAP_BLOB refusé, écran inactif),
-/// mesuré sur win11-test. Ce n'est qu'un espace d'adressage : la mémoire n'est consommée qu'à
-/// l'usage.
-pub fn hostmem_mib(memory_mib: u64) -> u64 {
-    let half = (memory_mib / 2).clamp(2048, 4096);
-    1 << (63 - half.leading_zeros())
+/// `memory_mib` Mio : toujours 4 Gio. 1 Gio et 2 Gio ne suffisent pas : l'écran de connexion à
+/// 3840x2400 et DWM épuisent la fenêtre (RESOURCE_CREATE_BLOB refusé, erreur 0x1200, écran
+/// inactif), mesuré sur win11-test (4 Gio de RAM). Ce n'est qu'un espace d'adressage : la mémoire
+/// n'est consommée qu'à l'usage, indépendamment de la RAM de la VM.
+pub fn hostmem_mib(_memory_mib: u64) -> u64 {
+    4096
 }
 
 /// Périphérique graphique de l'invité. Windows 11 : virtio-gpu 2D (pilote viogpudo), ou, avec
@@ -1407,7 +1405,7 @@ mod tests {
             dev.1.contains("blob=on") && dev.1.contains("venus=on") && dev.1.contains("hostmem=")
         );
         assert!(dev.1.contains("neptune=on"));
-        // RAM par défaut de VmConfig::new : hostmem = RAM/4 en puissance de deux.
+        // hostmem fixe (4 Gio), quelle que soit la RAM.
         assert!(dev
             .1
             .contains(&format!("hostmem={}M", hostmem_mib(c.memory_mib))));
@@ -1431,9 +1429,9 @@ mod tests {
         assert_eq!(hostmem_mib(16384), 4096);
         assert_eq!(hostmem_mib(32768), 4096);
         assert_eq!(hostmem_mib(8192), 4096);
-        assert_eq!(hostmem_mib(6144), 2048);
-        assert_eq!(hostmem_mib(4096), 2048);
-        assert_eq!(hostmem_mib(2048), 2048);
+        assert_eq!(hostmem_mib(6144), 4096);
+        assert_eq!(hostmem_mib(4096), 4096);
+        assert_eq!(hostmem_mib(2048), 4096);
     }
 
     #[test]
