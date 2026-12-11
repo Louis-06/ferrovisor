@@ -23,6 +23,8 @@ pub struct Tools {
     pub firmware_vars: Option<PathBuf>,
     /// QEMU 3D (phase 7a : virglrenderer + ANGLE, Venus), facultatif : `scripts/build-qemu-3d.sh`.
     pub qemu_3d: Option<PathBuf>,
+    /// Firmware Ferrovisor (Secure Boot, phase 8) : `scripts/build-firmware.sh`. Facultatif.
+    pub ferrovisor_firmware: Option<fv_secureboot::FerrovisorFirmware>,
 }
 
 /// Outils tous présents.
@@ -35,9 +37,33 @@ pub struct ResolvedTools {
     pub firmware_vars: PathBuf,
     /// QEMU 3D s'il est installé (jamais exigé).
     pub qemu_3d: Option<PathBuf>,
+    /// Firmware Ferrovisor s'il est construit (jamais exigé).
+    pub ferrovisor_firmware: Option<fv_secureboot::FerrovisorFirmware>,
 }
 
 impl ResolvedTools {
+    /// Firmware (code, modèle de variables) d'une VM : celui de Ferrovisor si la VM le demande
+    /// (erreur claire s'il n'est pas construit), celui de Homebrew sinon.
+    pub fn firmware_for(
+        &self,
+        cfg: &fv_config::FirmwareConfig,
+    ) -> Result<(&Path, &Path), BackendError> {
+        if cfg.ferrovisor || cfg.secure_boot {
+            let f = self.ferrovisor_firmware.as_ref().ok_or_else(|| {
+                BackendError::MissingTools(
+                    "firmware Ferrovisor introuvable : cette VM l'utilise (Secure Boot). \
+                     Construisez-le avec scripts/build-firmware.sh (installé dans \
+                     ~/.ferrovisor/firmware) ou indiquez son dossier avec FV_FIRMWARE_DIR ; \
+                     sinon : fvctl firmware <vm> secure-boot off."
+                        .into(),
+                )
+            })?;
+            Ok((&f.code, &f.vars))
+        } else {
+            Ok((&self.firmware_code, &self.firmware_vars))
+        }
+    }
+
     /// QEMU à lancer pour la carte graphique choisie : le QEMU 3D pour `virgl` (erreur claire
     /// s'il n'est pas installé), le QEMU habituel sinon.
     pub fn qemu_for(&self, gpu: fv_config::GpuMode) -> Result<&Path, BackendError> {
@@ -127,6 +153,7 @@ impl Tools {
             firmware_code: find_fw(FIRMWARE_CODE),
             firmware_vars: find_fw(FIRMWARE_VARS),
             qemu_3d,
+            ferrovisor_firmware: fv_secureboot::FerrovisorFirmware::discover(),
         }
     }
 
@@ -154,6 +181,7 @@ impl Tools {
                     firmware_code,
                     firmware_vars,
                     qemu_3d,
+                    ferrovisor_firmware: self.ferrovisor_firmware,
                 })
             }
             _ => Err(BackendError::MissingTools(missing.join(", "))),
@@ -224,6 +252,15 @@ fn doctor_for(t: &Tools) -> Vec<DoctorCheck> {
             &t.firmware_vars,
             "gabarit de variables UEFI introuvable : brew install qemu (ou définir FV_FIRMWARE_DIR)",
         ),
+        DoctorCheck {
+            name: "firmware Ferrovisor (Secure Boot, facultatif)".into(),
+            // facultatif : seul Secure Boot l'exige ; ne fait pas échouer le diagnostic
+            ok: true,
+            path: t.ferrovisor_firmware.as_ref().map(|f| f.code.clone()),
+            hint: t.ferrovisor_firmware.is_none().then(|| {
+                "non construit : scripts/build-firmware.sh (nécessaire pour Secure Boot)".into()
+            }),
+        },
     ]
 }
 
@@ -294,8 +331,11 @@ mod tests {
     #[test]
     fn doctor_signale_les_manques() {
         let checks = doctor_for(&Tools::default());
-        assert_eq!(checks.len(), 5);
-        assert!(checks.iter().all(|c| !c.ok && c.hint.is_some()));
+        assert_eq!(checks.len(), 6);
+        assert!(checks
+            .iter()
+            .filter(|c| c.name != "firmware Ferrovisor (Secure Boot, facultatif)")
+            .all(|c| !c.ok && c.hint.is_some()));
         let err = Tools::default().resolve().unwrap_err().to_string();
         assert!(err.contains("swtpm"));
     }

@@ -43,6 +43,10 @@ enum Command {
         /// Taille du disque en Gio (défaut : 64)
         #[arg(long)]
         disk: Option<u64>,
+        /// Secure Boot : `auto` (défaut : actif si le firmware Ferrovisor est construit),
+        /// `on` (exigé) ou `off` (firmware de Homebrew, sans Secure Boot)
+        #[arg(long, default_value = "auto")]
+        secure_boot: String,
     },
     /// Démarre une VM
     Start {
@@ -121,6 +125,18 @@ enum Command {
         #[arg(long)]
         fresh_tpm: bool,
     },
+    /// Firmware UEFI d'une VM et Secure Boot (phase 8) : `fvctl firmware <vm> secure-boot
+    /// on|off|status` (VM arrêtée ; jamais appliqué automatiquement à une VM existante)
+    Firmware {
+        vm: String,
+        #[command(subcommand)]
+        command: FirmwareCommand,
+    },
+    /// Clés Secure Boot de Ferrovisor (PK, KEK, signature de pilotes) et certificats Microsoft
+    Keys {
+        #[command(subcommand)]
+        command: KeysCommand,
+    },
     /// Dialogue avec l'agent invité d'une VM en marche (débogage)
     Agent {
         vm: String,
@@ -129,6 +145,25 @@ enum Command {
     },
     /// Vérifie que les outils nécessaires sont installés
     Doctor,
+}
+
+#[derive(Subcommand)]
+enum FirmwareCommand {
+    /// Secure Boot : `on` (bascule sur le firmware Ferrovisor et enrôle les clés), `off`
+    /// (vérification des signatures coupée), `status` (état, clés enrôlées)
+    SecureBoot {
+        /// `on`, `off` ou `status`
+        action: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum KeysCommand {
+    /// Génère les clés Ferrovisor manquantes (jamais remplacées) et télécharge les certificats
+    /// Microsoft officiels (empreintes SHA-256 vérifiées)
+    Init,
+    /// Affiche les clés, leurs empreintes et leurs droits
+    Status,
 }
 
 #[derive(Subcommand)]
@@ -1909,6 +1944,147 @@ fn run_snapshot(
     Ok(ExitCode::SUCCESS)
 }
 
+fn yes_no(b: bool) -> &'static str {
+    if b {
+        "oui"
+    } else {
+        "non"
+    }
+}
+
+/// Ligne de résumé dans `fvctl status`.
+fn print_secure_boot_line(r: &fv_core::SecureBootReport) {
+    let fw = if r.ferrovisor_firmware {
+        format!(
+            "Ferrovisor{}",
+            r.firmware_version
+                .as_ref()
+                .map(|v| format!(" ({v})"))
+                .unwrap_or_default()
+        )
+    } else {
+        "EDK2 de Homebrew".to_string()
+    };
+    let sb = if r.effective {
+        "actif"
+    } else if r.configured {
+        "configuré mais non effectif"
+    } else {
+        "inactif"
+    };
+    println!("Firmware : {fw} ; Secure Boot : {sb}");
+    for n in &r.notes {
+        println!("           ! {n}");
+    }
+}
+
+fn print_secure_boot_report(r: &fv_core::SecureBootReport) {
+    print_secure_boot_line(r);
+    println!(
+        "Firmware Ferrovisor construit : {}",
+        yes_no(r.firmware_available)
+    );
+    if let Some(v) = &r.vars {
+        println!(
+            "Variables UEFI : PK enrôlée : {} ; Secure Boot actif dans les variables : {} ; \
+             révocations (dbx) : {}",
+            yes_no(v.pk_enrolled),
+            yes_no(v.active),
+            v.dbx_entries
+        );
+        for (label, list) in [("PK", &v.pk), ("KEK", &v.kek), ("db", &v.db)] {
+            for e in list {
+                println!("  {label:<4} {}  {}", &e.sha256[..16], e.name);
+            }
+        }
+    } else {
+        println!("Variables UEFI : illisibles ou absentes");
+    }
+}
+
+fn run_keys(command: KeysCommand, json_out: bool) -> Result<ExitCode, CoreError> {
+    use fv_secureboot::{keys, ms};
+    let sb = |e: fv_secureboot::SbError| CoreError::SecureBoot(e.to_string());
+    let dir = keys::keys_dir();
+    match command {
+        KeysCommand::Init => {
+            let created = keys::ensure_all(&dir).map_err(sb)?;
+            let offline = std::env::var_os("FV_SB_OFFLINE_DIR").map(std::path::PathBuf::from);
+            ms::load_all(&ms::cache_dir(), offline.as_deref()).map_err(sb)?;
+            if json_out {
+                print_json(&json!({ "dir": dir, "created": created, "microsoft": "vérifiés" }));
+            } else {
+                println!("Dossier des clés : {} (droits 0700)", dir.display());
+                if created.is_empty() {
+                    println!("Clés Ferrovisor : déjà présentes (inchangées).");
+                } else {
+                    println!("Clés Ferrovisor créées : {}.", created.join(", "));
+                }
+                println!(
+                    "Certificats et révocations Microsoft : {} objets vérifiés par SHA-256.",
+                    ms::OBJECTS.len()
+                );
+            }
+        }
+        KeysCommand::Status => {
+            let mut items = Vec::new();
+            for spec in keys::ALL {
+                let der = std::fs::read(spec.cert_path(&dir)).ok();
+                items.push(json!({
+                    "id": spec.id,
+                    "name": spec.common_name,
+                    "present": der.is_some() && spec.key_path(&dir).exists(),
+                    "sha256": der.as_deref().map(ms::sha256_of),
+                }));
+            }
+            let msn: Vec<_> = ms::OBJECTS
+                .iter()
+                .map(|o| {
+                    let ok = std::fs::read(ms::cache_dir().join(o.file))
+                        .map(|b| ms::verify(o, &b).is_ok())
+                        .unwrap_or(false);
+                    json!({ "name": o.name, "sha256": o.sha256, "cached_and_verified": ok })
+                })
+                .collect();
+            let issues = keys::audit_permissions(&dir);
+            if json_out {
+                print_json(
+                    &json!({ "dir": dir, "keys": items, "microsoft": msn, "permission_issues": issues }),
+                );
+            } else {
+                println!("Dossier des clés : {}", dir.display());
+                for i in &items {
+                    println!(
+                        "  {:<32} {}  {}",
+                        i["name"].as_str().unwrap_or(""),
+                        if i["present"] == true {
+                            "présente"
+                        } else {
+                            "ABSENTE "
+                        },
+                        i["sha256"].as_str().map(|s| &s[..16]).unwrap_or("")
+                    );
+                }
+                for m in &msn {
+                    println!(
+                        "  {:<66} {}",
+                        m["name"].as_str().unwrap_or(""),
+                        if m["cached_and_verified"] == true {
+                            "vérifié"
+                        } else {
+                            "à télécharger (fvctl keys init)"
+                        }
+                    );
+                }
+                for p in &issues {
+                    println!("  ! droits : {p}");
+                }
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn run(cli: Cli) -> Result<ExitCode, CoreError> {
     let json_out = cli.json;
     // Le diagnostic doit fonctionner même si le dossier des VM n'existe pas.
@@ -1943,13 +2119,25 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             cpus,
             memory,
             disk,
+            secure_boot,
         } => {
+            let secure_boot = match secure_boot.as_str() {
+                "auto" => fv_core::SecureBootChoice::Auto,
+                "on" => fv_core::SecureBootChoice::On,
+                "off" => fv_core::SecureBootChoice::Off,
+                other => {
+                    return Err(CoreError::SecureBoot(format!(
+                        "valeur inconnue pour --secure-boot : « {other} » (auto, on ou off)"
+                    )))
+                }
+            };
             let info = manager.create(CreateRequest {
                 name,
                 iso,
                 cpus,
                 memory_mib: memory,
                 disk_gib: disk,
+                secure_boot,
             })?;
             if json_out {
                 print_json(&vm_json(&info));
@@ -2006,12 +2194,49 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
         }
         Command::Status { name } => {
             let info = manager.get(&name)?;
+            let sb = manager.secure_boot_report(&name)?;
             if json_out {
-                print_json(&vm_json(&info));
+                let mut v = vm_json(&info);
+                v["secure_boot"] = serde_json::to_value(&sb).unwrap_or_default();
+                print_json(&v);
             } else {
                 print_vm(&info);
+                print_secure_boot_line(&sb);
             }
         }
+        Command::Firmware { vm, command } => {
+            let FirmwareCommand::SecureBoot { action } = command;
+            match action.as_str() {
+                "on" | "off" => {
+                    let on = action == "on";
+                    manager.set_secure_boot(&vm, on)?;
+                    let rep = manager.secure_boot_report(&vm)?;
+                    if json_out {
+                        print_json(&serde_json::to_value(&rep).unwrap_or_default());
+                    } else {
+                        println!(
+                            "Secure Boot de « {vm} » : {}",
+                            if on { "activé" } else { "désactivé" }
+                        );
+                        print_secure_boot_report(&rep);
+                    }
+                }
+                "status" => {
+                    let rep = manager.secure_boot_report(&vm)?;
+                    if json_out {
+                        print_json(&serde_json::to_value(&rep).unwrap_or_default());
+                    } else {
+                        print_secure_boot_report(&rep);
+                    }
+                }
+                other => {
+                    return Err(CoreError::SecureBoot(format!(
+                        "action inconnue : « {other} » (on, off ou status)"
+                    )))
+                }
+            }
+        }
+        Command::Keys { command } => return run_keys(command, json_out),
         Command::Eject { name } => {
             let info = manager.eject(&name)?;
             if json_out {
@@ -2203,6 +2428,11 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 for c in &checks {
                     match (&c.path, c.ok) {
                         (Some(p), true) => println!("[ok]       {:<24} {}", c.name, p.display()),
+                        (None, true) => println!(
+                            "[absent]   {:<24} {}",
+                            c.name,
+                            c.hint.as_deref().unwrap_or("")
+                        ),
                         _ => println!(
                             "[manquant] {:<24} {}",
                             c.name,

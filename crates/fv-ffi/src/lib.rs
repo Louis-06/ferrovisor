@@ -141,6 +141,10 @@ pub struct VmInfo {
     pub display_retina: bool,
     /// Accélération 3D (expérimental) activée : QEMU 3D, `virtio-gpu-gl`, pilote viogpu3d.
     pub display_gpu3d: bool,
+    /// La VM utilise le firmware Ferrovisor (Secure Boot compilé) au lieu de celui de Homebrew.
+    pub firmware_ferrovisor: bool,
+    /// Secure Boot demandé pour cette VM (clés enrôlées dans ses variables UEFI).
+    pub secure_boot: bool,
     /// Pilote 3D installé dans Windows d'après Ferrovisor.
     pub gpu_driver_installed: bool,
     /// Dossier du Mac partagé avec l'invité (Samba), s'il y en a un.
@@ -181,6 +185,8 @@ impl From<CoreInfo> for VmInfo {
             display_resize: c.display.resize.into(),
             display_retina: c.display.retina,
             display_gpu3d: c.display.gpu == fv_core::GpuMode::Virgl,
+            firmware_ferrovisor: c.firmware.ferrovisor,
+            secure_boot: c.firmware.secure_boot,
             gpu_driver_installed: c.display.gpu_driver_installed,
             share_folder: c
                 .sharing
@@ -201,6 +207,23 @@ pub struct CreateVmRequest {
     pub cpus: u32,
     pub memory_mib: u64,
     pub disk_gib: u64,
+    /// Active Secure Boot si le firmware Ferrovisor est construit (sinon : comme avant, sans
+    /// Secure Boot). Les clés sont créées et enrôlées automatiquement.
+    pub secure_boot: bool,
+}
+
+/// État Secure Boot d'une VM, pour la fiche VM de l'app.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SecureBootInfo {
+    /// Secure Boot sera actif au prochain démarrage (clés enrôlées, firmware Ferrovisor).
+    pub effective: bool,
+    pub configured: bool,
+    /// Le firmware Ferrovisor est construit sur ce Mac (`scripts/build-firmware.sh`).
+    pub firmware_available: bool,
+    pub firmware_version: Option<String>,
+    /// Une ligne par certificat enrôlé : « db : Microsoft Windows Production PCA 2011 ».
+    pub certificates: Vec<String>,
+    pub notes: Vec<String>,
 }
 
 impl From<CreateVmRequest> for CreateRequest {
@@ -211,6 +234,11 @@ impl From<CreateVmRequest> for CreateRequest {
             cpus: Some(r.cpus),
             memory_mib: Some(r.memory_mib),
             disk_gib: Some(r.disk_gib),
+            secure_boot: if r.secure_boot {
+                fv_core::SecureBootChoice::Auto
+            } else {
+                fv_core::SecureBootChoice::Off
+            },
         }
     }
 }
@@ -269,7 +297,9 @@ impl From<CoreError> for FvError {
         match e {
             CoreError::NotFound(name) => Self::NotFound { name },
             CoreError::AlreadyExists(name) => Self::AlreadyExists { name },
-            CoreError::Running(_) | CoreError::GpuDriverInstalled(_) => Self::Backend { message },
+            CoreError::Running(_) | CoreError::GpuDriverInstalled(_) | CoreError::SecureBoot(_) => {
+                Self::Backend { message }
+            }
             CoreError::SnapshotNotFound(_) | CoreError::Snapshot(_) => Self::Backend { message },
             CoreError::SnapshotExists(_) | CoreError::InvalidSnapshotName(_) => {
                 Self::InvalidConfig { message }
@@ -434,6 +464,35 @@ impl FvManager {
         })
     }
 
+    /// État Secure Boot d'une VM (firmware, clés enrôlées dans ses variables UEFI).
+    pub fn secure_boot_info(&self, name: String) -> Result<SecureBootInfo, FvError> {
+        let r = self.manager.secure_boot_report(&name)?;
+        let mut certificates = Vec::new();
+        if let Some(v) = &r.vars {
+            for (label, list) in [("PK", &v.pk), ("KEK", &v.kek), ("db", &v.db)] {
+                certificates.extend(list.iter().map(|e| format!("{label} : {}", e.name)));
+            }
+            if v.dbx_entries > 0 {
+                certificates.push(format!("dbx : {} révocations", v.dbx_entries));
+            }
+        }
+        Ok(SecureBootInfo {
+            effective: r.effective,
+            configured: r.configured,
+            firmware_available: r.firmware_available,
+            firmware_version: r.firmware_version,
+            certificates,
+            notes: r.notes,
+        })
+    }
+
+    /// Active ou coupe Secure Boot (VM arrêtée) : bascule sur le firmware Ferrovisor et enrôle
+    /// les clés (ou les retire). Refusé tant que la 3D est utilisée (mode test de Windows).
+    pub fn set_secure_boot(&self, name: String, enabled: bool) -> Result<(), FvError> {
+        self.manager.set_secure_boot(&name, enabled)?;
+        Ok(())
+    }
+
     /// Active ou coupe la haute résolution Retina (persisté).
     pub fn set_display_retina(&self, name: String, retina: bool) -> Result<(), FvError> {
         self.manager.set_display_retina(&name, retina)?;
@@ -514,6 +573,7 @@ mod tests {
             cpus: 1,
             memory_mib: 512,
             disk_gib: 1,
+            secure_boot: false,
         })
         .unwrap();
         let v = &m.list_vms().unwrap()[0];
@@ -543,6 +603,7 @@ mod tests {
             cpus: 1,
             memory_mib: 512,
             disk_gib: 1,
+            secure_boot: false,
         })
         .unwrap();
         let v = &m.list_vms().unwrap()[0];
@@ -605,8 +666,10 @@ mod tests {
             cpus: 2,
             memory_mib: 2048,
             disk_gib: 64,
+            secure_boot: true,
         }
         .into();
+        assert_eq!(r.secure_boot, fv_core::SecureBootChoice::Auto);
         assert_eq!(r.iso, Some(PathBuf::from("/a.iso")));
         assert_eq!(r.cpus, Some(2));
     }
@@ -625,6 +688,7 @@ mod tests {
                 cpus: 1,
                 memory_mib: 512,
                 disk_gib: 1,
+                secure_boot: false,
             })
             .unwrap();
         assert_eq!(info.state, VmState::Stopped);
@@ -636,7 +700,8 @@ mod tests {
                 iso_path: None,
                 cpus: 1,
                 memory_mib: 512,
-                disk_gib: 1
+                disk_gib: 1,
+                secure_boot: false
             }),
             Err(FvError::AlreadyExists { .. })
         ));
@@ -667,6 +732,7 @@ mod tests {
             cpus: 1,
             memory_mib: 512,
             disk_gib: 1,
+            secure_boot: false,
         })
         .unwrap();
         assert!(m.list_snapshots("s".into()).unwrap().is_empty());

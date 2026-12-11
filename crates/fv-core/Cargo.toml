@@ -10,6 +10,7 @@ rust-version.workspace = true
 fv-config.workspace = true
 fv-agent-proto.workspace = true
 fv-backend.workspace = true
+fv-secureboot.workspace = true
 chrono.workspace = true
 libc.workspace = true
 serde.workspace = true

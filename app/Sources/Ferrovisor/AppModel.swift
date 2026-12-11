@@ -175,6 +175,21 @@ final class AppModel {
     /// Pourquoi la 3D est indisponible (QEMU 3D absent), `nil` si possible.
     var gpu3dUnavailableReason: String? { service.gpu3dUnavailableReason() }
 
+    /// État Secure Boot par VM (rafraîchi à l'affichage de la fiche et après un changement).
+    var secureBoot: [String: SecureBootInfo] = [:]
+
+    func refreshSecureBoot(_ name: String) async {
+        if let info = try? await service.secureBootInfo(name) { secureBoot[name] = info }
+    }
+
+    /// Active ou coupe Secure Boot (VM arrêtée) ; refusé par le cœur si la 3D est utilisée.
+    func setSecureBoot(_ name: String, _ enabled: Bool) async {
+        await run(name, enabled ? "Activation de Secure Boot…" : "Désactivation de Secure Boot…") {
+            try await service.setSecureBoot(name, enabled)
+        }
+        await refreshSecureBoot(name)
+    }
+
     /// Message de la dernière opération sur le pilote 3D, par VM.
     var gpuDriverMessage: [String: String] = [:]
 

@@ -76,6 +76,7 @@ struct DetailView: View {
                     ? "Traduction des caractères (Windows Français)" : "Positions physiques")
             row("ISO attachée", vm.installIso.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "Aucune")
             row("Outils Ferrovisor", vm.toolsAttached ? "Média attaché (lecteur FV_TOOLS)" : "Non attaché")
+            row("Firmware", firmwareText)
             row("Agent", agentText)
             row("Identifiant", vm.id)
         }
@@ -86,6 +87,61 @@ struct DetailView: View {
         DisplayGeometry.summary(
             size: isRunning ? model.displaySizes[vm.name] : nil,
             auto: vm.displayResize == .auto, retina: vm.displayRetina)
+    }
+
+    /// « Ferrovisor (edk2-stable…) · Secure Boot actif » ou « EDK2 de Homebrew · Secure Boot inactif ».
+    private var firmwareText: String {
+        let sb = model.secureBoot[vm.name]
+        let fw = vm.firmwareFerrovisor
+            ? "Ferrovisor" + (sb?.firmwareVersion.map { " (\($0))" } ?? "")
+            : "EDK2 de Homebrew"
+        let state = sb?.effective ?? (vm.secureBoot && vm.firmwareFerrovisor)
+        return fw + " · Secure Boot " + (state ? "actif" : "inactif")
+    }
+
+    /// Section « Secure Boot » : firmware Ferrovisor, clés PK/KEK/db enrôlées. Incompatible avec la 3D
+    /// (le pilote 3D est signé par un certificat de test : mode test de Windows requis).
+    private func secureBootSection(idle: Bool) -> some View {
+        let info = model.secureBoot[vm.name]
+        let missingFirmware = info.map { !$0.firmwareAvailable } ?? false
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("Secure Boot").font(.headline)
+            Toggle(
+                "Démarrage sécurisé (Secure Boot)",
+                isOn: Binding(
+                    get: { vm.secureBoot },
+                    set: { on in Task { await model.setSecureBoot(vm.name, on) } })
+            )
+            .disabled(!idle || !isStopped || (missingFirmware && !vm.secureBoot) || (vm.displayGpu3d && !vm.secureBoot))
+            .help("VM arrêtée. Bascule sur le firmware Ferrovisor et enrôle les clés (Ferrovisor + Microsoft).")
+            Text(
+                "Windows vérifie les signatures du chargeur de démarrage. Les clés sont propres à "
+                    + "Ferrovisor (PK, KEK) ; les certificats officiels de Microsoft sont enrôlés dans KEK et db. "
+                    + "Incompatible avec la 3D expérimentale (mode test de Windows)."
+            )
+            .font(.callout).foregroundStyle(.secondary)
+            if missingFirmware {
+                Label(
+                    "Firmware Ferrovisor non construit : scripts/build-firmware.sh", systemImage: "exclamationmark.triangle"
+                ).foregroundStyle(.orange)
+            }
+            if vm.displayGpu3d && !vm.secureBoot {
+                Label("La 3D est activée : désactivez-la pour utiliser Secure Boot.", systemImage: "info.circle")
+                    .foregroundStyle(.secondary)
+            }
+            if let info, !info.certificates.isEmpty {
+                DisclosureGroup("Certificats enrôlés (\(info.certificates.count))") {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(info.certificates, id: \.self) { Text($0).font(.callout) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            ForEach(info?.notes ?? [], id: \.self) { n in
+                Label(n, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            }
+        }
+        .task(id: "\(vm.name)-\(vm.state)-\(vm.secureBoot)") { await model.refreshSecureBoot(vm.name) }
     }
 
     private var agentText: String {
@@ -116,7 +172,8 @@ struct DetailView: View {
             Text(
                 "Vulkan et Direct3D 11 accélérés par le GPU du Mac. Nécessite le pilote 3D dans Windows "
                     + "et le mode test de Windows (signature de pilotes de test) ; Secure Boot doit être "
-                    + "désactivé. Fonctionnalité expérimentale."
+                    + "désactivé (Windows refuse les pilotes non signés par Microsoft quand il est actif). "
+                    + "Fonctionnalité expérimentale."
             )
             .font(.callout).foregroundStyle(.secondary)
             if let reason = unavailable {
@@ -333,6 +390,7 @@ struct DetailView: View {
                 .disabled(!idle || !isStopped)
             }
 
+            secureBootSection(idle: idle)
             gpu3d(idle: idle)
             sharing(idle: idle)
 

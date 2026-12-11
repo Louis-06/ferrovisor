@@ -6,6 +6,7 @@ members = [
     "crates/fv-config",
     "crates/fv-backend",
     "crates/fv-core",
+    "crates/fv-secureboot",
     "crates/fv-display",
     "crates/fv-ffi",
     "crates/fvctl",
@@ -38,6 +39,7 @@ fv-config = { path = "crates/fv-config" }
 fv-backend = { path = "crates/fv-backend" }
 fv-core = { path = "crates/fv-core" }
 fv-display = { path = "crates/fv-display" }
+fv-secureboot = { path = "crates/fv-secureboot" }
 
 [profile.release]
 lto = "thin"

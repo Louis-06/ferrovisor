@@ -80,7 +80,8 @@ struct NewVMSheet: View {
             isoPath: draft.isoURL?.path,
             cpus: UInt32(draft.cpus),
             memoryMib: UInt64(draft.memoryGiB) * 1024,
-            diskGib: UInt64(draft.diskGiB)
+            diskGib: UInt64(draft.diskGiB),
+            secureBoot: true
         )
         Task {
             do {

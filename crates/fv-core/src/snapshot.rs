@@ -145,8 +145,21 @@ impl OpLock {
             .write(true)
             .open(&path)
             .map_err(|e| io_err(format!("ouverture de {}", path.display()), e))?;
-        // SAFETY: descripteur valide pour la durée de l'appel ; flock n'a pas d'autre effet.
-        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        // Un processus fils lancé au même instant par un autre fil (fork avant exec) peut garder
+        // quelques millisecondes une copie d'un descripteur déjà fermé, donc le verrou : on réessaie
+        // brièvement avant de déclarer l'opération « en cours ».
+        let mut rc = -1;
+        for essai in 0..8 {
+            // SAFETY: descripteur valide pour la durée de l'appel ; flock n'a pas d'autre effet.
+            rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            if rc == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EWOULDBLOCK)
+            {
+                break;
+            }
+            if essai < 7 {
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+        }
         if rc != 0 {
             let e = std::io::Error::last_os_error();
             return Err(if e.raw_os_error() == Some(libc::EWOULDBLOCK) {
@@ -437,7 +450,14 @@ fn restore_cold_inner(
         c.created_at = cur.created_at;
         Some(c)
     } else {
-        None
+        // Le firmware est lié aux variables UEFI restaurées (format, clés) : il revient toujours
+        // avec elles, même sans restauration de la configuration.
+        let snap = VmBundle::at(&dir).load()?;
+        let mut cur = bundle.load()?;
+        (cur.firmware != snap.firmware).then(|| {
+            cur.firmware = snap.firmware;
+            cur
+        })
     };
 
     hook(RestoreStep::Backup)?;
@@ -1224,6 +1244,25 @@ mod tests {
             m.restore_snapshot("w", "inconnu", RestoreOptions::default(), &noop),
             Err(CoreError::SnapshotNotFound(_))
         ));
+    }
+
+    #[test]
+    fn restauration_rend_aussi_le_firmware_lie_aux_variables_uefi() {
+        let (_d, m, fake, b) = setup();
+        // Instantané pris avec le firmware de Homebrew ; la VM passe ensuite à Secure Boot.
+        let s = cold_v1_then_v2(&m, &fake, &b);
+        let mut c = b.load().unwrap();
+        c.cpus = 1;
+        c.firmware = fv_config::FirmwareConfig {
+            ferrovisor: true,
+            secure_boot: true,
+        };
+        b.save(&c).unwrap();
+        m.restore_snapshot("w", &s.id, RestoreOptions::default(), &noop)
+            .unwrap();
+        let after = b.load().unwrap();
+        assert_eq!(after.firmware, fv_config::FirmwareConfig::default());
+        assert_eq!(after.cpus, 1, "le reste de la configuration est gardé");
     }
 
     #[test]

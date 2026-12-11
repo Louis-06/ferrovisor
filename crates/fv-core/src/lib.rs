@@ -3,12 +3,14 @@
 pub mod agent;
 mod clone;
 mod fsutil;
+mod secureboot;
 mod snapshot;
 #[cfg(test)]
 mod testutil;
 
 pub use clone::CloneOptions;
 pub use fv_backend::{Progress, ProgressFn};
+pub use secureboot::{SbEnv, SecureBootChoice, SecureBootReport};
 pub use snapshot::{
     RestoreOptions, RestoreOutcome, Snapshot, SnapshotEntry, SnapshotHardware, SnapshotKind,
 };
@@ -51,6 +53,9 @@ pub enum CoreError {
          de l'app), sinon l'affichage échouera (erreur 43)"
     )]
     GpuDriverInstalled(String),
+    /// Secure Boot : firmware, clés ou certificats Microsoft indisponibles ou invalides.
+    #[error("Secure Boot : {0}")]
+    SecureBoot(String),
     #[error("instantané « {0} » introuvable")]
     SnapshotNotFound(String),
     #[error("un instantané nommé « {0} » existe déjà")]
@@ -96,6 +101,8 @@ pub struct CreateRequest {
     pub cpus: Option<u32>,
     pub memory_mib: Option<u64>,
     pub disk_gib: Option<u64>,
+    /// Firmware et Secure Boot de la nouvelle VM (défaut : firmware de Homebrew, sans Secure Boot).
+    pub secure_boot: SecureBootChoice,
 }
 
 /// Une VM, sa configuration, son emplacement et son état.
@@ -138,6 +145,7 @@ pub struct Manager {
     root: PathBuf,
     backend: Box<dyn Backend>,
     host: HostInfo,
+    sb: SbEnv,
 }
 
 impl Manager {
@@ -152,7 +160,14 @@ impl Manager {
             root,
             backend,
             host: HostInfo::detect(),
+            sb: SbEnv::default(),
         }
+    }
+
+    /// Remplace l'environnement Secure Boot (clés, firmware, certificats Microsoft) : tests.
+    pub fn with_secure_boot_env(mut self, sb: SbEnv) -> Self {
+        self.sb = sb;
+        self
     }
 
     pub fn root(&self) -> &std::path::Path {
@@ -246,13 +261,28 @@ impl Manager {
             context: format!("création de {}", self.root.display()),
             source: e,
         })?;
+        // Secure Boot : décidé et préparé AVANT de créer le bundle (réseau, clés).
+        let prepared = self.prepare_new_vm_secure_boot(req.secure_boot)?;
+        if let Some(p) = &prepared {
+            config.firmware = fv_config::FirmwareConfig {
+                ferrovisor: true,
+                secure_boot: p.enroll.is_some(),
+            };
+        }
         bundle.create(&config)?;
-        if let Err(e) = self.backend.prepare(&bundle) {
+        let result = (|| -> Result<(), CoreError> {
+            if let Some(p) = &prepared {
+                self.write_initial_vars(&bundle, p)?;
+            }
+            self.backend.prepare(&bundle)?;
+            Ok(())
+        })();
+        if let Err(e) = result {
             // Ne pas laisser un bundle à moitié créé.
             let _ = fs::remove_dir_all(bundle.root());
-            return Err(e.into());
+            return Err(e);
         }
-        info!(name = %config.name, "VM créée");
+        info!(name = %config.name, secure_boot = config.firmware.secure_boot, "VM créée");
         self.info(bundle)
     }
 
@@ -473,6 +503,15 @@ impl Manager {
             }
             if gpu == fv_config::GpuMode::Virtio && config.display.gpu_driver_installed {
                 return Err(CoreError::GpuDriverInstalled(name.to_string()));
+            }
+            if gpu == fv_config::GpuMode::Virgl && config.firmware.secure_boot {
+                // Le pilote 3D est signé par un certificat de test : Windows ne le charge qu'en
+                // mode test, que Secure Boot interdit (voir docs/phase-8.md).
+                return Err(CoreError::SecureBoot(format!(
+                    "la 3D de « {name} » exige le mode test de Windows (pilote signé par un \
+                     certificat de test), incompatible avec Secure Boot ; coupez-le d'abord : \
+                     fvctl firmware {name} secure-boot off"
+                )));
             }
             config.display.gpu = gpu;
             bundle.save(&config)?;

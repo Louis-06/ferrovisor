@@ -9,6 +9,7 @@ rust-version.workspace = true
 [dependencies]
 fv-agent-proto.workspace = true
 fv-config.workspace = true
+fv-secureboot.workspace = true
 libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true

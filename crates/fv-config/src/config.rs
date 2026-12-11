@@ -202,6 +202,22 @@ impl Default for SharingConfig {
     }
 }
 
+/// Firmware UEFI de la VM (phase 8).
+///
+/// Par défaut (VM existantes, ancien `config.json`) : le firmware EDK2 de Homebrew, sans
+/// Secure Boot. `ferrovisor` : le firmware construit par `scripts/build-firmware.sh`
+/// (Secure Boot compilé) ; `secure_boot` : les clés Ferrovisor et Microsoft sont enrôlées dans
+/// `efi-vars.fd` (le démarrage vérifie les signatures). Voir `docs/phase-8.md`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirmwareConfig {
+    /// Utilise le firmware Ferrovisor au lieu de celui de Homebrew.
+    #[serde(default)]
+    pub ferrovisor: bool,
+    /// Secure Boot actif (clés enrôlées). Suppose `ferrovisor`.
+    #[serde(default)]
+    pub secure_boot: bool,
+}
+
 /// Configuration complète d'une VM (stockée dans `config.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VmConfig {
@@ -223,6 +239,9 @@ pub struct VmConfig {
     /// Média « Outils Ferrovisor » attaché (pilotes invité) : pris en compte à chaque démarrage.
     #[serde(default)]
     pub tools_media: bool,
+    /// Firmware et Secure Boot (phase 8).
+    #[serde(default)]
+    pub firmware: FirmwareConfig,
     pub created_at: DateTime<Utc>,
 }
 
@@ -242,6 +261,7 @@ impl VmConfig {
             keyboard: KeyboardConfig::default(),
             sharing: SharingConfig::default(),
             tools_media: false,
+            firmware: FirmwareConfig::default(),
             created_at: Utc::now(),
         }
     }
@@ -372,6 +392,19 @@ mod tests {
         assert_eq!(c.os, GuestOs::Linux);
         assert!(!c.tools_media);
         assert!(c.sharing.clipboard, "presse-papiers partagé par défaut");
+        assert_eq!(c.firmware, FirmwareConfig::default());
+        assert!(!c.firmware.ferrovisor && !c.firmware.secure_boot);
+    }
+
+    #[test]
+    fn firmware_aller_retour() {
+        let mut c = VmConfig::new("x");
+        c.firmware = FirmwareConfig {
+            ferrovisor: true,
+            secure_boot: true,
+        };
+        let back: VmConfig = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back.firmware, c.firmware);
     }
 
     #[test]

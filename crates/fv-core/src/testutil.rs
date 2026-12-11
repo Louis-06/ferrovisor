@@ -116,7 +116,12 @@ impl FakeBackend {
 
 impl Backend for FakeBackend {
     fn prepare(&self, b: &VmBundle) -> Result<(), BackendError> {
+        // Comme le vrai backend : des variables UEFI déjà présentes ne sont pas remplacées.
+        let vars = fs::read(b.efi_vars_path()).ok();
         self.set_state(b, "init");
+        if let Some(v) = vars {
+            fs::write(b.efi_vars_path(), v).unwrap();
+        }
         Ok(())
     }
     fn start(&self, _: &VmBundle, o: &StartOptions) -> Result<RunningVm, BackendError> {

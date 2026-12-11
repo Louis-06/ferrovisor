@@ -718,6 +718,7 @@ mod tests {
             cpus: 1,
             memory_mib: 512,
             disk_gib: 1,
+            secure_boot: false,
         })
         .unwrap();
         let sock = dir.path().join("VMs/a.fvm/run/agent.sock");

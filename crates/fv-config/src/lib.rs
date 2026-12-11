@@ -7,9 +7,10 @@ mod host;
 
 pub use bundle::{data_root, vms_root, VmBundle, BUNDLE_EXTENSION};
 pub use config::{
-    validate_name, DisplayConfig, DisplayFrontend, GpuMode, GuestLayout, GuestOs, KeyboardConfig,
-    KeyboardMode, NetworkConfig, NetworkMode, ResizeMode, SharedFolder, SharingConfig, VmConfig,
-    DEFAULT_CPUS, DEFAULT_DISK_GIB, DEFAULT_DRIVE_LETTER, DEFAULT_MEMORY_MIB, DEFAULT_SHARE_NAME,
+    validate_name, DisplayConfig, DisplayFrontend, FirmwareConfig, GpuMode, GuestLayout, GuestOs,
+    KeyboardConfig, KeyboardMode, NetworkConfig, NetworkMode, ResizeMode, SharedFolder,
+    SharingConfig, VmConfig, DEFAULT_CPUS, DEFAULT_DISK_GIB, DEFAULT_DRIVE_LETTER,
+    DEFAULT_MEMORY_MIB, DEFAULT_SHARE_NAME,
 };
 pub use error::ConfigError;
 pub use host::HostInfo;

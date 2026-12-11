@@ -88,6 +88,18 @@ public final class VmService: Sendable {
         }.value
     }
 
+    /// État Secure Boot d'une VM (firmware, certificats enrôlés).
+    public func secureBootInfo(_ name: String) async throws -> SecureBootInfo {
+        try await Task.detached { [manager] in try manager.secureBootInfo(name: name) }.value
+    }
+
+    /// Active ou coupe Secure Boot (VM arrêtée) : firmware Ferrovisor, clés enrôlées.
+    public func setSecureBoot(_ name: String, _ enabled: Bool) async throws {
+        try await Task.detached { [manager] in
+            try manager.setSecureBoot(name: name, enabled: enabled)
+        }.value
+    }
+
     /// Pourquoi la 3D est indisponible sur ce Mac (`nil` : QEMU 3D présent).
     public func gpu3dUnavailableReason() -> String? { manager.gpu3dUnavailableReason() }
 

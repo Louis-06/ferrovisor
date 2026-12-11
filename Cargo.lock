@@ -432,6 +432,7 @@ version = "0.1.0"
 dependencies = [
  "fv-agent-proto",
  "fv-config",
+ "fv-secureboot",
  "libc",
  "roxmltree",
  "serde",
@@ -463,6 +464,7 @@ dependencies = [
  "fv-agent-proto",
  "fv-backend",
  "fv-config",
+ "fv-secureboot",
  "libc",
  "serde",
  "serde_json",
@@ -496,6 +498,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fv-secureboot"
+version = "0.1.0"
+dependencies = [
+ "fv-config",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "fvctl"
 version = "0.1.0"
 dependencies = [
@@ -505,6 +519,7 @@ dependencies = [
  "fv-backend",
  "fv-config",
  "fv-core",
+ "fv-secureboot",
  "serde_json",
  "sha2",
  "tracing-subscriber",

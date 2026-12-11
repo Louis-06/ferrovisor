@@ -642,9 +642,9 @@ impl Backend for QemuBackend {
             }
         }
         if !bundle.efi_vars_path().exists() {
-            fs::copy(&tools.firmware_vars, bundle.efi_vars_path()).map_err(|e| {
-                BackendError::io(format!("copie de {}", tools.firmware_vars.display()), e)
-            })?;
+            let (_, vars) = tools.firmware_for(&config.firmware)?;
+            fs::copy(vars, bundle.efi_vars_path())
+                .map_err(|e| BackendError::io(format!("copie de {}", vars.display()), e))?;
         }
         if crate::unattend::applies_to(&config) {
             crate::unattend::prepare_unattend(bundle)?;
@@ -712,7 +712,7 @@ impl Backend for QemuBackend {
         qemu_cmd.args(build_qemu_args_with_share(
             &config,
             bundle,
-            &tools.firmware_code,
+            tools.firmware_for(&config.firmware)?.0,
             tools_iso.as_deref(),
             share.as_ref(),
         ));
@@ -1045,7 +1045,7 @@ impl Backend for QemuBackend {
         let mut qemu_args = build_qemu_args_with_share(
             &config,
             bundle,
-            &tools.firmware_code,
+            tools.firmware_for(&config.firmware)?.0,
             self.tools_iso().as_deref(),
             share.as_ref(),
         );
@@ -1443,6 +1443,7 @@ mod tests {
             firmware_code: "/c".into(),
             firmware_vars: "/v".into(),
             qemu_3d: None,
+            ferrovisor_firmware: None,
         };
         assert_eq!(tools.qemu_for(GpuMode::Virtio).unwrap(), Path::new("/q"));
         assert!(tools.qemu_for(GpuMode::Virgl).is_err());
@@ -1465,6 +1466,7 @@ mod tests {
             firmware_code: Some("/fw/code.fd".into()),
             firmware_vars: Some("/fw/vars.fd".into()),
             qemu_3d: Some("/bin/echo".into()),
+            ferrovisor_firmware: None,
         };
         let be = QemuBackend::with_tools(tools);
         let app = be.dry_run(&b, &StartOptions::default()).unwrap();
@@ -1485,6 +1487,47 @@ mod tests {
     }
 
     #[test]
+    fn firmware_choisi_par_vm() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = VmBundle::at(dir.path().join("v.fvm"));
+        let mut cfg = VmConfig::new("v");
+        b.create(&cfg).unwrap();
+        let mut tools = Tools {
+            qemu: Some("/bin/echo".into()),
+            qemu_img: Some("/bin/echo".into()),
+            swtpm: Some("/bin/echo".into()),
+            firmware_code: Some("/fw/code.fd".into()),
+            firmware_vars: Some("/fw/vars.fd".into()),
+            qemu_3d: None,
+            ferrovisor_firmware: None,
+        };
+        // VM existante (défaut) : firmware de Homebrew, même sans firmware Ferrovisor.
+        let be = QemuBackend::with_tools(tools.clone());
+        let args = be.dry_run(&b, &StartOptions::default()).unwrap()[2].clone();
+        assert!(args.contains("file=/fw/code.fd,readonly=on"), "{args}");
+        // VM Secure Boot sans firmware Ferrovisor : erreur claire.
+        cfg.firmware = fv_config::FirmwareConfig {
+            ferrovisor: true,
+            secure_boot: true,
+        };
+        b.save(&cfg).unwrap();
+        let err = be
+            .dry_run(&b, &StartOptions::default())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("scripts/build-firmware.sh"), "{err}");
+        // Avec le firmware Ferrovisor : c'est lui qui est passé à QEMU.
+        tools.ferrovisor_firmware = Some(fv_secureboot::FerrovisorFirmware {
+            code: "/fv/code.fd".into(),
+            vars: "/fv/vars.fd".into(),
+            manifest: None,
+        });
+        let be = QemuBackend::with_tools(tools);
+        let args = be.dry_run(&b, &StartOptions::default()).unwrap()[2].clone();
+        assert!(args.contains("file=/fv/code.fd,readonly=on"), "{args}");
+    }
+
+    #[test]
     fn demarrage_en_pause_ajoute_s() {
         let dir = tempfile::tempdir().unwrap();
         let b = VmBundle::at(dir.path().join("v.fvm"));
@@ -1496,6 +1539,7 @@ mod tests {
             firmware_code: Some("/fw/code.fd".into()),
             firmware_vars: Some("/fw/vars.fd".into()),
             qemu_3d: None,
+            ferrovisor_firmware: None,
         });
         let normal = be.dry_run(&b, &StartOptions::default()).unwrap();
         let paused = be
