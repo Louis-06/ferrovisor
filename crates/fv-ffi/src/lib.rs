@@ -13,9 +13,11 @@ use fv_core::{CoreError, CreateRequest, Manager, VmInfo as CoreInfo};
 mod agent;
 mod display;
 mod snapshot;
+mod usb;
 pub use agent::{AgentInfo, AgentListener, AgentSession, DropTicket, FileEntry};
 pub use display::{clamp_display_size, DisplaySession, DisplaySize, FrameSize, GuestLayoutKind};
 pub use snapshot::{ProgressListener, RestoreResult, SnapshotInfo};
+pub use usb::{UsbDeviceInfo, UsbStatusInfo, UsbVerdict};
 
 uniffi::setup_scaffolding!();
 
@@ -297,9 +299,10 @@ impl From<CoreError> for FvError {
         match e {
             CoreError::NotFound(name) => Self::NotFound { name },
             CoreError::AlreadyExists(name) => Self::AlreadyExists { name },
-            CoreError::Running(_) | CoreError::GpuDriverInstalled(_) | CoreError::SecureBoot(_) => {
-                Self::Backend { message }
-            }
+            CoreError::Running(_)
+            | CoreError::GpuDriverInstalled(_)
+            | CoreError::SecureBoot(_)
+            | CoreError::Usb(_) => Self::Backend { message },
             CoreError::SnapshotNotFound(_) | CoreError::Snapshot(_) => Self::Backend { message },
             CoreError::SnapshotExists(_) | CoreError::InvalidSnapshotName(_) => {
                 Self::InvalidConfig { message }

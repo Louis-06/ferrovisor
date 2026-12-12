@@ -7,13 +7,16 @@ mod secureboot;
 mod snapshot;
 #[cfg(test)]
 mod testutil;
+mod usb;
 
 pub use clone::CloneOptions;
+pub use fv_backend::usb as usb_types;
 pub use fv_backend::{Progress, ProgressFn};
 pub use secureboot::{SbEnv, SecureBootChoice, SecureBootReport};
 pub use snapshot::{
     RestoreOptions, RestoreOutcome, Snapshot, SnapshotEntry, SnapshotHardware, SnapshotKind,
 };
+pub use usb::{UsbAttachOptions, UsbAttachResult, UsbHostEntry, UsbStatus};
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -28,6 +31,9 @@ use fv_backend::remove_unattend;
 use fv_backend::tools_media;
 pub use fv_backend::tools_media::ToolsMediaStatus;
 pub use fv_backend::{doctor, DoctorCheck};
+
+/// Ports USB du xHCI d'une VM créée par Ferrovisor depuis la phase 9.
+const NEW_VM_USB_PORTS: u8 = 8;
 
 /// Seuil d'occupation du disque en dessous duquel il est considéré vierge.
 const AUTOKEY_DISK_THRESHOLD: u64 = 1024 * 1024 * 1024;
@@ -79,6 +85,9 @@ pub enum CoreError {
     MemoryNotRestorable(String),
     #[error("une opération d'instantané est déjà en cours sur la VM « {0} »")]
     Busy(String),
+    /// USB : refus de sécurité, appareil introuvable, capture impossible…
+    #[error("USB : {0}")]
+    Usb(String),
     #[error("image ISO invalide ({path}) : {reason}")]
     InvalidIso { path: PathBuf, reason: String },
     #[error("{context} : {source}")]
@@ -251,6 +260,9 @@ impl Manager {
             }
             config.install_iso = Some(abs);
         }
+        // Les nouvelles VM ont 8 ports USB : de la place pour les appareils du Mac (les VM
+        // existantes gardent les 4 ports d'origine, le matériel ne change pas sous elles).
+        config.usb.ports = NEW_VM_USB_PORTS;
         config.validate_with(&self.host)?;
 
         let bundle = self.bundle(&config.name)?;

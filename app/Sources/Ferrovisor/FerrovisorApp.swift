@@ -1,3 +1,4 @@
+import FerrovisorKit
 import SwiftUI
 
 @main
@@ -22,6 +23,7 @@ struct FerrovisorApp: App {
                     .keyboardShortcut("n")
             }
             MachineCommands(model: model)
+            UsbCommands(model: model)
             PresentationCommands(model: model)
         }
 
@@ -86,6 +88,65 @@ struct MachineCommands: Commands {
                 if let n = targetVM { openWindow(id: "snapshots", value: n) }
             }
             .disabled(targetVM == nil)
+        }
+    }
+}
+
+/// Contenu du sous-menu « USB » : une case par appareil du Mac, cochée s'il est connecté à la VM.
+struct UsbMenuContent: View {
+    let model: AppModel
+    let vm: String?
+
+    private var running: Bool {
+        vm.flatMap { n in model.vms.first { $0.name == n } }?.state == .running
+    }
+
+    var body: some View {
+        let devices = model.usb.list(for: vm)
+        if devices.isEmpty {
+            Text("Aucun appareil USB branché sur le Mac")
+        }
+        ForEach(devices, id: \.location) { d in
+            Toggle(
+                UsbLogic.menuTitle(d),
+                isOn: Binding(
+                    get: { d.attached },
+                    set: { on in
+                        if let vm { Task { await model.usb.setConnected(on, device: d, vm: vm) } }
+                    })
+            )
+            .disabled(vm == nil || UsbLogic.disabledReason(d, running: running) != nil)
+            .help(UsbLogic.disabledReason(d, running: running) ?? "Connecter à Windows")
+        }
+        if vm != nil, running, !devices.isEmpty {
+            Divider()
+            Menu("Toujours connecter à cette VM") {
+                ForEach(devices.filter { $0.verdict == .ok || $0.rule }, id: \.location) { d in
+                    Toggle(
+                        UsbLogic.menuTitle(d),
+                        isOn: Binding(
+                            get: { d.rule },
+                            set: { on in
+                                if let vm { Task { await model.usb.setAlways(on, device: d, vm: vm) } }
+                            }))
+                }
+            }
+        }
+        Divider()
+        Button("Actualiser") { Task { await model.usb.refresh() } }
+    }
+}
+
+/// Menu « Périphériques » : appareils USB du Mac pour la VM de l'écran actif (sinon la sélection).
+struct UsbCommands: Commands {
+    let model: AppModel
+    @FocusedValue(\.vmName) private var vmName
+
+    private var target: String? { vmName ?? model.selection }
+
+    var body: some Commands {
+        CommandMenu("Périphériques") {
+            Menu("USB") { UsbMenuContent(model: model, vm: target) }
         }
     }
 }

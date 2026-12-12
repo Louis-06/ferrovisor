@@ -218,6 +218,50 @@ pub struct FirmwareConfig {
     pub secure_boot: bool,
 }
 
+/// Nombre de ports du contrôleur xHCI par défaut de QEMU (`p2`/`p3`).
+pub const DEFAULT_XHCI_PORTS: u8 = 4;
+/// Maximum accepté par QEMU pour `p2`/`p3`.
+pub const MAX_XHCI_PORTS: u8 = 15;
+
+fn default_xhci_ports() -> u8 {
+    DEFAULT_XHCI_PORTS
+}
+
+/// Règle « toujours connecter cet appareil à cette VM » (phase 9).
+///
+/// L'appareil est désigné par `vendor_id:product_id` (comme le fait `usb-host` de QEMU). À chaque
+/// démarrage de la VM, QEMU reçoit un `usb-host` correspondant : il connecte l'appareil dès qu'il
+/// est présent sur le Mac et le rend au Mac quand on le débranche.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsbRule {
+    pub vendor_id: u16,
+    pub product_id: u16,
+    /// Nom lisible (pour l'affichage seulement).
+    #[serde(default)]
+    pub name: String,
+}
+
+/// USB (phase 9) : ports du contrôleur et règles de connexion automatique.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsbConfig {
+    /// Ports USB 2 et 3 du xHCI. 4 (défaut de QEMU, VM existantes) : 2 à 3 sont déjà pris par le
+    /// clavier, la tablette et le média des outils ; les nouvelles VM en ont 8. Changer ce
+    /// nombre change le matériel : les instantanés à chaud existants ne se rechargent plus.
+    #[serde(default = "default_xhci_ports")]
+    pub ports: u8,
+    #[serde(default)]
+    pub rules: Vec<UsbRule>,
+}
+
+impl Default for UsbConfig {
+    fn default() -> Self {
+        Self {
+            ports: DEFAULT_XHCI_PORTS,
+            rules: Vec::new(),
+        }
+    }
+}
+
 /// Configuration complète d'une VM (stockée dans `config.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VmConfig {
@@ -242,6 +286,9 @@ pub struct VmConfig {
     /// Firmware et Secure Boot (phase 8).
     #[serde(default)]
     pub firmware: FirmwareConfig,
+    /// Ports USB et règles de connexion automatique (phase 9).
+    #[serde(default)]
+    pub usb: UsbConfig,
     pub created_at: DateTime<Utc>,
 }
 
@@ -262,6 +309,7 @@ impl VmConfig {
             sharing: SharingConfig::default(),
             tools_media: false,
             firmware: FirmwareConfig::default(),
+            usb: UsbConfig::default(),
             created_at: Utc::now(),
         }
     }

@@ -39,7 +39,12 @@ final class AppModel {
     /// Sessions d'affichage ouvertes, par nom de VM (une fenêtre « Écran » chacune).
     @ObservationIgnored private var displayModels: [String: DisplayModel] = [:]
 
+    /// VM en marche au dernier rafraîchissement (le menu USB est mis à jour quand ça change).
+    @ObservationIgnored private var lastRunning: Set<String> = []
+
     let service = VmService()
+    /// Périphériques USB du Mac (phase 9).
+    let usb = UsbModel()
     let limits: HostLimits
     /// Mode Cohérence (fenêtres de Windows sur le bureau du Mac).
     let coherence = CoherenceController()
@@ -47,6 +52,7 @@ final class AppModel {
     init() {
         limits = service.hostLimits()
         coherence.model = self
+        usb.start(model: self)
     }
 
     func openNewVM() {
@@ -66,6 +72,11 @@ final class AppModel {
         do {
             let list = try await service.list()
             vms = list
+            let runningNow = Set(list.filter { $0.state == .running }.map(\.name))
+            if runningNow != lastRunning {
+                lastRunning = runningNow
+                Task { await usb.refresh() }
+            }
             sambaInstalled = service.sambaInstalled()
             syncAgents()
             if let sel = selection, !list.contains(where: { $0.name == sel }) {

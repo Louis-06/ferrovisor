@@ -137,6 +137,23 @@ enum Command {
         #[command(subcommand)]
         command: KeysCommand,
     },
+    /// USB (phase 9) : `fvctl usb list [vm]` ; `fvctl usb <vm> attach|detach <vvvv:pppp|bus-ports>`,
+    /// `fvctl usb <vm> status`, `fvctl usb <vm> auto add|remove|list [vvvv:pppp]` (règle
+    /// « toujours connecter »), `fvctl usb <vm> ports <4-15>` (VM arrêtée),
+    /// `fvctl usb <vm> attach-test-image <image>` (clé USB virtuelle de test)
+    Usb {
+        /// Démonte les volumes macOS d'un stockage avant de le connecter
+        #[arg(long)]
+        unmount: bool,
+        /// Autorise les appareils Apple (iPhone, iPad) ; jamais claviers ni souris
+        #[arg(long)]
+        allow_apple: bool,
+        /// Tente de connecter un appareil sur lequel macOS a un pilote (retiré s'il échoue)
+        #[arg(long)]
+        force: bool,
+        #[arg(required = true, num_args = 1..)]
+        args: Vec<String>,
+    },
     /// Dialogue avec l'agent invité d'une VM en marche (débogage)
     Agent {
         vm: String,
@@ -1625,6 +1642,205 @@ fn reported_mount(manager: &Manager, vm: &str) -> Option<fv_core::agent::MountSt
     None
 }
 
+fn usb_usage() -> CoreError {
+    CoreError::Usb(
+        "usage : fvctl usb list [vm] | fvctl usb <vm> attach|detach <vvvv:pppp|bus-ports|all> | \
+         status | auto add|remove|list [vvvv:pppp] | ports <4-15> | attach-test-image <image>"
+            .into(),
+    )
+}
+
+fn usb_status_word(e: &fv_core::UsbHostEntry) -> String {
+    use fv_core::usb_types::Eligibility;
+    let mut s = match &e.eligibility {
+        Eligibility::Ok => "connectable".to_string(),
+        Eligibility::Refused(r) => format!("refusé : {r}"),
+        Eligibility::NeedsCapture(r) => format!("indisponible : {r}"),
+    };
+    if e.attached {
+        s = "CONNECTÉ à la VM".into();
+    }
+    if !e.mounted.is_empty() {
+        s.push_str(&format!(
+            " [volumes montés : {} ; --unmount les démonte]",
+            e.mounted.join(", ")
+        ));
+    }
+    if e.rule {
+        s.push_str(" [règle : toujours connecter]");
+    }
+    s
+}
+
+fn run_usb(
+    manager: &Manager,
+    args: &[String],
+    unmount: bool,
+    allow_apple: bool,
+    force: bool,
+    json_out: bool,
+) -> Result<ExitCode, CoreError> {
+    use fv_core::usb_types::UsbSelector;
+    let opts = fv_core::UsbAttachOptions {
+        unmount,
+        allow_apple,
+        force,
+    };
+    let sel = |i: usize| -> Result<UsbSelector, CoreError> {
+        Ok(UsbSelector::parse(args.get(i).ok_or_else(usb_usage)?)?)
+    };
+    if args[0] == "list" {
+        let vm = args.get(1).map(String::as_str);
+        let report = manager.usb_host_report(vm, allow_apple)?;
+        if json_out {
+            print_json(&serde_json::to_value(&report).unwrap_or_default());
+        } else if report.is_empty() {
+            println!("Aucun appareil USB branché sur le Mac.");
+        } else {
+            for e in &report {
+                let d = &e.device;
+                println!(
+                    "{}  {:>8}  {} ({}) : {}",
+                    d.vid_pid(),
+                    d.location(),
+                    d.display_name(),
+                    if d.vendor_name.is_empty() {
+                        "fabricant inconnu"
+                    } else {
+                        &d.vendor_name
+                    },
+                    usb_status_word(e)
+                );
+            }
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    let vm = args[0].as_str();
+    match args.get(1).map(String::as_str).ok_or_else(usb_usage)? {
+        "attach" => {
+            let r = manager.usb_attach(vm, &sel(2)?, opts)?;
+            if json_out {
+                print_json(&serde_json::to_value(&r).unwrap_or_default());
+            } else {
+                let name = r.device.as_ref().map_or(r.id.clone(), |d| d.display_name());
+                println!("« {name} » est connecté à « {vm} » ({}).", r.id);
+            }
+        }
+        "attach-test-image" => {
+            let path = PathBuf::from(args.get(2).ok_or_else(usb_usage)?);
+            let r = manager.usb_attach_test_image(vm, &path)?;
+            if json_out {
+                print_json(&serde_json::to_value(&r).unwrap_or_default());
+            } else {
+                println!(
+                    "Clé USB virtuelle (image {}) connectée à « {vm} » ({}).",
+                    path.display(),
+                    r.id
+                );
+            }
+        }
+        "detach" => {
+            let target = args.get(2).ok_or_else(usb_usage)?;
+            let ids = manager.usb_detach(vm, target)?;
+            if json_out {
+                print_json(&json!({ "detached": ids }));
+            } else {
+                println!("Rendu au Mac : {}.", ids.join(", "));
+            }
+        }
+        "status" => {
+            let st = manager.usb_status(vm)?;
+            if json_out {
+                print_json(&serde_json::to_value(&st).unwrap_or_default());
+            } else {
+                println!(
+                    "USB de « {vm} » : {} ports xHCI ; VM {}.",
+                    st.ports,
+                    if st.running { "en cours" } else { "arrêtée" }
+                );
+                println!(
+                    "Capture du pilote macOS : {} ({}).",
+                    if st.capture.available {
+                        "possible"
+                    } else {
+                        "impossible"
+                    },
+                    st.capture.reason
+                );
+                for a in &st.attached {
+                    println!(
+                        "  {}  {}",
+                        a.id,
+                        if a.connected {
+                            "connecté"
+                        } else {
+                            "en attente de l'appareil"
+                        }
+                    );
+                }
+                for r in &st.rules {
+                    println!(
+                        "  règle : {:04x}:{:04x} {}",
+                        r.vendor_id, r.product_id, r.name
+                    );
+                }
+            }
+        }
+        "auto" => match args.get(2).map(String::as_str).ok_or_else(usb_usage)? {
+            "add" => {
+                let r = manager.usb_rule_add(vm, &sel(3)?, allow_apple, force)?;
+                if json_out {
+                    print_json(&serde_json::to_value(&r).unwrap_or_default());
+                } else {
+                    println!(
+                        "Règle ajoutée : {:04x}:{:04x} {} sera toujours connecté à « {vm} » \
+                         (et rendu au Mac à son débranchement ou à l'arrêt de la VM).",
+                        r.vendor_id, r.product_id, r.name
+                    );
+                }
+            }
+            "remove" => {
+                let r = manager.usb_rule_remove(vm, &sel(3)?)?;
+                if json_out {
+                    print_json(&serde_json::to_value(&r).unwrap_or_default());
+                } else {
+                    println!("Règle retirée : {:04x}:{:04x}.", r.vendor_id, r.product_id);
+                }
+            }
+            "list" => {
+                let st = manager.usb_status(vm)?;
+                if json_out {
+                    print_json(&serde_json::to_value(&st.rules).unwrap_or_default());
+                } else if st.rules.is_empty() {
+                    println!("Aucune règle pour « {vm} ».");
+                } else {
+                    for r in &st.rules {
+                        println!("{:04x}:{:04x} {}", r.vendor_id, r.product_id, r.name);
+                    }
+                }
+            }
+            _ => return Err(usb_usage()),
+        },
+        "ports" => {
+            let n: u8 = args
+                .get(2)
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(usb_usage)?;
+            let info = manager.set_usb_ports(vm, n)?;
+            if json_out {
+                print_json(&vm_json(&info));
+            } else {
+                println!(
+                    "« {vm} » aura {n} ports USB au prochain démarrage (les instantanés à chaud \
+                     déjà pris ne pourront plus être rechargés)."
+                );
+            }
+        }
+        _ => return Err(usb_usage()),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn run_share(
     manager: &Manager,
     vm: &str,
@@ -2418,6 +2634,12 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             }
         }
         Command::Share { vm, command } => return run_share(&manager, &vm, command, json_out),
+        Command::Usb {
+            unmount,
+            allow_apple,
+            force,
+            args,
+        } => return run_usb(&manager, &args, unmount, allow_apple, force, json_out),
         Command::Agent { vm, command } => return run_agent(&manager, &vm, command, json_out),
         Command::Doctor => {
             let checks = fv_core::doctor();

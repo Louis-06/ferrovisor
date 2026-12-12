@@ -103,6 +103,43 @@ public final class VmService: Sendable {
     /// Pourquoi la 3D est indisponible sur ce Mac (`nil` : QEMU 3D présent).
     public func gpu3dUnavailableReason() -> String? { manager.gpu3dUnavailableReason() }
 
+    // MARK: USB (phase 9)
+
+    /// Appareils USB du Mac avec leur verdict ; `vm` annote ceux connectés à cette VM.
+    public func usbDevices(vm: String?, allowApple: Bool = false) async throws -> [UsbDeviceInfo] {
+        try await Task.detached { [manager] in
+            try manager.usbHostDevices(vm: vm, allowApple: allowApple)
+        }.value
+    }
+
+    /// Connecte l'appareil (`bus-ports` ou `vvvv:pppp`) à la VM en marche (branchement à chaud).
+    @discardableResult
+    public func usbAttach(_ name: String, selector: String, unmount: Bool = false) async throws -> String {
+        try await Task.detached { [manager] in
+            try manager.usbAttach(
+                name: name, selector: selector, unmount: unmount, allowApple: false, force: false)
+        }.value
+    }
+
+    public func usbDetach(_ name: String, target: String) async throws {
+        try await Task.detached { [manager] in try manager.usbDetach(name: name, target: target) }.value
+    }
+
+    public func usbStatus(_ name: String) async throws -> UsbStatusInfo {
+        try await Task.detached { [manager] in try manager.usbStatus(name: name) }.value
+    }
+
+    public func usbRuleAdd(_ name: String, selector: String) async throws {
+        try await Task.detached { [manager] in
+            try manager.usbRuleAdd(name: name, selector: selector, allowApple: false)
+        }.value
+    }
+
+    public func usbRuleRemove(_ name: String, selector: String) async throws {
+        try await Task.detached { [manager] in try manager.usbRuleRemove(name: name, selector: selector) }
+            .value
+    }
+
     public func delete(_ name: String) async throws {
         try await Task.detached { [manager] in try manager.deleteVm(name: name) }.value
     }

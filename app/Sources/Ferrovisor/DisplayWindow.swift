@@ -204,6 +204,16 @@ struct DisplayWindow: View {
                 .help("Affichage : la résolution de Windows suit la fenêtre, en haute résolution")
             }
         }
+        .toolbar {
+            ToolbarItem {
+                Menu {
+                    UsbMenuContent(model: model, vm: name)
+                } label: {
+                    Label("USB", systemImage: "cable.connector")
+                }
+                .help("Appareils USB du Mac : cochez pour les connecter à Windows")
+            }
+        }
         .focusedSceneValue(\.vmName, name)
         .task {
             let service = model.service
