@@ -54,6 +54,11 @@ final class UsbModel {
     var devices: [UsbDeviceInfo] = []
     /// Les mêmes, annotés (connecté, règle) pour chaque VM en marche.
     var perVM: [String: [UsbDeviceInfo]] = [:]
+    /// Assistant USB privilégié (phase 9b) : installé, prêt ?
+    var helper = UsbHelperInfo(kind: .notInstalled, detail: "", version: "", expected: "")
+    /// VM avec l'USB capturé (QEMU usbredir + assistant) activé.
+    var redir: [String: Bool] = [:]
+    @ObservationIgnored private var installing = false
     /// Appareils déjà vus : seuls les suivants déclenchent l'invite.
     @ObservationIgnored private var known: Set<String>?
     @ObservationIgnored private var watcher: UsbWatcher?
@@ -76,6 +81,19 @@ final class UsbModel {
 
     func refresh(prompt: Bool = false) async {
         guard let model else { return }
+        helper = await model.service.usbHelperInfo()
+        var redirState: [String: Bool] = [:]
+        for vm in model.vms {
+            if let st = try? await model.service.usbStatus(vm.name) { redirState[vm.name] = st.redir }
+        }
+        redir = redirState
+        // Un appareil avec pilote macOS vient d'être branché : les règles « toujours connecter »
+        // de l'assistant s'appliquent (ce que QEMU fait de lui-même pour les autres).
+        if prompt, helper.kind == .ready {
+            for vm in model.vms where vm.state == .running && redirState[vm.name] == true {
+                try? await model.service.usbApplyRules(vm.name)
+            }
+        }
         let list = (try? await model.service.usbDevices(vm: nil)) ?? []
         devices = list
         var annotated: [String: [UsbDeviceInfo]] = [:]
@@ -106,6 +124,63 @@ final class UsbModel {
             }
         } catch {
             model.errorMessage = message(for: error)
+        }
+        await refresh()
+    }
+
+    /// Active ou coupe l'USB capturé d'une VM arrêtée (prend effet au prochain démarrage).
+    func setRedir(_ on: Bool, vm: String) async {
+        guard let model else { return }
+        do {
+            try await model.service.usbSetRedir(vm, on)
+        } catch {
+            model.errorMessage = message(for: error)
+        }
+        await refresh()
+    }
+
+    /// Installe ou met à jour l'assistant USB privilégié : script et binaire embarqués dans l'app,
+    /// lancés avec l'autorisation administrateur standard de macOS (une demande de mot de passe).
+    func installHelper() async {
+        guard let model, !installing else { return }
+        let dir = Bundle.main.resourceURL?.appendingPathComponent("usb-helper")
+        guard let dir, FileManager.default.fileExists(atPath: dir.appendingPathComponent("fv-usb-helper").path)
+        else {
+            model.errorMessage =
+                "Cette application a été construite sans l'assistant USB. Construisez-le avec "
+                + "scripts/build-usb-helper.sh, puis lancez : sudo scripts/install-usb-helper.sh"
+            return
+        }
+        let ok = Self.confirm(
+            "Installer l'assistant USB ?",
+            "Ferrovisor installe un petit service administrateur (/Library/PrivilegedHelperTools) qui "
+                + "détache les pilotes macOS des appareils USB que vous choisissez de connecter à Windows "
+                + "(clé USB, audio…). Il refuse claviers, souris, concentrateurs, cartes réseau et disques "
+                + "montés, n'obéit qu'à votre compte, et se retire avec scripts/uninstall-usb-helper.sh. "
+                + "macOS va demander votre mot de passe administrateur, une seule fois.",
+            ok: "Installer")
+        guard ok else { return }
+        installing = true
+        defer { installing = false }
+        let command = UsbLogic.installCommand(
+            script: dir.appendingPathComponent("install-usb-helper.sh").path,
+            binary: dir.appendingPathComponent("fv-usb-helper").path,
+            uid: getuid())
+        let source = UsbLogic.osascriptSource(command, prompt: "Ferrovisor installe l'assistant USB.")
+        let result: (Int32, String) = await Task.detached {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            process.arguments = ["-e", source]
+            let err = Pipe()
+            process.standardError = err
+            process.standardOutput = Pipe()
+            do { try process.run() } catch { return (-1, "\(error)") }
+            process.waitUntilExit()
+            let text = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            return (process.terminationStatus, text)
+        }.value
+        if result.0 != 0, !result.1.contains("-128") {  // -128 : l'utilisateur a annulé
+            model.errorMessage = "Installation de l'assistant USB impossible : \(result.1)"
         }
         await refresh()
     }

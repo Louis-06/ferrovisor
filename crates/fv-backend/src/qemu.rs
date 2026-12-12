@@ -13,8 +13,9 @@ use crate::process::{pid_alive, read_pid, signal, spawn_detached, tail, wait_gon
 use crate::sharing::{self, SambaTools, ShareLaunch, ShareLayout};
 use crate::tools::{ResolvedTools, Tools};
 use crate::usb::{
-    capture_support, host_device_add, kind_of_id, manual_id, rule_id, test_image_id, test_node,
-    usb_ids, CaptureSupport, UsbAttachSpec, UsbAttached, UsbAttachedKind, XHCI_BUS,
+    capture_support, host_device_add, kind_of_id, manual_id, redir_chardev, redir_chardev_add,
+    redir_device_add, redir_id, redir_ids_vid_pid, rule_id, test_image_id, test_node, usb_ids,
+    CaptureSupport, UsbAttachSpec, UsbAttached, UsbAttachedKind, XHCI_BUS,
 };
 use crate::{
     qmp::QmpClient, qmp_execute, qmp_execute_with, Backend, BackendError, DiskSnapshot, ProgressFn,
@@ -270,7 +271,22 @@ pub fn build_qemu_args_with_share(
     // sur le Mac et le rend au Mac quand on le débranche. Un `usb-host` réserve un port dès sa
     // création, même sans appareil : il vient APRÈS les périphériques à port imposé (média des
     // outils, port 3), sinon il leur prend leur port.
+    // VM « USB capturé » (phase 9b) : les appareils déjà branchés qui ont un pilote macOS sont
+    // captés par l'assistant après le démarrage (`usb_apply_rules`), pas par un `usb-host` qui
+    // échouerait à les réserver.
+    let host_devices = if config.usb.redir {
+        crate::usb::list_host_devices().unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     for r in &config.usb.rules {
+        if host_devices.iter().any(|d| {
+            d.vendor_id == r.vendor_id
+                && d.product_id == r.product_id
+                && d.interfaces.iter().any(|i| i.has_driver)
+        }) {
+            continue;
+        }
         push(&[
             "-device",
             &crate::usb::rule_device_arg(r.vendor_id, r.product_id),
@@ -514,6 +530,70 @@ impl QemuBackend {
             client: QmpClient::new(s)?,
             ctl,
         })
+    }
+
+    /// Capture un appareil par l'assistant USB privilégié et le branche en `usb-redir` :
+    /// l'assistant (root) détache le pilote macOS et parle usbredir sur une extrémité de
+    /// `socketpair` ; l'autre extrémité est donnée à QEMU (`getfd`) comme chardev socket. Tout
+    /// échec laisse l'appareil à macOS (l'extrémité fermée suffit à l'assistant pour relâcher).
+    fn attach_redir(
+        qmp: &mut QmpSession,
+        id: &str,
+        (vid, pid): (u16, u16),
+        bus: u8,
+        ports: &str,
+        vm: &str,
+    ) -> Result<(), BackendError> {
+        use std::os::fd::AsRawFd;
+        let types = qmp.client.execute(
+            "qom-list-types",
+            Some(&serde_json::json!({ "implements": "usb-device" })),
+        )?;
+        let has_redir = types
+            .as_array()
+            .is_some_and(|a| a.iter().any(|t| t["name"] == "usb-redir"));
+        if !has_redir {
+            return Err(BackendError::Usb(
+                "cette VM tourne avec un QEMU sans usbredir : activez l'USB capturé \
+                 (fvctl usb <vm> redir on), puis redémarrez la VM"
+                    .into(),
+            ));
+        }
+        let ports_vec = fv_usb_proto::parse_ports(ports)
+            .ok_or_else(|| BackendError::Usb(format!("emplacement invalide : {bus}-{ports}")))?;
+        let capture = fv_usb_proto::client::HelperClient::system()
+            .capture(vid, pid, bus, &ports_vec, vm)
+            .map_err(|e| BackendError::Usb(e.to_string()))?;
+        let fdname = format!("fvfd-{id}");
+        let chardev = redir_chardev(id);
+        qmp.client.execute_with_fd(
+            "getfd",
+            Some(&serde_json::json!({ "fdname": fdname })),
+            capture.qemu_end.as_raw_fd(),
+        )?;
+        if let Err(e) = qmp
+            .client
+            .execute("chardev-add", Some(&redir_chardev_add(&chardev, &fdname)))
+        {
+            let _ = qmp
+                .client
+                .execute("closefd", Some(&serde_json::json!({ "fdname": fdname })));
+            return Err(e);
+        }
+        if let Err(e) = qmp
+            .client
+            .execute("device_add", Some(&redir_device_add(id, &chardev)))
+        {
+            let _ = qmp.client.execute(
+                "chardev-remove",
+                Some(&serde_json::json!({ "id": chardev })),
+            );
+            return Err(usb_add_error(&e));
+        }
+        // Notre copie du descripteur se ferme ici (`capture` sort de portée) : seul QEMU garde
+        // son extrémité ; sa mort suffit à faire relâcher l'appareil par l'assistant.
+        drop(capture);
+        Ok(())
     }
 
     /// Retire tous les appareils USB de Ferrovisor du xHCI (au mieux : l'arrêt continue en cas
@@ -789,7 +869,7 @@ impl Backend for QemuBackend {
         }
 
         // 2. QEMU
-        let mut qemu_cmd = Command::new(tools.qemu_for(config.display.gpu)?);
+        let mut qemu_cmd = Command::new(tools.qemu_for_vm(config.display.gpu, config.usb.redir)?);
         let tools_iso = self.tools_iso();
         let share = Self::prepare_share(bundle, &config);
         if config.tools_media && tools_iso.is_none() {
@@ -1123,6 +1203,22 @@ impl Backend for QemuBackend {
                 }
                 Ok(id)
             }
+            UsbAttachSpec::Redir {
+                vendor_id,
+                product_id,
+                bus,
+                ports,
+                vm,
+            } => {
+                let id = redir_id(*vendor_id, *product_id, *bus, ports);
+                if existing.contains(&id) {
+                    return Err(BackendError::Usb(
+                        "cet appareil est déjà connecté à la VM".into(),
+                    ));
+                }
+                Self::attach_redir(&mut qmp, &id, (*vendor_id, *product_id), *bus, ports, vm)?;
+                Ok(id)
+            }
             UsbAttachSpec::TestImage { path } => {
                 let id = test_image_id(path);
                 if existing.contains(&id) {
@@ -1154,6 +1250,10 @@ impl Backend for QemuBackend {
                 Ok(id)
             }
         }
+    }
+
+    fn usb_helper_state(&self) -> fv_usb_proto::client::HelperState {
+        fv_usb_proto::client::probe()
     }
 
     fn usb_detach(&self, bundle: &VmBundle, id: &str) -> Result<(), BackendError> {
@@ -1189,11 +1289,21 @@ impl Backend for QemuBackend {
                 DEVICE_DELETED_TIMEOUT.as_secs()
             )));
         }
-        if kind_of_id(id) == Some(UsbAttachedKind::TestImage) {
-            let _ = qmp.client.execute(
-                "blockdev-del",
-                Some(&serde_json::json!({ "node-name": test_node(id) })),
-            );
+        match kind_of_id(id) {
+            Some(UsbAttachedKind::TestImage) => {
+                let _ = qmp.client.execute(
+                    "blockdev-del",
+                    Some(&serde_json::json!({ "node-name": test_node(id) })),
+                );
+            }
+            Some(UsbAttachedKind::Redir) => {
+                // QEMU libère normalement le chardev avec le périphérique ; au cas où.
+                let _ = qmp.client.execute(
+                    "chardev-remove",
+                    Some(&serde_json::json!({ "id": redir_chardev(id) })),
+                );
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -1230,6 +1340,19 @@ impl Backend for QemuBackend {
                 });
                 continue;
             }
+            if kind == UsbAttachedKind::Redir {
+                // `usb-redir` n'a pas de propriétés vendorid/productid : elles sont dans l'identifiant.
+                let (v, p) = redir_ids_vid_pid(&id).unzip();
+                let connected = prop("attached").and_then(|v| v.as_bool()).unwrap_or(false);
+                out.push(UsbAttached {
+                    id,
+                    kind,
+                    vendor_id: v,
+                    product_id: p,
+                    connected,
+                });
+                continue;
+            }
             let vendor_id = prop("vendorid").and_then(|v| v.as_u64()).map(|v| v as u16);
             let product_id = prop("productid").and_then(|v| v.as_u64()).map(|v| v as u16);
             // `attached` : le port du xHCI est occupé, c'est-à-dire l'appareil du Mac est pris.
@@ -1246,11 +1369,43 @@ impl Backend for QemuBackend {
     }
 
     fn usb_capture_support(&self, bundle: &VmBundle) -> CaptureSupport {
-        let gpu = bundle
-            .load()
+        let cfg = bundle.load().ok();
+        let gpu = cfg
+            .as_ref()
             .map(|c| c.display.gpu)
             .unwrap_or(GpuMode::Virtio);
-        match self
+        let redir = cfg.as_ref().is_some_and(|c| c.usb.redir);
+        let helper = self.usb_helper_state();
+        // Phase 9b : VM configurée pour l'USB capturé, QEMU usbredir construit, assistant prêt.
+        if redir {
+            match self
+                .tools()
+                .and_then(|t| t.qemu_for_vm(gpu, true).map(Path::to_path_buf))
+            {
+                Ok(_) if helper.is_ready() => {
+                    return CaptureSupport {
+                        available: true,
+                        reason: "assistant USB (root) : capture par usbredir".into(),
+                        via_helper: true,
+                    }
+                }
+                Ok(_) => {
+                    return CaptureSupport {
+                        available: false,
+                        reason: format!("assistant USB {}", helper.describe()),
+                        via_helper: false,
+                    }
+                }
+                Err(e) => {
+                    return CaptureSupport {
+                        available: false,
+                        reason: e.to_string(),
+                        via_helper: false,
+                    }
+                }
+            }
+        }
+        let mut support = match self
             .tools()
             .and_then(|t| t.qemu_for(gpu).map(Path::to_path_buf))
         {
@@ -1266,8 +1421,20 @@ impl Backend for QemuBackend {
             Err(e) => CaptureSupport {
                 available: false,
                 reason: e.to_string(),
+                via_helper: false,
             },
+        };
+        if !support.available {
+            support.reason = if helper.is_ready() {
+                format!(
+                    "{} ; l'assistant USB est installé : fvctl usb <vm> redir on, puis redémarrer la VM",
+                    support.reason
+                )
+            } else {
+                format!("{} ; assistant USB {}", support.reason, helper.describe())
+            };
         }
+        support
     }
 
     fn list_disk_snapshots(&self, bundle: &VmBundle) -> Result<Vec<DiskSnapshot>, BackendError> {
@@ -1346,7 +1513,7 @@ impl Backend for QemuBackend {
             lines.push(command_line(&relay, &build_relay_args(bundle)));
         }
         lines.push(command_line(
-            tools.qemu_for(config.display.gpu)?,
+            tools.qemu_for_vm(config.display.gpu, config.usb.redir)?,
             &qemu_args,
         ));
         Ok(lines)
@@ -1754,12 +1921,14 @@ mod tests {
             firmware_code: "/c".into(),
             firmware_vars: "/v".into(),
             qemu_3d: None,
+            qemu_usb: None,
             ferrovisor_firmware: None,
         };
         assert_eq!(tools.qemu_for(GpuMode::Virtio).unwrap(), Path::new("/q"));
         assert!(tools.qemu_for(GpuMode::Virgl).is_err());
         let t3 = ResolvedTools {
             qemu_3d: Some("/q3".into()),
+            qemu_usb: None,
             ..tools
         };
         assert_eq!(t3.qemu_for(GpuMode::Virgl).unwrap(), Path::new("/q3"));
@@ -1777,6 +1946,7 @@ mod tests {
             firmware_code: Some("/fw/code.fd".into()),
             firmware_vars: Some("/fw/vars.fd".into()),
             qemu_3d: Some("/bin/echo".into()),
+            qemu_usb: None,
             ferrovisor_firmware: None,
         };
         let be = QemuBackend::with_tools(tools);
@@ -1810,6 +1980,7 @@ mod tests {
             firmware_code: Some("/fw/code.fd".into()),
             firmware_vars: Some("/fw/vars.fd".into()),
             qemu_3d: None,
+            qemu_usb: None,
             ferrovisor_firmware: None,
         };
         // VM existante (défaut) : firmware de Homebrew, même sans firmware Ferrovisor.
@@ -1850,6 +2021,7 @@ mod tests {
             firmware_code: Some("/fw/code.fd".into()),
             firmware_vars: Some("/fw/vars.fd".into()),
             qemu_3d: None,
+            qemu_usb: None,
             ferrovisor_firmware: None,
         });
         let normal = be.dry_run(&b, &StartOptions::default()).unwrap();

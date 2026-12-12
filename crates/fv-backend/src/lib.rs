@@ -228,11 +228,16 @@ pub trait Backend: Send + Sync {
     fn usb_unmount(&self, bsd_names: &[String]) -> Result<(), BackendError> {
         usb::unmount_disks(bsd_names)
     }
+    /// État de l'assistant USB privilégié (phase 9b).
+    fn usb_helper_state(&self) -> fv_usb_proto::client::HelperState {
+        fv_usb_proto::client::HelperState::NotInstalled
+    }
     /// Le QEMU de cette VM peut-il détacher les pilotes macOS (capture USB) ?
     fn usb_capture_support(&self, _bundle: &VmBundle) -> usb::CaptureSupport {
         usb::CaptureSupport {
             available: false,
             reason: "backend sans USB".into(),
+            via_helper: false,
         }
     }
     /// Espace réellement occupé par le disque, en octets.

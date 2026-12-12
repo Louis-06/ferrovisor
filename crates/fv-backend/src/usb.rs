@@ -248,6 +248,10 @@ fn collect_bsd(node: &Plist, dev: &mut UsbHostDevice) {
 pub struct CaptureSupport {
     pub available: bool,
     pub reason: String,
+    /// La capture passe par l'assistant USB privilégié (phase 9b : usbredir) et non par QEMU
+    /// lui-même (`usb-host`). Les appareils sans pilote macOS restent en `usb-host`.
+    #[serde(default)]
+    pub via_helper: bool,
 }
 
 /// libusb ne détache le pilote noyau que si le processus a l'entitlement `com.apple.vm.device-access`
@@ -259,6 +263,7 @@ pub fn capture_support(qemu: &Path) -> CaptureSupport {
         return CaptureSupport {
             available: true,
             reason: "processus root".into(),
+            via_helper: false,
         };
     }
     let entitled = Command::new("/usr/bin/codesign")
@@ -277,6 +282,7 @@ pub fn capture_support(qemu: &Path) -> CaptureSupport {
                 "{} porte l'entitlement {CAPTURE_ENTITLEMENT}",
                 qemu.display()
             ),
+            via_helper: false,
         }
     } else {
         CaptureSupport {
@@ -285,6 +291,7 @@ pub fn capture_support(qemu: &Path) -> CaptureSupport {
                 "{} n'a ni l'entitlement {CAPTURE_ENTITLEMENT} (restreint par Apple) ni les droits root",
                 qemu.display()
             ),
+            via_helper: false,
         }
     }
 }
@@ -522,6 +529,7 @@ pub fn default_capture_support() -> CaptureSupport {
         None => CaptureSupport {
             available: false,
             reason: "QEMU introuvable".into(),
+            via_helper: false,
         },
     }
 }
@@ -537,6 +545,17 @@ pub enum UsbAttachSpec {
         location: Option<(u8, String)>,
         /// Règle « toujours connecter » (identifiant `fvusb-r-…`, sans emplacement).
         rule: bool,
+    },
+    /// Appareil du Mac capturé par l'assistant USB privilégié (phase 9b) et branché en
+    /// `usb-redir` : détachement du pilote macOS fait par le démon root, protocole usbredir.
+    /// `ports` : chemin de ports (`2.2`) ; `bus` : numéro de bus (octet fort du locationID).
+    Redir {
+        vendor_id: u16,
+        product_id: u16,
+        bus: u8,
+        ports: String,
+        /// Nom de la VM (étiquette de journal de l'assistant).
+        vm: String,
     },
     /// Appareil virtuel de test : `usb-storage` sur une image disque jetable.
     TestImage { path: PathBuf },
@@ -561,6 +580,8 @@ pub enum UsbAttachedKind {
     Manual,
     /// Créé par une règle « toujours connecter ».
     Rule,
+    /// Appareil capturé par l'assistant privilégié (`usb-redir`, phase 9b).
+    Redir,
     /// Appareil virtuel de test.
     TestImage,
 }
@@ -573,6 +594,28 @@ pub fn manual_id(vendor_id: u16, product_id: u16, location: &Option<(u8, String)
         ),
         None => format!("{USB_ID_PREFIX}{vendor_id:04x}-{product_id:04x}"),
     }
+}
+
+/// Identifiant d'un appareil capturé (`fvusb-x-VVVV-PPPP-BUS-PORTS`).
+pub fn redir_id(vendor_id: u16, product_id: u16, bus: u8, ports: &str) -> String {
+    format!(
+        "{USB_ID_PREFIX}x-{vendor_id:04x}-{product_id:04x}-{bus}-{}",
+        ports.replace('.', "_")
+    )
+}
+
+/// `vid:pid` portés par un identifiant `fvusb-x-…` (un `usb-redir` n'a pas ces propriétés).
+pub fn redir_ids_vid_pid(id: &str) -> Option<(u16, u16)> {
+    let rest = id.strip_prefix(USB_ID_PREFIX)?.strip_prefix("x-")?;
+    let mut it = rest.split('-');
+    let v = u16::from_str_radix(it.next()?, 16).ok()?;
+    let p = u16::from_str_radix(it.next()?, 16).ok()?;
+    Some((v, p))
+}
+
+/// Identifiant du chardev d'un appareil capturé.
+pub fn redir_chardev(id: &str) -> String {
+    format!("fvredir-{id}")
 }
 
 pub fn rule_id(vendor_id: u16, product_id: u16) -> String {
@@ -620,11 +663,37 @@ pub fn host_device_add(
     v
 }
 
+/// Arguments QMP `device_add` d'un `usb-redir` branché sur le xHCI.
+pub fn redir_device_add(id: &str, chardev: &str) -> Value {
+    json!({
+        "driver": "usb-redir",
+        "id": id,
+        "bus": XHCI_BUS,
+        "chardev": chardev,
+    })
+}
+
+/// Arguments QMP `chardev-add` d'un socket déjà connecté, fourni par `getfd` (`fdname`).
+pub fn redir_chardev_add(chardev: &str, fdname: &str) -> Value {
+    json!({
+        "id": chardev,
+        "backend": {
+            "type": "socket",
+            "data": {
+                "addr": { "type": "fd", "data": { "str": fdname } },
+                "server": false,
+            },
+        },
+    })
+}
+
 /// Classe un identifiant QEMU.
 pub fn kind_of_id(id: &str) -> Option<UsbAttachedKind> {
     let rest = id.strip_prefix(USB_ID_PREFIX)?;
     Some(if rest.starts_with("r-") {
         UsbAttachedKind::Rule
+    } else if rest.starts_with("x-") {
+        UsbAttachedKind::Redir
     } else if rest.starts_with("img-") {
         UsbAttachedKind::TestImage
     } else {
@@ -679,6 +748,7 @@ mod tests {
         CaptureSupport {
             available: false,
             reason: "pas d'entitlement".into(),
+            via_helper: false,
         }
     }
 
@@ -743,6 +813,7 @@ mod tests {
         let ok_caps = CaptureSupport {
             available: true,
             reason: String::new(),
+            via_helper: false,
         };
         // Appareil sans pilote macOS : connectable sans privilège.
         let vendor = dev(0x1234, 1, 0x1410_0000, &[(0xff, 0, 0, false)]);
@@ -929,5 +1000,32 @@ map auto_home on /System/Volumes/Data/home (autofs, automounted)\n";
         assert!(host_device_add("x", 1, 2, &None).get("hostbus").is_none());
         let q = json!([{"name": "fvtools-dev"}, {"name": "fvusb-1-2"}, {"name": "fvusb-r-1-2"}]);
         assert_eq!(usb_ids(&q), vec!["fvusb-1-2", "fvusb-r-1-2"]);
+    }
+
+    #[test]
+    fn appareils_captures_par_l_assistant() {
+        let id = redir_id(0x0781, 0x5575, 20, "1.2");
+        assert_eq!(id, "fvusb-x-0781-5575-20-1_2");
+        assert_eq!(redir_ids_vid_pid(&id), Some((0x0781, 0x5575)));
+        assert_eq!(redir_ids_vid_pid("fvusb-r-0781-5575"), None);
+        assert_eq!(kind_of_id(&id), Some(UsbAttachedKind::Redir));
+        assert_eq!(kind_of_id("fvusb-r-0781-5575"), Some(UsbAttachedKind::Rule));
+        assert_eq!(
+            kind_of_id("fvusb-0781-5575-20-1"),
+            Some(UsbAttachedKind::Manual)
+        );
+        assert_eq!(redir_chardev(&id), "fvredir-fvusb-x-0781-5575-20-1_2");
+        let add = redir_device_add(&id, &redir_chardev(&id));
+        assert_eq!(add["driver"], "usb-redir");
+        assert_eq!(add["bus"], XHCI_BUS);
+        assert_eq!(add["chardev"], "fvredir-fvusb-x-0781-5575-20-1_2");
+        let ch = redir_chardev_add("c", "fd1");
+        assert_eq!(ch["backend"]["type"], "socket");
+        assert_eq!(ch["backend"]["data"]["addr"]["type"], "fd");
+        assert_eq!(ch["backend"]["data"]["addr"]["data"]["str"], "fd1");
+        assert_eq!(ch["backend"]["data"]["server"], false);
+        // `qom-list` : les périphériques capturés sont vus comme des fvusb-*
+        let l = serde_json::json!([{ "name": id }, { "name": "autre" }]);
+        assert_eq!(usb_ids(&l), vec![id]);
     }
 }

@@ -26,6 +26,8 @@ struct State {
     usb_host: Vec<fv_backend::usb::UsbHostDevice>,
     usb_attached: Vec<fv_backend::usb::UsbAttached>,
     usb_capture: bool,
+    usb_helper: bool,
+    usb_specs: Vec<fv_backend::usb::UsbAttachSpec>,
     usb_mounted: Vec<String>,
 }
 
@@ -54,6 +56,14 @@ impl FakeBackend {
     }
     pub fn set_usb_capture(&self, on: bool) {
         self.st().usb_capture = on;
+    }
+    /// Assistant USB privilégié prêt (capture par usbredir).
+    pub fn set_usb_helper(&self, on: bool) {
+        self.st().usb_helper = on;
+    }
+    /// Branchements demandés au backend, dans l'ordre.
+    pub fn usb_specs(&self) -> Vec<fv_backend::usb::UsbAttachSpec> {
+        self.st().usb_specs.clone()
     }
     pub fn set_usb_mounted(&self, mounted: &[&str]) {
         self.st().usb_mounted = mounted.iter().map(|s| s.to_string()).collect();
@@ -293,10 +303,14 @@ impl Backend for FakeBackend {
         Ok(())
     }
     fn usb_capture_support(&self, _: &VmBundle) -> fv_backend::usb::CaptureSupport {
-        let on = self.st().usb_capture;
+        let (on, helper) = {
+            let st = self.st();
+            (st.usb_capture, st.usb_helper)
+        };
         fv_backend::usb::CaptureSupport {
-            available: on,
+            available: on || helper,
             reason: "simulé".into(),
+            via_helper: helper,
         }
     }
     fn usb_attach(
@@ -306,7 +320,21 @@ impl Backend for FakeBackend {
     ) -> Result<String, BackendError> {
         use fv_backend::usb::{UsbAttachSpec, UsbAttached, UsbAttachedKind};
         self.push("usb_attach");
+        self.st().usb_specs.push(spec.clone());
         let item = match spec {
+            UsbAttachSpec::Redir {
+                vendor_id,
+                product_id,
+                bus,
+                ports,
+                ..
+            } => UsbAttached {
+                id: fv_backend::usb::redir_id(*vendor_id, *product_id, *bus, ports),
+                kind: UsbAttachedKind::Redir,
+                vendor_id: Some(*vendor_id),
+                product_id: Some(*product_id),
+                connected: !self.failing("usb_open"),
+            },
             UsbAttachSpec::Host {
                 vendor_id,
                 product_id,

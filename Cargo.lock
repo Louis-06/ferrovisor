@@ -433,6 +433,7 @@ dependencies = [
  "fv-agent-proto",
  "fv-config",
  "fv-secureboot",
+ "fv-usb-proto",
  "libc",
  "roxmltree",
  "serde",
@@ -465,6 +466,7 @@ dependencies = [
  "fv-backend",
  "fv-config",
  "fv-secureboot",
+ "fv-usb-proto",
  "libc",
  "serde",
  "serde_json",
@@ -492,6 +494,7 @@ dependencies = [
  "fv-config",
  "fv-core",
  "fv-display",
+ "fv-usb-proto",
  "tempfile",
  "thiserror",
  "uniffi",
@@ -510,6 +513,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "fv-usb-helper"
+version = "0.1.0"
+dependencies = [
+ "fv-usb-proto",
+ "libc",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "fv-usb-proto"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "fvctl"
 version = "0.1.0"
 dependencies = [
@@ -520,6 +543,7 @@ dependencies = [
  "fv-config",
  "fv-core",
  "fv-secureboot",
+ "fv-usb-proto",
  "serde_json",
  "sha2",
  "tracing-subscriber",

@@ -129,6 +129,21 @@ public final class VmService: Sendable {
         try await Task.detached { [manager] in try manager.usbStatus(name: name) }.value
     }
 
+    /// État de l'assistant USB privilégié (phase 9b).
+    public func usbHelperInfo() async -> UsbHelperInfo {
+        await Task.detached { FerrovisorKit.usbHelperInfo() }.value
+    }
+
+    /// Active ou coupe l'USB capturé (VM arrêtée).
+    public func usbSetRedir(_ name: String, _ on: Bool) async throws {
+        try await Task.detached { [manager] in try manager.usbSetRedir(name: name, on: on) }.value
+    }
+
+    /// Capture les appareils de règle qui ont un pilote macOS (assistant privilégié).
+    public func usbApplyRules(_ name: String) async throws {
+        _ = try await Task.detached { [manager] in try manager.usbApplyRules(name: name) }.value
+    }
+
     public func usbRuleAdd(_ name: String, selector: String) async throws {
         try await Task.detached { [manager] in
             try manager.usbRuleAdd(name: name, selector: selector, allowApple: false)

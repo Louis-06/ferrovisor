@@ -1645,7 +1645,8 @@ fn reported_mount(manager: &Manager, vm: &str) -> Option<fv_core::agent::MountSt
 fn usb_usage() -> CoreError {
     CoreError::Usb(
         "usage : fvctl usb list [vm] | fvctl usb <vm> attach|detach <vvvv:pppp|bus-ports|all> | \
-         status | auto add|remove|list [vvvv:pppp] | ports <4-15> | attach-test-image <image>"
+         status | auto add|remove|list|apply [vvvv:pppp] | ports <4-15> | redir on|off | \
+         attach-test-image <image> | fvctl usb helper"
             .into(),
     )
 }
@@ -1715,8 +1716,63 @@ fn run_usb(
         }
         return Ok(ExitCode::SUCCESS);
     }
+    if args[0] == "helper" {
+        // Assistant USB privilégié (phase 9b) : état, version, captures en cours.
+        let state = fv_usb_proto::client::probe();
+        let sessions = if state.is_ready() {
+            fv_usb_proto::client::HelperClient::system()
+                .sessions()
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        if json_out {
+            print_json(&json!({ "helper": state, "sessions": sessions }));
+        } else {
+            println!("Assistant USB : {}.", state.describe());
+            for s in &sessions {
+                println!(
+                    "  {} {:04x}:{:04x} {}-{} pour « {} »",
+                    s.id,
+                    s.vid,
+                    s.pid,
+                    s.bus,
+                    s.ports
+                        .iter()
+                        .map(u8::to_string)
+                        .collect::<Vec<_>>()
+                        .join("."),
+                    s.vm
+                );
+            }
+        }
+        return Ok(if state.is_ready() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(1)
+        });
+    }
     let vm = args[0].as_str();
     match args.get(1).map(String::as_str).ok_or_else(usb_usage)? {
+        "redir" => {
+            let on = match args.get(2).map(String::as_str) {
+                Some("on") => true,
+                Some("off") => false,
+                _ => return Err(usb_usage()),
+            };
+            let info = manager.set_usb_redir(vm, on)?;
+            if json_out {
+                print_json(&vm_json(&info));
+            } else if on {
+                println!(
+                    "« {vm} » démarrera avec le QEMU usbredir : les appareils avec pilote macOS \
+                     (clé USB, audio…) passeront par l'assistant USB privilégié \
+                     (`fvctl usb helper`, installation : sudo scripts/install-usb-helper.sh)."
+                );
+            } else {
+                println!("« {vm} » reprend le QEMU habituel (usb-host seulement).");
+            }
+        }
         "attach" => {
             let r = manager.usb_attach(vm, &sel(2)?, opts)?;
             if json_out {
@@ -1757,6 +1813,10 @@ fn run_usb(
                     "USB de « {vm} » : {} ports xHCI ; VM {}.",
                     st.ports,
                     if st.running { "en cours" } else { "arrêtée" }
+                );
+                println!(
+                    "USB capturé (usbredir) : {}.",
+                    if st.redir { "activé" } else { "désactivé" }
                 );
                 println!(
                     "Capture du pilote macOS : {} ({}).",
@@ -1805,6 +1865,16 @@ fn run_usb(
                     print_json(&serde_json::to_value(&r).unwrap_or_default());
                 } else {
                     println!("Règle retirée : {:04x}:{:04x}.", r.vendor_id, r.product_id);
+                }
+            }
+            "apply" => {
+                let ids = manager.usb_apply_rules(vm)?;
+                if json_out {
+                    print_json(&json!({ "attached": ids }));
+                } else if ids.is_empty() {
+                    println!("Aucun appareil de règle à capturer pour le moment.");
+                } else {
+                    println!("Capturés : {}.", ids.join(", "));
                 }
             }
             "list" => {

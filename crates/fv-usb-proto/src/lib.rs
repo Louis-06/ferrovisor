@@ -1,0 +1,198 @@
+//! Protocole de commande entre Ferrovisor (utilisateur) et l'assistant USB `fv-usb-helper`
+//! (démon root, phase 9b), politique de refus des appareils, et client. Voir `docs/phase-9b.md`.
+//!
+//! Le protocole est volontairement minimal : une requête JSON par connexion, sur une ligne de
+//! 4 096 octets au plus, avec zéro ou un descripteur de fichier joint (`SCM_RIGHTS`). Aucun chemin,
+//! aucune commande, aucun nom de fichier ne vient du client.
+
+pub mod client;
+pub mod policy;
+pub mod wire;
+
+use serde::{Deserialize, Serialize};
+
+/// Version du protocole de commande (changée si les messages changent de façon incompatible).
+pub const PROTOCOL_VERSION: u32 = 1;
+/// Version de l'assistant attendue par cette version de Ferrovisor. L'assistant installé doit
+/// avoir la même : sinon `fvctl doctor` et l'app demandent la mise à jour (`install-usb-helper.sh`).
+pub const HELPER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Étiquette launchd (et préfixe des noms installés).
+pub const LABEL: &str = "io.github.ferrovisor.usb-helper";
+pub const PLIST_PATH: &str = "/Library/LaunchDaemons/io.github.ferrovisor.usb-helper.plist";
+pub const BINARY_PATH: &str = "/Library/PrivilegedHelperTools/io.github.ferrovisor.usb-helper";
+/// Dossier du socket : créé par le démon, propriété de root, jamais modifiable par l'utilisateur
+/// (il ne peut donc pas y substituer un faux démon).
+pub const SOCKET_DIR: &str = "/var/run/ferrovisor-usb";
+pub const SOCKET_NAME: &str = "usb-helper.sock";
+pub const LOG_PATH: &str = "/Library/Logs/Ferrovisor/usb-helper.log";
+
+/// Taille maximale d'une requête ou d'une réponse (ligne JSON comprise).
+pub const MAX_LINE: usize = 4096;
+/// Nombre maximal de sessions de capture simultanées.
+pub const MAX_SESSIONS: usize = 8;
+/// Longueur maximale du nom de VM (étiquette de journal seulement).
+pub const MAX_VM_NAME: usize = 64;
+/// Profondeur maximale de concentrateurs (la spécification USB en autorise 5 niveaux + racine).
+pub const MAX_PORT_DEPTH: usize = 7;
+
+/// Chemin du socket de l'assistant.
+pub fn socket_path() -> std::path::PathBuf {
+    std::path::Path::new(SOCKET_DIR).join(SOCKET_NAME)
+}
+
+/// Requête (une par connexion).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Request {
+    /// Version de l'assistant et du protocole.
+    Hello {},
+    /// Appareils vus par l'assistant, avec son verdict.
+    List {},
+    /// Capture un appareil et le sert en usbredir sur le descripteur joint (une extrémité d'une
+    /// `socketpair` dont le client garde l'autre, destinée à QEMU).
+    Capture {
+        vid: u16,
+        pid: u16,
+        /// Numéro de bus (octet de poids fort du `locationID` d'IOKit).
+        bus: u8,
+        /// Ports successifs depuis le bus (`[2, 2]` pour `3-2.2`), de 1 à 15 chacun.
+        ports: Vec<u8>,
+        /// Nom de la VM : étiquette de journal uniquement (`[A-Za-z0-9._-]`).
+        vm: String,
+    },
+    /// Relâche une capture (l'appareil revient à macOS). Inutile si QEMU meurt : l'assistant le
+    /// voit et relâche seul.
+    Release { id: String },
+    /// Captures en cours.
+    Sessions {},
+}
+
+/// Appareil vu par l'assistant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HelperDevice {
+    pub vid: u16,
+    pub pid: u16,
+    pub bus: u8,
+    pub ports: Vec<u8>,
+    /// `None` : capturable ; sinon la raison du refus.
+    pub refused: Option<String>,
+}
+
+/// Capture en cours.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HelperSession {
+    pub id: String,
+    pub vid: u16,
+    pub pid: u16,
+    pub bus: u8,
+    pub ports: Vec<u8>,
+    pub vm: String,
+}
+
+/// Réponse.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Response {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proto: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub devices: Option<Vec<HelperDevice>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sessions: Option<Vec<HelperSession>>,
+}
+
+impl Response {
+    pub fn ok() -> Self {
+        Self {
+            ok: true,
+            ..Self::default()
+        }
+    }
+    pub fn err(msg: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            error: Some(msg.into()),
+            ..Self::default()
+        }
+    }
+}
+
+/// `locationID` d'IOKit : bus dans l'octet de poids fort, puis un quartet par niveau de port.
+pub fn location_id(bus: u8, ports: &[u8]) -> u32 {
+    let mut loc = u32::from(bus) << 24;
+    for (i, p) in ports.iter().take(5).enumerate() {
+        loc |= u32::from(*p & 0xf) << (20 - 4 * i);
+    }
+    loc
+}
+
+/// `1.2` -> `[1, 2]`.
+pub fn parse_ports(s: &str) -> Option<Vec<u8>> {
+    let v: Option<Vec<u8>> = s.split('.').map(|p| p.parse::<u8>().ok()).collect();
+    v.filter(|v| valid_ports(v))
+}
+
+/// Chemin de ports valable : 1 à 7 niveaux, chacun de 1 à 15.
+pub fn valid_ports(ports: &[u8]) -> bool {
+    !ports.is_empty() && ports.len() <= MAX_PORT_DEPTH && ports.iter().all(|p| (1..=15).contains(p))
+}
+
+/// Nom de VM acceptable pour le journal.
+pub fn valid_vm_name(vm: &str) -> bool {
+    !vm.is_empty()
+        && vm.len() <= MAX_VM_NAME
+        && vm
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn emplacement_comme_iokit() {
+        // 0x03220000 -> 3-2.2 (voir fv-backend::usb::port_path)
+        assert_eq!(location_id(3, &[2, 2]), 0x0322_0000);
+        assert_eq!(location_id(0, &[1]), 0x0010_0000);
+        assert_eq!(parse_ports("1.2"), Some(vec![1, 2]));
+        assert_eq!(parse_ports("0"), None);
+        assert_eq!(parse_ports("1.16"), None);
+        assert_eq!(parse_ports(""), None);
+        assert_eq!(parse_ports("1.2.3.4.5.6.7.8"), None);
+    }
+
+    #[test]
+    fn noms_de_vm() {
+        assert!(valid_vm_name("win11-test"));
+        assert!(!valid_vm_name(""));
+        assert!(!valid_vm_name("a b"));
+        assert!(!valid_vm_name("a\nb"));
+        assert!(!valid_vm_name(&"a".repeat(65)));
+    }
+
+    #[test]
+    fn requetes_strictes() {
+        let ok: Request = serde_json::from_str(r#"{"op":"hello"}"#).unwrap();
+        assert_eq!(ok, Request::Hello {});
+        // champ inconnu, opération inconnue : refusés
+        assert!(serde_json::from_str::<Request>(r#"{"op":"hello","x":1}"#).is_err());
+        assert!(serde_json::from_str::<Request>(r#"{"op":"exec","cmd":"id"}"#).is_err());
+        assert!(serde_json::from_str::<Request>(
+            r#"{"op":"capture","vid":1,"pid":2,"bus":3,"ports":[1],"vm":"a","path":"/x"}"#
+        )
+        .is_err());
+        // hors bornes
+        assert!(serde_json::from_str::<Request>(
+            r#"{"op":"capture","vid":70000,"pid":2,"bus":3,"ports":[1],"vm":"a"}"#
+        )
+        .is_err());
+    }
+}

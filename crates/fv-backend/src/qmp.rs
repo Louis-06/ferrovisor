@@ -128,6 +128,27 @@ impl<S: Read + Write> QmpClient<S> {
     }
 }
 
+impl QmpClient<std::os::unix::net::UnixStream> {
+    /// Exécute une commande en joignant un descripteur de fichier au message (`SCM_RIGHTS`) :
+    /// c'est ainsi que `getfd` reçoit un descripteur (socket usbredir de l'assistant USB).
+    pub fn execute_with_fd(
+        &mut self,
+        command: &str,
+        args: Option<&Value>,
+        fd: std::os::fd::RawFd,
+    ) -> Result<Value, BackendError> {
+        use std::os::fd::AsRawFd;
+        let msg = match args {
+            Some(a) => json!({ "execute": command, "arguments": a }),
+            None => json!({ "execute": command }),
+        }
+        .to_string();
+        fv_usb_proto::wire::send_line(self.reader.get_ref().as_raw_fd(), &msg, Some(fd))
+            .map_err(|e| BackendError::io("écriture QMP (descripteur)", e))?;
+        self.read_reply()
+    }
+}
+
 /// Négocie les capacités puis exécute `command` (ex. `system_powerdown`, `quit`).
 /// Pour `quit`, QEMU peut fermer la connexion avant de répondre : cela est toléré.
 pub fn qmp_execute<S: Read + Write>(stream: S, command: &str) -> Result<Value, BackendError> {
@@ -237,6 +258,42 @@ mod tests {
         assert!(!c
             .wait_event(Duration::from_millis(100), |n, _| n == "NEVER")
             .unwrap_or(false));
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn commande_avec_descripteur_joint() {
+        use std::os::fd::AsRawFd;
+        let (a, b) = UnixStream::pair().unwrap();
+        let (payload_a, payload_b) = UnixStream::pair().unwrap();
+        let h = thread::spawn(move || {
+            let mut b = b;
+            b.write_all(b"{\"QMP\":{}}\n").unwrap();
+            let mut r = BufReader::new(b.try_clone().unwrap());
+            let mut l = String::new();
+            r.read_line(&mut l).unwrap();
+            b.write_all(b"{\"return\":{}}\n").unwrap();
+            // `getfd` : la ligne et le descripteur arrivent ensemble (SCM_RIGHTS).
+            drop(r);
+            let (line, fds) =
+                fv_usb_proto::wire::recv_line(b.as_raw_fd(), Duration::from_secs(2)).unwrap();
+            assert!(String::from_utf8_lossy(&line).contains("\"getfd\""));
+            assert_eq!(fds.len(), 1);
+            let mut got = UnixStream::from(fds.into_iter().next().unwrap());
+            got.write_all(b"ok").unwrap();
+            b.write_all(b"{\"return\":{}}\n").unwrap();
+        });
+        let mut c = QmpClient::new(a).unwrap();
+        c.execute_with_fd(
+            "getfd",
+            Some(&json!({ "fdname": "x" })),
+            payload_a.as_raw_fd(),
+        )
+        .unwrap();
+        let mut s = [0u8; 2];
+        let mut pb = payload_b;
+        std::io::Read::read_exact(&mut pb, &mut s).unwrap();
+        assert_eq!(&s, b"ok");
         h.join().unwrap();
     }
 }

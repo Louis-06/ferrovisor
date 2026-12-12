@@ -45,6 +45,46 @@ public enum UsbLogic {
             + "Ils seront démontés avant la connexion ; rien n'est perdu si aucun fichier n'est ouvert."
     }
 
+    // MARK: Assistant USB privilégié (phase 9b)
+
+    /// Titre du bouton d'installation ; `nil` : l'assistant est installé et à jour.
+    public static func helperInstallTitle(_ h: UsbHelperInfo) -> String? {
+        switch h.kind {
+        case .ready: nil
+        case .outdated: "Mettre à jour l'assistant USB…"
+        case .notInstalled, .notRunning: "Installer l'assistant USB…"
+        }
+    }
+
+    /// Ligne d'état de l'assistant (menu USB).
+    public static func helperStatusLine(_ h: UsbHelperInfo) -> String {
+        switch h.kind {
+        case .ready: "Assistant USB : prêt (version \(h.version))"
+        case .outdated: "Assistant USB : version \(h.version) installée, \(h.expected) attendue"
+        case .notRunning: "Assistant USB : installé mais injoignable"
+        case .notInstalled: "Assistant USB : non installé (clés USB, audio… restent sur le Mac)"
+        }
+    }
+
+    /// Texte entre apostrophes pour `sh` (les apostrophes internes sont fermées/rouvertes).
+    public static func shellQuote(_ s: String) -> String {
+        "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    /// Commande d'installation : le script embarqué, le binaire embarqué, l'utilisateur autorisé.
+    public static func installCommand(script: String, binary: String, uid: UInt32) -> String {
+        "\(shellQuote(script)) --binary \(shellQuote(binary)) --uid \(uid)"
+    }
+
+    /// Source AppleScript qui lance `command` avec l'autorisation administrateur standard de macOS
+    /// (une demande de mot de passe, une fois).
+    public static func osascriptSource(_ command: String, prompt: String) -> String {
+        func esc(_ s: String) -> String {
+            s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        }
+        return "do shell script \"\(esc(command))\" with prompt \"\(esc(prompt))\" with administrator privileges"
+    }
+
     /// Texte de l'invite quand un appareil est branché pendant que Windows a le focus.
     public static func promptText(_ d: UsbDeviceInfo, vm: String) -> (title: String, info: String) {
         (

@@ -251,6 +251,11 @@ pub struct UsbConfig {
     pub ports: u8,
     #[serde(default)]
     pub rules: Vec<UsbRule>,
+    /// Phase 9b : la VM tourne avec le QEMU « usbredir » et peut recevoir des appareils capturés
+    /// par l'assistant USB privilégié (stockage, audio… avec pilote macOS). Faux (défaut) : QEMU
+    /// habituel, `usb-host` seulement.
+    #[serde(default)]
+    pub redir: bool,
 }
 
 impl Default for UsbConfig {
@@ -258,6 +263,7 @@ impl Default for UsbConfig {
         Self {
             ports: DEFAULT_XHCI_PORTS,
             rules: Vec::new(),
+            redir: false,
         }
     }
 }

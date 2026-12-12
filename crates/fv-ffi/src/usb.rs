@@ -70,6 +70,49 @@ pub struct UsbStatusInfo {
     pub rules: Vec<String>,
     pub capture_available: bool,
     pub capture_reason: String,
+    /// La VM démarre avec le QEMU usbredir (assistant USB privilégié, phase 9b).
+    pub redir: bool,
+}
+
+/// État de l'assistant USB privilégié (phase 9b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum UsbHelperKind {
+    NotInstalled,
+    /// Installé mais injoignable.
+    NotRunning,
+    /// Version différente de celle de l'app : mise à jour nécessaire.
+    Outdated,
+    Ready,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct UsbHelperInfo {
+    pub kind: UsbHelperKind,
+    /// Phrase prête à afficher.
+    pub detail: String,
+    /// Version installée (vide si inconnue).
+    pub version: String,
+    /// Version attendue par cette app.
+    pub expected: String,
+}
+
+/// État de l'assistant USB privilégié.
+#[uniffi::export]
+pub fn usb_helper_info() -> UsbHelperInfo {
+    use fv_usb_proto::client::HelperState;
+    let state = fv_usb_proto::client::probe();
+    let (kind, version) = match &state {
+        HelperState::NotInstalled => (UsbHelperKind::NotInstalled, String::new()),
+        HelperState::NotRunning { .. } => (UsbHelperKind::NotRunning, String::new()),
+        HelperState::Outdated { installed, .. } => (UsbHelperKind::Outdated, installed.clone()),
+        HelperState::Ready { version } => (UsbHelperKind::Ready, version.clone()),
+    };
+    UsbHelperInfo {
+        kind,
+        detail: state.describe(),
+        version,
+        expected: fv_usb_proto::HELPER_VERSION.to_string(),
+    }
 }
 
 #[uniffi::export]
@@ -125,7 +168,20 @@ impl FvManager {
                 .collect(),
             capture_available: st.capture.available,
             capture_reason: st.capture.reason,
+            redir: st.redir,
         })
+    }
+
+    /// Active ou coupe l'USB capturé (VM arrêtée) : QEMU usbredir + assistant privilégié.
+    pub fn usb_set_redir(&self, name: String, on: bool) -> Result<(), FvError> {
+        self.manager.set_usb_redir(&name, on)?;
+        Ok(())
+    }
+
+    /// Capture les appareils désignés par une règle « toujours connecter » qui ont un pilote
+    /// macOS (à appeler quand un appareil est branché) ; renvoie les identifiants connectés.
+    pub fn usb_apply_rules(&self, name: String) -> Result<Vec<String>, FvError> {
+        Ok(self.manager.usb_apply_rules(&name)?)
     }
 
     /// Règle « toujours connecter cet appareil à cette VM ».

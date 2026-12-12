@@ -10,9 +10,36 @@ use fv_backend::usb::{
 use fv_backend::VmState;
 use fv_config::{UsbRule, VmBundle, DEFAULT_XHCI_PORTS, MAX_XHCI_PORTS};
 use serde::Serialize;
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::{CoreError, Manager, VmInfo};
+
+/// Nom de VM acceptable par l'assistant USB (étiquette de journal : `[A-Za-z0-9._-]`, 64 max).
+fn helper_label(vm: &str) -> String {
+    let s: String = vm
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(fv_usb_proto::MAX_VM_NAME)
+        .collect();
+    if s.is_empty() {
+        "vm".into()
+    } else {
+        s
+    }
+}
+
+/// Un appareil doit-il passer par l'assistant privilégié ? Oui si l'assistant est utilisable pour
+/// cette VM et que macOS a un pilote sur une de ses interfaces. Les autres restent en `usb-host`
+/// (sans privilège, sans détour).
+fn needs_redir(caps: &CaptureSupport, dev: &UsbHostDevice) -> bool {
+    caps.via_helper && dev.interfaces.iter().any(|i| i.has_driver)
+}
 
 /// Délai laissé à QEMU pour ouvrir l'appareil du Mac après `device_add`.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
@@ -50,6 +77,8 @@ pub struct UsbStatus {
     pub running: bool,
     pub ports: u8,
     pub rules: Vec<UsbRule>,
+    /// La VM démarre avec le QEMU usbredir (`fvctl usb <vm> redir on`).
+    pub redir: bool,
     /// Appareils de Ferrovisor sur le xHCI (VM en marche).
     pub attached: Vec<UsbAttached>,
     pub capture: CaptureSupport,
@@ -129,6 +158,7 @@ impl Manager {
             running,
             ports: cfg.usb.ports,
             rules: cfg.usb.rules,
+            redir: cfg.usb.redir,
             attached: if running {
                 self.backend.usb_list(&bundle)?
             } else {
@@ -177,20 +207,36 @@ impl Manager {
                 self.backend.usb_unmount(&dev.bsd_names)?;
             }
         }
-        let spec = UsbAttachSpec::Host {
-            vendor_id: dev.vendor_id,
-            product_id: dev.product_id,
-            location: Some((dev.bus(), dev.port_path())),
-            rule: false,
+        let spec = if needs_redir(&caps, &dev) {
+            UsbAttachSpec::Redir {
+                vendor_id: dev.vendor_id,
+                product_id: dev.product_id,
+                bus: dev.bus(),
+                ports: dev.port_path(),
+                vm: helper_label(name),
+            }
+        } else {
+            UsbAttachSpec::Host {
+                vendor_id: dev.vendor_id,
+                product_id: dev.product_id,
+                location: Some((dev.bus(), dev.port_path())),
+                rule: false,
+            }
         };
         let id = self.backend.usb_attach(&bundle, &spec)?;
         // `device_add` réussit même si QEMU ne peut pas ouvrir l'appareil (pilote macOS) :
         // on vérifie qu'il est vraiment pris, sinon on le retire pour ne rien laisser en suspens.
         if !self.wait_connected(&bundle, &id) {
             let _ = self.backend.usb_detach(&bundle, &id);
+            let why = if id.starts_with("fvusb-x-") {
+                "l'appareil capturé par l'assistant USB n'a pas répondu en usbredir (voir \
+                 /Library/Logs/Ferrovisor/usb-helper.log et logs/qemu.log de la VM)"
+            } else {
+                "le journal de la VM, logs/qemu.log, donne la raison de libusb ; typiquement un \
+                 pilote macOS déjà actif sur l'appareil"
+            };
             return Err(CoreError::Usb(format!(
-                "QEMU n'a pas pu prendre {} (le journal de la VM, logs/qemu.log, donne la raison de \
-                 libusb ; typiquement un pilote macOS déjà actif sur l'appareil)",
+                "QEMU n'a pas pu prendre {} ({why})",
                 dev.display_name()
             )));
         }
@@ -347,15 +393,100 @@ impl Manager {
         config.usb.rules.push(rule.clone());
         bundle.save(&config)?;
         if self.backend.status(&bundle) == VmState::Running {
-            let spec = UsbAttachSpec::Host {
-                vendor_id,
-                product_id,
-                location: None,
-                rule: true,
-            };
-            self.backend.usb_attach(&bundle, &spec)?;
+            let caps = self.backend.usb_capture_support(&bundle);
+            match present.as_ref().filter(|d| needs_redir(&caps, d)) {
+                // Appareil avec pilote macOS : capturé tout de suite par l'assistant.
+                Some(d) => {
+                    let spec = UsbAttachSpec::Redir {
+                        vendor_id,
+                        product_id,
+                        bus: d.bus(),
+                        ports: d.port_path(),
+                        vm: helper_label(name),
+                    };
+                    self.backend.usb_attach(&bundle, &spec)?;
+                }
+                None => {
+                    let spec = UsbAttachSpec::Host {
+                        vendor_id,
+                        product_id,
+                        location: None,
+                        rule: true,
+                    };
+                    self.backend.usb_attach(&bundle, &spec)?;
+                }
+            }
         }
         Ok(rule)
+    }
+
+    /// Applique les règles « toujours connecter » aux appareils **avec pilote macOS** présents
+    /// (phase 9b : ceux-ci ne passent pas par le `usb-host` des règles mais par l'assistant
+    /// privilégié). À appeler au démarrage de la VM et quand un appareil est branché. Renvoie
+    /// les identifiants connectés ; les échecs sont journalisés (un appareil refusé ou déjà pris
+    /// n'est pas une erreur).
+    pub fn usb_apply_rules(&self, name: &str) -> Result<Vec<String>, CoreError> {
+        let bundle = self.running_bundle(name)?;
+        let cfg = bundle.load()?;
+        if cfg.usb.rules.is_empty() || !cfg.usb.redir {
+            return Ok(Vec::new());
+        }
+        let caps = self.backend.usb_capture_support(&bundle);
+        if !caps.via_helper {
+            return Ok(Vec::new());
+        }
+        let attached = self.backend.usb_list(&bundle).unwrap_or_default();
+        let mut done = Vec::new();
+        for dev in self.backend.usb_host_devices()? {
+            let is_rule = cfg
+                .usb
+                .rules
+                .iter()
+                .any(|r| r.vendor_id == dev.vendor_id && r.product_id == dev.product_id);
+            let id = usb::redir_id(dev.vendor_id, dev.product_id, dev.bus(), &dev.port_path());
+            if !is_rule || !needs_redir(&caps, &dev) || attached.iter().any(|a| a.id == id) {
+                continue;
+            }
+            if !matches!(usb::eligibility(&dev, &caps, false), Eligibility::Ok) {
+                warn!(device = %dev.display_name(), "règle USB : appareil refusé");
+                continue;
+            }
+            if dev.is_storage() && !self.backend.usb_mounted_volumes(&dev.bsd_names).is_empty() {
+                // Jamais de démontage automatique : l'utilisateur doit le demander.
+                warn!(device = %dev.display_name(), "règle USB : volumes montés, démontez-les");
+                continue;
+            }
+            let spec = UsbAttachSpec::Redir {
+                vendor_id: dev.vendor_id,
+                product_id: dev.product_id,
+                bus: dev.bus(),
+                ports: dev.port_path(),
+                vm: helper_label(name),
+            };
+            match self.backend.usb_attach(&bundle, &spec) {
+                Ok(id) => {
+                    info!(vm = name, id, "règle USB : appareil capturé");
+                    done.push(id);
+                }
+                Err(e) => warn!(device = %dev.display_name(), %e, "règle USB : capture impossible"),
+            }
+        }
+        Ok(done)
+    }
+
+    /// Active ou désactive l'USB capturé (VM arrêtée) : la VM démarre alors avec le QEMU
+    /// usbredir et peut recevoir des appareils avec pilote macOS par l'assistant privilégié.
+    pub fn set_usb_redir(&self, name: &str, on: bool) -> Result<VmInfo, CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        if self.backend.status(&bundle) != VmState::Stopped {
+            return Err(CoreError::Running(name.to_string()));
+        }
+        let mut config = bundle.load()?;
+        if config.usb.redir != on {
+            config.usb.redir = on;
+            bundle.save(&config)?;
+        }
+        self.info(bundle)
     }
 
     /// Retire une règle (et l'appareil de la règle de la VM en marche, qui revient au Mac).
@@ -474,7 +605,7 @@ mod tests {
         let old: fv_config::VmConfig = serde_json::from_str(
             &serde_json::to_string(&m.get("v").unwrap().config)
                 .unwrap()
-                .replace(r#""usb":{"ports":8,"rules":[]},"#, ""),
+                .replace(r#""usb":{"ports":8,"rules":[],"redir":false},"#, ""),
         )
         .unwrap();
         assert_eq!(old.usb.ports, 4);
@@ -508,6 +639,72 @@ mod tests {
         );
         assert!(fake.usb_attached_ids().is_empty());
         assert!(m.usb_detach("v", "20-1").is_err());
+    }
+
+    #[test]
+    fn appareil_avec_pilote_par_l_assistant() {
+        let (_d, m, fake) = setup();
+        m.start("v").unwrap();
+        // Sans assistant : la clé (pilote macOS) est indisponible, comme avant.
+        assert!(m
+            .usb_attach("v", &sel("0781:5575"), Default::default())
+            .is_err());
+        // Assistant prêt : la clé passe par usbredir (démontage demandé), la carte série non.
+        fake.set_usb_helper(true);
+        fake.set_usb_mounted(&["/Volumes/X"]);
+        let opts = UsbAttachOptions {
+            unmount: true,
+            ..Default::default()
+        };
+        let r = m.usb_attach("v", &sel("0781:5575"), opts).unwrap();
+        assert_eq!(r.id, "fvusb-x-0781-5575-20-2");
+        let r2 = m
+            .usb_attach("v", &sel("1234:0001"), Default::default())
+            .unwrap();
+        assert_eq!(r2.id, "fvusb-1234-0001-20-1");
+        let specs = fake.usb_specs();
+        assert!(matches!(specs.last().unwrap(), UsbAttachSpec::Host { .. }));
+        assert!(specs.iter().any(|s| matches!(
+            s,
+            UsbAttachSpec::Redir { bus: 20, ports, vm, .. } if ports == "2" && vm == "v"
+        )));
+        // statut et détachement par vid:pid
+        let st = m.usb_status("v").unwrap();
+        assert!(st
+            .attached
+            .iter()
+            .any(|a| a.kind == fv_backend::usb::UsbAttachedKind::Redir));
+        assert_eq!(
+            m.usb_detach("v", "0781:5575").unwrap(),
+            vec!["fvusb-x-0781-5575-20-2"]
+        );
+    }
+
+    #[test]
+    fn regles_des_appareils_avec_pilote() {
+        let (_d, m, fake) = setup();
+        fake.set_usb_helper(true);
+        // VM non configurée « usb capturé » : rien à appliquer.
+        m.start("v").unwrap();
+        m.usb_rule_add("v", &sel("0781:5575"), false, false)
+            .unwrap();
+        // la règle d'un appareil avec pilote est capturée tout de suite par l'assistant
+        assert!(fake
+            .usb_attached_ids()
+            .contains(&"fvusb-x-0781-5575-20-2".to_string()));
+        assert!(m.usb_apply_rules("v").unwrap().is_empty());
+        m.stop("v", false).unwrap();
+        m.set_usb_redir("v", true).unwrap();
+        assert!(m.get("v").unwrap().config.usb.redir);
+        m.start("v").unwrap();
+        // au démarrage, la règle est appliquée (le faux backend oublie tout à l'arrêt)
+        assert!(fake
+            .usb_attached_ids()
+            .contains(&"fvusb-x-0781-5575-20-2".to_string()));
+        // idempotent
+        assert!(m.usb_apply_rules("v").unwrap().is_empty());
+        // le réglage ne change pas VM en marche
+        assert!(m.set_usb_redir("v", false).is_err());
     }
 
     #[test]

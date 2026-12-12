@@ -17,7 +17,7 @@ mod usb;
 pub use agent::{AgentInfo, AgentListener, AgentSession, DropTicket, FileEntry};
 pub use display::{clamp_display_size, DisplaySession, DisplaySize, FrameSize, GuestLayoutKind};
 pub use snapshot::{ProgressListener, RestoreResult, SnapshotInfo};
-pub use usb::{UsbDeviceInfo, UsbStatusInfo, UsbVerdict};
+pub use usb::{UsbDeviceInfo, UsbHelperInfo, UsbHelperKind, UsbStatusInfo, UsbVerdict};
 
 uniffi::setup_scaffolding!();
 

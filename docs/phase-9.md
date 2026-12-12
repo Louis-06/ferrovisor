@@ -151,7 +151,7 @@ exercé en réel ici.
 - `fvctl usb …`. App : `UsbModel` (IOKit : `IOServiceAddMatchingNotification` sur `IOUSBHostDevice`),
   `UsbLogic` (règles et textes testés), menu et barre d'outils.
 
-## 6. Ce qu'il faudrait pour couvrir tous les appareils (non fait : pas de sudo)
+## 6. Ce qu'il faudrait pour couvrir tous les appareils (fait en phase 9b : `docs/phase-9b.md`)
 Pour détacher le pilote macOS d'une clé USB, d'un casque, d'un lecteur de cartes…, il faut l'un de :
 1. l'entitlement `com.apple.vm.device-access` pour QEMU : compte développeur, demande à Apple, profil
    d'approvisionnement et signature Developer ID du binaire QEMU livré dans l'app (impossible en ad hoc) ;

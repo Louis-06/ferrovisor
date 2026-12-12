@@ -133,6 +133,24 @@ struct UsbMenuContent: View {
             }
         }
         Divider()
+        // Assistant USB privilégié (phase 9b) : appareils avec pilote macOS (clé USB, audio…).
+        Text(UsbLogic.helperStatusLine(model.usb.helper))
+        if let title = UsbLogic.helperInstallTitle(model.usb.helper) {
+            Button(title) { Task { await model.usb.installHelper() } }
+        }
+        if let vm {
+            Toggle(
+                "Capturer les appareils avec pilote macOS (assistant)",
+                isOn: Binding(
+                    get: { model.usb.redir[vm] ?? false },
+                    set: { on in Task { await model.usb.setRedir(on, vm: vm) } })
+            )
+            .disabled(running)
+            .help(
+                running
+                    ? "Arrêtez la VM pour changer ce réglage : elle redémarrera avec le QEMU usbredir."
+                    : "La VM démarrera avec le QEMU usbredir ; l'assistant détache le pilote macOS.")
+        }
         Button("Actualiser") { Task { await model.usb.refresh() } }
     }
 }

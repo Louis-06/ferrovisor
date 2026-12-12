@@ -61,4 +61,32 @@ private func device(
         #expect(t.title.contains("Clé"))
         #expect(t.info.contains("win11"))
     }
+
+    // MARK: assistant USB privilégié (phase 9b)
+
+    private func helper(_ kind: UsbHelperKind, version: String = "0.1.0") -> UsbHelperInfo {
+        UsbHelperInfo(kind: kind, detail: "", version: version, expected: "0.1.0")
+    }
+
+    @Test func installationDeLAssistant() {
+        #expect(UsbLogic.helperInstallTitle(helper(.ready)) == nil)
+        #expect(UsbLogic.helperInstallTitle(helper(.notInstalled)) == "Installer l'assistant USB…")
+        #expect(UsbLogic.helperInstallTitle(helper(.notRunning)) == "Installer l'assistant USB…")
+        #expect(UsbLogic.helperInstallTitle(helper(.outdated, version: "0.0.9")) == "Mettre à jour l'assistant USB…")
+        #expect(UsbLogic.helperStatusLine(helper(.ready)).contains("prêt"))
+        #expect(UsbLogic.helperStatusLine(helper(.outdated, version: "0.0.9")).contains("0.0.9"))
+    }
+
+    @Test func commandeAdministrateur() {
+        // Chemins avec espace et apostrophe : jamais interprétés par le shell.
+        let cmd = UsbLogic.installCommand(
+            script: "/Applications/Ferro visor.app/Contents/Resources/usb-helper/install-usb-helper.sh",
+            binary: "/tmp/it's/fv-usb-helper", uid: 501)
+        #expect(cmd.hasPrefix("'/Applications/Ferro visor.app/"))
+        #expect(cmd.contains("--binary '/tmp/it'\\''s/fv-usb-helper'"))
+        #expect(cmd.hasSuffix("--uid 501"))
+        // AppleScript : guillemets et antislash échappés
+        let src = UsbLogic.osascriptSource("a \"b\" \\c", prompt: "P")
+        #expect(src == "do shell script \"a \\\"b\\\" \\\\c\" with prompt \"P\" with administrator privileges")
+    }
 }

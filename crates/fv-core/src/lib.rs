@@ -315,7 +315,18 @@ impl Manager {
 
     /// Démarre une VM avec des options propres à ce lancement.
     pub fn start_with(&self, name: &str, opts: &StartOptions) -> Result<RunningVm, CoreError> {
-        Ok(self.backend.start(&self.existing_bundle(name)?, opts)?)
+        let bundle = self.existing_bundle(name)?;
+        let vm = self.backend.start(&bundle, opts)?;
+        // Phase 9b : appareils avec pilote macOS désignés par une règle « toujours connecter ».
+        if bundle
+            .load()
+            .is_ok_and(|c| c.usb.redir && !c.usb.rules.is_empty())
+        {
+            if let Err(e) = self.usb_apply_rules(name) {
+                tracing::warn!(%e, "règles USB (assistant) non appliquées");
+            }
+        }
+        Ok(vm)
     }
 
     /// Chemin du socket VNC de l'écran d'une VM (le bundle doit exister).

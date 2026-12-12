@@ -5,10 +5,14 @@
 #   QEMU 11.1.4 + virglrenderer (utmapp, Venus + Neptune) + DXMT (D3D11 -> Metal) + ANGLE/libepoxy
 #
 #   scripts/build-qemu-3d-d3d.sh [étape...]
-#       étapes : deps llvm gn angle epoxy dxmt virgl qemu launcher verify    (défaut : toutes)
+#       étapes : deps llvm gn angle epoxy dxmt virgl usbredir qemu launcher verify    (défaut : toutes)
 #
 # Variables : FV_3D_WORK    sources et compilation (défaut ~/Library/Caches/Ferrovisor/3d-next ; SANS espace)
 #             FV_3D_PREFIX  préfixe d'installation (défaut ~/.ferrovisor/qemu-3d-next ; SANS espace)
+#             FV_3D_SEED    (Phase 9b) préfixe existant à COPIER dans FV_3D_PREFIX s'il est vide : permet de
+#                           construire un QEMU avec usbredir dans un préfixe dédié sans toucher au QEMU en service :
+#                           FV_3D_PREFIX=~/.ferrovisor/qemu-3d-usb FV_3D_SEED=~/.ferrovisor/qemu-3d-next \\
+#                               scripts/build-qemu-3d-d3d.sh usbredir qemu launcher
 #             FV_DXMT_D3D12 0 (défaut) : D3D11 seul ; 1 : tente le D3D12 expérimental de DXMT (-Denable_d3d12 : ne compile pas à la révision figée)
 #
 # Différences avec build-qemu-3d.sh (qui n'est PAS modifié et reste la référence du QEMU « virgl+Venus ») :
@@ -29,20 +33,27 @@ PY="${FV_3D_PYTHON:-/opt/homebrew/opt/python@3.15/bin/python3.15}"
 BREW="${HOMEBREW_PREFIX:-/opt/homebrew}"
 D3D12="${FV_DXMT_D3D12:-0}"
 JOBS="$(sysctl -n hw.ncpu)"
+SEED="${FV_3D_SEED:-}"
 
 QEMU_VERSION="11.1.4"
 LLVM_TAG="llvmorg-15.0.7"                                                 # DXMT exige LLVM 15 exact
 DXMT_URL="https://github.com/utmapp/dxmt.git";            DXMT_REV="1fe2e752c98207518a99c9322482f63ebb9f0232"       # main
 DXMT_HEADERS_URL="https://github.com/misyltoad/mingw-directx-headers.git"; DXMT_HEADERS_REV="9df86f2341616ef1888ae59919feaa6d4fad693d"  # sous-module include/native/directx
 VIRGL_URL="https://github.com/utmapp/virglrenderer.git";  VIRGL_REV="dd0652b13e589c4c124ea79123a3adcd85173f4f"      # macos-next
+USBREDIR_VERSION="0.15.0"; USBREDIR_SHA256="6dc2a380277688a068191245dac2ab7063a552999d8ac3ad8e841c10ff050961"      # usbredir (SPICE), phase 9b
 MB_QEMU_URL="https://gitlab.com/milesbuckton/qemu.git";   MB_QEMU_REV="ea5c43aba7"                                  # correctif QEMU (référence)
 
 case "$WORK$PREFIX" in *" "*) echo "FV_3D_WORK et FV_3D_PREFIX ne doivent pas contenir d'espace (meson/QEMU)" >&2; exit 1;; esac
 [ "$PREFIX" != "$HOME/.ferrovisor/qemu-3d" ] || { echo "refus : ce script ne doit pas écrire dans ~/.ferrovisor/qemu-3d" >&2; exit 1; }
+# Phase 9b : préfixe dédié amorcé par copie d'un préfixe existant (jamais modifié) ; seulement si le nôtre est vide.
+if [ -n "$SEED" ] && [ ! -e "$PREFIX/bin" ]; then
+    [ -d "$SEED/bin" ] && [ "$SEED" != "$PREFIX" ] || { echo "FV_3D_SEED ($SEED) invalide" >&2; exit 1; }
+    mkdir -p "$PREFIX" && cp -R "$SEED/." "$PREFIX/"
+fi
 mkdir -p "$WORK" "$PREFIX/lib" "$PREFIX/include"
 cd "$WORK"
 
-STAGES=("$@"); [ ${#STAGES[@]} -gt 0 ] || STAGES=(deps llvm gn angle epoxy dxmt virgl qemu launcher verify)
+STAGES=("$@"); [ ${#STAGES[@]} -gt 0 ] || STAGES=(deps llvm gn angle epoxy dxmt virgl usbredir qemu launcher verify)
 want() { local s; for s in "${STAGES[@]}"; do [ "$s" = "$1" ] && return 0; done; return 1; }
 say() { echo; echo "==> $*"; }
 # git_pin <dossier> <url> <révision> : récupère exactement une révision (sans historique)
@@ -131,6 +142,15 @@ if want virgl; then
         && meson compile -C build && meson install -C build)
 fi
 
+if want usbredir; then
+    say "usbredir $USBREDIR_VERSION (SPICE, depuis les sources, statique) : prérequis de usb-redir de QEMU"
+    [ -f usbredir-$USBREDIR_VERSION.tar.xz ] || curl -fsSLO "https://www.spice-space.org/download/usbredir/usbredir-$USBREDIR_VERSION.tar.xz"
+    [ "$(shasum -a 256 usbredir-$USBREDIR_VERSION.tar.xz | cut -d' ' -f1)" = "$USBREDIR_SHA256" ] || { echo "empreinte usbredir inattendue" >&2; exit 1; }
+    rm -rf usbredir-$USBREDIR_VERSION && tar xf usbredir-$USBREDIR_VERSION.tar.xz
+    (cd usbredir-$USBREDIR_VERSION && meson setup build --prefix="$PREFIX" --buildtype=release --default-library=static \
+        -Dtools=disabled -Dtests=disabled && meson compile -C build && meson install -C build)
+fi
+
 if want qemu; then
     say "QEMU $QEMU_VERSION (archive officielle) + correctif $MB_QEMU_REV de la référence (sans audio ni hda)"
     [ -f qemu-$QEMU_VERSION.tar.xz ] || curl -fsSLO "https://download.qemu.org/qemu-$QEMU_VERSION.tar.xz"
@@ -140,7 +160,7 @@ if want qemu; then
     (cd qemu-$QEMU_VERSION && patch -p1 < ../mbqemu.patch >/dev/null && patch -p1 < "$ROOT/scripts/lib/qemu-fv-scanout.patch" >/dev/null && mkdir build && cd build \
         && ../configure --prefix="$PREFIX" --target-list=aarch64-softmmu --disable-docs --disable-guest-agent \
             --disable-sdl --disable-gtk --enable-cocoa --enable-opengl --enable-virglrenderer --enable-slirp \
-            --enable-curses --enable-fdt=system --disable-pvg --disable-werror \
+            --enable-curses --enable-fdt=system --enable-usb-redir --disable-pvg --disable-werror \
             "--extra-cflags=-I$PREFIX/include -I$BREW/opt/dtc/include" \
             "--extra-ldflags=-L$PREFIX/lib -L$BREW/opt/dtc/lib -Wl,-rpath,$PREFIX/lib" \
         && ninja && ninja install)

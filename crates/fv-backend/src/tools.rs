@@ -23,6 +23,9 @@ pub struct Tools {
     pub firmware_vars: Option<PathBuf>,
     /// QEMU 3D (phase 7a : virglrenderer + ANGLE, Venus), facultatif : `scripts/build-qemu-3d.sh`.
     pub qemu_3d: Option<PathBuf>,
+    /// QEMU avec usbredir (phase 9b) : `scripts/build-qemu-3d-d3d.sh` dans `~/.ferrovisor/qemu-3d-usb`.
+    /// Facultatif : utilisé par les VM qui capturent des appareils USB avec pilote macOS.
+    pub qemu_usb: Option<PathBuf>,
     /// Firmware Ferrovisor (Secure Boot, phase 8) : `scripts/build-firmware.sh`. Facultatif.
     pub ferrovisor_firmware: Option<fv_secureboot::FerrovisorFirmware>,
 }
@@ -37,6 +40,8 @@ pub struct ResolvedTools {
     pub firmware_vars: PathBuf,
     /// QEMU 3D s'il est installé (jamais exigé).
     pub qemu_3d: Option<PathBuf>,
+    /// QEMU avec usbredir s'il est construit (jamais exigé).
+    pub qemu_usb: Option<PathBuf>,
     /// Firmware Ferrovisor s'il est construit (jamais exigé).
     pub ferrovisor_firmware: Option<fv_secureboot::FerrovisorFirmware>,
 }
@@ -64,6 +69,28 @@ impl ResolvedTools {
         }
     }
 
+    /// QEMU d'une VM : celui avec usbredir si la VM capture des appareils USB (`usb.redir`, erreur
+    /// claire s'il n'est pas construit), sinon celui de la carte graphique.
+    pub fn qemu_for_vm(
+        &self,
+        gpu: fv_config::GpuMode,
+        usb_redir: bool,
+    ) -> Result<&Path, BackendError> {
+        if !usb_redir {
+            return self.qemu_for(gpu);
+        }
+        self.qemu_usb.as_deref().ok_or_else(|| {
+            BackendError::MissingTools(
+                "QEMU avec usbredir introuvable : cette VM capture des appareils USB \
+                 (fvctl usb <vm> redir on). Construisez-le avec \
+                 FV_3D_PREFIX=~/.ferrovisor/qemu-3d-usb FV_3D_SEED=~/.ferrovisor/qemu-3d-next \
+                 scripts/build-qemu-3d-d3d.sh usbredir qemu launcher, ou indiquez son lanceur avec \
+                 FV_QEMU_USB ; sinon : fvctl usb <vm> redir off."
+                    .into(),
+            )
+        })
+    }
+
     /// QEMU à lancer pour la carte graphique choisie : le QEMU 3D pour `virgl` (erreur claire
     /// s'il n'est pas installé), le QEMU habituel sinon.
     pub fn qemu_for(&self, gpu: fv_config::GpuMode) -> Result<&Path, BackendError> {
@@ -88,6 +115,8 @@ const QEMU_3D_HOME_PATHS: [&str; 2] = [
     ".ferrovisor/qemu-3d-next/bin/qemu-system-aarch64-d3d",
     "Library/Application Support/Ferrovisor/qemu-3d-next/bin/qemu-system-aarch64-d3d",
 ];
+/// Emplacement habituel du QEMU avec usbredir (phase 9b), relatif au dossier personnel.
+const QEMU_USB_HOME_PATH: &str = ".ferrovisor/qemu-3d-usb/bin/qemu-system-aarch64-d3d";
 /// Emplacement dans l'app (`Contents/Resources`), relatif au dossier de l'exécutable.
 const QEMU_3D_BUNDLE_PATH: &str = "../Resources/qemu-3d/bin/qemu-system-aarch64-d3d";
 
@@ -131,6 +160,11 @@ impl Tools {
                 Some(exe.join(QEMU_3D_BUNDLE_PATH)).filter(|p| is_executable(p))
             });
 
+        let qemu_usb = non_empty("FV_QEMU_USB").or_else(|| {
+            let home = non_empty("HOME")?;
+            Some(home.join(QEMU_USB_HOME_PATH)).filter(|p| is_executable(p))
+        });
+
         let mut fw_dirs: Vec<PathBuf> = Vec::new();
         if let Some(d) = non_empty("FV_FIRMWARE_DIR") {
             fw_dirs.push(d);
@@ -153,6 +187,7 @@ impl Tools {
             firmware_code: find_fw(FIRMWARE_CODE),
             firmware_vars: find_fw(FIRMWARE_VARS),
             qemu_3d,
+            qemu_usb,
             ferrovisor_firmware: fv_secureboot::FerrovisorFirmware::discover(),
         }
     }
@@ -172,6 +207,7 @@ impl Tools {
         let firmware_code = need(self.firmware_code, FIRMWARE_CODE);
         let firmware_vars = need(self.firmware_vars, FIRMWARE_VARS);
         let qemu_3d = self.qemu_3d;
+        let qemu_usb = self.qemu_usb;
         match (qemu, qemu_img, swtpm, firmware_code, firmware_vars) {
             (Some(qemu), Some(qemu_img), Some(swtpm), Some(firmware_code), Some(firmware_vars)) => {
                 Ok(ResolvedTools {
@@ -181,6 +217,7 @@ impl Tools {
                     firmware_code,
                     firmware_vars,
                     qemu_3d,
+                    qemu_usb,
                     ferrovisor_firmware: self.ferrovisor_firmware,
                 })
             }
@@ -216,7 +253,18 @@ pub struct DoctorCheck {
 
 /// Diagnostic de l'environnement.
 pub fn doctor() -> Vec<DoctorCheck> {
-    doctor_for(&Tools::discover())
+    let mut checks = doctor_for(&Tools::discover());
+    // Assistant USB privilégié (phase 9b) : facultatif, jamais bloquant.
+    let state = fv_usb_proto::client::probe();
+    checks.push(DoctorCheck {
+        name: "assistant USB root (facultatif)".into(),
+        ok: true,
+        path: state
+            .is_ready()
+            .then(|| PathBuf::from(fv_usb_proto::BINARY_PATH)),
+        hint: Some(state.describe()),
+    });
+    checks
 }
 
 fn doctor_for(t: &Tools) -> Vec<DoctorCheck> {
@@ -252,6 +300,17 @@ fn doctor_for(t: &Tools) -> Vec<DoctorCheck> {
             &t.firmware_vars,
             "gabarit de variables UEFI introuvable : brew install qemu (ou définir FV_FIRMWARE_DIR)",
         ),
+        DoctorCheck {
+            name: "QEMU usbredir (USB capturé, facultatif)".into(),
+            ok: true,
+            path: t.qemu_usb.clone(),
+            hint: t.qemu_usb.is_none().then(|| {
+                "non construit : FV_3D_PREFIX=~/.ferrovisor/qemu-3d-usb FV_3D_SEED=~/.ferrovisor/qemu-3d-next \
+                 scripts/build-qemu-3d-d3d.sh usbredir qemu launcher (nécessaire pour capturer des appareils \
+                 avec pilote macOS)"
+                    .into()
+            }),
+        },
         DoctorCheck {
             name: "firmware Ferrovisor (Secure Boot, facultatif)".into(),
             // facultatif : seul Secure Boot l'exige ; ne fait pas échouer le diagnostic
@@ -319,6 +378,40 @@ mod tests {
     }
 
     #[test]
+    fn qemu_usbredir_decouvert_et_exige() {
+        let d = tempfile::tempdir().unwrap();
+        let q = d.path().join(QEMU_USB_HOME_PATH);
+        touch_exec(&q);
+        let home: OsString = d.path().into();
+        let env = |k: &str| (k == "HOME").then(|| home.clone());
+        assert_eq!(Tools::discover_with(&env).qemu_usb, Some(q.clone()));
+        let none: OsString = d.path().join("vide").into();
+        let env = |k: &str| (k == "HOME").then(|| none.clone());
+        assert_eq!(Tools::discover_with(&env).qemu_usb, None);
+
+        let tools = ResolvedTools {
+            qemu: "/q".into(),
+            qemu_img: "/i".into(),
+            swtpm: "/s".into(),
+            firmware_code: "/c".into(),
+            firmware_vars: "/v".into(),
+            qemu_3d: None,
+            qemu_usb: Some("/qu".into()),
+            ferrovisor_firmware: None,
+        };
+        let virtio = fv_config::GpuMode::Virtio;
+        // sans USB capturé : le QEMU habituel ; avec : celui d'usbredir
+        assert_eq!(tools.qemu_for_vm(virtio, false).unwrap(), Path::new("/q"));
+        assert_eq!(tools.qemu_for_vm(virtio, true).unwrap(), Path::new("/qu"));
+        let sans = ResolvedTools {
+            qemu_usb: None,
+            ..tools
+        };
+        let e = sans.qemu_for_vm(virtio, true).unwrap_err().to_string();
+        assert!(e.contains("usbredir") && e.contains("redir off"), "{e}");
+    }
+
+    #[test]
     fn recherche_dans_path() {
         let d = tempfile::tempdir().unwrap();
         touch_exec(&d.path().join("swtpm"));
@@ -331,10 +424,10 @@ mod tests {
     #[test]
     fn doctor_signale_les_manques() {
         let checks = doctor_for(&Tools::default());
-        assert_eq!(checks.len(), 6);
+        assert_eq!(checks.len(), 7);
         assert!(checks
             .iter()
-            .filter(|c| c.name != "firmware Ferrovisor (Secure Boot, facultatif)")
+            .filter(|c| !c.name.contains("facultatif"))
             .all(|c| !c.ok && c.hint.is_some()));
         let err = Tools::default().resolve().unwrap_err().to_string();
         assert!(err.contains("swtpm"));
