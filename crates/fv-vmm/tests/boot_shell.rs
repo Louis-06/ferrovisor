@@ -193,15 +193,16 @@ impl Machine {
         let mark = self.len();
         let t_bds = self.wait_for("Press any key to enter the Boot Manager Menu", mark);
         self.send(b"\r");
-        self.wait_for("ESC to exit", mark);
-        std::thread::sleep(Duration::from_millis(300));
-        // Flèches bas : « EFI Internal Shell » suit « EFI Firmware Setup », et un éventuel
-        // « UEFI Non-Block Boot Device » (système de fichiers d'un disque sans chargeur).
-        let downs = if self.text_from(mark).contains("Non-Block Boot Device") {
-            2
-        } else {
-            1
-        };
+        self.wait_for("EFI Internal Shell", mark);
+        std::thread::sleep(Duration::from_millis(500));
+        // Flèches bas : les options de disque (« UEFI Non-Block Boot Device », contrôleur NVMe)
+        // précèdent « EFI Internal Shell » dans le menu.
+        let menu = self.text_from(mark);
+        let menu = menu.rsplit("Boot Manager Menu").next().unwrap_or("");
+        let before = menu.split("EFI Internal Shell").next().unwrap_or("");
+        let downs = 1
+            + before.matches("Non-Block Boot Device").count()
+            + before.matches("NVMe Controller").count();
         for _ in 0..downs {
             self.send(b"\x1b[B");
             std::thread::sleep(Duration::from_millis(300));
@@ -429,4 +430,166 @@ fn disque_virtio_blk_visible_dans_le_shell() {
         img.windows(utf16.len()).any(|w| w == utf16.as_slice()),
         "l'écriture n'a pas atteint l'image disque"
     );
+}
+
+/// Construit une image ISO 9660 minimale avec une entrée El Torito sans émulation qui pointe sur
+/// `boot` (image FAT), comme un support d'installation UEFI.
+fn iso_el_torito(boot: &[u8]) -> Vec<u8> {
+    const SEC: usize = 2048;
+    const BOOT_LBA: usize = 24;
+    let total = BOOT_LBA + boot.len().div_ceil(SEC);
+    let both32 = |v: u32| [v.to_le_bytes(), v.to_be_bytes()].concat();
+    let both16 = |v: u16| [v.to_le_bytes(), v.to_be_bytes()].concat();
+    let dirrec = |lba: u32, ident: u8| {
+        let mut r = vec![34u8, 0];
+        r.extend(both32(lba));
+        r.extend(both32(SEC as u32));
+        r.extend([126, 1, 1, 0, 0, 0, 0, 2, 0, 0]);
+        r.extend(both16(1));
+        r.extend([1, ident]);
+        r
+    };
+    let mut d = vec![0u8; total * SEC];
+    let pvd = &mut d[16 * SEC..17 * SEC];
+    pvd[0] = 1;
+    pvd[1..6].copy_from_slice(b"CD001");
+    pvd[6] = 1;
+    pvd[8..72].fill(b' ');
+    pvd[40..49].copy_from_slice(b"FVTESTISO");
+    pvd[80..88].copy_from_slice(&both32(total as u32));
+    pvd[120..124].copy_from_slice(&both16(1));
+    pvd[124..128].copy_from_slice(&both16(1));
+    pvd[128..132].copy_from_slice(&both16(SEC as u16));
+    pvd[132..140].copy_from_slice(&both32(10));
+    pvd[140..144].copy_from_slice(&20u32.to_le_bytes());
+    pvd[148..152].copy_from_slice(&21u32.to_be_bytes());
+    pvd[156..190].copy_from_slice(&dirrec(22, 0));
+    pvd[881] = 1;
+    let br = &mut d[17 * SEC..18 * SEC];
+    br[1..6].copy_from_slice(b"CD001");
+    br[6] = 1;
+    br[7..30].copy_from_slice(b"EL TORITO SPECIFICATION");
+    br[71..75].copy_from_slice(&19u32.to_le_bytes());
+    let t = &mut d[18 * SEC..19 * SEC];
+    t[0] = 255;
+    t[1..6].copy_from_slice(b"CD001");
+    t[6] = 1;
+    let cat = &mut d[19 * SEC..20 * SEC];
+    cat[0] = 1;
+    cat[1] = 0xef; // plate-forme EFI
+    cat[30] = 0x55;
+    cat[31] = 0xaa;
+    let sum: u32 = cat[..32]
+        .chunks(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]) as u32)
+        .sum();
+    cat[28..30].copy_from_slice(&((0x10000 - (sum & 0xffff)) as u16).to_le_bytes());
+    cat[32] = 0x88; // amorçable, sans émulation
+    cat[38..40].copy_from_slice(&1u16.to_le_bytes());
+    cat[40..44].copy_from_slice(&(BOOT_LBA as u32).to_le_bytes());
+    d[22 * SEC..22 * SEC + 34].copy_from_slice(&dirrec(22, 0));
+    d[22 * SEC + 34..22 * SEC + 68].copy_from_slice(&dirrec(22, 1));
+    d[BOOT_LBA * SEC..BOOT_LBA * SEC + boot.len()].copy_from_slice(boot);
+    d
+}
+
+#[test]
+fn disque_nvme_lecture_ecriture_et_tables_acpi() {
+    let Some(fw) = prerequisites() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let disk = dir.path().join("disk.img");
+    std::fs::write(&disk, fat16_image("HELLO.TXT", b"bonjour depuis nvme\r\n")).unwrap();
+    let shot = dir.path().join("ecran.png");
+    let acpi = dir.path().join("acpi");
+    let mut m = Machine::start(
+        dir.path(),
+        &fw,
+        &[
+            "--nvme",
+            disk.to_str().unwrap(),
+            "--screenshot",
+            shot.to_str().unwrap(),
+            "--dump-acpi",
+            acpi.to_str().unwrap(),
+        ],
+    );
+    m.boot_to_shell();
+    let mark = m.len();
+    m.send(b"map -r\r");
+    m.wait_for("Shell>", mark);
+    let map = m.text_from(mark);
+    assert!(map.contains("NVMe"), "contrôleur NVMe absent : {map}");
+    let mark = m.len();
+    m.send(b"fs0:\r");
+    m.wait_for("FS0:\\>", mark);
+    let mark = m.len();
+    m.send(b"type hello.txt\r");
+    m.wait_for("FS0:\\>", mark);
+    assert!(m.text_from(mark).contains("bonjour depuis nvme"));
+    let mark = m.len();
+    m.send(b"echo ecrit-sur-nvme > nouveau.txt\r");
+    m.wait_for("FS0:\\>", mark);
+    let img = std::fs::read(&disk).unwrap();
+    let utf16: Vec<u8> = "ecrit-sur-nvme"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    assert!(
+        img.windows(utf16.len()).any(|w| w == utf16.as_slice()),
+        "l'écriture n'a pas atteint l'image NVMe"
+    );
+    // Arrêt propre (PSCI SYSTEM_OFF) : fv-vmm écrit alors la capture finale et les tables ACPI.
+    m.send(b"reset -s\r");
+    let t0 = Instant::now();
+    while m.child.try_wait().unwrap().is_none() {
+        assert!(t0.elapsed() < Duration::from_secs(30), "pas d'arrêt");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let png = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&shot).unwrap()));
+    let mut reader = png.read_info().expect("PNG valide");
+    let mut buf = vec![0u8; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut buf).unwrap();
+    assert!(info.width >= 640 && info.height >= 480);
+    assert!(buf.iter().any(|&b| b != 0), "capture entièrement noire");
+    // Tables ACPI réellement installées par EDK2 depuis `etc/table-loader`.
+    for sig in [
+        "FACP", "APIC", "GTDT", "MCFG", "SPCR", "DBG2", "PPTT", "DSDT",
+    ] {
+        let t = std::fs::read(acpi.join(format!("{sig}.dat")))
+            .unwrap_or_else(|_| panic!("table {sig} non installée par le firmware"));
+        assert_eq!(&t[..4], sig.as_bytes());
+        assert_eq!(t.iter().fold(0u8, |a, b| a.wrapping_add(*b)), 0, "{sig}");
+    }
+}
+
+#[test]
+fn iso_el_torito_en_nvme_lecture_seule() {
+    let Some(fw) = prerequisites() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let iso = dir.path().join("test.iso");
+    std::fs::write(
+        &iso,
+        iso_el_torito(&fat16_image("HELLO.TXT", b"bonjour depuis l'iso\r\n")),
+    )
+    .unwrap();
+    let avant = std::fs::read(&iso).unwrap();
+    let mut m = Machine::start(dir.path(), &fw, &["--iso", iso.to_str().unwrap()]);
+    m.boot_to_shell();
+    let mark = m.len();
+    m.send(b"map -r\r");
+    m.wait_for("Shell>", mark);
+    let map = m.text_from(mark);
+    assert!(
+        map.contains("CDROM"),
+        "support El Torito non reconnu : {map}"
+    );
+    let mark = m.len();
+    m.send(b"fs0:\r");
+    m.wait_for("FS0:\\>", mark);
+    let mark = m.len();
+    m.send(b"type hello.txt\r");
+    m.wait_for("FS0:\\>", mark);
+    assert!(m.text_from(mark).contains("bonjour depuis l'iso"));
+    drop(m);
+    assert_eq!(avant, std::fs::read(&iso).unwrap(), "l'ISO a été modifiée");
 }

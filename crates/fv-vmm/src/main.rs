@@ -10,7 +10,7 @@ mod app {
     use std::time::Duration;
 
     use fv_vmm::serial::Console;
-    use fv_vmm::vm::{Vm, VmExit, VmSpec};
+    use fv_vmm::vm::{NvmeSpec, Vm, VmExit, VmSpec};
 
     const USAGE: &str = "\
 Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
@@ -24,6 +24,14 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
   --pid-file FICHIER    écrit le pid au démarrage
   --disk CHEMIN         disque virtio-blk (image brute) ; --disk-ro en lecture seule
   --disk-ro             ouvre le disque en lecture seule
+  --nvme CHEMIN         disque NVMe (image brute, blocs de 512 octets), répétable
+  --nvme-ro CHEMIN      idem en lecture seule
+  --iso CHEMIN          image ISO sur un NVMe en lecture seule, blocs de 2048 octets (support
+                        d'installation, vu comme un CD par le firmware et par Windows)
+  --no-acpi             ne fournit pas les tables ACPI (le firmware expose alors le device tree)
+  --screenshot FICHIER  capture PNG de l'écran (ramfb) à la sortie, sur SIGUSR1 et périodiquement
+  --screenshot-every S  intervalle des captures périodiques (secondes)
+  --dump-acpi DOSSIER   écrit à la sortie les tables ACPI installées par le firmware (diagnostic)
   --bootargs TEXTE      ligne de commande noyau (/chosen/bootargs)
   --trace               trace des sorties inattendues sur stderr
   --timeout SECONDES    arrête la machine après ce délai
@@ -39,6 +47,11 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
         pid_file: Option<PathBuf>,
         disk: Option<PathBuf>,
         disk_ro: bool,
+        nvme: Vec<NvmeSpec>,
+        no_acpi: bool,
+        screenshot: Option<PathBuf>,
+        screenshot_every: Option<u64>,
+        dump_acpi: Option<PathBuf>,
         bootargs: Option<String>,
         trace: bool,
         timeout: Option<u64>,
@@ -56,6 +69,11 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             pid_file: None,
             disk: None,
             disk_ro: false,
+            nvme: Vec::new(),
+            no_acpi: false,
+            screenshot: None,
+            screenshot_every: None,
+            dump_acpi: None,
             bootargs: None,
             trace: false,
             timeout: None,
@@ -80,6 +98,29 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
                 "--pid-file" => a.pid_file = Some(val("--pid-file")?.into()),
                 "--disk" => a.disk = Some(val("--disk")?.into()),
                 "--disk-ro" => a.disk_ro = true,
+                "--nvme" | "--nvme-ro" => {
+                    let path: PathBuf = val(&k)?.into();
+                    a.nvme.push(NvmeSpec {
+                        path,
+                        readonly: k == "--nvme-ro",
+                        block_size: 512,
+                    });
+                }
+                "--iso" => a.nvme.push(NvmeSpec {
+                    path: val("--iso")?.into(),
+                    readonly: true,
+                    block_size: 2048,
+                }),
+                "--no-acpi" => a.no_acpi = true,
+                "--screenshot" => a.screenshot = Some(val("--screenshot")?.into()),
+                "--screenshot-every" => {
+                    a.screenshot_every = Some(
+                        val("--screenshot-every")?
+                            .parse()
+                            .map_err(|_| "--screenshot-every : nombre attendu")?,
+                    )
+                }
+                "--dump-acpi" => a.dump_acpi = Some(val("--dump-acpi")?.into()),
                 "--bootargs" => a.bootargs = Some(val("--bootargs")?),
                 "--trace" => a.trace = true,
                 "--timeout" => {
@@ -106,9 +147,14 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
     }
 
     static TERM: AtomicBool = AtomicBool::new(false);
+    static SNAP: AtomicBool = AtomicBool::new(false);
 
     extern "C" fn on_signal(_: libc::c_int) {
         TERM.store(true, Ordering::SeqCst);
+    }
+
+    extern "C" fn on_usr1(_: libc::c_int) {
+        SNAP.store(true, Ordering::SeqCst);
     }
 
     pub fn main() -> ExitCode {
@@ -160,6 +206,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
         unsafe {
             libc::signal(libc::SIGTERM, on_signal as *const () as libc::sighandler_t);
             libc::signal(libc::SIGINT, on_signal as *const () as libc::sighandler_t);
+            libc::signal(libc::SIGUSR1, on_usr1 as *const () as libc::sighandler_t);
         }
 
         let spec = VmSpec {
@@ -170,6 +217,8 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             console: console.clone(),
             bootargs: args.bootargs.clone(),
             disk: args.disk.clone().map(|d| (d, args.disk_ro)),
+            nvme: args.nvme.clone(),
+            acpi: !args.no_acpi,
             trace: args.trace,
         };
         let code = loop {
@@ -182,18 +231,39 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             };
             // Veilleur : signaux et délai.
             let stop = vm.stop_handle();
+            let final_handle = stop.clone();
             let done = Arc::new(AtomicBool::new(false));
             let d = done.clone();
             let timeout = args.timeout;
             let trace = args.trace;
+            let shot = args.screenshot.clone();
+            let every = args.screenshot_every;
             let watcher = std::thread::spawn(move || {
                 let start = std::time::Instant::now();
+                let mut last_shot = start;
+                let take = |why: &str| {
+                    if let Some(p) = &shot {
+                        if let Err(e) = stop.screenshot(p) {
+                            if trace {
+                                eprintln!("fv-vmm : capture ({why}) : {e}");
+                            }
+                        }
+                    }
+                };
                 while !d.load(Ordering::SeqCst) {
                     if TERM.load(Ordering::SeqCst)
                         || timeout.is_some_and(|t| start.elapsed() >= Duration::from_secs(t))
                     {
+                        take("arrêt");
                         stop.power_off();
                         return;
+                    }
+                    if SNAP.swap(false, Ordering::SeqCst) {
+                        take("SIGUSR1");
+                    }
+                    if every.is_some_and(|s| last_shot.elapsed() >= Duration::from_secs(s)) {
+                        last_shot = std::time::Instant::now();
+                        take("périodique");
                     }
                     std::thread::sleep(Duration::from_millis(50));
                     if trace && start.elapsed().as_millis() % 2000 < 60 {
@@ -204,6 +274,22 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             let exit = vm.run();
             done.store(true, Ordering::SeqCst);
             let _ = watcher.join();
+            // Dernière capture et tables ACPI : la RAM invité reste lisible après l'arrêt.
+            if let Some(p) = &args.screenshot {
+                if final_handle.screenshot(p).is_err() && args.trace {
+                    eprintln!("fv-vmm : pas d'écran à capturer");
+                }
+            }
+            if let Some(dir) = &args.dump_acpi {
+                match final_handle.dump_acpi(dir) {
+                    Ok(n) => eprintln!(
+                        "fv-vmm : {} tables ACPI écrites dans {}",
+                        n.len(),
+                        dir.display()
+                    ),
+                    Err(e) => eprintln!("fv-vmm : tables ACPI : {e}"),
+                }
+            }
             match exit {
                 VmExit::Reset => {
                     if TERM.load(Ordering::SeqCst) {

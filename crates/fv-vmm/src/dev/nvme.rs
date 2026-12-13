@@ -1,0 +1,1483 @@
+//! Contrôleur NVMe (spécification 1.3) sur PCI : un espace de noms, files d'administration et
+//! d'E/S, Identify, Read/Write/Flush, MSI-X ou INTx, E/S dans un thread dédié.
+//!
+//! Pourquoi NVMe : EDK2 (`NvmExpressDxe`) et Windows (`stornvme`, présent dans l'installation)
+//! le gèrent sans pilote supplémentaire, contrairement à virtio. L'espace de noms peut avoir des
+//! blocs de 512 octets (disque) ou de 2048 octets en lecture seule (image ISO : c'est la taille
+//! de secteur d'un CD, nécessaire pour que le pilote UDF de Windows monte le volume).
+//!
+//! Répartition des rôles : les accès MMIO (registres, sonnettes) sont traités dans le thread du
+//! vCPU en quelques instructions et réveillent le thread d'E/S ; celui-ci retire les commandes des
+//! files de soumission, exécute les lectures/écritures sur le fichier hôte, puis publie les
+//! complétions et lève l'interruption. Les commandes d'administration (rares) sont exécutées sous
+//! le verrou d'état.
+
+use std::fs::File;
+use std::os::unix::fs::FileExt;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
+
+use crate::bus::IrqLine;
+use crate::mem::GuestMemory;
+use crate::msi::{msix_capability, MsiSink, MsiX, MSIX_ENABLE, MSIX_FUNCTION_MASK};
+use crate::pci::{ConfigSpace, PciDevice};
+
+const PAGE: u64 = 4096;
+/// Nombre maximal de paires de files d'E/S et d'entrées par file.
+const MAX_IO_QUEUES: usize = 64;
+const MQES: u16 = 0x7ff;
+/// MDTS = 5 : transfert maximal de 2^5 pages de 4 Kio = 128 Kio.
+const MDTS: u8 = 5;
+const MAX_TRANSFER: usize = (PAGE as usize) << MDTS;
+
+// Mise en page du BAR0 (16 Kio) : registres, sonnettes, table MSI-X, PBA.
+const BAR0_SIZE: u64 = 0x4000;
+const DOORBELL_OFF: u64 = 0x1000;
+const DOORBELL_END: u64 = DOORBELL_OFF + (MAX_IO_QUEUES as u64 + 1) * 8;
+const MSIX_TABLE_OFF: u64 = 0x2000;
+const MSIX_PBA_OFF: u64 = 0x3000;
+pub const MSIX_VECTORS: usize = 16;
+
+// Registres.
+const REG_CAP: u64 = 0x00;
+const REG_VS: u64 = 0x08;
+const REG_INTMS: u64 = 0x0c;
+const REG_INTMC: u64 = 0x10;
+const REG_CC: u64 = 0x14;
+const REG_CSTS: u64 = 0x1c;
+const REG_NSSR: u64 = 0x20;
+const REG_AQA: u64 = 0x24;
+const REG_ASQ: u64 = 0x28;
+const REG_ACQ: u64 = 0x30;
+
+const CC_EN: u32 = 1;
+const CSTS_RDY: u32 = 1;
+const CSTS_SHST_COMPLETE: u32 = 2 << 2;
+
+/// CAP : MQES, CQR (files contiguës), TO = 20 x 500 ms, DSTRD = 0, CSS = NVM, MPSMIN = MPSMAX = 4 Kio.
+const CAP: u64 = MQES as u64 | 1 << 16 | 20 << 24 | 1 << 37;
+/// Version 1.3.0.
+const VS: u32 = 0x0001_0300;
+
+// Codes de statut (type, code).
+const SC_OK: u16 = 0;
+const SC_INVALID_OPCODE: u16 = 0x01;
+const SC_INVALID_FIELD: u16 = 0x02;
+const SC_DATA_TRANSFER: u16 = 0x04;
+const SC_INVALID_NS: u16 = 0x0b;
+const SC_LBA_RANGE: u16 = 0x80;
+const SC_READ_ONLY: u16 = 0x82;
+const SC_PRP_OFFSET: u16 = 0x13;
+const SCT_CMD_SPECIFIC: u16 = 1;
+const SC_INVALID_QID: u16 = 0x01;
+const SC_INVALID_QSIZE: u16 = 0x02;
+const SC_INVALID_CQ: u16 = 0x00;
+const SC_INVALID_VECTOR: u16 = 0x08;
+const SC_Q_EXISTS: u16 = 0x0a; // "invalid queue deletion" réutilisé pour la création en double
+
+fn status(sct: u16, sc: u16) -> u16 {
+    // DNR (bit 14 du champ de statut) : inutile de réessayer.
+    sc | sct << 8 | if sc != 0 || sct != 0 { 1 << 14 } else { 0 }
+}
+
+/// Un espace de noms : un fichier hôte et la taille de bloc présentée à l'invité.
+pub struct Namespace {
+    file: File,
+    pub readonly: bool,
+    pub block_size: u32,
+    pub blocks: u64,
+}
+
+impl Namespace {
+    /// `block_size` : 512, 2048 ou 4096.
+    pub fn new(file: File, readonly: bool, block_size: u32) -> std::io::Result<Self> {
+        assert!(matches!(block_size, 512 | 2048 | 4096));
+        let len = file.metadata()?.len();
+        Ok(Self {
+            file,
+            readonly,
+            block_size,
+            blocks: len / u64::from(block_size),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Sq {
+    base: u64,
+    size: u16,
+    cqid: u16,
+    head: u16,
+    tail: u16,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Cq {
+    base: u64,
+    size: u16,
+    head: u16,
+    tail: u16,
+    phase: bool,
+    vector: u16,
+    ien: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Command {
+    opcode: u8,
+    cid: u16,
+    nsid: u32,
+    prp1: u64,
+    prp2: u64,
+    cdw10: u32,
+    cdw11: u32,
+    cdw12: u32,
+}
+
+impl Command {
+    fn parse(raw: &[u8; 64]) -> Self {
+        let d = |o: usize| u32::from_le_bytes(raw[o..o + 4].try_into().unwrap());
+        let q = |o: usize| u64::from_le_bytes(raw[o..o + 8].try_into().unwrap());
+        Self {
+            opcode: raw[0],
+            cid: u16::from_le_bytes([raw[2], raw[3]]),
+            nsid: d(4),
+            prp1: q(24),
+            prp2: q(32),
+            cdw10: d(40),
+            cdw11: d(44),
+            cdw12: d(48),
+        }
+    }
+}
+
+/// Registres et files (protégés par un verrou).
+struct Ctrl {
+    cc: u32,
+    csts: u32,
+    intms: u32,
+    aqa: u32,
+    asq: u64,
+    acq: u64,
+    sqs: Vec<Option<Sq>>,
+    cqs: Vec<Option<Cq>>,
+    /// Nombre de files d'E/S accordées par Set Features (0 = pas encore négocié).
+    queues_granted: u16,
+    /// Dernière valeur écrite pour la coalescence d'interruptions (renvoyée telle quelle).
+    coalescing: u32,
+}
+
+impl Ctrl {
+    fn new() -> Self {
+        Self {
+            cc: 0,
+            csts: 0,
+            intms: 0,
+            aqa: 0,
+            asq: 0,
+            acq: 0,
+            sqs: vec![None; MAX_IO_QUEUES + 1],
+            cqs: vec![None; MAX_IO_QUEUES + 1],
+            queues_granted: 0,
+            coalescing: 0,
+        }
+    }
+
+    fn enabled(&self) -> bool {
+        self.cc & CC_EN != 0
+    }
+
+    fn reset_queues(&mut self) {
+        self.sqs.iter_mut().for_each(|q| *q = None);
+        self.cqs.iter_mut().for_each(|q| *q = None);
+        self.queues_granted = 0;
+        self.coalescing = 0;
+    }
+}
+
+struct Inner {
+    mem: Arc<GuestMemory>,
+    ns: Namespace,
+    ctrl: Mutex<Ctrl>,
+    wake: Condvar,
+    stop: AtomicBool,
+    irq: Arc<dyn IrqLine>,
+    msix: Mutex<MsiX>,
+    serial: String,
+}
+
+/// Contrôleur NVMe PCI.
+pub struct Nvme {
+    cfg: ConfigSpace,
+    inner: Arc<Inner>,
+    worker: Option<JoinHandle<()>>,
+    msix_cap: usize,
+}
+
+impl Nvme {
+    /// Crée le contrôleur et démarre son thread d'E/S. `serial` : numéro de série présenté.
+    pub fn new(
+        ns: Namespace,
+        mem: Arc<GuestMemory>,
+        irq: Arc<dyn IrqLine>,
+        msi: Arc<dyn MsiSink>,
+        serial: &str,
+    ) -> Self {
+        Self::build(ns, mem, irq, msi, serial, true)
+    }
+
+    /// Variante sans thread : les tests appellent [`Nvme::process_pending`] eux-mêmes.
+    pub fn without_worker(
+        ns: Namespace,
+        mem: Arc<GuestMemory>,
+        irq: Arc<dyn IrqLine>,
+        msi: Arc<dyn MsiSink>,
+    ) -> Self {
+        Self::build(ns, mem, irq, msi, "FVTEST0001", false)
+    }
+
+    fn build(
+        ns: Namespace,
+        mem: Arc<GuestMemory>,
+        irq: Arc<dyn IrqLine>,
+        msi: Arc<dyn MsiSink>,
+        serial: &str,
+        spawn: bool,
+    ) -> Self {
+        // 1b36:0010 est l'identifiant « NVMe » de QEMU (pilotes génériques de toute façon).
+        let mut cfg = ConfigSpace::new(0x1b36, 0x0010, 0x01_0802, 2, (0x1af4, 0x1100));
+        cfg.add_mem_bar(0, BAR0_SIZE, true, false);
+        let msix_cap = cfg.add_capability(&msix_capability(
+            MSIX_VECTORS,
+            0,
+            MSIX_TABLE_OFF as u32,
+            MSIX_PBA_OFF as u32,
+        ));
+        // Octet haut du contrôle de message : bit 7 = activation, bit 6 = masque de fonction.
+        cfg.add_writable(msix_cap + 3, 0xc0);
+        let inner = Arc::new(Inner {
+            mem,
+            ns,
+            ctrl: Mutex::new(Ctrl::new()),
+            wake: Condvar::new(),
+            stop: AtomicBool::new(false),
+            irq,
+            msix: Mutex::new(MsiX::new(MSIX_VECTORS, msi)),
+            serial: serial.to_string(),
+        });
+        let worker = spawn.then(|| {
+            let w = inner.clone();
+            std::thread::Builder::new()
+                .name("nvme-io".into())
+                .spawn(move || worker_main(&w))
+                .expect("thread d'E/S NVMe")
+        });
+        Self {
+            cfg,
+            inner,
+            worker,
+            msix_cap,
+        }
+    }
+
+    /// Traite toutes les commandes en attente (appelé par le thread d'E/S ; direct dans les tests).
+    pub fn process_pending(&self) {
+        self.inner.process_pending();
+    }
+
+    /// Registre de 32 bits à `off` (multiple de 4).
+    fn reg32(c: &Ctrl, off: u64) -> u32 {
+        match off {
+            REG_CAP => CAP as u32,
+            0x04 => (CAP >> 32) as u32,
+            REG_VS => VS,
+            REG_INTMS | REG_INTMC => c.intms,
+            REG_CC => c.cc,
+            REG_CSTS => c.csts,
+            REG_AQA => c.aqa,
+            REG_ASQ => c.asq as u32,
+            0x2c => (c.asq >> 32) as u32,
+            REG_ACQ => c.acq as u32,
+            0x34 => (c.acq >> 32) as u32,
+            _ => 0,
+        }
+    }
+
+    fn reg_read(&self, off: u64, size: usize) -> u64 {
+        let c = self.inner.ctrl.lock().unwrap();
+        let base = off & !3;
+        let v = u64::from(Self::reg32(&c, base)) | u64::from(Self::reg32(&c, base + 4)) << 32;
+        let shifted = v >> (8 * (off & 3));
+        if size >= 8 {
+            shifted
+        } else {
+            shifted & ((1u64 << (size * 8)) - 1)
+        }
+    }
+
+    fn reg_write(&self, off: u64, size: usize, val: u64) {
+        let inner = &self.inner;
+        let mut c = inner.ctrl.lock().unwrap();
+        let v32 = val as u32;
+        // Les écritures de 8 octets sur ASQ/ACQ sont décomposées en deux mots.
+        let mut refresh = true;
+        match (off, size) {
+            (REG_INTMS, _) => c.intms |= v32,
+            (REG_INTMC, _) => c.intms &= !v32,
+            (REG_CC, _) => {
+                let was = c.enabled();
+                c.cc = v32 & 0x00ff_fff1;
+                let now = c.enabled();
+                if !was && now {
+                    inner.enable(&mut c);
+                } else if was && !now {
+                    inner.disable(&mut c);
+                }
+                // Arrêt normal demandé : les E/S sont terminées de façon synchrone, on l'annonce.
+                if now && (v32 >> 14) & 3 != 0 {
+                    c.csts |= CSTS_SHST_COMPLETE;
+                } else {
+                    c.csts &= !CSTS_SHST_COMPLETE;
+                }
+            }
+            (REG_NSSR, _) => {} // pas de sous-système réinitialisable (CAP.NSSRS = 0)
+            (REG_AQA, _) if !c.enabled() => c.aqa = v32,
+            (REG_ASQ, 8) if !c.enabled() => c.asq = val & !0xfff,
+            (REG_ASQ, _) if !c.enabled() => {
+                c.asq = c.asq & !0xffff_ffff | u64::from(v32 & !0xfff);
+            }
+            (0x2c, _) if !c.enabled() => c.asq = c.asq & 0xffff_ffff | u64::from(v32) << 32,
+            (REG_ACQ, 8) if !c.enabled() => c.acq = val & !0xfff,
+            (REG_ACQ, _) if !c.enabled() => {
+                c.acq = c.acq & !0xffff_ffff | u64::from(v32 & !0xfff);
+            }
+            (0x34, _) if !c.enabled() => c.acq = c.acq & 0xffff_ffff | u64::from(v32) << 32,
+            (o, _) if (DOORBELL_OFF..DOORBELL_END).contains(&o) => {
+                let idx = ((o - DOORBELL_OFF) / 4) as usize;
+                let (qid, is_cq) = (idx / 2, idx % 2 == 1);
+                let value = (v32 & 0xffff) as u16;
+                if is_cq {
+                    if let Some(Some(q)) = c.cqs.get_mut(qid) {
+                        if value < q.size {
+                            q.head = value;
+                        }
+                    }
+                } else if let Some(Some(q)) = c.sqs.get_mut(qid) {
+                    if value < q.size {
+                        q.tail = value;
+                    }
+                }
+            }
+            _ => refresh = false,
+        }
+        drop(c);
+        if refresh {
+            inner.refresh_intx();
+            inner.wake.notify_all();
+        }
+    }
+}
+
+impl Drop for Nvme {
+    fn drop(&mut self) {
+        self.inner.stop.store(true, Ordering::SeqCst);
+        // Prend le verrou pour ne pas perdre le réveil d'un thread sur le point d'attendre.
+        drop(self.inner.ctrl.lock().unwrap());
+        self.inner.wake.notify_all();
+        if let Some(w) = self.worker.take() {
+            let _ = w.join();
+        }
+        self.inner.irq.set_level(false);
+    }
+}
+
+impl PciDevice for Nvme {
+    fn config(&self) -> &ConfigSpace {
+        &self.cfg
+    }
+    fn config_mut(&mut self) -> &mut ConfigSpace {
+        &mut self.cfg
+    }
+
+    fn config_written(&mut self) {
+        let hi = self.cfg.raw_byte(self.msix_cap + 3);
+        let ctl = u16::from(hi) << 8;
+        let mut m = self.inner.msix.lock().unwrap();
+        let was = m.is_enabled();
+        m.set_control(ctl & (MSIX_ENABLE | MSIX_FUNCTION_MASK));
+        let now = m.is_enabled();
+        drop(m);
+        if was != now {
+            // Bascule MSI-X <-> INTx : recalcule la ligne.
+            self.inner.refresh_intx();
+        }
+    }
+
+    fn bar_read(&mut self, bar: usize, off: u64, size: usize) -> u64 {
+        if bar != 0 {
+            return 0;
+        }
+        match off {
+            o if o < DOORBELL_OFF => self.reg_read(o, size),
+            o if (MSIX_TABLE_OFF..MSIX_TABLE_OFF + 16 * MSIX_VECTORS as u64).contains(&o) => self
+                .inner
+                .msix
+                .lock()
+                .unwrap()
+                .table_read(o - MSIX_TABLE_OFF, size),
+            o if (MSIX_PBA_OFF..MSIX_PBA_OFF + 8).contains(&o) => self
+                .inner
+                .msix
+                .lock()
+                .unwrap()
+                .pba_read(o - MSIX_PBA_OFF, size),
+            _ => 0,
+        }
+    }
+
+    fn bar_write(&mut self, bar: usize, off: u64, size: usize, value: u64) {
+        if bar != 0 {
+            return;
+        }
+        match off {
+            o if o < MSIX_TABLE_OFF => self.reg_write(o, size, value),
+            o if (MSIX_TABLE_OFF..MSIX_TABLE_OFF + 16 * MSIX_VECTORS as u64).contains(&o) => self
+                .inner
+                .msix
+                .lock()
+                .unwrap()
+                .table_write(o - MSIX_TABLE_OFF, size, value),
+            _ => {}
+        }
+    }
+}
+
+fn worker_main(inner: &Arc<Inner>) {
+    loop {
+        {
+            let mut c = inner.ctrl.lock().unwrap();
+            loop {
+                if inner.stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                if inner.has_work(&c) {
+                    break;
+                }
+                c = inner.wake.wait(c).unwrap();
+            }
+        }
+        inner.process_pending();
+    }
+}
+
+impl Inner {
+    fn has_work(&self, c: &Ctrl) -> bool {
+        c.enabled()
+            && c.sqs.iter().flatten().any(|sq| {
+                sq.head != sq.tail
+                    && c.cqs
+                        .get(sq.cqid as usize)
+                        .copied()
+                        .flatten()
+                        .is_some_and(|cq| (cq.tail + 1) % cq.size != cq.head)
+            })
+    }
+
+    fn enable(&self, c: &mut Ctrl) {
+        let asqs = (c.aqa & 0xfff) as u16 + 1;
+        let acqs = ((c.aqa >> 16) & 0xfff) as u16 + 1;
+        if c.asq == 0 || c.acq == 0 || asqs < 2 || acqs < 2 {
+            c.csts |= 1 << 1; // CFS : défaut du contrôleur
+            return;
+        }
+        c.reset_queues();
+        c.sqs[0] = Some(Sq {
+            base: c.asq,
+            size: asqs,
+            cqid: 0,
+            head: 0,
+            tail: 0,
+        });
+        c.cqs[0] = Some(Cq {
+            base: c.acq,
+            size: acqs,
+            head: 0,
+            tail: 0,
+            phase: true,
+            vector: 0,
+            ien: true,
+        });
+        c.csts = CSTS_RDY;
+    }
+
+    fn disable(&self, c: &mut Ctrl) {
+        c.reset_queues();
+        c.csts = 0;
+        c.intms = 0;
+    }
+
+    /// Niveau de la ligne INTx : une file avec interruptions activées a des entrées non lues et
+    /// le vecteur 0 n'est pas masqué. Sans objet quand MSI-X est actif.
+    fn refresh_intx(&self) {
+        let msix_on = self.msix.lock().unwrap().is_enabled();
+        let level = if msix_on {
+            false
+        } else {
+            let c = self.ctrl.lock().unwrap();
+            c.intms & 1 == 0 && c.cqs.iter().flatten().any(|q| q.ien && q.head != q.tail)
+        };
+        self.irq.set_level(level);
+    }
+
+    fn notify(&self, vector: u16) {
+        let sent = self.msix.lock().unwrap().trigger(vector as usize);
+        if !sent {
+            self.refresh_intx();
+        }
+    }
+
+    /// Exécute toutes les commandes prêtes.
+    fn process_pending(&self) {
+        loop {
+            if self.stop.load(Ordering::SeqCst) {
+                return;
+            }
+            // Retire une commande (la file doit pouvoir accueillir sa complétion).
+            let (sqid, cmd, sq_head, cq) = {
+                let mut c = self.ctrl.lock().unwrap();
+                if !c.enabled() {
+                    return;
+                }
+                let mut found = None;
+                for qid in 0..c.sqs.len() {
+                    let Some(sq) = c.sqs[qid] else { continue };
+                    if sq.head == sq.tail {
+                        continue;
+                    }
+                    let Some(cq) = c.cqs.get(sq.cqid as usize).copied().flatten() else {
+                        continue;
+                    };
+                    if (cq.tail + 1) % cq.size == cq.head {
+                        continue; // file de complétion pleine : on attend la sonnette
+                    }
+                    let mut raw = [0u8; 64];
+                    let ok = self.mem.read(sq.base + u64::from(sq.head) * 64, &mut raw);
+                    let new_head = (sq.head + 1) % sq.size;
+                    c.sqs[qid].as_mut().unwrap().head = new_head;
+                    found = Some((
+                        qid as u16,
+                        ok.then(|| Command::parse(&raw)),
+                        new_head,
+                        sq.cqid,
+                    ));
+                    break;
+                }
+                match found {
+                    Some(f) => f,
+                    None => return,
+                }
+            };
+            let Some(cmd) = cmd else {
+                // Entrée illisible : on la complète en erreur de transfert.
+                self.complete(cq, sqid, sq_head, 0, status(0, SC_DATA_TRANSFER), 0);
+                continue;
+            };
+            let (st, result) = if sqid == 0 {
+                let mut c = self.ctrl.lock().unwrap();
+                match self.admin(&mut c, &cmd) {
+                    Some(r) => r,
+                    None => continue,
+                }
+            } else {
+                (self.io(&cmd), 0)
+            };
+            self.complete(cq, sqid, sq_head, cmd.cid, st, result);
+        }
+    }
+
+    /// Publie une entrée de complétion et signale l'interruption.
+    fn complete(&self, cqid: u16, sqid: u16, sq_head: u16, cid: u16, st: u16, result: u32) {
+        let vector = {
+            let mut c = self.ctrl.lock().unwrap();
+            let Some(cq) = c.cqs.get_mut(cqid as usize).and_then(Option::as_mut) else {
+                return;
+            };
+            let mut e = [0u8; 16];
+            e[0..4].copy_from_slice(&result.to_le_bytes());
+            e[8..10].copy_from_slice(&sq_head.to_le_bytes());
+            e[10..12].copy_from_slice(&sqid.to_le_bytes());
+            e[12..14].copy_from_slice(&cid.to_le_bytes());
+            let sw = st << 1 | u16::from(cq.phase);
+            e[14..16].copy_from_slice(&sw.to_le_bytes());
+            self.mem.write(cq.base + u64::from(cq.tail) * 16, &e);
+            cq.tail += 1;
+            if cq.tail == cq.size {
+                cq.tail = 0;
+                cq.phase = !cq.phase;
+            }
+            cq.ien.then_some(cq.vector)
+        };
+        if let Some(v) = vector {
+            self.notify(v);
+        }
+    }
+
+    // ---- Administration -------------------------------------------------------------------
+
+    /// `None` : la commande ne se termine pas (Async Event Request reste en attente).
+    fn admin(&self, c: &mut Ctrl, cmd: &Command) -> Option<(u16, u32)> {
+        Some(match cmd.opcode {
+            0x00 => self.delete_sq(c, cmd),
+            0x01 => self.create_sq(c, cmd),
+            0x02 => self.get_log_page(cmd),
+            0x04 => self.delete_cq(c, cmd),
+            0x05 => self.create_cq(c, cmd),
+            0x06 => self.identify(cmd),
+            0x08 => (SC_OK, 1), // Abort : rien à interrompre (résultat 1 = non abandonnée)
+            0x09 => self.set_features(c, cmd),
+            0x0a => self.get_features(c, cmd),
+            0x0c => return None, // Async Event Request : aucun événement à signaler
+            _ => (status(0, SC_INVALID_OPCODE), 0),
+        })
+    }
+
+    fn create_cq(&self, c: &mut Ctrl, cmd: &Command) -> (u16, u32) {
+        let qid = (cmd.cdw10 & 0xffff) as usize;
+        let qsize = ((cmd.cdw10 >> 16) & 0xffff) + 1;
+        let (pc, ien, iv) = (cmd.cdw11 & 1, cmd.cdw11 >> 1 & 1, (cmd.cdw11 >> 16) as u16);
+        if qid == 0 || qid > MAX_IO_QUEUES {
+            return (status(SCT_CMD_SPECIFIC, SC_INVALID_QID), 0);
+        }
+        if c.cqs[qid].is_some() {
+            return (status(SCT_CMD_SPECIFIC, SC_INVALID_QID), 0);
+        }
+        if !(2..=u32::from(MQES) + 1).contains(&qsize) {
+            return (status(SCT_CMD_SPECIFIC, SC_INVALID_QSIZE), 0);
+        }
+        if pc == 0 || cmd.prp1 & (PAGE - 1) != 0 {
+            return (status(0, SC_INVALID_FIELD), 0);
+        }
+        if usize::from(iv) >= MSIX_VECTORS {
+            return (status(SCT_CMD_SPECIFIC, SC_INVALID_VECTOR), 0);
+        }
+        c.cqs[qid] = Some(Cq {
+            base: cmd.prp1,
+            size: qsize as u16,
+            head: 0,
+            tail: 0,
+            phase: true,
+            vector: iv,
+            ien: ien != 0,
+        });
+        (SC_OK, 0)
+    }
+
+    fn create_sq(&self, c: &mut Ctrl, cmd: &Command) -> (u16, u32) {
+        let qid = (cmd.cdw10 & 0xffff) as usize;
+        let qsize = ((cmd.cdw10 >> 16) & 0xffff) + 1;
+        let (pc, cqid) = (cmd.cdw11 & 1, (cmd.cdw11 >> 16) as usize);
+        if qid == 0 || qid > MAX_IO_QUEUES || c.sqs[qid].is_some() {
+            return (status(SCT_CMD_SPECIFIC, SC_INVALID_QID), 0);
+        }
+        if cqid == 0 || cqid > MAX_IO_QUEUES || c.cqs[cqid].is_none() {
+            return (status(SCT_CMD_SPECIFIC, SC_INVALID_CQ), 0);
+        }
+        if !(2..=u32::from(MQES) + 1).contains(&qsize) {
+            return (status(SCT_CMD_SPECIFIC, SC_INVALID_QSIZE), 0);
+        }
+        if pc == 0 || cmd.prp1 & (PAGE - 1) != 0 {
+            return (status(0, SC_INVALID_FIELD), 0);
+        }
+        c.sqs[qid] = Some(Sq {
+            base: cmd.prp1,
+            size: qsize as u16,
+            cqid: cqid as u16,
+            head: 0,
+            tail: 0,
+        });
+        (SC_OK, 0)
+    }
+
+    fn delete_sq(&self, c: &mut Ctrl, cmd: &Command) -> (u16, u32) {
+        let qid = (cmd.cdw10 & 0xffff) as usize;
+        if qid == 0 || qid > MAX_IO_QUEUES || c.sqs[qid].is_none() {
+            return (status(SCT_CMD_SPECIFIC, SC_INVALID_QID), 0);
+        }
+        c.sqs[qid] = None;
+        (SC_OK, 0)
+    }
+
+    fn delete_cq(&self, c: &mut Ctrl, cmd: &Command) -> (u16, u32) {
+        let qid = (cmd.cdw10 & 0xffff) as usize;
+        if qid == 0 || qid > MAX_IO_QUEUES || c.cqs[qid].is_none() {
+            return (status(SCT_CMD_SPECIFIC, SC_INVALID_QID), 0);
+        }
+        if c.sqs.iter().flatten().any(|s| s.cqid as usize == qid) {
+            return (status(SCT_CMD_SPECIFIC, SC_Q_EXISTS), 0); // encore utilisée
+        }
+        c.cqs[qid] = None;
+        (SC_OK, 0)
+    }
+
+    fn get_log_page(&self, cmd: &Command) -> (u16, u32) {
+        // Journaux (erreurs, SMART, microprogramme) : contenu vide, valide.
+        let numd = (cmd.cdw10 >> 16) & 0xfff | (cmd.cdw11 & 0xffff) << 12;
+        let len = ((numd as usize + 1) * 4).min(MAX_TRANSFER);
+        let zeros = vec![0u8; len];
+        if self.write_prp(cmd.prp1, cmd.prp2, &zeros).is_err() {
+            return (status(0, SC_DATA_TRANSFER), 0);
+        }
+        (SC_OK, 0)
+    }
+
+    fn identify(&self, cmd: &Command) -> (u16, u32) {
+        let mut d = vec![0u8; 4096];
+        match cmd.cdw10 & 0xff {
+            0 => {
+                if cmd.nsid != 1 {
+                    return (status(0, SC_INVALID_NS), 0);
+                }
+                self.identify_ns(&mut d);
+            }
+            1 => self.identify_ctrl(&mut d),
+            2 => {
+                // Liste des espaces de noms actifs dont l'identifiant dépasse `nsid`.
+                if cmd.nsid < 1 {
+                    d[0..4].copy_from_slice(&1u32.to_le_bytes());
+                }
+            }
+            3 => {
+                if cmd.nsid != 1 {
+                    return (status(0, SC_INVALID_NS), 0);
+                }
+                // Descripteur NIDT = 3 (UUID) : dérivé du numéro de série, stable.
+                d[0] = 3;
+                d[1] = 16;
+                for (i, b) in self.serial.bytes().cycle().take(16).enumerate() {
+                    d[4 + i] = b;
+                }
+            }
+            _ => return (status(0, SC_INVALID_FIELD), 0),
+        }
+        if self.write_prp(cmd.prp1, cmd.prp2, &d).is_err() {
+            return (status(0, SC_DATA_TRANSFER), 0);
+        }
+        (SC_OK, 0)
+    }
+
+    fn identify_ns(&self, d: &mut [u8]) {
+        let ns = &self.ns;
+        d[0..8].copy_from_slice(&ns.blocks.to_le_bytes()); // NSZE
+        d[8..16].copy_from_slice(&ns.blocks.to_le_bytes()); // NCAP
+        d[16..24].copy_from_slice(&ns.blocks.to_le_bytes()); // NUSE
+        d[25] = 0; // NLBAF : un seul format
+        d[26] = 0; // FLBAS : format 0
+                   // LBAF0 : MS = 0, LBADS = log2(taille de bloc), RP = 0 (meilleure performance).
+        d[128 + 2] = ns.block_size.trailing_zeros() as u8;
+        // Identifiant unique de l'espace de noms (NGUID) : octets 104..120 (dérivé du numéro de série).
+        for (i, b) in self.serial.bytes().cycle().take(16).enumerate() {
+            d[104 + i] = b;
+        }
+    }
+
+    fn identify_ctrl(&self, d: &mut [u8]) {
+        d[0..2].copy_from_slice(&0x1b36u16.to_le_bytes()); // VID
+        d[2..4].copy_from_slice(&0x1af4u16.to_le_bytes()); // SSVID
+        put_ascii(&mut d[4..24], &self.serial); // SN
+        put_ascii(&mut d[24..64], "Ferrovisor NVMe Controller"); // MN
+        put_ascii(&mut d[64..72], "1.0"); // FR
+        d[72] = 6; // RAB
+        d[77] = MDTS;
+        d[80..84].copy_from_slice(&VS.to_le_bytes()); // VER
+        d[256..258].copy_from_slice(&0u16.to_le_bytes()); // OACS
+        d[258] = 3; // ACL
+        d[259] = 3; // AERL
+        d[260] = 1 << 1; // FRMW : un seul logement, en lecture seule
+        d[261] = 0; // LPA
+        d[262] = 0; // ELPE : 1 entrée du journal d'erreurs
+        d[263] = 0; // NPSS : 1 état d'alimentation
+        d[512] = 0x66; // SQES : 64 octets
+        d[513] = 0x44; // CQES : 16 octets
+        d[514..516].copy_from_slice(&0u16.to_le_bytes()); // MAXCMD
+        d[516..520].copy_from_slice(&1u32.to_le_bytes()); // NN
+        d[520..522].copy_from_slice(&0u16.to_le_bytes()); // ONCS : Flush/Read/Write seulement
+        d[525] = 1; // VWC : cache d'écriture volatil (Flush utile)
+                    // État d'alimentation 0 (32 octets à partir de l'octet 2048) : 25 W max.
+        d[2048..2050].copy_from_slice(&2500u16.to_le_bytes());
+        // SUBNQN
+        put_ascii(
+            &mut d[768..1024],
+            &format!("nqn.2026-12.org.ferrovisor:{}", self.serial),
+        );
+    }
+
+    fn features_value(&self, c: &Ctrl, fid: u8) -> Option<u32> {
+        Some(match fid {
+            0x01 => 0,      // arbitrage
+            0x02 => 0,      // gestion d'alimentation
+            0x04 => 0x0157, // seuil de température (343 K)
+            0x05 => 0,      // récupération d'erreurs
+            0x06 => 1,      // cache d'écriture volatil activé
+            0x07 => {
+                // Files accordées (base 0) ; avant négociation, le maximum.
+                let n = if c.queues_granted == 0 {
+                    MAX_IO_QUEUES as u32 - 1
+                } else {
+                    u32::from(c.queues_granted) - 1
+                };
+                n | n << 16
+            }
+            0x08 => c.coalescing,
+            0x09 => 0,
+            0x0b => 0,
+            0x0c => 0,
+            _ => return None,
+        })
+    }
+
+    fn get_features(&self, c: &mut Ctrl, cmd: &Command) -> (u16, u32) {
+        match self.features_value(c, (cmd.cdw10 & 0xff) as u8) {
+            Some(v) => (SC_OK, v),
+            None => (status(0, SC_INVALID_FIELD), 0),
+        }
+    }
+
+    fn set_features(&self, c: &mut Ctrl, cmd: &Command) -> (u16, u32) {
+        let fid = (cmd.cdw10 & 0xff) as u8;
+        match fid {
+            0x07 => {
+                // Nombre de files : 0-based, chaque champ limité à 64. 0xffff est interdit.
+                if cmd.cdw11 & 0xffff == 0xffff || cmd.cdw11 >> 16 == 0xffff {
+                    return (status(0, SC_INVALID_FIELD), 0);
+                }
+                let n =
+                    ((cmd.cdw11 & 0xffff).min(cmd.cdw11 >> 16) as usize).min(MAX_IO_QUEUES - 1) + 1;
+                c.queues_granted = n as u16;
+                let v = (n - 1) as u32;
+                (SC_OK, v | v << 16)
+            }
+            0x08 => {
+                c.coalescing = cmd.cdw11;
+                (SC_OK, 0)
+            }
+            0x01 | 0x02 | 0x04 | 0x05 | 0x06 | 0x09 | 0x0b | 0x0c => (SC_OK, 0),
+            _ => (status(0, SC_INVALID_FIELD), 0),
+        }
+    }
+
+    // ---- E/S ------------------------------------------------------------------------------
+
+    fn io(&self, cmd: &Command) -> u16 {
+        if cmd.nsid != 1 && cmd.nsid != 0xffff_ffff {
+            return status(0, SC_INVALID_NS);
+        }
+        let bs = u64::from(self.ns.block_size);
+        match cmd.opcode {
+            0x00 => {
+                // Flush
+                if self.ns.readonly {
+                    return status(0, SC_OK);
+                }
+                match self.ns.file.sync_data() {
+                    Ok(()) => 0,
+                    Err(_) => status(0, SC_DATA_TRANSFER),
+                }
+            }
+            0x01 | 0x02 => {
+                let slba = u64::from(cmd.cdw10) | u64::from(cmd.cdw11) << 32;
+                let nlb = u64::from(cmd.cdw12 & 0xffff) + 1;
+                if slba.checked_add(nlb).map_or(true, |e| e > self.ns.blocks) {
+                    return status(0, SC_LBA_RANGE);
+                }
+                let len = (nlb * bs) as usize;
+                if len > MAX_TRANSFER {
+                    return status(0, SC_INVALID_FIELD);
+                }
+                if cmd.opcode == 0x01 {
+                    if self.ns.readonly {
+                        return status(0, SC_READ_ONLY);
+                    }
+                    let mut buf = vec![0u8; len];
+                    if let Err(sc) = self.read_prp(cmd.prp1, cmd.prp2, &mut buf) {
+                        return status(0, sc);
+                    }
+                    match self.ns.file.write_all_at(&buf, slba * bs) {
+                        Ok(()) => 0,
+                        Err(_) => status(0, SC_DATA_TRANSFER),
+                    }
+                } else {
+                    let mut buf = vec![0u8; len];
+                    // Une lecture au-delà de la fin réelle du fichier donne des zéros.
+                    let mut done = 0;
+                    while done < len {
+                        match self
+                            .ns
+                            .file
+                            .read_at(&mut buf[done..], slba * bs + done as u64)
+                        {
+                            Ok(0) => break,
+                            Ok(n) => done += n,
+                            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                            Err(_) => return status(0, SC_DATA_TRANSFER),
+                        }
+                    }
+                    match self.write_prp(cmd.prp1, cmd.prp2, &buf) {
+                        Ok(()) => 0,
+                        Err(sc) => status(0, sc),
+                    }
+                }
+            }
+            _ => status(0, SC_INVALID_OPCODE),
+        }
+    }
+
+    /// Découpe un transfert de `len` octets en segments de mémoire invité (PRP1/PRP2/liste).
+    fn prp_segments(&self, prp1: u64, prp2: u64, len: usize) -> Result<Vec<(u64, usize)>, u16> {
+        let mut segs = Vec::new();
+        let first = ((PAGE - (prp1 & (PAGE - 1))) as usize).min(len);
+        segs.push((prp1, first));
+        let mut rem = len - first;
+        if rem == 0 {
+            return Ok(segs);
+        }
+        if rem <= PAGE as usize {
+            if prp2 & (PAGE - 1) != 0 {
+                return Err(SC_PRP_OFFSET);
+            }
+            segs.push((prp2, rem));
+            return Ok(segs);
+        }
+        // PRP2 pointe une liste ; le dernier élément d'une page de liste chaîne vers la suivante.
+        let mut list = prp2;
+        if list & 7 != 0 {
+            return Err(SC_PRP_OFFSET);
+        }
+        'pages: loop {
+            let n = ((PAGE - (list & (PAGE - 1))) / 8) as usize;
+            for i in 0..n {
+                let Some(entry) = self.mem.read_u64(list + i as u64 * 8) else {
+                    return Err(SC_DATA_TRANSFER);
+                };
+                if i == n - 1 && rem > PAGE as usize {
+                    if entry & 7 != 0 {
+                        return Err(SC_PRP_OFFSET);
+                    }
+                    list = entry;
+                    continue 'pages;
+                }
+                if entry & (PAGE - 1) != 0 {
+                    return Err(SC_PRP_OFFSET);
+                }
+                let l = rem.min(PAGE as usize);
+                segs.push((entry, l));
+                rem -= l;
+                if rem == 0 {
+                    return Ok(segs);
+                }
+            }
+            return Err(SC_DATA_TRANSFER);
+        }
+    }
+
+    fn read_prp(&self, prp1: u64, prp2: u64, buf: &mut [u8]) -> Result<(), u16> {
+        let mut at = 0;
+        for (addr, l) in self.prp_segments(prp1, prp2, buf.len())? {
+            if !self.mem.read(addr, &mut buf[at..at + l]) {
+                return Err(SC_DATA_TRANSFER);
+            }
+            at += l;
+        }
+        Ok(())
+    }
+
+    fn write_prp(&self, prp1: u64, prp2: u64, data: &[u8]) -> Result<(), u16> {
+        let mut at = 0;
+        for (addr, l) in self.prp_segments(prp1, prp2, data.len())? {
+            if !self.mem.write(addr, &data[at..at + l]) {
+                return Err(SC_DATA_TRANSFER);
+            }
+            at += l;
+        }
+        Ok(())
+    }
+}
+
+fn put_ascii(dst: &mut [u8], s: &str) {
+    dst.fill(b' ');
+    let b = s.as_bytes();
+    let n = b.len().min(dst.len());
+    dst[..n].copy_from_slice(&b[..n]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::sync::atomic::AtomicUsize;
+
+    const RAM: u64 = 0x4000_0000;
+
+    #[derive(Default)]
+    struct Line(AtomicBool);
+    impl IrqLine for Line {
+        fn set_level(&self, l: bool) {
+            self.0.store(l, Ordering::SeqCst);
+        }
+    }
+
+    #[derive(Default)]
+    struct Sink {
+        n: AtomicUsize,
+        last: Mutex<Option<(u64, u32)>>,
+    }
+    impl MsiSink for Sink {
+        fn send(&self, a: u64, d: u32) {
+            self.n.fetch_add(1, Ordering::SeqCst);
+            *self.last.lock().unwrap() = Some((a, d));
+        }
+    }
+
+    struct Rig {
+        dev: Nvme,
+        mem: Arc<GuestMemory>,
+        line: Arc<Line>,
+        sink: Arc<Sink>,
+        _dir: tempfile::TempDir,
+    }
+
+    const ASQ: u64 = RAM + 0x1_0000;
+    const ACQ: u64 = RAM + 0x1_1000;
+    const IOSQ: u64 = RAM + 0x2_0000;
+    const IOCQ: u64 = RAM + 0x2_1000;
+    const BUF: u64 = RAM + 0x10_0000;
+
+    fn rig(readonly: bool, block: u32, sectors: u64) -> Rig {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("d.img");
+        let mut f = std::fs::File::create(&p).unwrap();
+        for i in 0..sectors * 512 / u64::from(block) {
+            let mut b = vec![(i & 0xff) as u8; block as usize];
+            b[0] = 0xa5;
+            f.write_all(&b).unwrap();
+        }
+        drop(f);
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(!readonly)
+            .open(&p)
+            .unwrap();
+        let mem = Arc::new(GuestMemory::new(RAM, 8 << 20).unwrap());
+        let line = Arc::new(Line::default());
+        let sink = Arc::new(Sink::default());
+        let dev = Nvme::without_worker(
+            Namespace::new(file, readonly, block).unwrap(),
+            mem.clone(),
+            line.clone(),
+            sink.clone(),
+        );
+        Rig {
+            dev,
+            mem,
+            line,
+            sink,
+            _dir: dir,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn cmd(
+        op: u8,
+        cid: u16,
+        nsid: u32,
+        prp1: u64,
+        prp2: u64,
+        d10: u32,
+        d11: u32,
+        d12: u32,
+    ) -> [u8; 64] {
+        let mut c = [0u8; 64];
+        c[0] = op;
+        c[2..4].copy_from_slice(&cid.to_le_bytes());
+        c[4..8].copy_from_slice(&nsid.to_le_bytes());
+        c[24..32].copy_from_slice(&prp1.to_le_bytes());
+        c[32..40].copy_from_slice(&prp2.to_le_bytes());
+        c[40..44].copy_from_slice(&d10.to_le_bytes());
+        c[44..48].copy_from_slice(&d11.to_le_bytes());
+        c[48..52].copy_from_slice(&d12.to_le_bytes());
+        c
+    }
+
+    impl Rig {
+        fn w(&mut self, off: u64, size: usize, v: u64) {
+            self.dev.bar_write(0, off, size, v);
+        }
+        fn r(&mut self, off: u64, size: usize) -> u64 {
+            self.dev.bar_read(0, off, size)
+        }
+        fn enable(&mut self) {
+            self.w(REG_AQA, 4, 15 | 15 << 16);
+            self.w(REG_ASQ, 8, ASQ);
+            self.w(REG_ACQ, 8, ACQ);
+            self.w(REG_CC, 4, u64::from(CC_EN | 6 << 16 | 4 << 20));
+        }
+        /// Soumet une commande d'administration et renvoie (statut sans phase, résultat).
+        fn admin(&mut self, n: u16, c: [u8; 64]) -> (u16, u32) {
+            self.mem.write(ASQ + u64::from(n) * 64, &c);
+            self.w(DOORBELL_OFF, 4, u64::from(n) + 1);
+            self.dev.process_pending();
+            let e = ACQ + u64::from(n) * 16;
+            let sw = self.mem.read_u16(e + 14).unwrap();
+            assert_eq!(sw & 1, 1, "phase");
+            assert_eq!(
+                self.mem.read_u16(e + 12).unwrap(),
+                c[2] as u16 | (c[3] as u16) << 8
+            );
+            self.w(DOORBELL_OFF + 4, 4, u64::from(n) + 1);
+            (sw >> 1, self.mem.read_u32(e).unwrap())
+        }
+        fn io_queues(&mut self, vector: u16) {
+            let (st, _) = self.admin(
+                0,
+                cmd(
+                    0x05,
+                    1,
+                    0,
+                    IOCQ,
+                    0,
+                    15 << 16 | 1,
+                    u32::from(vector) << 16 | 3,
+                    0,
+                ),
+            );
+            assert_eq!(st, 0);
+            let (st, _) = self.admin(1, cmd(0x01, 2, 0, IOSQ, 0, 15 << 16 | 1, 1 << 16 | 1, 0));
+            assert_eq!(st, 0);
+        }
+        fn io(&mut self, slot: u16, c: [u8; 64]) -> u16 {
+            self.mem.write(IOSQ + u64::from(slot) * 64, &c);
+            self.w(DOORBELL_OFF + 8, 4, u64::from(slot) + 1);
+            self.dev.process_pending();
+            let sw = self.mem.read_u16(IOCQ + u64::from(slot) * 16 + 14).unwrap();
+            self.w(DOORBELL_OFF + 12, 4, u64::from(slot) + 1);
+            sw >> 1
+        }
+    }
+
+    #[test]
+    fn registres_et_activation() {
+        let mut r = rig(false, 512, 128);
+        assert_eq!(r.r(REG_CAP, 8) & 0xffff, u64::from(MQES));
+        assert_eq!(r.r(REG_CAP, 8) >> 37 & 1, 1, "jeu de commandes NVM");
+        assert_eq!(r.r(REG_VS, 4), u64::from(VS));
+        assert_eq!(r.r(REG_CSTS, 4), 0);
+        r.enable();
+        assert_eq!(r.r(REG_CSTS, 4), 1, "RDY");
+        // Désactivation : RDY retombe.
+        r.w(REG_CC, 4, 0);
+        assert_eq!(r.r(REG_CSTS, 4), 0);
+        // Activation sans files d'administration : défaut du contrôleur.
+        let mut r2 = rig(false, 512, 128);
+        r2.w(REG_CC, 4, 1);
+        assert_eq!(r2.r(REG_CSTS, 4) & 2, 2, "CFS");
+    }
+
+    #[test]
+    fn identify() {
+        let mut r = rig(false, 512, 128);
+        r.enable();
+        let (st, _) = r.admin(0, cmd(0x06, 7, 0, BUF, 0, 1, 0, 0));
+        assert_eq!(st, 0);
+        let mut d = vec![0u8; 4096];
+        r.mem.read(BUF, &mut d);
+        assert_eq!(&d[0..2], &0x1b36u16.to_le_bytes());
+        assert_eq!(&d[4..14], b"FVTEST0001");
+        assert_eq!(d[512], 0x66);
+        assert_eq!(d[513], 0x44);
+        assert_eq!(d[77], MDTS);
+        assert_eq!(u32::from_le_bytes(d[516..520].try_into().unwrap()), 1, "NN");
+        // Espace de noms 1 : 128 blocs de 512 octets.
+        let (st, _) = r.admin(1, cmd(0x06, 8, 1, BUF, 0, 0, 0, 0));
+        assert_eq!(st, 0);
+        r.mem.read(BUF, &mut d);
+        assert_eq!(u64::from_le_bytes(d[0..8].try_into().unwrap()), 128);
+        assert_eq!(d[128 + 2], 9, "LBADS 2^9");
+        // Liste des espaces actifs.
+        r.admin(2, cmd(0x06, 9, 0, BUF, 0, 2, 0, 0));
+        r.mem.read(BUF, &mut d);
+        assert_eq!(u32::from_le_bytes(d[0..4].try_into().unwrap()), 1);
+        assert_eq!(u32::from_le_bytes(d[4..8].try_into().unwrap()), 0);
+        // Espace de noms inexistant et CNS inconnu.
+        let (st, _) = r.admin(3, cmd(0x06, 10, 5, BUF, 0, 0, 0, 0));
+        assert_eq!(st & 0xff, SC_INVALID_NS);
+        let (st, _) = r.admin(4, cmd(0x06, 11, 0, BUF, 0, 0x7f, 0, 0));
+        assert_eq!(st & 0xff, SC_INVALID_FIELD);
+        // Opcode inconnu.
+        let (st, _) = r.admin(5, cmd(0x7f, 12, 0, 0, 0, 0, 0, 0));
+        assert_eq!(st & 0xff, SC_INVALID_OPCODE);
+    }
+
+    #[test]
+    fn blocs_de_2048_pour_une_iso() {
+        let mut r = rig(true, 2048, 128);
+        r.enable();
+        r.admin(0, cmd(0x06, 1, 1, BUF, 0, 0, 0, 0));
+        assert_eq!(r.mem.read_u64(BUF), Some(32), "128 x 512 = 32 x 2048");
+        let mut d = [0u8; 1];
+        r.mem.read(BUF + 128 + 2, &mut d);
+        assert_eq!(d[0], 11, "LBADS 2^11");
+    }
+
+    #[test]
+    fn features_et_files() {
+        let mut r = rig(false, 512, 128);
+        r.enable();
+        // Nombre de files : 4 demandées (3 en base 0) -> 3 accordées.
+        let (st, v) = r.admin(0, cmd(0x09, 1, 0, 0, 0, 7, 3 | 3 << 16, 0));
+        assert_eq!((st, v), (0, 3 | 3 << 16));
+        let (_, v) = r.admin(1, cmd(0x0a, 2, 0, 0, 0, 7, 0, 0));
+        assert_eq!(v, 3 | 3 << 16);
+        // Fonction inconnue.
+        let (st, _) = r.admin(2, cmd(0x09, 3, 0, 0, 0, 0xee, 0, 0));
+        assert_eq!(st & 0xff, SC_INVALID_FIELD);
+        // File SQ avant CQ : refusée ; identifiants invalides.
+        let (st, _) = r.admin(3, cmd(0x01, 4, 0, IOSQ, 0, 15 << 16 | 1, 1 << 16 | 1, 0));
+        assert_eq!(st >> 8 & 3, 1, "type spécifique à la commande");
+        assert_eq!(st & 0xff, SC_INVALID_CQ);
+        let (st, _) = r.admin(4, cmd(0x05, 5, 0, IOCQ, 0, 15 << 16, 3, 0));
+        assert_eq!(st & 0xff, SC_INVALID_QID, "qid 0");
+        let (st, _) = r.admin(5, cmd(0x05, 6, 0, IOCQ, 0, 15 << 16 | 1, 99 << 16 | 3, 0));
+        assert_eq!(st & 0xff, SC_INVALID_VECTOR);
+        let (st, _) = r.admin(6, cmd(0x05, 7, 0, IOCQ, 0, 1 << 16 | 1, 3, 0));
+        assert_eq!(st, 0, "2 entrées : valide");
+        // Suppression : CQ encore utilisée -> refus après création d'une SQ.
+        let (st, _) = r.admin(7, cmd(0x01, 8, 0, IOSQ, 0, 1 << 16 | 1, 1 << 16 | 1, 0));
+        assert_eq!(st, 0);
+        let (st, _) = r.admin(8, cmd(0x04, 9, 0, 0, 0, 1, 0, 0));
+        assert_ne!(st, 0, "CQ utilisée par une SQ");
+        let (st, _) = r.admin(9, cmd(0x00, 10, 0, 0, 0, 1, 0, 0));
+        assert_eq!(st, 0);
+        let (st, _) = r.admin(10, cmd(0x04, 11, 0, 0, 0, 1, 0, 0));
+        assert_eq!(st, 0);
+    }
+
+    #[test]
+    fn lecture_ecriture_flush_et_prp() {
+        let mut r = rig(false, 512, 4096);
+        r.enable();
+        r.io_queues(0);
+        // Lecture d'un bloc (LBA 3) : premier octet 0xa5, deuxième = numéro.
+        assert_eq!(r.io(0, cmd(0x02, 1, 1, BUF, 0, 3, 0, 0)), 0);
+        let mut b = [0u8; 2];
+        r.mem.read(BUF, &mut b);
+        assert_eq!(b, [0xa5, 3]);
+        // Lecture de 8 blocs avec liste PRP (4 Kio = 8 blocs, 2 pages : PRP1 + PRP2 direct).
+        assert_eq!(r.io(1, cmd(0x02, 2, 1, BUF, BUF + 0x1000, 8, 0, 15)), 0);
+        let mut c = [0u8; 2];
+        r.mem.read(BUF + 512 * 15, &mut c);
+        assert_eq!(c, [0xa5, 23]);
+        // Écriture de 2 blocs puis relecture (liste PRP : 3 pages = 12 Kio -> 24 blocs).
+        let list = RAM + 0x20_0000;
+        let pages = [RAM + 0x30_0000, RAM + 0x30_1000, RAM + 0x30_2000];
+        r.mem.write_u32(pages[0], 0x1111_1111);
+        r.mem.write_u32(pages[1], 0x2222_2222);
+        r.mem.write_u32(pages[2], 0x3333_3333);
+        r.mem.write(list, &pages[1].to_le_bytes());
+        r.mem.write(list + 8, &pages[2].to_le_bytes());
+        assert_eq!(r.io(2, cmd(0x01, 3, 1, pages[0], list, 100, 0, 23)), 0);
+        assert_eq!(r.io(3, cmd(0x00, 4, 1, 0, 0, 0, 0, 0)), 0, "flush");
+        assert_eq!(r.io(4, cmd(0x02, 5, 1, BUF, BUF + 0x1000, 108, 0, 7)), 0);
+        assert_eq!(r.mem.read_u32(BUF), Some(0x2222_2222), "bloc 108 = page 1");
+        // Hors limites et opcode invalide.
+        assert_eq!(
+            r.io(5, cmd(0x02, 6, 1, BUF, 0, 4096, 0, 0)) & 0xff,
+            SC_LBA_RANGE
+        );
+        assert_eq!(
+            r.io(6, cmd(0x7e, 7, 1, 0, 0, 0, 0, 0)) & 0xff,
+            SC_INVALID_OPCODE
+        );
+        assert_eq!(
+            r.io(7, cmd(0x02, 8, 9, BUF, 0, 0, 0, 0)) & 0xff,
+            SC_INVALID_NS
+        );
+        // PRP2 non alignée.
+        assert_eq!(
+            r.io(8, cmd(0x02, 9, 1, BUF, BUF + 0x1004, 0, 0, 15)) & 0xff,
+            SC_PRP_OFFSET
+        );
+    }
+
+    #[test]
+    fn prp_avec_chainage_de_listes() {
+        let mut r = rig(false, 512, 4096);
+        r.enable();
+        r.io_queues(0);
+        // 64 pages (256 Kio) dépassent MDTS : refus.
+        assert_eq!(
+            r.io(0, cmd(0x02, 1, 1, BUF, BUF + 0x1000, 0, 0, 511)) & 0xff,
+            SC_INVALID_FIELD
+        );
+        // 32 pages (128 Kio) = 256 blocs, avec une liste décalée vers la fin d'une page
+        // (3 entrées dans la première page, la dernière chaîne vers la page suivante).
+        let list1 = RAM + 0x40_0000 + 0x1000 - 24;
+        let list2 = RAM + 0x41_0000;
+        let data: Vec<u64> = (0..32).map(|i| RAM + 0x50_0000 + i * 0x1000).collect();
+        // PRP1 = data[0] ; liste : data[1], data[2], -> chaîne vers list2 ; list2 : data[3..32].
+        r.mem.write(list1, &data[1].to_le_bytes());
+        r.mem.write(list1 + 8, &data[2].to_le_bytes());
+        r.mem.write(list1 + 16, &list2.to_le_bytes());
+        for (i, d) in data[3..].iter().enumerate() {
+            r.mem.write(list2 + i as u64 * 8, &d.to_le_bytes());
+        }
+        assert_eq!(r.io(1, cmd(0x02, 2, 1, data[0], list1, 0, 0, 255)), 0);
+        for (i, d) in data.iter().enumerate() {
+            let mut b = [0u8; 2];
+            r.mem.read(*d, &mut b);
+            assert_eq!(b, [0xa5, (i * 8) as u8], "page {i}");
+        }
+    }
+
+    #[test]
+    fn lecture_seule() {
+        let mut r = rig(true, 2048, 4096);
+        r.enable();
+        r.io_queues(0);
+        assert_eq!(r.io(0, cmd(0x02, 1, 1, BUF, 0, 1, 0, 0)), 0);
+        let mut b = [0u8; 2];
+        r.mem.read(BUF, &mut b);
+        assert_eq!(b, [0xa5, 1], "bloc 1 de 2048");
+        assert_eq!(
+            r.io(1, cmd(0x01, 2, 1, BUF, 0, 1, 0, 0)) & 0xff,
+            SC_READ_ONLY
+        );
+        assert_eq!(
+            r.io(2, cmd(0x00, 3, 1, 0, 0, 0, 0, 0)),
+            0,
+            "flush sans effet"
+        );
+    }
+
+    #[test]
+    fn interruption_intx_niveau() {
+        let mut r = rig(false, 512, 128);
+        r.enable();
+        r.io_queues(0);
+        // Après les deux commandes d'administration, les têtes de CQ ont été avancées : ligne basse.
+        assert!(!r.line.0.load(Ordering::SeqCst));
+        r.mem.write(IOSQ, &cmd(0x02, 1, 1, BUF, 0, 0, 0, 0));
+        r.w(DOORBELL_OFF + 8, 4, 1);
+        r.dev.process_pending();
+        assert!(
+            r.line.0.load(Ordering::SeqCst),
+            "complétion non lue : ligne haute"
+        );
+        // Masquée par INTMS.
+        r.w(REG_INTMS, 4, 1);
+        assert!(!r.line.0.load(Ordering::SeqCst));
+        r.w(REG_INTMC, 4, 1);
+        assert!(r.line.0.load(Ordering::SeqCst));
+        // La tête de CQ rattrape la queue : retombe.
+        r.w(DOORBELL_OFF + 12, 4, 1);
+        assert!(!r.line.0.load(Ordering::SeqCst));
+        assert_eq!(r.sink.n.load(Ordering::SeqCst), 0, "pas de MSI-X");
+    }
+
+    #[test]
+    fn interruption_msix() {
+        let mut r = rig(false, 512, 128);
+        // Programme le vecteur 2 et active MSI-X par la configuration PCI.
+        r.w(MSIX_TABLE_OFF + 2 * 16, 8, 0x0801_0040);
+        r.w(MSIX_TABLE_OFF + 2 * 16 + 8, 4, 930);
+        r.w(MSIX_TABLE_OFF + 2 * 16 + 12, 4, 0);
+        r.dev
+            .cfg
+            .write(r.dev.msix_cap + 2, 2, 0x8000 | (MSIX_VECTORS as u32 - 1));
+        r.dev.config_written();
+        r.enable();
+        r.io_queues(2);
+        let before = r.sink.n.load(Ordering::SeqCst);
+        r.mem.write(IOSQ, &cmd(0x02, 1, 1, BUF, 0, 0, 0, 0));
+        r.w(DOORBELL_OFF + 8, 4, 1);
+        r.dev.process_pending();
+        assert_eq!(r.sink.n.load(Ordering::SeqCst), before + 1);
+        assert_eq!(*r.sink.last.lock().unwrap(), Some((0x0801_0040, 930)));
+        assert!(!r.line.0.load(Ordering::SeqCst), "INTx inactif en MSI-X");
+    }
+
+    #[test]
+    fn file_de_completion_pleine_et_phase() {
+        let mut r = rig(false, 512, 128);
+        r.enable();
+        // CQ de 2 entrées : une seule complétion en attente à la fois ; la phase s'inverse.
+        let (st, _) = r.admin(0, cmd(0x05, 1, 0, IOCQ, 0, 1 << 16 | 1, 3, 0));
+        assert_eq!(st, 0);
+        r.admin(1, cmd(0x01, 2, 0, IOSQ, 0, 7 << 16 | 1, 1 << 16 | 1, 0));
+        for i in 0..2u16 {
+            r.mem.write(
+                IOSQ + u64::from(i) * 64,
+                &cmd(0x02, 10 + i, 1, BUF, 0, 0, 0, 0),
+            );
+        }
+        r.w(DOORBELL_OFF + 8, 4, 2);
+        r.dev.process_pending();
+        // Une seule complétion publiée (taille 2 : pleine avec 1 entrée).
+        assert_eq!(r.mem.read_u16(IOCQ + 12), Some(10));
+        assert_eq!(
+            r.mem.read_u16(IOCQ + 16 + 12),
+            Some(0),
+            "pas encore la seconde"
+        );
+        r.w(DOORBELL_OFF + 12, 4, 1); // tête = 1 : libère
+        r.dev.process_pending();
+        assert_eq!(r.mem.read_u16(IOCQ + 16 + 12), Some(11));
+        // Troisième commande : la phase de la file a changé au tour suivant.
+        r.w(DOORBELL_OFF + 12, 4, 0);
+        r.mem
+            .write(IOSQ + 2 * 64, &cmd(0x02, 12, 1, BUF, 0, 0, 0, 0));
+        r.w(DOORBELL_OFF + 8, 4, 3);
+        r.dev.process_pending();
+        assert_eq!(r.mem.read_u16(IOCQ + 12), Some(12));
+        assert_eq!(r.mem.read_u16(IOCQ + 14).unwrap() & 1, 0, "phase inversée");
+    }
+
+    #[test]
+    fn configuration_pci() {
+        let r = rig(false, 512, 128);
+        assert_eq!(r.dev.cfg.read(0, 4), 0x0010_1b36);
+        assert_eq!(r.dev.cfg.read(8, 4) >> 8, 0x01_0802, "classe NVMe");
+        let cap = r.dev.cfg.read(0x34, 1) as usize;
+        assert_eq!(r.dev.cfg.read(cap, 1), 0x11, "MSI-X");
+        assert_eq!(r.dev.cfg.read(cap + 2, 2), MSIX_VECTORS as u32 - 1);
+    }
+
+    #[test]
+    fn thread_d_es_reel() {
+        // Avec le vrai thread : une écriture de sonnette suffit, la complétion apparaît seule.
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("d.img");
+        std::fs::write(&p, vec![7u8; 512 * 64]).unwrap();
+        let file = std::fs::File::open(&p).unwrap();
+        let mem = Arc::new(GuestMemory::new(RAM, 8 << 20).unwrap());
+        let mut dev = Nvme::new(
+            Namespace::new(file, true, 512).unwrap(),
+            mem.clone(),
+            Arc::new(Line::default()),
+            Arc::new(Sink::default()),
+            "THREADTEST",
+        );
+        dev.bar_write(0, REG_AQA, 4, 15 | 15 << 16);
+        dev.bar_write(0, REG_ASQ, 8, ASQ);
+        dev.bar_write(0, REG_ACQ, 8, ACQ);
+        dev.bar_write(0, REG_CC, 4, 1);
+        mem.write(ASQ, &cmd(0x06, 42, 1, BUF, 0, 0, 0, 0));
+        dev.bar_write(0, DOORBELL_OFF, 4, 1);
+        let t = std::time::Instant::now();
+        while mem.read_u16(ACQ + 12) != Some(42) && t.elapsed().as_secs() < 5 {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(mem.read_u16(ACQ + 12), Some(42));
+        assert_eq!(mem.read_u64(BUF), Some(64));
+        drop(dev); // arrêt propre du thread
+    }
+}

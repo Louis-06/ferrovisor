@@ -99,12 +99,12 @@ L'espace d'adresses physiques de la VM est de 40 bits (maximum de la machine ; 3
 | PL011 (console), PL031 (RTC), pflash CFI (CODE ro + VARS), fw_cfg (signature, répertoire de fichiers, DMA) | EDK2 | 10a | **Fait** |
 | Device tree (CPU, mémoire, GIC, timer, PSCI, PL011, PL031, flash, fw_cfg, PCI) | EDK2 | 10a | **Fait** |
 | Pont hôte PCI (ECAM, BAR 32/64 bits, capacités), virtio-pci moderne, **virtio-blk** | disque | 10b | **Fait** (boucle de requêtes synchrone, INTx, sans MSI-X) |
-| ACPI (RSDP/XSDT/FADT/MADT/GTDT/DSDT/MCFG/SPCR/IORT) via fw_cfg table-loader | Windows | 10c | À faire |
-| MSI-X + files multiples + thread d'E/S, `virtio-queue`/`vm-memory` | performances | 10c | À faire |
+| ACPI (RSDP/XSDT/FADT/MADT/GTDT/DSDT/MCFG/SPCR/DBG2/PPTT) via fw_cfg table-loader ; IORT volontairement absente (pas d'ITS ni de SMMU) | Windows | 10c | **Fait** (installées par EDK2, validées par iasl ; non éprouvées avec Windows) |
+| MSI-X (cadre GICv2m + `hv_gic_send_msi`) + files multiples + thread d'E/S | performances | 10c | **Fait** pour NVMe ; virtio-blk reste en INTx synchrone ; `virtio-queue`/`vm-memory` non adoptées |
 | virtio-net sur **vmnet.framework** (mode partagé NAT ; l'entitlement `com.apple.vm.networking` est restreint : à tester en ad hoc, repli sur utilisateur « slirp » minimal ou vmnet en hôte uniquement) | réseau | 10d | À faire |
 | virtio-rng, virtio-console, virtio-input (clavier/souris/tablette), 16550 | confort | 10e | À faire |
 | TPM 2.0 : interface CRB MMIO vers un socket swtpm (comme aujourd'hui) | Windows 11 | 10f | À faire |
-| NVMe (Windows installe sans pilote virtio) et xHCI (clavier, souris, USB) | installation | 10g | À faire |
+| NVMe (Windows installe sans pilote virtio), ISO en NVMe lecture seule, framebuffer `ramfb` + export PNG | installation | 10g | **Fait** (stockage + écran) ; xHCI (clavier, souris) **à faire** |
 | virtio-gpu 2D puis 3D (pilote viogpu3d, Venus/virgl via ANGLE/Metal) et affichage direct dans l'app (surface partagée au lieu de VNC) | Windows 11 | 10h | À faire |
 | virtio-vsock → agent invité (phase 2b) à la place de virtio-serial | outils invité | 10i | À faire |
 | Snapshots à chaud (état vCPU, GIC `hv_gic_state_*`, RAM, périphériques) | snapshots | 10j | À faire |
@@ -230,7 +230,7 @@ fvctl create demo --backend native      # VM native (pas de disque, pas Windows)
 
 ### 7.6 Limites connues (honnêtes)
 
-- Pas encore d'ACPI, de MSI-X, de réseau, de TPM, de GPU, d'USB : **aucun Windows possible sous `native`**.
+- Pas encore de réseau, de TPM, de GPU, d'USB/clavier/souris : **aucun Windows utilisable sous `native`** (voir la section 8 pour l'ACPI, le NVMe et ramfb, ajoutés ensuite).
 - Les vCPU secondaires ne sont jamais démarrés par EDK2 : PSCI `CPU_ON` n'est vérifié qu'en test
   unitaire (le noyau Linux ou Windows l'exercera).
 - Le menu de démarrage est piloté par des touches simulées (pas d'amorçage direct du shell).
@@ -239,3 +239,99 @@ fvctl create demo --backend native      # VM native (pas de disque, pas Windows)
   modifié).
 - `stop` natif : SIGTERM = extinction immédiate (pas d'ACPI, donc pas de bouton d'alimentation virtuel).
 - `fvctl native-smoke` et `create --backend native` ne modifient aucune VM existante.
+
+## 8. Jalons 10c (ACPI, MSI) et 10g (NVMe, ISO, ramfb) — ce qui est livré
+
+Objectif : que le support d'installation de Windows 11 ARM démarre sous `fv-vmm`. **Résultat honnête :
+le démarrage de Windows n'a pas pu être essayé**, car aucune ISO Windows 11 ARM n'existe sur cette machine
+et le télécharger exige l'accord explicite de l'utilisateur. Tout ce qui précède le chargeur Windows
+est en revanche en place et testé avec le vrai EDK2 (section 8.5).
+
+### 8.1 ACPI (`crates/fv-vmm/src/acpi.rs`)
+
+Tables construites à l'exécution et fournies au firmware par les fichiers fw_cfg `etc/acpi/rsdp`,
+`etc/acpi/tables` et `etc/table-loader`, comme QEMU. La présence du chargeur fait que
+`PlatformHasAcpiDtDxe` n'expose plus que l'ACPI (plus de device tree) à l'OS.
+
+- RSDP 2.0, XSDT, FADT rév. 6 « matériel réduit » (PSCI par HVC, pas de FACS, pas de PM timer),
+  MADT rév. 5 (GICC par CPU avec MPIDR, distributeur v3, redistributeurs, cadre MSI GICv2m), GTDT rév. 3
+  (PPI 29/30/27/26/28), MCFG (ECAM 256 Mio en `0x40_1000_0000`), SPCR rév. 4 (PL011, SPI 1), DBG2, PPTT.
+- DSDT (AML avec la crate `acpi_tables`, licence Apache-2.0) : `COM0` (ARMH0011), racine PCIe `PCI0`
+  (PNP0A08, `_SEG/_BBN/_CCA`, `_CRS` avec bus, E/S, MMIO 32 et 64 bits, `_PRT` pour 32 emplacements × 4
+  broches routées vers les SPI 3 à 6, `_OSC`, `_DSM` fonction 5 = conserver la configuration du firmware).
+- Le chargeur n'utilise que des commandes ALLOCATE, ADD_POINTER et ADD_CHECKSUM.
+- Option `--no-acpi` pour retrouver le comportement 10a (device tree seul). `--dump-acpi DIR` écrit les tables
+  telles qu'**installées par EDK2** (relues dans la RAM de l'invité), exploitables avec `iasl -d`.
+
+Découvertes (à garder) :
+
+1. **Les sommes de contrôle doivent valoir 0 dans le fichier fw_cfg** : EDK2 exécute ADD_CHECKSUM en
+   sommant toute la plage, octet de résultat compris. Pré-calculer la somme la fausse et EDK2 rejette
+   *silencieusement* toutes les tables (« installed 0 tables »). Il a fallu un firmware DEBUG
+   (`PcdDebugPrintErrorLevel=0x80400047`) pour le voir.
+2. Les alignements d'ALLOCATE ne doivent pas dépasser 4096.
+3. EDK2 place le RSDP à un décalage multiple de 8 seulement : la relecture mémoire balaie par pas de 8.
+4. Un `Buffer` AML de ressources se code `0x11, longueur, 0x0a, taille, ...` : une longueur fausse ne
+   se voit pas dans un test de somme de contrôle (les tests recompilent donc le DSDT avec `iasl`).
+5. SPCR rév. 4 exige 90 octets (fréquence d'horloge, débit, espace de noms) ; sinon `iasl` signale une
+   table tronquée.
+
+### 8.2 MSI / MSI-X (`msi.rs`)
+
+Table et PBA MSI-X, masquage global et par vecteur, vecteurs masqués mis en attente puis délivrés au
+démasquage. L'envoi passe par `hv_gic_send_msi` vers le cadre GICv2m `0x0801_0000` (SPI 928 à 991).
+Windows ARM sait utiliser le MSI de type GICv3-ITS ou GICv2m décrit dans la MADT ; si son pilote
+refusait ce cadre, le repli INTx (SPI 3 à 6, `_PRT`) reste actif : NVMe et virtio-blk gardent les deux.
+
+### 8.3 NVMe (`dev/nvme.rs`)
+
+NVMe 1.3 : registres et doorbells (BAR0), file d'administration, jusqu'à 64 files d'E/S, Identify
+(contrôleur, espace de noms, liste), Get/Set Features, Get Log Page, Read/Write/Flush, listes PRP avec
+chaînage, MDTS 128 Kio, MSI-X (16 vecteurs) et INTx. Les requêtes sont traitées par un **thread d'E/S**
+(`nvme-io`) réveillé par les doorbells. Disque brut : `--nvme FICHIER` (512 octets/bloc) ;
+`--nvme-ro FICHIER` pour la lecture seule ; ISO : `--iso FICHIER`.
+
+**Pourquoi l'ISO en NVMe lecture seule plutôt qu'en usb-storage sur xHCI** : Windows PE embarque le
+pilote NVMe (`stornvme`) mais l'USB mass-storage exige un xHCI complet (anneaux de commande,
+d'événements, de transferts, hubs, énumération) soit plusieurs milliers de lignes et un risque de bugs
+sur le chemin critique ; EDK2 sait déjà lire un CD El Torito derrière NVMe (`NvmExpressDxe` +
+`PartitionDxe`). L'espace de noms de l'ISO annonce des blocs de **2048 octets** (LBADS = 11) : c'est ce que
+`PartitionDxe` et le pilote UDF attendent d'un CD ; en blocs de 512 octets l'entrée El Torito serait
+mal dimensionnée. Écrire est refusé (statut 0x82). L'xHCI reste nécessaire pour le clavier et la souris
+(10g, suite).
+
+### 8.4 ramfb et capture d'écran (`dev/ramfb.rs`)
+
+Fichier fw_cfg inscriptible `etc/ramfb` (écriture DMA, 28 octets big-endian : adresse, fourcc, largeur,
+hauteur, pas). `QemuRamfbDxe` d'EDK2 s'y branche seul. `--screenshot FICHIER.png` écrit une capture à
+l'arrêt de la VM ; `--screenshot-every S` périodiquement ; `kill -USR1 <pid>` à la demande. Formats XR24,
+AR24, XB24, AB24, RG24, BG24.
+
+### 8.5 Vérifications effectuées
+
+- `cargo test -p fv-vmm --lib` : tests d'ACPI (sommes de contrôle, interpréteur de chargeur, FADT/MADT/GTDT/
+  MCFG/SPCR/DBG2/PPTT/DSDT, `_PRT`, relecture mémoire, validation `iasl` avec recompilation du DSDT),
+  de NVMe (registres, Identify, Read/Write/Flush, PRP chaînés, lecture seule, INTx, MSI-X, file pleine et
+  phase, thread réel), de MSI-X, de ramfb, de fw_cfg inscriptible et du pont PCI.
+- `tests/boot_shell.rs` : nouveaux tests `disque_nvme_lecture_ecriture_et_tables_acpi` (disque FAT16 en
+  NVMe lu et écrit depuis le shell UEFI, huit tables ACPI présentes et de somme nulle dans la RAM de
+  l'invité, capture PNG non noire) et `iso_el_torito_en_nvme_lecture_seule` (ISO El Torito synthétique
+  vue comme `CDROM`, fichier lu, ISO inchangée). Les six tests d'intégration passent.
+- Essai manuel avec le firmware de production (`~/.ferrovisor/firmware`, 4 Gio, 4 CPU, ISO synthétique) :
+  10 tables ACPI installées, NVMe + CDROM reconnus. Captures :
+  `/private/tmp/claude-501/s/328538923121/scratchpad/t1/shot-prod.png` (production),
+  `/private/tmp/claude-501/s/328538923121/scratchpad/t1/shot2.png` (firmware DEBUG, deux NVMe dont l'ISO).
+- Aucune VM existante (`win11`, `win11-test`), ni l'app, ni QEMU n'ont été touchées.
+
+### 8.6 Limites et suite
+
+- **Windows non essayé** : pas d'ISO Windows 11 ARM disponible localement ; aucun code d'arrêt (BSOD) à
+  diagnostiquer. À faire dès qu'une ISO est fournie : `--iso WIN11.iso` avec le firmware de production
+  (variables avec les clés Microsoft inscrites par `fv-secureboot`), `--screenshot-every 5`.
+- Pas de clavier ni de souris : Windows Setup (WinPE) ne peut pas être piloté. Pour l'écran « Press any
+  key to boot from CD », l'entrée série suffit au niveau UEFI ; xHCI + HID ou virtio-input reste à écrire.
+- Windows peut exiger davantage dans le DSDT (périphériques `_HID` pour la RTC, le flash, fw_cfg) ou des
+  tables absentes (IORT pour les SMMU, ITS) : à ajuster d'après le premier arrêt réel.
+- `ramfb` est un framebuffer sans accélération ni changement de mode ; le pilote d'affichage de base de
+  Windows convient pour l'installation, pas pour l'usage courant (10h).
+- Le backend `fv-backend` ne transmet pas encore `--nvme`/`--iso` (non modifié).

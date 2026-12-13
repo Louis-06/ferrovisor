@@ -31,8 +31,14 @@ const DMA_WRITE: u32 = 1 << 4;
 /// Taille de la fenêtre MMIO (data 8 + sélecteur 2 + 6 de réserve + DMA 8).
 pub const FWCFG_SIZE: u64 = 0x18;
 
+/// Fonction appelée quand l'invité écrit (DMA) dans un fichier inscriptible ; reçoit tout le contenu
+/// du fichier après l'écriture.
+pub type FileWriter = Box<dyn FnMut(&[u8]) + Send>;
+
 pub struct FwCfg {
     items: BTreeMap<u16, Vec<u8>>,
+    writers: BTreeMap<u16, FileWriter>,
+    trace: bool,
     files: Vec<(String, u16)>,
     next_file: u16,
     selector: u16,
@@ -45,6 +51,8 @@ impl FwCfg {
     pub fn new(mem: Arc<GuestMemory>) -> Self {
         let mut s = Self {
             items: BTreeMap::new(),
+            writers: BTreeMap::new(),
+            trace: std::env::var_os("FV_VMM_TRACE_FWCFG").is_some(),
             files: Vec::new(),
             next_file: FW_CFG_FILE_FIRST,
             selector: 0,
@@ -75,6 +83,14 @@ impl FwCfg {
         sel
     }
 
+    /// Ajoute un fichier que l'invité peut écrire par DMA (ex. `etc/ramfb`) ; `writer` reçoit le
+    /// contenu complet après chaque écriture.
+    pub fn add_writable_file(&mut self, name: &str, data: Vec<u8>, writer: FileWriter) -> u16 {
+        let sel = self.add_file(name, data);
+        self.writers.insert(sel, writer);
+        sel
+    }
+
     fn file_dir(&self) -> Vec<u8> {
         let mut v = Vec::new();
         v.extend_from_slice(&(self.files.len() as u32).to_be_bytes());
@@ -91,6 +107,14 @@ impl FwCfg {
     }
 
     fn select(&mut self, key: u16) {
+        if self.trace {
+            let name = self
+                .files
+                .iter()
+                .find(|(_, s)| *s == key)
+                .map_or("-", |(n, _)| n.as_str());
+            eprintln!("[fw_cfg] sélection {key:#06x} {name}");
+        }
         self.selector = key;
         self.offset = 0;
     }
@@ -139,7 +163,27 @@ impl FwCfg {
         } else if ctl & DMA_SKIP != 0 {
             self.offset += len;
         } else if ctl & DMA_WRITE != 0 {
-            error = true; // écriture non prise en charge
+            // Seuls les fichiers déclarés inscriptibles acceptent une écriture ; l'écriture ne
+            // peut pas déborder la taille du fichier.
+            let sel = self.selector;
+            let size = self.items.get(&sel).map_or(0, Vec::len);
+            if self.writers.contains_key(&sel) && self.offset + len <= size {
+                let mut data = vec![0u8; len];
+                if self.mem.read(address, &mut data) {
+                    let off = self.offset;
+                    let item = self.items.get_mut(&sel).unwrap();
+                    item[off..off + len].copy_from_slice(&data);
+                    let full = item.clone();
+                    self.offset += len;
+                    if let Some(w) = self.writers.get_mut(&sel) {
+                        w(&full);
+                    }
+                } else {
+                    error = true;
+                }
+            } else {
+                error = true;
+            }
         }
         ctl = if error { DMA_ERROR } else { 0 };
         self.mem.write_u32(addr, ctl.to_be());
@@ -181,6 +225,7 @@ impl MmioDevice for FwCfg {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
 
     const RAM: u64 = 0x4000_0000;
 
@@ -278,6 +323,54 @@ mod tests {
         mem.write_u32(access, (DMA_READ | DMA_SELECT).to_be()); // sélecteur 0 : signature
         mem.write(access + 4, &4u32.to_be_bytes());
         mem.write(access + 8, &0xdead_0000u64.to_be_bytes()); // hors RAM
+        c.write(0x10, 8, access.swap_bytes());
+        assert_eq!(mem.read_u32(access), Some(DMA_ERROR.to_be()));
+    }
+
+    #[test]
+    fn dma_ecriture_fichier_inscriptible() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (mut c, mem) = cfg();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (s2, c2) = (seen.clone(), calls.clone());
+        let sel = c.add_writable_file(
+            "etc/ramfb",
+            vec![0; 8],
+            Box::new(move |d| {
+                *s2.lock().unwrap() = d.to_vec();
+                c2.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+        let access = RAM + 0x100;
+        let src = RAM + 0x200;
+        mem.write(src, &[1, 2, 3, 4, 5, 6, 7, 8]);
+        mem.write_u32(
+            access,
+            ((u32::from(sel) << 16) | DMA_SELECT | DMA_WRITE).to_be(),
+        );
+        mem.write(access + 4, &8u32.to_be_bytes());
+        mem.write(access + 8, &src.to_be_bytes());
+        c.write(0x10, 8, access.swap_bytes());
+        assert_eq!(mem.read_u32(access), Some(0));
+        assert_eq!(*seen.lock().unwrap(), vec![1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        // Débordement : erreur, pas d'appel.
+        mem.write_u32(
+            access,
+            ((u32::from(sel) << 16) | DMA_SELECT | DMA_WRITE).to_be(),
+        );
+        mem.write(access + 4, &9u32.to_be_bytes());
+        c.write(0x10, 8, access.swap_bytes());
+        assert_eq!(mem.read_u32(access), Some(DMA_ERROR.to_be()));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        // Fichier non inscriptible : erreur.
+        let ro = c.add_file("etc/ro", vec![0; 4]);
+        mem.write_u32(
+            access,
+            ((u32::from(ro) << 16) | DMA_SELECT | DMA_WRITE).to_be(),
+        );
+        mem.write(access + 4, &4u32.to_be_bytes());
         c.write(0x10, 8, access.swap_bytes());
         assert_eq!(mem.read_u32(access), Some(DMA_ERROR.to_be()));
     }

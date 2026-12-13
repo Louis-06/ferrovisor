@@ -17,6 +17,9 @@ pub trait PciDevice: Send {
     fn config_mut(&mut self) -> &mut ConfigSpace;
     fn bar_read(&mut self, bar: usize, offset: u64, size: usize) -> u64;
     fn bar_write(&mut self, bar: usize, offset: u64, size: usize, value: u64);
+    /// Appelé après chaque écriture de l'invité dans l'espace de configuration (le périphérique
+    /// y relit, par exemple, l'activation de MSI-X).
+    fn config_written(&mut self) {}
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -37,6 +40,8 @@ pub struct ConfigSpace {
     bars: [Bar; 6],
     next_cap: usize,
     last_cap_next_ptr: Option<usize>,
+    /// Bits que l'invité peut écrire hors BAR/commande (ex. contrôle de message MSI-X).
+    wmask: [u8; 256],
 }
 
 const REG_COMMAND: usize = 0x04;
@@ -64,6 +69,7 @@ impl ConfigSpace {
             bars: [Bar::default(); 6],
             next_cap: 0x40,
             last_cap_next_ptr: None,
+            wmask: [0; 256],
         }
     }
 
@@ -87,7 +93,8 @@ impl ConfigSpace {
 
     /// Ajoute une capacité (octets complets, l'identifiant en tête ; le pointeur « suivant » est
     /// renseigné ici).
-    pub fn add_capability(&mut self, cap: &[u8]) {
+    /// Renvoie le décalage de la capacité dans l'espace de configuration.
+    pub fn add_capability(&mut self, cap: &[u8]) -> usize {
         let at = self.next_cap;
         assert!(at + cap.len() <= 256, "espace de configuration plein");
         self.data[at..at + cap.len()].copy_from_slice(cap);
@@ -101,6 +108,17 @@ impl ConfigSpace {
         }
         self.last_cap_next_ptr = Some(at + 1);
         self.next_cap = (at + cap.len() + 3) & !3;
+        at
+    }
+
+    /// Rend inscriptibles les bits `mask` de l'octet de configuration `off`.
+    pub fn add_writable(&mut self, off: usize, mask: u8) {
+        self.wmask[off] |= mask;
+    }
+
+    /// Octet brut de la configuration (pour les périphériques : bits de capacités).
+    pub fn raw_byte(&self, off: usize) -> u8 {
+        self.data[off]
     }
 
     pub fn command(&self) -> u16 {
@@ -170,7 +188,12 @@ impl ConfigSpace {
                         self.bar_write((o - REG_BAR0) / 4, val);
                     }
                 }
-                _ => {}
+                _ => {
+                    let m = self.wmask[o];
+                    if m != 0 {
+                        self.data[o] = self.data[o] & !m | byte & m;
+                    }
+                }
             }
         }
     }
@@ -198,12 +221,18 @@ impl PciHost {
         Self { slots }
     }
 
+    /// Prochain emplacement libre (celui qu'obtiendra `add_device`) : permet de câbler l'INTx
+    /// avant de construire le périphérique.
+    pub fn next_slot(&self) -> usize {
+        (1..32)
+            .find(|s| self.slots[*s].is_none())
+            .expect("bus PCI plein")
+    }
+
     /// Ajoute un périphérique au premier emplacement libre ; renvoie son numéro (INTx = SPI 3 +
     /// emplacement mod 4).
     pub fn add_device(&mut self, dev: Box<dyn PciDevice>) -> usize {
-        let slot = (1..32)
-            .find(|s| self.slots[*s].is_none())
-            .expect("bus PCI plein");
+        let slot = self.next_slot();
         self.slots[slot] = Some(dev);
         slot
     }
@@ -235,6 +264,7 @@ impl PciHost {
         }
         if let Some(d) = self.slots[dev].as_mut() {
             d.config_mut().write(reg, size, value as u32);
+            d.config_written();
         }
     }
 
@@ -411,6 +441,27 @@ mod tests {
         assert_eq!(h.mmio_read(0x80_0000_0000 + 0x20, 4), 0x4000 + 0x20);
         h.mmio_write(0x80_0000_0000 + 0x3000, 4, 7);
         assert_eq!(h.mmio_read(0x1000_1000, 4), u64::MAX, "hors BAR");
+    }
+
+    #[test]
+    fn bits_inscriptibles_des_capacites() {
+        let mut h = PciHost::new();
+        let mut d = Dummy::new();
+        let at = d
+            .cfg
+            .add_capability(&[0x11, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        d.cfg.add_writable(at + 3, 0xc0);
+        h.add_device(Box::new(d));
+        // Écriture 16 bits du contrôle : seuls les bits 15 et 14 changent.
+        h.ecam_write(ecam(1, at as u64 + 2), 2, 0xffff);
+        assert_eq!(
+            h.ecam_read(ecam(1, at as u64 + 2), 2),
+            0xc003,
+            "taille 3 conservée"
+        );
+        h.ecam_write(ecam(1, at as u64 + 2), 2, 0x0000);
+        assert_eq!(h.ecam_read(ecam(1, at as u64 + 2), 2), 0x0003);
+        assert_eq!(h.next_slot(), 2);
     }
 
     #[test]

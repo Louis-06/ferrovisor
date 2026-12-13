@@ -18,6 +18,10 @@ path = "src/main.rs"
 libc.workspace = true
 # Écriture de device tree (rust-vmm, Apache-2.0 / BSD-3-Clause), compilée depuis les sources.
 vm-fdt = "0.3"
+# Construction des tables ACPI statiques et du DSDT (AML), Apache-2.0, compilée depuis les sources.
+acpi_tables = "0.2"
+# Encodage PNG de la capture du framebuffer ramfb (MIT OR Apache-2.0).
+png = "0.18"
 
 [dev-dependencies]
 tempfile.workspace = true

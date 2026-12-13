@@ -6,17 +6,21 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier, Condvar, Mutex};
 use std::time::Instant;
 
+use crate::acpi::{self, AcpiParams};
 use crate::bus::{Bus, IrqLine, MmioDevice};
 use crate::dev::fwcfg::{FwCfg, FW_CFG_NB_CPUS, FW_CFG_RAM_SIZE};
+use crate::dev::nvme::{Namespace, Nvme};
 use crate::dev::pflash::Pflash;
 use crate::dev::pl011::Pl011;
 use crate::dev::pl031::{host_clock, Pl031};
+use crate::dev::ramfb::{Ramfb, RAMFB_CFG_SIZE};
 use crate::dev::virtio_blk::VirtioBlk;
 use crate::esr::{self, DataAbort};
 use crate::fdt::{self, DtSpec};
 use crate::hvf::{self, ExitReason, HvVm, Vcpu};
 use crate::machine::*;
 use crate::mem::{GuestMemory, HostRegion};
+use crate::msi::MsiSink;
 use crate::pci::{EcamWindow, MmioWindow, PciHost};
 use crate::psci::{self, Action, PsciHost};
 use crate::serial::Console;
@@ -34,8 +38,21 @@ pub struct VmSpec {
     pub bootargs: Option<String>,
     /// Disque virtio-blk (image brute) : `(chemin, lecture seule)`.
     pub disk: Option<(PathBuf, bool)>,
+    /// Contrôleurs NVMe (un par entrée, un espace de noms chacun).
+    pub nvme: Vec<NvmeSpec>,
+    /// Fournit les tables ACPI par fw_cfg (sinon le firmware n'expose que le device tree).
+    pub acpi: bool,
     /// Trace des sorties inattendues vers stderr.
     pub trace: bool,
+}
+
+/// Un contrôleur NVMe et son support.
+#[derive(Clone, Debug)]
+pub struct NvmeSpec {
+    pub path: PathBuf,
+    pub readonly: bool,
+    /// Taille de bloc présentée : 512 (disque), 2048 (image ISO), 4096.
+    pub block_size: u32,
 }
 
 /// Raison de l'arrêt de la machine.
@@ -55,6 +72,15 @@ struct SpiLine(u32);
 impl IrqLine for SpiLine {
     fn set_level(&self, level: bool) {
         hvf::gic_set_spi(SPI_BASE + self.0, level);
+    }
+}
+
+/// Envoi des MSI : écriture dans la trame GICv2m, gérée par le framework.
+struct GicMsi;
+
+impl MsiSink for GicMsi {
+    fn send(&self, address: u64, data: u32) {
+        hvf::gic_send_msi(address, data);
     }
 }
 
@@ -95,6 +121,7 @@ struct Shared {
     trace: bool,
     trace_mmio: bool,
     started: Instant,
+    ramfb: Arc<Ramfb>,
 }
 
 impl Shared {
@@ -144,6 +171,25 @@ pub struct StopHandle(Arc<Shared>);
 impl StopHandle {
     pub fn power_off(&self) {
         self.0.request(VmExit::Off);
+    }
+
+    /// Écrit l'écran courant (framebuffer ramfb) en PNG.
+    pub fn screenshot(&self, path: &std::path::Path) -> Result<(), String> {
+        self.0.ramfb.save_png(path)
+    }
+
+    /// Écrit dans `dir` les tables ACPI installées par le firmware (diagnostic) ; renvoie les
+    /// noms de fichiers créés.
+    pub fn dump_acpi(&self, dir: &std::path::Path) -> Result<Vec<String>, String> {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{} : {e}", dir.display()))?;
+        let tables = acpi::dump_from_memory(&self.0.mem)
+            .ok_or_else(|| "RSDP introuvable en mémoire invité".to_string())?;
+        let mut names = Vec::new();
+        for (name, data) in tables {
+            std::fs::write(dir.join(&name), data).map_err(|e| format!("{name} : {e}"))?;
+            names.push(name);
+        }
+        Ok(names)
     }
 
     /// Fait afficher (trace) le compteur de programme de chaque vCPU en marche.
@@ -311,11 +357,22 @@ impl Vm {
         let mut fw = FwCfg::new(mem.clone());
         fw.add_item(FW_CFG_RAM_SIZE, ram_size.to_le_bytes().to_vec());
         fw.add_item(FW_CFG_NB_CPUS, (spec.cpus as u16).to_le_bytes().to_vec());
+        // Tables ACPI (le firmware les installe quand etc/table-loader existe).
+        if spec.acpi {
+            let blobs = acpi::build(&AcpiParams::new(spec.cpus));
+            fw.add_file(acpi::FILE_RSDP, blobs.rsdp);
+            fw.add_file(acpi::FILE_TABLES, blobs.tables);
+            fw.add_file(acpi::FILE_LOADER, blobs.loader);
+        }
+        // Framebuffer ramfb : le firmware y écrit la description de l'écran.
+        let ramfb = Ramfb::new(mem.clone());
+        fw.add_writable_file("etc/ramfb", vec![0; RAMFB_CFG_SIZE], ramfb.writer());
         bus.add("fw-cfg", FWCFG_BASE, 0x1000, Arc::new(Mutex::new(fw)));
 
-        // PCI : pont hôte, ECAM et fenêtres MMIO ; un disque virtio-blk si demandé.
-        let pci_enabled = spec.disk.is_some();
-        if pci_enabled {
+        // PCI : pont hôte, ECAM et fenêtres MMIO (toujours présents : l'ACPI et le firmware les
+        // attendent) ; disques virtio-blk et NVMe si demandés. Chaque périphérique reçoit
+        // l'INTx A de son emplacement (SPI 3 + emplacement mod 4).
+        {
             let host = Arc::new(Mutex::new(PciHost::new()));
             if let Some((path, readonly)) = &spec.disk {
                 let file = OpenOptions::new()
@@ -323,11 +380,30 @@ impl Vm {
                     .write(!*readonly)
                     .open(path)
                     .map_err(|e| format!("disque {} : {e}", path.display()))?;
-                // Un seul périphérique pour l'instant : emplacement 1, INTx A (SPI 3 + 1 mod 4).
-                let irq = Arc::new(SpiLine(SPI_PCI_INTX + 1));
+                let mut h = host.lock().unwrap();
+                let irq = Arc::new(SpiLine(SPI_PCI_INTX + (h.next_slot() % 4) as u32));
                 let blk = VirtioBlk::new(file, *readonly, mem.clone(), irq)
                     .map_err(|e| format!("disque {} : {e}", path.display()))?;
-                host.lock().unwrap().add_device(Box::new(blk));
+                h.add_device(Box::new(blk));
+            }
+            for (i, n) in spec.nvme.iter().enumerate() {
+                let file = OpenOptions::new()
+                    .read(true)
+                    .write(!n.readonly)
+                    .open(&n.path)
+                    .map_err(|e| format!("NVMe {} : {e}", n.path.display()))?;
+                let ns = Namespace::new(file, n.readonly, n.block_size)
+                    .map_err(|e| format!("NVMe {} : {e}", n.path.display()))?;
+                let mut h = host.lock().unwrap();
+                let irq = Arc::new(SpiLine(SPI_PCI_INTX + (h.next_slot() % 4) as u32));
+                let dev = Nvme::new(
+                    ns,
+                    mem.clone(),
+                    irq,
+                    Arc::new(GicMsi),
+                    &format!("FVNVME{:04}", i + 1),
+                );
+                h.add_device(Box::new(dev));
             }
             bus.add(
                 "pci-ecam",
@@ -358,7 +434,7 @@ impl Vm {
             gicr_size,
             bootargs: spec.bootargs.clone(),
             rng_seed: None,
-            pci: pci_enabled,
+            pci: true,
         })
         .map_err(|e| format!("device tree : {e}"))?;
         if !mem.write(DTB_ADDR, &dtb) {
@@ -391,6 +467,7 @@ impl Vm {
             trace: spec.trace,
             trace_mmio: std::env::var_os("FV_VMM_TRACE_MMIO").is_some(),
             started: Instant::now(),
+            ramfb,
         });
         Ok(Self {
             shared,
