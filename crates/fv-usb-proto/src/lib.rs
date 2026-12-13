@@ -12,7 +12,7 @@ pub mod wire;
 use serde::{Deserialize, Serialize};
 
 /// Version du protocole de commande (changée si les messages changent de façon incompatible).
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 /// Version de l'assistant attendue par cette version de Ferrovisor. L'assistant installé doit
 /// avoir la même : sinon `fvctl doctor` et l'app demandent la mise à jour (`install-usb-helper.sh`).
 pub const HELPER_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -31,6 +31,11 @@ pub const LOG_PATH: &str = "/Library/Logs/Ferrovisor/usb-helper.log";
 pub const MAX_LINE: usize = 4096;
 /// Nombre maximal de sessions de capture simultanées.
 pub const MAX_SESSIONS: usize = 8;
+/// Taille maximale cumulée des lignes d'un rapport de diagnostic dans une réponse (le détail
+/// complet reste dans le journal de l'assistant).
+pub const MAX_REPORT_BYTES: usize = 3000;
+/// Taille maximale d'un message d'erreur de capture renvoyé au client.
+pub const MAX_ERROR_BYTES: usize = 900;
 /// Longueur maximale du nom de VM (étiquette de journal seulement).
 pub const MAX_VM_NAME: usize = 64;
 /// Profondeur maximale de concentrateurs (la spécification USB en autorise 5 niveaux + racine).
@@ -66,6 +71,16 @@ pub enum Request {
     Release { id: String },
     /// Captures en cours.
     Sessions {},
+    /// Diagnostic d'un appareil (réservé à l'utilisateur autorisé, mêmes refus que `Capture`) :
+    /// l'assistant essaie les étapes de capture dans l'ordre (ouverture, état du pilote,
+    /// détachement, réservation des interfaces, restitution à macOS) et rapporte chaque code.
+    /// Aucun transfert de données, aucune écriture sur le support.
+    Diagnose {
+        vid: u16,
+        pid: u16,
+        bus: u8,
+        ports: Vec<u8>,
+    },
 }
 
 /// Appareil vu par l'assistant.
@@ -106,6 +121,9 @@ pub struct Response {
     pub devices: Option<Vec<HelperDevice>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sessions: Option<Vec<HelperSession>>,
+    /// Lignes du rapport de diagnostic (bornées : voir [`MAX_REPORT_BYTES`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<Vec<String>>,
 }
 
 impl Response {
@@ -122,6 +140,39 @@ impl Response {
             ..Self::default()
         }
     }
+}
+
+/// Tronque `s` à `max` octets (sur une frontière de caractère), en ajoutant `...` si coupé.
+pub fn truncate_utf8(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let mut end = max.saturating_sub(3);
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &s[..end])
+}
+
+/// Borne un rapport à [`MAX_REPORT_BYTES`] : les premières lignes sont gardées, la coupure est
+/// signalée par une dernière ligne.
+pub fn bound_report(lines: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut total = 0usize;
+    for (i, l) in lines.iter().enumerate() {
+        let l = truncate_utf8(l, 220);
+        // +6 : guillemets, virgule et échappements éventuels du JSON
+        if total + l.len() + 6 > MAX_REPORT_BYTES {
+            out.push(format!(
+                "... {} ligne(s) omise(s) (voir le journal de l'assistant)",
+                lines.len() - i
+            ));
+            break;
+        }
+        total += l.len() + 6;
+        out.push(l);
+    }
+    out
 }
 
 /// `locationID` d'IOKit : bus dans l'octet de poids fort, puis un quartet par niveau de port.
@@ -167,6 +218,41 @@ mod tests {
         assert_eq!(parse_ports("1.16"), None);
         assert_eq!(parse_ports(""), None);
         assert_eq!(parse_ports("1.2.3.4.5.6.7.8"), None);
+    }
+
+    #[test]
+    fn rapport_borne() {
+        let lines: Vec<String> = (0..200)
+            .map(|i| format!("ligne {i} {}", "é".repeat(50)))
+            .collect();
+        let b = bound_report(&lines);
+        assert!(b.last().unwrap().contains("omise"));
+        let json = serde_json::to_string(&Response {
+            ok: true,
+            report: Some(b),
+            ..Response::default()
+        })
+        .unwrap();
+        assert!(json.len() < MAX_LINE, "{}", json.len());
+        // petit rapport : intact
+        let small = vec!["a".to_string(), "b".to_string()];
+        assert_eq!(bound_report(&small), small);
+        assert_eq!(truncate_utf8("aéb", 3), "...");
+        assert_eq!(truncate_utf8("court", 10), "court");
+        assert!(truncate_utf8(&"é".repeat(600), MAX_ERROR_BYTES).len() <= MAX_ERROR_BYTES);
+    }
+
+    #[test]
+    fn diagnose_strict() {
+        let ok: Request = serde_json::from_str(
+            r#"{"op":"diagnose","vid":8644,"pid":2057,"bus":3,"ports":[2,3]}"#,
+        )
+        .unwrap();
+        assert!(matches!(ok, Request::Diagnose { vid: 8644, .. }));
+        assert!(serde_json::from_str::<Request>(
+            r#"{"op":"diagnose","vid":1,"pid":2,"bus":3,"ports":[1],"cmd":"id"}"#
+        )
+        .is_err());
     }
 
     #[test]

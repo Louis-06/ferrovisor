@@ -1,5 +1,6 @@
 //! Journal du démon : un seul fichier (`usb-helper.log`), ouvert sans suivre de lien, rotation à
-//! 1 Mio (un seul `.1`). Rien d'autre n'est écrit sur le disque.
+//! 1 Mio (un seul `.1`), en 0644 (lisible par l'utilisateur autorisé). Rien d'autre n'est écrit
+//! sur le disque.
 
 use std::ffi::CString;
 use std::fs::File;
@@ -34,6 +35,10 @@ fn open_log(path: &Path) -> std::io::Result<File> {
     if fd < 0 {
         return Err(std::io::Error::last_os_error());
     }
+    // Lisible par l'utilisateur (il ne contient rien de sensible : codes d'erreur, identifiants
+    // d'appareils, noms de VM) ; seul root écrit. Le umask du démon (077) l'aurait fermé.
+    // SAFETY: descripteur valide ; un échec de fchmod n'est pas fatal.
+    unsafe { libc::fchmod(fd, 0o644) };
     // SAFETY: descripteur tout juste ouvert, possédé par nous.
     Ok(unsafe { File::from_raw_fd(fd) })
 }
@@ -121,6 +126,20 @@ mod tests {
         let s = std::fs::read_to_string(&p).unwrap();
         assert_eq!(s.lines().count(), 1);
         assert!(s.contains("a fausse ligne"));
+    }
+
+    #[test]
+    fn journal_lisible_malgre_le_umask() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("m.log");
+        // un ancien journal en 0600 (version précédente) est rouvert en 0644
+        std::fs::write(&p, "ancien\n").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let l = Logger::open(Some(&p));
+        l.info("x");
+        let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o644);
     }
 
     #[test]

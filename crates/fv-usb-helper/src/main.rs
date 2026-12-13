@@ -83,7 +83,10 @@ fn main() {
 
     #[cfg(fv_usbdeps)]
     let backend: Arc<dyn fv_usb_helper::server::DeviceBackend> =
-        Arc::new(fv_usb_helper::sys::LibusbBackend { log: log.clone() });
+        Arc::new(fv_usb_helper::sys::LibusbBackend {
+            log: log.clone(),
+            uid,
+        });
     #[cfg(not(fv_usbdeps))]
     let backend: Arc<dyn fv_usb_helper::server::DeviceBackend> = {
         log.error("construit sans libusb/usbredir : aucune capture possible");

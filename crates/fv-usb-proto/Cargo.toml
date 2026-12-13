@@ -1,7 +1,9 @@
 [package]
 name = "fv-usb-proto"
 description = "Protocole, politique de sécurité et client de l'assistant USB privilégié (phase 9b)"
-version.workspace = true
+# Version de l'assistant (HELPER_VERSION) : indépendante de celle de l'espace de travail, incrémentée
+# à chaque changement du démon root (l'installateur et `fvctl doctor` la comparent).
+version = "0.1.1"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true

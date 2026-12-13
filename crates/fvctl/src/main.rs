@@ -1646,9 +1646,79 @@ fn usb_usage() -> CoreError {
     CoreError::Usb(
         "usage : fvctl usb list [vm] | fvctl usb <vm> attach|detach <vvvv:pppp|bus-ports|all> | \
          status | auto add|remove|list|apply [vvvv:pppp] | ports <4-15> | redir on|off | \
-         attach-test-image <image> | fvctl usb helper"
+         attach-test-image <image> | fvctl usb helper [diagnose <vvvv:pppp> [bus-ports]]"
             .into(),
     )
+}
+
+/// `vvvv:pppp` (hexadécimal).
+fn parse_hex_vid_pid(s: &str) -> Option<(u16, u16)> {
+    let (v, p) = s.split_once(':')?;
+    Some((
+        u16::from_str_radix(v.trim_start_matches("0x"), 16).ok()?,
+        u16::from_str_radix(p.trim_start_matches("0x"), 16).ok()?,
+    ))
+}
+
+/// `fvctl usb helper diagnose <vvvv:pppp>` : l'assistant essaie les étapes de capture sur
+/// l'appareil (sans transfert ni écriture, appareil rendu à macOS) et rapporte chaque code.
+fn usb_helper_diagnose(
+    spec: Option<&str>,
+    location: Option<&str>,
+    json_out: bool,
+) -> Result<ExitCode, CoreError> {
+    let (vid, pid) = spec.and_then(parse_hex_vid_pid).ok_or_else(usb_usage)?;
+    // Emplacement facultatif (`3-2.3`) pour départager deux appareils identiques.
+    let place = match location {
+        None => None,
+        Some(l) => Some(
+            l.split_once('-')
+                .and_then(|(b, p)| Some((b.parse::<u8>().ok()?, fv_usb_proto::parse_ports(p)?)))
+                .ok_or_else(usb_usage)?,
+        ),
+    };
+    let client = fv_usb_proto::client::HelperClient::system();
+    let usb = |e: fv_usb_proto::client::ClientError| CoreError::Usb(e.to_string());
+    let devs = client.list().map_err(usb)?;
+    let hits: Vec<_> = devs
+        .iter()
+        .filter(|d| d.vid == vid && d.pid == pid)
+        .filter(|d| match &place {
+            None => true,
+            Some((b, p)) => d.bus == *b && &d.ports == p,
+        })
+        .collect();
+    let d = match hits.as_slice() {
+        [] => {
+            return Err(CoreError::Usb(format!(
+                "{vid:04x}:{pid:04x} : appareil non vu par l'assistant (débranché ?)"
+            )))
+        }
+        [d] => *d,
+        _ => {
+            return Err(CoreError::Usb(format!(
+                "{vid:04x}:{pid:04x} : plusieurs appareils identiques, précisez l'emplacement : \
+                 fvctl usb helper diagnose {vid:04x}:{pid:04x} <bus-ports> (voir fvctl usb list)"
+            )))
+        }
+    };
+    if let Some(why) = &d.refused {
+        return Err(CoreError::Usb(format!(
+            "{vid:04x}:{pid:04x} refusé par l'assistant : {why}"
+        )));
+    }
+    let report = client
+        .diagnose(d.vid, d.pid, d.bus, &d.ports)
+        .map_err(usb)?;
+    if json_out {
+        print_json(&json!({ "diagnose": report }));
+    } else {
+        println!("Diagnostic de {vid:04x}:{pid:04x} (détail : /Library/Logs/Ferrovisor/usb-helper.log) :");
+        for l in &report {
+            println!("  {l}");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn usb_status_word(e: &fv_core::UsbHostEntry) -> String {
@@ -1715,6 +1785,13 @@ fn run_usb(
             }
         }
         return Ok(ExitCode::SUCCESS);
+    }
+    if args[0] == "helper" && args.get(1).map(String::as_str) == Some("diagnose") {
+        return usb_helper_diagnose(
+            args.get(2).map(String::as_str),
+            args.get(3).map(String::as_str),
+            json_out,
+        );
     }
     if args[0] == "helper" {
         // Assistant USB privilégié (phase 9b) : état, version, captures en cours.
@@ -2766,5 +2843,19 @@ fn main() -> ExitCode {
             }
             ExitCode::from(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests_usb_helper {
+    use super::parse_hex_vid_pid;
+
+    #[test]
+    fn vid_pid_hexadecimal() {
+        assert_eq!(parse_hex_vid_pid("21c4:0809"), Some((0x21c4, 0x0809)));
+        assert_eq!(parse_hex_vid_pid("0x21C4:0x0809"), Some((0x21c4, 0x0809)));
+        assert_eq!(parse_hex_vid_pid("21c4"), None);
+        assert_eq!(parse_hex_vid_pid("zzzz:0809"), None);
+        assert_eq!(parse_hex_vid_pid("10000:1"), None);
     }
 }

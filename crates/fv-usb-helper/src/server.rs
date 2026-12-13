@@ -14,8 +14,8 @@ use std::time::Duration;
 use fv_usb_proto::policy::{self, DeviceInfo};
 use fv_usb_proto::wire::{exe_name_of, exe_path_of, peer_ids, peer_pid, recv_line, send_line};
 use fv_usb_proto::{
-    valid_ports, valid_vm_name, HelperDevice, HelperSession, Request, Response, HELPER_VERSION,
-    MAX_SESSIONS, PROTOCOL_VERSION,
+    bound_report, truncate_utf8, valid_ports, valid_vm_name, HelperDevice, HelperSession, Request,
+    Response, HELPER_VERSION, MAX_ERROR_BYTES, MAX_SESSIONS, PROTOCOL_VERSION,
 };
 
 use crate::logger::Logger;
@@ -45,6 +45,11 @@ pub trait DeviceBackend: Send + Sync {
     fn enumerate(&self) -> Result<Vec<DeviceEntry>, String>;
     /// Capture l'appareil et le sert en usbredir sur `guest` (socket reçu du client).
     fn start_session(&self, dev: &DeviceEntry, guest: OwnedFd) -> Result<Box<dyn Session>, String>;
+    /// Essaie les étapes de capture dans l'ordre sur l'appareil, sans transfert ni écriture, le
+    /// rend à macOS et renvoie une ligne par étape (code libusb/IOKit compris).
+    fn diagnose(&self, _dev: &DeviceEntry) -> Vec<String> {
+        vec!["diagnostic non pris en charge par ce backend".into()]
+    }
 }
 
 pub struct ServerConfig {
@@ -304,6 +309,66 @@ impl Server {
                 ports,
                 vm,
             } => self.capture(vid, pid, bus, ports, vm, fds, who),
+            Request::Diagnose {
+                vid,
+                pid,
+                bus,
+                ports,
+            } => self.diagnose(vid, pid, bus, ports, who),
+        }
+    }
+
+    /// Diagnostic d'un appareil : mêmes refus que la capture (politique, appareil déjà capturé),
+    /// puis les étapes de capture une à une. Bloque le serveur pendant la durée de l'essai.
+    fn diagnose(&mut self, vid: u16, pid: u16, bus: u8, ports: Vec<u8>, who: &str) -> Response {
+        let refuse = |log: &Logger, why: &str| {
+            log.warn(&format!(
+                "diagnostic {vid:04x}:{pid:04x} refusé ({who}) : {why}"
+            ));
+            Response::err(why)
+        };
+        if !valid_ports(&ports) {
+            return refuse(&self.log, "chemin de ports invalide");
+        }
+        let devs = match self.backend.enumerate() {
+            Ok(d) => d,
+            Err(e) => return refuse(&self.log, &format!("énumération impossible : {e}")),
+        };
+        let mut hits = devs
+            .iter()
+            .filter(|d| d.vid == vid && d.pid == pid && d.bus == bus && d.ports == ports);
+        let Some(dev) = hits.next() else {
+            return refuse(&self.log, "appareil introuvable à cet emplacement");
+        };
+        if hits.next().is_some() {
+            return refuse(&self.log, "appareil ambigu à cet emplacement");
+        }
+        if let Err(why) = policy::evaluate(&dev.info) {
+            return refuse(&self.log, &why);
+        }
+        if self
+            .sessions
+            .iter()
+            .any(|a| a.info.bus == bus && a.info.ports == ports)
+        {
+            return refuse(&self.log, "appareil déjà capturé");
+        }
+        self.log.info(&format!(
+            "diagnostic {vid:04x}:{pid:04x} {bus}-{} demandé par {who}",
+            ports
+                .iter()
+                .map(u8::to_string)
+                .collect::<Vec<_>>()
+                .join(".")
+        ));
+        let lines = self.backend.diagnose(dev);
+        for l in &lines {
+            self.log.info(&format!("diagnostic : {l}"));
+        }
+        Response {
+            ok: true,
+            report: Some(bound_report(&lines)),
+            ..Response::default()
         }
     }
 
@@ -399,7 +464,8 @@ impl Server {
                 self.log.warn(&format!(
                     "capture {vid:04x}:{pid:04x} échouée ({who}) : {e}"
                 ));
-                Response::err(e)
+                // La cause détaillée (codes libusb/usbredir) remonte jusqu'à fvctl.
+                Response::err(truncate_utf8(&e, MAX_ERROR_BYTES))
             }
         }
     }
@@ -458,6 +524,18 @@ pub mod testing {
     impl DeviceBackend for FakeBackend {
         fn enumerate(&self) -> Result<Vec<DeviceEntry>, String> {
             Ok(self.devices.lock().unwrap().clone())
+        }
+        fn diagnose(&self, dev: &DeviceEntry) -> Vec<String> {
+            (0..60)
+                .map(|i| {
+                    format!(
+                        "étape {i} pour {:04x}:{:04x} {}",
+                        dev.vid,
+                        dev.pid,
+                        "x".repeat(80)
+                    )
+                })
+                .collect()
         }
         fn start_session(
             &self,
@@ -663,6 +741,43 @@ mod tests {
         assert!(r.client.sessions().unwrap().is_empty());
         // la liste porte les raisons
         assert!(r.client.list().unwrap().iter().all(|d| d.refused.is_some()));
+    }
+
+    #[test]
+    fn diagnostic_borne_et_refuse_comme_la_capture() {
+        let mut kb = dev(0x046d, 0xc31c, 3, &[1]);
+        kb.info.interfaces.push(IfaceInfo {
+            class: 3,
+            subclass: 1,
+            protocol: 1,
+        });
+        let r = rig(vec![dev(0x21c4, 0x0809, 3, &[2, 3]), kb], vec![], None);
+        let lines = r.client.diagnose(0x21c4, 0x0809, 3, &[2, 3]).unwrap();
+        assert!(lines[0].contains("21c4:0809"));
+        // borné : la dernière ligne signale l'omission, la réponse tient dans une ligne de 4 Kio
+        assert!(lines.last().unwrap().contains("omise"), "{lines:?}");
+        assert!(lines.len() < 60);
+        // refus de politique et appareil absent : comme la capture
+        let e = r.client.diagnose(0x046d, 0xc31c, 3, &[1]).unwrap_err();
+        assert!(e.to_string().contains("clavier"), "{e}");
+        assert!(r.client.diagnose(0x21c4, 0x0809, 3, &[9]).is_err());
+        assert!(r.client.diagnose(0x21c4, 0x0809, 3, &[]).is_err());
+        // appareil déjà capturé : refusé (on ne touche pas à une session en cours)
+        let cap = r.client.capture(0x21c4, 0x0809, 3, &[2, 3], "vm").unwrap();
+        let e = r.client.diagnose(0x21c4, 0x0809, 3, &[2, 3]).unwrap_err();
+        assert!(e.to_string().contains("déjà capturé"), "{e}");
+        drop(cap);
+    }
+
+    #[test]
+    fn diagnostic_exige_le_bon_executable() {
+        let r = rig(
+            vec![dev(0x21c4, 0x0809, 3, &[2, 3])],
+            vec!["fvctl".into()],
+            None,
+        );
+        let e = r.client.diagnose(0x21c4, 0x0809, 3, &[2, 3]).unwrap_err();
+        assert!(matches!(e, ClientError::Refused(_)), "{e}");
     }
 
     #[test]

@@ -17,6 +17,8 @@ use crate::{
 
 /// Délai d'une requête (une capture inclut le détachement du pilote et la réénumération).
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+/// Délai d'un diagnostic (réénumérations, attente de la restitution à macOS).
+const DIAGNOSE_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug)]
 pub enum ClientError {
@@ -110,10 +112,19 @@ impl HelperClient {
     }
 
     fn call(&self, req: &Request, fd: Option<&OwnedFd>) -> Result<Response, ClientError> {
+        self.call_timeout(req, fd, REQUEST_TIMEOUT)
+    }
+
+    fn call_timeout(
+        &self,
+        req: &Request,
+        fd: Option<&OwnedFd>,
+        timeout: Duration,
+    ) -> Result<Response, ClientError> {
         let s = self.connect()?;
         let line = serde_json::to_string(req).map_err(|e| ClientError::Protocol(e.to_string()))?;
         send_line(s.as_raw_fd(), &line, fd.map(AsRawFd::as_raw_fd)).map_err(ClientError::Io)?;
-        let (resp, fds) = recv_line(s.as_raw_fd(), REQUEST_TIMEOUT).map_err(ClientError::Io)?;
+        let (resp, fds) = recv_line(s.as_raw_fd(), timeout).map_err(ClientError::Io)?;
         drop(fds);
         let r: Response =
             serde_json::from_slice(&resp).map_err(|e| ClientError::Protocol(e.to_string()))?;
@@ -144,6 +155,26 @@ impl HelperClient {
         Ok(self
             .call(&Request::Sessions {}, None)?
             .sessions
+            .unwrap_or_default())
+    }
+
+    /// Diagnostic d'un appareil : lignes du rapport de l'assistant.
+    pub fn diagnose(
+        &self,
+        vid: u16,
+        pid: u16,
+        bus: u8,
+        ports: &[u8],
+    ) -> Result<Vec<String>, ClientError> {
+        let req = Request::Diagnose {
+            vid,
+            pid,
+            bus,
+            ports: ports.to_vec(),
+        };
+        Ok(self
+            .call_timeout(&req, None, DIAGNOSE_TIMEOUT)?
+            .report
             .unwrap_or_default())
     }
 

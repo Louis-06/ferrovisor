@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Phase 9b : installe (ou met à jour) l'assistant USB privilégié `fv-usb-helper`.
 #
-#   sudo scripts/install-usb-helper.sh [--binary CHEMIN] [--uid N]
+#   sudo scripts/install-usb-helper.sh [--binary CHEMIN] [--uid N] [--no-sandbox]
 #
 # À lancer une seule fois avec sudo (ou par l'app : « Installer l'assistant USB… »). Installe :
 #   /Library/PrivilegedHelperTools/io.github.ferrovisor.usb-helper        le démon (root:wheel 755)
 #   /Library/LaunchDaemons/io.github.ferrovisor.usb-helper.plist          launchd (root:wheel 644)
 #   /Library/Logs/Ferrovisor/usb-helper.log                               journal (créé par le démon)
 # Le démon n'accepte que l'utilisateur donné par --uid (par défaut celui qui a lancé sudo).
+# --no-sandbox : démon SANS bac à sable (diagnostic seulement ; relancer sans l'option pour le rétablir).
 # Désinstallation : sudo scripts/uninstall-usb-helper.sh. Modèle de menace : docs/phase-9b.md.
 set -euo pipefail
 
@@ -24,10 +25,12 @@ die() { echo "install-usb-helper : $*" >&2; exit 1; }
 
 SRC=""
 TARGET_UID="${SUDO_UID:-}"
+NO_SANDBOX=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --binary) SRC="${2:-}"; shift 2;;
         --uid) TARGET_UID="${2:-}"; shift 2;;
+        --no-sandbox) NO_SANDBOX="        <string>--no-sandbox</string>"; shift;;
         *) die "option inconnue : $1";;
     esac
 done
@@ -64,6 +67,9 @@ launchctl bootout "system/$LABEL" >/dev/null 2>&1 || true
 
 # 3. Fichiers (propriétaire root, jamais modifiables par l'utilisateur).
 install -d -o root -g wheel -m 755 /Library/PrivilegedHelperTools "$LOG_DIR"
+# Journal lisible par l'utilisateur autorisé (rien de sensible) ; le démon le recrée en 0644.
+[ -f "$LOG_DIR/usb-helper.log" ] && chmod 644 "$LOG_DIR/usb-helper.log" || true
+[ -f "$LOG_DIR/usb-helper.log.1" ] && chmod 644 "$LOG_DIR/usb-helper.log.1" || true
 install -o root -g wheel -m 755 "$STAGE/helper" "$BIN_DST"
 cat > "$STAGE/plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -76,7 +82,8 @@ cat > "$STAGE/plist" <<PLIST
         <string>$BIN_DST</string>
         <string>--uid</string>
         <string>$TARGET_UID</string>
-    </array>
+${NO_SANDBOX:+$NO_SANDBOX
+}    </array>
     <key>RunAtLoad</key><true/>
     <key>KeepAlive</key><true/>
     <key>ThrottleInterval</key><integer>10</integer>
@@ -100,4 +107,5 @@ if [ -n "$OLD_VERSION" ] && [ "$OLD_VERSION" != "$NEW_VERSION" ]; then
 else
     echo "Assistant USB installé : version $NEW_VERSION (utilisateur autorisé : uid $TARGET_UID)."
 fi
+[ -z "$NO_SANDBOX" ] || echo "ATTENTION : démon lancé SANS bac à sable (--no-sandbox, diagnostic) ; relancer sans l'option pour le rétablir."
 echo "Journal : $LOG_DIR/usb-helper.log ; état : fvctl usb helper ; retrait : sudo scripts/uninstall-usb-helper.sh"

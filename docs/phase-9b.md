@@ -264,8 +264,8 @@ lisible, usbredir lié ; puis installe, génère le plist, `launchctl bootstrap`
 
 ## 9. Plan d'essai réel (après installation, session déverrouillée)
 
-1. `fvctl usb helper` → « installé et prêt (version 0.1.0) » ; `fvctl doctor` : lignes « QEMU usbredir » et
-   « assistant USB root » ok ; `tail /Library/Logs/Ferrovisor/usb-helper.log` : « démarrage v0.1.0 (euid 0 …) »,
+1. `fvctl usb helper` → « installé et prêt (version 0.1.1) » ; `fvctl doctor` : lignes « QEMU usbredir » et
+   « assistant USB root » ok ; `tail /Library/Logs/Ferrovisor/usb-helper.log` : « démarrage v0.1.1 (euid 0 …) »,
    « bac à sable actif ».
 2. Brancher une **clé USB vide** (aucune donnée). `fvctl usb list` : `connectable` après activation de l'étape 3 ;
    sa carte `/Volumes/…` est listée comme montée.
@@ -290,6 +290,69 @@ Points à confirmer sur matériel réel (impossibles à vérifier sans root) : l
 « Operation not permitted » dans le journal, relancer le démon avec `--no-sandbox` ajouté au plist pour
 confirmer), et la détection de débranchement à chaud sous root.
 
+## 9b. Premier essai réel (2026-12-13) : échec de capture, diagnostic (assistant 0.1.1)
+
+**Constat** (clé Lexar `21c4:0809`, FAT32 démontée) : `usbredirhost: could not claim interface 0
+(configuration 1): LIBUSB_ERROR_OTHER`, puis macOS remonte le volume. Le journal de l'assistant ne disait rien de
+plus : les messages de libusb partaient sur stderr (`/dev/null`).
+
+**Ce que montre le journal unifié du système** (`log show --start … --predicate 'process == "io.github.ferrovisor.usb-helper"
+OR eventMessage CONTAINS "iokit-open-service"'`), à 13:40:08 :
+1. `IOUSBHostUserClient::start: unlock exception granted` : root peut ouvrir l'**appareil** (hubs et clé) ;
+2. `IOUSBMassStorageDriver … detected termination of interfaceNub` : **le détachement a réussi** (la clé est
+   capturée, le pilote de stockage est parti) ;
+3. dix millisecondes plus tard : `Sandbox: System Policy: io.github.ferrovisor.usb-helper(pid) deny(1)
+   iokit-open-service IOUSBHostInterface` : **le système refuse au démon l'ouverture de l'interface**. Ce n'est
+   pas notre profil Seatbelt (`(allow default)` ; l'étiquette est « System Policy », et un processus utilisateur
+   soumis au même profil réserve sans problème une interface, vérifié sur un Billboard 05e3:0f01) ;
+4. libusb traduit ce refus en `LIBUSB_ERROR_OTHER` (`darwin_to_libusb` : tout code inconnu), `usbredirhost`
+   échoue, `usbredirhost_release` réattache (`terminateDevice: … reset API call`), macOS remonte la clé.
+
+Lecture de `darwin_usb.c` : avec l'entitlement `com.apple.vm.device-access`, `darwin_detach_kernel_driver` appelle
+`IOServiceAuthorize(service, kIOServiceInteractionAllowed)` (« déterminer si cette application est autorisée à
+invoquer `IOServiceOpen` pour ce service ») puis recharge l'appareil ; **pour root sans entitlement il ne le fait
+pas**. L'hypothèse de travail est donc : le noyau exige une autorisation (ou l'entitlement) pour ouvrir
+`IOUSBHostInterface` d'un appareil capturé, et root seul ne suffit pas pour les interfaces. Non prouvée : elle
+demande l'essai root ci-dessous. Le détachement explicite avant `claim` ne change rien au refus (`usbredirhost`
+appelle déjà `libusb_detach_kernel_driver` via l'auto-détachement) ; il est fait explicitement pour en voir le code.
+
+**Ce que fait l'assistant 0.1.1** :
+- journal lisible (0644 ; le démon et l'installateur corrigent le 0600) ;
+- journal libusb détaillé (niveau débogage, rappel de log du contexte, 300 lignes au plus par capture) et
+  usbredir (informations de la phase de réservation, 60 lignes au plus) dans `usb-helper.log`, puis retour au
+  niveau « avertissement » pour la session ;
+- séquence de capture : état IOKit des interfaces → `IOServiceAuthorize` (sans interaction, puis avec
+  interaction = invitation à l'utilisateur de la session si le système refuse) → `libusb_open` →
+  `libusb_kernel_driver_active(0)` → `libusb_detach_kernel_driver(0)` explicite → `IOServiceOpen` d'essai sur chaque
+  interface (code du système) → `usbredirhost_open_full` ;
+- **la cause remonte au client** : l'erreur de `fvctl usb … attach` contient les derniers messages usbredir et
+  libusb, le code d'`IOServiceOpen` par interface, et une mention « le système refuse l'ouverture de
+  l'interface » si c'est le cas (900 octets au plus) ;
+- **restitution garantie** : à la fin d'une session ou d'une capture échouée, l'assistant vérifie par IOKit que le
+  pilote macOS est revenu (4 s) ; sinon il réénumère l'appareil dans un contexte libusb neuf
+  (`libusb_reset_device` avec compteur de captures à zéro), vérifie encore, et journalise « ATTENTION … débranchez
+  puis rebranchez » en dernier recours. (Le compteur `capture_count` de libusb ne repart de zéro qu'à la
+  réénumération ; un détachement en trop le laisse positif.)
+
+**Commande de diagnostic** (utilisateur autorisé, exécutable `fvctl`, mêmes refus que la capture : clavier, disque
+monté, Apple…) :
+
+```
+fvctl usb <vm> detach …            # (si l'appareil est capturé)  ; démonter le volume avant : diskutil unmountDisk
+fvctl usb helper diagnose 21c4:0809 [bus-ports]
+```
+
+Elle exécute, sans transfert de données ni écriture sur le support : 1. interfaces vues par IOKit ; 2.
+`IOServiceOpen` avant capture ; 3. `IOServiceAuthorize` ; 4. `libusb_open` ; 5. `kernel_driver_active` ; 6.
+`detach_kernel_driver` ; 7. interfaces et `IOServiceOpen` après capture ; 8. `claim_interface` de chaque interface
+puis `release` (en cas d'échec : même demande avec l'identité de l'utilisateur pour ce seul fil,
+`pthread_setugid_np`, pour savoir si le refus tient à l'uid 0) ; 9. `attach_kernel_driver` ; 10. restitution
+vérifiée. Le rapport (3 Ko au plus) s'affiche dans `fvctl` ; le détail complet est dans le journal.
+
+**Avec et sans bac à sable** : le bac à sable est irréversible une fois appliqué, un diagnostic « sans » exige donc
+un démon lancé sans : `sudo scripts/install-usb-helper.sh --no-sandbox` (écrit `--no-sandbox` dans le plist ; le
+journal dit « bac à sable désactivé » et le rapport « bac à sable inactif »). Relancer sans l'option le rétablit.
+
 ## 10. Limites connues
 
 - Appareils Apple : jamais capturés par l'assistant (iPhone/iPad : `usb-host --allow-apple` s'ils s'y prêtent).
@@ -298,3 +361,19 @@ confirmer), et la détection de débranchement à chaud sous root.
 - Le démontage des volumes reste `diskutil unmountDisk` côté utilisateur (l'API DiskArbitration n'a pas été
   nécessaire : la commande ne demande pas de privilège et la politique du démon revérifie les montages).
 - Le nom d'exécutable de l'appelant n'est pas une identité cryptographique (signature ad hoc) : voir section 5.
+
+## Conclusion de l'essai réel (2026-12-13)
+
+Diagnostic `fvctl usb helper diagnose 21c4:0809` (clé Lexar, démon root v0.1.1), identique avec et sans
+bac à sable : le détachement du pilote macOS réussit, mais macOS refuse ensuite toute ouverture de
+l'interface (`IOServiceOpen` → `kIOReturnNotPermitted`, `IOCreatePlugInInterfaceForService` → « out of
+resources », `IOServiceAuthorize` → `kIOReturnBadMessageID`), en root comme sous l'uid de l'utilisateur.
+Cause : la politique système de macOS 27 réserve l'accès aux interfaces d'un appareil capturé aux
+processus portant l'entitlement restreint `com.apple.vm.device-access` (délivré par Apple, incompatible
+avec la signature ad hoc). **Un démon root ne contourne pas cette règle.** La restitution à macOS a
+fonctionné à chaque fois.
+
+Conséquence : les appareils pilotés par macOS (stockage, audio, HID, réseau) ne passent pas dans
+l'invité sans un profil de provisionnement Apple. Les appareils sans pilote macOS passent par
+`usb-host` (phase 9). Le démon est conservé dans le dépôt pour le jour où Ferrovisor serait signé avec
+l'entitlement ; son installation n'est pas recommandée en l'état (aucun gain, surface root inutile).

@@ -30,6 +30,15 @@ extern "C" {
         plane: *const c_char,
         iterator: *mut IoObject,
     ) -> KernReturn;
+    fn IOServiceOpen(service: IoObject, task: u32, kind: u32, connect: *mut IoObject)
+        -> KernReturn;
+    fn IOServiceClose(connect: IoObject) -> KernReturn;
+    fn IOServiceAuthorize(service: IoObject, options: u32) -> KernReturn;
+}
+
+extern "C" {
+    /// Port de tâche du processus (variable de libSystem).
+    static mach_task_self_: u32;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -182,6 +191,173 @@ pub fn inspect(location_id: u32) -> Option<IokitInfo> {
     }
 }
 
+/// Nom lisible d'un code `kern_return_t` d'IOKit (diagnostic).
+pub fn kern_name(rc: i32) -> String {
+    let n = match rc as u32 {
+        0 => "success",
+        0xe000_02bc => "kIOReturnError",
+        0xe000_02c0 => "kIOReturnNoDevice",
+        0xe000_02c1 => "kIOReturnNotPrivileged",
+        0xe000_02c2 => "kIOReturnBadArgument",
+        0xe000_02c5 => "kIOReturnExclusiveAccess",
+        0xe000_02c6 => "kIOReturnBadMessageID",
+        0xe000_02c7 => "kIOReturnUnsupported",
+        0xe000_02cd => "kIOReturnNotOpen",
+        0xe000_02d5 => "kIOReturnBusy",
+        0xe000_02d6 => "kIOReturnTimeout",
+        0xe000_02d7 => "kIOReturnOffline",
+        0xe000_02e2 => "kIOReturnNotPermitted",
+        0xe000_02eb => "kIOReturnAborted",
+        0xe000_02ed => "kIOReturnNotResponding",
+        _ => return format!("{:#010x}", rc as u32),
+    };
+    format!("{n} ({:#010x})", rc as u32)
+}
+
+/// Une interface USB (`IOUSBHostInterface`) d'un appareil, vue par IOKit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IfaceState {
+    /// `bInterfaceNumber`.
+    pub number: Option<u32>,
+    /// Un pilote (nœud enfant dans IORegistry) est attaché : c'est le critère de
+    /// `libusb_kernel_driver_active`.
+    pub driver: bool,
+    /// Code de `IOServiceOpen` (essai demandé seulement : voir [`probe_open_interfaces`]).
+    pub open_rc: Option<i32>,
+}
+
+fn has_child(entry: IoObject) -> bool {
+    let mut it: IoObject = 0;
+    // SAFETY: itérateur de sortie local ; libéré plus bas.
+    if unsafe { IORegistryEntryGetChildIterator(entry, c"IOService".as_ptr(), &mut it) } != 0 {
+        return false;
+    }
+    // SAFETY: itérateur valide ; l'objet obtenu est libéré.
+    let c = unsafe { IOIteratorNext(it) };
+    let any = c != 0;
+    unsafe {
+        if any {
+            IOObjectRelease(c);
+        }
+        IOObjectRelease(it);
+    }
+    any
+}
+
+fn collect_interfaces(
+    entry: IoObject,
+    depth: usize,
+    budget: &mut usize,
+    open: bool,
+    out: &mut Vec<IfaceState>,
+) {
+    if depth > 4 || *budget == 0 {
+        return;
+    }
+    let mut it: IoObject = 0;
+    // SAFETY: itérateur de sortie local ; libéré plus bas.
+    if unsafe { IORegistryEntryGetChildIterator(entry, c"IOService".as_ptr(), &mut it) } != 0 {
+        return;
+    }
+    loop {
+        // SAFETY: itérateur valide.
+        let child = unsafe { IOIteratorNext(it) };
+        if child == 0 {
+            break;
+        }
+        *budget = budget.saturating_sub(1);
+        if conforms(child, c"IOUSBHostInterface") {
+            let open_rc = open.then(|| {
+                let mut conn: IoObject = 0;
+                // SAFETY: ouverture puis fermeture immédiate d'un client utilisateur de type 0 :
+                // sert uniquement à lire le code (autorisation du système), aucune requête n'est
+                // envoyée à l'interface.
+                unsafe {
+                    let rc = IOServiceOpen(child, mach_task_self_, 0, &mut conn);
+                    if rc == 0 && conn != 0 {
+                        IOServiceClose(conn);
+                    }
+                    rc
+                }
+            });
+            out.push(IfaceState {
+                number: prop_u32(child, "bInterfaceNumber"),
+                driver: has_child(child),
+                open_rc,
+            });
+        } else {
+            collect_interfaces(child, depth + 1, budget, open, out);
+        }
+        // SAFETY: objet obtenu par IOIteratorNext.
+        unsafe { IOObjectRelease(child) };
+    }
+    // SAFETY: itérateur obtenu plus haut.
+    unsafe { IOObjectRelease(it) };
+}
+
+/// Appelle `f` avec le service `IOUSBHostDevice` d'`locationID` donné (`None` : introuvable).
+fn with_device<R>(location_id: u32, f: impl FnOnce(IoObject) -> R) -> Option<R> {
+    // SAFETY: IOServiceMatching renvoie un dictionnaire consommé par IOServiceGetMatchingServices.
+    unsafe {
+        let m = IOServiceMatching(c"IOUSBHostDevice".as_ptr());
+        if m.is_null() {
+            return None;
+        }
+        let mut it: IoObject = 0;
+        if IOServiceGetMatchingServices(0, m, &mut it) != 0 {
+            return None;
+        }
+        let mut f = Some(f);
+        let mut res = None;
+        loop {
+            let dev = IOIteratorNext(it);
+            if dev == 0 {
+                break;
+            }
+            if res.is_none() && prop_u32(dev, "locationID") == Some(location_id) {
+                if let Some(f) = f.take() {
+                    res = Some(f(dev));
+                }
+            }
+            IOObjectRelease(dev);
+        }
+        IOObjectRelease(it);
+        res
+    }
+}
+
+/// Interfaces de l'appareil et présence d'un pilote sur chacune (`None` : appareil introuvable).
+pub fn interface_states(location_id: u32) -> Option<Vec<IfaceState>> {
+    with_device(location_id, |dev| {
+        let mut out = Vec::new();
+        let mut budget = MAX_NODES;
+        collect_interfaces(dev, 0, &mut budget, false, &mut out);
+        out
+    })
+}
+
+/// Comme [`interface_states`], avec en plus un `IOServiceOpen` (aussitôt refermé) sur chaque
+/// interface : montre si le système autorise ce processus à ouvrir l'interface (journal du
+/// noyau : « System Policy : deny iokit-open-service IOUSBHostInterface »).
+pub fn probe_open_interfaces(location_id: u32) -> Option<Vec<IfaceState>> {
+    with_device(location_id, |dev| {
+        let mut out = Vec::new();
+        let mut budget = MAX_NODES;
+        collect_interfaces(dev, 0, &mut budget, true, &mut out);
+        out
+    })
+}
+
+/// `IOServiceAuthorize` sur l'appareil (ce que libusb fait avant de capturer quand le processus a
+/// l'entitlement `com.apple.vm.device-access`). `interactive` autorise une invitation à
+/// l'utilisateur de la session. Renvoie le code, ou `None` si l'appareil est introuvable.
+pub fn authorize_device(location_id: u32, interactive: bool) -> Option<i32> {
+    with_device(location_id, |dev| {
+        // SAFETY: service valide pendant l'appel.
+        unsafe { IOServiceAuthorize(dev, u32::from(interactive)) }
+    })
+}
+
 /// `disk4s1` -> `disk4`.
 fn whole_disk(name: &str) -> Option<&str> {
     let rest = name.strip_prefix("disk")?;
@@ -260,6 +436,20 @@ mod tests {
         if let Some(dev) = from {
             assert!(!mounted_points(&[dev]).is_empty());
         }
+    }
+
+    #[test]
+    fn noms_de_codes() {
+        assert_eq!(kern_name(0), "success (0x00000000)");
+        assert!(kern_name(0xe000_02e2_u32 as i32).contains("NotPermitted"));
+        assert_eq!(kern_name(5), "0x00000005");
+    }
+
+    #[test]
+    fn appareil_introuvable_pour_les_sondes() {
+        assert!(interface_states(0xdead_beef).is_none());
+        assert!(probe_open_interfaces(0xdead_beef).is_none());
+        assert!(authorize_device(0xdead_beef, false).is_none());
     }
 
     #[test]

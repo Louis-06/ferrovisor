@@ -6,6 +6,10 @@
 
 use std::ffi::{c_char, c_int, CStr, CString};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Le bac à sable a été appliqué à ce processus (rapporté par le diagnostic).
+pub static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 extern "C" {
     fn sandbox_init(profile: *const c_char, flags: u64, errorbuf: *mut *mut c_char) -> c_int;
@@ -48,6 +52,7 @@ pub fn enter(log_dir: &Path, socket_dir: &Path) -> Result<(), String> {
     // libérée par sandbox_free_error.
     let rc = unsafe { sandbox_init(prof.as_ptr(), 0, &mut err) };
     if rc == 0 {
+        ACTIVE.store(true, Ordering::SeqCst);
         return Ok(());
     }
     let msg = if err.is_null() {
