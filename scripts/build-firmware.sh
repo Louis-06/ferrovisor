@@ -12,6 +12,11 @@
 # Variables : FV_FW_WORK    sources et compilation (défaut ~/Library/Caches/Ferrovisor/fw ; SANS espace)
 #             FV_FW_PREFIX  préfixe d'installation (défaut ~/.ferrovisor/firmware)
 #             FV_FW_TARGET  RELEASE (défaut) ou DEBUG
+#             FV_FW_FLAVOR  secure (défaut) ou shell : variante de test du VMM natif (phase 10),
+#                           SANS Secure Boot, avec le shell UEFI dans le firmware (EDK2 l'exclut
+#                           quand SECURE_BOOT_ENABLE=TRUE). Utiliser alors un FV_FW_PREFIX et un
+#                           FV_FW_WORK distincts (ex. copie `cp -cR` de edk2) : ne jamais écraser
+#                           le firmware des VM.
 #
 # Reproductibilité : tag et commit EDK2 figés ci-dessous (le commit du tag est vérifié), sous-modules
 # aux révisions du tag, chaîne GCC avec aarch64-elf-gcc (Homebrew core), SOURCE_DATE_EPOCH = date du
@@ -40,6 +45,14 @@ EDK2_FIXES=(18200168f3a8ae07c5cbc446e2353073551698b5)
 #   TPM2_ENABLE/TPM2_CONFIG_ENABLE : mesures TPM 2.0 (tpm-tis-device), PCR 7 = état du Secure Boot
 BUILD_FLAGS=(-D SECURE_BOOT_ENABLE=TRUE -D TPM2_ENABLE=TRUE -D TPM2_CONFIG_ENABLE=TRUE
              -D NETWORK_TLS_ENABLE=FALSE -D NETWORK_HTTP_BOOT_ENABLE=FALSE)
+FLAVOR="${FV_FW_FLAVOR:-secure}"
+case "$FLAVOR" in
+    secure) ;;
+    shell) BUILD_FLAGS=(-D SECURE_BOOT_ENABLE=FALSE -D BUILD_SHELL=TRUE -D TPM2_ENABLE=TRUE -D TPM2_CONFIG_ENABLE=TRUE
+                        -D NETWORK_TLS_ENABLE=FALSE -D NETWORK_HTTP_BOOT_ENABLE=FALSE) ;;
+    *) echo "FV_FW_FLAVOR : secure ou shell" >&2; exit 1 ;;
+esac
+SB_JSON=true; [ "$FLAVOR" = shell ] && SB_JSON=false
 DSC="ArmVirtPkg/ArmVirtQemu.dsc"
 
 case "$WORK$PREFIX" in *" "*) echo "FV_FW_WORK et FV_FW_PREFIX ne doivent pas contenir d'espace (EDK2)" >&2; exit 1;; esac
@@ -120,7 +133,8 @@ if want install; then
   "target": "$TARGET",
   "toolchain": "GCC ($(${GCC_AARCH64_PREFIX}gcc -dumpfullversion))",
   "flags": "${BUILD_FLAGS[*]}",
-  "secure_boot": true,
+  "secure_boot": $SB_JSON,
+  "flavor": "$FLAVOR",
   "code_sha256": "$code_sha",
   "vars_sha256": "$vars_sha"
 }
@@ -133,8 +147,13 @@ if want verify; then
     [ "$(stat -f %z "$PREFIX/ferrovisor-aarch64-code.fd")" = 67108864 ] || { echo "code.fd : taille inattendue" >&2; exit 1; }
     [ "$(stat -f %z "$PREFIX/ferrovisor-aarch64-vars.fd")" = 67108864 ] || { echo "vars.fd : taille inattendue" >&2; exit 1; }
     # Secure Boot compilé <=> magasin de variables au format « authentifié » (EFI_AUTHENTICATED_VARIABLE_GUID)
-    head -c 4096 "$PREFIX/ferrovisor-aarch64-vars.fd" | xxd -p | tr -d '\n' | grep -q "782cf3aa7b949a43a1802e144ec37792" \
-        && echo "magasin de variables authentifié : Secure Boot compilé" \
-        || { echo "Secure Boot absent du firmware (magasin de variables non authentifié)" >&2; exit 1; }
+    if head -c 4096 "$PREFIX/ferrovisor-aarch64-vars.fd" | xxd -p | tr -d '\n' | grep -q "782cf3aa7b949a43a1802e144ec37792"; then
+        # Le format du magasin est authentifié même sans SECURE_BOOT_ENABLE : seule la variante
+        # `secure` en tire la preuve que Secure Boot est compilé.
+        echo "magasin de variables authentifié (format par défaut d'EDK2)"
+    else
+        [ "$FLAVOR" = shell ] || { echo "Secure Boot absent du firmware (magasin de variables non authentifié)" >&2; exit 1; }
+        echo "variante shell : sans Secure Boot (magasin de variables non authentifié)"
+    fi
     echo "OK : $(cat "$PREFIX/manifest.json" | tr -d '\n ')" | cut -c1-200
 fi

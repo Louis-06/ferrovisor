@@ -1,0 +1,209 @@
+//! Aiguillage par VM entre le backend QEMU et le backend natif (`vm.backend` de la configuration).
+
+use std::path::{Path, PathBuf};
+
+use fv_config::{BackendKind, VmBundle};
+
+use crate::{
+    usb, Backend, BackendError, DiskSnapshot, NativeBackend, ProgressFn, QemuBackend, RunState,
+    RunningVm, StartOptions, VmState,
+};
+
+/// Choisit le backend d'après `config.json` du bundle (QEMU si la configuration est illisible :
+/// les VM existantes ne changent jamais de moteur).
+pub struct AutoBackend {
+    qemu: Box<dyn Backend>,
+    native: Box<dyn Backend>,
+}
+
+impl Default for AutoBackend {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AutoBackend {
+    pub fn new() -> Self {
+        Self {
+            qemu: Box::new(QemuBackend::new()),
+            native: Box::new(NativeBackend::new()),
+        }
+    }
+
+    /// Backends explicites (tests).
+    pub fn with_backends(qemu: Box<dyn Backend>, native: Box<dyn Backend>) -> Self {
+        Self { qemu, native }
+    }
+
+    fn pick(&self, bundle: &VmBundle) -> &dyn Backend {
+        match bundle.load().map(|c| c.backend) {
+            Ok(BackendKind::Native) => self.native.as_ref(),
+            _ => self.qemu.as_ref(),
+        }
+    }
+}
+
+impl Backend for AutoBackend {
+    fn prepare(&self, bundle: &VmBundle) -> Result<(), BackendError> {
+        self.pick(bundle).prepare(bundle)
+    }
+    fn start(&self, bundle: &VmBundle, opts: &StartOptions) -> Result<RunningVm, BackendError> {
+        self.pick(bundle).start(bundle, opts)
+    }
+    fn stop(&self, bundle: &VmBundle, graceful: bool) -> Result<(), BackendError> {
+        self.pick(bundle).stop(bundle, graceful)
+    }
+    fn status(&self, bundle: &VmBundle) -> VmState {
+        self.pick(bundle).status(bundle)
+    }
+    fn dry_run(&self, bundle: &VmBundle, opts: &StartOptions) -> Result<Vec<String>, BackendError> {
+        self.pick(bundle).dry_run(bundle, opts)
+    }
+    fn send_keys(&self, bundle: &VmBundle, keys: &[String]) -> Result<(), BackendError> {
+        self.pick(bundle).send_keys(bundle, keys)
+    }
+    fn screendump(&self, bundle: &VmBundle, path: &Path) -> Result<(), BackendError> {
+        self.pick(bundle).screendump(bundle, path)
+    }
+    fn prepare_tools_media(
+        &self,
+        data_root: &Path,
+        virtio_from: Option<&Path>,
+    ) -> Result<PathBuf, BackendError> {
+        self.qemu.prepare_tools_media(data_root, virtio_from)
+    }
+    fn hotplug_tools_media(&self, bundle: &VmBundle, iso: &Path) -> Result<(), BackendError> {
+        self.pick(bundle).hotplug_tools_media(bundle, iso)
+    }
+    fn hotunplug_tools_media(&self, bundle: &VmBundle) -> Result<(), BackendError> {
+        self.pick(bundle).hotunplug_tools_media(bundle)
+    }
+    fn list_disk_snapshots(&self, bundle: &VmBundle) -> Result<Vec<DiskSnapshot>, BackendError> {
+        self.pick(bundle).list_disk_snapshots(bundle)
+    }
+    fn create_disk_snapshot(&self, bundle: &VmBundle, tag: &str) -> Result<(), BackendError> {
+        self.pick(bundle).create_disk_snapshot(bundle, tag)
+    }
+    fn apply_disk_snapshot(&self, bundle: &VmBundle, tag: &str) -> Result<(), BackendError> {
+        self.pick(bundle).apply_disk_snapshot(bundle, tag)
+    }
+    fn delete_disk_snapshot(&self, bundle: &VmBundle, tag: &str) -> Result<(), BackendError> {
+        self.pick(bundle).delete_disk_snapshot(bundle, tag)
+    }
+    fn vm_run_state(&self, bundle: &VmBundle) -> Result<RunState, BackendError> {
+        self.pick(bundle).vm_run_state(bundle)
+    }
+    fn vm_pause(&self, bundle: &VmBundle) -> Result<(), BackendError> {
+        self.pick(bundle).vm_pause(bundle)
+    }
+    fn vm_resume(&self, bundle: &VmBundle) -> Result<(), BackendError> {
+        self.pick(bundle).vm_resume(bundle)
+    }
+    fn tools_media_attached(&self, bundle: &VmBundle) -> Result<bool, BackendError> {
+        self.pick(bundle).tools_media_attached(bundle)
+    }
+    fn live_snapshot_save(
+        &self,
+        bundle: &VmBundle,
+        tag: &str,
+        progress: ProgressFn<'_>,
+    ) -> Result<u64, BackendError> {
+        self.pick(bundle).live_snapshot_save(bundle, tag, progress)
+    }
+    fn live_snapshot_load(
+        &self,
+        bundle: &VmBundle,
+        tag: &str,
+        progress: ProgressFn<'_>,
+    ) -> Result<(), BackendError> {
+        self.pick(bundle).live_snapshot_load(bundle, tag, progress)
+    }
+    fn live_snapshot_delete(&self, bundle: &VmBundle, tag: &str) -> Result<(), BackendError> {
+        self.pick(bundle).live_snapshot_delete(bundle, tag)
+    }
+    fn usb_attach(
+        &self,
+        bundle: &VmBundle,
+        spec: &usb::UsbAttachSpec,
+    ) -> Result<String, BackendError> {
+        self.pick(bundle).usb_attach(bundle, spec)
+    }
+    fn usb_detach(&self, bundle: &VmBundle, id: &str) -> Result<(), BackendError> {
+        self.pick(bundle).usb_detach(bundle, id)
+    }
+    fn usb_list(&self, bundle: &VmBundle) -> Result<Vec<usb::UsbAttached>, BackendError> {
+        self.pick(bundle).usb_list(bundle)
+    }
+    fn usb_host_devices(&self) -> Result<Vec<usb::UsbHostDevice>, BackendError> {
+        self.qemu.usb_host_devices()
+    }
+    fn usb_mounted_volumes(&self, bsd_names: &[String]) -> Vec<String> {
+        self.qemu.usb_mounted_volumes(bsd_names)
+    }
+    fn usb_unmount(&self, bsd_names: &[String]) -> Result<(), BackendError> {
+        self.qemu.usb_unmount(bsd_names)
+    }
+    fn usb_helper_state(&self) -> fv_usb_proto::client::HelperState {
+        self.qemu.usb_helper_state()
+    }
+    fn usb_capture_support(&self, bundle: &VmBundle) -> usb::CaptureSupport {
+        self.pick(bundle).usb_capture_support(bundle)
+    }
+    fn disk_usage_bytes(&self, bundle: &VmBundle) -> Result<u64, BackendError> {
+        self.pick(bundle).disk_usage_bytes(bundle)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fv_config::VmConfig;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::Arc;
+
+    /// Backend qui compte les appels à `status`.
+    struct Counter(Arc<AtomicU32>);
+    impl Backend for Counter {
+        fn prepare(&self, _: &VmBundle) -> Result<(), BackendError> {
+            Ok(())
+        }
+        fn start(&self, _: &VmBundle, _: &StartOptions) -> Result<RunningVm, BackendError> {
+            Err(BackendError::Unsupported("test".into()))
+        }
+        fn stop(&self, _: &VmBundle, _: bool) -> Result<(), BackendError> {
+            Ok(())
+        }
+        fn status(&self, _: &VmBundle) -> VmState {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            VmState::Stopped
+        }
+        fn dry_run(&self, _: &VmBundle, _: &StartOptions) -> Result<Vec<String>, BackendError> {
+            Ok(vec![])
+        }
+    }
+
+    #[test]
+    fn aiguillage_selon_la_configuration() {
+        let d = tempfile::tempdir().unwrap();
+        let (q, n) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
+        let auto =
+            AutoBackend::with_backends(Box::new(Counter(q.clone())), Box::new(Counter(n.clone())));
+
+        let mut cfg = VmConfig::new("a");
+        let a = VmBundle::at(d.path().join("a.fvm"));
+        a.create(&cfg).unwrap();
+        auto.status(&a);
+        assert_eq!((q.load(Ordering::SeqCst), n.load(Ordering::SeqCst)), (1, 0));
+
+        cfg.name = "b".into();
+        cfg.backend = BackendKind::Native;
+        let b = VmBundle::at(d.path().join("b.fvm"));
+        b.create(&cfg).unwrap();
+        auto.status(&b);
+        assert_eq!((q.load(Ordering::SeqCst), n.load(Ordering::SeqCst)), (1, 1));
+
+        // Bundle sans configuration lisible : QEMU (jamais le moteur natif par erreur).
+        auto.status(&VmBundle::at(d.path().join("absent.fvm")));
+        assert_eq!((q.load(Ordering::SeqCst), n.load(Ordering::SeqCst)), (2, 1));
+    }
+}

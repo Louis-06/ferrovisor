@@ -47,6 +47,26 @@ enum Command {
         /// `on` (exigé) ou `off` (firmware de Homebrew, sans Secure Boot)
         #[arg(long, default_value = "auto")]
         secure_boot: String,
+        /// Moteur d'exécution : `qemu` (défaut) ou `native` (VMM maison fv-vmm, phase 10 : démarre
+        /// EDK2 jusqu'au shell UEFI ; pas encore de disque, donc pas de VM Windows)
+        #[arg(long, default_value = "qemu")]
+        backend: String,
+    },
+    /// Démarre une VM jetable sous le VMM natif, attend le shell UEFI sur la console série, mesure
+    /// le temps de démarrage puis supprime la VM (phase 10a ; ne touche aucune autre VM)
+    NativeSmoke {
+        /// Nombre de vCPU
+        #[arg(long, default_value_t = 1)]
+        cpus: u32,
+        /// Mémoire en Mio
+        #[arg(long, default_value_t = 1024)]
+        memory: u64,
+        /// Délai maximal en secondes
+        #[arg(long, default_value_t = 60)]
+        timeout: u64,
+        /// Conserve le dossier de la VM (diagnostic)
+        #[arg(long)]
+        keep: bool,
     },
     /// Démarre une VM
     Start {
@@ -2365,6 +2385,91 @@ fn print_secure_boot_report(r: &fv_core::SecureBootReport) {
     }
 }
 
+/// VM jetable sous le VMM natif : crée, démarre, atteint le shell UEFI, mesure, supprime.
+fn run_native_smoke(
+    cpus: u32,
+    memory: u64,
+    timeout: u64,
+    keep: bool,
+    json_out: bool,
+) -> Result<ExitCode, CoreError> {
+    use fv_backend::{native, AutoBackend};
+    // Dossier court : le chemin de la socket Unix est limité à 103 octets.
+    let root = PathBuf::from(format!("/tmp/fv-native-{}", std::process::id()));
+    let manager = Manager::with_backend(root.clone(), Box::new(AutoBackend::new()));
+    let name = "native-smoke";
+    manager.create(CreateRequest {
+        name: name.into(),
+        cpus: Some(cpus),
+        memory_mib: Some(memory),
+        disk_gib: Some(1),
+        secure_boot: fv_core::SecureBootChoice::Off,
+        backend: fv_config::BackendKind::Native,
+        ..Default::default()
+    })?;
+    let info = manager.get(name)?;
+    let result = (|| -> Result<native::ShellTimings, CoreError> {
+        let t0 = std::time::Instant::now();
+        let vm = manager.start(name)?;
+        let started = t0.elapsed();
+        if !json_out {
+            println!(
+                "VM jetable native démarrée (fv-vmm pid {}) en {:.2} s.",
+                vm.qemu_pid,
+                started.as_secs_f64()
+            );
+        }
+        let bundle = fv_config::VmBundle::at(&info.path);
+        let timings = native::wait_for_shell(&bundle, Duration::from_secs(timeout))?;
+        Ok(native::ShellTimings {
+            bds: timings.bds + started,
+            shell: timings.shell + started,
+        })
+    })();
+    let _ = manager.stop(name, false);
+    let log = fv_backend::native::strip_vt100(
+        &std::fs::read(info.path.join("logs/serial.log")).unwrap_or_default(),
+    );
+    if !keep {
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    match result {
+        Ok(t) => {
+            if json_out {
+                print_json(&json!({
+                    "backend": "native",
+                    "bds_seconds": t.bds.as_secs_f64(),
+                    "shell_seconds": t.shell.as_secs_f64(),
+                    "cpus": cpus,
+                    "memory_mib": memory,
+                }));
+            } else {
+                println!(
+                    "Invite BDS à {:.2} s, shell UEFI (Shell>) à {:.2} s après le lancement.",
+                    t.bds.as_secs_f64(),
+                    t.shell.as_secs_f64()
+                );
+                if keep {
+                    println!("VM conservée dans {}", root.display());
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(e) => {
+            let tail: String = log
+                .chars()
+                .rev()
+                .take(600)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            eprintln!("Fin de la console série :\n{tail}");
+            Err(e)
+        }
+    }
+}
+
 fn run_keys(command: KeysCommand, json_out: bool) -> Result<ExitCode, CoreError> {
     use fv_secureboot::{keys, ms};
     let sb = |e: fv_secureboot::SbError| CoreError::SecureBoot(e.to_string());
@@ -2483,7 +2588,13 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             memory,
             disk,
             secure_boot,
+            backend,
         } => {
+            let backend = fv_config::BackendKind::parse(&backend).ok_or_else(|| {
+                CoreError::SecureBoot(format!(
+                    "valeur inconnue pour --backend : « {backend} » (qemu ou native)"
+                ))
+            })?;
             let secure_boot = match secure_boot.as_str() {
                 "auto" => fv_core::SecureBootChoice::Auto,
                 "on" => fv_core::SecureBootChoice::On,
@@ -2501,6 +2612,7 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 memory_mib: memory,
                 disk_gib: disk,
                 secure_boot,
+                backend,
             })?;
             if json_out {
                 print_json(&vm_json(&info));
@@ -2600,6 +2712,12 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             }
         }
         Command::Keys { command } => return run_keys(command, json_out),
+        Command::NativeSmoke {
+            cpus,
+            memory,
+            timeout,
+            keep,
+        } => return run_native_smoke(cpus, memory, timeout, keep, json_out),
         Command::Eject { name } => {
             let info = manager.eject(&name)?;
             if json_out {

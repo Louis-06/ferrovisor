@@ -1,0 +1,447 @@
+//! Hôte PCI Express générique (ECAM) : espace de configuration, BAR et routage MMIO des fenêtres.
+//!
+//! Un seul bus (0), fonction 0 seulement, une ligne d'interruption INTx par emplacement
+//! (swizzle du device tree : SPI 3 + emplacement mod 4). L'ECAM et les fenêtres MMIO 32 et 64 bits
+//! sont trois entrées du bus qui partagent le même [`PciHost`] ; les BAR sont donc dynamiques sans
+//! toucher à la table d'adresses.
+
+use std::sync::{Arc, Mutex};
+
+use crate::bus::MmioDevice;
+
+pub const VENDOR_NONE: u32 = 0xffff_ffff;
+
+/// Périphérique PCI : un espace de configuration et des accès aux régions de ses BAR.
+pub trait PciDevice: Send {
+    fn config(&self) -> &ConfigSpace;
+    fn config_mut(&mut self) -> &mut ConfigSpace;
+    fn bar_read(&mut self, bar: usize, offset: u64, size: usize) -> u64;
+    fn bar_write(&mut self, bar: usize, offset: u64, size: usize, value: u64);
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Bar {
+    /// Taille en octets (puissance de 2), 0 si le BAR n'existe pas.
+    size: u64,
+    is64: bool,
+    prefetchable: bool,
+    /// Valeur courante de l'adresse (bits de poids faible forcés à 0).
+    value: u64,
+    /// Seconde moitié d'un BAR 64 bits.
+    upper_half: bool,
+}
+
+/// Espace de configuration PCI de type 0 (256 octets) avec BAR et liste de capacités.
+pub struct ConfigSpace {
+    data: [u8; 256],
+    bars: [Bar; 6],
+    next_cap: usize,
+    last_cap_next_ptr: Option<usize>,
+}
+
+const REG_COMMAND: usize = 0x04;
+const REG_STATUS: usize = 0x06;
+const REG_BAR0: usize = 0x10;
+const REG_CAP_PTR: usize = 0x34;
+const STATUS_CAP_LIST: u16 = 1 << 4;
+pub const CMD_MEMORY: u16 = 1 << 1;
+
+impl ConfigSpace {
+    /// `class` = classe de base << 16 | sous-classe << 8 | interface de programmation.
+    pub fn new(vendor: u16, device: u16, class: u32, revision: u8, subsystem: (u16, u16)) -> Self {
+        let mut d = [0u8; 256];
+        d[0..2].copy_from_slice(&vendor.to_le_bytes());
+        d[2..4].copy_from_slice(&device.to_le_bytes());
+        d[8] = revision;
+        d[9] = class as u8;
+        d[10] = (class >> 8) as u8;
+        d[11] = (class >> 16) as u8;
+        d[0x2c..0x2e].copy_from_slice(&subsystem.0.to_le_bytes());
+        d[0x2e..0x30].copy_from_slice(&subsystem.1.to_le_bytes());
+        d[0x3d] = 1; // broche d'interruption : INTA#
+        Self {
+            data: d,
+            bars: [Bar::default(); 6],
+            next_cap: 0x40,
+            last_cap_next_ptr: None,
+        }
+    }
+
+    /// Déclare un BAR mémoire de `size` octets (puissance de 2 ≥ 16).
+    pub fn add_mem_bar(&mut self, index: usize, size: u64, is64: bool, prefetchable: bool) {
+        assert!(size.is_power_of_two() && size >= 16);
+        self.bars[index] = Bar {
+            size,
+            is64,
+            prefetchable,
+            value: 0,
+            upper_half: false,
+        };
+        if is64 {
+            self.bars[index + 1] = Bar {
+                upper_half: true,
+                ..Bar::default()
+            };
+        }
+    }
+
+    /// Ajoute une capacité (octets complets, l'identifiant en tête ; le pointeur « suivant » est
+    /// renseigné ici).
+    pub fn add_capability(&mut self, cap: &[u8]) {
+        let at = self.next_cap;
+        assert!(at + cap.len() <= 256, "espace de configuration plein");
+        self.data[at..at + cap.len()].copy_from_slice(cap);
+        self.data[at + 1] = 0;
+        match self.last_cap_next_ptr {
+            Some(p) => self.data[p] = at as u8,
+            None => {
+                self.data[REG_CAP_PTR] = at as u8;
+                self.data[REG_STATUS] |= STATUS_CAP_LIST as u8;
+            }
+        }
+        self.last_cap_next_ptr = Some(at + 1);
+        self.next_cap = (at + cap.len() + 3) & !3;
+    }
+
+    pub fn command(&self) -> u16 {
+        u16::from_le_bytes([self.data[REG_COMMAND], self.data[REG_COMMAND + 1]])
+    }
+
+    fn bar_reg(&self, i: usize) -> u32 {
+        let b = &self.bars[i];
+        if b.upper_half {
+            return (self.bars[i - 1].value >> 32) as u32;
+        }
+        if b.size == 0 {
+            return 0;
+        }
+        let mut v = (b.value & 0xffff_fff0) as u32;
+        if b.is64 {
+            v |= 0x4;
+        }
+        if b.prefetchable {
+            v |= 0x8;
+        }
+        v
+    }
+
+    fn bar_write(&mut self, i: usize, val: u32) {
+        let b = self.bars[i];
+        if b.upper_half {
+            let lower = &mut self.bars[i - 1];
+            let mask = !(lower.size - 1) >> 32;
+            lower.value = (lower.value & 0xffff_ffff) | ((u64::from(val) & mask) << 32);
+        } else if b.size != 0 {
+            let mask = !(b.size - 1) & 0xffff_fff0;
+            let bar = &mut self.bars[i];
+            bar.value = (bar.value & !0xffff_ffff) | (u64::from(val) & mask);
+        }
+    }
+
+    pub fn read(&self, off: usize, size: usize) -> u32 {
+        if off + size > 256 {
+            return 0;
+        }
+        let mut bytes = [0u8; 4];
+        for (k, b) in bytes.iter_mut().enumerate().take(size) {
+            let o = off + k;
+            *b = if (REG_BAR0..REG_BAR0 + 24).contains(&o) {
+                let i = (o - REG_BAR0) / 4;
+                (self.bar_reg(i) >> (8 * ((o - REG_BAR0) % 4))) as u8
+            } else {
+                self.data[o]
+            };
+        }
+        u32::from_le_bytes(bytes)
+    }
+
+    pub fn write(&mut self, off: usize, size: usize, val: u32) {
+        for k in 0..size {
+            let o = off + k;
+            let byte = (val >> (8 * k)) as u8;
+            match o {
+                // Commande : tous les bits sauf les réservés.
+                REG_COMMAND | 5 => self.data[o] = byte,
+                // Statut : bits en « écriture de 1 pour effacer » ignorés ici.
+                0x3c => self.data[o] = byte, // ligne d'interruption
+                REG_BAR0..=0x27 => {
+                    // Les BAR s'écrivent par mots de 32 bits : on reconstitue le mot.
+                    if k == 0 && size == 4 {
+                        self.bar_write((o - REG_BAR0) / 4, val);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Adresse programmée du BAR `i` (début de la région), si la mémoire est activée.
+    pub fn bar_base(&self, i: usize) -> Option<(u64, u64)> {
+        let b = &self.bars[i];
+        if b.size == 0 || b.upper_half || self.command() & CMD_MEMORY == 0 || b.value == 0 {
+            return None;
+        }
+        Some((b.value, b.size))
+    }
+}
+
+/// Pont hôte : emplacement 0, périphériques aux emplacements suivants.
+pub struct PciHost {
+    slots: Vec<Option<Box<dyn PciDevice>>>,
+}
+
+impl PciHost {
+    pub fn new() -> Self {
+        let mut slots: Vec<Option<Box<dyn PciDevice>>> = Vec::new();
+        slots.resize_with(32, || None);
+        slots[0] = Some(Box::new(HostBridge::new()));
+        Self { slots }
+    }
+
+    /// Ajoute un périphérique au premier emplacement libre ; renvoie son numéro (INTx = SPI 3 +
+    /// emplacement mod 4).
+    pub fn add_device(&mut self, dev: Box<dyn PciDevice>) -> usize {
+        let slot = (1..32)
+            .find(|s| self.slots[*s].is_none())
+            .expect("bus PCI plein");
+        self.slots[slot] = Some(dev);
+        slot
+    }
+
+    fn decode(offset: u64) -> (u64, usize, usize, usize) {
+        (
+            offset >> 20,
+            ((offset >> 15) & 0x1f) as usize,
+            ((offset >> 12) & 7) as usize,
+            (offset & 0xfff) as usize,
+        )
+    }
+
+    pub fn ecam_read(&mut self, offset: u64, size: usize) -> u64 {
+        let (bus, dev, func, reg) = Self::decode(offset);
+        if bus != 0 || func != 0 {
+            return u64::from(VENDOR_NONE);
+        }
+        match self.slots[dev].as_ref() {
+            Some(d) => u64::from(d.config().read(reg, size)),
+            None => u64::from(VENDOR_NONE) & ((1u64 << (8 * size.min(4))) - 1),
+        }
+    }
+
+    pub fn ecam_write(&mut self, offset: u64, size: usize, value: u64) {
+        let (bus, dev, func, reg) = Self::decode(offset);
+        if bus != 0 || func != 0 {
+            return;
+        }
+        if let Some(d) = self.slots[dev].as_mut() {
+            d.config_mut().write(reg, size, value as u32);
+        }
+    }
+
+    fn find_bar(&self, addr: u64) -> Option<(usize, usize, u64)> {
+        for (s, d) in self.slots.iter().enumerate() {
+            let Some(d) = d else { continue };
+            for i in 0..6 {
+                if let Some((base, size)) = d.config().bar_base(i) {
+                    if addr >= base && addr < base + size {
+                        return Some((s, i, addr - base));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Lecture dans une fenêtre MMIO : adresse physique absolue de l'invité.
+    pub fn mmio_read(&mut self, addr: u64, size: usize) -> u64 {
+        match self.find_bar(addr) {
+            Some((s, bar, off)) => self.slots[s].as_mut().unwrap().bar_read(bar, off, size),
+            None => u64::MAX,
+        }
+    }
+
+    pub fn mmio_write(&mut self, addr: u64, size: usize, value: u64) {
+        if let Some((s, bar, off)) = self.find_bar(addr) {
+            self.slots[s]
+                .as_mut()
+                .unwrap()
+                .bar_write(bar, off, size, value);
+        }
+    }
+}
+
+impl Default for PciHost {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Pont hôte-PCI (classe 0x0600), vendeur « Red Hat/QEMU » 1b36:0008 comme sur la carte virt.
+struct HostBridge {
+    cfg: ConfigSpace,
+}
+
+impl HostBridge {
+    fn new() -> Self {
+        Self {
+            cfg: ConfigSpace::new(0x1b36, 0x0008, 0x06_0000, 0, (0x1af4, 0x1100)),
+        }
+    }
+}
+
+impl PciDevice for HostBridge {
+    fn config(&self) -> &ConfigSpace {
+        &self.cfg
+    }
+    fn config_mut(&mut self) -> &mut ConfigSpace {
+        &mut self.cfg
+    }
+    fn bar_read(&mut self, _: usize, _: u64, _: usize) -> u64 {
+        0
+    }
+    fn bar_write(&mut self, _: usize, _: u64, _: usize, _: u64) {}
+}
+
+/// Vue « ECAM » du pont (une entrée du bus).
+pub struct EcamWindow(pub Arc<Mutex<PciHost>>);
+
+impl MmioDevice for EcamWindow {
+    fn read(&mut self, offset: u64, size: usize) -> u64 {
+        self.0.lock().unwrap().ecam_read(offset, size)
+    }
+    fn write(&mut self, offset: u64, size: usize, value: u64) {
+        self.0.lock().unwrap().ecam_write(offset, size, value);
+    }
+}
+
+/// Vue « fenêtre mémoire » du pont : `base` = adresse physique de début de la fenêtre.
+pub struct MmioWindow {
+    pub host: Arc<Mutex<PciHost>>,
+    pub base: u64,
+}
+
+impl MmioDevice for MmioWindow {
+    fn read(&mut self, offset: u64, size: usize) -> u64 {
+        self.host
+            .lock()
+            .unwrap()
+            .mmio_read(self.base + offset, size)
+    }
+    fn write(&mut self, offset: u64, size: usize, value: u64) {
+        self.host
+            .lock()
+            .unwrap()
+            .mmio_write(self.base + offset, size, value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Dummy {
+        cfg: ConfigSpace,
+        last: Option<(usize, u64, u64)>,
+    }
+    impl Dummy {
+        fn new() -> Self {
+            let mut cfg = ConfigSpace::new(0x1234, 0x5678, 0x01_0802, 1, (0x1af4, 2));
+            cfg.add_mem_bar(0, 0x1000, false, false);
+            cfg.add_mem_bar(4, 0x4000, true, true);
+            cfg.add_capability(&[0x09, 0, 16, 1, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0x40, 0, 0]);
+            cfg.add_capability(&[0x09, 0, 16, 2, 4, 0, 0, 0, 0, 0x10, 0, 0, 0, 0x10, 0, 0]);
+            Self { cfg, last: None }
+        }
+    }
+    impl PciDevice for Dummy {
+        fn config(&self) -> &ConfigSpace {
+            &self.cfg
+        }
+        fn config_mut(&mut self) -> &mut ConfigSpace {
+            &mut self.cfg
+        }
+        fn bar_read(&mut self, bar: usize, off: u64, _: usize) -> u64 {
+            0x1000 * bar as u64 + off
+        }
+        fn bar_write(&mut self, bar: usize, off: u64, _: usize, v: u64) {
+            self.last = Some((bar, off, v));
+        }
+    }
+
+    fn ecam(slot: u64, reg: u64) -> u64 {
+        slot << 15 | reg
+    }
+
+    #[test]
+    fn enumeration_et_absents() {
+        let mut h = PciHost::new();
+        let s = h.add_device(Box::new(Dummy::new()));
+        assert_eq!(s, 1);
+        // Pont hôte en 00:00.0, périphérique en 00:01.0, rien ailleurs ni en fonction 1.
+        assert_eq!(h.ecam_read(ecam(0, 0), 4), 0x0008_1b36);
+        assert_eq!(h.ecam_read(ecam(1, 0), 4), 0x5678_1234);
+        assert_eq!(h.ecam_read(ecam(2, 0), 4), 0xffff_ffff);
+        assert_eq!(h.ecam_read(ecam(1, 0) | 1 << 12, 4), 0xffff_ffff);
+        assert_eq!(h.ecam_read(ecam(1, 0) | 1 << 20, 4), 0xffff_ffff, "bus 1");
+        assert_eq!(h.ecam_read(ecam(1, 8), 4) >> 8, 0x01_0802);
+        assert_eq!(h.ecam_read(ecam(1, 0), 2), 0x1234, "lecture 16 bits");
+    }
+
+    #[test]
+    fn dimensionnement_et_assignation_des_bar() {
+        let mut h = PciHost::new();
+        h.add_device(Box::new(Dummy::new()));
+        // BAR0 32 bits 4 Kio : sonde puis affectation.
+        h.ecam_write(ecam(1, 0x10), 4, 0xffff_ffff);
+        assert_eq!(h.ecam_read(ecam(1, 0x10), 4), 0xffff_f000);
+        // BAR4 64 bits préchargeable 16 Kio (moitiés basse et haute).
+        h.ecam_write(ecam(1, 0x20), 4, 0xffff_ffff);
+        h.ecam_write(ecam(1, 0x24), 4, 0xffff_ffff);
+        assert_eq!(h.ecam_read(ecam(1, 0x20), 4), 0xffff_c00c);
+        assert_eq!(h.ecam_read(ecam(1, 0x24), 4), 0xffff_ffff);
+        h.ecam_write(ecam(1, 0x10), 4, 0x1000_0000);
+        h.ecam_write(ecam(1, 0x20), 4, 0x0000_0000);
+        h.ecam_write(ecam(1, 0x24), 4, 0x80);
+        assert_eq!(h.ecam_read(ecam(1, 0x10), 4), 0x1000_0000);
+        assert_eq!(h.ecam_read(ecam(1, 0x24), 4), 0x80);
+        // Tant que la mémoire n'est pas activée, la fenêtre ne répond pas.
+        assert_eq!(h.mmio_read(0x1000_0010, 4), u64::MAX);
+        h.ecam_write(ecam(1, 0x04), 2, u64::from(CMD_MEMORY));
+        assert_eq!(h.mmio_read(0x1000_0010, 4), 0x10);
+        assert_eq!(h.mmio_read(0x80_0000_0000 + 0x20, 4), 0x4000 + 0x20);
+        h.mmio_write(0x80_0000_0000 + 0x3000, 4, 7);
+        assert_eq!(h.mmio_read(0x1000_1000, 4), u64::MAX, "hors BAR");
+    }
+
+    #[test]
+    fn liste_de_capacites() {
+        let mut h = PciHost::new();
+        h.add_device(Box::new(Dummy::new()));
+        assert_eq!(
+            h.ecam_read(ecam(1, 6), 2) & 0x10,
+            0x10,
+            "bit liste de capacités"
+        );
+        let first = h.ecam_read(ecam(1, 0x34), 1);
+        assert_eq!(first, 0x40);
+        let second = h.ecam_read(ecam(1, first + 1), 1);
+        assert_eq!(second, 0x50);
+        assert_eq!(h.ecam_read(ecam(1, second + 1), 1), 0, "fin de liste");
+        assert_eq!(h.ecam_read(ecam(1, second), 1), 0x09);
+    }
+
+    #[test]
+    fn fenetres_du_bus() {
+        let host = Arc::new(Mutex::new(PciHost::new()));
+        host.lock().unwrap().add_device(Box::new(Dummy::new()));
+        let mut ecam_win = EcamWindow(host.clone());
+        assert_eq!(ecam_win.read(ecam(1, 0), 4), 0x5678_1234);
+        ecam_win.write(ecam(1, 0x10), 4, 0x2000_0000);
+        ecam_win.write(ecam(1, 4), 2, 2);
+        let mut win = MmioWindow {
+            host,
+            base: 0x1000_0000,
+        };
+        assert_eq!(win.read(0x1000_0004, 4), 4);
+    }
+}

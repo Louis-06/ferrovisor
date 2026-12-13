@@ -22,7 +22,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use fv_backend::{Backend, BackendError, QemuBackend, RunningVm, VmState};
+use fv_backend::{AutoBackend, Backend, BackendError, RunningVm, VmState};
 use fv_config::{ConfigError, HostInfo, VmBundle, VmConfig, BUNDLE_EXTENSION};
 use serde::Serialize;
 use tracing::{info, warn};
@@ -112,6 +112,8 @@ pub struct CreateRequest {
     pub disk_gib: Option<u64>,
     /// Firmware et Secure Boot de la nouvelle VM (défaut : firmware de Homebrew, sans Secure Boot).
     pub secure_boot: SecureBootChoice,
+    /// Moteur d'exécution (défaut QEMU ; `native` : VMM maison, phase 10).
+    pub backend: fv_config::BackendKind,
 }
 
 /// Une VM, sa configuration, son emplacement et son état.
@@ -160,7 +162,7 @@ pub struct Manager {
 impl Manager {
     /// Gestionnaire par défaut : dossier `vms_root()` et backend QEMU.
     pub fn new() -> Self {
-        Self::with_backend(vms_root(), Box::new(QemuBackend::new()))
+        Self::with_backend(vms_root(), Box::new(AutoBackend::new()))
     }
 
     /// Gestionnaire avec racine et backend explicites.
@@ -273,8 +275,14 @@ impl Manager {
             context: format!("création de {}", self.root.display()),
             source: e,
         })?;
-        // Secure Boot : décidé et préparé AVANT de créer le bundle (réseau, clés).
-        let prepared = self.prepare_new_vm_secure_boot(req.secure_boot)?;
+        config.backend = req.backend;
+        // Secure Boot : décidé et préparé AVANT de créer le bundle (réseau, clés). Le VMM natif
+        // (jalon 10a) n'a ni TPM ni Secure Boot : le firmware vient de son propre dossier.
+        let prepared = if req.backend == fv_config::BackendKind::Native {
+            None
+        } else {
+            self.prepare_new_vm_secure_boot(req.secure_boot)?
+        };
         if let Some(p) = &prepared {
             config.firmware = fv_config::FirmwareConfig {
                 ferrovisor: true,

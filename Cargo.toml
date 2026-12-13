@@ -9,6 +9,7 @@ members = [
     "crates/fv-secureboot",
     "crates/fv-usb-proto",
     "crates/fv-usb-helper",
+    "crates/fv-vmm",
     "crates/fv-display",
     "crates/fv-ffi",
     "crates/fvctl",

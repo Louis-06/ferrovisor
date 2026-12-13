@@ -27,7 +27,7 @@ centré sur Windows 11 ARM en invité, avec l'objectif d'une expérience intégr
 | `crates/fvctl`           | Rust    | CLI de pilotage (tests et scripts) |
 | `app/`                   | Swift   | Application macOS SwiftUI |
 | `guest/fv-agent`         | Rust    | Agent Windows : service `FerrovisorAgent` (`--service`) + assistant de session |
-| `crates/fv-vmm` (à venir)| Rust    | Hyperviseur maison sur Hypervisor.framework |
+| `crates/fv-vmm`          | Rust    | Hyperviseur maison sur Hypervisor.framework (phase 10 : EDK2 jusqu'au shell UEFI, voir `docs/phase-10.md`) |
 
 ## Stockage d'une VM
 

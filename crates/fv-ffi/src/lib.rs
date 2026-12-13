@@ -241,6 +241,7 @@ impl From<CreateVmRequest> for CreateRequest {
             } else {
                 fv_core::SecureBootChoice::Off
             },
+            backend: fv_config::BackendKind::Qemu,
         }
     }
 }

@@ -124,6 +124,22 @@ impl VmBundle {
     pub fn swtpm_pid_file(&self) -> PathBuf {
         self.run_dir().join("swtpm.pid")
     }
+    /// Fichier pid du VMM natif `fv-vmm` (phase 10).
+    pub fn vmm_pid_file(&self) -> PathBuf {
+        self.run_dir().join("vmm.pid")
+    }
+    /// Console série du VMM natif (socket Unix : l'hôte s'y connecte).
+    pub fn serial_socket(&self) -> PathBuf {
+        self.run_dir().join("serial.sock")
+    }
+    /// Journal du VMM natif (sortie d'erreur).
+    pub fn vmm_log(&self) -> PathBuf {
+        self.logs_dir().join("vmm.log")
+    }
+    /// Copie de la console série de l'invité (VMM natif).
+    pub fn serial_log(&self) -> PathBuf {
+        self.logs_dir().join("serial.log")
+    }
     pub fn qemu_log(&self) -> PathBuf {
         self.logs_dir().join("qemu.log")
     }

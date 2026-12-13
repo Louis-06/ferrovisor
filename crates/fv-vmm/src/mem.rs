@@ -1,0 +1,219 @@
+//! Mémoire de l'invité : région de RAM unique (mmap anonyme) et accès DMA pour les périphériques.
+
+use std::io;
+
+/// Taille de page de l'hôte et granule du mappage HVF (16 Kio sur Apple Silicon).
+pub const PAGE: usize = 16 * 1024;
+
+/// Région mémoire hôte anonyme, alignée sur une page.
+pub struct HostRegion {
+    ptr: *mut u8,
+    len: usize,
+}
+
+// SAFETY: la région est un bloc mmap indépendant ; les accès concurrents sont de la responsabilité
+// de l'invité (comme sur du matériel) et passent par des copies d'octets.
+unsafe impl Send for HostRegion {}
+unsafe impl Sync for HostRegion {}
+
+impl HostRegion {
+    /// Alloue `len` octets (arrondis à la page) remplis de zéros.
+    pub fn anonymous(len: usize) -> io::Result<Self> {
+        let len = len.div_ceil(PAGE) * PAGE;
+        // SAFETY: mmap anonyme sans adresse imposée.
+        let ptr = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_ANON | libc::MAP_PRIVATE,
+                -1,
+                0,
+            )
+        };
+        if ptr == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self {
+            ptr: ptr.cast(),
+            len,
+        })
+    }
+
+    /// Mappage privé (copie à l'écriture) d'un fichier, `len` octets (le fichier peut être plus
+    /// court : le reste est à zéro, ou plus long : il est tronqué).
+    pub fn from_file(file: &std::fs::File, len: usize, writable: bool) -> io::Result<Self> {
+        use std::os::fd::AsRawFd;
+        let region = Self::anonymous(len)?;
+        let mut done = 0usize;
+        while done < len {
+            // SAFETY: lecture dans la région fraîchement allouée, bornes vérifiées.
+            let n = unsafe {
+                libc::pread(
+                    file.as_raw_fd(),
+                    region.ptr.add(done).cast(),
+                    len - done,
+                    done as libc::off_t,
+                )
+            };
+            if n < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if n == 0 {
+                break;
+            }
+            done += n as usize;
+        }
+        if !writable {
+            // SAFETY: la région nous appartient.
+            unsafe { libc::mprotect(region.ptr.cast(), region.len, libc::PROT_READ) };
+        }
+        Ok(region)
+    }
+
+    pub fn as_ptr(&self) -> *mut u8 {
+        self.ptr
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Copie `buf.len()` octets depuis `offset` ; `false` si hors bornes.
+    pub fn read(&self, offset: usize, buf: &mut [u8]) -> bool {
+        match offset.checked_add(buf.len()) {
+            Some(end) if end <= self.len => {
+                // SAFETY: bornes vérifiées.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(self.ptr.add(offset), buf.as_mut_ptr(), buf.len())
+                };
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Écrit `data` à `offset` ; `false` si hors bornes.
+    pub fn write(&self, offset: usize, data: &[u8]) -> bool {
+        match offset.checked_add(data.len()) {
+            Some(end) if end <= self.len => {
+                // SAFETY: bornes vérifiées.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(data.as_ptr(), self.ptr.add(offset), data.len())
+                };
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Vue en lecture de la région (aucune écriture concurrente attendue : usage hôte).
+    pub fn as_slice(&self) -> &[u8] {
+        // SAFETY: région valide de `len` octets.
+        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+    }
+}
+
+impl Drop for HostRegion {
+    fn drop(&mut self) {
+        // SAFETY: région obtenue par mmap, jamais libérée ailleurs.
+        unsafe { libc::munmap(self.ptr.cast(), self.len) };
+    }
+}
+
+/// RAM de l'invité : adresse physique de base + région hôte.
+pub struct GuestMemory {
+    base: u64,
+    region: HostRegion,
+}
+
+impl GuestMemory {
+    pub fn new(base: u64, size: usize) -> io::Result<Self> {
+        Ok(Self {
+            base,
+            region: HostRegion::anonymous(size)?,
+        })
+    }
+
+    pub fn base(&self) -> u64 {
+        self.base
+    }
+
+    pub fn size(&self) -> u64 {
+        self.region.len() as u64
+    }
+
+    pub fn host_ptr(&self) -> *mut u8 {
+        self.region.as_ptr()
+    }
+
+    /// Lit à l'adresse physique `gpa` ; `false` si hors de la RAM.
+    pub fn read(&self, gpa: u64, buf: &mut [u8]) -> bool {
+        gpa.checked_sub(self.base)
+            .is_some_and(|off| self.region.read(off as usize, buf))
+    }
+
+    /// Écrit à l'adresse physique `gpa` ; `false` si hors de la RAM.
+    pub fn write(&self, gpa: u64, data: &[u8]) -> bool {
+        gpa.checked_sub(self.base)
+            .is_some_and(|off| self.region.write(off as usize, data))
+    }
+
+    pub fn read_u16(&self, gpa: u64) -> Option<u16> {
+        let mut b = [0u8; 2];
+        self.read(gpa, &mut b).then(|| u16::from_le_bytes(b))
+    }
+
+    pub fn read_u32(&self, gpa: u64) -> Option<u32> {
+        let mut b = [0u8; 4];
+        self.read(gpa, &mut b).then(|| u32::from_le_bytes(b))
+    }
+
+    pub fn read_u64(&self, gpa: u64) -> Option<u64> {
+        let mut b = [0u8; 8];
+        self.read(gpa, &mut b).then(|| u64::from_le_bytes(b))
+    }
+
+    pub fn write_u16(&self, gpa: u64, v: u16) -> bool {
+        self.write(gpa, &v.to_le_bytes())
+    }
+
+    pub fn write_u32(&self, gpa: u64, v: u32) -> bool {
+        self.write(gpa, &v.to_le_bytes())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lecture_ecriture_et_bornes() {
+        let m = GuestMemory::new(0x4000_0000, 2 * PAGE).unwrap();
+        assert_eq!(m.size() as usize, 2 * PAGE);
+        assert!(m.write(0x4000_0010, b"abcd"));
+        let mut b = [0u8; 4];
+        assert!(m.read(0x4000_0010, &mut b));
+        assert_eq!(&b, b"abcd");
+        assert_eq!(m.read_u32(0x4000_0010), Some(u32::from_le_bytes(*b"abcd")));
+        // Hors bornes : avant la base, après la fin, débordement.
+        assert!(!m.write(0x3fff_fffc, b"abcd"));
+        assert!(!m.read(0x4000_0000 + 2 * PAGE as u64 - 2, &mut b));
+        assert!(!m.read(u64::MAX - 1, &mut b));
+    }
+
+    #[test]
+    fn region_depuis_fichier() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("f");
+        std::fs::write(&p, b"bonjour").unwrap();
+        let f = std::fs::File::open(&p).unwrap();
+        let r = HostRegion::from_file(&f, PAGE, false).unwrap();
+        assert_eq!(&r.as_slice()[..7], b"bonjour");
+        assert_eq!(r.as_slice()[7], 0);
+    }
+}

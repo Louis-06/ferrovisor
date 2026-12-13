@@ -19,6 +19,35 @@ pub enum GuestOs {
     Linux,
 }
 
+/// Moteur d'exécution de la VM (phase 10).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackendKind {
+    /// QEMU + HVF (défaut, toutes les VM existantes).
+    #[default]
+    Qemu,
+    /// VMM maison `fv-vmm` sur Hypervisor.framework (jalon 10a : démarre EDK2 jusqu'au shell UEFI ;
+    /// pas encore de disque ni de réseau, donc pas de VM Windows).
+    Native,
+}
+
+impl BackendKind {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "qemu" => Some(Self::Qemu),
+            "native" | "natif" => Some(Self::Native),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Qemu => "qemu",
+            Self::Native => "native",
+        }
+    }
+}
+
 /// Où s'affiche l'écran de la VM.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -295,6 +324,9 @@ pub struct VmConfig {
     /// Ports USB et règles de connexion automatique (phase 9).
     #[serde(default)]
     pub usb: UsbConfig,
+    /// Moteur d'exécution : `qemu` (défaut) ou `native` (phase 10).
+    #[serde(default)]
+    pub backend: BackendKind,
     pub created_at: DateTime<Utc>,
 }
 
@@ -316,6 +348,7 @@ impl VmConfig {
             tools_media: false,
             firmware: FirmwareConfig::default(),
             usb: UsbConfig::default(),
+            backend: BackendKind::default(),
             created_at: Utc::now(),
         }
     }
@@ -564,5 +597,22 @@ mod tests {
         assert_eq!(c.display.width, 1280);
         let out = serde_json::to_string(&DisplayFrontend::QemuWindow).unwrap();
         assert_eq!(out, "\"qemu_window\"");
+    }
+
+    #[test]
+    fn backend_par_defaut_qemu_et_aller_retour() {
+        // Une ancienne configuration (sans champ `backend`) reste une VM QEMU.
+        let json = r#"{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","name":"x","os":"linux",
+            "cpus":2,"memory_mib":2048,"disk_gib":8,"install_iso":null,
+            "created_at":"2026-01-01T00:00:00Z"}"#;
+        let mut c: VmConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(c.backend, BackendKind::Qemu);
+        c.backend = BackendKind::Native;
+        let s = serde_json::to_string(&c).unwrap();
+        assert!(s.contains(r#""backend":"native""#), "{s}");
+        assert_eq!(serde_json::from_str::<VmConfig>(&s).unwrap(), c);
+        assert_eq!(BackendKind::parse("natif"), Some(BackendKind::Native));
+        assert_eq!(BackendKind::parse("kvm"), None);
+        assert_eq!(BackendKind::Qemu.as_str(), "qemu");
     }
 }

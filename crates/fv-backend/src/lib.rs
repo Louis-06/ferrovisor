@@ -1,6 +1,9 @@
-//! Trait `Backend` et implémentation QEMU (avec swtpm et client QMP minimal).
+//! Trait `Backend`, implémentation QEMU (avec swtpm et client QMP minimal) et backend natif
+//! `fv-vmm` (phase 10), choisis par VM (`AutoBackend`).
 
+mod auto;
 mod error;
+pub mod native;
 mod plist;
 mod process;
 mod qemu;
@@ -14,7 +17,9 @@ pub mod transfer;
 mod unattend;
 pub mod usb;
 
+pub use auto::AutoBackend;
 pub use error::BackendError;
+pub use native::NativeBackend;
 pub use qemu::{
     build_qemu_args, build_qemu_args_with_share, build_relay_args, build_swtpm_args, relay_binary,
     shell_quote, QemuBackend,

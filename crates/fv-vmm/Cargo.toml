@@ -1,0 +1,23 @@
+[package]
+name = "fv-vmm"
+description = "Hyperviseur Ferrovisor (VMM) en Rust sur Hypervisor.framework : phase 10"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "fv_vmm"
+path = "src/lib.rs"
+
+[[bin]]
+name = "fv-vmm"
+path = "src/main.rs"
+
+[dependencies]
+libc.workspace = true
+# Écriture de device tree (rust-vmm, Apache-2.0 / BSD-3-Clause), compilée depuis les sources.
+vm-fdt = "0.3"
+
+[dev-dependencies]
+tempfile.workspace = true
