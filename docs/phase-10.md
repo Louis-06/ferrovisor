@@ -325,6 +325,8 @@ AR24, XB24, AB24, RG24, BG24.
 
 ### 8.6 Limites et suite
 
+*Mise à jour : un Windows 11 ARM déjà installé démarre depuis, jusqu'au bureau (section 9).*
+
 - **Windows non essayé** : pas d'ISO Windows 11 ARM disponible localement ; aucun code d'arrêt (BSOD) à
   diagnostiquer. À faire dès qu'une ISO est fournie : `--iso WIN11.iso` avec le firmware de production
   (variables avec les clés Microsoft inscrites par `fv-secureboot`), `--screenshot-every 5`.
@@ -335,3 +337,75 @@ AR24, XB24, AB24, RG24, BG24.
 - `ramfb` est un framebuffer sans accélération ni changement de mode ; le pilote d'affichage de base de
   Windows convient pour l'installation, pas pour l'usage courant (10h).
 - Le backend `fv-backend` ne transmet pas encore `--nvme`/`--iso` (non modifié).
+
+## 9. Jalon 10h — Windows 11 ARM déjà installé démarré sous `fv-vmm`
+
+Pas d'ISO Windows sur la machine (et aucun téléchargement) : on démarre à la place un Windows 11 ARM
+**déjà installé**, la VM jetable `win11-sb` (installée sous QEMU virt avec les pilotes virtio-win, disque
+NVMe, écran viogpudo, connexion automatique). Aucun fichier de cette VM n'a été modifié : travail sur une copie.
+
+### 9.1 Mise en place
+
+```
+# Copie de travail (qemu-img de Homebrew en lecture seule, -U = sans verrou ; ~33 s, fichier creux ~37 Gio)
+qemu-img convert -U -O raw "~/Library/Application Support/Ferrovisor/VMs/win11-sb.fvm/disk.qcow2" \
+    ~/Library/Caches/Ferrovisor/native-win/disk.raw
+cp ".../win11-sb.fvm/efi-vars.fd" ~/Library/Caches/Ferrovisor/native-win/efi-vars.fd
+# Démarrage (firmware de production, sans Secure Boot comme win11-sb)
+fv-vmm --code ~/.ferrovisor/firmware/ferrovisor-aarch64-code.fd --vars VARS_COPIE.fd \
+    --cpus 4 --memory 4096 --nvme disk.raw --serial none --screenshot ecran.png --screenshot-every 5 --trace
+```
+
+Astuce : garder un maître `disk-fresh.raw` et faire `cp -c` (clone APFS, instantané) avant chaque essai.
+**Un essai raté modifie le disque** : après un BSOD, Windows écrit dans le BCD et la fois suivante démarre
+dans WinRE (« Votre appareil a rencontré un problème et n'a pas pu être réparé », capture
+`winre-apres-bsod.png`). Toujours repartir d'une copie neuve.
+
+### 9.2 Journal des obstacles
+
+| # | Symptôme | Diagnostic | Correction |
+|---|---|---|---|
+| 1 | `bootmgfw.efi` démarre puis `Synchronous Exception at 0x…DD4` (EDK2, ESR EC=0x00 : instruction indéfinie) ; en production, seule cette ligne s'affiche | Firmware DEBUG (`fw-shell-debug`) : l'exception est dans `bootmgfw` à l'octet 0x3EDD4 du module. Extraction du fichier depuis la copie du disque (ESP montée en lecture seule) : l'instruction `d53b9d09` est `MRS x9, PMCCNTR_EL0` (compteur de cycles PMUv3). `ID_AA64DFR0_EL1` de l'hôte annonce PMUVer = 0 ; sans PMU annoncée, l'accès est indéfini au niveau EL1 (aucune sortie vers le VMM). QEMU/HVF fait de même : « Windows wants at least the PMU's cycles counter », il annonce PMUVer = 1 quand le GIC du framework est utilisé (le framework émule alors le compteur de cycles) | `ID_AA64DFR0_EL1.PMUVer` forcé à 1 sur chaque vCPU à sa création (`with_pmuv3`, test unitaire). Le noyau Windows démarre alors, avec ses 4 processeurs (PSCI `CPU_ON` exercé pour la première fois) |
+| 2 | Avec le disque en **virtio-blk** : écran bleu `INACCESSIBLE_BOOT_DEVICE (0x7B)` après ≈ 9 s (`bsod-7b-virtio-blk.png`) | Windows a été installé avec le disque en NVMe : son registre ne connaît pas l'identifiant PCI du virtio-blk comme périphérique de démarrage (`viostor` n'est pas chargé au démarrage pour ce matériel). Pas une erreur du VMM : le virtio-blk fonctionne (voir ci-dessous) | Démarrer en **NVMe** (`--nvme`), comme la configuration d'origine sous QEMU |
+| 3 | Avec NVMe : bureau Windows | — | — |
+
+Résultat avec `--nvme` : **le bureau Windows 11 s'affiche en ≈ 10 s** (firmware ≈ 5 s, noyau à 5,7 s,
+vCPU secondaires à 6,1 s ; la connexion automatique de win11-sb ouvre la session), 800×600 sur le GOP
+ramfb, horloge juste (RTC PL031, UTC), stable au moins 5 minutes (captures `bureau-nvme-100s.png` et
+`bureau-nvme-300s.png`). Le seul accès intercepté est la lecture de `OSLSR_EL1` (op0=2, CRn=1, CRm=1,
+op2=4), lue comme zéro : sans conséquence ; PSCI : VERSION 1.1, FEATURES (-1 pour les fonctions non
+fournies), `CPU_ON`. Aucun accès MMIO sans périphérique, aucune écriture ignorée, aucun SMC/HVC inconnu,
+aucune erreur d'exécution. Aucune table ACPI supplémentaire (IORT, ITS) n'a été nécessaire ; le MSI-X par
+GICv2m et le repli INTx n'ont pas posé de problème visible.
+
+virtio-blk en disque secondaire (`--nvme disk.raw --disk extra.raw`) : le bureau démarre toujours et le pilote
+`viostor` de Windows négocie jusqu'à `DRIVER_OK` (`FV_VMM_TRACE_VIRTIO=1` journalise les changements d'état
+du périphérique) : les deux modes sont donc validés, seul le démarrage *depuis* virtio-blk est exclu pour
+cette installation.
+
+### 9.3 Nouveautés dans le code
+
+- `vm.rs` : `with_pmuv3` (PMUVer = 1), trace des registres d'identification (`--trace`) ; `hvf.rs` : constantes
+  `SYS_ID_AA64*_EL1`. `dev/virtio_blk.rs` : trace d'état par `FV_VMM_TRACE_VIRTIO`.
+- `tests/boot_windows.rs` : test **facultatif** (`FV_VMM_WINDOWS_DISK`, `FV_VMM_WINDOWS_VARS`, éventuellement
+  `FV_VMM_WINDOWS_CODE`) : clone APFS du disque, démarrage en NVMe, attend une capture « de bureau »
+  (luminance moyenne > 25 et plus de 2000 couleurs). Ignoré sans variables (même avec `FV_VMM_REQUIRE=1`).
+  Mesuré : bureau en 20 s même en build de test.
+
+### 9.4 Diagnostic : méthode réutilisable
+
+1. Firmware DEBUG (`~/Library/Caches/Ferrovisor/fw-shell-debug/.../DEBUG_GCC/FV/QEMU_EFI.fd`, `--serial-log`) :
+   l'exception EDK2 donne PC, module (`bootmgfw.pdb`) et décalage.
+2. `hdiutil attach -imagekey diskimage-class=CRawDiskImage -readonly -nomount disk.raw` puis
+   `diskutil mount readOnly disk6s1` : extraire `EFI/Microsoft/Boot/bootmgfw.efi` de la **copie**, lire
+   l'instruction à (RVA = PC − base de chargement du module).
+3. `--trace` : sorties inattendues (registres système, MMIO sans périphérique, PSCI).
+
+### 9.5 Limites et suite
+
+- Écran fixe 800×600 (ramfb) ; pas de clavier/souris (xHCI HID ou virtio-input à écrire), pas de réseau
+  (« pas d'Internet » dans la barre des tâches), pas de TPM : Windows 11 démarre néanmoins (installation
+  existante). Pas de pilote d'affichage accéléré.
+- Le disque de `win11-sb` est lu en NVMe : pas d'arrêt ACPI propre testé (le bouton d'alimentation n'existe pas) ;
+  `SYSTEM_OFF`/`SYSTEM_RESET` par PSCI restent disponibles.
+- Démarrage depuis virtio-blk exigerait un Windows installé avec ce contrôleur.

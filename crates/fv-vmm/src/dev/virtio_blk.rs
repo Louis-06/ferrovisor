@@ -308,6 +308,9 @@ impl VirtioBlk {
                 // Le pilote relit l'état et constate le refus (FEATURES_OK effacé).
             }
         }
+        if std::env::var_os("FV_VMM_TRACE_VIRTIO").is_some() {
+            eprintln!("[fv-vmm] virtio-blk : état {s:#x} (pilote {v:#x})");
+        }
         self.device_status = s;
     }
 

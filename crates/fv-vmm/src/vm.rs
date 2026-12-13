@@ -509,6 +509,15 @@ impl Vm {
     }
 }
 
+/// `ID_AA64DFR0_EL1` avec PMUVer (bits 11:8) à 1 (PMUv3) s'il valait 0 ; l'existant est conservé.
+fn with_pmuv3(dfr0: u64) -> u64 {
+    if dfr0 & 0xf00 == 0 {
+        dfr0 | 0x100
+    } else {
+        dfr0
+    }
+}
+
 /// Suite à donner après le traitement d'une sortie.
 enum Flow {
     Continue,
@@ -519,6 +528,11 @@ enum Flow {
 fn vcpu_main(sh: &Arc<Shared>, idx: usize, ready: &Barrier) {
     let created = Vcpu::create().map_err(|e| e.to_string()).and_then(|v| {
         v.set_sys_reg(hvf::SYS_MPIDR_EL1, mpidr(idx as u32))
+            .map_err(|e| e.to_string())?;
+        // Windows exige un compteur de cycles (PMCCNTR_EL0) : sans PMUVer = 1, l'accès est
+        // indéfini (le framework émule ce compteur avec son GIC intégré).
+        let dfr0 = v.sys_reg(hvf::SYS_ID_AA64DFR0_EL1);
+        v.set_sys_reg(hvf::SYS_ID_AA64DFR0_EL1, with_pmuv3(dfr0))
             .map_err(|e| e.to_string())?;
         Ok(v)
     });
@@ -534,6 +548,19 @@ fn vcpu_main(sh: &Arc<Shared>, idx: usize, ready: &Barrier) {
     };
     ready.wait();
     let Some(vcpu) = vcpu else { return };
+    if idx == 0 {
+        sh.trace(|| {
+            format!(
+                "registres d'identification : PFR0={:#x} PFR1={:#x} DFR0={:#x} ISAR0={:#x} ISAR1={:#x} MMFR0={:#x}",
+                vcpu.sys_reg(hvf::SYS_ID_AA64PFR0_EL1),
+                vcpu.sys_reg(hvf::SYS_ID_AA64PFR1_EL1),
+                vcpu.sys_reg(hvf::SYS_ID_AA64DFR0_EL1),
+                vcpu.sys_reg(hvf::SYS_ID_AA64ISAR0_EL1),
+                vcpu.sys_reg(hvf::SYS_ID_AA64ISAR1_EL1),
+                vcpu.sys_reg(hvf::SYS_ID_AA64MMFR0_EL1),
+            )
+        });
+    }
     'life: loop {
         // Attente de la mise sous tension (CPU_ON), sauf pour le processeur de démarrage.
         let (entry, context) = {
@@ -768,5 +795,18 @@ fn mmio_access(sh: &Shared, idx: usize, vcpu: &Vcpu, a: &DataAbort, pa: u64) {
         if a.reg != 31 {
             vcpu.set_reg(hvf::REG_X0 + a.reg, esr::load_result(v, a));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pmuv3_annonce_si_absent() {
+        assert_eq!(with_pmuv3(0x1030_5006), 0x1030_5106);
+        // Déjà présent : inchangé (PMUv3 + 8 compteurs ... ou autre version).
+        assert_eq!(with_pmuv3(0x1030_5406), 0x1030_5406);
+        assert_eq!(with_pmuv3(0x1030_5106), 0x1030_5106);
     }
 }
