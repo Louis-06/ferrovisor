@@ -12,5 +12,6 @@ pub mod virtio;
 pub mod virtio_blk;
 pub mod virtio_console;
 pub mod virtio_gpu;
+pub mod virtio_gpu3d;
 pub mod virtio_input;
 pub mod virtio_net;

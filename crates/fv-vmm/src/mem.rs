@@ -151,6 +151,17 @@ impl GuestMemory {
         self.region.as_ptr()
     }
 
+    /// Pointeur hôte de `len` octets à l'adresse physique `gpa` ; `None` si la plage sort de la RAM
+    /// (supports de ressources GPU passés au moteur de rendu).
+    pub fn host_ptr_at(&self, gpa: u64, len: u64) -> Option<*mut u8> {
+        let off = gpa.checked_sub(self.base)?;
+        let end = off.checked_add(len)?;
+        (end <= self.size()).then(|| {
+            // SAFETY: plage vérifiée dans la région.
+            unsafe { self.region.as_ptr().add(off as usize) }
+        })
+    }
+
     /// Lit à l'adresse physique `gpa` ; `false` si hors de la RAM.
     pub fn read(&self, gpa: u64, buf: &mut [u8]) -> bool {
         gpa.checked_sub(self.base)

@@ -35,17 +35,20 @@ const CMD_GET_EDID: u32 = 0x10a;
 const CMD_UPDATE_CURSOR: u32 = 0x300;
 const CMD_MOVE_CURSOR: u32 = 0x301;
 // Réponses.
-const RESP_OK_NODATA: u32 = 0x1100;
+pub(super) const RESP_OK_NODATA: u32 = 0x1100;
 const RESP_OK_DISPLAY_INFO: u32 = 0x1101;
 const RESP_OK_EDID: u32 = 0x1104;
-const RESP_ERR_UNSPEC: u32 = 0x1200;
+pub(super) const RESP_ERR_UNSPEC: u32 = 0x1200;
 const RESP_ERR_OUT_OF_MEMORY: u32 = 0x1201;
 const RESP_ERR_INVALID_SCANOUT_ID: u32 = 0x1202;
-const RESP_ERR_INVALID_RESOURCE_ID: u32 = 0x1203;
-const RESP_ERR_INVALID_PARAMETER: u32 = 0x1205;
+pub(super) const RESP_ERR_INVALID_RESOURCE_ID: u32 = 0x1203;
+pub(super) const RESP_ERR_INVALID_PARAMETER: u32 = 0x1205;
+pub(super) const RESP_ERR_INVALID_CONTEXT_ID: u32 = 0x1204;
 
-const FLAG_FENCE: u32 = 1;
-const HDR_LEN: usize = 24;
+pub(super) const FLAG_FENCE: u32 = 1;
+/// Les clôtures de la commande portent un indice d'anneau (contexte 3D à plusieurs chronologies).
+pub(super) const FLAG_INFO_RING_IDX: u32 = 2;
+pub(super) const HDR_LEN: usize = 24;
 const EVENT_DISPLAY: u32 = 1;
 const MAX_SCANOUTS: usize = 16;
 
@@ -60,19 +63,34 @@ pub const MIN_SIZE: (u32, u32) = (64, 64);
 pub const MAX_SIZE: (u32, u32) = (8192, 8192);
 
 /// Image courante de l'écran, partagée avec les clients.
-struct Frame {
-    width: u32,
-    height: u32,
+pub(super) struct Frame {
+    pub(super) width: u32,
+    pub(super) height: u32,
     /// BGRX serrés (`width * height * 4`).
-    pixels: Vec<u8>,
+    pub(super) pixels: Vec<u8>,
 }
 
-struct Shared {
-    frame: Mutex<Frame>,
-    generation: AtomicU64,
+pub(super) struct Shared {
+    pub(super) frame: Mutex<Frame>,
+    pub(super) generation: AtomicU64,
     /// Taille annoncée par `GET_DISPLAY_INFO` (changée par les demandes de l'hôte).
-    requested: Mutex<(u32, u32)>,
-    events_read: AtomicU32,
+    pub(super) requested: Mutex<(u32, u32)>,
+    pub(super) events_read: AtomicU32,
+}
+
+impl Shared {
+    pub(super) fn new(xres: u32, yres: u32) -> Arc<Self> {
+        Arc::new(Self {
+            frame: Mutex::new(Frame {
+                width: 0,
+                height: 0,
+                pixels: Vec::new(),
+            }),
+            generation: AtomicU64::new(0),
+            requested: Mutex::new((xres, yres)),
+            events_read: AtomicU32::new(0),
+        })
+    }
 }
 
 /// Poignée côté hôte : image et redimensionnement.
@@ -83,6 +101,10 @@ pub struct GpuHandle {
 }
 
 impl GpuHandle {
+    pub(super) fn new(shared: Arc<Shared>, core: VirtioHandle) -> Self {
+        Self { shared, core }
+    }
+
     pub fn generation(&self) -> u64 {
         self.shared.generation.load(Ordering::Acquire)
     }
@@ -135,7 +157,7 @@ impl GpuHandle {
 
 /// Octets par pixel et position des composantes B, G, R dans un pixel source, selon le format
 /// virtio-gpu (noms dans l'ordre des octets en mémoire).
-fn format_layout(format: u32) -> Option<[usize; 3]> {
+pub(super) fn format_layout(format: u32) -> Option<[usize; 3]> {
     match format {
         1 | 2 => Some([0, 1, 2]),    // B8G8R8A8, B8G8R8X8
         3 | 4 => Some([3, 2, 1]),    // A8R8G8B8, X8R8G8B8
@@ -235,16 +257,16 @@ struct Scanout {
     rect: Rect,
 }
 
-struct Hdr {
-    kind: u32,
-    flags: u32,
-    fence: u64,
-    ctx: u32,
-    ring: u8,
+pub(super) struct Hdr {
+    pub(super) kind: u32,
+    pub(super) flags: u32,
+    pub(super) fence: u64,
+    pub(super) ctx: u32,
+    pub(super) ring: u8,
 }
 
 impl Hdr {
-    fn parse(b: &[u8]) -> Option<Self> {
+    pub(super) fn parse(b: &[u8]) -> Option<Self> {
         if b.len() < HDR_LEN {
             return None;
         }
@@ -257,14 +279,16 @@ impl Hdr {
         })
     }
 
-    fn response(&self, kind: u32, extra: &[u8]) -> Vec<u8> {
+    pub(super) fn response(&self, kind: u32, extra: &[u8]) -> Vec<u8> {
         let mut r = Vec::with_capacity(HDR_LEN + extra.len());
         r.extend_from_slice(&kind.to_le_bytes());
         let fenced = self.flags & FLAG_FENCE;
         r.extend_from_slice(&fenced.to_le_bytes());
         r.extend_from_slice(&(if fenced != 0 { self.fence } else { 0 }).to_le_bytes());
         r.extend_from_slice(&(if fenced != 0 { self.ctx } else { 0 }).to_le_bytes());
-        r.push(if fenced != 0 { self.ring } else { 0 });
+        // Comme `virtio_gpu_ctrl_response` de QEMU : drapeau, identifiant de clôture et de
+        // contexte ; l'indice d'anneau n'est pas repris.
+        r.push(0);
         r.extend_from_slice(&[0, 0, 0]);
         r.extend_from_slice(extra);
         r
@@ -273,7 +297,7 @@ impl Hdr {
 
 pub struct VirtioGpu {
     trace: bool,
-    shared: Arc<Shared>,
+    pub(super) shared: Arc<Shared>,
     mem: Arc<GuestMemory>,
     resources: HashMap<u32, Resource>,
     scanout: Option<Scanout>,
@@ -285,6 +309,36 @@ fn le32(b: &[u8], i: usize) -> Option<u32> {
 }
 
 impl VirtioGpu {
+    /// État 2D seul (sans transport) : utilisé par le fil de travail du GPU 3D.
+    pub(super) fn state(shared: Arc<Shared>, mem: Arc<GuestMemory>) -> Self {
+        Self {
+            trace: std::env::var_os("FV_VMM_TRACE_VIRTIO").is_some(),
+            shared,
+            mem,
+            resources: HashMap::new(),
+            scanout: None,
+        }
+    }
+
+    /// Une ressource 2D de cet identifiant existe-t-elle ?
+    pub(super) fn has_resource(&self, id: u32) -> bool {
+        self.resources.contains_key(&id)
+    }
+
+    /// Éteint l'écran 2D (un scanout blob prend le relais).
+    pub(super) fn clear_scanout(&mut self) {
+        self.scanout = None;
+    }
+
+    pub(super) fn resize_frame_pub(&self, w: u32, h: u32) {
+        self.resize_frame(w, h);
+    }
+
+    pub(super) fn reset_state(&mut self) {
+        self.resources.clear();
+        self.scanout = None;
+    }
+
     fn host_bytes(&self) -> u64 {
         self.resources.values().map(|r| r.pixels.len() as u64).sum()
     }
@@ -332,7 +386,7 @@ impl VirtioGpu {
         d
     }
 
-    fn handle_ctrl(&mut self, cmd: &[u8]) -> Vec<u8> {
+    pub(super) fn handle_ctrl(&mut self, cmd: &[u8]) -> Vec<u8> {
         let Some(h) = Hdr::parse(cmd) else {
             return Hdr {
                 kind: 0,
@@ -639,16 +693,7 @@ pub fn new_gpu(
     xres: u32,
     yres: u32,
 ) -> (VirtioPci, GpuHandle) {
-    let shared = Arc::new(Shared {
-        frame: Mutex::new(Frame {
-            width: 0,
-            height: 0,
-            pixels: Vec::new(),
-        }),
-        generation: AtomicU64::new(0),
-        requested: Mutex::new((xres, yres)),
-        events_read: AtomicU32::new(0),
-    });
+    let shared = Shared::new(xres, yres);
     let backend = VirtioGpu {
         trace: std::env::var_os("FV_VMM_TRACE_VIRTIO").is_some(),
         shared: shared.clone(),

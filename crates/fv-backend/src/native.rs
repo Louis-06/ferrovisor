@@ -160,7 +160,17 @@ pub fn build_vmm_args(
     }
     // Windows : virtio-gpu (pilote viogpudo, taille libre, EDID) ; sinon ramfb du firmware.
     if has_disk && config.os == GuestOs::Windows11Arm {
-        args.extend(["--gpu".into(), "virtio".into()]);
+        match config.display.gpu {
+            fv_config::GpuMode::Virtio => args.extend(["--gpu".into(), "virtio".into()]),
+            // Accélération 3D (jalon 10h) : virtio-gpu 3D de `fv-vmm`, pilote `viogpu3d` dans
+            // l'invité. Fenêtre de blobs de 4 Gio comme sous QEMU.
+            fv_config::GpuMode::Virgl => args.extend([
+                "--gpu".into(),
+                "virgl".into(),
+                "--hostmem".into(),
+                crate::qemu::hostmem_mib(config.memory_mib).to_string(),
+            ]),
+        }
     }
     // Canal de l'agent invité : port virtio-série nommé comme sous QEMU, relié en client au socket
     // que le relais `fv-agent-relay` écoute (même fichier `run/agent-qemu.sock`).
@@ -385,10 +395,25 @@ impl NativeBackend {
     ) -> Result<(PathBuf, Vec<String>), BackendError> {
         let config = bundle.load()?;
         let (code, _) = self.firmware(Self::wants_production_firmware(bundle, &config))?;
-        Ok((
-            self.vmm()?,
-            build_vmm_args(&config, bundle, &code, &bundle.efi_vars_path(), share),
-        ))
+        let mut args = build_vmm_args(&config, bundle, &code, &bundle.efi_vars_path(), share);
+        if args.iter().any(|a| a == "virgl") {
+            // Pile 3D (libvirglrenderer, serveur de rendu, DXMT) : celle du QEMU 3D, dont le
+            // préfixe est deux niveaux au-dessus du lanceur (`<préfixe>/bin/…`). Erreur claire
+            // si elle est absente (la VM peut être repassée en 2D).
+            let launcher = crate::tools::Tools::discover().qemu_3d.ok_or_else(|| {
+                BackendError::MissingTools(
+                    "pile 3D introuvable : elle est nécessaire à l'accélération 3D (expérimental). \
+                     Construisez-la avec scripts/build-qemu-3d-d3d.sh (installée dans \
+                     ~/.ferrovisor/qemu-3d-next) ou indiquez son lanceur avec FV_QEMU_3D ; \
+                     sinon repassez la VM en 2D."
+                        .into(),
+                )
+            })?;
+            if let Some(prefix) = launcher.parent().and_then(Path::parent) {
+                args.extend(["--3d-prefix".into(), prefix.to_string_lossy().into_owned()]);
+            }
+        }
+        Ok((self.vmm()?, args))
     }
 }
 
@@ -781,6 +806,29 @@ mod tests {
             Some(&share)
         )
         .contains(&"--guestfwd".to_string()));
+    }
+
+    #[test]
+    fn gpu_3d_selon_le_mode() {
+        let d = tempfile::tempdir().unwrap();
+        let bundle = VmBundle::at(d.path().join("t.fvm"));
+        std::fs::create_dir_all(bundle.root()).unwrap();
+        std::fs::write(bundle.raw_disk_path(), b"x").unwrap();
+        let mut cfg = VmConfig::new("t");
+        cfg.os = GuestOs::Windows11Arm;
+        cfg.memory_mib = 8192;
+        let args =
+            |c: &VmConfig| build_vmm_args(c, &bundle, Path::new("/c"), Path::new("/v"), None);
+        let a = args(&cfg);
+        let i = a.iter().position(|x| x == "--gpu").unwrap();
+        assert_eq!(a[i + 1], "virtio");
+        assert!(!a.contains(&"--hostmem".to_string()));
+        cfg.display.gpu = fv_config::GpuMode::Virgl;
+        let a = args(&cfg);
+        let i = a.iter().position(|x| x == "--gpu").unwrap();
+        assert_eq!(a[i + 1], "virgl");
+        let j = a.iter().position(|x| x == "--hostmem").unwrap();
+        assert_eq!(a[j + 1], crate::qemu::hostmem_mib(8192).to_string());
     }
 
     #[test]

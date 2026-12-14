@@ -669,3 +669,107 @@ Deux démarrages sur environ dix ont vu `fv-vmm` mourir sans message à ≈ 30 s
 guestfwd pouvait recevoir/émettre un signal de groupe, corrigé par `process_group(0)`, non reproduit ensuite)
 et deux autres rester sur « Start boot option » (CPU ≈ 2 %, firmware 3840×2400) juste après un `stop --force` ;
 non reproduits après la correction ni sur 8 démarrages suivants. À surveiller (attente d'interruption perdue ?).
+
+## 15. Jalon 10h — la 3D (virtio-gpu 3D : Venus et Neptune/D3D11) dans `fv-vmm`
+
+### 15.1 Comment QEMU branche virglrenderer (lu dans `hw/display/virtio-gpu-virgl.c`, QEMU 11.1.4)
+
+- **Initialisation** : `virgl_renderer_init(cookie, flags, callbacks)` une fois par processus. Drapeaux utilisés par le
+  lanceur 3D : `VENUS`, `NEPTUNE`, `RENDER_SERVER` (le rendu tourne dans le processus `virgl_render_server`, un
+  processus fils par contexte), `ASYNC_FENCE_CB`, plus `USE_EGL`/GL (ANGLE) quand `virgl=on`. Les rappels (`version 3`)
+  donnent `write_context_fence(cookie, ctx_id, ring_idx, fence_id)`. Environnement (posé par le script
+  `qemu-system-aarch64-d3d`) : `NPT_BACKEND=dxmt`, `NPT_D3D11_LIBRARY_PATH` / `NPT_DXGI_LIBRARY_PATH` →
+  `libdxmt-native.dylib`, `RENDER_SERVER_EXEC_PATH`, `DYLD_FALLBACK_LIBRARY_PATH` (MoltenVK).
+- **Capsets** : `VIRGL`=1, `VIRGL2`=2, `VENUS`=4, `DRM`=6, `NEPTUNE`=7, annoncés par `GET_CAPSET_INFO` (0x108) et lus par
+  `GET_CAPSET` (0x109, `virgl_renderer_fill_caps`). La configuration PCI (20 octets) porte `num_capsets` et
+  `blob_alignment` (16 Kio, bit `BLOB_ALIGNMENT`). Bits de fonction : `VIRGL`, `EDID`, `RESOURCE_BLOB`, `CONTEXT_INIT`.
+- **Contextes** : `CTX_CREATE` (0x200, avec `context_init` = capset dans l'octet bas, nom du processus invité) →
+  `virgl_renderer_context_create_with_flags` ; `CTX_DESTROY`, `CTX_ATTACH/DETACH_RESOURCE` (0x201-0x203).
+- **Commandes** : `SUBMIT_3D` (0x207) → `virgl_renderer_submit_cmd` ; blobs : `RESOURCE_CREATE_BLOB` (0x10c) →
+  `virgl_renderer_resource_create_blob`, `RESOURCE_MAP_BLOB` (0x208) → `virgl_renderer_resource_map` puis
+  `memory_region_init_ram_ptr` dans la région de mémoire partagée de l'hôte (**BAR4**, capacité PCI de type 8 « shared
+  memory », `id` 1), `RESOURCE_UNMAP_BLOB` (0x209), `SET_SCANOUT_BLOB` (0x10d). Réponses : `OK_MAP_INFO` (0x1106, mode de
+  cache). Les codes 0x20a/0x20b sont **faux** : ne pas les confondre avec 0x10c/0x10d.
+- **Fences** : une commande portant `FLAG_FENCE` n'est pas terminée tout de suite : avec un `ring_idx`
+  (`FLAG_INFO_RING_IDX`) QEMU appelle `virgl_renderer_context_create_fence(ctx, MERGEABLE, ring, fence_id)` ; la réponse
+  part quand le rappel `write_context_fence` signale la fin. `virgl_renderer_poll()` est appelé périodiquement (fd
+  `poll`/`eventfd` côté QEMU). Contexte 0 ou inconnu : réponse immédiate.
+- **Cookies** : un pointeur opaque passé à `virgl_renderer_init`, rendu à chaque rappel (chez nous : jeton statique).
+
+### 15.2 Portage dans `fv-vmm`
+
+- **`crates/fv-vmm/src/virgl.rs`** : liaison par `dlopen`/`dlsym` de `libvirglrenderer.1.dylib` (jamais liée : sans
+  elle `fv-vmm` se construit et tourne en 2D, seul `--gpu virgl` échoue avec un message clair). Préfixe cherché dans
+  `--3d-prefix`, `FV_VMM_3D_PREFIX`, `~/.ferrovisor/qemu-3d-next`, `~/Library/Application Support/Ferrovisor/qemu-3d-next`.
+  Le contenu du préfixe n'est jamais modifié (lecture seule). Initialisation sans GL :
+  `NO_VIRGL | VENUS | NEPTUNE | RENDER_SERVER | ASYNC_FENCE_CB` (sans `THREAD_SYNC`, avec le correctif
+  `scripts/lib/virgl-venus-hvf.patch` déjà dans la bibliothèque : `virgl_renderer_poll` libère les fences).
+  Capsets proposés : Venus (4) et Neptune (7). Aucune copie dédiée de virglrenderer n'a été nécessaire.
+- **`crates/fv-vmm/src/dev/virtio_gpu3d.rs`** : périphérique virtio-gpu 3D (même identifiant PCI `1af4:1050`). Le
+  transport (fil vCPU) ne fait que dépiler la file 0 et envoyer la commande à **un fil unique `virtio-gpu3d`** qui possède
+  tous les appels virglrenderer, la table de ressources et l'état 2D (`VirtioGpu`, réutilisé tel quel pour GOP/UEFI,
+  `GET_DISPLAY_INFO`, EDID, ressources 2D). Les réponses repassent par `VirtioBackend::poll`. Les fences viennent du
+  rappel `write_context_fence` (global, relayé au fil) ; avec des fences en attente, le fil appelle `poll()` toutes les 2 ms.
+  Les ressources `RESOURCE_CREATE_3D` simples (texture 2D, une couche, un niveau : les surfaces primaires créées par le
+  noyau du pilote `viogpu3d`) sont servies par le chemin 2D, faute de moteur GL ; tout autre `CREATE_3D`/`TRANSFER_*_3D`
+  répond `ERR_UNSPEC` (sans GL, `virgl_renderer_create_fence` échoue de toute façon).
+- **Fenêtre de blobs (`hostmem.rs`, `virtio.rs`)** : BAR2 64 bits préfetchable de 4 Gio (le BAR4 est pris chez nous par
+  les registres virtio) avec la capacité « shared memory » (type 8, `id` 1). Fond de RAM anonyme mappé par `hv_vm_map`
+  (une erreur de données ISV=0 est fatale dans `vm.rs`) ; un blob remplace la plage par un `hv_vm_unmap` partiel du fond
+  puis un `hv_vm_map` du pointeur rendu par `virgl_renderer_resource_map` (hôte, décalage et taille alignés sur 16 Kio ;
+  sinon refus propre, l'invité retombe sur les transferts) ; la libération remet le fond. Un déplacement du BAR par
+  le micrologiciel/Windows remappe le tout (rappel `BarHook`). Vérifié : le `hv_vm_unmap` partiel d'un mapping plus
+  grand est accepté par Hypervisor.framework (aucun refus journalisé sur les blobs de Venus et de Neptune).
+- **Affichage** : le pilote ne présente que par `SET_SCANOUT_BLOB`. Le blob Neptune/DXMT est un segment de mémoire partagée
+  (`virgl_renderer_resource_get_info().fd`, propriété de virglrenderer) : on le `mmap` en lecture seule et on copie le
+  rectangle dans l'image VNC toutes les 16 ms, seulement s'il a changé (équivalent du correctif `qemu-fv-scanout.patch`,
+  à 33 ms). `SET_SCANOUT` 2D reprend la main.
+- **Options** : `fv-vmm --gpu virgl [--hostmem MIB] [--3d-prefix DIR]` ; `display.gpu=virgl` (déjà dans la configuration,
+  `fvctl gpu <vm> virgl`) sélectionne ce périphérique pour une VM native (`crates/fv-backend/src/native.rs` :
+  `--gpu virgl --hostmem <taille QEMU>` et `--3d-prefix` déduit du lanceur 3D). Trace : `FV_VMM_TRACE_GPU3D=1`.
+- **Arrêt et redémarrage** : le moteur de rendu est unique par processus : le fil précédent est arrêté (contextes,
+  ressources, mappings libérés) avant d'en lancer un autre.
+
+### 15.3 Essai sur `win11-native` (clone neuf de `disk-fresh.raw`, `FV_HOME` court, `FV_VMM` = `target/signed/fv-vmm`)
+
+1. Démarrage 2D, agent connecté, `fvctl gpu win11-native virgl`, redémarrage en 3D (le pilote 2D `viogpudo` répond encore,
+   écran GOP).
+2. `fvctl agent win11-native gpu-driver install --testsigning --reboot` : certificat, mode test, `pnputil` ; le pilote est
+   publié (`oem14.inf`). **Blocage rencontré dans l'image** : une politique Code Integrity signée de l'image invitée
+   (« Ferrovisor drivers (signée) », `a0e4ef86…`, appliquée, hors mode test) refuse le chargement de `viogpu3d.sys`
+   (événements 3077/3004, erreur 39). Retirée sur cette VM jetable avec `citool --remove-policy` ; à traiter côté
+   installateur (retrait ou politique supplémentaire) avant d'exposer la 3D dans l'app. Secure Boot est bien inactif.
+3. Avec le pilote chargé : `Red Hat VirtIO GPU 3D controller | OK`. Premiers défauts trouvés et corrigés :
+   - `RESOURCE_CREATE_3D` refusé → le noyau du pilote abandonnait la 3D : surfaces primaires servies en 2D (voir ci-dessus) ;
+   - mes constantes `CREATE_BLOB`/`SET_SCANOUT_BLOB` (0x20a/0x20b) étaient fausses (0x10c/0x10d) et `OK_MAP_INFO` valait
+     0x1105 au lieu de 0x1106.
+4. Résultats après correction :
+   - bureau Windows affiché par le chemin 3D (blobs Neptune → copie dans l'image VNC, 1024×768) :
+     `~/Library/Caches/Ferrovisor/native-win/captures/10h-bureau-3d.png` ;
+   - journal hôte : « Neptune renderer initialized », contextes Neptune créés pour `dwm.exe`, `LogonUI.exe`, etc. ;
+     `RESOURCE_CREATE_BLOB`/`MAP_BLOB`/`SUBMIT_3D` avec fences, sans erreur de mapping ;
+   - `d3d11_probe.exe` : `D3D11CreateDevice` = 0, niveau 11_0, texture de rendu et relecture OK ;
+   - `dxdiag /t` : carte « Red Hat VirtIO GPU 3D controller », pilote 100.6.101.58000, DDI 11.1, **niveaux 11_1 … 9_1**,
+     WDDM 2.2, 4096 Mo dédiés (comme sous QEMU) ;
+   - `vk_probe.exe` : `Virtio-GPU Venus (Apple M5)`, Vulkan 1.1, `vkCreateDevice` OK, triangle rendu par le GPU hôte et relu
+     conformément (blobs Venus mappés dans la fenêtre de 4 Gio) ;
+   - Edge s'affiche (composition par Neptune) : `10h-edge-3d.png` ; **`edge://gpu` (WebGL/WebGPU) n'a pas pu être lu** : y
+     aller demande de la saisie au clavier dans Windows (interdite ici), et un `launch` d'un schéma `edge://` ou d'un
+     fichier `.html` n'a pas ouvert de page. À refaire à la main.
+5. **Performance** (`vnc_perf`, 10 s, pas de 16 ms, 1024×768) : **59,9 images/s** (plafond de la mesure), latence moyenne
+   **11 ms** (max 15 ms) ; `fv-vmm` à ≈ 175 % de CPU pendant la mesure (≈ 316 % au pic de démarrage), RSS ≈ 3,5 à 4,8 Gio
+   (invité 4 Gio ; la fenêtre de 4 Gio de blobs n'est pas résidente tant qu'elle n'est pas touchée). Repères 7a sous
+   QEMU : ≈ 33 images/s, latence 4 ms, ≈ 34 % de CPU, 1,1 Gio de RSS (autre VM, 1440×900) : les chiffres ne sont pas
+   comparables strictement (résolution, QEMU de l'utilisateur actif en parallèle sur le même GPU, intervalle de copie 16 ms
+   contre 33 ms).
+
+### 15.4 Limites et suites
+
+- **Pas de GL/virgl** (`VIRGL`/`VIRGL2` non proposés, bit `F_VIRGL` seulement annoncé pour le pilote) : pas d'OpenGL
+  hôte ; D3D12 absent (comme sous QEMU, § 7a) ; D3D9/OpenGL inchangés.
+- **Redémarrage interne de l'invité** (« redémarrage de la machine ») : sur `win11-native` en 3D, `fv-vmm` s'est arrêté
+  avec `TPM : swtpm : Broken pipe` (le `CMD_SHUTDOWN` du TPM échoue au redémarrage) ; non testé en 2D, hors de ce jalon.
+  Il faut arrêter puis redémarrer par `fvctl stop` / `start`.
+- Politique Code Integrity de l'image invitée (point 2 ci-dessus) : à intégrer à `gpu-driver install`.
+- Le préfixe 3D de l'app embarquée (`Resources/qemu-3d`) n'est pas encore un candidat de `virgl::find_prefix`.
+- Tests : `hostmem` (alignement, fond → blob → fond, déplacement du BAR) et `native::gpu_3d_selon_le_mode`.

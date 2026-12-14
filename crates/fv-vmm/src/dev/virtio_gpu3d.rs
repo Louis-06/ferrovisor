@@ -1,0 +1,1015 @@
+//! virtio-gpu 3D (jalon 10h) : contextes Venus (Vulkan) et Neptune (Direct3D 11) du moteur
+//! `virglrenderer`, blobs mappés dans la région de mémoire partagée (BAR « hostmem »), clôtures
+//! par contexte et présentation de l'écran par copie du blob de scanout.
+//!
+//! Même découpage que `virtio-gpu-virgl.c` de QEMU, avec ces différences :
+//!
+//! * pas de moteur GL (`VIRGL_RENDERER_NO_VIRGL`) : seuls les capsets Venus et Neptune existent,
+//!   les ressources 2D classiques (écran UEFI, premières images du pilote) restent dans notre code 2D ;
+//! * **un fil de travail unique** possède l'état 2D, la table des ressources et tous les appels à la
+//!   bibliothèque. Le transport (fil du vCPU) ne fait que retirer les chaînes de la file de commandes
+//!   et les transmettre ; les réponses reviennent par une liste de complétions que le transport rend à
+//!   l'invité (`VirtioBackend::poll`). Les commandes sont donc exécutées dans l'ordre, et celles qui
+//!   portent une clôture ne répondent qu'à son retrait ;
+//! * le scanout d'un blob (mémoire partagée remplie par le GPU Metal) est copié vers l'image
+//!   présentée au serveur VNC, toutes les 16 ms tant qu'il est actif et seulement si son contenu a
+//!   changé (équivalent du correctif `qemu-fv-scanout.patch`).
+
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::{Duration, Instant};
+
+use super::virtio::{BarHook, Chain, Io, VirtioBackend, VirtioCore, VirtioPci};
+use super::virtio_gpu::{
+    format_layout, GpuHandle, Hdr, Shared, VirtioGpu, FLAG_FENCE, FLAG_INFO_RING_IDX, HDR_LEN,
+    RESP_ERR_INVALID_CONTEXT_ID, RESP_ERR_INVALID_PARAMETER, RESP_ERR_INVALID_RESOURCE_ID,
+    RESP_ERR_UNSPEC, RESP_OK_NODATA,
+};
+use crate::bus::IrqLine;
+use crate::hostmem::{HostMem, Mapper};
+use crate::mem::{GuestMemory, PAGE};
+use crate::msi::MsiSink;
+use crate::virgl::{self, CreateBlobArgs, FenceEvent, Virgl};
+
+// Commandes (virtio_gpu.h).
+const CMD_RESOURCE_CREATE_2D: u32 = 0x101;
+const CMD_RESOURCE_UNREF: u32 = 0x102;
+const CMD_TRANSFER_TO_HOST_2D: u32 = 0x105;
+const CMD_SET_SCANOUT: u32 = 0x103;
+const CMD_GET_CAPSET_INFO: u32 = 0x108;
+const CMD_GET_CAPSET: u32 = 0x109;
+const CMD_CTX_CREATE: u32 = 0x200;
+const CMD_CTX_DESTROY: u32 = 0x201;
+const CMD_CTX_ATTACH_RESOURCE: u32 = 0x202;
+const CMD_CTX_DETACH_RESOURCE: u32 = 0x203;
+const CMD_RESOURCE_CREATE_3D: u32 = 0x204;
+const CMD_TRANSFER_TO_HOST_3D: u32 = 0x205;
+const CMD_TRANSFER_FROM_HOST_3D: u32 = 0x206;
+const CMD_SUBMIT_3D: u32 = 0x207;
+const CMD_RESOURCE_MAP_BLOB: u32 = 0x208;
+const CMD_RESOURCE_UNMAP_BLOB: u32 = 0x209;
+const CMD_RESOURCE_CREATE_BLOB: u32 = 0x10c;
+const CMD_SET_SCANOUT_BLOB: u32 = 0x10d;
+// Réponses.
+const RESP_OK_CAPSET_INFO: u32 = 0x1102;
+const RESP_OK_CAPSET: u32 = 0x1103;
+const RESP_OK_MAP_INFO: u32 = 0x1106;
+
+// Fonctions du périphérique (bits).
+const F_VIRGL: u64 = 1 << 0;
+const F_EDID: u64 = 1 << 1;
+const F_RESOURCE_BLOB: u64 = 1 << 3;
+const F_CONTEXT_INIT: u64 = 1 << 4;
+const F_BLOB_ALIGNMENT: u64 = 1 << 5;
+
+/// Identifiant de mémoire partagée de la fenêtre visible de l'hôte.
+pub const SHM_ID_HOST_VISIBLE: u8 = 1;
+/// BAR de la fenêtre hostmem (le transport virtio est dans le BAR 4).
+pub const HOSTMEM_BAR: usize = 2;
+/// Taille par défaut de la fenêtre hostmem (comme `hostmem=4G` sous QEMU).
+pub const DEFAULT_HOSTMEM: u64 = 4 << 30;
+/// Période de recopie du blob de scanout.
+const REFRESH: Duration = Duration::from_millis(16);
+/// Période d'interrogation des clôtures tant qu'il en reste d'en attente.
+const FENCE_POLL: Duration = Duration::from_millis(2);
+/// Plafond d'une soumission (garde-fou ; `VIRTIO_GPU_MAX_CMD_SUBMIT_SIZE` de QEMU).
+const MAX_SUBMIT: usize = 64 << 20;
+/// Bits de `virgl_renderer_resource_create_blob_args.blob_mem`.
+const BLOB_MEM_HOST3D: u32 = 2;
+
+enum Msg {
+    Cmd {
+        epoch: u64,
+        chain: Chain,
+        cmd: Vec<u8>,
+    },
+    Fence(FenceEvent),
+    Reset,
+    Quit,
+}
+
+struct Done {
+    epoch: u64,
+    chain: Chain,
+    resp: Vec<u8>,
+}
+
+/// Transport : ne fait que passer les commandes au fil de travail et rendre ses réponses.
+struct Front {
+    shared: Arc<Shared>,
+    tx: Sender<Msg>,
+    done: Arc<Mutex<Vec<Done>>>,
+    epoch: Arc<AtomicU64>,
+    num_capsets: u32,
+}
+
+impl VirtioBackend for Front {
+    fn features(&self) -> u64 {
+        F_VIRGL | F_EDID | F_RESOURCE_BLOB | F_CONTEXT_INIT | F_BLOB_ALIGNMENT
+    }
+    fn num_queues(&self) -> usize {
+        2
+    }
+
+    fn config_read(&self, off: u64, size: usize) -> u64 {
+        let mut c = [0u8; 20];
+        let ev = self.shared.events_read.load(Ordering::Acquire);
+        c[0..4].copy_from_slice(&ev.to_le_bytes());
+        c[8..12].copy_from_slice(&1u32.to_le_bytes()); // num_scanouts
+        c[12..16].copy_from_slice(&self.num_capsets.to_le_bytes());
+        c[16..20].copy_from_slice(&(PAGE as u32).to_le_bytes()); // blob_alignment : page hôte
+        let mut out = [0u8; 8];
+        for (k, b) in out.iter_mut().enumerate().take(size.min(8)) {
+            *b = c.get(off as usize + k).copied().unwrap_or(0);
+        }
+        u64::from_le_bytes(out)
+    }
+
+    fn config_write(&mut self, off: u64, size: usize, value: u64) {
+        if off == 4 && size >= 4 {
+            self.shared
+                .events_read
+                .fetch_and(!(value as u32), Ordering::AcqRel);
+        }
+    }
+
+    fn notify(&mut self, io: &mut Io, q: usize) {
+        match q {
+            0 => {
+                let epoch = self.epoch.load(Ordering::Acquire);
+                while let Some(chain) = io.pop(0) {
+                    let cmd = io.read_chain(&chain);
+                    let _ = self.tx.send(Msg::Cmd { epoch, chain, cmd });
+                }
+            }
+            1 => {
+                // Curseur : pas de réponse utile, le client affiche celui du Mac.
+                while let Some(chain) = io.pop(1) {
+                    io.complete(1, &chain, 0);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn poll(&mut self, io: &mut Io) {
+        let items = std::mem::take(&mut *self.done.lock().unwrap());
+        let epoch = self.epoch.load(Ordering::Acquire);
+        for d in items {
+            if d.epoch != epoch {
+                continue;
+            }
+            let n = io.write_chain(&d.chain, &d.resp);
+            io.complete(0, &d.chain, n as u32);
+        }
+    }
+
+    fn reset(&mut self) {
+        self.epoch.fetch_add(1, Ordering::AcqRel);
+        self.done.lock().unwrap().clear();
+        let _ = self.tx.send(Msg::Reset);
+    }
+}
+
+impl Drop for Front {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Msg::Quit);
+    }
+}
+
+/// Ressource de type blob connue du moteur.
+struct BlobRes {
+    size: u64,
+    /// Décalage où elle est mappée dans la fenêtre hostmem.
+    mapped: Option<u64>,
+    /// Pages de l'invité passées au moteur (doivent vivre autant que la ressource).
+    _iov: Vec<libc::iovec>,
+}
+
+// SAFETY: les `iovec` pointent la RAM de l'invité (qui survit à la machine) et ne sont utilisés que
+// par le fil de travail et la bibliothèque de rendu.
+unsafe impl Send for BlobRes {}
+
+/// Réponse en attente de la clôture `(ctx, ring, fence_id)`.
+struct Pending {
+    ctx: u32,
+    ring: u32,
+    fence_id: u64,
+    chain: Chain,
+    resp: Vec<u8>,
+    epoch: u64,
+}
+
+/// Projection (lecture seule) du segment de mémoire partagée du blob de scanout.
+struct ScanMap {
+    ptr: *mut libc::c_void,
+    len: usize,
+}
+
+// SAFETY: simple projection mémoire, lue seulement par le fil de travail.
+unsafe impl Send for ScanMap {}
+
+impl Drop for ScanMap {
+    fn drop(&mut self) {
+        // SAFETY: projection obtenue par mmap.
+        unsafe { libc::munmap(self.ptr, self.len) };
+    }
+}
+
+struct BlobScanout {
+    res: u32,
+    map: ScanMap,
+    /// Rectangle affiché (x, y, largeur, hauteur).
+    rect: (u32, u32, u32, u32),
+    stride: usize,
+    offset: usize,
+    layout: [usize; 3],
+}
+
+/// Fil de travail de la machine courante : le moteur de rendu est global au processus, une
+/// nouvelle machine (redémarrage de l'invité) attend la fin de la précédente.
+static ACTIVE: Mutex<Option<(Sender<Msg>, std::thread::JoinHandle<()>)>> = Mutex::new(None);
+
+struct Worker {
+    api: Virgl,
+    gpu: VirtioGpu,
+    mem: Arc<GuestMemory>,
+    hostmem: HostMem,
+    capsets: Vec<u32>,
+    ctxs: HashSet<u32>,
+    res: HashMap<u32, BlobRes>,
+    pending: Vec<Pending>,
+    scan: Option<BlobScanout>,
+    done: Arc<Mutex<Vec<Done>>>,
+    core: Arc<OnceLock<Weak<Mutex<VirtioCore>>>>,
+    trace: bool,
+}
+
+fn le32(b: &[u8], i: usize) -> Option<u32> {
+    b.get(i..i + 4)
+        .map(|s| u32::from_le_bytes(s.try_into().unwrap()))
+}
+
+fn le64(b: &[u8], i: usize) -> Option<u64> {
+    b.get(i..i + 8)
+        .map(|s| u64::from_le_bytes(s.try_into().unwrap()))
+}
+
+impl Worker {
+    fn run(mut self, rx: Receiver<Msg>) {
+        loop {
+            let timeout = if !self.pending.is_empty() {
+                Some(FENCE_POLL)
+            } else if self.scan.is_some() {
+                Some(REFRESH)
+            } else {
+                None
+            };
+            let first = match timeout {
+                Some(t) => match rx.recv_timeout(t) {
+                    Ok(m) => Some(m),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                },
+                None => match rx.recv() {
+                    Ok(m) => Some(m),
+                    Err(_) => break,
+                },
+            };
+            let mut quit = false;
+            let mut next = first;
+            while let Some(m) = next {
+                match m {
+                    Msg::Cmd { epoch, chain, cmd } => self.command(epoch, chain, &cmd),
+                    Msg::Fence(e) => self.retire(e),
+                    Msg::Reset => self.reset(),
+                    Msg::Quit => {
+                        quit = true;
+                        break;
+                    }
+                }
+                next = rx.try_recv().ok();
+            }
+            if quit {
+                break;
+            }
+            if !self.pending.is_empty() {
+                self.api.poll();
+            }
+            self.refresh_scanout();
+            self.flush();
+        }
+        // Fin de machine : contextes, ressources et projections sont libérés (le moteur de
+        // rendu est unique dans le processus ; une machine suivante attend cette fin, voir
+        // `new_gpu3d`).
+        self.release();
+    }
+
+    /// Rend à l'invité les réponses prêtes (réveille le transport, hors de tout verrou).
+    fn flush(&self) {
+        if self.done.lock().unwrap().is_empty() {
+            return;
+        }
+        if let Some(core) = self.core.get().and_then(Weak::upgrade) {
+            core.lock().unwrap().poll();
+        }
+    }
+
+    fn finish(&self, epoch: u64, chain: Chain, resp: Vec<u8>) {
+        self.done.lock().unwrap().push(Done { epoch, chain, resp });
+    }
+
+    fn retire(&mut self, e: FenceEvent) {
+        let mut i = 0;
+        while i < self.pending.len() {
+            let p = &self.pending[i];
+            if p.ctx == e.ctx_id && p.ring == e.ring_idx && p.fence_id <= e.fence_id {
+                let p = self.pending.remove(i);
+                self.finish(p.epoch, p.chain, p.resp);
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    fn reset(&mut self) {
+        self.release();
+    }
+
+    /// Détruit contextes, ressources, projections et remet le moteur à zéro.
+    fn release(&mut self) {
+        self.pending.clear();
+        self.scan = None;
+        let ids: Vec<u32> = self.res.keys().copied().collect();
+        for id in ids {
+            self.drop_blob(id);
+        }
+        for c in self.ctxs.drain() {
+            self.api.context_destroy(c);
+        }
+        self.hostmem.clear();
+        self.api.reset();
+        self.gpu.reset_state();
+    }
+
+    fn drop_blob(&mut self, id: u32) {
+        let Some(b) = self.res.remove(&id) else {
+            return;
+        };
+        if b.mapped.is_some() {
+            self.unmap(id, &b);
+        }
+        if self.scan.as_ref().is_some_and(|s| s.res == id) {
+            self.scan = None;
+        }
+        self.api.detach_iov(id);
+        self.api.resource_unref(id);
+    }
+
+    fn unmap(&self, id: u32, b: &BlobRes) {
+        if let Some(off) = b.mapped {
+            self.hostmem.unmap_blob(off);
+            self.api.unmap(id);
+        }
+    }
+
+    /// Exécute une commande de la file de contrôle et prépare sa réponse.
+    fn command(&mut self, epoch: u64, chain: Chain, cmd: &[u8]) {
+        let Some(h) = Hdr::parse(cmd) else {
+            let bad = Hdr {
+                kind: 0,
+                flags: 0,
+                fence: 0,
+                ctx: 0,
+                ring: 0,
+            };
+            self.finish(epoch, chain, bad.response(RESP_ERR_UNSPEC, &[]));
+            return;
+        };
+        let body = &cmd[HDR_LEN..];
+        let t0 = self.trace.then(Instant::now);
+        if self.trace {
+            eprintln!(
+                "[fv-vmm] gpu3d : > {:#x} ctx {} flags {:#x} corps {:02x?}",
+                h.kind,
+                h.ctx,
+                h.flags,
+                &body[..body.len().min(40)]
+            );
+        }
+        let (kind, extra) = match h.kind {
+            CMD_CTX_CREATE => (self.ctx_create(&h, body), Vec::new()),
+            CMD_CTX_DESTROY => (self.ctx_destroy(&h), Vec::new()),
+            CMD_CTX_ATTACH_RESOURCE | CMD_CTX_DETACH_RESOURCE => {
+                (self.ctx_attach(&h, body), Vec::new())
+            }
+            CMD_SUBMIT_3D => (self.submit(&h, body), Vec::new()),
+            CMD_RESOURCE_CREATE_BLOB => (self.create_blob(&h, body), Vec::new()),
+            CMD_RESOURCE_MAP_BLOB => self.map_blob(body),
+            CMD_RESOURCE_UNMAP_BLOB => (self.unmap_blob(body), Vec::new()),
+            CMD_RESOURCE_UNREF => (self.unref(cmd, body), Vec::new()),
+            CMD_SET_SCANOUT_BLOB => (self.set_scanout_blob(body), Vec::new()),
+            CMD_SET_SCANOUT => {
+                // Le scanout 2D reprend la main sur un éventuel blob.
+                self.scan = None;
+                let r = self.gpu.handle_ctrl(cmd);
+                self.finish_2d(epoch, chain, r, &h);
+                return;
+            }
+            CMD_GET_CAPSET_INFO => self.capset_info(body),
+            CMD_GET_CAPSET => self.capset(body),
+            CMD_RESOURCE_CREATE_3D | CMD_TRANSFER_TO_HOST_3D | CMD_TRANSFER_FROM_HOST_3D => {
+                // Sans moteur GL, seules les surfaces primaires du pilote (texture 2D
+                // simple) sont servies, par le chemin 2D ; le reste est refusé.
+                let r = match Self::as_2d(h.kind, cmd) {
+                    Some(c2d) => self.gpu.handle_ctrl(&c2d),
+                    None => {
+                        if self.trace {
+                            eprintln!(
+                                "[fv-vmm] gpu3d : commande {:#x} refusée (moteur GL absent) corps {:02x?}",
+                                h.kind,
+                                &body[..body.len().min(48)]
+                            );
+                        }
+                        h.response(RESP_ERR_UNSPEC, &[])
+                    }
+                };
+                self.finish_2d(epoch, chain, r, &h);
+                return;
+            }
+            _ => {
+                // Commandes 2D : état propre à `VirtioGpu`.
+                let r = self.gpu.handle_ctrl(cmd);
+                self.finish_2d(epoch, chain, r, &h);
+                return;
+            }
+        };
+        if let Some(t0) = t0 {
+            eprintln!(
+                "[fv-vmm] gpu3d : {:#x} ctx {} flags {:#x} -> {:#x} ({} µs)",
+                h.kind,
+                h.ctx,
+                h.flags,
+                kind,
+                t0.elapsed().as_micros()
+            );
+        }
+        let resp = h.response(kind, &extra);
+        if (kind == RESP_OK_NODATA || kind == RESP_OK_MAP_INFO)
+            && h.flags & FLAG_FENCE != 0
+            && self.fence(&h, &chain, &resp, epoch)
+        {
+            return;
+        }
+        self.finish(epoch, chain, resp);
+    }
+
+    fn finish_2d(&self, epoch: u64, chain: Chain, resp: Vec<u8>, _h: &Hdr) {
+        self.finish(epoch, chain, resp);
+    }
+
+    /// Crée la clôture d'une commande ; `true` si la réponse est différée jusqu'à son retrait.
+    fn fence(&mut self, h: &Hdr, chain: &Chain, resp: &[u8], epoch: u64) -> bool {
+        if h.ctx == 0 || !self.ctxs.contains(&h.ctx) {
+            return false;
+        }
+        let ring = if h.flags & FLAG_INFO_RING_IDX != 0 {
+            u32::from(h.ring)
+        } else {
+            0
+        };
+        const MERGEABLE: u32 = 1;
+        let r = self.api.context_fence(h.ctx, MERGEABLE, ring, h.fence);
+        if r != 0 {
+            eprintln!(
+                "[fv-vmm] gpu3d : clôture {} du contexte {} refusée ({r})",
+                h.fence, h.ctx
+            );
+            return false;
+        }
+        self.pending.push(Pending {
+            ctx: h.ctx,
+            ring,
+            fence_id: h.fence,
+            chain: chain.clone(),
+            resp: resp.to_vec(),
+            epoch,
+        });
+        true
+    }
+
+    fn ctx_create(&mut self, h: &Hdr, b: &[u8]) -> u32 {
+        let (Some(nlen), Some(init)) = (le32(b, 0), le32(b, 4)) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let name = b.get(8..72).unwrap_or(&[]);
+        let n = (nlen as usize).min(name.len());
+        let name = String::from_utf8_lossy(&name[..n]).into_owned();
+        let capset = init & 0xff;
+        if init == 0 || !self.capsets.contains(&capset) {
+            if self.trace {
+                eprintln!(
+                    "[fv-vmm] gpu3d : contexte sans capset 3D pris en charge (init {init:#x})"
+                );
+            }
+            return RESP_ERR_UNSPEC;
+        }
+        let r = self.api.context_create(h.ctx, init, &name);
+        if self.trace {
+            eprintln!(
+                "[fv-vmm] gpu3d : contexte {} « {name} » capset {capset} -> {r}",
+                h.ctx
+            );
+        }
+        if r != 0 {
+            return RESP_ERR_UNSPEC;
+        }
+        self.ctxs.insert(h.ctx);
+        RESP_OK_NODATA
+    }
+
+    fn ctx_destroy(&mut self, h: &Hdr) -> u32 {
+        if !self.ctxs.remove(&h.ctx) {
+            return RESP_ERR_INVALID_CONTEXT_ID;
+        }
+        self.api.context_destroy(h.ctx);
+        // Les clôtures d'un contexte détruit ne seront jamais retirées : on libère l'invité.
+        let ctx = h.ctx;
+        let mut i = 0;
+        while i < self.pending.len() {
+            if self.pending[i].ctx == ctx {
+                let p = self.pending.remove(i);
+                self.finish(p.epoch, p.chain, p.resp);
+            } else {
+                i += 1;
+            }
+        }
+        RESP_OK_NODATA
+    }
+
+    /// Traduit une commande 3D de texture 2D simple en commande 2D équivalente.
+    fn as_2d(kind: u32, cmd: &[u8]) -> Option<Vec<u8>> {
+        let b = &cmd[HDR_LEN..];
+        let mut out = cmd[..HDR_LEN].to_vec();
+        match kind {
+            CMD_RESOURCE_CREATE_3D => {
+                let (id, target, format) = (le32(b, 0)?, le32(b, 4)?, le32(b, 8)?);
+                let (w, h, depth, layers, last) = (
+                    le32(b, 16)?,
+                    le32(b, 20)?,
+                    le32(b, 24)?,
+                    le32(b, 28)?,
+                    le32(b, 32)?,
+                );
+                if target != 2 || depth != 1 || layers != 1 || last != 0 {
+                    return None;
+                }
+                out[0..4].copy_from_slice(&CMD_RESOURCE_CREATE_2D.to_le_bytes());
+                for v in [id, format, w, h] {
+                    out.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            CMD_TRANSFER_TO_HOST_3D => {
+                // boîte (x, y, z, w, h, d), offset u64, ressource, niveau, pas, pas de couche.
+                let (x, y, z, w, h, d) = (
+                    le32(b, 0)?,
+                    le32(b, 4)?,
+                    le32(b, 8)?,
+                    le32(b, 12)?,
+                    le32(b, 16)?,
+                    le32(b, 20)?,
+                );
+                if z != 0 || d != 1 {
+                    return None;
+                }
+                out[0..4].copy_from_slice(&CMD_TRANSFER_TO_HOST_2D.to_le_bytes());
+                for v in [x, y, w, h] {
+                    out.extend_from_slice(&v.to_le_bytes());
+                }
+                out.extend_from_slice(b.get(24..32)?);
+                out.extend_from_slice(&le32(b, 32)?.to_le_bytes());
+                out.extend_from_slice(&0u32.to_le_bytes());
+            }
+            _ => return None,
+        }
+        Some(out)
+    }
+
+    fn ctx_attach(&mut self, h: &Hdr, b: &[u8]) -> u32 {
+        let Some(res) = le32(b, 0) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        if !self.ctxs.contains(&h.ctx) {
+            return RESP_ERR_INVALID_CONTEXT_ID;
+        }
+        if self.trace {
+            eprintln!(
+                "[fv-vmm] gpu3d : ctx {} {:#x} ressource {res}",
+                h.ctx, h.kind
+            );
+        }
+        if h.kind == CMD_CTX_ATTACH_RESOURCE {
+            self.api.ctx_attach(h.ctx, res);
+        } else {
+            self.api.ctx_detach(h.ctx, res);
+        }
+        RESP_OK_NODATA
+    }
+
+    fn submit(&mut self, h: &Hdr, b: &[u8]) -> u32 {
+        let Some(size) = le32(b, 0) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let size = size as usize;
+        if size > MAX_SUBMIT || b.len() < 8 + size {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        if !self.ctxs.contains(&h.ctx) {
+            return RESP_ERR_INVALID_CONTEXT_ID;
+        }
+        // Tampon de mots de 32 bits : aligné sur 4 octets comme l'exige le moteur.
+        let mut words = vec![0u32; size / 4];
+        for (i, w) in words.iter_mut().enumerate() {
+            *w = u32::from_le_bytes(b[8 + 4 * i..12 + 4 * i].try_into().unwrap());
+        }
+        let r = self.api.submit(h.ctx, &mut words);
+        if r != 0 && self.trace {
+            eprintln!(
+                "[fv-vmm] gpu3d : submit contexte {} ({size} octets) -> {r}",
+                h.ctx
+            );
+        }
+        // Comme QEMU, le code retour n'est pas remonté à l'invité.
+        RESP_OK_NODATA
+    }
+
+    fn create_blob(&mut self, h: &Hdr, b: &[u8]) -> u32 {
+        let (Some(id), Some(mem), Some(flags), Some(n), Some(blob_id), Some(size)) = (
+            le32(b, 0),
+            le32(b, 4),
+            le32(b, 8),
+            le32(b, 12),
+            le64(b, 16),
+            le64(b, 24),
+        ) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        if id == 0 {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        }
+        if self.res.contains_key(&id) || self.gpu.has_resource(id) {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        }
+        let mut iov = Vec::new();
+        if mem != BLOB_MEM_HOST3D {
+            let n = n as usize;
+            if b.len() < 32 + 16 * n {
+                return RESP_ERR_INVALID_PARAMETER;
+            }
+            for i in 0..n {
+                let o = 32 + 16 * i;
+                let (Some(addr), Some(len)) = (le64(b, o), le32(b, o + 8)) else {
+                    return RESP_ERR_INVALID_PARAMETER;
+                };
+                let Some(p) = self.mem.host_ptr_at(addr, u64::from(len)) else {
+                    return RESP_ERR_UNSPEC;
+                };
+                iov.push(libc::iovec {
+                    iov_base: p.cast(),
+                    iov_len: len as usize,
+                });
+            }
+        }
+        let args = CreateBlobArgs {
+            res_handle: id,
+            ctx_id: h.ctx,
+            blob_mem: mem,
+            blob_flags: flags,
+            blob_id,
+            size,
+            iovecs: if iov.is_empty() {
+                std::ptr::null()
+            } else {
+                iov.as_ptr()
+            },
+            num_iovs: iov.len() as u32,
+        };
+        // SAFETY: `iov` est conservé dans `BlobRes` jusqu'à la destruction de la ressource.
+        let r = unsafe { self.api.create_blob(&args) };
+        if r != 0 {
+            eprintln!(
+                "[fv-vmm] gpu3d : création du blob {id} (mem {mem}, flags {flags:#x}, taille {size:#x}) : {r}"
+            );
+            return RESP_ERR_UNSPEC;
+        }
+        if self.api.info(id).is_none() {
+            self.api.resource_unref(id);
+            return RESP_ERR_UNSPEC;
+        }
+        self.res.insert(
+            id,
+            BlobRes {
+                size,
+                mapped: None,
+                _iov: iov,
+            },
+        );
+        RESP_OK_NODATA
+    }
+
+    fn map_blob(&mut self, b: &[u8]) -> (u32, Vec<u8>) {
+        let (Some(id), Some(offset)) = (le32(b, 0), le64(b, 8)) else {
+            return (RESP_ERR_INVALID_PARAMETER, Vec::new());
+        };
+        let Some(blob) = self.res.get(&id) else {
+            return (RESP_ERR_INVALID_RESOURCE_ID, Vec::new());
+        };
+        let hm_size = self.hostmem.size();
+        if !offset.checked_add(blob.size).is_some_and(|e| e <= hm_size) {
+            return (RESP_ERR_INVALID_PARAMETER, Vec::new());
+        }
+        if blob.mapped.is_some() {
+            return (RESP_ERR_UNSPEC, Vec::new());
+        }
+        let (ptr, size) = match self.api.map(id) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("[fv-vmm] gpu3d : map du blob {id} : {e}");
+                return (RESP_ERR_UNSPEC, Vec::new());
+            }
+        };
+        if let Err(e) = self.hostmem.map_blob(offset, ptr as usize, size) {
+            eprintln!(
+                "[fv-vmm] gpu3d : blob {id} refusé dans hostmem (décalage {offset:#x}, taille {size:#x}, hôte {ptr:p}) : {e:?}"
+            );
+            self.api.unmap(id);
+            return (RESP_ERR_UNSPEC, Vec::new());
+        }
+        if let Some(b) = self.res.get_mut(&id) {
+            b.mapped = Some(offset);
+        }
+        let mut extra = Vec::with_capacity(8);
+        extra.extend_from_slice(&self.api.map_info(id).to_le_bytes());
+        extra.extend_from_slice(&0u32.to_le_bytes());
+        (RESP_OK_MAP_INFO, extra)
+    }
+
+    fn unmap_blob(&mut self, b: &[u8]) -> u32 {
+        let Some(id) = le32(b, 0) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let Some(blob) = self.res.get_mut(&id) else {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        };
+        if let Some(off) = blob.mapped.take() {
+            self.hostmem.unmap_blob(off);
+            self.api.unmap(id);
+        }
+        RESP_OK_NODATA
+    }
+
+    fn unref(&mut self, cmd: &[u8], b: &[u8]) -> u32 {
+        let Some(id) = le32(b, 0) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        if self.res.contains_key(&id) {
+            self.drop_blob(id);
+            return RESP_OK_NODATA;
+        }
+        // Ressource 2D : réponse déjà complète de `VirtioGpu` (type seulement ici).
+        let r = self.gpu.handle_ctrl(cmd);
+        le32(&r, 0).unwrap_or(RESP_ERR_UNSPEC)
+    }
+
+    fn set_scanout_blob(&mut self, b: &[u8]) -> u32 {
+        let (Some(x), Some(y), Some(w), Some(hh)) =
+            (le32(b, 0), le32(b, 4), le32(b, 8), le32(b, 12))
+        else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let (Some(sid), Some(id), Some(fw), Some(fh), Some(format)) = (
+            le32(b, 16),
+            le32(b, 20),
+            le32(b, 24),
+            le32(b, 28),
+            le32(b, 32),
+        ) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let (Some(stride), Some(offset)) = (le32(b, 40), le32(b, 56)) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        if sid != 0 {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        if id == 0 || w == 0 || hh == 0 {
+            self.scan = None;
+            return RESP_OK_NODATA;
+        }
+        let Some(blob) = self.res.get(&id) else {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        };
+        let Some(layout) = format_layout(format) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let rect_ok = u64::from(x) + u64::from(w) <= u64::from(fw)
+            && u64::from(y) + u64::from(hh) <= u64::from(fh);
+        let need = u64::from(offset)
+            + u64::from(stride) * (u64::from(y) + u64::from(hh) - 1)
+            + (u64::from(x) + u64::from(w)) * 4;
+        if !rect_ok || u64::from(stride) < u64::from(fw) * 4 || need > blob.size {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        let Some(info) = self.api.info(id) else {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        };
+        if info.fd < 0 {
+            eprintln!("[fv-vmm] gpu3d : blob {id} sans segment de mémoire partagée");
+            return RESP_ERR_UNSPEC;
+        }
+        // SAFETY: descripteur appartenant au moteur ; fstat sur une structure locale.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstat(info.fd, &mut st) } < 0 || st.st_size <= 0 {
+            return RESP_ERR_UNSPEC;
+        }
+        let len = (st.st_size as u64).min(blob.size) as usize;
+        if (need as usize) > len {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        // SAFETY: projection en lecture d'un segment partagé de `len` octets.
+        let p = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ,
+                libc::MAP_SHARED,
+                info.fd,
+                0,
+            )
+        };
+        if p == libc::MAP_FAILED {
+            return RESP_ERR_UNSPEC;
+        }
+        self.gpu.clear_scanout();
+        self.gpu.resize_frame_pub(w, hh);
+        self.scan = Some(BlobScanout {
+            res: id,
+            map: ScanMap { ptr: p, len },
+            rect: (x, y, w, hh),
+            stride: stride as usize,
+            offset: offset as usize,
+            layout,
+        });
+        self.refresh_scanout();
+        // La taille a pu changer sans qu'aucun pixel n'ait varié.
+        self.gpu.shared.generation.fetch_add(1, Ordering::AcqRel);
+        RESP_OK_NODATA
+    }
+
+    /// Copie le blob de scanout vers l'image présentée (si son contenu a changé).
+    fn refresh_scanout(&mut self) {
+        let Some(sc) = &self.scan else { return };
+        let (x, y, w, h) = sc.rect;
+        let (w, h) = (w as usize, h as usize);
+        let mut f = self.gpu.shared.frame.lock().unwrap();
+        if f.width as usize != w || f.height as usize != h {
+            return;
+        }
+        // SAFETY: projection valide de `len` octets ; les bornes ont été vérifiées à la création.
+        let src = unsafe { std::slice::from_raw_parts(sc.map.ptr as *const u8, sc.map.len) };
+        let mut changed = false;
+        let mut row = vec![0u8; w * 4];
+        for line in 0..h {
+            let s = sc.offset + (y as usize + line) * sc.stride + x as usize * 4;
+            let Some(srow) = src.get(s..s + w * 4) else {
+                return;
+            };
+            let dst = &mut f.pixels[line * w * 4..(line + 1) * w * 4];
+            let srow: &[u8] = if sc.layout == [0, 1, 2] {
+                srow
+            } else {
+                let l = sc.layout;
+                for (o, p) in row.chunks_exact_mut(4).zip(srow.chunks_exact(4)) {
+                    o[0] = p[l[0]];
+                    o[1] = p[l[1]];
+                    o[2] = p[l[2]];
+                    o[3] = 0xff;
+                }
+                &row
+            };
+            if dst != srow {
+                dst.copy_from_slice(srow);
+                changed = true;
+            }
+        }
+        drop(f);
+        if changed {
+            self.gpu.shared.generation.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    fn capset_info(&mut self, b: &[u8]) -> (u32, Vec<u8>) {
+        let Some(index) = le32(b, 0) else {
+            return (RESP_ERR_INVALID_PARAMETER, Vec::new());
+        };
+        let mut e = vec![0u8; 16];
+        if let Some(&id) = self.capsets.get(index as usize) {
+            let (ver, size) = self.api.cap_set(id);
+            e[0..4].copy_from_slice(&id.to_le_bytes());
+            e[4..8].copy_from_slice(&ver.to_le_bytes());
+            e[8..12].copy_from_slice(&size.to_le_bytes());
+        }
+        (RESP_OK_CAPSET_INFO, e)
+    }
+
+    fn capset(&mut self, b: &[u8]) -> (u32, Vec<u8>) {
+        let (Some(id), Some(ver)) = (le32(b, 0), le32(b, 4)) else {
+            return (RESP_ERR_INVALID_PARAMETER, Vec::new());
+        };
+        let (_, size) = self.api.cap_set(id);
+        if size == 0 {
+            return (RESP_ERR_INVALID_PARAMETER, Vec::new());
+        }
+        let mut data = vec![0u8; size as usize];
+        self.api.fill_caps(id, ver, &mut data);
+        (RESP_OK_CAPSET, data)
+    }
+}
+
+/// Crée le virtio-gpu 3D : `hostmem_size` octets de fenêtre (puissance de 2), `mapper` pour
+/// l'insertion des blobs dans l'espace de l'invité, `prefix` : pile 3D imposée (sinon recherche).
+pub fn new_gpu3d(
+    mem: Arc<GuestMemory>,
+    irq: Arc<dyn IrqLine>,
+    msi: Arc<dyn MsiSink>,
+    size: (u32, u32),
+    hostmem_size: u64,
+    mapper: Box<dyn Mapper>,
+    prefix: Option<&std::path::Path>,
+) -> Result<(VirtioPci, GpuHandle), String> {
+    if let Some((tx, th)) = ACTIVE.lock().unwrap().take() {
+        let _ = tx.send(Msg::Quit);
+        let _ = th.join();
+    }
+    let api = virgl::api(prefix)?;
+    api.init_once()?;
+    let capsets: Vec<u32> = [virgl::CAPSET_VENUS, virgl::CAPSET_NEPTUNE]
+        .into_iter()
+        .filter(|id| api.cap_set(*id).1 > 0)
+        .collect();
+    if capsets.is_empty() {
+        return Err("virglrenderer n'offre ni Venus ni Neptune".into());
+    }
+    let hostmem = HostMem::new(hostmem_size, mapper)?;
+    let shared = Shared::new(size.0, size.1);
+    let (tx, rx) = channel();
+    let done = Arc::new(Mutex::new(Vec::new()));
+    let epoch = Arc::new(AtomicU64::new(0));
+    let front = Front {
+        shared: shared.clone(),
+        tx: tx.clone(),
+        done: done.clone(),
+        epoch,
+        num_capsets: capsets.len() as u32,
+    };
+    let (mut pci, core) = VirtioPci::new(
+        super::virtio_gpu::DEVICE_TYPE_GPU,
+        0x03_8000,
+        VirtioCore::new(mem.clone(), irq, Box::new(front)).with_msix(msi),
+    );
+    let hm = hostmem.clone();
+    let hook: BarHook = Arc::new(move |b| hm.set_base(b));
+    pci.add_shared_memory(HOSTMEM_BAR, hostmem_size, SHM_ID_HOST_VISIBLE, hook);
+    let handle = GpuHandle::new(shared.clone(), core.clone());
+
+    // Clôtures retirées → fil de travail.
+    let fence_tx = tx.clone();
+    virgl::set_fence_sink(Some(Box::new(move |e| {
+        let _ = fence_tx.send(Msg::Fence(e));
+    })));
+
+    let weak: Arc<OnceLock<Weak<Mutex<VirtioCore>>>> = Arc::new(OnceLock::new());
+    let _ = weak.set(Arc::downgrade(&core.0));
+    let worker = Worker {
+        api,
+        gpu: VirtioGpu::state(shared, mem.clone()),
+        mem,
+        hostmem,
+        capsets,
+        ctxs: HashSet::new(),
+        res: HashMap::new(),
+        pending: Vec::new(),
+        scan: None,
+        done,
+        core: weak,
+        trace: std::env::var_os("FV_VMM_TRACE_GPU3D").is_some(),
+    };
+    let th = std::thread::Builder::new()
+        .name("virtio-gpu3d".into())
+        .spawn(move || worker.run(rx))
+        .map_err(|e| format!("fil du GPU 3D : {e}"))?;
+    *ACTIVE.lock().unwrap() = Some((tx, th));
+    Ok((pci, handle))
+}

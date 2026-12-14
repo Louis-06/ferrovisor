@@ -34,6 +34,9 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
   --no-acpi             ne fournit pas les tables ACPI (le firmware expose alors le device tree)
   --gpu MODE            ramfb (défaut : framebuffer du firmware, taille fixe) ou virtio (virtio-gpu 2D,
                         taille libre, EDID ; pilote viogpudo de Windows)
+                        virgl : virtio-gpu 3D (Venus/Neptune par virglrenderer, pilote viogpu3d)
+  --3d-prefix DIR       pile 3D (défaut : ~/.ferrovisor/qemu-3d-next, ou FV_VMM_3D_PREFIX)
+  --hostmem MIB         fenêtre de mémoire partagée du GPU 3D (puissance de 2, défaut 4096)
   --gpu-size LxH        taille annoncée au démarrage avec --gpu virtio (défaut 3840x2400)
   --input               clavier et tablette virtio-input
   --vnc unix:CHEMIN     serveur VNC (RFB 3.8) de l'écran et des entrées, sur un socket Unix
@@ -57,6 +60,8 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
 
     struct Args {
         gpu: GpuSpec,
+        gl_prefix: Option<PathBuf>,
+        gl_hostmem_mib: u64,
         input: bool,
         agent_socket: Option<PathBuf>,
         agent_port: String,
@@ -89,6 +94,8 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
         let mut it = std::env::args().skip(1);
         let mut a = Args {
             gpu: GpuSpec::Ramfb,
+            gl_prefix: None,
+            gl_hostmem_mib: 4096,
             input: false,
             agent_socket: None,
             tpm: None,
@@ -153,7 +160,9 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
                 "--gpu" => {
                     let v = val("--gpu")?;
                     let (w, h) = match &a.gpu {
-                        GpuSpec::Virtio { width, height } => (*width, *height),
+                        GpuSpec::Virtio { width, height } | GpuSpec::Virgl { width, height } => {
+                            (*width, *height)
+                        }
                         GpuSpec::Ramfb => (3840, 2400),
                     };
                     a.gpu = match v.as_str() {
@@ -162,7 +171,11 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
                             width: w,
                             height: h,
                         },
-                        o => return Err(format!("--gpu : ramfb ou virtio (reçu {o})")),
+                        "virgl" => GpuSpec::Virgl {
+                            width: w,
+                            height: h,
+                        },
+                        o => return Err(format!("--gpu : ramfb, virtio ou virgl (reçu {o})")),
                     };
                 }
                 "--gpu-size" => {
@@ -174,10 +187,24 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
                             (64..=8192).contains(w) && (64..=8192).contains(h)
                         })
                         .ok_or("--gpu-size : LARGEURxHAUTEUR entre 64 et 8192")?;
-                    a.gpu = GpuSpec::Virtio {
-                        width: w,
-                        height: h,
+                    a.gpu = match a.gpu {
+                        GpuSpec::Virgl { .. } => GpuSpec::Virgl {
+                            width: w,
+                            height: h,
+                        },
+                        _ => GpuSpec::Virtio {
+                            width: w,
+                            height: h,
+                        },
                     };
+                }
+                "--3d-prefix" => a.gl_prefix = Some(val("--3d-prefix")?.into()),
+                "--hostmem" => {
+                    a.gl_hostmem_mib = val("--hostmem")?
+                        .parse()
+                        .ok()
+                        .filter(|m: &u64| m.is_power_of_two() && (16..=65536).contains(m))
+                        .ok_or("--hostmem : puissance de 2 en Mio entre 16 et 65536")?;
                 }
                 "--input" => a.input = true,
                 "--agent-socket" => a.agent_socket = Some(val("--agent-socket")?.into()),
@@ -343,6 +370,8 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             nvme: args.nvme.clone(),
             acpi: !args.no_acpi,
             gpu: args.gpu,
+            gl_prefix: args.gl_prefix.clone(),
+            gl_hostmem_mib: args.gl_hostmem_mib,
             input: args.input,
             agent: args
                 .agent_socket

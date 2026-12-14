@@ -11,6 +11,7 @@ pub mod ctl;
 pub mod dev;
 pub mod esr;
 pub mod fdt;
+pub mod hostmem;
 pub mod keymap;
 pub mod logguard;
 pub mod machine;
@@ -20,6 +21,7 @@ pub mod pci;
 pub mod psci;
 pub mod serial;
 pub mod slirp;
+pub mod virgl;
 pub mod vmconsole;
 pub mod vnc;
 

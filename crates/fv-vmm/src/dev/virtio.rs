@@ -637,8 +637,23 @@ fn vendor_cap(cfg_type: u8, offset: u64, len: u64, extra: Option<u32>) -> Vec<u8
     v
 }
 
+/// Capacité « mémoire partagée » (type 8, `virtio_pci_cap64`) : fenêtre `[0, len)` du BAR `bar`.
+fn shm_cap(bar: u8, id: u8, len: u64) -> Vec<u8> {
+    let mut v = vec![0x09, 0, 24, 8, bar, id, 0, 0];
+    v.extend_from_slice(&0u32.to_le_bytes()); // offset (bas)
+    v.extend_from_slice(&(len as u32).to_le_bytes()); // longueur (bas)
+    v.extend_from_slice(&0u32.to_le_bytes()); // offset (haut)
+    v.extend_from_slice(&((len >> 32) as u32).to_le_bytes()); // longueur (haut)
+    v
+}
+
+/// Avertit de l'adresse d'un BAR mémoire partagée (`None` : mémoire désactivée).
+pub type BarHook = Arc<dyn Fn(Option<u64>) + Send + Sync>;
+
 /// Périphérique PCI virtio : espace de configuration + cœur partagé.
 pub struct VirtioPci {
+    /// BAR de mémoire partagée : indice, dernière adresse signalée et rappel.
+    shm: Option<(usize, Option<u64>, BarHook)>,
     last_cmd: u16,
     /// Décalage de la capacité MSI-X dans l'espace de configuration (0 : sans MSI-X).
     msix_cap: usize,
@@ -650,6 +665,15 @@ impl VirtioPci {
     /// BAR mémoire 64 bits supplémentaire (sans contenu : lectures à 0, écritures ignorées).
     pub fn add_unused_bar(&mut self, index: usize, size: u64) {
         self.cfg.add_mem_bar(index, size, true, false);
+    }
+
+    /// Région de mémoire partagée (capacité virtio `SHARED_MEMORY_CFG`) dans un BAR 64 bits
+    /// préchargeable de `size` octets (puissance de 2). `hook` reçoit l'adresse programmée par
+    /// l'invité chaque fois qu'elle change (mappage HVF des blobs, voir `hostmem`).
+    pub fn add_shared_memory(&mut self, bar: usize, size: u64, shm_id: u8, hook: BarHook) {
+        self.cfg.add_mem_bar(bar, size, true, true);
+        self.cfg.add_capability(&shm_cap(bar as u8, shm_id, size));
+        self.shm = Some((bar, None, hook));
     }
 
     /// `device_type` : type virtio (1 réseau, 2 bloc, 16 GPU, 18 entrée) ; `class` : classe PCI.
@@ -681,6 +705,7 @@ impl VirtioPci {
         let core = Arc::new(Mutex::new(core));
         (
             Self {
+                shm: None,
                 last_cmd: 0,
                 msix_cap,
                 cfg,
@@ -712,6 +737,13 @@ impl PciDevice for VirtioPci {
         self.last_cmd = cmd;
         let off = cmd & CMD_INTX_DISABLE != 0;
         self.core.lock().unwrap().set_intx_disabled(off);
+        if let Some((bar, last, hook)) = &mut self.shm {
+            let now = self.cfg.bar_base(*bar).map(|(b, _)| b);
+            if now != *last {
+                *last = now;
+                hook(now);
+            }
+        }
     }
     fn config(&self) -> &ConfigSpace {
         &self.cfg

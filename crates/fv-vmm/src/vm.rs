@@ -21,10 +21,12 @@ use crate::dev::tpm_crb::{SwtpmLink, TpmCrb};
 use crate::dev::virtio_blk::VirtioBlk;
 use crate::dev::virtio_console::{new_console, ConsoleHandle};
 use crate::dev::virtio_gpu::new_gpu;
+use crate::dev::virtio_gpu3d::new_gpu3d;
 use crate::dev::virtio_input::{new_input, InputKind, LedSink};
 use crate::dev::virtio_net::{new_net, NetHandle};
 use crate::esr::{self, DataAbort};
 use crate::fdt::{self, DtSpec};
+use crate::hostmem::HvfMapper;
 use crate::hvf::{self, ExitReason, HvVm, Vcpu};
 use crate::machine::*;
 use crate::mem::{GuestMemory, HostRegion};
@@ -63,6 +65,10 @@ pub struct VmSpec {
     pub guestfwd: Vec<crate::slirp::GuestFwd>,
     /// Liaison avec swtpm : active le TPM 2.0 CRB (ACPI `MSFT0101`, nœud device tree).
     pub tpm: Option<Arc<SwtpmLink>>,
+    /// Pile 3D imposée pour `GpuSpec::Virgl` (sinon recherche habituelle).
+    pub gl_prefix: Option<PathBuf>,
+    /// Taille de la fenêtre de mémoire partagée du GPU 3D, en Mio (puissance de 2).
+    pub gl_hostmem_mib: u64,
     /// Trace des sorties inattendues vers stderr.
     pub trace: bool,
 }
@@ -74,6 +80,8 @@ pub enum GpuSpec {
     Ramfb,
     /// virtio-gpu 2D (pilote `viogpudo` de Windows) : taille de démarrage annoncée, puis libre.
     Virtio { width: u32, height: u32 },
+    /// virtio-gpu 3D (jalon 10h) : Venus et Neptune par `virglrenderer`, pilote `viogpu3d`.
+    Virgl { width: u32, height: u32 },
 }
 
 /// Un contrôleur NVMe et son support.
@@ -649,6 +657,25 @@ impl Vm {
                     slot: h.next_slot(),
                 });
                 let (dev, handle) = new_gpu(mem.clone(), irq, Arc::new(GicMsi), width, height);
+                h.add_device(Box::new(dev));
+                gpu = Some(handle);
+            }
+            if let GpuSpec::Virgl { width, height } = spec.gpu {
+                let mut h = host.lock().unwrap();
+                let irq = Arc::new(IntxLine {
+                    lines: intx.clone(),
+                    slot: h.next_slot(),
+                });
+                let (dev, handle) = new_gpu3d(
+                    mem.clone(),
+                    irq,
+                    Arc::new(GicMsi),
+                    (width, height),
+                    spec.gl_hostmem_mib << 20,
+                    Box::new(HvfMapper),
+                    spec.gl_prefix.as_deref(),
+                )
+                .map_err(|e| format!("GPU 3D : {e}"))?;
                 h.add_device(Box::new(dev));
                 gpu = Some(handle);
             }
