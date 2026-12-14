@@ -702,36 +702,9 @@ impl QemuBackend {
         Ok(())
     }
 
-    /// Prépare le partage Samba (smb.conf, mot de passe, compte Samba) : le dossier partagé par
-    /// l'utilisateur s'il y en a un et, toujours, le partage de transfert du glisser-déposer.
-    /// Toute indisponibilité (Samba absent, dossier disparu…) est journalisée et la VM démarre
-    /// sans partage ; un dossier partagé invalide ne prive pas du transfert.
+    /// Prépare le partage Samba (voir [`sharing::prepare_for_vm`]).
     fn prepare_share(bundle: &VmBundle, config: &VmConfig) -> Option<ShareLaunch> {
-        if config.os != GuestOs::Windows11Arm {
-            return None;
-        }
-        let Some(tools) = SambaTools::locate() else {
-            warn!("{}", sharing::SAMBA_MISSING);
-            return None;
-        };
-        let folder = config.sharing.folder();
-        match sharing::prepare(bundle, folder, &tools) {
-            Ok((launch, _)) => return Some(launch),
-            Err(e) if folder.is_some() => {
-                warn!("dossier partagé indisponible : {e}");
-            }
-            Err(e) => {
-                warn!("partage de transfert indisponible : {e}");
-                return None;
-            }
-        }
-        match sharing::prepare(bundle, None, &tools) {
-            Ok((launch, _)) => Some(launch),
-            Err(e) => {
-                warn!("partage de transfert indisponible : {e}");
-                None
-            }
-        }
+        sharing::prepare_for_vm(bundle, config)
     }
 
     fn clean_run_dir(bundle: &VmBundle) {

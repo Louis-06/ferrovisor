@@ -4,6 +4,7 @@
 mod auto;
 mod error;
 pub mod native;
+mod native_snapshot;
 mod plist;
 mod process;
 mod qemu;
@@ -200,6 +201,11 @@ pub trait Backend: Send + Sync {
         _progress: ProgressFn<'_>,
     ) -> Result<(), BackendError> {
         Err(BackendError::Unsupported("instantané à chaud".into()))
+    }
+    /// Le moteur sait-il prendre un instantané avec la mémoire ? `Err(raison)` sinon (l'appelant
+    /// propose alors l'arrêt de Windows puis l'instantané à froid).
+    fn live_snapshot_support(&self, _bundle: &VmBundle) -> Result<(), String> {
+        Ok(())
     }
     /// Supprime un instantané (à froid ou à chaud) d'une VM en marche.
     fn live_snapshot_delete(&self, _bundle: &VmBundle, _tag: &str) -> Result<(), BackendError> {

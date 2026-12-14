@@ -118,6 +118,9 @@ impl Backend for AutoBackend {
     ) -> Result<(), BackendError> {
         self.pick(bundle).live_snapshot_load(bundle, tag, progress)
     }
+    fn live_snapshot_support(&self, bundle: &VmBundle) -> Result<(), String> {
+        self.pick(bundle).live_snapshot_support(bundle)
+    }
     fn live_snapshot_delete(&self, bundle: &VmBundle, tag: &str) -> Result<(), BackendError> {
         self.pick(bundle).live_snapshot_delete(bundle, tag)
     }

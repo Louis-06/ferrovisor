@@ -59,6 +59,8 @@ pub struct VmSpec {
     pub agent: Option<(String, PathBuf)>,
     /// Carte réseau virtio-net sur le réseau utilisateur (NAT sans privilège, voir `slirp`).
     pub net: bool,
+    /// Redirections invité → commande de l'hôte du réseau utilisateur (dossier partagé SMB).
+    pub guestfwd: Vec<crate::slirp::GuestFwd>,
     /// Liaison avec swtpm : active le TPM 2.0 CRB (ACPI `MSFT0101`, nœud device tree).
     pub tpm: Option<Arc<SwtpmLink>>,
     /// Trace des sorties inattendues vers stderr.
@@ -656,7 +658,8 @@ impl Vm {
                     lines: intx.clone(),
                     slot: h.next_slot(),
                 });
-                let (dev, handle) = new_net(mem.clone(), irq, Arc::new(GicMsi));
+                let (dev, handle) =
+                    new_net(mem.clone(), irq, Arc::new(GicMsi), spec.guestfwd.clone());
                 h.add_device(Box::new(dev));
                 net = Some(handle);
             }

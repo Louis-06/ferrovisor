@@ -17,6 +17,7 @@ final class DisplayResizeController {
     private var lastReported: PixelSize?
     private var lastRemembered: ResizePath?
     private var seenAgentFailures = 0
+    private var agentWasConnected = false
     /// Mode Cohérence : taille de bureau imposée (pixels) et mise à l'échelle de Windows (%) ;
     /// ils priment sur la fenêtre et sur le mode Fixe tant qu'ils sont posés.
     private var coherence: (size: PixelSize, scalePercent: Int)?
@@ -27,6 +28,8 @@ final class DisplayResizeController {
     private let remember: (ResizePath?) -> Void
     private let onSize: (PixelSize?) -> Void
     private let virtioOnly: () -> Bool
+    private let rememberLimit: (Int?) -> Void
+    private var lastLimit: Int?
 
     /// `virtioOnly` : la VM tourne en 3D (viogpu3d), seul `SetDesktopSize` peut changer la taille.
     /// `agent` : lien courant avec l'agent de la VM ; `remember` : mémorise le chemin qui a
@@ -37,9 +40,15 @@ final class DisplayResizeController {
         agent: @escaping () -> AgentModel?,
         remember: @escaping (ResizePath?) -> Void,
         onSize: @escaping (PixelSize?) -> Void,
-        virtioOnly: @escaping () -> Bool = { false }
+        virtioOnly: @escaping () -> Bool = { false },
+        pixelLimit: Int? = nil,
+        rememberLimit: @escaping (Int?) -> Void = { _ in }
     ) {
-        planner = ResizePlanner(remembered: virtioOnly() ? nil : remembered, virtioOnly: virtioOnly())
+        planner = ResizePlanner(
+            remembered: virtioOnly() ? nil : remembered, virtioOnly: virtioOnly(),
+            pixelLimit: pixelLimit)
+        lastLimit = pixelLimit
+        self.rememberLimit = rememberLimit
         self.virtioOnly = virtioOnly
         lastRemembered = remembered
         self.agent = agent
@@ -129,7 +138,13 @@ final class DisplayResizeController {
             onSize(frame.size)
         }
         planner.virtioOnly = virtioOnly()
+        planner.allowsReduction = coherence == nil
         let agent = agent()
+        // L'agent vient de se connecter (démarrage de Windows) : une taille refusée ou restée sans
+        // effet faute d'agent (ouverture de la fenêtre pendant le démarrage) est redemandée.
+        let connected = agent?.isConnected ?? false
+        if connected && !agentWasConnected { planner.retryRejected(now: now()) }
+        agentWasConnected = connected
         pushScale(to: agent)
         if let failures = agent?.resolutionFailures, failures != seenAgentFailures {
             seenAgentFailures = failures
@@ -150,6 +165,10 @@ final class DisplayResizeController {
             agent?.requestResolution(width: size.width, height: size.height)
         case nil:
             break
+        }
+        if planner.pixelLimit != lastLimit {
+            lastLimit = planner.pixelLimit
+            rememberLimit(lastLimit)
         }
         if planner.remembered != lastRemembered {
             lastRemembered = planner.remembered

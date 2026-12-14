@@ -114,6 +114,7 @@ pub fn new_net(
     mem: Arc<GuestMemory>,
     irq: Arc<dyn IrqLine>,
     msi: Arc<dyn MsiSink>,
+    guestfwd: Vec<slirp::GuestFwd>,
 ) -> (VirtioPci, NetHandle) {
     let rx: FrameQueue = Arc::new(Mutex::new(VecDeque::new()));
     let (tx, tx_rx) = channel();
@@ -129,7 +130,7 @@ pub fn new_net(
         0x02_0000,
         VirtioCore::new(mem, irq, Box::new(backend)).with_msix(msi),
     );
-    spawn_nat(rx, core, tx_rx, wake_b);
+    spawn_nat(rx, core, tx_rx, wake_b, guestfwd);
     (pci, NetHandle { _wake: wake_a })
 }
 
@@ -138,8 +139,12 @@ fn spawn_nat(
     core: VirtioHandle,
     frames: std::sync::mpsc::Receiver<Vec<u8>>,
     wake: UnixStream,
+    guestfwd: Vec<slirp::GuestFwd>,
 ) {
-    let nat = Slirp::new(rx, Box::new(move || core.poll()), slirp::host_resolver());
+    let mut nat = Slirp::new(rx, Box::new(move || core.poll()), slirp::host_resolver());
+    for f in guestfwd {
+        nat.add_guestfwd(f);
+    }
     let _ = std::thread::Builder::new()
         .name("slirp".into())
         .spawn(move || nat.run(frames, wake));

@@ -35,6 +35,15 @@ public struct FrameState: Equatable, Sendable {
 ///   repli par l'agent est donc coupé (et la mémoire « agent » ignorée), l'attente est plus
 ///   longue et une taille restée sans effet est redemandée toutes les `retryAfter` s au lieu
 ///   d'être abandonnée.
+/// - Limite de surface (pilote viogpudo 2D) : le segment mémoire de l'écran est fixé au démarrage
+///   du pilote (16 Mio, soit 4 194 304 pixels) et Windows refuse tout mode plus grand
+///   (`STATUS_NO_MEMORY`), quel que soit le chemin (docs/phase-2c.md, §2 ; mesuré aussi sous le
+///   moteur natif). Une fenêtre Retina maximisée (≈ 2766×1688) dépasse cette limite : si une
+///   taille plus grande échoue sur tous les chemins, on tente une fois la même forme (proportions
+///   conservées) sous la limite au lieu d'abandonner. Si cette taille réduite réussit, la limite
+///   est retenue (`pixelLimit`, à conserver par VM) et les demandes suivantes partent directement
+///   à la bonne taille ; sinon (écran de l'invité éteint, agent absent…) rien n'est retenu. Inactif
+///   en mode « virtio seul » (le pilote 3D n'a pas cette limite).
 public struct ResizePlanner: Sendable {
     public static let debounce: Double = 0.3
     public static let verifyTimeout: Double = 3
@@ -42,6 +51,8 @@ public struct ResizePlanner: Sendable {
     public static let virtioOnlyTimeout: Double = 8
     /// Délai avant de redemander une taille restée sans effet (mode virtio seul).
     public static let retryAfter: Double = 10
+    /// Surface maximale connue du pilote 2D (16 Mio à 4 octets par pixel), apprise après un refus.
+    public static let driverPixelLimit = 16 * 1024 * 1024 / 4
 
     public enum Action: Equatable, Sendable {
         case sendVirtio(PixelSize)
@@ -58,7 +69,14 @@ public struct ResizePlanner: Sendable {
     /// Chemin qui a fonctionné la dernière fois (à conserver par VM, en mémoire).
     public var remembered: ResizePath?
 
+    /// Surface maximale (pixels) apprise après un refus d'une taille plus grande (à conserver
+    /// par VM, en mémoire) ; `nil` tant qu'aucune taille n'a été refusée pour cette raison.
+    public var pixelLimit: Int?
+
     private var desired: PixelSize?
+    /// Taille voulue qui a échoué alors qu'elle dépasse la limite connue du pilote : on vise
+    /// maintenant sa version réduite (essai unique, voir plus haut).
+    private var degradedFor: PixelSize?
     private var changedAt: Double = 0
     private var inFlight: InFlight?
     private var rejected: PixelSize?
@@ -68,15 +86,44 @@ public struct ResizePlanner: Sendable {
     /// Pas de repli par l'agent (voir le mode « virtio seul » ci-dessus).
     public var virtioOnly: Bool
 
-    public init(remembered: ResizePath? = nil, virtioOnly: Bool = false) {
+    /// Autorise la taille réduite sous la limite du pilote. À couper quand la taille exacte
+    /// compte (Cohérence : correspondance 1:1 des coordonnées avec l'écran du Mac).
+    public var allowsReduction = true
+
+    public init(
+        remembered: ResizePath? = nil, virtioOnly: Bool = false, pixelLimit: Int? = nil
+    ) {
         self.remembered = remembered
         self.virtioOnly = virtioOnly
+        self.pixelLimit = pixelLimit
+    }
+
+    /// Taille réellement visée : la taille voulue, ramenée sous la limite de surface apprise.
+    private var goal: PixelSize? {
+        guard let d = desired else { return nil }
+        guard !virtioOnly, allowsReduction else { return d }
+        if let limit = pixelLimit, d.width * d.height > limit {
+            return Self.reduced(d, toPixels: limit)
+        }
+        if degradedFor == d { return Self.reduced(d, toPixels: Self.driverPixelLimit) }
+        return d
+    }
+
+    /// `size` ramenée à au plus `limit` pixels, mêmes proportions, largeur multiple de 8.
+    public static func reduced(_ size: PixelSize, toPixels limit: Int) -> PixelSize {
+        let area = size.width * size.height
+        guard area > limit, area > 0 else { return size }
+        let k = (Double(limit) / Double(area)).squareRoot()
+        let w = max(640, Int(Double(size.width) * k) / 8 * 8)
+        let h = max(480, Int(Double(size.height) * k))
+        return PixelSize(width: w, height: h)
     }
 
     /// Nouvelle taille voulue (déjà arrondie/bornée), à l'instant `now`.
     public mutating func want(_ size: PixelSize, now: Double) {
         if desired != size {
             desired = size
+            degradedFor = nil
             changedAt = now
             if rejected != size { rejected = nil }
         } else {
@@ -119,6 +166,11 @@ public struct ResizePlanner: Sendable {
                 remembered = f.path
                 inFlight = nil
                 rejected = nil
+                // La taille réduite a réussi alors que la pleine taille avait échoué : c'est bien
+                // la limite du pilote.
+                if degradedFor != nil, pixelLimit == nil, f.target != degradedFor {
+                    pixelLimit = Self.driverPixelLimit
+                }
             } else if now - f.sentAt >= (virtioOnly ? Self.virtioOnlyTimeout : Self.verifyTimeout) {
                 if f.path == .virtio && agentAvailable {
                     inFlight = InFlight(
@@ -139,7 +191,7 @@ public struct ResizePlanner: Sendable {
         if virtioOnly, rejected != nil, now - rejectedAt >= Self.retryAfter {
             rejected = nil
         }
-        guard let target = desired, target != frame.size, target != rejected,
+        guard let target = goal, target != frame.size, target != rejected,
             now - changedAt >= Self.debounce
         else { return nil }
         if remembered == .agent && agentAvailable {
@@ -154,8 +206,21 @@ public struct ResizePlanner: Sendable {
 
     private mutating func fail(_ f: InFlight, now: Double) {
         inFlight = nil
-        rejected = f.target
         rejectedAt = now
+        // Taille trop grande pour le pilote 2D : un seul essai de la taille réduite.
+        if !virtioOnly, allowsReduction, degradedFor == nil, pixelLimit == nil, desired == f.target,
+            f.target.width * f.target.height > Self.driverPixelLimit
+        {
+            degradedFor = f.target
+            rejected = nil
+            // Le chemin lui-même n'est pas en cause : on garde l'agent s'il a été essayé.
+            if f.path == .agent {
+                remembered = .agent
+                return
+            }
+        } else {
+            rejected = f.target
+        }
         // L'agent n'a pas fonctionné : on réessaiera d'abord par virtio la prochaine fois.
         if f.path == .agent { remembered = nil }
     }

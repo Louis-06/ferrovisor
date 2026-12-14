@@ -534,3 +534,136 @@ lien-local seulement), pas de fragmentation IP.
 Captures dans le dossier de travail de la session (`…/scratchpad/w/` : `scale200b.png`,
 `edge3.png`). Reproduire : cloner `disk-fresh.raw`, `fvctl start win11-native`, `fvctl agent
 win11-native status`, `exec`, `resolution`, `scale`, `launch https://example.com`, `fvctl screenshot`.
+
+## 12. Corrections après l'essai réel dans l'app (14/12) et jalon 10k
+
+### 12.1 Résolution à l'ouverture de la fenêtre Écran (1920×1200 jusqu'au premier redimensionnement)
+
+Reproduit hors de l'app (`vnc_resize` puis `fvctl agent … resolution`) : la cause n'est ni l'agent, ni le
+planificateur qui ne renverrait rien pour un moteur natif, mais la **limite de surface du pilote
+viogpudo 2D** (docs/phase-2c.md §2). `SetDisplayConfig` échoue avec le code 8 (`STATUS_NO_MEMORY`) pour
+toute taille de plus de 4 194 304 pixels : 2600×1600 (4,16 M) est appliqué, 2700×1600 (4,32 M) et 2760×1688
+(la fenêtre maximisée de l'essai, 4,66 M) sont refusés, quel que soit le chemin (VNC ou agent). Le même
+refus a été mesuré avec une taille de départ annoncée de 5120×2880 (`--gpu-size`) : la taille de départ
+n'élargit pas le segment sur cette image Windows. Le planificateur abandonnait alors la taille
+(« refusée ») ; il n'y avait donc plus de demande avant un redimensionnement manuel vers une taille
+admise (2456×1462 = 3,59 M). Non comparé à QEMU (pas de QEMU lancé, règle de l'essai) : la même limite
+y est documentée en phase 2c.
+
+Correctifs (`app/Sources/FerrovisorKit/ResizePlanner.swift`, `DisplayResizeController.swift`) :
+- après l'échec d'une taille de plus de 4 194 304 pixels sur tous les chemins, **un essai de la même forme
+  ramenée sous la limite** (proportions gardées, largeur multiple de 8 : 2760×1688 → 2616×1601). S'il réussit,
+  la limite est retenue par VM (`pixelLimit`, mémoire de l'app comme le chemin agent) et les demandes suivantes
+  partent directement à la bonne taille ; s'il échoue (écran éteint, agent absent), rien n'est retenu ;
+- inactif en mode « virtio seul » (3D, pas cette limite) et en Cohérence (correspondance 1:1 avec l'écran
+  du Mac : la taille exacte prime ; sur un Mac Retina plein écran la Cohérence reste donc impossible
+  sous le pilote 2D, comme avant) ;
+- une taille refusée est redemandée quand l'agent se connecte (fenêtre ouverte pendant le démarrage de Windows).
+Tests : `ResizePlannerTests` (essai réduit, limite retenue, refus de la taille réduite sans boucle, virtio seul
+et Cohérence inchangés) ; l'essai du test `relancerRetireLeRefusEtReessaie` utilise maintenant une taille
+sous la limite. Limite qui demeure : tant que le pilote 3D n'est pas utilisable sous le moteur natif, la
+fenêtre maximisée Retina est ramenée à ≈ 4,19 Mpx (mise à l'échelle du Mac) au lieu de la pleine taille.
+
+### 12.2 Fiche VM
+
+`VmInfo.engine_native` (fv-ffi) ; `EngineSummary` (FerrovisorKit, testé) : ligne « Moteur : Natif (fv-vmm,
+Hypervisor.framework) », « Écran : Fenêtre fv-vmm » et « Firmware : Ferrovisor (version) · Secure Boot … » pour
+une VM native (le moteur natif ne démarre que le firmware Ferrovisor), inchangé pour QEMU.
+
+### 12.3 Journal vmm.log
+
+La trace par commande TPM était déjà derrière `FV_VMM_TRACE_TPM` dans le code commité (cd052e8) ; le journal de
+l'essai venait d'un binaire antérieur. Ajouts : rotation au démarrage (`vmm.log` > 1 Mio → `vmm.log.1`,
+backend) et **borne en cours d'exécution** : un veilleur de `fv-vmm` tronque son propre journal (descripteur
+`O_APPEND`) au-delà de 8 Mio (`logguard.rs`, testé).
+
+### 12.4 Cohérence sur `win11-native` (par l'agent, sans l'app)
+
+`fvctl agent win11-native windows` liste les fenêtres (Calculatrice, Bloc-notes : id, pid, rectangle, ordre Z,
+application, `app_id`), `window … minimize|restore|close` agissent, `coherence on --work-area … --hold`
+masque la barre des tâches et règle la zone de travail, `coherence off` les restaure (captures avant/pendant/après).
+Rien ne manque côté natif : le flux (agent, VNC, résolution) est celui de QEMU. Le menu lui-même (⌃⌘C) n'a pas
+été piloté (l'outil d'essai ne le peut pas) ; sa condition (`unavailableReason`) ne dépend que de l'état de la
+VM, de l'agent et de l'écran, pas du moteur.
+
+### 12.5 Arrêt ACPI : appui répété
+
+Une fois (sur ~15 arrêts de l'essai), `system_powerdown` n'a rien fait sur un Windows resté ~12 min inactif
+(écran de l'invité en veille : le premier appui est absorbé pour le réveil, comme sous QEMU, docs/phase-5a.md).
+Le backend natif répète désormais l'appui toutes les 15 s (touche Maj d'abord pour réveiller l'écran), dans
+la limite des 60 s.
+
+## 13. Jalon 10j — instantanés
+
+### 13.1 À froid (livré)
+
+Même UX que sous QEMU (`fvctl snapshot take|list|restore|delete`, fenêtre Instantanés, clonage, `--shutdown`) :
+`fv-core` capture déjà ensemble UEFI + TPM + `config.json` ; le backend natif remplace l'instantané interne
+qcow2 par un **clone APFS du disque brut** : `snapshots/<id>.disk.raw` (`clonefile(2)`, instantané, aucune place
+au départ, repli sur copie). Restauration transactionnelle : le clone est refait à côté (`disk.raw.restore`)
+puis renommé sur `disk.raw` (atomique). Suppression possible VM en marche (simple fichier). Jamais de clone ni de
+restauration sur un disque ouvert (`AlreadyRunning`). `native_snapshot.rs` (tests de cycle complet).
+Vérifié sur `win11-native` : instantané `S1` VM arrêtée, démarrage, création de `C:\snaptest.txt`, arrêt,
+`restore S1`, redémarrage : fichier absent ; `delete` nettoie le clone.
+
+### 13.2 À chaud (non livré : ce qui manque)
+
+Une VM en marche refuse proprement (`live_snapshot_support` → `LiveUnsupported`, l'app propose « Arrêter Windows
+et prendre l'instantané »). Conception et inventaire de ce qu'il faudrait écrire :
+- **vCPU** : arrêter les vCPU (`hv_vcpus_exit` + attente de la sortie de `hv_vcpu_run`), puis pour chacun
+  `hv_vcpu_get_reg` (x0-x30, PC, CPSR), `hv_vcpu_get_sys_reg` (liste complète EL1 : SCTLR, TTBR0/1, TCR, MAIR,
+  VBAR, ELR/SPSR, SP_EL0/1, TPIDR*, CNTV_*, MDSCR, CPACR, ACTLR…, plus les registres d'identification forcés par
+  `with_pmuv3`), `hv_vcpu_get_simd_fp_reg` (Q0-Q31) + FPCR/FPSR, `hv_vcpu_get_vtimer_offset` / état du minuteur
+  virtuel, état « en pause PSCI » des vCPU secondaires. Restauration dans l'ordre inverse sur des vCPU neufs.
+- **GIC** : `hv_gic_state_create` / `hv_gic_state_get_size` / `hv_gic_state_get_data`, puis `hv_gic_set_state`
+  (macOS 15+, avant le premier `hv_vcpu_run`, et seulement avec les registres CPU du GIC restaurés de façon
+  compatible) ; l'état peut être refusé après une mise à jour de macOS.
+- **RAM** : écrire les 4 Gio (ou seulement les pages non nulles, ~1-2 Gio utilisés) dans un fichier à côté ;
+  restauration par `mmap`/lecture dans la carte mémoire avant le démarrage des vCPU.
+- **Périphériques** (le gros du travail : aucun n'a d'`export_state`) : PCI (config, BAR, MSI-X table/PBA, état
+  des adresses GICv2m), NVMe (registres, files d'admin et E/S, pointeurs de doorbell, commandes en vol à drainer),
+  virtio-pci générique (états de file, avail/used index, features, ISR, génération) pour gpu / input / net /
+  console, virtio-gpu (ressources 2D et leurs pages, scanout), PL011, PL031, GED/bouton ACPI, fw_cfg/ramfb,
+  flash CODE/VARS, TPM CRB (+ état swtpm : `CMD_GET_STATEBLOB` ou copie de `tpm/` VM en pause), VNC (rien),
+  NAT `slirp` (connexions TCP/UDP en cours : perdues, l'invité les verrait réinitialisées ; le DHCP est conservé).
+- **Protocole** : commande de contrôle `savevm`/`loadvm` du socket QMP, format de fichier versionné (en-tête,
+  sections par appareil, somme de contrôle), vérification du matériel (comme `hardware_mismatch` : vCPU, RAM).
+Estimation : plusieurs jours, surtout la sérialisation de chaque appareil et un banc d'essai fiable
+(arrêts intermittents liés au temps déjà rencontrés, §11.1). Non entrepris ici : un instantané de mémoire
+incohérent avec l'état d'un appareil corromprait Windows, ce qui est pire que son absence.
+
+## 14. Jalon 10k — dossiers partagés, presse-papiers, glisser-déposer
+
+Mécanisme sous QEMU (vérifié dans `sharing.rs` / `qemu.rs`) : **Samba de Homebrew (`smbd`)** lancé *par
+connexion* (mode inetd) par le `guestfwd` du réseau « user » de QEMU vers `10.0.2.4:445` ; l'agent monte
+`\\10.0.2.4\<partage>` sur la lettre configurée (`MountShare`), un partage `FerrovisorTransfer` (Mac → Windows,
+lecture seule) et `FerrovisorOutbox` (Windows → Mac) servent le glisser-déposer. Ni virtiofs ni vsock.
+
+Porté au moteur natif :
+- `fv-vmm --guestfwd 10.0.2.4:445=<commande>` (répétable) : le NAT maison (`slirp.rs`) lance la commande par
+  connexion (`/bin/sh -c exec …`, propre groupe de processus, entrée/sortie = socket TCP de la boucle locale ;
+  une `AF_UNIX` fait échouer `get_remote_hostname` de smbd, mesuré) ;
+- le backend native prépare le partage comme QEMU (`sharing::prepare_for_vm`, partagé : smb.conf, mot de passe,
+  compte Samba), passe `--guestfwd` et écrit le marqueur `run/share.active` (que les liens d'agent exigent pour
+  `MountShare`/`MountTransfer`) ;
+- correction du NAT trouvée par cet essai : la **fenêtre TCP de l'invité** vers l'hôte restait fermée quand
+  l'hôte (smbd, signature SMB) consommait lentement et aucun ACK de réouverture n'était envoyé : un export de
+  3 Mio s'arrêtait à 1 Mio (code Windows 59 après 60 s). Un ACK de mise à jour de fenêtre est maintenant émis.
+
+Vérifié sur `win11-native` (dossier partagé réglé par `fvctl share set`) : `MountResult ok` (Z:), `TransferResult
+ok`, `agent export` de 0,5 / 3 / 20 Mio livrés avec SHA-256 identique, `clipboard-put` (Mac → Windows par le
+partage de transfert) ; tests unitaires `slirp` (analyse, écho, envoi de 3 Mio par `guestfwd`).
+**Presse-papiers** (texte, fichiers) : passe par l'agent (virtio-console), sans dépendance au moteur ;
+`clipboard-set` et `clipboard-put` répondent. **Glisser-déposer** Mac → Windows : mêmes partages, donc porté ;
+Windows → Mac : `export` ci-dessus. Le geste de glisser lui-même (souris) n'a pas été exécuté (pas de frappes
+à l'aveugle) : même chemin de code que QEMU.
+Point d'attention : `smbd` en mode inetd se termine par une alerte interne (`scavenger.c` assert, journal
+`shares/logs/log.samba-dot-org-smbd`) à la déconnexion d'une session ; sans effet sur le partage (une
+instance par connexion), identique sous QEMU.
+
+### Observation à suivre
+
+Deux démarrages sur environ dix ont vu `fv-vmm` mourir sans message à ≈ 30 s (cause trouvée : la commande
+guestfwd pouvait recevoir/émettre un signal de groupe, corrigé par `process_group(0)`, non reproduit ensuite)
+et deux autres rester sur « Start boot option » (CPU ≈ 2 %, firmware 3840×2400) juste après un `stop --force` ;
+non reproduits après la correction ni sur 8 démarrages suivants. À surveiller (attente d'interruption perdue ?).

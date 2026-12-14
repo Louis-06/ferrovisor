@@ -146,4 +146,81 @@ import Testing
         #expect(p.poll(now: 6, frame: frame(a, 1), agentAvailable: true) == nil)
         #expect(p.remembered == .virtio)
     }
+
+    // Fenêtre Retina maximisée : plus grande que le segment mémoire du pilote 2D (16 Mio).
+    let big = PixelSize(width: 2760, height: 1688)
+
+    @Test func tailleTropGrandeRamenéeSousLaLimiteApresRefus() {
+        var p = ResizePlanner(remembered: .agent)
+        p.want(big, now: 0)
+        #expect(p.poll(now: 1, frame: frame(b, 0), agentAvailable: true) == .sendAgent(big))
+        // Windows refuse (STATUS_NO_MEMORY) : un essai de la taille réduite, limite pas encore retenue.
+        p.agentResolutionResult(ok: false, now: 2)
+        #expect(p.pixelLimit == nil)
+        #expect(p.remembered == .agent)
+        let r = ResizePlanner.reduced(big, toPixels: ResizePlanner.driverPixelLimit)
+        #expect(r.width * r.height <= ResizePlanner.driverPixelLimit)
+        #expect(r.width % 8 == 0)
+        // Mêmes proportions (à un pixel près).
+        #expect(abs(Double(r.width) / Double(r.height) - Double(big.width) / Double(big.height)) < 0.01)
+        #expect(p.poll(now: 2.1, frame: frame(b, 0), agentAvailable: true) == .sendAgent(r))
+        // Réussite : la limite est retenue, la taille d'origine n'est pas redemandée.
+        #expect(p.poll(now: 3, frame: frame(r, 1), agentAvailable: true) == nil)
+        #expect(p.pixelLimit == ResizePlanner.driverPixelLimit)
+        #expect(p.poll(now: 30, frame: frame(r, 1), agentAvailable: true) == nil)
+    }
+
+    @Test func refusSansRapportAvecLaTailleNeRetientPasDeLimite() {
+        var p = ResizePlanner(remembered: .agent)
+        p.want(big, now: 0)
+        #expect(p.poll(now: 1, frame: frame(b, 0), agentAvailable: true) == .sendAgent(big))
+        p.agentResolutionResult(ok: false, now: 2)
+        let r = ResizePlanner.reduced(big, toPixels: ResizePlanner.driverPixelLimit)
+        #expect(p.poll(now: 2.1, frame: frame(b, 0), agentAvailable: true) == .sendAgent(r))
+        // La taille réduite échoue aussi (écran éteint, par exemple) : pas de limite, plus d'essai.
+        p.agentResolutionResult(ok: false, now: 3)
+        #expect(p.pixelLimit == nil)
+        #expect(p.poll(now: 4, frame: frame(b, 0), agentAvailable: true) == nil)
+        #expect(p.poll(now: 40, frame: frame(b, 0), agentAvailable: true) == nil)
+        // Une autre taille voulue redemande la pleine taille.
+        p.want(a, now: 50)
+        #expect(p.poll(now: 51, frame: frame(b, 0), agentAvailable: true) == .sendVirtio(a))
+    }
+
+    @Test func limiteMemoriseePartDirectementReduite() {
+        var p = ResizePlanner(remembered: .agent, pixelLimit: ResizePlanner.driverPixelLimit)
+        p.want(big, now: 0)
+        let r = ResizePlanner.reduced(big, toPixels: ResizePlanner.driverPixelLimit)
+        #expect(p.poll(now: 1, frame: frame(b, 0), agentAvailable: true) == .sendAgent(r))
+        // Une taille sous la limite n'est pas touchée.
+        p.want(a, now: 10)
+        #expect(p.poll(now: 11, frame: frame(r, 1), agentAvailable: true) == .sendAgent(a))
+    }
+
+    @Test func tailleReduiteRefuseeNEstPasRedemandeeEnBoucle() {
+        var p = ResizePlanner(remembered: .agent, pixelLimit: ResizePlanner.driverPixelLimit)
+        p.want(big, now: 0)
+        let r = ResizePlanner.reduced(big, toPixels: ResizePlanner.driverPixelLimit)
+        #expect(p.poll(now: 1, frame: frame(b, 0), agentAvailable: true) == .sendAgent(r))
+        p.agentResolutionResult(ok: false, now: 2)
+        #expect(p.poll(now: 3, frame: frame(b, 0), agentAvailable: true) == nil)
+        #expect(p.poll(now: 30, frame: frame(b, 0), agentAvailable: true) == nil)
+    }
+
+    @Test func virtioSeulIgnoreLaLimiteDeSurface() {
+        var p = ResizePlanner(virtioOnly: true)
+        p.want(big, now: 0)
+        #expect(p.poll(now: 1, frame: frame(b, 0), agentAvailable: false) == .sendVirtio(big))
+        _ = p.poll(now: 10, frame: frame(b, 0), agentAvailable: false)
+        #expect(p.pixelLimit == nil)
+    }
+
+    @Test func reductionCoupeeEnCoherence() {
+        var p = ResizePlanner(remembered: .agent)
+        p.allowsReduction = false
+        p.want(big, now: 0)
+        #expect(p.poll(now: 1, frame: frame(b, 0), agentAvailable: true) == .sendAgent(big))
+        p.agentResolutionResult(ok: false, now: 2)
+        #expect(p.poll(now: 3, frame: frame(b, 0), agentAvailable: true) == nil)
+    }
 }

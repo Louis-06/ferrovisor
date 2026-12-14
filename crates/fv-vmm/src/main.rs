@@ -42,6 +42,8 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
   --agent-socket CHEMIN port virtio-série de l'agent invité (virtio-console multiport) relié, en
                         client (reconnexion toutes les secondes), au socket Unix CHEMIN
   --tpm CHEMIN          TPM 2.0 CRB relayé vers le canal de contrôle d'un swtpm (socket Unix)
+  --guestfwd A:P=CMD    connexions de l'invité vers A:P (réseau user) -> commande CMD (flux sur son
+                        entrée/sortie, ex. smbd), répétable
   --net user            carte virtio-net sur un réseau utilisateur 10.0.2.0/24 (DHCP, DNS, NAT)
   --agent-port NOM      nom du port (défaut io.github.ferrovisor.agent.0)
   --name TEXTE          nom de la VM (annoncé par le VNC)
@@ -60,6 +62,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
         agent_port: String,
         tpm: Option<PathBuf>,
         net: bool,
+        guestfwd: Vec<fv_vmm::slirp::GuestFwd>,
         vnc: Option<PathBuf>,
         qmp: Option<PathBuf>,
         name: String,
@@ -90,6 +93,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             agent_socket: None,
             tpm: None,
             net: false,
+            guestfwd: Vec::new(),
             agent_port: "io.github.ferrovisor.agent.0".into(),
             vnc: None,
             qmp: None,
@@ -182,6 +186,9 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
                     "none" => a.net = false,
                     o => return Err(format!("--net : user ou none (reçu {o})")),
                 },
+                "--guestfwd" => a
+                    .guestfwd
+                    .push(fv_vmm::slirp::GuestFwd::parse(&val("--guestfwd")?)?),
                 "--tpm" => a.tpm = Some(val("--tpm")?.into()),
                 "--agent-port" => a.agent_port = val("--agent-port")?,
                 "--vnc" => {
@@ -306,6 +313,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
                 return ExitCode::from(1);
             }
         }
+        fv_vmm::logguard::spawn_stderr_guard(fv_vmm::logguard::MAX_LOG_BYTES);
         // SAFETY: le gestionnaire ne fait qu'écrire un booléen atomique.
         unsafe {
             libc::signal(libc::SIGTERM, on_signal as *const () as libc::sighandler_t);
@@ -342,6 +350,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
                 .map(|p| (args.agent_port.clone(), p)),
             tpm,
             net: args.net,
+            guestfwd: args.guestfwd.clone(),
             trace: args.trace,
         };
         let code = loop {

@@ -2324,10 +2324,17 @@ fn run_snapshot(
                 print_json(&json!({ "snapshot": snapshot, "deleted": true }));
             } else {
                 println!("Instantané « {snapshot} » supprimé.");
-                println!(
-                    "(qcow2 ne rend pas toujours la place disque tout de suite : elle est \
-                     réutilisée par le disque.)"
-                );
+                let native = manager
+                    .get(vm)
+                    .is_ok_and(|i| i.config.backend == fv_config::BackendKind::Native);
+                if native {
+                    println!("(clone APFS du disque supprimé : sa place est rendue.)");
+                } else {
+                    println!(
+                        "(qcow2 ne rend pas toujours la place disque tout de suite : elle est \
+                         réutilisée par le disque.)"
+                    );
+                }
             }
         }
     }

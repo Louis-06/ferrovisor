@@ -35,6 +35,8 @@ final class AppModel {
 
     /// Chemin de redimensionnement qui a fonctionné, par VM (en mémoire seulement).
     @ObservationIgnored var resizePaths: [String: ResizePath] = [:]
+    /// Surface maximale (pixels) apprise par VM après le refus d'une taille trop grande (pilote 2D).
+    @ObservationIgnored var resizeLimits: [String: Int] = [:]
 
     /// Sessions d'affichage ouvertes, par nom de VM (une fenêtre « Écran » chacune).
     @ObservationIgnored private var displayModels: [String: DisplayModel] = [:]
@@ -283,7 +285,9 @@ final class AppModel {
             onSize: { [weak self] in self?.displaySizes[name] = $0 },
             virtioOnly: { [weak self] in
                 self?.vms.first { $0.name == name }?.displayGpu3d ?? false
-            })
+            },
+            pixelLimit: resizeLimits[name],
+            rememberLimit: { [weak self] in self?.resizeLimits[name] = $0 })
         let m = DisplayModel(name: name, resizer: resizer)
         displayModels[name] = m
         return m

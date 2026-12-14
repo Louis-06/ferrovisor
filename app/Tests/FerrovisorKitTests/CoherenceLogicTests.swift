@@ -506,7 +506,8 @@ struct CoherencePointerTests {
 
     @Test func relancerRetireLeRefusEtReessaie() {
         var p = ResizePlanner()
-        let target = PixelSize(width: 2880, height: 1800)
+        // Sous la limite de surface du pilote 2D (sinon le refus déclenche l'essai réduit).
+        let target = PixelSize(width: 2400, height: 1500)
         let frame = FrameState(size: PixelSize(width: 1024, height: 768), resizeCount: 1)
         p.want(target, now: 0)
         let a1 = p.poll(now: 1, frame: frame, agentAvailable: false)

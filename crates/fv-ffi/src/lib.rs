@@ -143,6 +143,9 @@ pub struct VmInfo {
     pub display_retina: bool,
     /// Accélération 3D (expérimental) activée : QEMU 3D, `virtio-gpu-gl`, pilote viogpu3d.
     pub display_gpu3d: bool,
+    /// Moteur natif (`fv-vmm`, Hypervisor.framework) au lieu de QEMU. Le moteur natif ne démarre
+    /// que le firmware Ferrovisor.
+    pub engine_native: bool,
     /// La VM utilise le firmware Ferrovisor (Secure Boot compilé) au lieu de celui de Homebrew.
     pub firmware_ferrovisor: bool,
     /// Secure Boot demandé pour cette VM (clés enrôlées dans ses variables UEFI).
@@ -187,6 +190,7 @@ impl From<CoreInfo> for VmInfo {
             display_resize: c.display.resize.into(),
             display_retina: c.display.retina,
             display_gpu3d: c.display.gpu == fv_core::GpuMode::Virgl,
+            engine_native: c.backend == fv_config::BackendKind::Native,
             firmware_ferrovisor: c.firmware.ferrovisor,
             secure_boot: c.firmware.secure_boot,
             gpu_driver_installed: c.display.gpu_driver_installed,

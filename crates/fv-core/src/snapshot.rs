@@ -718,6 +718,12 @@ impl Manager {
         description: &str,
         progress: ProgressFn<'_>,
     ) -> Result<Snapshot, CoreError> {
+        if let Err(why) = self.backend.live_snapshot_support(bundle) {
+            return Err(CoreError::LiveUnsupported(format!(
+                "l'instantané avec la mémoire est impossible sur cette VM ({why}) ; \
+                 arrêtez Windows puis prenez un instantané à froid"
+            )));
+        }
         let state = self.backend.vm_run_state(bundle)?;
         if !matches!(state.status.as_str(), "running" | "paused") {
             return Err(CoreError::Snapshot(format!(

@@ -18,16 +18,35 @@ use tracing::{info, warn};
 
 use crate::process::{pid_alive, read_pid, signal, spawn_detached, tail, wait_gone};
 use crate::qmp::qmp_execute_with;
-use crate::{Backend, BackendError, RunState, RunningVm, StartOptions, VmState};
+use crate::sharing::ShareLaunch;
+use crate::{Backend, BackendError, DiskSnapshot, RunState, RunningVm, StartOptions, VmState};
 
 /// Nom du binaire du VMM.
 pub const VMM_BINARY: &str = "fv-vmm";
 const FIRMWARE_CODE: &str = "ferrovisor-aarch64-code.fd";
 const FIRMWARE_VARS: &str = "ferrovisor-aarch64-vars.fd";
 const SOCKET_PATH_MAX: usize = 103;
+/// Raison affichée quand un instantané avec la mémoire est demandé au moteur natif (voir
+/// docs/phase-10.md, §13 : ce qu'il faudrait écrire).
+const LIVE_SNAPSHOT_UNSUPPORTED: &str = "le moteur natif ne sauvegarde pas encore la mémoire et \
+    l'état des périphériques de la VM";
 const START_TIMEOUT: Duration = Duration::from_secs(10);
+/// Délai avant de répéter l'appui sur le bouton d'alimentation virtuel (arrêt ACPI).
+const GRACEFUL_RETRY: Duration = Duration::from_secs(15);
 const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(60);
 const FORCED_STOP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Taille au-delà de laquelle `vmm.log` est mis de côté (`vmm.log.1`) au démarrage suivant.
+const VMM_LOG_ROTATE_BYTES: u64 = 1024 * 1024;
+
+/// Fait tourner un journal trop gros : `x.log` devient `x.log.1` (l'ancien `.1` est écrasé).
+fn rotate_log(path: &Path, limit: u64) {
+    if fs::metadata(path).is_ok_and(|m| m.len() > limit) {
+        let mut old = path.as_os_str().to_owned();
+        old.push(".1");
+        let _ = fs::rename(path, old);
+    }
+}
 
 fn is_exe(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
@@ -105,6 +124,7 @@ pub fn build_vmm_args(
     bundle: &VmBundle,
     code: &Path,
     vars: &Path,
+    share: Option<&ShareLaunch>,
 ) -> Vec<String> {
     let s = |p: &Path| p.to_string_lossy().into_owned();
     let mut args: Vec<String> = vec![
@@ -157,6 +177,19 @@ pub fn build_vmm_args(
             "--net".into(),
             "user".into(),
         ]);
+        // Dossier partagé : même mécanisme que sous QEMU (`guestfwd` du réseau utilisateur vers
+        // notre `smbd` en mode inetd), voir `sharing`.
+        if let Some(sh) = share {
+            args.extend([
+                "--guestfwd".into(),
+                format!(
+                    "{}:{}={}",
+                    crate::sharing::SMB_GUEST_ADDR,
+                    crate::sharing::SMB_PORT,
+                    sh.smbd_command
+                ),
+            ]);
+        }
     }
     args
 }
@@ -342,14 +375,19 @@ impl NativeBackend {
         let _ = fs::remove_file(bundle.serial_socket());
         let _ = fs::remove_file(bundle.vnc_socket());
         let _ = fs::remove_file(bundle.qmp_socket());
+        let _ = fs::remove_file(bundle.share_active_marker());
     }
 
-    fn command(&self, bundle: &VmBundle) -> Result<(PathBuf, Vec<String>), BackendError> {
+    fn command(
+        &self,
+        bundle: &VmBundle,
+        share: Option<&ShareLaunch>,
+    ) -> Result<(PathBuf, Vec<String>), BackendError> {
         let config = bundle.load()?;
         let (code, _) = self.firmware(Self::wants_production_firmware(bundle, &config))?;
         Ok((
             self.vmm()?,
-            build_vmm_args(&config, bundle, &code, &bundle.efi_vars_path()),
+            build_vmm_args(&config, bundle, &code, &bundle.efi_vars_path(), share),
         ))
     }
 }
@@ -379,11 +417,15 @@ impl Backend for NativeBackend {
         Self::check_socket(bundle)?;
         self.prepare(bundle)?;
         Self::clean_run_dir(bundle);
-        let (vmm, args) = self.command(bundle)?;
+        let config = bundle.load()?;
+        // Dossier partagé / transfert : smb.conf, mot de passe et compte Samba (comme sous QEMU).
+        let share = crate::sharing::prepare_for_vm(bundle, &config);
+        let (vmm, args) = self.command(bundle, share.as_ref())?;
         if bundle.load()?.os == GuestOs::Windows11Arm {
             Self::start_swtpm(bundle).inspect_err(|_| Self::clean_run_dir(bundle))?;
             Self::start_relay(bundle).inspect_err(|_| Self::clean_run_dir(bundle))?;
         }
+        rotate_log(&bundle.vmm_log(), VMM_LOG_ROTATE_BYTES);
         let mut cmd = Command::new(&vmm);
         cmd.args(args).current_dir(bundle.root());
         let mut child = spawn_detached(cmd, &bundle.vmm_log())?;
@@ -413,6 +455,10 @@ impl Backend for NativeBackend {
             std::thread::sleep(Duration::from_millis(20));
         }
         let pid = read_pid(&pidf).unwrap_or_else(|| child.id());
+        if share.is_some() {
+            // Les liens d'agent ne montent le partage que si la redirection SMB est active.
+            let _ = fs::write(bundle.share_active_marker(), "");
+        }
         info!(pid, "VM native démarrée");
         Ok(RunningVm {
             qemu_pid: pid,
@@ -441,7 +487,42 @@ impl Backend for NativeBackend {
         } else {
             FORCED_STOP_TIMEOUT
         };
-        if !wait_gone(pid, timeout) {
+        if graceful {
+            // Un Windows dont l'écran est éteint (veille de l'écran) absorbe le premier appui sur le
+            // bouton d'alimentation pour se réveiller (même comportement sous QEMU, voir
+            // docs/phase-5a.md) : sans réponse, on réveille l'écran par une touche inoffensive
+            // (Maj) puis on appuie de nouveau, toutes les `RETRY` secondes.
+            let start = Instant::now();
+            let mut presses = 1u32;
+            while !wait_gone(
+                pid,
+                GRACEFUL_RETRY.min(timeout.saturating_sub(start.elapsed())),
+            ) {
+                if start.elapsed() >= timeout {
+                    break;
+                }
+                let wake = serde_json::json!({ "keys": [{ "type": "qcode", "data": "shift" }] });
+                let _ = Self::qmp_call(bundle, "send-key", Some(&wake));
+                std::thread::sleep(Duration::from_millis(500));
+                if Self::qmp_call(bundle, "system_powerdown", None).is_ok() {
+                    presses += 1;
+                }
+            }
+            if presses > 1 {
+                info!(
+                    presses,
+                    "arrêt ACPI : appuis répétés (écran de l'invité en veille ?)"
+                );
+            }
+        }
+        if !wait_gone(
+            pid,
+            if graceful {
+                Duration::from_millis(1)
+            } else {
+                timeout
+            },
+        ) {
             if graceful {
                 return Err(BackendError::Timeout(format!(
                     "l'invité n'a pas éteint la VM après {} s (réessayez avec --force)",
@@ -484,6 +565,38 @@ impl Backend for NativeBackend {
         Self::qmp_call(bundle, "screendump", Some(&args)).map(|_| ())
     }
 
+    fn list_disk_snapshots(&self, bundle: &VmBundle) -> Result<Vec<DiskSnapshot>, BackendError> {
+        Ok(crate::native_snapshot::list(bundle))
+    }
+
+    fn create_disk_snapshot(&self, bundle: &VmBundle, tag: &str) -> Result<(), BackendError> {
+        // Jamais de clone d'un disque ouvert par fv-vmm (blocs en cours d'écriture).
+        if self.status(bundle) != VmState::Stopped {
+            return Err(BackendError::AlreadyRunning);
+        }
+        crate::native_snapshot::create(bundle, tag)
+    }
+
+    fn apply_disk_snapshot(&self, bundle: &VmBundle, tag: &str) -> Result<(), BackendError> {
+        if self.status(bundle) != VmState::Stopped {
+            return Err(BackendError::AlreadyRunning);
+        }
+        crate::native_snapshot::apply(bundle, tag)
+    }
+
+    fn delete_disk_snapshot(&self, bundle: &VmBundle, tag: &str) -> Result<(), BackendError> {
+        crate::native_snapshot::delete(bundle, tag)
+    }
+
+    /// Le clone est un simple fichier : sa suppression est possible VM en marche.
+    fn live_snapshot_delete(&self, bundle: &VmBundle, tag: &str) -> Result<(), BackendError> {
+        crate::native_snapshot::delete(bundle, tag)
+    }
+
+    fn live_snapshot_support(&self, _bundle: &VmBundle) -> Result<(), String> {
+        Err(LIVE_SNAPSHOT_UNSUPPORTED.into())
+    }
+
     fn vm_run_state(&self, bundle: &VmBundle) -> Result<RunState, BackendError> {
         let v = Self::qmp_call(bundle, "query-status", None)?;
         Ok(RunState {
@@ -497,7 +610,18 @@ impl Backend for NativeBackend {
         bundle: &VmBundle,
         _opts: &StartOptions,
     ) -> Result<Vec<String>, BackendError> {
-        let (vmm, args) = self.command(bundle)?;
+        // Simulation : n'écrit rien (pas de smb.conf ni de compte Samba).
+        let config = bundle.load()?;
+        let share = match crate::sharing::SambaTools::locate() {
+            Some(t) if config.os == GuestOs::Windows11Arm => Some(ShareLaunch {
+                smbd_command: crate::sharing::smbd_command(
+                    &t,
+                    &crate::sharing::ShareLayout::new(bundle),
+                ),
+            }),
+            _ => None,
+        };
+        let (vmm, args) = self.command(bundle, share.as_ref())?;
         let mut line = crate::shell_quote(&vmm.to_string_lossy());
         for a in args {
             line.push(' ');
@@ -607,8 +731,57 @@ pub fn wait_for_shell(bundle: &VmBundle, timeout: Duration) -> Result<ShellTimin
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rotation_du_journal() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("vmm.log");
+        std::fs::write(&p, vec![b'x'; 100]).unwrap();
+        super::rotate_log(&p, 100);
+        assert!(p.exists(), "pas au-delà de la limite");
+        std::fs::write(&p, vec![b'x'; 101]).unwrap();
+        super::rotate_log(&p, 100);
+        assert!(!p.exists());
+        assert_eq!(
+            std::fs::metadata(d.path().join("vmm.log.1")).unwrap().len(),
+            101
+        );
+    }
+
     use super::*;
     use fv_config::VmConfig;
+
+    #[test]
+    fn guestfwd_du_dossier_partage_pour_windows_seulement() {
+        let d = tempfile::tempdir().unwrap();
+        let bundle = VmBundle::at(d.path().join("t.fvm"));
+        let mut cfg = VmConfig::new("t");
+        cfg.os = GuestOs::Windows11Arm;
+        let share = ShareLaunch {
+            smbd_command: "'/opt/smbd' -l '/l' -s '/c'".into(),
+        };
+        let args = build_vmm_args(
+            &cfg,
+            &bundle,
+            Path::new("/c"),
+            Path::new("/v"),
+            Some(&share),
+        );
+        let i = args.iter().position(|a| a == "--guestfwd").unwrap();
+        assert_eq!(args[i + 1], "10.0.2.4:445='/opt/smbd' -l '/l' -s '/c'");
+        assert!(
+            !build_vmm_args(&cfg, &bundle, Path::new("/c"), Path::new("/v"), None)
+                .contains(&"--guestfwd".to_string())
+        );
+        cfg.os = GuestOs::Linux;
+        assert!(!build_vmm_args(
+            &cfg,
+            &bundle,
+            Path::new("/c"),
+            Path::new("/v"),
+            Some(&share)
+        )
+        .contains(&"--guestfwd".to_string()));
+    }
 
     #[test]
     fn arguments_du_vmm() {
@@ -622,6 +795,7 @@ mod tests {
             &bundle,
             Path::new("/fw/code.fd"),
             Path::new("/b/efi-vars.fd"),
+            None,
         );
         let get = |k: &str| {
             let i = args.iter().position(|a| a == k).unwrap();
@@ -642,7 +816,7 @@ mod tests {
         let mut cfg = VmConfig::new("t");
         let (code, vars) = (Path::new("/fw/code.fd"), Path::new("/b/efi-vars.fd"));
         // Sans disque brut : ramfb (écran du firmware), mais VNC, contrôle et entrées sont là.
-        let args = build_vmm_args(&cfg, &bundle, code, vars);
+        let args = build_vmm_args(&cfg, &bundle, code, vars, None);
         let get = |args: &[String], k: &str| {
             let i = args.iter().position(|a| a == k).unwrap();
             args[i + 1].clone()
@@ -660,7 +834,7 @@ mod tests {
         fs::write(bundle.raw_disk_path(), b"").unwrap();
         cfg.install_iso = Some(PathBuf::from("/iso/win.iso"));
         cfg.os = GuestOs::Windows11Arm;
-        let args = build_vmm_args(&cfg, &bundle, code, vars);
+        let args = build_vmm_args(&cfg, &bundle, code, vars, None);
         assert_eq!(
             get(&args, "--nvme"),
             bundle.raw_disk_path().to_string_lossy()
@@ -668,7 +842,7 @@ mod tests {
         assert_eq!(get(&args, "--iso"), "/iso/win.iso");
         assert_eq!(get(&args, "--gpu"), "virtio");
         cfg.os = GuestOs::Linux;
-        assert!(!build_vmm_args(&cfg, &bundle, code, vars).contains(&"--gpu".to_string()));
+        assert!(!build_vmm_args(&cfg, &bundle, code, vars, None).contains(&"--gpu".to_string()));
     }
 
     #[test]

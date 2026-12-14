@@ -359,6 +359,90 @@ pub fn host_resolver() -> Ipv4Addr {
 }
 
 /// File des trames (Ethernet, sans en-tête virtio) à remettre à l'invité.
+/// Redirection « invité → commande de l'hôte » (comme `guestfwd=tcp:ADRESSE:PORT-cmd:COMMANDE` de
+/// QEMU/libslirp) : une connexion TCP de l'invité vers `ip:port` lance `command` avec le flux
+/// sur son entrée et sa sortie standard (`smbd` en mode inetd pour le dossier partagé).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuestFwd {
+    pub ip: Ipv4Addr,
+    pub port: u16,
+    /// Ligne de commande interprétée par `/bin/sh -c` (avec `exec`).
+    pub command: String,
+}
+
+impl GuestFwd {
+    /// Analyse `ADRESSE:PORT=COMMANDE` (option `--guestfwd`).
+    pub fn parse(spec: &str) -> Result<Self, String> {
+        let (addr, command) = spec
+            .split_once('=')
+            .ok_or("--guestfwd : ADRESSE:PORT=COMMANDE attendu")?;
+        let (ip, port) = addr
+            .rsplit_once(':')
+            .ok_or("--guestfwd : ADRESSE:PORT attendu")?;
+        let ip: Ipv4Addr = ip
+            .parse()
+            .map_err(|_| format!("--guestfwd : adresse {ip}"))?;
+        let port: u16 = port
+            .parse()
+            .map_err(|_| format!("--guestfwd : port {port}"))?;
+        if command.trim().is_empty() {
+            return Err("--guestfwd : commande vide".into());
+        }
+        Ok(Self {
+            ip,
+            port,
+            command: command.to_string(),
+        })
+    }
+}
+
+/// Lance `command` avec une extrémité d'une paire de sockets pour entrée et sortie ; renvoie
+/// l'autre extrémité (non bloquante). Le processus est attendu par un fil (pas de zombie).
+fn spawn_command_stream(command: &str) -> std::io::Result<TcpStream> {
+    use std::net::TcpListener;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    // Paire de sockets TCP sur la boucle locale (et non AF_UNIX) : smbd interroge `getpeername`
+    // sur son entrée standard pour nommer le client et refuse une adresse AF_UNIX
+    // (« get_remote_hostname failed - Invalid argument »).
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let ours = TcpStream::connect(listener.local_addr()?)?;
+    let (theirs, _) = listener.accept()?;
+    drop(listener);
+    let _ = ours.set_nodelay(true);
+    let _ = theirs.set_nodelay(true);
+    let out = theirs.try_clone()?;
+    let mut child = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(format!("exec {command}"))
+        .stdin(Stdio::from(std::os::fd::OwnedFd::from(theirs)))
+        .stdout(Stdio::from(std::os::fd::OwnedFd::from(out)))
+        .stderr(Stdio::null())
+        // Propre groupe de processus : un signal de groupe émis par la commande (smbd) ne doit
+        // jamais atteindre le VMM.
+        .process_group(0)
+        .spawn()?;
+    let _ = std::thread::Builder::new()
+        .name("guestfwd-wait".into())
+        .spawn(move || {
+            let _ = child.wait();
+        });
+    ours.set_nonblocking(true)?;
+    let one: libc::c_int = 1;
+    // SAFETY: descripteur valide appartenant à `ours` ; SO_NOSIGPIPE évite SIGPIPE à l'écriture.
+    unsafe {
+        libc::setsockopt(
+            ours.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_NOSIGPIPE,
+            (&one as *const libc::c_int).cast(),
+            std::mem::size_of::<libc::c_int>() as u32,
+        );
+    }
+    Ok(ours)
+}
+
+/// File des trames (Ethernet, sans en-tête virtio) à remettre à l'invité.
 pub type FrameQueue = Arc<Mutex<VecDeque<Vec<u8>>>>;
 
 pub struct Slirp {
@@ -366,6 +450,7 @@ pub struct Slirp {
     /// Appelé après dépôt de trames pour réveiller la remise à l'invité.
     notify: Box<dyn Fn() + Send>,
     dns_upstream: Ipv4Addr,
+    guestfwd: Vec<GuestFwd>,
     tcp: HashMap<TcpKey, Tcp>,
     udp: HashMap<(u16, Ipv4Addr, u16), Udp>,
     ip_id: u16,
@@ -381,6 +466,7 @@ impl Slirp {
             out,
             notify,
             dns_upstream,
+            guestfwd: Vec::new(),
             tcp: HashMap::new(),
             udp: HashMap::new(),
             ip_id: 1,
@@ -388,6 +474,11 @@ impl Slirp {
             ping_tx,
             ping_rx,
         }
+    }
+
+    /// Ajoute une redirection invité → commande de l'hôte.
+    pub fn add_guestfwd(&mut self, fwd: GuestFwd) {
+        self.guestfwd.push(fwd);
     }
 
     fn push(&mut self, frame: Vec<u8>) {
@@ -660,7 +751,12 @@ impl Slirp {
                 }
             }
             let real = SocketAddrV4::new(self.map_dst(ip.dst), key.dport);
-            match connect_nonblocking(real) {
+            let fwd = self
+                .guestfwd
+                .iter()
+                .find(|g| g.ip == ip.dst && g.port == key.dport)
+                .map(|g| spawn_command_stream(&g.command));
+            match fwd.unwrap_or_else(|| connect_nonblocking(real)) {
                 Ok(sock) => {
                     self.isn = self.isn.wrapping_add(0x0001_0007);
                     let now = Instant::now();
@@ -880,6 +976,7 @@ impl Slirp {
         }
         // Écriture vers l'hôte.
         if revents & libc::POLLOUT != 0 {
+            let window_before = f.adv_window();
             while !f.host_wbuf.is_empty() {
                 let (a, _) = f.host_wbuf.as_slices();
                 match f.sock.write(a) {
@@ -894,6 +991,17 @@ impl Slirp {
                         return;
                     }
                 }
+            }
+            // Fenêtre quasi fermée puis rouverte (hôte lent à consommer, ex. smbd avec signature) :
+            // l'invité n'enverrait plus rien avant sa sonde de fenêtre nulle (plusieurs secondes,
+            // jusqu'à l'expiration SMB). On l'annonce tout de suite.
+            let window_after = f.adv_window();
+            if usize::from(window_before) < 2 * f.mss
+                && usize::from(window_after) >= usize::from(window_before) + f.mss
+            {
+                let (sn, rn, k) = (f.snd_nxt, f.rcv_nxt, *key);
+                self.send_tcp(&k, F_ACK, sn, rn, window_after, &[], false);
+                return;
             }
         }
         // Lecture depuis l'hôte (dans la limite de la fenêtre de l'invité).
@@ -1321,5 +1429,111 @@ mod tests {
         let (_, ack, flags, _) = tcp_of(&r[0]);
         assert_ne!(flags & F_RST, 0);
         assert_eq!(ack, 8);
+    }
+
+    #[test]
+    fn guestfwd_analyse() {
+        let g = GuestFwd::parse("10.0.2.4:445=/usr/bin/smbd -l '/a b' -s c").unwrap();
+        assert_eq!(
+            (g.ip, g.port, g.command.as_str()),
+            (
+                Ipv4Addr::new(10, 0, 2, 4),
+                445,
+                "/usr/bin/smbd -l '/a b' -s c"
+            )
+        );
+        assert!(GuestFwd::parse("10.0.2.4:445").is_err());
+        assert!(GuestFwd::parse("10.0.2.4=cat").is_err());
+        assert!(GuestFwd::parse("x:445=cat").is_err());
+        assert!(GuestFwd::parse("10.0.2.4:445= ").is_err());
+    }
+
+    #[test]
+    fn guestfwd_lance_la_commande_avec_le_flux() {
+        let (mut s, q) = new_slirp();
+        let smb = Ipv4Addr::new(10, 0, 2, 4);
+        s.add_guestfwd(GuestFwd {
+            ip: smb,
+            port: 445,
+            command: "/bin/cat".into(),
+        });
+        let (gsport, gisn) = (50100u16, 5000u32);
+        s.handle_guest_frame(&guest_ip(
+            GUEST_IP,
+            smb,
+            PROTO_TCP,
+            &tcp_seg(gsport, 445, gisn, 0, F_SYN, &[]),
+        ));
+        let r = pump(&mut s, &q, |f| !f.is_empty());
+        let (iss, ack, flags, _) = tcp_of(&r[0]);
+        assert_eq!((flags, ack), (F_SYN | F_ACK, gisn + 1));
+        let sn = gisn + 1;
+        s.handle_guest_frame(&guest_ip(
+            GUEST_IP,
+            smb,
+            PROTO_TCP,
+            &tcp_seg(gsport, 445, sn, iss + 1, F_ACK | F_PSH, b"ping-smb"),
+        ));
+        // `cat` renvoie ce qu'il reçoit : l'écho revient à l'invité.
+        let r = pump(&mut s, &q, |f| f.iter().any(|x| tcp_of(x).3 == b"ping-smb"));
+        assert!(r.iter().any(|x| tcp_of(x).3 == b"ping-smb"));
+    }
+
+    /// Envoi volumineux de l'invité vers la commande (3 Mio) : tout doit arriver, dans l'ordre.
+    #[test]
+    fn guestfwd_envoi_volumineux() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("recu.bin");
+        let (mut s, q) = new_slirp();
+        let smb = Ipv4Addr::new(10, 0, 2, 4);
+        s.add_guestfwd(GuestFwd {
+            ip: smb,
+            port: 445,
+            command: format!("/bin/sh -c 'cat > {}'", file.display()),
+        });
+        let (gsport, gisn) = (50200u16, 9000u32);
+        s.handle_guest_frame(&guest_ip(
+            GUEST_IP,
+            smb,
+            PROTO_TCP,
+            &tcp_seg(gsport, 445, gisn, 0, F_SYN, &[]),
+        ));
+        let r = pump(&mut s, &q, |f| !f.is_empty());
+        let (iss, _, _, _) = tcp_of(&r[0]);
+        let total = 3_000_000usize;
+        let mut sent = 0usize;
+        let mut seq = gisn + 1;
+        let mut ack_in = iss + 1;
+        let t = Instant::now();
+        while sent < total && t.elapsed() < Duration::from_secs(20) {
+            let n = 1400.min(total - sent);
+            let data: Vec<u8> = (0..n).map(|i| ((sent + i) % 251) as u8).collect();
+            s.handle_guest_frame(&guest_ip(
+                GUEST_IP,
+                smb,
+                PROTO_TCP,
+                &tcp_seg(gsport, 445, seq, ack_in, F_ACK, &data),
+            ));
+            for f in take(&q) {
+                let (sq, a, fl, d) = tcp_of(&f);
+                assert_eq!(fl & F_RST, 0, "pas de RST");
+                if fl & F_ACK != 0 && d.is_empty() && a == seq + n as u32 {
+                    ack_in = ack_in.max(sq);
+                    seq += n as u32;
+                    sent += n;
+                }
+            }
+            s.poll_once(None, 0);
+        }
+        assert_eq!(sent, total, "tout est acquitté");
+        let end = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < end && std::fs::metadata(&file).map_or(0, |m| m.len()) < total as u64
+        {
+            s.poll_once(None, 10);
+            let _ = take(&q);
+        }
+        let got = std::fs::read(&file).unwrap();
+        assert_eq!(got.len(), total);
+        assert!(got.iter().enumerate().all(|(i, b)| *b == (i % 251) as u8));
     }
 }

@@ -517,6 +517,38 @@ pub fn prepare(
     ))
 }
 
+/// Prépare le partage Samba (smb.conf, mot de passe, compte Samba) : le dossier partagé par
+/// l'utilisateur s'il y en a un et, toujours, le partage de transfert du glisser-déposer.
+/// Toute indisponibilité (Samba absent, dossier disparu…) est journalisée et la VM démarre
+/// sans partage ; un dossier partagé invalide ne prive pas du transfert.
+pub fn prepare_for_vm(bundle: &VmBundle, config: &VmConfig) -> Option<ShareLaunch> {
+    if config.os != fv_config::GuestOs::Windows11Arm {
+        return None;
+    }
+    let Some(tools) = SambaTools::locate() else {
+        tracing::warn!("{}", SAMBA_MISSING);
+        return None;
+    };
+    let folder = config.sharing.folder();
+    match prepare(bundle, folder, &tools) {
+        Ok((launch, _)) => return Some(launch),
+        Err(e) if folder.is_some() => {
+            tracing::warn!("dossier partagé indisponible : {e}");
+        }
+        Err(e) => {
+            tracing::warn!("partage de transfert indisponible : {e}");
+            return None;
+        }
+    }
+    match prepare(bundle, None, &tools) {
+        Ok((launch, _)) => Some(launch),
+        Err(e) => {
+            tracing::warn!("partage de transfert indisponible : {e}");
+            None
+        }
+    }
+}
+
 /// Demande de montage pour l'agent invité.
 #[derive(Clone, PartialEq, Eq)]
 pub struct MountRequest {

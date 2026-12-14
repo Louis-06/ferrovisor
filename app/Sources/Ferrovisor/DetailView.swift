@@ -69,7 +69,8 @@ struct DetailView: View {
             row("vCPU", "\(vm.cpus)")
             row("Mémoire", "\(vm.memoryMib / 1024) Gio (\(vm.memoryMib) Mio)")
             row("Disque", "\(vm.diskGib) Gio")
-            row("Écran", hasAppDisplay ? "Fenêtre Ferrovisor" : "Fenêtre QEMU")
+            row("Moteur", EngineSummary.engine(native: vm.engineNative))
+            row("Écran", EngineSummary.display(appWindow: hasAppDisplay, native: vm.engineNative))
             row(
                 "Clavier",
                 vm.keyboardMode == .translate
@@ -92,11 +93,10 @@ struct DetailView: View {
     /// « Ferrovisor (edk2-stable…) · Secure Boot actif » ou « EDK2 de Homebrew · Secure Boot inactif ».
     private var firmwareText: String {
         let sb = model.secureBoot[vm.name]
-        let fw = vm.firmwareFerrovisor
-            ? "Ferrovisor" + (sb?.firmwareVersion.map { " (\($0))" } ?? "")
-            : "EDK2 de Homebrew"
-        let state = sb?.effective ?? (vm.secureBoot && vm.firmwareFerrovisor)
-        return fw + " · Secure Boot " + (state ? "actif" : "inactif")
+        return EngineSummary.firmware(
+            native: vm.engineNative, firmwareFerrovisor: vm.firmwareFerrovisor,
+            version: sb?.firmwareVersion, secureBootConfigured: vm.secureBoot,
+            secureBootEffective: sb?.effective)
     }
 
     /// Section « Secure Boot » : firmware Ferrovisor, clés PK/KEK/db enrôlées. Incompatible avec la 3D
