@@ -259,8 +259,11 @@ pub fn gic_spi_range() -> Result<(u32, u32), HvError> {
 
 /// Monte ou baisse une ligne SPI du GIC.
 pub fn gic_set_spi(intid: u32, level: bool) {
-    // SAFETY: valeurs seulement ; une erreur (numéro hors plage) est ignorée volontairement.
-    unsafe { hv_gic_set_spi(intid, level) };
+    // SAFETY: valeurs seulement.
+    let r = unsafe { hv_gic_set_spi(intid, level) };
+    if r != 0 && std::env::var_os("FV_VMM_TRACE_IRQ").is_some() {
+        eprintln!("[fv-vmm] hv_gic_set_spi({intid}, {level}) -> {r:#x}");
+    }
 }
 
 /// Envoie une interruption par message (MSI) à l'adresse de la trame MSI.

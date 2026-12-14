@@ -6,15 +6,20 @@
 
 pub mod acpi;
 pub mod bus;
+pub mod console;
+pub mod ctl;
 pub mod dev;
 pub mod esr;
 pub mod fdt;
+pub mod keymap;
 pub mod machine;
 pub mod mem;
 pub mod msi;
 pub mod pci;
 pub mod psci;
 pub mod serial;
+pub mod vmconsole;
+pub mod vnc;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod hvf;

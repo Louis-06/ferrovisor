@@ -20,10 +20,17 @@ use acpi_tables::aml::{
     self, AddressSpace, AddressSpaceCacheable, Arg, Device, EISAName, Equal, If, Interrupt, Local,
     Memory32Fixed, Method, Name, NotEqual, Package, ResourceTemplate, Return, Scope, Store, Uuid,
 };
+use acpi_tables::aml::{
+    And, Field, FieldAccessType, FieldEntry, FieldLockRule, FieldUpdateRule, Notify, OpRegion,
+    OpRegionSpace,
+};
 use acpi_tables::{Aml, AmlSink};
 
 use crate::machine::*;
 use crate::mem::GuestMemory;
+
+/// Masque du bit « bouton d'alimentation » du registre du GED.
+const EVT_MASK_POWER: u8 = 2;
 
 const OEM_ID: [u8; 6] = *b"FERROV";
 const OEM_TABLE_ID: [u8; 8] = *b"FVVIRT  ";
@@ -157,7 +164,9 @@ fn fadt() -> Vec<u8> {
     t.u8(0).u8(0).u8(0).u8(0).u8(0); // DUTY_OFFSET, DUTY_WIDTH, DAY_ALRM, MON_ALRM, CENTURY
     t.u16(0); // IAPC_BOOT_ARCH
     t.u8(0); // réservé
-    t.u32(1 << 20); // indicateurs : HW_REDUCED_ACPI
+             // Indicateurs : bouton d'alimentation et de veille gérés par méthode de contrôle (bits 4 et 5,
+             // PWRB dans le DSDT), HW_REDUCED_ACPI (bit 20).
+    t.u32(1 << 20 | 1 << 5 | 1 << 4);
     debug_assert_eq!(t.len(), 116);
     t.zeros(12); // RESET_REG
     t.u8(0); // RESET_VALUE
@@ -479,7 +488,49 @@ fn dsdt() -> Vec<u8> {
         ],
     );
 
-    let sb = Scope::new("\\_SB_".into(), vec![&com0, &pci0]);
+    // Événements ACPI : GED (`ACPI0013`) et bouton d'alimentation `PWRB` (`PNP0C0C`). La méthode
+    // `_EVT` lit le registre d'événements (qui l'acquitte) ; le bit 1 envoie Notify(PWRB, 0x80).
+    let ged_hid_v = bufstr("ACPI0013");
+    let ged_hid = Name::new("_HID".into(), &ged_hid_v);
+    let ged_uid = Name::new("_UID".into(), &0u8);
+    let ged_irq = Interrupt::new(true, false, false, false, SPI_BASE + SPI_GED);
+    let ged_crs_t = ResourceTemplate::new(vec![&ged_irq]);
+    let ged_crs = Name::new("_CRS".into(), &ged_crs_t);
+    let ged_off = GED_BASE;
+    let ged_len = 4u8;
+    let ged_reg = OpRegion::new(
+        "EREG".into(),
+        OpRegionSpace::SystemMemory,
+        &ged_off,
+        &ged_len,
+    );
+    let ged_field = Field::new(
+        "EREG".into(),
+        FieldAccessType::DWord,
+        FieldLockRule::NoLock,
+        FieldUpdateRule::WriteAsZeroes,
+        vec![FieldEntry::Named(*b"ESEL", 32)],
+    );
+    let l0 = Local(0);
+    let l1 = Local(1);
+    let esel = aml::Path::new("ESEL");
+    let rd = Store::new(&l0, &esel);
+    let mask = And::new(&l1, &l0, &EVT_MASK_POWER);
+    let is_pwr = NotEqual::new(&l1, &0u8);
+    let pwrb_path = aml::Path::new("\\_SB_.PWRB");
+    let notify = Notify::new(&pwrb_path, &0x80u8);
+    let if_pwr = If::new(&is_pwr, vec![&notify]);
+    let evt = Method::new("_EVT".into(), 1, true, vec![&rd, &mask, &if_pwr]);
+    let ged = Device::new(
+        "GED0".into(),
+        vec![&ged_hid, &ged_uid, &ged_crs, &ged_reg, &ged_field, &evt],
+    );
+    let pwrb_hid_v = EISAName::new("PNP0C0C");
+    let pwrb_hid = Name::new("_HID".into(), &pwrb_hid_v);
+    let pwrb_uid = Name::new("_UID".into(), &0u8);
+    let pwrb = Device::new("PWRB".into(), vec![&pwrb_hid, &pwrb_uid]);
+
+    let sb = Scope::new("\\_SB_".into(), vec![&com0, &pci0, &ged, &pwrb]);
     let mut body = Vec::new();
     sb.to_aml_bytes(&mut body);
     let mut t = Table::new(b"DSDT", 2);
@@ -823,6 +874,11 @@ mod tests {
         assert_eq!(fadt[8], 6, "révision 6");
         let flags = u32::from_le_bytes(fadt[112..116].try_into().unwrap());
         assert_ne!(flags & 1 << 20, 0, "HW_REDUCED_ACPI");
+        assert_eq!(
+            flags & 0x30,
+            0x30,
+            "boutons d'alimentation/veille par méthode de contrôle"
+        );
         assert_eq!(fadt[129] & 3, 3, "PSCI + HVC");
         let dsdt = table_at(
             &tables,
@@ -969,6 +1025,9 @@ mod tests {
         let has = |needle: &[u8]| d.windows(needle.len()).any(|w| w == needle);
         assert!(has(b"ARMH0011"), "UART");
         assert!(has(b"PCI0"));
+        assert!(has(b"ACPI0013"), "GED");
+        assert!(has(b"GED0") && has(b"PWRB") && has(b"_EVT") && has(b"ESEL"));
+        assert!(has(&[0x0c, 0x41, 0xd0, 0x0c, 0x0c]), "PNP0C0C");
         assert!(has(b"_PRT"));
         assert!(has(b"_OSC"));
         assert!(has(b"_DSM"));

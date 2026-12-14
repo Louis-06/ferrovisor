@@ -22,6 +22,8 @@ vm-fdt = "0.3"
 acpi_tables = "0.2"
 # Encodage PNG de la capture du framebuffer ramfb (MIT OR Apache-2.0).
 png = "0.18"
+serde_json.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+fv-display.workspace = true

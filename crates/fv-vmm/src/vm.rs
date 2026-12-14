@@ -8,13 +8,18 @@ use std::time::Instant;
 
 use crate::acpi::{self, AcpiParams};
 use crate::bus::{Bus, IrqLine, MmioDevice};
+use crate::console::Console as DisplayConsole;
+use crate::ctl::Control;
 use crate::dev::fwcfg::{FwCfg, FW_CFG_NB_CPUS, FW_CFG_RAM_SIZE};
+use crate::dev::ged::{Ged, GedHandle};
 use crate::dev::nvme::{Namespace, Nvme};
 use crate::dev::pflash::Pflash;
 use crate::dev::pl011::Pl011;
 use crate::dev::pl031::{host_clock, Pl031};
 use crate::dev::ramfb::{Ramfb, RAMFB_CFG_SIZE};
 use crate::dev::virtio_blk::VirtioBlk;
+use crate::dev::virtio_gpu::new_gpu;
+use crate::dev::virtio_input::{new_input, InputKind, LedSink};
 use crate::esr::{self, DataAbort};
 use crate::fdt::{self, DtSpec};
 use crate::hvf::{self, ExitReason, HvVm, Vcpu};
@@ -24,6 +29,7 @@ use crate::msi::MsiSink;
 use crate::pci::{EcamWindow, MmioWindow, PciHost};
 use crate::psci::{self, Action, PsciHost};
 use crate::serial::Console;
+use crate::vmconsole::{Inputs, VmConsole};
 
 /// Paramètres d'une machine.
 #[derive(Clone)]
@@ -42,8 +48,21 @@ pub struct VmSpec {
     pub nvme: Vec<NvmeSpec>,
     /// Fournit les tables ACPI par fw_cfg (sinon le firmware n'expose que le device tree).
     pub acpi: bool,
+    /// Carte graphique : framebuffer ramfb (firmware, installation) ou virtio-gpu 2D.
+    pub gpu: GpuSpec,
+    /// Clavier et tablette virtio-input (entrées de l'invité).
+    pub input: bool,
     /// Trace des sorties inattendues vers stderr.
     pub trace: bool,
+}
+
+/// Carte graphique de la machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GpuSpec {
+    /// Framebuffer simple décrit au firmware par fw_cfg : taille fixe, pas de pilote Windows.
+    Ramfb,
+    /// virtio-gpu 2D (pilote `viogpudo` de Windows) : taille de démarrage annoncée, puis libre.
+    Virtio { width: u32, height: u32 },
 }
 
 /// Un contrôleur NVMe et son support.
@@ -121,7 +140,7 @@ struct Shared {
     trace: bool,
     trace_mmio: bool,
     started: Instant,
-    ramfb: Arc<Ramfb>,
+    console: Arc<VmConsole>,
 }
 
 impl Shared {
@@ -173,9 +192,28 @@ impl StopHandle {
         self.0.request(VmExit::Off);
     }
 
-    /// Écrit l'écran courant (framebuffer ramfb) en PNG.
+    /// Écrit l'écran courant (ramfb ou virtio-gpu) en PNG.
     pub fn screenshot(&self, path: &std::path::Path) -> Result<(), String> {
-        self.0.ramfb.save_png(path)
+        let mut frame = None;
+        DisplayConsole::with_frame(self.0.console.as_ref(), &mut |f| {
+            frame = Some(crate::dev::ramfb::Frame {
+                width: f.width,
+                height: f.height,
+                rgb: crate::console::bgrx_to_rgb(&f),
+            });
+        });
+        let frame = frame.ok_or_else(|| "aucun écran actif".to_string())?;
+        crate::dev::ramfb::write_png(path, &frame)
+    }
+
+    /// Console de la machine (image, entrées) pour le serveur VNC et le contrôle.
+    pub fn console(&self) -> Arc<dyn DisplayConsole> {
+        self.0.console.clone()
+    }
+
+    /// Redémarre la machine (la VM est recréée par le programme principal).
+    pub fn reset(&self) {
+        self.0.request(VmExit::Reset);
     }
 
     /// Écrit dans `dir` les tables ACPI installées par le firmware (diagnostic) ; renvoie les
@@ -197,6 +235,70 @@ impl StopHandle {
         self.0.sample.store(true, Ordering::SeqCst);
         let ids = self.0.hv_ids.lock().unwrap().clone();
         hvf::vcpus_exit(&ids);
+    }
+}
+
+impl Control for StopHandle {
+    fn powerdown(&self) -> Result<(), String> {
+        self.0.console.ged.power_button();
+        Ok(())
+    }
+    fn reset(&self) {
+        StopHandle::reset(self);
+    }
+    fn quit(&self) {
+        self.power_off();
+    }
+    fn running(&self) -> bool {
+        !self.0.stop.load(Ordering::SeqCst)
+    }
+}
+
+/// Contrôle permanent de la machine courante (la VM est recréée à chaque redémarrage).
+#[derive(Default)]
+pub struct ControlHub {
+    cur: Mutex<Option<StopHandle>>,
+    quit: AtomicBool,
+}
+
+impl ControlHub {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+    pub fn attach(&self, h: StopHandle) {
+        *self.cur.lock().unwrap() = Some(h);
+    }
+    pub fn detach(&self) {
+        *self.cur.lock().unwrap() = None;
+    }
+    /// Un client a demandé `quit` : le programme principal ne doit pas relancer la machine.
+    pub fn quit_requested(&self) -> bool {
+        self.quit.load(Ordering::SeqCst)
+    }
+    fn get(&self) -> Option<StopHandle> {
+        self.cur.lock().unwrap().clone()
+    }
+}
+
+impl Control for ControlHub {
+    fn powerdown(&self) -> Result<(), String> {
+        self.get()
+            .ok_or_else(|| "la machine n'est pas en marche".to_string())?
+            .powerdown()
+    }
+    fn reset(&self) {
+        if let Some(h) = self.get() {
+            h.reset();
+        }
+    }
+    fn quit(&self) {
+        self.quit.store(true, Ordering::SeqCst);
+        if let Some(h) = self.get() {
+            h.power_off();
+        }
+    }
+    fn running(&self) -> bool {
+        self.get().is_some_and(|h| Control::running(&h))
     }
 }
 
@@ -364,10 +466,21 @@ impl Vm {
             fw.add_file(acpi::FILE_TABLES, blobs.tables);
             fw.add_file(acpi::FILE_LOADER, blobs.loader);
         }
-        // Framebuffer ramfb : le firmware y écrit la description de l'écran.
+        // Framebuffer ramfb : le firmware y écrit la description de l'écran (seulement sans GPU
+        // virtio : avec les deux, Windows verrait deux cartes graphiques).
         let ramfb = Ramfb::new(mem.clone());
-        fw.add_writable_file("etc/ramfb", vec![0; RAMFB_CFG_SIZE], ramfb.writer());
+        if spec.gpu == GpuSpec::Ramfb || std::env::var_os("FV_VMM_RAMFB_ALSO").is_some() {
+            fw.add_writable_file("etc/ramfb", vec![0; RAMFB_CFG_SIZE], ramfb.writer());
+        }
         bus.add("fw-cfg", FWCFG_BASE, 0x1000, Arc::new(Mutex::new(fw)));
+
+        // Événements ACPI (bouton d'alimentation) : GED lu par la méthode `_EVT` du DSDT.
+        let ged = Arc::new(Mutex::new(Ged::new(Arc::new(SpiLine(SPI_GED)))));
+        bus.add("ged", GED_BASE, GED_SIZE, ged.clone());
+        let mut gpu = None;
+        let mut inputs = Inputs::default();
+        let leds = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let leds_known = Arc::new(AtomicBool::new(false));
 
         // PCI : pont hôte, ECAM et fenêtres MMIO (toujours présents : l'ACPI et le firmware les
         // attendent) ; disques virtio-blk et NVMe si demandés. Chaque périphérique reçoit
@@ -404,6 +517,34 @@ impl Vm {
                     &format!("FVNVME{:04}", i + 1),
                 );
                 h.add_device(Box::new(dev));
+            }
+            // virtio-gpu 2D, clavier et tablette virtio-input.
+            if let GpuSpec::Virtio { width, height } = spec.gpu {
+                let mut h = host.lock().unwrap();
+                let irq = Arc::new(SpiLine(SPI_PCI_INTX + (h.next_slot() % 4) as u32));
+                let (dev, handle) = new_gpu(mem.clone(), irq, width, height);
+                h.add_device(Box::new(dev));
+                gpu = Some(handle);
+            }
+            if spec.input {
+                let mut h = host.lock().unwrap();
+                let on_leds: LedSink = {
+                    let (bits, known) = (leds.clone(), leds_known.clone());
+                    Arc::new(move |b| {
+                        bits.store(b, Ordering::Release);
+                        known.store(true, Ordering::Release);
+                    })
+                };
+                let irq = Arc::new(SpiLine(SPI_PCI_INTX + (h.next_slot() % 4) as u32));
+                let (dev, kbd) = new_input(InputKind::Keyboard, mem.clone(), irq, Some(on_leds));
+                h.add_device(Box::new(dev));
+                let irq = Arc::new(SpiLine(SPI_PCI_INTX + (h.next_slot() % 4) as u32));
+                let (dev, tab) = new_input(InputKind::Tablet, mem.clone(), irq, None);
+                h.add_device(Box::new(dev));
+                inputs = Inputs {
+                    keyboard: Some(kbd),
+                    tablet: Some(tab),
+                };
             }
             bus.add(
                 "pci-ecam",
@@ -467,7 +608,14 @@ impl Vm {
             trace: spec.trace,
             trace_mmio: std::env::var_os("FV_VMM_TRACE_MMIO").is_some(),
             started: Instant::now(),
-            ramfb,
+            console: Arc::new(VmConsole::new(
+                ramfb,
+                gpu,
+                inputs,
+                GedHandle(ged),
+                leds,
+                leds_known,
+            )),
         });
         Ok(Self {
             shared,

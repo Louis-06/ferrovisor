@@ -25,6 +25,9 @@ pub const UART_SIZE: u64 = 0x1000;
 pub const RTC_BASE: u64 = 0x0901_0000;
 pub const RTC_SIZE: u64 = 0x1000;
 pub const FWCFG_BASE: u64 = 0x0902_0000;
+/// Périphérique d'événements ACPI générique (GED, `ACPI0013`) : bouton d'alimentation virtuel.
+pub const GED_BASE: u64 = 0x0903_0000;
+pub const GED_SIZE: u64 = 0x1000;
 
 /// Fenêtre PCI 32 bits (BAR en dessous de la RAM) et ports d'E/S.
 pub const PCI_MMIO32_BASE: u64 = 0x1000_0000;
@@ -44,6 +47,8 @@ pub const IPA_BITS: u32 = 40;
 /// Numéros SPI (relatifs : intid = 32 + n).
 pub const SPI_UART: u32 = 1;
 pub const SPI_RTC: u32 = 2;
+/// Événements ACPI (GED), niveau haut tant qu'un événement attend d'être lu.
+pub const SPI_GED: u32 = 7;
 /// INTx PCI A..D.
 pub const SPI_PCI_INTX: u32 = 3;
 
@@ -69,7 +74,7 @@ mod tests {
     #[test]
     fn plages_disjointes() {
         // (nom, base, taille) des régions fixes ; le PCI 32 bits finit avant le PIO.
-        let regs: [(&str, u64, u64); 12] = [
+        let regs: [(&str, u64, u64); 13] = [
             ("code", FLASH_CODE_BASE, FLASH_SIZE),
             ("vars", FLASH_VARS_BASE, FLASH_SIZE),
             ("gicd", GICD_BASE, GICD_SIZE),
@@ -77,6 +82,7 @@ mod tests {
             ("uart", UART_BASE, UART_SIZE),
             ("rtc", RTC_BASE, RTC_SIZE),
             ("fwcfg", FWCFG_BASE, 0x1000),
+            ("ged", GED_BASE, GED_SIZE),
             ("gicr", GICR_BASE, 0x200_0000),
             ("pci32", PCI_MMIO32_BASE, PCI_MMIO32_SIZE),
             ("pio", PCI_PIO_BASE, PCI_PIO_SIZE),

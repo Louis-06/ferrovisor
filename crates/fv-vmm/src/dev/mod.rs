@@ -1,9 +1,13 @@
 //! Périphériques émulés.
 
 pub mod fwcfg;
+pub mod ged;
 pub mod nvme;
 pub mod pflash;
 pub mod pl011;
 pub mod pl031;
 pub mod ramfb;
+pub mod virtio;
 pub mod virtio_blk;
+pub mod virtio_gpu;
+pub mod virtio_input;

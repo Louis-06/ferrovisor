@@ -1,0 +1,847 @@
+//! Transport virtio sur PCI « moderne » (virtio 1.x, BAR4 64 bits) à files multiples, avec
+//! anneaux « split ». Les périphériques (clavier, tablette, GPU) n'implémentent que
+//! [`VirtioBackend`] : le transport gère la négociation, les files, l'ISR et l'interruption INTx
+//! (niveau, acquittée par la lecture de l'ISR).
+//!
+//! Le cœur ([`VirtioCore`]) est partagé (`Arc<Mutex<…>>`) entre le bus PCI (accès de l'invité) et
+//! des poignées extérieures (entrées VNC, demande de redimensionnement). Ordre des verrous : le
+//! pont PCI d'abord, le cœur ensuite ; les poignées ne prennent que le cœur.
+
+use std::sync::atomic::{fence, Ordering};
+use std::sync::{Arc, Mutex};
+
+use crate::bus::IrqLine;
+use crate::mem::GuestMemory;
+use crate::pci::{ConfigSpace, PciDevice};
+
+const VIRTIO_VENDOR: u16 = 0x1af4;
+const BAR: usize = 4;
+const BAR_SIZE: u64 = 0x4000;
+
+const COMMON_OFF: u64 = 0x0000;
+const COMMON_LEN: u64 = 0x38;
+const NOTIFY_OFF: u64 = 0x1000;
+const NOTIFY_LEN: u64 = 0x1000;
+/// Multiplicateur de notification : l'adresse de la file `q` est `NOTIFY_OFF + 4 q`.
+const NOTIFY_MULT: u64 = 4;
+const ISR_OFF: u64 = 0x2000;
+const ISR_LEN: u64 = 0x1000;
+const DEVICE_OFF: u64 = 0x3000;
+const DEVICE_LEN: u64 = 0x1000;
+
+pub const F_VERSION_1: u64 = 1 << 32;
+
+const STATUS_DRIVER_OK: u8 = 4;
+const STATUS_FEATURES_OK: u8 = 8;
+
+pub const QUEUE_MAX: u16 = 256;
+
+pub const DESC_F_NEXT: u16 = 1;
+pub const DESC_F_WRITE: u16 = 2;
+
+/// Plafond des données d'une chaîne lue d'un coup (garde-fou).
+const MAX_CHAIN_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Default, Clone)]
+pub struct Queue {
+    pub size: u16,
+    pub ready: bool,
+    pub desc: u64,
+    pub avail: u64,
+    pub used: u64,
+    pub last_avail: u16,
+}
+
+impl Queue {
+    fn fresh() -> Self {
+        Self {
+            size: QUEUE_MAX,
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Desc {
+    pub addr: u64,
+    pub len: u32,
+    pub flags: u16,
+    pub next: u16,
+}
+
+/// Chaîne de descripteurs tirée d'une file.
+#[derive(Clone, Debug)]
+pub struct Chain {
+    pub head: u16,
+    pub descs: Vec<Desc>,
+}
+
+impl Chain {
+    pub fn readable(&self) -> impl Iterator<Item = &Desc> {
+        self.descs.iter().filter(|d| d.flags & DESC_F_WRITE == 0)
+    }
+    pub fn writable(&self) -> impl Iterator<Item = &Desc> {
+        self.descs.iter().filter(|d| d.flags & DESC_F_WRITE != 0)
+    }
+    pub fn writable_len(&self) -> usize {
+        self.writable().map(|d| d.len as usize).sum()
+    }
+}
+
+/// Accès d'un périphérique aux files et à la mémoire de l'invité pendant un traitement.
+pub struct Io<'a> {
+    pub mem: &'a GuestMemory,
+    queues: &'a mut [Queue],
+    driver_ok: bool,
+    used_any: bool,
+    config_changed: bool,
+}
+
+impl Io<'_> {
+    /// Retire la prochaine chaîne disponible de la file `q`.
+    pub fn pop(&mut self, q: usize) -> Option<Chain> {
+        if !self.driver_ok {
+            return None;
+        }
+        let queue = self.queues.get_mut(q)?;
+        if !queue.ready {
+            return None;
+        }
+        let avail_idx = self.mem.read_u16(queue.avail + 2)?;
+        if queue.last_avail == avail_idx {
+            return None;
+        }
+        // Les entrées de l'anneau ne se lisent qu'après l'index (le pilote les écrit avant).
+        fence(Ordering::Acquire);
+        let size = queue.size.max(1);
+        let slot = u64::from(queue.last_avail % size);
+        let head = self.mem.read_u16(queue.avail + 4 + 2 * slot)?;
+        queue.last_avail = queue.last_avail.wrapping_add(1);
+        let mut descs = Vec::new();
+        let mut idx = head;
+        for _ in 0..size {
+            let a = queue.desc + u64::from(idx) * 16;
+            let (Some(addr), Some(len), Some(flags), Some(next)) = (
+                self.mem.read_u64(a),
+                self.mem.read_u32(a + 8),
+                self.mem.read_u16(a + 12),
+                self.mem.read_u16(a + 14),
+            ) else {
+                break;
+            };
+            descs.push(Desc {
+                addr,
+                len,
+                flags,
+                next,
+            });
+            if flags & DESC_F_NEXT == 0 {
+                break;
+            }
+            idx = next;
+        }
+        Some(Chain { head, descs })
+    }
+
+    /// Rend la chaîne à l'invité : `written` octets écrits dans ses descripteurs inscriptibles.
+    pub fn complete(&mut self, q: usize, chain: &Chain, written: u32) {
+        let Some(queue) = self.queues.get_mut(q) else {
+            return;
+        };
+        let size = queue.size.max(1);
+        let Some(used_idx) = self.mem.read_u16(queue.used + 2) else {
+            return;
+        };
+        let e = queue.used + 4 + 8 * u64::from(used_idx % size);
+        self.mem.write_u32(e, u32::from(chain.head));
+        self.mem.write_u32(e + 4, written);
+        fence(Ordering::Release);
+        self.mem.write_u16(queue.used + 2, used_idx.wrapping_add(1));
+        self.used_any = true;
+    }
+
+    /// Données des descripteurs en lecture, mises bout à bout.
+    pub fn read_chain(&self, chain: &Chain) -> Vec<u8> {
+        let total: usize = chain.readable().map(|d| d.len as usize).sum();
+        let mut out = vec![0u8; total.min(MAX_CHAIN_BYTES)];
+        let mut at = 0;
+        for d in chain.readable() {
+            let n = (d.len as usize).min(out.len() - at);
+            if n == 0 {
+                break;
+            }
+            if !self.mem.read(d.addr, &mut out[at..at + n]) {
+                out.truncate(at);
+                break;
+            }
+            at += n;
+        }
+        out
+    }
+
+    /// Écrit `data` dans les descripteurs inscriptibles ; renvoie le nombre d'octets écrits.
+    pub fn write_chain(&self, chain: &Chain, data: &[u8]) -> usize {
+        let mut at = 0;
+        for d in chain.writable() {
+            if at >= data.len() {
+                break;
+            }
+            let n = (d.len as usize).min(data.len() - at);
+            if !self.mem.write(d.addr, &data[at..at + n]) {
+                break;
+            }
+            at += n;
+        }
+        at
+    }
+
+    /// Signale à l'invité un changement de configuration du périphérique.
+    pub fn config_changed(&mut self) {
+        self.config_changed = true;
+    }
+}
+
+/// Logique propre à un type de périphérique virtio.
+pub trait VirtioBackend: Send {
+    /// Fonctions du périphérique (sans `VERSION_1`, ajouté par le transport).
+    fn features(&self) -> u64;
+    fn num_queues(&self) -> usize;
+    /// Lecture de la configuration du périphérique à `off` (`size` = 1, 2, 4 ou 8 octets).
+    fn config_read(&self, off: u64, size: usize) -> u64;
+    fn config_write(&mut self, _off: u64, _size: usize, _value: u64) {}
+    /// L'invité a notifié la file `q`.
+    fn notify(&mut self, io: &mut Io, q: usize);
+    /// Événement extérieur (poignée) : le périphérique peut avoir du travail à pousser.
+    fn poll(&mut self, _io: &mut Io) {}
+    /// Réinitialisation demandée par l'invité (état 0).
+    fn reset(&mut self) {}
+}
+
+/// Registres communs et files d'un périphérique virtio.
+/// Traces des interruptions et de la réinitialisation (`FV_VMM_TRACE_IRQ`), lues une seule fois.
+fn trace_irq() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var_os("FV_VMM_TRACE_IRQ").is_some())
+}
+
+/// Traces des changements d'état (`FV_VMM_TRACE_VIRTIO`), lues une seule fois.
+fn trace_virtio() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var_os("FV_VMM_TRACE_VIRTIO").is_some())
+}
+
+pub struct VirtioCore {
+    mem: Arc<GuestMemory>,
+    irq: Arc<dyn IrqLine>,
+    backend: Box<dyn VirtioBackend>,
+    queues: Vec<Queue>,
+    device_status: u8,
+    feature_sel: u32,
+    driver_feature_sel: u32,
+    driver_features: u64,
+    queue_sel: u16,
+    msix_config: u16,
+    isr: u8,
+    config_generation: u8,
+}
+
+impl VirtioCore {
+    pub fn new(
+        mem: Arc<GuestMemory>,
+        irq: Arc<dyn IrqLine>,
+        backend: Box<dyn VirtioBackend>,
+    ) -> Self {
+        let n = backend.num_queues();
+        Self {
+            mem,
+            irq,
+            backend,
+            queues: (0..n).map(|_| Queue::fresh()).collect(),
+            device_status: 0,
+            feature_sel: 0,
+            driver_feature_sel: 0,
+            driver_features: 0,
+            queue_sel: 0,
+            msix_config: 0xffff,
+            isr: 0,
+            config_generation: 0,
+        }
+    }
+
+    fn device_features(&self) -> u64 {
+        F_VERSION_1 | self.backend.features()
+    }
+
+    fn reset(&mut self) {
+        self.device_status = 0;
+        self.driver_features = 0;
+        self.feature_sel = 0;
+        self.driver_feature_sel = 0;
+        self.queue_sel = 0;
+        for q in &mut self.queues {
+            *q = Queue::fresh();
+        }
+        self.isr = 0;
+        self.irq.set_level(false);
+        self.backend.reset();
+    }
+
+    fn with_io(&mut self, f: impl FnOnce(&mut dyn VirtioBackend, &mut Io)) {
+        let Self {
+            mem,
+            backend,
+            queues,
+            device_status,
+            ..
+        } = self;
+        let mut io = Io {
+            mem,
+            queues,
+            driver_ok: *device_status & STATUS_DRIVER_OK != 0,
+            used_any: false,
+            config_changed: false,
+        };
+        f(backend.as_mut(), &mut io);
+        let (used, cfg) = (io.used_any, io.config_changed);
+        if used {
+            self.isr |= 1;
+        }
+        if cfg {
+            self.isr |= 2;
+            self.config_generation = self.config_generation.wrapping_add(1);
+        }
+        if used || cfg {
+            if trace_irq() {
+                eprintln!("[fv-vmm] virtio : IRQ levée (isr {:#x})", self.isr);
+            }
+            self.irq.set_level(true);
+        }
+    }
+
+    /// L'invité a écrit dans le registre de notification de la file `q`.
+    pub fn notify_queue(&mut self, q: usize) {
+        self.with_io(|b, io| b.notify(io, q));
+    }
+
+    /// Réveille le périphérique après un événement extérieur (entrée, redimensionnement…).
+    pub fn poll(&mut self) {
+        if self.device_status & STATUS_DRIVER_OK != 0 {
+            self.with_io(|b, io| b.poll(io));
+        }
+    }
+
+    /// Lève l'interruption de changement de configuration.
+    pub fn config_changed(&mut self) {
+        self.with_io(|_, io| io.config_changed());
+    }
+
+    fn queue(&self) -> Option<&Queue> {
+        self.queues.get(usize::from(self.queue_sel))
+    }
+
+    fn common_read(&mut self, off: u64, size: usize) -> u64 {
+        let q = self.queue();
+        let dword = |o: u64| -> u32 {
+            match o {
+                0x00 => self.feature_sel,
+                0x04 => {
+                    let f = self.device_features();
+                    match self.feature_sel {
+                        0 => f as u32,
+                        1 => (f >> 32) as u32,
+                        _ => 0,
+                    }
+                }
+                0x08 => self.driver_feature_sel,
+                0x0c => match self.driver_feature_sel {
+                    0 => self.driver_features as u32,
+                    1 => (self.driver_features >> 32) as u32,
+                    _ => 0,
+                },
+                0x10 => u32::from(self.msix_config) | (self.queues.len() as u32) << 16,
+                0x14 => {
+                    u32::from(self.device_status)
+                        | u32::from(self.config_generation) << 8
+                        | u32::from(self.queue_sel) << 16
+                }
+                0x18 => q.map_or(0, |q| u32::from(q.size)) | 0xffff << 16,
+                0x1c => q.map_or(0, |q| u32::from(q.ready)) | u32::from(self.queue_sel) << 16,
+                0x20 => q.map_or(0, |q| q.desc as u32),
+                0x24 => q.map_or(0, |q| (q.desc >> 32) as u32),
+                0x28 => q.map_or(0, |q| q.avail as u32),
+                0x2c => q.map_or(0, |q| (q.avail >> 32) as u32),
+                0x30 => q.map_or(0, |q| q.used as u32),
+                0x34 => q.map_or(0, |q| (q.used >> 32) as u32),
+                _ => 0,
+            }
+        };
+        let base = off & !3;
+        let shifted = u64::from(dword(base)) >> (8 * (off & 3));
+        match size {
+            1 => shifted & 0xff,
+            2 => shifted & 0xffff,
+            4 => shifted & 0xffff_ffff,
+            _ => u64::from(dword(base)) | u64::from(dword(base + 4)) << 32,
+        }
+    }
+
+    fn common_write(&mut self, off: u64, size: usize, val: u64) {
+        let v32 = val as u32;
+        let sel = usize::from(self.queue_sel);
+        match (off, size) {
+            (0x00, _) => self.feature_sel = v32,
+            (0x08, _) => self.driver_feature_sel = v32,
+            (0x0c, _) => match self.driver_feature_sel {
+                0 => self.driver_features = self.driver_features & !0xffff_ffff | u64::from(v32),
+                1 => {
+                    self.driver_features =
+                        self.driver_features & 0xffff_ffff | u64::from(v32) << 32;
+                }
+                _ => {}
+            },
+            (0x10, 2 | 4) => self.msix_config = val as u16,
+            (0x14, 1) => self.write_status(val as u8),
+            (0x16, 2) => self.queue_sel = val as u16,
+            (0x18, 2) => {
+                if let Some(q) = self.queues.get_mut(sel) {
+                    let s = val as u16;
+                    if !q.ready && s.is_power_of_two() && s <= QUEUE_MAX {
+                        q.size = s;
+                    }
+                }
+            }
+            (0x1c, 2) => {
+                if let Some(q) = self.queues.get_mut(sel) {
+                    q.ready = val & 1 != 0;
+                    if q.ready {
+                        q.last_avail = 0;
+                    }
+                }
+            }
+            (0x20..=0x34, 4 | 8) => {
+                let Some(q) = self.queues.get_mut(sel) else {
+                    return;
+                };
+                let field = match off & !7 {
+                    0x20 => &mut q.desc,
+                    0x28 => &mut q.avail,
+                    _ => &mut q.used,
+                };
+                match (off & 7, size) {
+                    (0, 8) => *field = val,
+                    (0, _) => *field = *field & !0xffff_ffff | u64::from(v32),
+                    (4, _) => *field = *field & 0xffff_ffff | u64::from(v32) << 32,
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn write_status(&mut self, v: u8) {
+        if v == 0 {
+            if trace_irq() {
+                eprintln!(
+                    "[fv-vmm] virtio : réinitialisation par le pilote (fonctions {:#x})",
+                    self.device_features()
+                );
+            }
+            self.reset();
+            return;
+        }
+        let mut s = v;
+        if s & STATUS_FEATURES_OK != 0 {
+            let ok = self.driver_features & F_VERSION_1 != 0
+                && self.driver_features & !self.device_features() == 0;
+            if !ok {
+                s &= !STATUS_FEATURES_OK;
+            }
+        }
+        if trace_virtio() {
+            eprintln!(
+                "[fv-vmm] virtio : état {s:#x} (pilote {v:#x}) fonctions {:#x} files {}",
+                self.device_features(),
+                self.queues.len()
+            );
+        }
+        self.device_status = s;
+    }
+
+    fn bar_read(&mut self, off: u64, size: usize) -> u64 {
+        match off {
+            o if o < COMMON_OFF + COMMON_LEN => self.common_read(o - COMMON_OFF, size),
+            o if (ISR_OFF..ISR_OFF + ISR_LEN).contains(&o) => {
+                let v = self.isr;
+                self.isr = 0;
+                if trace_irq() {
+                    eprintln!("[fv-vmm] virtio : ISR lu {v:#x}, IRQ abaissée");
+                }
+                self.irq.set_level(false);
+                u64::from(v)
+            }
+            o if (DEVICE_OFF..DEVICE_OFF + DEVICE_LEN).contains(&o) => {
+                self.backend.config_read(o - DEVICE_OFF, size)
+            }
+            _ => 0,
+        }
+    }
+
+    fn bar_write(&mut self, off: u64, size: usize, value: u64) {
+        match off {
+            o if o < COMMON_OFF + COMMON_LEN => self.common_write(o - COMMON_OFF, size, value),
+            o if (NOTIFY_OFF..NOTIFY_OFF + NOTIFY_LEN).contains(&o) => {
+                let q = ((o - NOTIFY_OFF) / NOTIFY_MULT) as usize;
+                self.notify_queue(q);
+            }
+            o if (DEVICE_OFF..DEVICE_OFF + DEVICE_LEN).contains(&o) => {
+                self.backend.config_write(o - DEVICE_OFF, size, value);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Poignée partagée vers le cœur d'un périphérique.
+#[derive(Clone)]
+pub struct VirtioHandle(pub Arc<Mutex<VirtioCore>>);
+
+impl VirtioHandle {
+    pub fn poll(&self) {
+        self.0.lock().unwrap().poll();
+    }
+    pub fn config_changed(&self) {
+        self.0.lock().unwrap().config_changed();
+    }
+}
+
+fn vendor_cap(cfg_type: u8, offset: u64, len: u64, extra: Option<u32>) -> Vec<u8> {
+    let mut v = vec![
+        0x09,
+        0,
+        if extra.is_some() { 20 } else { 16 },
+        cfg_type,
+        BAR as u8,
+        0,
+        0,
+        0,
+    ];
+    v.extend_from_slice(&(offset as u32).to_le_bytes());
+    v.extend_from_slice(&(len as u32).to_le_bytes());
+    if let Some(e) = extra {
+        v.extend_from_slice(&e.to_le_bytes());
+    }
+    v
+}
+
+/// Périphérique PCI virtio : espace de configuration + cœur partagé.
+pub struct VirtioPci {
+    cfg: ConfigSpace,
+    core: Arc<Mutex<VirtioCore>>,
+}
+
+impl VirtioPci {
+    /// `device_type` : type virtio (1 réseau, 2 bloc, 16 GPU, 18 entrée) ; `class` : classe PCI.
+    pub fn new(device_type: u16, class: u32, core: VirtioCore) -> (Self, VirtioHandle) {
+        let device_id = 0x1040 + device_type;
+        // Sous-système 1af4:1100 comme QEMU : les INF de virtio-win l'exigent (SUBSYS_11001AF4).
+        let mut cfg = ConfigSpace::new(VIRTIO_VENDOR, device_id, class, 1, (0x1af4, 0x1100));
+        cfg.add_mem_bar(BAR, BAR_SIZE, true, true);
+        cfg.add_capability(&vendor_cap(1, COMMON_OFF, COMMON_LEN, None));
+        cfg.add_capability(&vendor_cap(
+            2,
+            NOTIFY_OFF,
+            NOTIFY_LEN,
+            Some(NOTIFY_MULT as u32),
+        ));
+        cfg.add_capability(&vendor_cap(3, ISR_OFF, ISR_LEN, None));
+        cfg.add_capability(&vendor_cap(4, DEVICE_OFF, DEVICE_LEN, None));
+        let core = Arc::new(Mutex::new(core));
+        (
+            Self {
+                cfg,
+                core: core.clone(),
+            },
+            VirtioHandle(core),
+        )
+    }
+}
+
+impl PciDevice for VirtioPci {
+    fn config(&self) -> &ConfigSpace {
+        &self.cfg
+    }
+    fn config_mut(&mut self) -> &mut ConfigSpace {
+        &mut self.cfg
+    }
+    fn bar_read(&mut self, bar: usize, offset: u64, size: usize) -> u64 {
+        if bar != BAR {
+            return 0;
+        }
+        self.core.lock().unwrap().bar_read(offset, size)
+    }
+    fn bar_write(&mut self, bar: usize, offset: u64, size: usize, value: u64) {
+        if bar == BAR {
+            self.core.lock().unwrap().bar_write(offset, size, value);
+        }
+    }
+}
+
+#[cfg(test)]
+pub mod testutil {
+    //! Pilote virtio minimal pour les tests : négocie, configure les files, poste des tampons.
+
+    use super::*;
+    use crate::bus::TestIrq;
+
+    pub const RAM: u64 = 0x4000_0000;
+
+    pub struct Rig {
+        pub mem: Arc<GuestMemory>,
+        pub irq: Arc<TestIrq>,
+        pub core: Arc<Mutex<VirtioCore>>,
+        /// Prochain indice « disponible » écrit par file.
+        pub avail_idx: Vec<u16>,
+        pub used_seen: Vec<u16>,
+    }
+
+    pub fn q_desc(q: usize) -> u64 {
+        RAM + 0x10000 * q as u64
+    }
+    pub fn q_avail(q: usize) -> u64 {
+        q_desc(q) + 0x2000
+    }
+    pub fn q_used(q: usize) -> u64 {
+        q_desc(q) + 0x3000
+    }
+    /// Zone de données de la file `q`.
+    pub fn q_data(q: usize) -> u64 {
+        q_desc(q) + 0x4000
+    }
+
+    impl Rig {
+        pub fn new(backend: Box<dyn VirtioBackend>) -> Self {
+            let mem = Arc::new(GuestMemory::new(RAM, 8 * 1024 * 1024).unwrap());
+            Self::with_memory(mem, Arc::new(TestIrq::default()), backend)
+        }
+
+        pub fn with_memory(
+            mem: Arc<GuestMemory>,
+            irq: Arc<TestIrq>,
+            backend: Box<dyn VirtioBackend>,
+        ) -> Self {
+            let nq = backend.num_queues();
+            let core = Arc::new(Mutex::new(VirtioCore::new(
+                mem.clone(),
+                irq.clone(),
+                backend,
+            )));
+            let mut rig = Self {
+                mem,
+                irq,
+                core,
+                avail_idx: vec![0; nq],
+                used_seen: vec![0; nq],
+            };
+            // Négociation : ACK | DRIVER, fonctions, FEATURES_OK, files, DRIVER_OK.
+            rig.write(0x14, 1, 1);
+            rig.write(0x14, 1, 3);
+            let f = rig.device_features();
+            rig.write(0x08, 4, 0);
+            rig.write(0x0c, 4, f & 0xffff_ffff);
+            rig.write(0x08, 4, 1);
+            rig.write(0x0c, 4, f >> 32);
+            rig.write(0x14, 1, 0xb);
+            assert_eq!(rig.read(0x14, 1) & 8, 8, "FEATURES_OK accepté");
+            for q in 0..nq {
+                rig.write(0x16, 2, q as u64);
+                rig.write(0x18, 2, 64);
+                rig.write(0x20, 8, q_desc(q));
+                rig.write(0x28, 8, q_avail(q));
+                rig.write(0x30, 8, q_used(q));
+                rig.write(0x1c, 2, 1);
+            }
+            rig.write(0x14, 1, 0xf);
+            rig
+        }
+
+        pub fn device_features(&mut self) -> u64 {
+            self.write(0x00, 4, 0);
+            let lo = self.read(0x04, 4);
+            self.write(0x00, 4, 1);
+            let hi = self.read(0x04, 4);
+            hi << 32 | lo
+        }
+
+        pub fn read(&self, off: u64, size: usize) -> u64 {
+            self.core.lock().unwrap().bar_read(COMMON_OFF + off, size)
+        }
+        pub fn write(&self, off: u64, size: usize, v: u64) {
+            self.core
+                .lock()
+                .unwrap()
+                .bar_write(COMMON_OFF + off, size, v);
+        }
+        pub fn dev_read(&self, off: u64, size: usize) -> u64 {
+            self.core.lock().unwrap().bar_read(DEVICE_OFF + off, size)
+        }
+        pub fn dev_write(&self, off: u64, size: usize, v: u64) {
+            self.core
+                .lock()
+                .unwrap()
+                .bar_write(DEVICE_OFF + off, size, v);
+        }
+        pub fn isr(&self) -> u64 {
+            self.core.lock().unwrap().bar_read(ISR_OFF, 1)
+        }
+
+        /// Poste une chaîne de descripteurs `(adresse, longueur, inscriptible)` ; renvoie la tête.
+        pub fn post(&mut self, q: usize, bufs: &[(u64, u32, bool)], first_desc: u16) -> u16 {
+            for (i, (addr, len, w)) in bufs.iter().enumerate() {
+                let d = q_desc(q) + 16 * u64::from(first_desc + i as u16);
+                self.mem.write(d, &addr.to_le_bytes());
+                self.mem.write_u32(d + 8, *len);
+                let mut flags = if *w { DESC_F_WRITE } else { 0 };
+                if i + 1 < bufs.len() {
+                    flags |= DESC_F_NEXT;
+                }
+                self.mem.write_u16(d + 12, flags);
+                self.mem.write_u16(d + 14, first_desc + i as u16 + 1);
+            }
+            let slot = u64::from(self.avail_idx[q] % 64);
+            self.mem.write_u16(q_avail(q) + 4 + 2 * slot, first_desc);
+            self.avail_idx[q] = self.avail_idx[q].wrapping_add(1);
+            self.mem.write_u16(q_avail(q) + 2, self.avail_idx[q]);
+            first_desc
+        }
+
+        pub fn kick(&self, q: usize) {
+            self.core
+                .lock()
+                .unwrap()
+                .bar_write(NOTIFY_OFF + NOTIFY_MULT * q as u64, 2, q as u64);
+        }
+
+        /// Éléments « utilisés » apparus depuis le dernier appel : `(tête, octets écrits)`.
+        pub fn take_used(&mut self, q: usize) -> Vec<(u16, u32)> {
+            let idx = self.mem.read_u16(q_used(q) + 2).unwrap();
+            let mut out = Vec::new();
+            while self.used_seen[q] != idx {
+                let e = q_used(q) + 4 + 8 * u64::from(self.used_seen[q] % 64);
+                out.push((
+                    self.mem.read_u32(e).unwrap() as u16,
+                    self.mem.read_u32(e + 4).unwrap(),
+                ));
+                self.used_seen[q] = self.used_seen[q].wrapping_add(1);
+            }
+            out
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testutil::*;
+    use super::*;
+
+    /// Périphérique d'essai : écho de la file 0 (copie le tampon lisible dans l'inscriptible).
+    struct Echo {
+        resets: u32,
+    }
+
+    impl VirtioBackend for Echo {
+        fn features(&self) -> u64 {
+            1 << 3
+        }
+        fn num_queues(&self) -> usize {
+            2
+        }
+        fn config_read(&self, off: u64, size: usize) -> u64 {
+            (0x1122_3344_5566_7788u64 >> (8 * off)) & (u64::MAX >> (64 - 8 * size as u32))
+        }
+        fn notify(&mut self, io: &mut Io, q: usize) {
+            while let Some(c) = io.pop(q) {
+                let data = io.read_chain(&c);
+                let n = io.write_chain(&c, &data);
+                io.complete(q, &c, n as u32);
+            }
+        }
+        fn reset(&mut self) {
+            self.resets += 1;
+        }
+    }
+
+    #[test]
+    fn negociation_files_et_echo() {
+        let mut r = Rig::new(Box::new(Echo { resets: 0 }));
+        assert_eq!(r.device_features(), F_VERSION_1 | 1 << 3);
+        assert_eq!(r.read(0x10, 4) >> 16, 2, "nombre de files");
+        r.write(0x16, 2, 1);
+        assert_eq!(r.read(0x18, 2), 64, "taille choisie par le pilote");
+        assert_eq!(r.read(0x1c, 2) & 1, 1);
+        r.write(0x16, 2, 5);
+        assert_eq!(r.read(0x1c, 2) & 1, 0, "file inexistante");
+        // Écho sur la file 1.
+        r.mem.write(q_data(1), b"salut");
+        r.post(
+            1,
+            &[(q_data(1), 5, false), (q_data(1) + 0x100, 16, true)],
+            0,
+        );
+        r.kick(1);
+        assert_eq!(r.take_used(1), vec![(0, 5)]);
+        let mut b = [0u8; 5];
+        r.mem.read(q_data(1) + 0x100, &mut b);
+        assert_eq!(&b, b"salut");
+        assert!(r.irq.level());
+        assert_eq!(r.isr(), 1, "ISR : file");
+        assert!(!r.irq.level(), "lecture de l'ISR = acquittement");
+        assert_eq!(r.isr(), 0);
+    }
+
+    #[test]
+    fn configuration_du_peripherique_et_champs_etroits() {
+        let r = Rig::new(Box::new(Echo { resets: 0 }));
+        assert_eq!(r.dev_read(0, 8), 0x1122_3344_5566_7788);
+        assert_eq!(r.dev_read(1, 1), 0x77);
+        assert_eq!(r.dev_read(4, 4), 0x1122_3344);
+        // Écriture d'adresses en deux moitiés de 32 bits.
+        r.write(0x16, 2, 0);
+        r.write(0x20, 4, 0x1234_0000);
+        r.write(0x24, 4, 0x1);
+        assert_eq!(r.read(0x20, 4), 0x1234_0000);
+        assert_eq!(r.read(0x24, 4), 1);
+    }
+
+    #[test]
+    fn fonctions_inconnues_refusees_et_reinitialisation() {
+        let mut r = Rig::new(Box::new(Echo { resets: 0 }));
+        r.write(0x14, 1, 0); // reset
+        assert_eq!(r.read(0x14, 1), 0);
+        r.write(0x14, 1, 3);
+        r.write(0x08, 4, 0);
+        r.write(0x0c, 4, 1 << 7); // fonction que le périphérique n'offre pas
+        r.write(0x08, 4, 1);
+        r.write(0x0c, 4, 1); // VERSION_1
+        r.write(0x14, 1, 0xb);
+        assert_eq!(r.read(0x14, 1) & 8, 0, "FEATURES_OK refusé");
+        // Sans DRIVER_OK, aucune chaîne n'est traitée.
+        r.write(0x16, 2, 0);
+        r.post(0, &[(q_data(0), 4, false)], 0);
+        r.kick(0);
+        assert!(r.take_used(0).is_empty());
+    }
+
+    #[test]
+    fn changement_de_configuration_leve_isr_bit_1() {
+        let r = Rig::new(Box::new(Echo { resets: 0 }));
+        let gen0 = r.read(0x14, 4) >> 8 & 0xff;
+        r.core.lock().unwrap().config_changed();
+        assert!(r.irq.level());
+        assert_eq!(r.isr(), 2);
+        assert_eq!(
+            r.read(0x14, 4) >> 8 & 0xff,
+            gen0 + 1,
+            "génération de config"
+        );
+    }
+}

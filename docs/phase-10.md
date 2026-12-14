@@ -102,10 +102,10 @@ L'espace d'adresses physiques de la VM est de 40 bits (maximum de la machine ; 3
 | ACPI (RSDP/XSDT/FADT/MADT/GTDT/DSDT/MCFG/SPCR/DBG2/PPTT) via fw_cfg table-loader ; IORT volontairement absente (pas d'ITS ni de SMMU) | Windows | 10c | **Fait** (installées par EDK2, validées par iasl ; non éprouvées avec Windows) |
 | MSI-X (cadre GICv2m + `hv_gic_send_msi`) + files multiples + thread d'E/S | performances | 10c | **Fait** pour NVMe ; virtio-blk reste en INTx synchrone ; `virtio-queue`/`vm-memory` non adoptées |
 | virtio-net sur **vmnet.framework** (mode partagé NAT ; l'entitlement `com.apple.vm.networking` est restreint : à tester en ad hoc, repli sur utilisateur « slirp » minimal ou vmnet en hôte uniquement) | réseau | 10d | À faire |
-| virtio-rng, virtio-console, virtio-input (clavier/souris/tablette), 16550 | confort | 10e | À faire |
+| virtio-input (clavier/tablette), virtio-gpu 2D, serveur VNC (RFB 3.8), contrôle QMP, bouton d'alimentation ACPI (GED) | usage depuis l'app | 10e | **Fait** (voir §10) ; virtio-rng, virtio-console, 16550 à faire |
 | TPM 2.0 : interface CRB MMIO vers un socket swtpm (comme aujourd'hui) | Windows 11 | 10f | À faire |
 | NVMe (Windows installe sans pilote virtio), ISO en NVMe lecture seule, framebuffer `ramfb` + export PNG | installation | 10g | **Fait** (stockage + écran) ; xHCI (clavier, souris) **à faire** |
-| virtio-gpu 2D puis 3D (pilote viogpu3d, Venus/virgl via ANGLE/Metal) et affichage direct dans l'app (surface partagée au lieu de VNC) | Windows 11 | 10h | À faire |
+| virtio-gpu 2D (fait en 10e) puis 3D (pilote viogpu3d, Venus/virgl via ANGLE/Metal) et affichage direct dans l'app (surface partagée au lieu de VNC) | Windows 11 | 10h | 2D fait ; 3D à faire |
 | virtio-vsock → agent invité (phase 2b) à la place de virtio-serial | outils invité | 10i | À faire |
 | Snapshots à chaud (état vCPU, GIC `hv_gic_state_*`, RAM, périphériques) | snapshots | 10j | À faire |
 | Mode Cohérence, dossiers partagés (virtiofs ou vsock), presse-papiers | fonctions Ferrovisor | 10k | À faire |
@@ -409,3 +409,58 @@ cette installation.
 - Le disque de `win11-sb` est lu en NVMe : pas d'arrêt ACPI propre testé (le bouton d'alimentation n'existe pas) ;
   `SYSTEM_OFF`/`SYSTEM_RESET` par PSCI restent disponibles.
 - Démarrage depuis virtio-blk exigerait un Windows installé avec ce contrôleur.
+
+## 10. Jalon 10e — une VM native utilisable depuis l'app comme une VM QEMU
+
+Objectif : `fvctl start/status/screenshot/stop` et la fenêtre de l'app fonctionnent avec une VM
+`backend=native`, **sans changer l'app** : `fv-vmm` parle les mêmes protocoles que QEMU sur les mêmes
+sockets du bundle (`run/vnc.sock`, `run/qmp.sock`).
+
+### 10.1 Ce qui est livré (`crates/fv-vmm/src/`)
+
+| Module | Rôle |
+|---|---|
+| `vnc.rs` | Serveur RFB 3.8 sur socket Unix (sécurité None) : pixels BGRX 32 bits (ou 16 bits si demandé), rectangles Raw issus d'une différence par bandes avec l'image envoyée à chaque client, extensions utilisées par le client de l'app : ExtendedDesktopSize / `SetDesktopSize`, QEMU Extended Key Event, voyants (LED state), pointeur absolu. Une mise à jour n'est envoyée que sur demande du client. Les touches et boutons enfoncés sont relâchés à la déconnexion. |
+| `dev/virtio_gpu.rs` | virtio-gpu 2D (type 16, classe PCI **0x0380** comme `virtio-gpu-pci` : en 0x0300 le firmware en fait la console et Windows reste noir). `GET_DISPLAY_INFO`, `GET_EDID` (EDID 1.4 à 100 dpi, comme QEMU), ressources 2D, `SET_SCANOUT`, `TRANSFER_TO_HOST_2D`, `FLUSH`, événement d'affichage + interruption de configuration pour le redimensionnement. Taille de départ annoncée 3840×2400 (comme le `xres/yres` de QEMU : fixe le segment mémoire de viogpudo) ; Windows ouvre alors 1920×1200 selon l'EDID. |
+| `dev/virtio_input.rs` | Clavier et tablette virtio (type 18, évdev) ; voyants renvoyés par la file d'état. |
+| `dev/virtio.rs` | Transport virtio-pci moderne générique (virtio-blk garde le sien) : files, caractéristiques, ISR/INTx, génération de configuration. Sous-système PCI `1af4:1100` comme QEMU (les INF de virtio-win l'exigent). |
+| `dev/ged.rs` + `acpi.rs` | Périphérique d'événements ACPI générique (`ACPI0013`, SPI niveau haut) et bouton `PNP0C0C` : `_EVT` lit le registre puis `Notify(PWRB, 0x80)`. Drapeaux FADT « boutons à méthode de contrôle ». |
+| `ctl.rs` | Socket de contrôle au protocole QMP : `qmp_capabilities`, `query-status`, `system_powerdown` (bouton ACPI), `system_reset`, `quit`, `screendump` (PNG), `send-key` (qcodes), erreurs `CommandNotFound`. |
+| `console.rs`, `vmconsole.rs`, `keymap.rs` | Interface écran/entrées de la machine (ramfb ou virtio-gpu, clavier/tablette, voyants), table keysym/XT/qcode → évdev, pointeur ramené à 0..32767. Sans écran virtio actif, on retombe sur ramfb (écran du firmware). |
+
+Options de `fv-vmm` : `--gpu ramfb|virtio`, `--gpu-size LxH`, `--input`, `--vnc unix:CHEMIN`,
+`--qmp CHEMIN`, `--name`. Avec `--gpu virtio`, `etc/ramfb` n'est pas publié.
+
+Backend (`crates/fv-backend/src/native.rs`) : `--nvme <bundle>/disk.raw` si présent (nouveau
+`VmBundle::raw_disk_path`), `--iso` pour `install_iso`, firmware de production pour les VM avec
+disque/ISO, `--gpu virtio` pour Windows 11 avec disque, `--vnc`/`--qmp`/`--input` toujours.
+`start` attend pid + sockets série, VNC et QMP ; `stop` passe par QMP (`system_powerdown`, ou `quit`
+avec `--force`, SIGTERM/SIGKILL en dernier recours) ; `send_keys`, `screendump`, `vm_run_state` par QMP.
+
+### 10.2 Vérifications (copie jetable du disque de `win11-sb`, `cp -c`)
+
+- Pilotes de la copie : `vioinput` et `viogpudo` présents ; Windows lie les deux entrées virtio et
+  le virtio-gpu (1920×1200, `Écran` des Paramètres sans choix de résolution : comme sous QEMU).
+- Clic par VNC (`vnc_click`) sur le bouton Démarrer : le menu s'ouvre ; frappe par VNC (`vnc_type`,
+  disposition Windows français) dans la recherche : « calculatrice » trouve la Calculatrice ;
+  `send-key` QMP (échap, entrée) fonctionnent. Captures dans le dossier de travail (voir rapport).
+- `fvctl start/status/screenshot/stop win11-native` : OK (VM `win11-native`, `FV_HOME` court).
+- `system_powerdown` : Windows affiche « Arrêt en cours » et l'invité s'éteint par PSCI `SYSTEM_OFF`
+  (≈ 10 s) ; `fv-vmm` supprime ses sockets et son pid.
+
+### 10.3 Limites connues
+
+- **Redimensionnement** : `SetDesktopSize` aboutit à `GET_DISPLAY_INFO` modifié + événement de
+  configuration, que viogpudo lit (une requête d'affichage suit), mais **viogpudo n'applique pas la
+  taille** sans `vgpusrv`/`viogpuap` dans l'invité (phase 2c) — même comportement que sous QEMU.
+  Non vérifié de bout en bout ici : l'image de test n'a pas ces exécutables.
+- **Arrêt ACPI intermittent** avec virtio-gpu : dans une partie des essais, Windows reste sur
+  « Arrêt en cours » après le démontage de l'affichage (un vCPU tourne à 100 %, les autres sont
+  inactifs, aucun accès périphérique) ; la dernière interruption INTx du GPU n'a alors pas été
+  acquittée. Cause non établie (voir les essais ci-dessus) ; `fvctl stop --force` reste fiable.
+  Sans virtio-gpu (ramfb) l'arrêt a réussi à chaque essai (≈ 12 s).
+- Pas de curseur matériel (le client de l'app dessine celui du Mac), pas de réseau, pas de TPM, pas de
+  canal agent (virtio-serial/vsock), pas de presse-papiers, pas de partage de dossiers.
+- Les messages de `fvctl` (« QEMU pid », « Firmware : EDK2 de Homebrew ») ne distinguent pas encore le
+  moteur natif.
+

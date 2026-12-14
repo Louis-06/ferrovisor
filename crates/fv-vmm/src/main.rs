@@ -9,8 +9,11 @@ mod app {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use fv_vmm::console::Hub;
+    use fv_vmm::ctl::CtlServer;
     use fv_vmm::serial::Console;
-    use fv_vmm::vm::{NvmeSpec, Vm, VmExit, VmSpec};
+    use fv_vmm::vm::{ControlHub, GpuSpec, NvmeSpec, Vm, VmExit, VmSpec};
+    use fv_vmm::vnc::VncServer;
 
     const USAGE: &str = "\
 Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
@@ -29,6 +32,14 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
   --iso CHEMIN          image ISO sur un NVMe en lecture seule, blocs de 2048 octets (support
                         d'installation, vu comme un CD par le firmware et par Windows)
   --no-acpi             ne fournit pas les tables ACPI (le firmware expose alors le device tree)
+  --gpu MODE            ramfb (défaut : framebuffer du firmware, taille fixe) ou virtio (virtio-gpu 2D,
+                        taille libre, EDID ; pilote viogpudo de Windows)
+  --gpu-size LxH        taille annoncée au démarrage avec --gpu virtio (défaut 3840x2400)
+  --input               clavier et tablette virtio-input
+  --vnc unix:CHEMIN     serveur VNC (RFB 3.8) de l'écran et des entrées, sur un socket Unix
+  --qmp CHEMIN          socket de contrôle (QMP : system_powerdown, system_reset, quit,
+                        query-status, screendump, send-key)
+  --name TEXTE          nom de la VM (annoncé par le VNC)
   --screenshot FICHIER  capture PNG de l'écran (ramfb) à la sortie, sur SIGUSR1 et périodiquement
   --screenshot-every S  intervalle des captures périodiques (secondes)
   --dump-acpi DOSSIER   écrit à la sortie les tables ACPI installées par le firmware (diagnostic)
@@ -38,6 +49,11 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
 ";
 
     struct Args {
+        gpu: GpuSpec,
+        input: bool,
+        vnc: Option<PathBuf>,
+        qmp: Option<PathBuf>,
+        name: String,
         code: PathBuf,
         vars: PathBuf,
         memory: u64,
@@ -60,6 +76,11 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
     fn parse() -> Result<Args, String> {
         let mut it = std::env::args().skip(1);
         let mut a = Args {
+            gpu: GpuSpec::Ramfb,
+            input: false,
+            vnc: None,
+            qmp: None,
+            name: "VM".into(),
             code: PathBuf::new(),
             vars: PathBuf::new(),
             memory: 1024,
@@ -112,6 +133,45 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
                     block_size: 2048,
                 }),
                 "--no-acpi" => a.no_acpi = true,
+                "--gpu" => {
+                    let v = val("--gpu")?;
+                    let (w, h) = match &a.gpu {
+                        GpuSpec::Virtio { width, height } => (*width, *height),
+                        GpuSpec::Ramfb => (3840, 2400),
+                    };
+                    a.gpu = match v.as_str() {
+                        "ramfb" => GpuSpec::Ramfb,
+                        "virtio" => GpuSpec::Virtio {
+                            width: w,
+                            height: h,
+                        },
+                        o => return Err(format!("--gpu : ramfb ou virtio (reçu {o})")),
+                    };
+                }
+                "--gpu-size" => {
+                    let v = val("--gpu-size")?;
+                    let (w, h) = v
+                        .split_once('x')
+                        .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+                        .filter(|(w, h): &(u32, u32)| {
+                            (64..=8192).contains(w) && (64..=8192).contains(h)
+                        })
+                        .ok_or("--gpu-size : LARGEURxHAUTEUR entre 64 et 8192")?;
+                    a.gpu = GpuSpec::Virtio {
+                        width: w,
+                        height: h,
+                    };
+                }
+                "--input" => a.input = true,
+                "--vnc" => {
+                    let v = val("--vnc")?;
+                    let p = v
+                        .strip_prefix("unix:")
+                        .ok_or("--vnc : unix:CHEMIN attendu")?;
+                    a.vnc = Some(p.into());
+                }
+                "--qmp" => a.qmp = Some(val("--qmp")?.into()),
+                "--name" => a.name = val("--name")?,
                 "--screenshot" => a.screenshot = Some(val("--screenshot")?.into()),
                 "--screenshot-every" => {
                     a.screenshot_every = Some(
@@ -196,6 +256,29 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
                 }
             }
         }
+        // Écran, entrées et contrôle : sockets prêts avant que le fichier pid n'annonce la VM.
+        let hub = Hub::new();
+        let chub = ControlHub::new();
+        let mut vnc = None;
+        let mut qmp = None;
+        if let Some(p) = &args.vnc {
+            match VncServer::serve(p, hub.clone(), &format!("Ferrovisor ({})", args.name)) {
+                Ok(s) => vnc = Some(s),
+                Err(e) => {
+                    eprintln!("fv-vmm : socket VNC {} : {e}", p.display());
+                    return ExitCode::from(1);
+                }
+            }
+        }
+        if let Some(p) = &args.qmp {
+            match CtlServer::serve(p, chub.clone(), hub.clone()) {
+                Ok(s) => qmp = Some(s),
+                Err(e) => {
+                    eprintln!("fv-vmm : socket de contrôle {} : {e}", p.display());
+                    return ExitCode::from(1);
+                }
+            }
+        }
         if let Some(p) = &args.pid_file {
             if let Err(e) = std::fs::write(p, format!("{}\n", std::process::id())) {
                 eprintln!("fv-vmm : fichier pid {} : {e}", p.display());
@@ -219,6 +302,8 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             disk: args.disk.clone().map(|d| (d, args.disk_ro)),
             nvme: args.nvme.clone(),
             acpi: !args.no_acpi,
+            gpu: args.gpu,
+            input: args.input,
             trace: args.trace,
         };
         let code = loop {
@@ -231,6 +316,8 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             };
             // Veilleur : signaux et délai.
             let stop = vm.stop_handle();
+            hub.attach(stop.console());
+            chub.attach(stop.clone());
             let final_handle = stop.clone();
             let done = Arc::new(AtomicBool::new(false));
             let d = done.clone();
@@ -272,6 +359,8 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
                 }
             });
             let exit = vm.run();
+            hub.detach();
+            chub.detach();
             done.store(true, Ordering::SeqCst);
             let _ = watcher.join();
             // Dernière capture et tables ACPI : la RAM invité reste lisible après l'arrêt.
@@ -292,7 +381,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             }
             match exit {
                 VmExit::Reset => {
-                    if TERM.load(Ordering::SeqCst) {
+                    if TERM.load(Ordering::SeqCst) || chub.quit_requested() {
                         break ExitCode::SUCCESS;
                     }
                     eprintln!("fv-vmm : redémarrage de la machine");
@@ -304,6 +393,8 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
                 }
             }
         };
+        drop(vnc);
+        drop(qmp);
         if let Some(p) = &args.pid_file {
             let _ = std::fs::remove_file(p);
         }

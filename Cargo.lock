@@ -581,8 +581,10 @@ name = "fv-vmm"
 version = "0.1.0"
 dependencies = [
  "acpi_tables",
+ "fv-display",
  "libc",
  "png",
+ "serde_json",
  "tempfile",
  "vm-fdt",
 ]

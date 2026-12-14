@@ -1,0 +1,1158 @@
+//! GPU virtio 2D (type 16), comme `virtio-gpu-pci` de QEMU sans 3D : ressources 2D, support
+//! mémoire de l'invité, un écran, EDID. C'est ce que le pilote Windows `viogpudo` et le pilote
+//! `VirtioGpuDxe` d'EDK2 attendent.
+//!
+//! L'image affichée est une copie de la zone d'écran de la ressource « scanout », mise à jour à
+//! chaque `RESOURCE_FLUSH` (donc ce que l'invité a effectivement présenté). Le serveur VNC la lit
+//! par [`GpuHandle::with_frame`] ; un redimensionnement demandé par le client passe par
+//! [`GpuHandle::request_resize`] : nouvelle taille dans `GET_DISPLAY_INFO` (et un EDID neuf à la
+//! prochaine lecture), bit « display » de `events_read` et interruption de configuration, comme
+//! `virtio_gpu_ui_info` de QEMU.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use super::virtio::{Chain, Io, VirtioBackend, VirtioCore, VirtioHandle, VirtioPci};
+use crate::bus::IrqLine;
+use crate::console::FrameRef;
+use crate::mem::GuestMemory;
+
+pub const DEVICE_TYPE_GPU: u16 = 16;
+const F_EDID: u64 = 1 << 1;
+
+// Commandes.
+const CMD_GET_DISPLAY_INFO: u32 = 0x100;
+const CMD_RESOURCE_CREATE_2D: u32 = 0x101;
+const CMD_RESOURCE_UNREF: u32 = 0x102;
+const CMD_SET_SCANOUT: u32 = 0x103;
+const CMD_RESOURCE_FLUSH: u32 = 0x104;
+const CMD_TRANSFER_TO_HOST_2D: u32 = 0x105;
+const CMD_RESOURCE_ATTACH_BACKING: u32 = 0x106;
+const CMD_RESOURCE_DETACH_BACKING: u32 = 0x107;
+const CMD_GET_EDID: u32 = 0x10a;
+const CMD_UPDATE_CURSOR: u32 = 0x300;
+const CMD_MOVE_CURSOR: u32 = 0x301;
+// Réponses.
+const RESP_OK_NODATA: u32 = 0x1100;
+const RESP_OK_DISPLAY_INFO: u32 = 0x1101;
+const RESP_OK_EDID: u32 = 0x1104;
+const RESP_ERR_UNSPEC: u32 = 0x1200;
+const RESP_ERR_OUT_OF_MEMORY: u32 = 0x1201;
+const RESP_ERR_INVALID_SCANOUT_ID: u32 = 0x1202;
+const RESP_ERR_INVALID_RESOURCE_ID: u32 = 0x1203;
+const RESP_ERR_INVALID_PARAMETER: u32 = 0x1205;
+
+const FLAG_FENCE: u32 = 1;
+const HDR_LEN: usize = 24;
+const EVENT_DISPLAY: u32 = 1;
+const MAX_SCANOUTS: usize = 16;
+
+/// Dimension maximale d'une ressource ou de l'écran (garde-fou).
+const MAX_DIM: u32 = 16384;
+/// Mémoire hôte maximale pour l'ensemble des ressources (comme `max_hostmem` de QEMU, relevé).
+const MAX_HOST_BYTES: u64 = 1 << 30;
+/// Bornes d'une demande de redimensionnement.
+pub const MIN_SIZE: (u32, u32) = (64, 64);
+pub const MAX_SIZE: (u32, u32) = (8192, 8192);
+
+/// Image courante de l'écran, partagée avec les clients.
+struct Frame {
+    width: u32,
+    height: u32,
+    /// BGRX serrés (`width * height * 4`).
+    pixels: Vec<u8>,
+}
+
+struct Shared {
+    frame: Mutex<Frame>,
+    generation: AtomicU64,
+    /// Taille annoncée par `GET_DISPLAY_INFO` (changée par les demandes de l'hôte).
+    requested: Mutex<(u32, u32)>,
+    events_read: AtomicU32,
+}
+
+/// Poignée côté hôte : image et redimensionnement.
+#[derive(Clone)]
+pub struct GpuHandle {
+    shared: Arc<Shared>,
+    core: VirtioHandle,
+}
+
+impl GpuHandle {
+    pub fn generation(&self) -> u64 {
+        self.shared.generation.load(Ordering::Acquire)
+    }
+
+    /// Vrai quand l'invité a activé un écran.
+    pub fn has_frame(&self) -> bool {
+        let fr = self.shared.frame.lock().unwrap();
+        fr.width != 0 && fr.height != 0
+    }
+
+    /// Donne l'image présentée par l'invité ; `false` tant qu'aucun écran n'est activé.
+    pub fn with_frame(&self, f: &mut dyn FnMut(FrameRef<'_>)) -> bool {
+        let fr = self.shared.frame.lock().unwrap();
+        if fr.width == 0 || fr.height == 0 {
+            return false;
+        }
+        f(FrameRef {
+            width: fr.width,
+            height: fr.height,
+            pixels: &fr.pixels,
+        });
+        true
+    }
+
+    /// Demande à l'invité de passer à `width` × `height` ; `false` si la taille est hors bornes.
+    /// Une demande identique à la précédente est acceptée sans rien signaler.
+    pub fn request_resize(&self, width: u32, height: u32) -> bool {
+        if width < MIN_SIZE.0 || height < MIN_SIZE.1 || width > MAX_SIZE.0 || height > MAX_SIZE.1 {
+            return false;
+        }
+        {
+            let mut r = self.shared.requested.lock().unwrap();
+            if *r == (width, height) {
+                return true;
+            }
+            *r = (width, height);
+        }
+        self.shared
+            .events_read
+            .fetch_or(EVENT_DISPLAY, Ordering::AcqRel);
+        self.core.config_changed();
+        true
+    }
+
+    /// Taille actuellement demandée à l'invité.
+    pub fn requested_size(&self) -> (u32, u32) {
+        *self.shared.requested.lock().unwrap()
+    }
+}
+
+/// Octets par pixel et position des composantes B, G, R dans un pixel source, selon le format
+/// virtio-gpu (noms dans l'ordre des octets en mémoire).
+fn format_layout(format: u32) -> Option<[usize; 3]> {
+    match format {
+        1 | 2 => Some([0, 1, 2]),    // B8G8R8A8, B8G8R8X8
+        3 | 4 => Some([3, 2, 1]),    // A8R8G8B8, X8R8G8B8
+        67 | 134 => Some([2, 1, 0]), // R8G8B8A8, R8G8B8X8
+        68 | 121 => Some([1, 2, 3]), // X8B8G8R8, A8B8G8R8
+        _ => None,
+    }
+}
+
+struct Resource {
+    width: u32,
+    height: u32,
+    layout: [usize; 3],
+    /// BGRX, serrés.
+    pixels: Vec<u8>,
+    /// Pages de l'invité : (adresse, longueur) et décalages cumulés.
+    backing: Vec<(u64, u32)>,
+    starts: Vec<u64>,
+}
+
+impl Resource {
+    fn set_backing(&mut self, entries: Vec<(u64, u32)>) {
+        let mut at = 0u64;
+        self.starts = entries
+            .iter()
+            .map(|e| {
+                let s = at;
+                at += u64::from(e.1);
+                s
+            })
+            .collect();
+        self.backing = entries;
+    }
+
+    fn backing_len(&self) -> u64 {
+        match (self.starts.last(), self.backing.last()) {
+            (Some(s), Some(e)) => s + u64::from(e.1),
+            _ => 0,
+        }
+    }
+
+    /// Lit `buf.len()` octets du support de l'invité à partir du décalage `off`.
+    fn read_backing(&self, mem: &GuestMemory, mut off: u64, buf: &mut [u8]) -> bool {
+        let mut done = 0;
+        while done < buf.len() {
+            let i = match self.starts.binary_search(&off) {
+                Ok(i) => i,
+                Err(0) => return false,
+                Err(i) => i - 1,
+            };
+            let (addr, len) = self.backing[i];
+            let inner = off - self.starts[i];
+            if inner >= u64::from(len) {
+                return false;
+            }
+            let n = ((u64::from(len) - inner) as usize).min(buf.len() - done);
+            if !mem.read(addr + inner, &mut buf[done..done + n]) {
+                return false;
+            }
+            done += n;
+            off += n as u64;
+        }
+        true
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Rect {
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+}
+
+impl Rect {
+    fn parse(b: &[u8]) -> Option<Self> {
+        let g = |i: usize| {
+            b.get(i..i + 4)
+                .map(|s| u32::from_le_bytes(s.try_into().unwrap()))
+        };
+        Some(Self {
+            x: g(0)?,
+            y: g(4)?,
+            w: g(8)?,
+            h: g(12)?,
+        })
+    }
+
+    fn within(&self, w: u32, h: u32) -> bool {
+        u64::from(self.x) + u64::from(self.w) <= u64::from(w)
+            && u64::from(self.y) + u64::from(self.h) <= u64::from(h)
+    }
+}
+
+struct Scanout {
+    resource: u32,
+    rect: Rect,
+}
+
+struct Hdr {
+    kind: u32,
+    flags: u32,
+    fence: u64,
+    ctx: u32,
+    ring: u8,
+}
+
+impl Hdr {
+    fn parse(b: &[u8]) -> Option<Self> {
+        if b.len() < HDR_LEN {
+            return None;
+        }
+        Some(Self {
+            kind: u32::from_le_bytes(b[0..4].try_into().unwrap()),
+            flags: u32::from_le_bytes(b[4..8].try_into().unwrap()),
+            fence: u64::from_le_bytes(b[8..16].try_into().unwrap()),
+            ctx: u32::from_le_bytes(b[16..20].try_into().unwrap()),
+            ring: b[20],
+        })
+    }
+
+    fn response(&self, kind: u32, extra: &[u8]) -> Vec<u8> {
+        let mut r = Vec::with_capacity(HDR_LEN + extra.len());
+        r.extend_from_slice(&kind.to_le_bytes());
+        let fenced = self.flags & FLAG_FENCE;
+        r.extend_from_slice(&fenced.to_le_bytes());
+        r.extend_from_slice(&(if fenced != 0 { self.fence } else { 0 }).to_le_bytes());
+        r.extend_from_slice(&(if fenced != 0 { self.ctx } else { 0 }).to_le_bytes());
+        r.push(if fenced != 0 { self.ring } else { 0 });
+        r.extend_from_slice(&[0, 0, 0]);
+        r.extend_from_slice(extra);
+        r
+    }
+}
+
+pub struct VirtioGpu {
+    trace: bool,
+    shared: Arc<Shared>,
+    mem: Arc<GuestMemory>,
+    resources: HashMap<u32, Resource>,
+    scanout: Option<Scanout>,
+}
+
+fn le32(b: &[u8], i: usize) -> Option<u32> {
+    b.get(i..i + 4)
+        .map(|s| u32::from_le_bytes(s.try_into().unwrap()))
+}
+
+impl VirtioGpu {
+    fn host_bytes(&self) -> u64 {
+        self.resources.values().map(|r| r.pixels.len() as u64).sum()
+    }
+
+    fn resize_frame(&self, w: u32, h: u32) {
+        let mut f = self.shared.frame.lock().unwrap();
+        if (f.width, f.height) != (w, h) {
+            f.width = w;
+            f.height = h;
+            f.pixels = vec![0; w as usize * h as usize * 4];
+        }
+    }
+
+    /// Copie `r` (coordonnées de la ressource) de la ressource vers l'image de l'écran.
+    fn copy_to_frame(&self, res: &Resource, scan: &Scanout, r: Rect) {
+        // Intersection avec la zone d'écran.
+        let s = scan.rect;
+        let x0 = r.x.max(s.x);
+        let y0 = r.y.max(s.y);
+        let x1 = (r.x + r.w).min(s.x + s.w);
+        let y1 = (r.y + r.h).min(s.y + s.h);
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let mut f = self.shared.frame.lock().unwrap();
+        if f.width != s.w || f.height != s.h {
+            return;
+        }
+        let row_bytes = (x1 - x0) as usize * 4;
+        for y in y0..y1 {
+            let src = (y as usize * res.width as usize + x0 as usize) * 4;
+            let dst = ((y - s.y) as usize * f.width as usize + (x0 - s.x) as usize) * 4;
+            f.pixels[dst..dst + row_bytes].copy_from_slice(&res.pixels[src..src + row_bytes]);
+        }
+        drop(f);
+        self.shared.generation.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn display_info(&self) -> Vec<u8> {
+        let (w, h) = *self.shared.requested.lock().unwrap();
+        let mut d = vec![0u8; MAX_SCANOUTS * 24];
+        d[8..12].copy_from_slice(&w.to_le_bytes());
+        d[12..16].copy_from_slice(&h.to_le_bytes());
+        d[16..20].copy_from_slice(&1u32.to_le_bytes()); // enabled
+        d
+    }
+
+    fn handle_ctrl(&mut self, cmd: &[u8]) -> Vec<u8> {
+        let Some(h) = Hdr::parse(cmd) else {
+            return Hdr {
+                kind: 0,
+                flags: 0,
+                fence: 0,
+                ctx: 0,
+                ring: 0,
+            }
+            .response(RESP_ERR_UNSPEC, &[]);
+        };
+        let body = &cmd[HDR_LEN..];
+        let kind = match h.kind {
+            CMD_GET_DISPLAY_INFO => {
+                return h.response(RESP_OK_DISPLAY_INFO, &self.display_info());
+            }
+            CMD_GET_EDID => {
+                if le32(body, 0) != Some(0) {
+                    return h.response(RESP_ERR_INVALID_SCANOUT_ID, &[]);
+                }
+                let (w, hh) = *self.shared.requested.lock().unwrap();
+                let mut e = vec![0u8; 8 + 1024];
+                e[0..4].copy_from_slice(&128u32.to_le_bytes());
+                e[8..8 + 128].copy_from_slice(&edid(w, hh));
+                return h.response(RESP_OK_EDID, &e);
+            }
+            CMD_RESOURCE_CREATE_2D => self.create_2d(body),
+            CMD_RESOURCE_UNREF => self.unref(body),
+            CMD_SET_SCANOUT => self.set_scanout(body),
+            CMD_RESOURCE_FLUSH => self.flush(body),
+            CMD_TRANSFER_TO_HOST_2D => self.transfer(body),
+            CMD_RESOURCE_ATTACH_BACKING => self.attach_backing(body),
+            CMD_RESOURCE_DETACH_BACKING => self.detach_backing(body),
+            _ => RESP_ERR_UNSPEC,
+        };
+        h.response(kind, &[])
+    }
+
+    fn create_2d(&mut self, b: &[u8]) -> u32 {
+        let (Some(id), Some(format), Some(w), Some(h)) =
+            (le32(b, 0), le32(b, 4), le32(b, 8), le32(b, 12))
+        else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let Some(layout) = format_layout(format) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        if id == 0 || self.resources.contains_key(&id) {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        }
+        if w == 0 || h == 0 || w > MAX_DIM || h > MAX_DIM {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        let bytes = u64::from(w) * u64::from(h) * 4;
+        if self.host_bytes() + bytes > MAX_HOST_BYTES {
+            return RESP_ERR_OUT_OF_MEMORY;
+        }
+        self.resources.insert(
+            id,
+            Resource {
+                width: w,
+                height: h,
+                layout,
+                pixels: vec![0; bytes as usize],
+                backing: Vec::new(),
+                starts: Vec::new(),
+            },
+        );
+        RESP_OK_NODATA
+    }
+
+    fn unref(&mut self, b: &[u8]) -> u32 {
+        let Some(id) = le32(b, 0) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        if self.resources.remove(&id).is_none() {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        }
+        if self.scanout.as_ref().is_some_and(|s| s.resource == id) {
+            self.scanout = None;
+        }
+        RESP_OK_NODATA
+    }
+
+    fn set_scanout(&mut self, b: &[u8]) -> u32 {
+        let (Some(r), Some(sid), Some(rid)) = (Rect::parse(b), le32(b, 16), le32(b, 20)) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        if sid != 0 {
+            return RESP_ERR_INVALID_SCANOUT_ID;
+        }
+        if rid == 0 || r.w == 0 || r.h == 0 {
+            // Écran éteint : l'image reste celle de la dernière présentation.
+            self.scanout = None;
+            return RESP_OK_NODATA;
+        }
+        let Some(res) = self.resources.get(&rid) else {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        };
+        if !r.within(res.width, res.height) {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        self.resize_frame(r.w, r.h);
+        let scan = Scanout {
+            resource: rid,
+            rect: r,
+        };
+        self.copy_to_frame(res, &scan, r);
+        self.scanout = Some(scan);
+        // La taille a pu changer sans qu'aucune copie n'ait eu lieu (zone vide hors ressource).
+        self.shared.generation.fetch_add(1, Ordering::AcqRel);
+        RESP_OK_NODATA
+    }
+
+    fn flush(&mut self, b: &[u8]) -> u32 {
+        let (Some(r), Some(rid)) = (Rect::parse(b), le32(b, 16)) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let Some(res) = self.resources.get(&rid) else {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        };
+        if !r.within(res.width, res.height) {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        if let Some(scan) = self.scanout.as_ref().filter(|s| s.resource == rid) {
+            self.copy_to_frame(res, scan, r);
+        }
+        RESP_OK_NODATA
+    }
+
+    fn transfer(&mut self, b: &[u8]) -> u32 {
+        let (Some(r), Some(rid)) = (Rect::parse(b), le32(b, 24)) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let offset = b
+            .get(16..24)
+            .map_or(0, |s| u64::from_le_bytes(s.try_into().unwrap()));
+        let mem = self.mem.clone();
+        let Some(res) = self.resources.get_mut(&rid) else {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        };
+        if res.backing.is_empty() {
+            return RESP_ERR_UNSPEC;
+        }
+        if !r.within(res.width, res.height) {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        let stride = u64::from(res.width) * 4;
+        let row_bytes = r.w as usize * 4;
+        // Dernier octet lu : borné par le support.
+        let last = offset + stride * u64::from(r.h.saturating_sub(1)) + row_bytes as u64;
+        if r.w > 0 && r.h > 0 && last > res.backing_len() {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        let mut row = vec![0u8; row_bytes];
+        for y in 0..r.h {
+            if !res.read_backing(&mem, offset + stride * u64::from(y), &mut row) {
+                return RESP_ERR_UNSPEC;
+            }
+            if res.layout != [0, 1, 2] {
+                let l = res.layout;
+                for px in row.chunks_exact_mut(4) {
+                    let (b0, g0, r0) = (px[l[0]], px[l[1]], px[l[2]]);
+                    px[0] = b0;
+                    px[1] = g0;
+                    px[2] = r0;
+                    px[3] = 0xff;
+                }
+            }
+            let dst = ((r.y + y) as usize * res.width as usize + r.x as usize) * 4;
+            res.pixels[dst..dst + row_bytes].copy_from_slice(&row);
+        }
+        RESP_OK_NODATA
+    }
+
+    fn attach_backing(&mut self, b: &[u8]) -> u32 {
+        let (Some(rid), Some(n)) = (le32(b, 0), le32(b, 4)) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let Some(res) = self.resources.get_mut(&rid) else {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        };
+        let n = n as usize;
+        if n == 0 || b.len() < 8 + n * 16 {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        let mut entries = Vec::with_capacity(n);
+        for i in 0..n {
+            let o = 8 + i * 16;
+            let addr = u64::from_le_bytes(b[o..o + 8].try_into().unwrap());
+            let len = u32::from_le_bytes(b[o + 8..o + 12].try_into().unwrap());
+            entries.push((addr, len));
+        }
+        res.set_backing(entries);
+        RESP_OK_NODATA
+    }
+
+    fn detach_backing(&mut self, b: &[u8]) -> u32 {
+        let Some(rid) = le32(b, 0) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        match self.resources.get_mut(&rid) {
+            Some(res) => {
+                res.set_backing(Vec::new());
+                RESP_OK_NODATA
+            }
+            None => RESP_ERR_INVALID_RESOURCE_ID,
+        }
+    }
+
+    fn drain_ctrl(&mut self, io: &mut Io) {
+        while let Some(chain) = io.pop(0) {
+            self.one_ctrl(io, &chain);
+        }
+    }
+
+    fn one_ctrl(&mut self, io: &mut Io, chain: &Chain) {
+        let cmd = io.read_chain(chain);
+        let resp = self.handle_ctrl(&cmd);
+        if self.trace
+            && !(matches!(
+                u32::from_le_bytes(cmd[0..4].try_into().unwrap_or([0; 4])),
+                0x104 | 0x105
+            ) && resp.len() >= 4
+                && resp[0..4] == 0x1100u32.to_le_bytes())
+        {
+            let kind = |b: &[u8]| u32::from_le_bytes(b[0..4].try_into().unwrap_or([0; 4]));
+            eprintln!(
+                "[fv-vmm] gpu {:#x} ({} octets) -> {:#x}",
+                kind(&cmd),
+                cmd.len(),
+                kind(&resp)
+            );
+        }
+        let n = io.write_chain(chain, &resp);
+        io.complete(0, chain, n as u32);
+    }
+}
+
+impl VirtioBackend for VirtioGpu {
+    fn features(&self) -> u64 {
+        F_EDID
+    }
+    fn num_queues(&self) -> usize {
+        2
+    }
+
+    fn config_read(&self, off: u64, size: usize) -> u64 {
+        let mut c = [0u8; 16];
+        c[0..4].copy_from_slice(
+            &self
+                .shared
+                .events_read
+                .load(Ordering::Acquire)
+                .to_le_bytes(),
+        );
+        c[8..12].copy_from_slice(&1u32.to_le_bytes()); // num_scanouts
+        let mut out = [0u8; 8];
+        for (k, b) in out.iter_mut().enumerate().take(size.min(8)) {
+            *b = c.get(off as usize + k).copied().unwrap_or(0);
+        }
+        u64::from_le_bytes(out)
+    }
+
+    fn config_write(&mut self, off: u64, size: usize, value: u64) {
+        // events_clear (décalage 4) : efface les bits d'événement acquittés.
+        if off == 4 && size >= 4 {
+            self.shared
+                .events_read
+                .fetch_and(!(value as u32), Ordering::AcqRel);
+        }
+    }
+
+    fn notify(&mut self, io: &mut Io, q: usize) {
+        match q {
+            0 => self.drain_ctrl(io),
+            1 => {
+                // File du curseur : UPDATE_CURSOR / MOVE_CURSOR n'ont pas de réponse. Le
+                // curseur de l'invité n'est pas dessiné (le client affiche celui du Mac).
+                while let Some(chain) = io.pop(1) {
+                    let cmd = io.read_chain(&chain);
+                    let _ = matches!(
+                        Hdr::parse(&cmd).map(|h| h.kind),
+                        Some(CMD_UPDATE_CURSOR | CMD_MOVE_CURSOR)
+                    );
+                    io.complete(1, &chain, 0);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn reset(&mut self) {
+        self.resources.clear();
+        self.scanout = None;
+        self.shared.events_read.store(0, Ordering::Release);
+    }
+}
+
+/// Crée le périphérique PCI (écran initial annoncé : `xres` × `yres`) et sa poignée.
+pub fn new_gpu(
+    mem: Arc<GuestMemory>,
+    irq: Arc<dyn IrqLine>,
+    xres: u32,
+    yres: u32,
+) -> (VirtioPci, GpuHandle) {
+    let shared = Arc::new(Shared {
+        frame: Mutex::new(Frame {
+            width: 0,
+            height: 0,
+            pixels: Vec::new(),
+        }),
+        generation: AtomicU64::new(0),
+        requested: Mutex::new((xres, yres)),
+        events_read: AtomicU32::new(0),
+    });
+    let backend = VirtioGpu {
+        trace: std::env::var_os("FV_VMM_TRACE_VIRTIO").is_some(),
+        shared: shared.clone(),
+        mem: mem.clone(),
+        resources: HashMap::new(),
+        scanout: None,
+    };
+    // Classe PCI « contrôleur d'affichage, autre » : 0x0380, comme `virtio-gpu-pci` de QEMU. Pas
+    // 0x0300 (VGA) : le firmware en ferait la console et Windows resterait sans écran de démarrage.
+    let (pci, core) = VirtioPci::new(
+        DEVICE_TYPE_GPU,
+        0x03_8000,
+        VirtioCore::new(mem, irq, Box::new(backend)),
+    );
+    (pci, GpuHandle { shared, core })
+}
+
+/// EDID 1.4 (128 octets) d'un écran de `w` × `h` pixels à 100 ppp (comme `qemu_edid_generate`) :
+/// le mode préféré est la taille demandée, avec les modes courants en timings standard.
+pub fn edid(w: u32, h: u32) -> [u8; 128] {
+    // Les champs d'un descripteur de mode tiennent sur 12 bits.
+    let (w, h) = (w.min(4095), h.min(4095));
+    let mut e = [0u8; 128];
+    e[0..8].copy_from_slice(&[0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00]);
+    // Fabricant « FVM » (3 lettres sur 5 bits), produit 1.
+    let m = (6u16 << 10) | (22 << 5) | 13;
+    e[8..10].copy_from_slice(&m.to_be_bytes());
+    e[10..12].copy_from_slice(&1u16.to_le_bytes());
+    e[16] = 1; // semaine
+    e[17] = 36; // année 2026
+    e[18] = 1; // EDID 1.4
+    e[19] = 4;
+    e[20] = 0xb5; // entrée numérique, 8 bits par couleur, DisplayPort
+    let w_mm = (w * 254 / 1000).clamp(1, 4095);
+    let h_mm = (h * 254 / 1000).clamp(1, 4095);
+    e[21] = (w_mm / 10).clamp(1, 255) as u8;
+    e[22] = (h_mm / 10).clamp(1, 255) as u8;
+    e[23] = 0x78; // gamma 2,2
+    e[24] = 0x22; // RGB 4:4:4, mode préféré = premier descripteur
+    e[25..35].copy_from_slice(&[0xee, 0x91, 0xa3, 0x54, 0x4c, 0x99, 0x26, 0x0f, 0x50, 0x54]);
+    e[35] = 0x21; // 640x480@60, 800x600@60
+    e[36] = 0x08; // 1024x768@60
+                  // Timings standard : (largeur, rapport 0 = 16:10, 1 = 4:3, 2 = 5:4, 3 = 16:9).
+    let std: [(u32, u8); 8] = [
+        (1280, 0),
+        (1440, 0),
+        (1680, 0),
+        (1920, 3),
+        (1920, 0),
+        (1280, 2),
+        (1600, 1),
+        (1600, 3),
+    ];
+    for (i, (sw, ar)) in std.iter().enumerate() {
+        e[38 + 2 * i] = (sw / 8 - 31) as u8;
+        e[39 + 2 * i] = ar << 6; // 60 Hz
+    }
+    // Descripteur 1 : mode préféré (blanking réduit, 60 Hz tant que l'horloge tient en 16 bits).
+    let (hb, vb) = (160u32, 40u32);
+    let clock = ((w + hb) as u64 * (h + vb) as u64 * 60 / 10_000).min(65_535) as u16;
+    let d = &mut e[54..72];
+    d[0..2].copy_from_slice(&clock.to_le_bytes());
+    d[2] = w as u8;
+    d[3] = hb as u8;
+    d[4] = (((w >> 8) & 0xf) as u8) << 4 | ((hb >> 8) & 0xf) as u8;
+    d[5] = h as u8;
+    d[6] = vb as u8;
+    d[7] = (((h >> 8) & 0xf) as u8) << 4 | ((vb >> 8) & 0xf) as u8;
+    let (ho, hw, vo, vw) = (48u32, 32u32, 3u32, 5u32);
+    d[8] = ho as u8;
+    d[9] = hw as u8;
+    d[10] = ((vo & 0xf) << 4 | (vw & 0xf)) as u8;
+    d[11] = (((ho >> 8) & 3) << 6 | ((hw >> 8) & 3) << 4 | ((vo >> 4) & 3) << 2 | ((vw >> 4) & 3))
+        as u8;
+    d[12] = w_mm as u8;
+    d[13] = h_mm as u8;
+    d[14] = (((w_mm >> 8) & 0xf) as u8) << 4 | ((h_mm >> 8) & 0xf) as u8;
+    d[17] = 0x1e; // synchro numérique séparée, polarité positive
+                  // Descripteur 2 : nom du moniteur.
+    e[72..77].copy_from_slice(&[0, 0, 0, 0xfc, 0]);
+    e[77..90].copy_from_slice(b"Ferrovisor\n  ");
+    // Descripteur 3 : limites de fréquences.
+    e[90..95].copy_from_slice(&[0, 0, 0, 0xfd, 0]);
+    e[95..100].copy_from_slice(&[24, 144, 30, 255, 66]);
+    e[100] = 0; // formule GTF par défaut
+    e[101] = 0x0a;
+    e[102..108].copy_from_slice(&[0x20; 6]);
+    // Descripteur 4 : inutilisé.
+    e[108..113].copy_from_slice(&[0, 0, 0, 0x10, 0]);
+    e[127] = 0u8.wrapping_sub(e[..127].iter().fold(0u8, |a, b| a.wrapping_add(*b)));
+    e
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::virtio::testutil::*;
+    use super::*;
+
+    const FMT_BGRX: u32 = 2;
+    /// Mémoire invité utilisée pour les ressources des tests (au-delà des files).
+    const GUEST_FB: u64 = RAM + 0x20_0000;
+
+    struct Gpu {
+        rig: Rig,
+        handle: GpuHandle,
+        next_desc: u16,
+    }
+
+    fn gpu(xres: u32, yres: u32) -> Gpu {
+        let shared = Arc::new(Shared {
+            frame: Mutex::new(Frame {
+                width: 0,
+                height: 0,
+                pixels: Vec::new(),
+            }),
+            generation: AtomicU64::new(0),
+            requested: Mutex::new((xres, yres)),
+            events_read: AtomicU32::new(0),
+        });
+        let mem = Arc::new(GuestMemory::new(RAM, 8 * 1024 * 1024).unwrap());
+        let backend = VirtioGpu {
+            trace: false,
+            shared: shared.clone(),
+            mem: mem.clone(),
+            resources: HashMap::new(),
+            scanout: None,
+        };
+        let irq = Arc::new(crate::bus::TestIrq::default());
+        let rig = Rig::with_memory(mem, irq, Box::new(backend));
+        let handle = GpuHandle {
+            shared,
+            core: VirtioHandle(rig.core.clone()),
+        };
+        Gpu {
+            rig,
+            handle,
+            next_desc: 0,
+        }
+    }
+
+    fn hdr(kind: u32, fence: Option<u64>) -> Vec<u8> {
+        let mut v = Vec::new();
+        v.extend_from_slice(&kind.to_le_bytes());
+        v.extend_from_slice(&u32::from(fence.is_some()).to_le_bytes());
+        v.extend_from_slice(&fence.unwrap_or(0).to_le_bytes());
+        v.extend_from_slice(&[0u8; 8]);
+        v
+    }
+
+    fn u32s(v: &[u32]) -> Vec<u8> {
+        v.iter().flat_map(|x| x.to_le_bytes()).collect()
+    }
+
+    impl Gpu {
+        /// Envoie une commande et renvoie la réponse (`resp_len` octets).
+        fn cmd(&mut self, mut bytes: Vec<u8>, body: &[u8], resp_len: usize) -> Vec<u8> {
+            bytes.extend_from_slice(body);
+            let cmd_at = q_data(0);
+            let resp_at = q_data(0) + 0x1_0000;
+            self.rig.mem.write(cmd_at, &bytes);
+            self.rig.mem.write(resp_at, &vec![0xee; resp_len]);
+            let d = self.next_desc;
+            self.next_desc += 2;
+            if self.next_desc >= 60 {
+                self.next_desc = 0;
+            }
+            self.rig.post(
+                0,
+                &[
+                    (cmd_at, bytes.len() as u32, false),
+                    (resp_at, resp_len as u32, true),
+                ],
+                d,
+            );
+            self.rig.kick(0);
+            assert_eq!(self.rig.take_used(0).len(), 1);
+            let mut out = vec![0u8; resp_len];
+            self.rig.mem.read(resp_at, &mut out);
+            out
+        }
+
+        fn status(&mut self, kind: u32, body: &[u8]) -> u32 {
+            let r = self.cmd(hdr(kind, None), body, HDR_LEN);
+            u32::from_le_bytes(r[0..4].try_into().unwrap())
+        }
+
+        fn create(&mut self, id: u32, w: u32, h: u32) -> u32 {
+            self.status(CMD_RESOURCE_CREATE_2D, &u32s(&[id, FMT_BGRX, w, h]))
+        }
+
+        fn attach(&mut self, id: u32, addr: u64, len: u32) -> u32 {
+            let mut b = u32s(&[id, 1]);
+            b.extend_from_slice(&addr.to_le_bytes());
+            b.extend_from_slice(&u32s(&[len, 0]));
+            self.status(CMD_RESOURCE_ATTACH_BACKING, &b)
+        }
+
+        fn scanout(&mut self, id: u32, w: u32, h: u32) -> u32 {
+            self.status(CMD_SET_SCANOUT, &u32s(&[0, 0, w, h, 0, id]))
+        }
+
+        fn transfer(&mut self, id: u32, r: [u32; 4], offset: u64) -> u32 {
+            let mut b = u32s(&r);
+            b.extend_from_slice(&offset.to_le_bytes());
+            b.extend_from_slice(&u32s(&[id, 0]));
+            self.status(CMD_TRANSFER_TO_HOST_2D, &b)
+        }
+
+        fn flush(&mut self, id: u32, r: [u32; 4]) -> u32 {
+            let mut b = u32s(&r);
+            b.extend_from_slice(&u32s(&[id, 0]));
+            self.status(CMD_RESOURCE_FLUSH, &b)
+        }
+
+        fn frame(&self) -> Option<(u32, u32, Vec<u8>)> {
+            let mut out = None;
+            self.handle
+                .with_frame(&mut |f| out = Some((f.width, f.height, f.pixels.to_vec())));
+            out
+        }
+    }
+
+    #[test]
+    fn caracteristiques_et_configuration() {
+        let mut g = gpu(1280, 800);
+        assert_eq!(
+            g.rig.device_features(),
+            super::super::virtio::F_VERSION_1 | F_EDID
+        );
+        assert_eq!(g.rig.dev_read(0, 4), 0, "events_read");
+        assert_eq!(g.rig.dev_read(8, 4), 1, "num_scanouts");
+        assert_eq!(g.rig.dev_read(12, 4), 0, "num_capsets");
+    }
+
+    #[test]
+    fn display_info_et_fence() {
+        let mut g = gpu(1280, 800);
+        let r = g.cmd(
+            hdr(CMD_GET_DISPLAY_INFO, Some(0x1234_5678_9abc)),
+            &[],
+            HDR_LEN + 16 * 24,
+        );
+        assert_eq!(
+            u32::from_le_bytes(r[0..4].try_into().unwrap()),
+            RESP_OK_DISPLAY_INFO
+        );
+        assert_eq!(u32::from_le_bytes(r[4..8].try_into().unwrap()), FLAG_FENCE);
+        assert_eq!(
+            u64::from_le_bytes(r[8..16].try_into().unwrap()),
+            0x1234_5678_9abc
+        );
+        let m = &r[HDR_LEN..];
+        assert_eq!(u32::from_le_bytes(m[8..12].try_into().unwrap()), 1280);
+        assert_eq!(u32::from_le_bytes(m[12..16].try_into().unwrap()), 800);
+        assert_eq!(
+            u32::from_le_bytes(m[16..20].try_into().unwrap()),
+            1,
+            "activé"
+        );
+        assert!(m[24..].iter().all(|b| *b == 0), "autres écrans éteints");
+        // Sans fence, la réponse ne recopie rien.
+        let r = g.cmd(hdr(CMD_GET_DISPLAY_INFO, None), &[], HDR_LEN);
+        assert_eq!(&r[4..16], &[0u8; 12]);
+    }
+
+    #[test]
+    fn creation_support_transfert_flush_et_image() {
+        let mut g = gpu(1280, 800);
+        assert_eq!(g.create(1, 4, 3), RESP_OK_NODATA);
+        assert_eq!(
+            g.create(1, 4, 3),
+            RESP_ERR_INVALID_RESOURCE_ID,
+            "déjà créée"
+        );
+        assert_eq!(g.create(0, 4, 3), RESP_ERR_INVALID_RESOURCE_ID);
+        assert_eq!(g.create(2, 0, 3), RESP_ERR_INVALID_PARAMETER);
+        // Image invité : pixel (x, y) = [x, y, 0x55, 0].
+        let mut img = Vec::new();
+        for y in 0..3u8 {
+            for x in 0..4u8 {
+                img.extend_from_slice(&[x, y, 0x55, 0]);
+            }
+        }
+        g.rig.mem.write(GUEST_FB, &img);
+        assert_eq!(
+            g.transfer(1, [0, 0, 4, 3], 0),
+            RESP_ERR_UNSPEC,
+            "pas de support"
+        );
+        assert_eq!(g.attach(1, GUEST_FB, 48), RESP_OK_NODATA);
+        assert_eq!(g.scanout(1, 4, 3), RESP_OK_NODATA);
+        let (w, h, px) = g.frame().unwrap();
+        assert_eq!((w, h), (4, 3));
+        assert!(px.iter().all(|b| *b == 0), "avant transfert : noir");
+        assert_eq!(g.transfer(1, [0, 0, 4, 3], 0), RESP_OK_NODATA);
+        let gen0 = g.handle.generation();
+        assert!(
+            g.frame().unwrap().2.iter().all(|b| *b == 0),
+            "pas de flush : pas d'affichage"
+        );
+        assert_eq!(g.flush(1, [0, 0, 4, 3]), RESP_OK_NODATA);
+        assert!(g.handle.generation() > gen0);
+        let (_, _, px) = g.frame().unwrap();
+        assert_eq!(&px[..], &img[..]);
+        // Hors bornes.
+        assert_eq!(g.flush(1, [2, 0, 4, 3]), RESP_ERR_INVALID_PARAMETER);
+        assert_eq!(g.flush(9, [0, 0, 1, 1]), RESP_ERR_INVALID_RESOURCE_ID);
+        assert_eq!(g.transfer(1, [0, 0, 5, 3], 0), RESP_ERR_INVALID_PARAMETER);
+        assert_eq!(
+            g.transfer(1, [0, 0, 4, 3], 4),
+            RESP_ERR_INVALID_PARAMETER,
+            "dépasse le support"
+        );
+    }
+
+    #[test]
+    fn transfert_partiel_avec_decalage_et_pas() {
+        let mut g = gpu(1280, 800);
+        g.create(1, 8, 4);
+        // Support : 8x4 pixels, chacun [x*10+y, 1, 2, 3].
+        let mut img = Vec::new();
+        for y in 0..4u8 {
+            for x in 0..8u8 {
+                img.extend_from_slice(&[x * 10 + y, 1, 2, 3]);
+            }
+        }
+        g.rig.mem.write(GUEST_FB, &img);
+        g.attach(1, GUEST_FB, 128);
+        g.scanout(1, 8, 4);
+        // Rectangle (2,1) 3x2 : décalage du premier pixel dans le support = (1*8 + 2) * 4.
+        assert_eq!(g.transfer(1, [2, 1, 3, 2], (8 + 2) * 4), RESP_OK_NODATA);
+        g.flush(1, [0, 0, 8, 4]);
+        let (_, _, px) = g.frame().unwrap();
+        let at = |x: usize, y: usize| px[(y * 8 + x) * 4];
+        assert_eq!(at(2, 1), 2 * 10 + 1);
+        assert_eq!(at(4, 2), 4 * 10 + 2);
+        assert_eq!(at(0, 0), 0, "hors rectangle : intact");
+        assert_eq!(at(5, 1), 0);
+        assert_eq!(at(2, 3), 0);
+    }
+
+    #[test]
+    fn support_en_plusieurs_pages_et_conversion_de_format() {
+        let mut g = gpu(1280, 800);
+        // R8G8B8A8 (67) : octets R, G, B, A -> affichage B, G, R.
+        assert_eq!(
+            g.status(CMD_RESOURCE_CREATE_2D, &u32s(&[1, 67, 4, 1])),
+            RESP_OK_NODATA
+        );
+        // Deux entrées de 8 octets (non contiguës).
+        g.rig
+            .mem
+            .write(GUEST_FB, &[10, 20, 30, 255, 11, 21, 31, 255]);
+        g.rig
+            .mem
+            .write(GUEST_FB + 0x1000, &[12, 22, 32, 255, 13, 23, 33, 255]);
+        let mut b = u32s(&[1, 2]);
+        b.extend_from_slice(&GUEST_FB.to_le_bytes());
+        b.extend_from_slice(&u32s(&[8, 0]));
+        b.extend_from_slice(&(GUEST_FB + 0x1000).to_le_bytes());
+        b.extend_from_slice(&u32s(&[8, 0]));
+        assert_eq!(g.status(CMD_RESOURCE_ATTACH_BACKING, &b), RESP_OK_NODATA);
+        g.scanout(1, 4, 1);
+        assert_eq!(g.transfer(1, [0, 0, 4, 1], 0), RESP_OK_NODATA);
+        g.flush(1, [0, 0, 4, 1]);
+        let (_, _, px) = g.frame().unwrap();
+        assert_eq!(&px[0..4], &[30, 20, 10, 255], "B, G, R");
+        assert_eq!(
+            &px[8..12],
+            &[32, 22, 12, 255],
+            "traverse la frontière de page"
+        );
+        assert_eq!(&px[12..16], &[33, 23, 13, 255]);
+        assert_eq!(
+            g.status(CMD_RESOURCE_CREATE_2D, &u32s(&[2, 9999, 4, 1])),
+            RESP_ERR_INVALID_PARAMETER
+        );
+    }
+
+    #[test]
+    fn scanout_sous_zone_et_extinction() {
+        let mut g = gpu(1280, 800);
+        g.create(1, 8, 8);
+        let mut img = vec![0u8; 8 * 8 * 4];
+        for (i, px) in img.chunks_exact_mut(4).enumerate() {
+            px.copy_from_slice(&[i as u8, 0, 0, 0]);
+        }
+        g.rig.mem.write(GUEST_FB, &img);
+        g.attach(1, GUEST_FB, 256);
+        g.transfer(1, [0, 0, 8, 8], 0);
+        // Écran = sous-zone (2,2) 4x4 de la ressource.
+        assert_eq!(
+            g.status(CMD_SET_SCANOUT, &u32s(&[2, 2, 4, 4, 0, 1])),
+            RESP_OK_NODATA
+        );
+        let (w, h, px) = g.frame().unwrap();
+        assert_eq!((w, h), (4, 4));
+        assert_eq!(px[0], (2 * 8 + 2) as u8);
+        assert_eq!(px[(3 * 4 + 3) * 4], (5 * 8 + 5) as u8);
+        assert_eq!(
+            g.status(CMD_SET_SCANOUT, &u32s(&[6, 6, 4, 4, 0, 1])),
+            RESP_ERR_INVALID_PARAMETER
+        );
+        assert_eq!(
+            g.status(CMD_SET_SCANOUT, &u32s(&[0, 0, 4, 4, 1, 1])),
+            RESP_ERR_INVALID_SCANOUT_ID
+        );
+        assert_eq!(
+            g.status(CMD_SET_SCANOUT, &u32s(&[0, 0, 4, 4, 0, 7])),
+            RESP_ERR_INVALID_RESOURCE_ID
+        );
+        // Extinction : l'image reste, la ressource n'est plus affichée.
+        assert_eq!(g.scanout(0, 0, 0), RESP_OK_NODATA);
+        assert!(g.frame().is_some());
+        assert_eq!(g.status(CMD_RESOURCE_UNREF, &u32s(&[1, 0])), RESP_OK_NODATA);
+        assert_eq!(
+            g.status(CMD_RESOURCE_UNREF, &u32s(&[1, 0])),
+            RESP_ERR_INVALID_RESOURCE_ID
+        );
+    }
+
+    #[test]
+    fn redimensionnement_demande_par_l_hote() {
+        let mut g = gpu(1280, 800);
+        assert!(!g.handle.request_resize(10, 10), "trop petit");
+        assert!(!g.handle.request_resize(9000, 600), "trop grand");
+        assert!(
+            g.handle.request_resize(1280, 800),
+            "identique : accepté sans bruit"
+        );
+        assert!(!g.rig.irq.level());
+        assert!(g.handle.request_resize(1920, 1080));
+        assert!(g.rig.irq.level(), "interruption de configuration");
+        assert_eq!(g.rig.dev_read(0, 4), 1, "events_read : écran");
+        assert_eq!(g.rig.isr(), 2);
+        let r = g.cmd(hdr(CMD_GET_DISPLAY_INFO, None), &[], HDR_LEN + 24);
+        assert_eq!(
+            u32::from_le_bytes(r[HDR_LEN + 8..HDR_LEN + 12].try_into().unwrap()),
+            1920
+        );
+        assert_eq!(
+            u32::from_le_bytes(r[HDR_LEN + 12..HDR_LEN + 16].try_into().unwrap()),
+            1080
+        );
+        assert_eq!(g.handle.requested_size(), (1920, 1080));
+        // Acquittement par events_clear.
+        g.rig.dev_write(4, 4, 1);
+        assert_eq!(g.rig.dev_read(0, 4), 0);
+        // L'EDID suit la taille demandée.
+        let r = g.cmd(hdr(CMD_GET_EDID, None), &u32s(&[0, 0]), HDR_LEN + 8 + 1024);
+        assert_eq!(
+            u32::from_le_bytes(r[0..4].try_into().unwrap()),
+            RESP_OK_EDID
+        );
+        assert_eq!(
+            u32::from_le_bytes(r[HDR_LEN..HDR_LEN + 4].try_into().unwrap()),
+            128
+        );
+        let e = &r[HDR_LEN + 8..HDR_LEN + 8 + 128];
+        assert_eq!(e, &edid(1920, 1080)[..]);
+        let r = g.cmd(hdr(CMD_GET_EDID, None), &u32s(&[1, 0]), HDR_LEN);
+        assert_eq!(
+            u32::from_le_bytes(r[0..4].try_into().unwrap()),
+            RESP_ERR_INVALID_SCANOUT_ID
+        );
+    }
+
+    #[test]
+    fn edid_valide() {
+        for (w, h) in [(3840, 2400), (1280, 800), (1024, 768), (4095, 2880)] {
+            let e = edid(w, h);
+            assert_eq!(
+                e.iter().fold(0u8, |a, b| a.wrapping_add(*b)),
+                0,
+                "somme {w}x{h}"
+            );
+            assert_eq!(&e[0..8], &[0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0]);
+            let d = &e[54..72];
+            let hact = u32::from(d[2]) | u32::from(d[4] >> 4) << 8;
+            let vact = u32::from(d[5]) | u32::from(d[7] >> 4) << 8;
+            assert_eq!((hact, vact), (w, h));
+            let clock = u16::from_le_bytes([d[0], d[1]]);
+            assert!(clock > 0);
+            // Taille physique pour 100 ppp.
+            let wmm = u32::from(d[12]) | u32::from(d[14] >> 4) << 8;
+            assert_eq!(wmm, w * 254 / 1000);
+            assert_eq!(&e[75..77 + 5], &[0xfc, 0, b'F', b'e', b'r', b'r', b'o']);
+        }
+    }
+
+    #[test]
+    fn file_du_curseur_acquitte_sans_reponse() {
+        let mut g = gpu(1280, 800);
+        let mut cmd = hdr(CMD_MOVE_CURSOR, None);
+        cmd.extend_from_slice(&[0u8; 32]);
+        g.rig.mem.write(q_data(1), &cmd);
+        g.rig.post(1, &[(q_data(1), cmd.len() as u32, false)], 0);
+        g.rig.kick(1);
+        assert_eq!(g.rig.take_used(1), vec![(0, 0)]);
+    }
+
+    #[test]
+    fn commande_inconnue_et_reinitialisation() {
+        let mut g = gpu(1280, 800);
+        assert_eq!(g.status(0x9999, &[]), RESP_ERR_UNSPEC);
+        g.create(1, 2, 2);
+        g.rig.write(0x14, 1, 0); // reset
+        assert_eq!(g.rig.dev_read(0, 4), 0);
+        let _ = g.rig.take_used(0);
+    }
+}

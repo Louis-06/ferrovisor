@@ -57,6 +57,11 @@ impl VmBundle {
     pub fn disk_path(&self) -> PathBuf {
         self.root.join("disk.qcow2")
     }
+    /// Disque brut du backend natif (`fv-vmm` ne lit pas le qcow2) : présent seulement s'il a été
+    /// fourni (copie APFS d'un disque brut, `qemu-img convert -O raw`…).
+    pub fn raw_disk_path(&self) -> PathBuf {
+        self.root.join("disk.raw")
+    }
     pub fn efi_vars_path(&self) -> PathBuf {
         self.root.join("efi-vars.fd")
     }

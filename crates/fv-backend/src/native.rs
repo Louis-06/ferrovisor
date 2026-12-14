@@ -1,8 +1,10 @@
 //! Backend natif (phase 10) : le VMM maison `fv-vmm` sur Hypervisor.framework.
 //!
 //! Jalon 10a : la VM démarre le firmware EDK2 jusqu'au shell UEFI (console série sur une socket
-//! Unix, flash VARS = `efi-vars.fd` du bundle). Pas encore de disque, de réseau, de TPM ni de
-//! carte graphique : ce backend n'est pas utilisable pour une VM Windows (voir `docs/phase-10.md`).
+//! Unix, flash VARS = `efi-vars.fd` du bundle). Jalon 10e : disque brut NVMe (`disk.raw` du
+//! bundle), ISO, écran virtio-gpu, clavier/tablette virtio, serveur VNC sur `run/vnc.sock` et
+//! contrôle QMP sur `run/qmp.sock` : l'app et `fvctl` pilotent la VM comme une VM QEMU. Pas encore
+//! de réseau, de TPM ni de canal agent (voir `docs/phase-10.md`).
 
 use std::fs;
 use std::io::{Read, Write};
@@ -11,11 +13,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use fv_config::{VmBundle, VmConfig};
-use tracing::info;
+use fv_config::{GuestOs, VmBundle, VmConfig};
+use tracing::{info, warn};
 
 use crate::process::{pid_alive, read_pid, signal, spawn_detached, tail, wait_gone};
-use crate::{Backend, BackendError, RunningVm, StartOptions, VmState};
+use crate::qmp::qmp_execute_with;
+use crate::{Backend, BackendError, RunState, RunningVm, StartOptions, VmState};
 
 /// Nom du binaire du VMM.
 pub const VMM_BINARY: &str = "fv-vmm";
@@ -23,7 +26,7 @@ const FIRMWARE_CODE: &str = "ferrovisor-aarch64-code.fd";
 const FIRMWARE_VARS: &str = "ferrovisor-aarch64-vars.fd";
 const SOCKET_PATH_MAX: usize = 103;
 const START_TIMEOUT: Duration = Duration::from_secs(10);
-const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(10);
+const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(60);
 const FORCED_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn is_exe(p: &Path) -> bool {
@@ -77,15 +80,23 @@ pub fn has_hypervisor_entitlement(path: &Path) -> bool {
 /// Dossier du firmware du VMM natif : `FV_VMM_FIRMWARE_DIR`, sinon la variante « shell » de test
 /// (`~/.ferrovisor/firmware-shell`, jalon 10a), sinon le firmware Ferrovisor de production.
 pub fn native_firmware_dir() -> Option<PathBuf> {
+    native_firmware_dir_for(false)
+}
+
+/// Comme [`native_firmware_dir`] ; `production` : préfère le firmware Ferrovisor de production
+/// (VM avec disque ou ISO : le firmware « shell » ne sait pas démarrer Windows).
+pub fn native_firmware_dir_for(production: bool) -> Option<PathBuf> {
     let has = |d: &Path| d.join(FIRMWARE_CODE).is_file() && d.join(FIRMWARE_VARS).is_file();
     if let Some(d) = std::env::var_os("FV_VMM_FIRMWARE_DIR").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(d));
     }
     let home = PathBuf::from(std::env::var_os("HOME")?);
-    [".ferrovisor/firmware-shell", ".ferrovisor/firmware"]
-        .iter()
-        .map(|r| home.join(r))
-        .find(|d| has(d))
+    let order: [&str; 2] = if production {
+        [".ferrovisor/firmware", ".ferrovisor/firmware-shell"]
+    } else {
+        [".ferrovisor/firmware-shell", ".ferrovisor/firmware"]
+    };
+    order.iter().map(|r| home.join(r)).find(|d| has(d))
 }
 
 /// Arguments de `fv-vmm` pour une VM (fonction pure).
@@ -96,7 +107,7 @@ pub fn build_vmm_args(
     vars: &Path,
 ) -> Vec<String> {
     let s = |p: &Path| p.to_string_lossy().into_owned();
-    vec![
+    let mut args: Vec<String> = vec![
         "--code".into(),
         s(code),
         "--vars".into(),
@@ -111,7 +122,27 @@ pub fn build_vmm_args(
         s(&bundle.serial_log()),
         "--pid-file".into(),
         s(&bundle.vmm_pid_file()),
-    ]
+        "--name".into(),
+        config.name.clone(),
+        "--vnc".into(),
+        format!("unix:{}", s(&bundle.vnc_socket())),
+        "--qmp".into(),
+        s(&bundle.qmp_socket()),
+        "--input".into(),
+    ];
+    // Disque brut (NVMe : Windows ne démarre pas sur virtio-blk) puis ISO d'installation.
+    let has_disk = bundle.raw_disk_path().is_file();
+    if has_disk {
+        args.extend(["--nvme".into(), s(&bundle.raw_disk_path())]);
+    }
+    if let Some(iso) = &config.install_iso {
+        args.extend(["--iso".into(), s(iso)]);
+    }
+    // Windows : virtio-gpu (pilote viogpudo, taille libre, EDID) ; sinon ramfb du firmware.
+    if has_disk && config.os == GuestOs::Windows11Arm {
+        args.extend(["--gpu".into(), "virtio".into()]);
+    }
+    args
 }
 
 /// Backend du VMM natif.
@@ -148,11 +179,11 @@ impl NativeBackend {
         })
     }
 
-    fn firmware(&self) -> Result<(PathBuf, PathBuf), BackendError> {
+    fn firmware(&self, production: bool) -> Result<(PathBuf, PathBuf), BackendError> {
         let dir = self
             .firmware_dir
             .clone()
-            .or_else(native_firmware_dir)
+            .or_else(|| native_firmware_dir_for(production))
             .ok_or_else(|| {
                 BackendError::MissingTools(
                     "firmware du VMM natif introuvable : FV_FW_FLAVOR=shell \
@@ -165,26 +196,54 @@ impl NativeBackend {
     }
 
     fn check_socket(bundle: &VmBundle) -> Result<(), BackendError> {
-        let p = bundle.serial_socket();
-        let len = p.as_os_str().len();
-        if len > SOCKET_PATH_MAX {
-            return Err(BackendError::SocketPathTooLong {
-                path: p,
-                len,
-                max: SOCKET_PATH_MAX,
-            });
+        for p in [
+            bundle.serial_socket(),
+            bundle.vnc_socket(),
+            bundle.qmp_socket(),
+        ] {
+            let len = p.as_os_str().len();
+            if len > SOCKET_PATH_MAX {
+                return Err(BackendError::SocketPathTooLong {
+                    path: p,
+                    len,
+                    max: SOCKET_PATH_MAX,
+                });
+            }
         }
         Ok(())
+    }
+
+    /// Une VM avec disque ou ISO démarre avec le firmware de production.
+    fn wants_production_firmware(bundle: &VmBundle, config: &VmConfig) -> bool {
+        bundle.raw_disk_path().is_file() || config.install_iso.is_some()
+    }
+
+    /// Commande QMP sur la VM en cours.
+    fn qmp_call(
+        bundle: &VmBundle,
+        command: &str,
+        args: Option<&serde_json::Value>,
+    ) -> Result<serde_json::Value, BackendError> {
+        if !read_pid(&bundle.vmm_pid_file()).is_some_and(pid_alive) {
+            return Err(BackendError::NotRunning);
+        }
+        let s = UnixStream::connect(bundle.qmp_socket())
+            .map_err(|e| BackendError::io("connexion QMP", e))?;
+        s.set_read_timeout(Some(Duration::from_secs(10)))
+            .map_err(|e| BackendError::io("délai QMP", e))?;
+        qmp_execute_with(s, command, args)
     }
 
     fn clean_run_dir(bundle: &VmBundle) {
         let _ = fs::remove_file(bundle.vmm_pid_file());
         let _ = fs::remove_file(bundle.serial_socket());
+        let _ = fs::remove_file(bundle.vnc_socket());
+        let _ = fs::remove_file(bundle.qmp_socket());
     }
 
     fn command(&self, bundle: &VmBundle) -> Result<(PathBuf, Vec<String>), BackendError> {
         let config = bundle.load()?;
-        let (code, _) = self.firmware()?;
+        let (code, _) = self.firmware(Self::wants_production_firmware(bundle, &config))?;
         Ok((
             self.vmm()?,
             build_vmm_args(&config, bundle, &code, &bundle.efi_vars_path()),
@@ -199,7 +258,11 @@ impl Backend for NativeBackend {
                 .map_err(|e| BackendError::io(format!("création de {}", dir.display()), e))?;
         }
         if !bundle.efi_vars_path().exists() {
-            let (_, vars) = self.firmware()?;
+            let production = bundle
+                .load()
+                .map(|c| Self::wants_production_firmware(bundle, &c))
+                .unwrap_or(false);
+            let (_, vars) = self.firmware(production)?;
             fs::copy(&vars, bundle.efi_vars_path())
                 .map_err(|e| BackendError::io(format!("copie de {}", vars.display()), e))?;
         }
@@ -217,10 +280,15 @@ impl Backend for NativeBackend {
         let mut cmd = Command::new(&vmm);
         cmd.args(args).current_dir(bundle.root());
         let mut child = spawn_detached(cmd, &bundle.vmm_log())?;
-        let (pidf, sock) = (bundle.vmm_pid_file(), bundle.serial_socket());
+        let pidf = bundle.vmm_pid_file();
+        let socks = [
+            bundle.serial_socket(),
+            bundle.vnc_socket(),
+            bundle.qmp_socket(),
+        ];
         let start = Instant::now();
         loop {
-            if pidf.exists() && sock.exists() {
+            if pidf.exists() && socks.iter().all(|s| s.exists()) {
                 break;
             }
             let dead = child.try_wait().ok().flatten();
@@ -250,22 +318,29 @@ impl Backend for NativeBackend {
             Self::clean_run_dir(bundle);
             return Err(BackendError::NotRunning);
         };
-        // Le VMM traite SIGTERM comme une extinction (la VM native n'a pas encore d'ACPI : pas
-        // de bouton d'alimentation virtuel, `graceful` et forcé diffèrent seulement par le délai).
-        signal(
-            pid,
+        // Extinction ACPI (bouton d'alimentation virtuel) ou arrêt immédiat, par le socket de
+        // contrôle QMP ; SIGTERM en dernier recours pour un arrêt forcé.
+        let command = if graceful { "system_powerdown" } else { "quit" };
+        let qmp = Self::qmp_call(bundle, command, None);
+        if let Err(e) = qmp {
             if graceful {
-                libc::SIGTERM
-            } else {
-                libc::SIGKILL
-            },
-        );
+                return Err(e);
+            }
+            warn!(%e, "contrôle indisponible, envoi de SIGTERM");
+            signal(pid, libc::SIGTERM);
+        }
         let timeout = if graceful {
             GRACEFUL_STOP_TIMEOUT
         } else {
             FORCED_STOP_TIMEOUT
         };
         if !wait_gone(pid, timeout) {
+            if graceful {
+                return Err(BackendError::Timeout(format!(
+                    "l'invité n'a pas éteint la VM après {} s (réessayez avec --force)",
+                    timeout.as_secs()
+                )));
+            }
             signal(pid, libc::SIGKILL);
             if !wait_gone(pid, FORCED_STOP_TIMEOUT) {
                 return Err(BackendError::Timeout(format!(
@@ -282,6 +357,32 @@ impl Backend for NativeBackend {
             Some(pid) if pid_alive(pid) => VmState::Running,
             _ => VmState::Stopped,
         }
+    }
+
+    fn send_keys(&self, bundle: &VmBundle, keys: &[String]) -> Result<(), BackendError> {
+        let keys: Vec<_> = keys
+            .iter()
+            .map(|k| serde_json::json!({ "type": "qcode", "data": k }))
+            .collect();
+        Self::qmp_call(
+            bundle,
+            "send-key",
+            Some(&serde_json::json!({ "keys": keys })),
+        )
+        .map(|_| ())
+    }
+
+    fn screendump(&self, bundle: &VmBundle, path: &Path) -> Result<(), BackendError> {
+        let args = serde_json::json!({ "filename": path.to_string_lossy(), "format": "png" });
+        Self::qmp_call(bundle, "screendump", Some(&args)).map(|_| ())
+    }
+
+    fn vm_run_state(&self, bundle: &VmBundle) -> Result<RunState, BackendError> {
+        let v = Self::qmp_call(bundle, "query-status", None)?;
+        Ok(RunState {
+            running: v["running"].as_bool().unwrap_or(false),
+            status: v["status"].as_str().unwrap_or("").to_string(),
+        })
     }
 
     fn dry_run(
@@ -425,6 +526,97 @@ mod tests {
         assert_eq!(get("--cpus"), "2");
         assert!(get("--serial").starts_with("unix:") && get("--serial").ends_with("serial.sock"));
         assert!(get("--pid-file").ends_with("run/vmm.pid"));
+    }
+
+    #[test]
+    fn arguments_ecran_controle_et_disque() {
+        let d = tempfile::tempdir().unwrap();
+        let bundle = VmBundle::at(d.path().join("t.fvm"));
+        let mut cfg = VmConfig::new("t");
+        let (code, vars) = (Path::new("/fw/code.fd"), Path::new("/b/efi-vars.fd"));
+        // Sans disque brut : ramfb (écran du firmware), mais VNC, contrôle et entrées sont là.
+        let args = build_vmm_args(&cfg, &bundle, code, vars);
+        let get = |args: &[String], k: &str| {
+            let i = args.iter().position(|a| a == k).unwrap();
+            args[i + 1].clone()
+        };
+        assert_eq!(
+            get(&args, "--vnc"),
+            format!("unix:{}", bundle.vnc_socket().display())
+        );
+        assert_eq!(get(&args, "--qmp"), bundle.qmp_socket().to_string_lossy());
+        assert!(args.contains(&"--input".to_string()));
+        assert!(!args.contains(&"--nvme".to_string()));
+        assert!(!args.contains(&"--gpu".to_string()));
+        // Disque brut + ISO : NVMe, ISO, virtio-gpu pour Windows.
+        fs::create_dir_all(bundle.root()).unwrap();
+        fs::write(bundle.raw_disk_path(), b"").unwrap();
+        cfg.install_iso = Some(PathBuf::from("/iso/win.iso"));
+        cfg.os = GuestOs::Windows11Arm;
+        let args = build_vmm_args(&cfg, &bundle, code, vars);
+        assert_eq!(
+            get(&args, "--nvme"),
+            bundle.raw_disk_path().to_string_lossy()
+        );
+        assert_eq!(get(&args, "--iso"), "/iso/win.iso");
+        assert_eq!(get(&args, "--gpu"), "virtio");
+        cfg.os = GuestOs::Linux;
+        assert!(!build_vmm_args(&cfg, &bundle, code, vars).contains(&"--gpu".to_string()));
+    }
+
+    #[test]
+    fn controle_qmp_envoi_de_touches_capture_et_etat() {
+        use std::io::{BufRead, BufReader};
+        let d = tempfile::tempdir().unwrap();
+        let bundle = VmBundle::at(d.path().join("t.fvm"));
+        fs::create_dir_all(bundle.run_dir()).unwrap();
+        fs::write(bundle.vmm_pid_file(), format!("{}\n", std::process::id())).unwrap();
+        let l = std::os::unix::net::UnixListener::bind(bundle.qmp_socket()).unwrap();
+        let srv = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for _ in 0..3 {
+                let (mut s, _) = l.accept().unwrap();
+                s.write_all(b"{\"QMP\":{}}\n").unwrap();
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                for _ in 0..2 {
+                    let mut line = String::new();
+                    r.read_line(&mut line).unwrap();
+                    let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    seen.push(v);
+                    let reply = if seen.last().unwrap()["execute"] == "query-status" {
+                        "{\"return\":{\"status\":\"running\",\"running\":true}}\n"
+                    } else {
+                        "{\"return\":{}}\n"
+                    };
+                    s.write_all(reply.as_bytes()).unwrap();
+                }
+            }
+            seen
+        });
+        let b = NativeBackend::new();
+        b.send_keys(&bundle, &["ctrl".into(), "alt".into(), "delete".into()])
+            .unwrap();
+        b.screendump(&bundle, Path::new("/tmp/x.png")).unwrap();
+        let st = b.vm_run_state(&bundle).unwrap();
+        assert!(st.running && st.status == "running");
+        let seen = srv.join().unwrap();
+        let cmds: Vec<_> = seen
+            .iter()
+            .map(|v| v["execute"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            cmds,
+            [
+                "qmp_capabilities",
+                "send-key",
+                "qmp_capabilities",
+                "screendump",
+                "qmp_capabilities",
+                "query-status"
+            ]
+        );
+        assert_eq!(seen[1]["arguments"]["keys"][2]["data"], "delete");
+        assert_eq!(seen[3]["arguments"]["format"], "png");
     }
 
     #[test]

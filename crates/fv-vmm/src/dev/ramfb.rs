@@ -124,6 +124,35 @@ impl Ramfb {
         })
     }
 
+    /// Copie l'écran courant en BGRX serré dans `out` (réutilisé d'un appel à l'autre) ; renvoie
+    /// la taille, ou `None` comme [`Ramfb::snapshot`].
+    pub fn snapshot_bgrx(&self, out: &mut Vec<u8>) -> Option<(u32, u32)> {
+        let c = self.config()?;
+        let (bpp, [ro, go, bo]) = c.layout()?;
+        if c.width == 0 || c.height == 0 || c.width > MAX_DIM || c.height > MAX_DIM {
+            return None;
+        }
+        if (c.stride as usize) < c.width as usize * bpp {
+            return None;
+        }
+        out.clear();
+        out.reserve(c.width as usize * c.height as usize * 4);
+        let mut row = vec![0u8; c.width as usize * bpp];
+        for y in 0..u64::from(c.height) {
+            if !self.mem.read(c.addr + y * u64::from(c.stride), &mut row) {
+                return None;
+            }
+            if bpp == 4 && [ro, go, bo] == [2, 1, 0] {
+                out.extend_from_slice(&row);
+            } else {
+                for px in row.chunks_exact(bpp) {
+                    out.extend_from_slice(&[px[bo], px[go], px[ro], 0]);
+                }
+            }
+        }
+        Some((c.width, c.height))
+    }
+
     /// Écrit la capture en PNG (fichier temporaire puis renommage : jamais de fichier partiel).
     pub fn save_png(&self, path: &Path) -> Result<(), String> {
         let f = self
@@ -209,6 +238,23 @@ mod tests {
         let info = r.next_frame(&mut buf).unwrap();
         assert_eq!((info.width, info.height), (2, 2));
         assert_eq!(&buf[..12], &f.rgb[..]);
+    }
+
+    #[test]
+    fn capture_bgrx() {
+        let mem = Arc::new(GuestMemory::new(RAM, 1 << 20).unwrap());
+        let fb = Ramfb::new(mem.clone());
+        let mut out = Vec::new();
+        assert!(fb.snapshot_bgrx(&mut out).is_none());
+        mem.write(RAM + 0x1000, &[1, 2, 3, 9, 4, 5, 6, 9]);
+        fb.writer()(&cfg_bytes(RAM + 0x1000, FOURCC_XR24, 2, 1, 8));
+        assert_eq!(fb.snapshot_bgrx(&mut out), Some((2, 1)));
+        assert_eq!(out, vec![1, 2, 3, 9, 4, 5, 6, 9], "XR24 : copie directe");
+        // RG24 : octets B, G, R en mémoire (convention DRM, comme le décodage RVB de `snapshot`).
+        mem.write(RAM + 0x2000, &[10, 20, 30, 40, 50, 60]);
+        fb.writer()(&cfg_bytes(RAM + 0x2000, FOURCC_RG24, 2, 1, 6));
+        assert_eq!(fb.snapshot_bgrx(&mut out), Some((2, 1)));
+        assert_eq!(out, vec![10, 20, 30, 0, 40, 50, 60, 0]);
     }
 
     #[test]
