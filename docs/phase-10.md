@@ -610,6 +610,13 @@ Vérifié sur `win11-native` : instantané `S1` VM arrêtée, démarrage, créat
 
 ### 13.2 À chaud (non livré : ce qui manque)
 
+**État au 14/12** : la conception ci-dessous reste valable et n'est pas implémentée. Choix retenus pour la suite :
+restauration dans un processus `fv-vmm` neuf démarré en pause (`hv_gic_set_state` après création des vCPU), commandes
+QMP `stop`/`cont`/`fv-save-state`/`fv-load-state`, module `snap.rs` à format versionné, portail global (`RwLock`) que
+tiennent les acteurs asynchrones (NVMe, net, console, série) pendant la sauvegarde, calme du TPM (CTRL_START=0 puis
+`STORE_VOLATILE`), disque cloné (`clonefile`) à l'arrêt des vCPU ; **3D : instantané à chaud refusé** (état virglrenderer
+non sérialisable) avec message explicite.
+
 Une VM en marche refuse proprement (`live_snapshot_support` → `LiveUnsupported`, l'app propose « Arrêter Windows
 et prendre l'instantané »). Conception et inventaire de ce qu'il faudrait écrire :
 - **vCPU** : arrêter les vCPU (`hv_vcpus_exit` + attente de la sortie de `hv_vcpu_run`), puis pour chacun
@@ -767,9 +774,51 @@ non reproduits après la correction ni sur 8 démarrages suivants. À surveiller
 
 - **Pas de GL/virgl** (`VIRGL`/`VIRGL2` non proposés, bit `F_VIRGL` seulement annoncé pour le pilote) : pas d'OpenGL
   hôte ; D3D12 absent (comme sous QEMU, § 7a) ; D3D9/OpenGL inchangés.
-- **Redémarrage interne de l'invité** (« redémarrage de la machine ») : sur `win11-native` en 3D, `fv-vmm` s'est arrêté
-  avec `TPM : swtpm : Broken pipe` (le `CMD_SHUTDOWN` du TPM échoue au redémarrage) ; non testé en 2D, hors de ce jalon.
-  Il faut arrêter puis redémarrer par `fvctl stop` / `start`.
-- Politique Code Integrity de l'image invitée (point 2 ci-dessus) : à intégrer à `gpu-driver install`.
+- **Redémarrage interne de l'invité** : corrigé (§ 15.5.2). Politique Code Integrity : détectée et signalée par
+  `gpu-driver install` (§ 15.5.3).
 - Le préfixe 3D de l'app embarquée (`Resources/qemu-3d`) n'est pas encore un candidat de `virgl::find_prefix`.
 - Tests : `hostmem` (alignement, fond → blob → fond, déplacement du BAR) et `native::gpu_3d_selon_le_mode`.
+
+### 15.5 Finitions 3D (14/12)
+
+#### 15.5.1 Résolution en 3D (suit la fenêtre)
+Diagnostic sur `win11-native` : le `SetDesktopSize` VNC arrivait bien jusqu'au pilote (événement de configuration,
+puis `GET_DISPLAY_INFO` ; `VIOGPU_GET_CUSTOM_RESOLUTION` renvoyait la nouvelle taille, visible dans
+`fvctl agent … diag`) mais Windows restait à l'ancien mode : `viogpuap.exe`, censé appliquer cette taille
+(`SetDisplayConfig`) sur l'événement `Global\VioGpuResolutionEvent0`, ne change rien sous Ferrovisor, et le pilote 3D
+refuse l'escape `SET_CUSTOM_RESOLUTION` (`0xC0000206`), donc la voie « agent » du 2D ne s'applique pas. Aucun
+`GET_EDID` n'est redemandé par le pilote après un redimensionnement : l'EDID n'est pas en cause.
+Correctif (côté invité, `guest/fv-agent/src/viogpu.rs::follow_driver_size`, lancé par l'assistant de session) : une
+boucle à 1 s compare la taille personnalisée du pilote 3D au mode courant et applique l'écart par
+`SetDisplayConfig` (ce que ferait viogpuap), avec une temporisation de 15 s sur une même cible en échec. Inactive sans
+pilote 3D (2D inchangé). Mesures : 1280×800, 2766×1688 (le VNC arrondit à 2760), 3024×1964, 3840×2400 suivent la
+fenêtre en 1 à 12 s ; échelle 200 % applicable (`fvctl agent … scale 200`, recommandé 100 %, maximal 400 % à cette
+taille) ; retour à 1024×768 vérifié. Capture : `captures/10j-3d-3840x2400-200pct.png`. Latence de l'ordre de la seconde
+(sondage), à remplacer par l'attente de l'événement si on l'ouvre en élevé.
+
+#### 15.5.2 Redémarrage depuis Windows (PSCI SYSTEM_RESET)
+Cause : `SwtpmLink::power_cycle` envoyait `CMD_SHUTDOWN` (3) à swtpm, qui **termine le processus** (`swtpm_ioctl -s`) ;
+l'écriture suivante (`SET_BUFFERSIZE`) échouait en `Broken pipe` et `fv-vmm` s'arrêtait. Correctif : `CMD_STOP` (14),
+qui arrête le TPM sans terminer swtpm et le laisse relançable par `INIT`. Vérifié sur `win11-native` en 3D, deux fois
+(`Restart-Computer -Force` par l'agent) : « redémarrage de la machine », contexte virgl recréé, agent revenu et bureau
+affiché en ~30 s (`captures/10j-reboot-3d-bureau.png`, `captures/10j-reboot-3d-2.png`). Le contexte virgl unique par
+processus est bien détruit/recréé (`npt: destroying Neptune context`). Le test en 2D n'a pas été refait (le chemin
+TPM/GIC/PCI est commun) ; à confirmer sur un clone neuf du disque maître.
+
+#### 15.5.3 `gpu-driver install` et politique Code Integrity
+`GpuDriverStatus` expose `ci_policies` (`citool.exe --list-policies --json` : politiques appliquées, non système, hors
+mode audit). `install` s'arrête à l'étape `politique-ci` avec un message actionnable si une telle politique existe
+(rien n'est modifié) ; l'option explicite `--remove-ci-policy` (`fvctl agent <vm> gpu-driver install --testsigning
+--remove-ci-policy`) la retire par `citool --remove-policy` (suivi d'un redémarrage). Jamais de retrait silencieux ;
+l'app (fv-ffi) n'a pas l'option. Tests unitaires du filtrage (`parse_ci_policies`). Le chemin « politique présente »
+n'a pas été joué dans une VM (la VM n'a plus de politique non système).
+
+#### 15.5.4 `edge://gpu` (lu sans frappe)
+Edge lancé dans la session par un raccourci `.lnk` (`--remote-debugging-port`), contenu de la page lu par le protocole
+DevTools (texte des shadow DOM) ; `--headless --dump-dom/--screenshot` échoue (code 1002) depuis le service SYSTEM.
+Résultat sous viogpu3d : **WebGL : Hardware accelerated, WebGPU : Hardware accelerated**, Canvas et Compositing
+accélérés, OpenGL activé, GPU0 « Red Hat VirtIO GPU 3D controller » (pilote 100.6.101.58000) actif,
+`GL_RENDERER = ANGLE (VirtIO … Direct3D11 vs_5_0 ps_5_0)`, ANGLE/D3D11, Direct3D D3D12/Vulkan « Not supported »,
+Rasterization « Unavailable ». Edg/158.0.4370.61.
+Observation : après avoir tué Edge (`taskkill`) l'écran est resté noir dans les captures jusqu'au redémarrage de
+Windows (l'invité tournait et continuait à envoyer des `TRANSFER`/`FLUSH`) : un scanout 3D perdu à investiguer.

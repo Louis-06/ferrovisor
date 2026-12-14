@@ -449,7 +449,21 @@ impl AgentLink {
         package: Option<&Path>,
         testsigning: bool,
     ) -> Result<GpuDriverReport, AgentError> {
-        self.inner.gpu_driver(action, package, testsigning)
+        self.inner.gpu_driver(action, package, testsigning, false)
+    }
+
+    /// Comme [`AgentLink::gpu_driver`], avec le retrait **explicite** des politiques Code
+    /// Integrity actives (`remove_ci_policy`) qui empêchent le chargement du pilote : sans cet
+    /// indicateur, l'installation échoue à l'étape `politique-ci` sans rien modifier.
+    pub fn gpu_driver_with_options(
+        &self,
+        action: fv_agent_proto::GpuDriverAction,
+        package: Option<&Path>,
+        testsigning: bool,
+        remove_ci_policy: bool,
+    ) -> Result<GpuDriverReport, AgentError> {
+        self.inner
+            .gpu_driver(action, package, testsigning, remove_ci_policy)
     }
 
     /// Demande à l'agent son rapport de diagnostic (réponse : `AgentEvent::Diagnostics`).
@@ -721,6 +735,7 @@ impl Inner {
         action: fv_agent_proto::GpuDriverAction,
         package: Option<&Path>,
         testsigning: bool,
+        remove_ci_policy: bool,
     ) -> Result<GpuDriverReport, AgentError> {
         use fv_agent_proto::{GpuDriverAction, GpuDriverFileInfo};
         let _one = self.gpu_busy.try_lock().map_err(|_| {
@@ -781,6 +796,7 @@ impl Inner {
                 action,
                 files,
                 testsigning,
+                remove_ci_policy,
             })?;
             rx.recv_timeout(GPU_DRIVER_TIMEOUT).map_err(|_| {
                 AgentError::Update(format!(

@@ -46,7 +46,9 @@ const LOC_RELINQUISH: u32 = 1 << 1;
 
 // Commandes du canal de contrôle de swtpm.
 const CMD_INIT: u32 = 2;
-const CMD_SHUTDOWN: u32 = 3;
+/// Arrête le TPM (état volatil perdu, état permanent écrit) sans terminer swtpm : il peut être
+/// relancé par `CMD_INIT` (remise sous tension lors du redémarrage de l'invité).
+const CMD_STOP: u32 = 14;
 const CMD_SET_DATAFD: u32 = 16;
 const CMD_SET_BUFFERSIZE: u32 = 17;
 
@@ -124,9 +126,11 @@ impl SwtpmLink {
         let mut started = self.started.lock().unwrap();
         let io = |e: std::io::Error| format!("swtpm : {e}");
         if *started {
-            let r = ctrl_exchange(&mut c, &CMD_SHUTDOWN.to_be_bytes(), 4).map_err(io)?;
+            // `CMD_SHUTDOWN` (3, comme `swtpm_ioctl -s`) terminerait swtpm (le redémarrage échouait alors par « Broken
+            // pipe ») : `CMD_STOP` laisse le processus en vie et le TPM relançable par INIT.
+            let r = ctrl_exchange(&mut c, &CMD_STOP.to_be_bytes(), 4).map_err(io)?;
             if be32(&r) != 0 {
-                return Err(format!("swtpm CMD_SHUTDOWN : {:#x}", be32(&r)));
+                return Err(format!("swtpm CMD_STOP : {:#x}", be32(&r)));
             }
         }
         // Tampon aligné sur celui du CRB.

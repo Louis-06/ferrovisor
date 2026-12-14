@@ -29,6 +29,7 @@ use crate::logic::{
     gpu_driver_file_allowed, hex, parse_published_name, parse_secure_boot, parse_testsigning,
 };
 use crate::win::log;
+use fv_agent_proto::parse_ci_policies;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CERT_CN: &str = "Ferrovisor Test Signing (phase 7a)";
@@ -110,6 +111,7 @@ pub fn handle(msg: &HostMessage, send: fn(GuestMessage)) {
             action,
             files,
             testsigning,
+            remove_ci_policy,
         } => {
             // Le dernier fichier reçu doit être fermé (écrit) avant toute vérification.
             *lock(&RECEIVING) = None;
@@ -128,11 +130,12 @@ pub fn handle(msg: &HostMessage, send: fn(GuestMessage)) {
                 }
                 *busy = true;
             }
-            let (id, action, files, testsigning) = (*id, *action, files.clone(), *testsigning);
+            let (id, action, files, testsigning, remove_ci) =
+                (*id, *action, files.clone(), *testsigning, *remove_ci_policy);
             let spawned = std::thread::Builder::new()
                 .name("fv-gpudriver".into())
                 .spawn(move || {
-                    let r = run(id, action, &files, testsigning);
+                    let r = run(id, action, &files, testsigning, remove_ci);
                     *lock(&BUSY) = false;
                     send(r);
                 });
@@ -250,7 +253,9 @@ fn read_status() -> GpuDriverStatus {
             "Get-CimInstance Win32_VideoController | Where-Object { $_.PNPDeviceID -like 'PCI\\VEN_1AF4*' } | ForEach-Object { $_.Name + ' | ' + $_.Status + ' | ' + $_.ConfigManagerErrorCode + ' | ' + $_.DriverVersion }",
         ],
     );
+    let (_, ci) = run_cmd("citool.exe", &["--list-policies", "--json"]);
     GpuDriverStatus {
+        ci_policies: parse_ci_policies(&ci),
         testsigning: parse_testsigning(&bcd),
         secure_boot: parse_secure_boot(&sb),
         certificate: store.contains(CERT_CN),
@@ -264,10 +269,11 @@ fn run(
     action: GpuDriverAction,
     files: &[GpuDriverFileInfo],
     testsigning: bool,
+    remove_ci_policy: bool,
 ) -> GuestMessage {
     match action {
         GpuDriverAction::Status => result(id, true, "", "état lu".into(), false, read_status()),
-        GpuDriverAction::Install => install(id, files, testsigning),
+        GpuDriverAction::Install => install(id, files, testsigning, remove_ci_policy),
         GpuDriverAction::Uninstall => uninstall(id, testsigning),
     }
 }
@@ -276,7 +282,12 @@ fn fail(id: u64, step: &str, message: String) -> GuestMessage {
     result(id, false, step, message, false, read_status())
 }
 
-fn install(id: u64, files: &[GpuDriverFileInfo], testsigning: bool) -> GuestMessage {
+fn install(
+    id: u64,
+    files: &[GpuDriverFileInfo],
+    testsigning: bool,
+    remove_ci_policy: bool,
+) -> GuestMessage {
     let dir = pkg_dir();
     // 1. Fichiers : tous présents, taille et empreinte conformes, les cinq indispensables compris.
     for needed in [
@@ -329,6 +340,53 @@ fn install(id: u64, files: &[GpuDriverFileInfo], testsigning: bool) -> GuestMess
                 .into(),
             false,
             status,
+        );
+    }
+    // 2 bis. Politique Code Integrity appliquée (images issues d'essais antérieurs) : elle refuse
+    // le chargement de viogpu3d.sys (événements 3077 / 3004, erreur 39) même en mode test. Elle
+    // n'est retirée que sur demande explicite de l'hôte, jamais en silence.
+    let mut ci_notes = String::new();
+    if !status.ci_policies.is_empty() {
+        let list = status
+            .ci_policies
+            .iter()
+            .map(|p| format!("« {} » ({})", p.name, p.id))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if !remove_ci_policy {
+            return result(
+                id,
+                false,
+                "politique-ci",
+                format!(
+                    "une politique Code Integrity est appliquée dans Windows : {list}. Elle \
+                     empêche Windows de charger le pilote 3D (viogpu3d.sys : erreur 39, \
+                     événements CodeIntegrity 3077 / 3004). Rien n'a été modifié. Pour la retirer \
+                     explicitement : fvctl agent <vm> gpu-driver install --testsigning \
+                     --remove-ci-policy (ou, dans Windows, citool --remove-policy <id> puis \
+                     redémarrage). Sinon, n'activez pas la 3D sur cette VM."
+                ),
+                false,
+                status,
+            );
+        }
+        for p in &status.ci_policies {
+            let (code, out) = run_cmd("citool.exe", &["--remove-policy", &format!("{{{}}}", p.id)]);
+            if code != 0 {
+                return fail(
+                    id,
+                    "politique-ci",
+                    format!(
+                        "citool --remove-policy {} : code {code} : {}",
+                        p.id,
+                        tail(&out)
+                    ),
+                );
+            }
+        }
+        ci_notes = format!(
+            " Politique Code Integrity retirée à votre demande : {list} (effet complet au \
+             redémarrage)."
         );
     }
     if !status.testsigning {
@@ -384,7 +442,10 @@ fn install(id: u64, files: &[GpuDriverFileInfo], testsigning: bool) -> GuestMess
         id,
         true,
         "",
-        format!("pilote 3D installé ; redémarrez Windows. {}", tail(&out)),
+        format!(
+            "pilote 3D installé ; redémarrez Windows. {}{ci_notes}",
+            tail(&out)
+        ),
         true,
         read_status(),
     )

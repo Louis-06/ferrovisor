@@ -217,6 +217,12 @@ pub enum HostMessage {
         files: Vec<GpuDriverFileInfo>,
         #[serde(default)]
         testsigning: bool,
+        /// Retire explicitement les politiques Code Integrity actives (hors politiques du
+        /// système) qui empêcheraient le chargement du pilote. Sans cet indicateur, une telle
+        /// politique fait échouer l'installation (étape `politique-ci`) sans rien modifier :
+        /// l'agent ne retire jamais une politique de lui-même.
+        #[serde(default)]
+        remove_ci_policy: bool,
     },
 }
 
@@ -256,6 +262,62 @@ pub struct GpuDriverStatus {
     /// Adaptateur graphique virtio vu par Windows (« nom | état | code d'erreur »), s'il est lu.
     #[serde(default)]
     pub adapter: String,
+    /// Politiques Code Integrity actives hors politiques du système (`citool --list-policies`).
+    /// Une politique appliquée peut empêcher Windows de charger `viogpu3d.sys` (erreur 39,
+    /// événements 3077 / 3004).
+    #[serde(default)]
+    pub ci_policies: Vec<CiPolicy>,
+}
+
+/// Politique Code Integrity de l'invité, vue par `citool`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CiPolicy {
+    /// Identifiant (GUID, sans accolades).
+    pub id: String,
+    pub name: String,
+    pub signed: bool,
+}
+
+/// Lit la sortie de `citool.exe --list-policies --json` : les politiques **appliquées**
+/// (`IsEnforced`), qui ne sont pas des politiques du système (`IsSystemPolicy`) et ne sont pas en
+/// mode audit (une politique en audit journalise sans bloquer). Sortie illisible : liste vide.
+pub fn parse_ci_policies(citool_json: &str) -> Vec<CiPolicy> {
+    // Le JSON peut être précédé de texte (bannière) : on part de la première accolade.
+    let Some(start) = citool_json.find('{') else {
+        return Vec::new();
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&citool_json[start..]) else {
+        return Vec::new();
+    };
+    let flag = |p: &serde_json::Value, k: &str| p.get(k).and_then(|b| b.as_bool()).unwrap_or(false);
+    let text = |p: &serde_json::Value, k: &str| {
+        p.get(k)
+            .and_then(|s| s.as_str())
+            .unwrap_or_default()
+            .trim_matches(|c| c == '{' || c == '}')
+            .to_string()
+    };
+    v.get("Policies")
+        .and_then(|p| p.as_array())
+        .map(|list| {
+            list.iter()
+                .filter(|p| flag(p, "IsEnforced") && !flag(p, "IsSystemPolicy"))
+                .filter(|p| {
+                    !p.get("PolicyOptions")
+                        .and_then(|o| o.as_array())
+                        .is_some_and(|o| {
+                            o.iter()
+                                .any(|x| x.as_str().is_some_and(|s| s == "Enabled:Audit Mode"))
+                        })
+                })
+                .map(|p| CiPolicy {
+                    id: text(p, "PolicyID"),
+                    name: text(p, "FriendlyName"),
+                    signed: flag(p, "IsSignedPolicy"),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Rectangle en pixels de l'écran Windows (origine en haut à gauche).
@@ -942,6 +1004,7 @@ mod tests {
                 sha256: "ab".repeat(32),
             }],
             testsigning: true,
+            remove_ci_policy: true,
         });
         aller_retour(HostMessage::GpuDriverFile {
             name: "viogpu3d.inf".into(),
@@ -960,6 +1023,11 @@ mod tests {
                 certificate: true,
                 published_name: Some("oem14.inf".into()),
                 adapter: "Red Hat VirtIO GPU 3D controller | OK | 0".into(),
+                ci_policies: vec![CiPolicy {
+                    id: "a0e4ef86-0000-0000-0000-000000000000".into(),
+                    name: "Ferrovisor drivers (signée)".into(),
+                    signed: true,
+                }],
             },
         });
         aller_retour(GuestMessage::LaunchResult {
@@ -1328,5 +1396,29 @@ mod tests {
         let r = s.push(b"\n{\"v\":1}\n");
         assert!(matches!(r[0], Err(ProtoError::TooLong(_))));
         assert_eq!(r[1], Ok("{\"v\":1}".to_string()));
+    }
+
+    #[test]
+    fn politiques_ci_actives_hors_systeme() {
+        let json = r#"{"Policies":[
+          {"PolicyID":"d2bda982-ccf6-4344-ac5b-0b44427b6816","FriendlyName":"Microsoft Windows Driver Policy","IsSystemPolicy":true,"IsSignedPolicy":true,"IsEnforced":true,"PolicyOptions":[]},
+          {"PolicyID":"{A0E4EF86-1111-2222-3333-444444444444}","FriendlyName":"Ferrovisor drivers (signée)","IsSystemPolicy":false,"IsSignedPolicy":true,"IsEnforced":true,"PolicyOptions":["Enabled:UMCI"]},
+          {"PolicyID":"b","FriendlyName":"En audit","IsSystemPolicy":false,"IsSignedPolicy":false,"IsEnforced":true,"PolicyOptions":["Enabled:Audit Mode"]},
+          {"PolicyID":"c","FriendlyName":"Non appliquée","IsSystemPolicy":false,"IsEnforced":false}
+        ],"OperationResult":0}"#;
+        let l = parse_ci_policies(json);
+        assert_eq!(
+            l,
+            vec![CiPolicy {
+                id: "A0E4EF86-1111-2222-3333-444444444444".into(),
+                name: "Ferrovisor drivers (signée)".into(),
+                signed: true
+            }]
+        );
+        // Bannière avant le JSON, sortie vide ou illisible : jamais d'erreur.
+        assert_eq!(parse_ci_policies(&format!("Microsoft CiTool\n{json}")), l);
+        assert!(parse_ci_policies("").is_empty());
+        assert!(parse_ci_policies("{ pas du json").is_empty());
+        assert!(parse_ci_policies(r#"{"Policies":[]}"#).is_empty());
     }
 }

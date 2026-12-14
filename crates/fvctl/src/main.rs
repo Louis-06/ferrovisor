@@ -395,6 +395,12 @@ enum AgentCommand {
         /// Redémarre Windows après une opération réussie
         #[arg(long)]
         reboot: bool,
+        /// Retire explicitement les politiques Code Integrity appliquées dans Windows (images issues
+        /// d'essais antérieurs) qui empêchent le chargement du pilote 3D. Sans cette option,
+        /// `install` échoue avec un message précis et ne modifie rien : une politique n'est jamais
+        /// retirée silencieusement.
+        #[arg(long)]
+        remove_ci_policy: bool,
     },
     /// Test : commande sur une fenêtre (`id` de `windows`, décimal ou 0x…) :
     /// activate, close, minimize ou restore
@@ -791,6 +797,7 @@ fn run_agent(
             action,
             testsigning,
             reboot,
+            remove_ci_policy,
         } => {
             use fv_agent_proto::GpuDriverAction;
             let act = match action.as_str() {
@@ -805,15 +812,24 @@ fn run_agent(
                     )
                 }
             };
-            match link.gpu_driver(act, None, testsigning) {
+            match link.gpu_driver_with_options(act, None, testsigning, remove_ci_policy) {
                 Ok(r) => {
                     if r.ok && act != GpuDriverAction::Status {
                         let _ =
                             manager.set_gpu_driver_installed(vm, act == GpuDriverAction::Install);
                     }
                     let st = &r.status;
+                    let ci = if st.ci_policies.is_empty() {
+                        "aucune".to_string()
+                    } else {
+                        st.ci_policies
+                            .iter()
+                            .map(|p| format!("{} ({})", p.name, p.id))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    };
                     let text = format!(
-                        "{}{}\nMode test : {} ; Secure Boot : {} ; certificat : {} ; pilote publié : {} ; adaptateur : {}",
+                        "{}{}\nMode test : {} ; Secure Boot : {} ; certificat : {} ; pilote publié : {} ; adaptateur : {} ; politique Code Integrity : {ci}",
                         if r.ok { "" } else { "ÉCHEC (étape « " },
                         if r.ok { r.message.clone() } else { format!("{} ») : {}", r.step, r.message) },
                         if st.testsigning { "actif" } else { "inactif" },
@@ -828,6 +844,7 @@ fn run_agent(
                         "testsigning": st.testsigning, "secure_boot": st.secure_boot,
                         "certificate": st.certificate, "published_name": st.published_name,
                         "adapter": st.adapter,
+                        "ci_policies": st.ci_policies.iter().map(|p| json!({"id": p.id, "name": p.name, "signed": p.signed})).collect::<Vec<_>>(),
                     });
                     if r.ok && reboot && act != GpuDriverAction::Status {
                         let _ = link.shutdown(true);

@@ -299,3 +299,59 @@ pub fn set_resolution(width: u32, height: u32) -> Result<(), String> {
     }
     Err(last_err)
 }
+
+/// Suit la taille que l'hôte demande au pilote **3D** (viogpu3d) et l'applique.
+///
+/// Sous viogpu3d, `viogpuap.exe` (qui devrait appliquer la taille du pilote après l'événement
+/// `VioGpuResolutionEvent`) ne change pas le mode sous Ferrovisor : la taille arrive bien dans le
+/// « mode personnalisé » du pilote (`VIOGPU_GET_CUSTOM_RESOLUTION`) mais Windows reste à l'ancienne.
+/// L'assistant de session fait donc lui-même ce que fait viogpuap : il compare la taille du pilote
+/// au mode courant et applique l'écart par `SetDisplayConfig` (`set_resolution`). Sans pilote 3D
+/// (viogpudo 2D), rien n'est fait : la taille y est pilotée par l'hôte via l'agent.
+pub fn follow_driver_size() {
+    use std::time::{Duration, Instant};
+    let mut last_try: Option<((u16, u16), Instant)> = None;
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let cands = candidates();
+        let Some(c) = cands
+            .iter()
+            .find(|c| c.device_string.contains("3D") && c.adapter.is_ok())
+        else {
+            std::thread::sleep(Duration::from_secs(4));
+            continue;
+        };
+        let Ok(adapter) = &c.adapter else { continue };
+        let Ok(want) = adapter.custom_resolution() else {
+            continue;
+        };
+        let Some(cur) = crate::win::current_mode() else {
+            continue;
+        };
+        if (cur.dmPelsWidth, cur.dmPelsHeight) == (u32::from(want.0), u32::from(want.1))
+            || want.0 == 0
+            || want.1 == 0
+        {
+            last_try = None;
+            continue;
+        }
+        // Même cible déjà essayée : ne retente qu'après 15 s (pas de boucle de modeset).
+        if matches!(last_try, Some((w, t)) if w == want && t.elapsed() < Duration::from_secs(15)) {
+            continue;
+        }
+        last_try = Some((want, Instant::now()));
+        // Le pilote 3D refuse SET_CUSTOM_RESOLUTION : sa taille est déjà la bonne, il suffit de l'appliquer.
+        let r = apply_display_config(&c.gdi_name, u32::from(want.0), u32::from(want.1));
+        crate::win::log(
+            "INFO",
+            &format!(
+                "pilote 3D : taille demandée {}×{} (mode {}×{}) → {}",
+                want.0,
+                want.1,
+                cur.dmPelsWidth,
+                cur.dmPelsHeight,
+                r.map_or_else(|e| format!("échec : {e}"), |()| "appliquée".into())
+            ),
+        );
+    }
+}

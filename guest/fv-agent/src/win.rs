@@ -1143,6 +1143,7 @@ pub fn run() {
     let _ = DISPLAY_TX.set(Mutex::new(dtx));
     std::thread::spawn(move || display_worker(drx));
     std::thread::spawn(connection_thread);
+    std::thread::spawn(crate::viogpu::follow_driver_size);
 
     // SAFETY: classe de fenêtre et fenêtre « message-only » ; boucle de messages classique.
     unsafe {
