@@ -16,7 +16,10 @@ use std::time::{Duration, Instant};
 use fv_config::{GuestOs, VmBundle, VmConfig};
 use tracing::{info, warn};
 
-use crate::process::{pid_alive, read_pid, signal, spawn_detached, tail, wait_gone};
+use crate::process::{
+    pid_alive, read_pid, signal, spawn_detached, stop_timeout_message, tail, wait_gone,
+    wait_gone_with_grace,
+};
 use crate::qmp::qmp_execute_with;
 use crate::sharing::ShareLaunch;
 use crate::{
@@ -531,6 +534,14 @@ impl Backend for NativeBackend {
         // Extinction ACPI (bouton d'alimentation virtuel) ou arrêt immédiat, par le socket de
         // contrôle QMP ; SIGTERM en dernier recours pour un arrêt forcé.
         let command = if graceful { "system_powerdown" } else { "quit" };
+        if graceful {
+            // Écran de l'invité peut-être éteint : une touche inoffensive (Maj) le rallume avant le
+            // premier appui, qui sinon serait absorbé (15 s perdues au moins avant la répétition).
+            let wake = serde_json::json!({ "keys": [{ "type": "qcode", "data": "shift" }] });
+            if Self::qmp_call(bundle, "send-key", Some(&wake)).is_ok() {
+                std::thread::sleep(Duration::from_millis(800));
+            }
+        }
         let qmp = Self::qmp_call(bundle, command, None);
         if let Err(e) = qmp {
             if graceful {
@@ -544,12 +555,12 @@ impl Backend for NativeBackend {
         } else {
             FORCED_STOP_TIMEOUT
         };
+        let start = Instant::now();
         if graceful {
             // Un Windows dont l'écran est éteint (veille de l'écran) absorbe le premier appui sur le
             // bouton d'alimentation pour se réveiller (même comportement sous QEMU, voir
             // docs/phase-5a.md) : sans réponse, on réveille l'écran par une touche inoffensive
             // (Maj) puis on appuie de nouveau, toutes les `RETRY` secondes.
-            let start = Instant::now();
             let mut presses = 1u32;
             while !wait_gone(
                 pid,
@@ -572,19 +583,16 @@ impl Backend for NativeBackend {
                 );
             }
         }
-        if !wait_gone(
-            pid,
+        // Arrêt forcé : le délai complet ; arrêt ACPI : une marge après le délai (l'invité peut
+        // s'éteindre juste après, voir `stop_timeout_message`).
+        let gone = if graceful {
+            wait_gone_with_grace(pid, start, timeout)
+        } else {
+            wait_gone(pid, timeout)
+        };
+        if !gone {
             if graceful {
-                Duration::from_millis(1)
-            } else {
-                timeout
-            },
-        ) {
-            if graceful {
-                return Err(BackendError::Timeout(format!(
-                    "l'invité n'a pas éteint la VM après {} s (réessayez avec --force)",
-                    timeout.as_secs()
-                )));
+                return Err(BackendError::Timeout(stop_timeout_message(start.elapsed())));
             }
             signal(pid, libc::SIGKILL);
             if !wait_gone(pid, FORCED_STOP_TIMEOUT) {

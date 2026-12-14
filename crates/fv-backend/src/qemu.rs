@@ -9,7 +9,10 @@ use std::time::{Duration, Instant};
 use fv_config::{DisplayFrontend, GpuMode, GuestOs, VmBundle, VmConfig};
 use tracing::{debug, info, warn};
 
-use crate::process::{pid_alive, read_pid, signal, spawn_detached, tail, wait_gone};
+use crate::process::{
+    pid_alive, read_pid, signal, spawn_detached, stop_timeout_message, tail, wait_gone,
+    wait_gone_with_grace,
+};
 use crate::sharing::{self, SambaTools, ShareLaunch, ShareLayout};
 use crate::tools::{ResolvedTools, Tools};
 use crate::usb::{
@@ -976,12 +979,15 @@ impl Backend for QemuBackend {
         } else {
             FORCED_STOP_TIMEOUT
         };
-        if !wait_gone(pid, timeout) {
+        let start = Instant::now();
+        let gone = if graceful {
+            wait_gone_with_grace(pid, start, timeout)
+        } else {
+            wait_gone(pid, timeout)
+        };
+        if !gone {
             if graceful {
-                return Err(BackendError::Timeout(format!(
-                    "l'invité n'a pas éteint la VM après {} s (réessayez avec --force)",
-                    timeout.as_secs()
-                )));
+                return Err(BackendError::Timeout(stop_timeout_message(start.elapsed())));
             }
             warn!(pid, "QEMU ne répond pas, envoi de SIGKILL");
             signal(pid, libc::SIGKILL);

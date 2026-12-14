@@ -244,6 +244,35 @@ pub fn session_event_wants_launch(event_type: u32) -> bool {
 }
 
 /// Texte Windows (CRLF) → protocole (LF).
+/// Commandes `powercfg` qui rendent l'écran de Windows permanent, comme Parallels pour une VM :
+/// jamais d'extinction de l'écran, jamais de mise en veille, ni sur secteur ni sur batterie, ni
+/// écran de verrouillage (VIDEOCONLOCK). Un écran éteint ne prend plus les changements de
+/// résolution (image noire jusqu'au prochain mouvement de souris).
+pub fn power_commands() -> Vec<Vec<&'static str>> {
+    let mut v: Vec<Vec<&'static str>> = Vec::new();
+    for t in [
+        "monitor-timeout-ac",
+        "monitor-timeout-dc",
+        "standby-timeout-ac",
+        "standby-timeout-dc",
+        "hibernate-timeout-ac",
+        "hibernate-timeout-dc",
+    ] {
+        v.push(vec!["/change", t, "0"]);
+    }
+    for kind in ["/setacvalueindex", "/setdcvalueindex"] {
+        v.push(vec![
+            kind,
+            "SCHEME_CURRENT",
+            "SUB_VIDEO",
+            "VIDEOCONLOCK",
+            "0",
+        ]);
+    }
+    v.push(vec!["/setactive", "SCHEME_CURRENT"]);
+    v
+}
+
 pub fn to_lf(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
@@ -4040,5 +4069,19 @@ mod tests {
             Some("oem14.inf")
         );
         assert_eq!(parse_published_name(out, "absent.inf"), None);
+    }
+
+    #[test]
+    fn commandes_d_alimentation() {
+        let c = power_commands();
+        assert!(c
+            .iter()
+            .any(|a| a == &["/change", "monitor-timeout-ac", "0"]));
+        assert!(c
+            .iter()
+            .any(|a| a == &["/change", "monitor-timeout-dc", "0"]));
+        assert!(c.iter().any(|a| a.contains(&"VIDEOCONLOCK")));
+        // Les valeurs sont écrites avant d'activer le plan.
+        assert_eq!(c.last().unwrap(), &["/setactive", "SCHEME_CURRENT"]);
     }
 }

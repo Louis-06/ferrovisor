@@ -892,3 +892,136 @@ accélérés, OpenGL activé, GPU0 « Red Hat VirtIO GPU 3D controller » (pilot
 Rasterization « Unavailable ». Edg/158.0.4370.61.
 Observation : après avoir tué Edge (`taskkill`) l'écran est resté noir dans les captures jusqu'au redémarrage de
 Windows (l'invité tournait et continuait à envoyer des `TRANSFER`/`FLUSH`) : un scanout 3D perdu à investiguer.
+
+## 16. Corrections après le second essai réel dans l'app (14/12)
+
+Essai : app de test (`FV_HOME` jetable), `win11-native` en 2D. Cohérence, redimensionnement par la fenêtre et affichage
+fonctionnent ; cinq défauts corrigés ci-dessous. **Rien n'a pu être piloté à l'écran dans l'app pendant cette session**
+(le pilotage de l'interface a été interrompu par l'utilisateur) : voir « Reste à valider à l'écran » en fin de section.
+
+### 16.1 Taille initiale non appliquée (agent déjà connecté avant l'ouverture de la fenêtre)
+
+**Cause établie par des mesures sans l'app** (`vnc_resize`, `fvctl agent … resolution`) : l'écran de Windows s'éteint
+au bout de **5 minutes sans entrée** (plan « Utilisation normale » : `VIDEOIDLE` = 300 s sur secteur, 180 s sur
+batterie ; image noire observée 5 min après le démarrage, capture réduite de 1,25 Mo à 60 Ko). Écran éteint, le
+pilote d'affichage ignore tout changement : `SetDesktopSize` reste sans effet, et `fvctl agent … resolution`
+répond **« appliquée »** sans que le framebuffer change (2460×1566 demandé, 2000×1300 appliqué seulement après un
+appui sur Maj par VNC). Sur cette image Windows, le chemin virtio ne fait de toute façon rien (`viogpuap` absent) :
+tout passe par le repli agent, 3 s après la demande virtio. Dans le scénario de l'essai (VM démarrée, agent connecté,
+la fenêtre n'est ouverte que plus tard), la demande partait donc vers un écran éteint et le planificateur déclarait
+la taille « refusée » **définitivement** (jusqu'à un changement de taille voulue : le redimensionnement manuel). Le
+correctif précédent (« redemander à la connexion de l'agent ») ne servait que si l'agent se connectait après
+l'ouverture.
+
+Corrections (`ResizePlanner`, nouveau `ResizeDriver`, `DisplayResizeController`) :
+- `ResizePlanner.windowOpened` (appelé par `DisplayResizeController.attach`) : à l'ouverture de la fenêtre, toute
+  taille restée sans effet est redemandée, que l'agent soit déjà connecté ou non (sans couper une demande en vol) ;
+- **nouvelles tentatives automatiques** d'une taille restée sans effet sur tous les chemins : après 5 s, 15 s, 30 s
+  puis toutes les 60 s tant que l'écran est affiché (`ResizePlanner.retryDelays`) ; elles remplacent l'abandon définitif.
+  Une nouvelle taille voulue, un changement de taille venu de l'invité, la connexion de l'agent et l'ouverture de la
+  fenêtre les relancent aussitôt. Mode « virtio seul » (3D) inchangé (toutes les 10 s) ;
+- avant chaque demande, le contrôleur envoie le réveil d'écran (Maj RFB, au plus une fois toutes les 10 s) ;
+- la logique du contrôleur (agent connecté/déconnecté, refus de l'agent, ouverture) est extraite dans
+  `FerrovisorKit/ResizeDriver.swift`, **testée sans AppKit** (`ResizeDriverTests` : agent déjà connecté à l'ouverture,
+  écran éteint puis réveil, fenêtre ouverte avant l'agent, reconnexion de l'agent, taille déjà bonne, chemin agent
+  mémorisé) ; `ResizePlannerTests` couvre la cadence des tentatives, `windowOpened`, la limite de surface.
+  QEMU 2D/3D et Cohérence : mêmes chemins qu'avant (la Cohérence garde `allowsReduction = false`, le mode 3D son
+  attente de 8 s et le sondage toutes les 10 s).
+
+**Journal** (`os.Logger`, sous-système `io.github.ferrovisor.app`, catégorie `resize`, niveau `notice`) : taille voulue,
+vue (points, échelle), agent connecté/déconnecté, chaque envoi (`SetDesktopSize`, `SetResolution`), réussite (chemin,
+durée), échec, refus de l'agent, nouvelle tentative (numéro d'échec), raison d'attente (une ligne par changement).
+Lecture :
+
+    log show --last 10m --predicate 'subsystem == "io.github.ferrovisor.app" AND category == "resize"' --style compact
+
+(Les chaînes sont `privacy: .public` : lisibles sans réglage particulier.)
+
+### 16.2 Écran noir après inactivité
+
+- Réveil d'écran **en natif** : existe, c'est le même code que sous QEMU (`VMDisplay.wakeGuest` : Maj RFB, à
+  l'ouverture de la vue, au survol, avant chaque demande de taille, en Cohérence) ; le serveur VNC de `fv-vmm`
+  annonce l'événement de touche QEMU étendu comme QEMU. Vérifié : écran noir (VM inactive 5 min) rallumé par une
+  frappe VNC, la résolution demandée entre-temps est alors appliquée.
+- **Choix : l'extinction d'écran est désactivée dans l'invité, en permanence** (comme Parallels pour une VM), pas
+  seulement fenêtre visible : un écran éteint casse aussi le redimensionnement hors fenêtre, l'instantané, le
+  premier appui ACPI. Au démarrage du service, l'agent (`guest/fv-agent/src/power.rs`, commandes dans
+  `logic::power_commands`, testées) lance `powercfg` : `monitor-timeout-ac/dc 0`, `standby-timeout-ac/dc 0`,
+  `hibernate-timeout-ac/dc 0` et `VIDEOCONLOCK 0` (écran de verrouillage), puis `/setactive`. Idempotent, rejoué à
+  chaque démarrage du service, identique sous QEMU et sous le VMM natif. L'agent se met à jour tout seul à la
+  connexion (`checkAgentUpdate`). Pour revenir au comportement de Windows : `powercfg /change monitor-timeout-ac 5`.
+
+### 16.3 Cohérence : ⌘A/⌘C arrivaient comme Win+A / Win+C
+
+Mapping avant correction (`KeyboardForwarder`, mode `translate`, `guest_layout` Windows français) : ⌘ et Ctrl étaient
+**toujours positionnels** et ⌘ était transmise comme la touche Windows (`docs/phase-2a.md`) : ⌘C = Win+C (Copilot),
+⌘A = Win+A (réglages rapides). Deuxième défaut sur clavier **AZERTY** : `CoherenceShortcuts.reservedByMac` testait le
+*code* de la touche : la touche « A » a le code 0x0C (position du Q), donc ⌘A était prise pour ⌘Q (« réservée au Mac »)
+et retombait dans `keyDown` (Win+A).
+
+Correction (`FerrovisorKit/CommandShortcuts.swift`, utilisée par `KeyboardForwarder`, donc par la fenêtre et la
+Cohérence) :
+- ⌘ + une **lettre** (avec ou sans Maj) est envoyée comme **Ctrl + la même lettre**. La lettre est celle que produit
+  la touche sur le Mac (`charactersIgnoringModifiers`) : en mode « Traduire » elle est retapée sous la disposition de
+  l'invité (`send_char`, Ctrl maintenu), donc ⌘A reste Ctrl+A sur AZERTY ; en mode « Positions physiques », Ctrl +
+  position de la touche ; repli sur la position ANSI pour les dispositions non latines ;
+- lettres traduites : toutes sauf **H, M et Q** (⌘Q, ⌘H, ⌘M restent au Mac : quitter, masquer, réduire ; ⌘Espace,
+  ⌘Tab, ⌘` aussi en Cohérence) ; ⌘ avec Ctrl ou Option (⌃⌘C, ⌥⌘S…), chiffres, flèches, Espace, Tab : inchangés
+  (touche Windows + la touche). ⌘N, ⌘W et les autres raccourcis des menus de l'app passent à Windows quand l'invité a
+  le focus (avant : le menu les prenait) ; hors focus (fenêtre non capturée), le Mac garde tout ;
+- **⌘ seule** garde son rôle (menu Démarrer) : l'appui n'est transmis que si une autre touche non traduite suit
+  (⌘E = Win+E) ; un appui-relâchement de ⌘ sans autre touche envoie un appui bref de la touche Windows ; après un
+  ⌘C, relâcher ⌘ n'ouvre rien ;
+- la touche Windows déjà enfoncée côté invité est relâchée avant Ctrl+lettre (sinon Win+Ctrl+C) ;
+- réglage : menu **Clavier > « ⌘ = Ctrl pour les raccourcis »** (préférence de l'app `commandShortcutsToControl`,
+  activée par défaut, valable pour toutes les VM) ; désactivé, l'ancien comportement (Win) revient.
+- `CoherenceShortcuts.reservedByMac(keyCode:characters:flags:)` : décision par caractère (AZERTY correct).
+
+Tests (`CommandShortcutsTests`) : lettres, H/M/Q, combinaisons non traduites, AZERTY (codes 0x0C et 0x00), dispositions
+non latines, séquences (Ctrl, Maj, relâchement de Win, positions physiques), ⌘ seule, ⌘ consommée, réservés.
+
+### 16.4 Presse-papiers Windows ↔ Mac en natif
+
+Essai avec l'app de test ouverte (VM `win11-native`, sans toucher à l'interface), effet vérifié par capture :
+- Windows → Mac : Bloc-notes, texte tapé par VNC (`vnc_type`), Ctrl+A puis Ctrl+C par VNC (`vnc_key d59 ca u59 …`) →
+  `pbpaste` contient exactement le texte du Bloc-notes (fins de ligne converties en LF) ;
+- Mac → Windows : `pbcopy`, puis Ctrl+A, Ctrl+V par VNC dans le Bloc-notes → le texte du Mac remplace le contenu
+  (capture : « MAC-VERS-WIN-2026 », 17 caractères) ;
+- `fvctl agent … clipboard-set` ne remonte pas au Mac : attendu (anti-boucle : la modification est notre propre écriture).
+Rien à corriger : le presse-papiers passe par l'agent (virtio-console), indépendant du moteur. Le presse-papiers du Mac
+a été remis à son état d'avant (vide) après l'essai. Nouvel outil de test : `crates/fv-display/examples/vnc_key.rs`
+(gestes `d<code>` `u<code>` `t<code>` `c<caractère>` `w<ms>`).
+
+### 16.5 `fvctl stop` au-delà de 60 s
+
+Mesures sur `win11-native` (2D), `fvctl stop` chronométré, Cohérence active (`coherence on --hold`, bail renouvelé,
+Bloc-notes ouvert avec des onglets non enregistrés) :
+- écran allumé : arrêt en **3,3 s** ;
+- écran de l'invité éteint par Windows (5 min d'inactivité) : arrêt en **18 s** : le premier appui ACPI est absorbé
+  pour le réveil, la répétition du backend (15 s) arrête Windows. Le cas « > 60 s » de l'essai n'a **pas été
+  reproduit** (une seule fois sur 3 arrêts chronométrés, sans cause visible dans `vmm.log`).
+
+Corrections :
+1. le **premier appui n'est plus absorbé** : le backend natif envoie Maj (QMP `send-key`) 0,8 s avant le premier
+   `system_powerdown` (il ne le faisait qu'à la répétition) ;
+2. avec l'écran toujours allumé (§ 16.2), le cas « écran éteint » disparaît pour une VM utilisée avec l'agent à jour ;
+3. **message de délai exact** : après les 60 s, le backend (natif **et** QEMU) accorde encore une marge de 10 s
+   (`process::STOP_GRACE`, `wait_gone_with_grace`) avant de dire que l'invité n'a pas éteint la VM : un Windows qui
+   s'éteint juste après (applications ouvertes à fermer, Cohérence) n'est plus signalé en échec. Le message donne la
+   durée réellement attendue et n'accuse plus à tort (`stop_timeout_message` : « après 70 s … Windows attend peut-être
+   une application ouverte : réessayez dans un instant ou avec --force »). Tests : `process::tests`.
+Piste restante si le cas se reproduit : un Windows qui attend la fermeture d'une application (boîte « cette
+application empêche l'arrêt ») ; `fvctl stop --force` reste le recours, et l'app arrête Windows par l'agent
+(`shutdownWindows`) quand il est connecté.
+
+### 16.6 Reste à valider à l'écran (non fait : pilotage de l'interface interrompu)
+
+À faire dans l'app de test, VM `win11-native`, avec le journal ouvert
+(`log stream --predicate 'subsystem == "io.github.ferrovisor.app" AND category == "resize"'`) :
+1. démarrer la VM depuis l'app, attendre « agent connecté », **attendre plus de 5 minutes** (écran de Windows éteint
+   si l'agent n'est pas à jour), puis « Afficher l'écran » : la fenêtre doit passer à sa taille (journal :
+   `fenêtre ouverte`, `envoi virtio`, éventuellement `nouvelle tentative`, `réussi par …`) ; refaire avec la fenêtre
+   ouverte avant le démarrage ;
+2. Bloc-notes en fenêtre et en Cohérence : ⌘A, ⌘C, ⌘V, ⌘X, ⌘Z, ⌘S, ⌘F : actions Ctrl (pas Win+…) ; ⌘ seule : menu
+   Démarrer ; ⌘E : Explorateur ; clavier AZERTY ; menu Clavier > « ⌘ = Ctrl » décoché : ancien comportement ;
+3. écran noir : plus d'extinction (vérifié sans l'app : capture inchangée au-delà de 5 min après la mise à jour de l'agent).

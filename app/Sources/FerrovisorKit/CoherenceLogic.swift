@@ -509,6 +509,24 @@ public struct CoherenceFlow: Sendable {
 /// Raccourcis qui restent au Mac en Cohérence : ⌘Q, ⌘H, ⌘Espace, ⌘Tab, ⌘`, ⌃⌘C (entrer/sortir
 /// du mode), ⌃⌘F (plein écran). Tout le reste, ⌘ compris, part vers Windows.
 public enum CoherenceShortcuts {
+    /// Variante par caractère : sur un clavier AZERTY, la touche « A » a le code de la position Q
+    /// (0x0C) : ⌘A ne doit pas être pris pour ⌘Q, ni ⌘Q (code 0x00) pour ⌘A. Les touches sans lettre
+    /// (Espace, Tab, accent grave) gardent leur code.
+    public static func reservedByMac(keyCode: UInt16, characters: String?, flags: ModifierSet) -> Bool {
+        guard flags.contains(.command) else { return false }
+        if let characters, characters.count == 1, let c = characters.lowercased().first,
+            c.isASCII, c.isLetter
+        {
+            switch c {
+            case "q", "h": return true
+            case "c", "f": return flags.contains(.control)
+            default: return false
+            }
+        }
+        // Espace, Tab, accent grave ou pas de lettre latine : positions ANSI, comme macOS.
+        return reservedByMac(keyCode: keyCode, flags: flags)
+    }
+
     public static func reservedByMac(keyCode: UInt16, flags: ModifierSet) -> Bool {
         guard flags.contains(.command) else { return false }
         switch keyCode {

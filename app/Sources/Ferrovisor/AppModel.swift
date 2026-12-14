@@ -279,6 +279,7 @@ final class AppModel {
     func displayModel(for name: String) -> DisplayModel {
         if let m = displayModels[name] { return m }
         let resizer = DisplayResizeController(
+            name: name,
             remembered: resizePaths[name],
             agent: { [weak self] in self?.agents[name] },
             remember: { [weak self] in self?.resizePaths[name] = $0 },

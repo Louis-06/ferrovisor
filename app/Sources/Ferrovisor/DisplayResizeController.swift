@@ -8,7 +8,11 @@ import FerrovisorKit
 /// Une boucle légère (150 ms) interroge l'état du framebuffer tant que l'écran est attaché.
 @MainActor
 final class DisplayResizeController {
-    private var planner: ResizePlanner
+    private var driver: ResizeDriver
+    private var planner: ResizePlanner {
+        get { driver.planner }
+        set { driver.planner = newValue }
+    }
     private var display: VMDisplay?
     private var auto = true
     private var retina = true
@@ -16,14 +20,13 @@ final class DisplayResizeController {
     private var task: Task<Void, Never>?
     private var lastReported: PixelSize?
     private var lastRemembered: ResizePath?
-    private var seenAgentFailures = 0
-    private var agentWasConnected = false
     /// Mode Cohérence : taille de bureau imposée (pixels) et mise à l'échelle de Windows (%) ;
     /// ils priment sur la fenêtre et sur le mode Fixe tant qu'ils sont posés.
     private var coherence: (size: PixelSize, scalePercent: Int)?
     /// Instant avant lequel la taille de la Cohérence n'est pas demandée (réveil de l'écran).
     private var coherenceNotBefore = 0.0
 
+    private let name: String
     private let agent: () -> AgentModel?
     private let remember: (ResizePath?) -> Void
     private let onSize: (PixelSize?) -> Void
@@ -36,6 +39,7 @@ final class DisplayResizeController {
     /// fonctionné (par VM, en mémoire) ; `onSize` : taille courante du framebuffer (`nil` à
     /// la fermeture).
     init(
+        name: String = "",
         remembered: ResizePath?,
         agent: @escaping () -> AgentModel?,
         remember: @escaping (ResizePath?) -> Void,
@@ -44,9 +48,12 @@ final class DisplayResizeController {
         pixelLimit: Int? = nil,
         rememberLimit: @escaping (Int?) -> Void = { _ in }
     ) {
-        planner = ResizePlanner(
+        var planner = ResizePlanner(
             remembered: virtioOnly() ? nil : remembered, virtioOnly: virtioOnly(),
             pixelLimit: pixelLimit)
+        planner.label = name
+        driver = ResizeDriver(planner: planner)
+        self.name = name
         lastLimit = pixelLimit
         self.rememberLimit = rememberLimit
         self.virtioOnly = virtioOnly
@@ -60,8 +67,16 @@ final class DisplayResizeController {
     /// l'anti-rebond) dès que la vue a signalé sa taille.
     func attach(_ display: VMDisplay) {
         self.display = display
-        seenAgentFailures = agent()?.resolutionFailures ?? 0
+        let frame = display.frameState
+        note(
+            "écran attaché : framebuffer \(frame.size.width)x\(frame.size.height), agent "
+                + "\(agent()?.isConnected == true ? "connecté" : "non connecté"), vue "
+                + "\(metrics.map { "\(Int($0.points.width))x\(Int($0.points.height)) pt @\($0.scale)x" } ?? "pas encore mesurée"), "
+                + "mode \(auto ? "auto" : "fixe"), Retina \(retina)")
         refreshWanted()
+        driver.attach(
+            now: now(), agentConnected: agent()?.isConnected ?? false,
+            failures: agent()?.resolutionFailures ?? 0)
         task?.cancel()
         task = Task { [weak self] in
             while !Task.isCancelled {
@@ -72,6 +87,7 @@ final class DisplayResizeController {
     }
 
     func detach() {
+        note("écran détaché")
         task?.cancel()
         task = nil
         display = nil
@@ -82,6 +98,7 @@ final class DisplayResizeController {
     /// Réglages de la VM (menu « Affichage »).
     func setSettings(auto: Bool, retina: Bool) {
         guard auto != self.auto || retina != self.retina else { return }
+        note("réglages : mode \(auto ? "auto" : "fixe"), Retina \(retina)")
         self.auto = auto
         self.retina = retina
         refreshWanted()
@@ -94,6 +111,9 @@ final class DisplayResizeController {
         _ value: (size: PixelSize, scalePercent: Int)?, restoreSize: PixelSize? = nil,
         notBefore: Double = 0
     ) {
+        note(
+            value.map { "Cohérence : taille imposée \($0.size.width)x\($0.size.height), échelle \($0.scalePercent) %" }
+                ?? "Cohérence terminée")
         coherence = value
         coherenceNotBefore = notBefore
         refreshWanted()
@@ -110,8 +130,16 @@ final class DisplayResizeController {
 
     /// Taille de la vue (points) et facteur d'échelle de son écran.
     func viewChanged(points: CGSize, scale: CGFloat) {
+        if metrics?.points != points || metrics?.scale != scale {
+            note("vue : \(Int(points.width))x\(Int(points.height)) pt @\(scale)x")
+        }
         metrics = (points, scale)
         refreshWanted()
+    }
+
+    private func note(_ text: String) {
+        let label = self.name
+        ResizePlanner.logger.notice("[\(label, privacy: .public)] \(text, privacy: .public)")
     }
 
     private func now() -> Double { ProcessInfo.processInfo.systemUptime }
@@ -137,31 +165,29 @@ final class DisplayResizeController {
             lastReported = frame.size
             onSize(frame.size)
         }
-        planner.virtioOnly = virtioOnly()
-        planner.allowsReduction = coherence == nil
         let agent = agent()
-        // L'agent vient de se connecter (démarrage de Windows) : une taille refusée ou restée sans
-        // effet faute d'agent (ouverture de la fenêtre pendant le démarrage) est redemandée.
         let connected = agent?.isConnected ?? false
-        if connected && !agentWasConnected { planner.retryRejected(now: now()) }
-        agentWasConnected = connected
         pushScale(to: agent)
-        if let failures = agent?.resolutionFailures, failures != seenAgentFailures {
-            seenAgentFailures = failures
-            planner.agentResolutionResult(ok: false, now: now())
-        }
-        let action = planner.poll(
-            now: now(), frame: frame, agentAvailable: agent?.isConnected ?? false)
+        let action = driver.tick(
+            now: now(), frame: frame, agentConnected: connected,
+            failures: agent?.resolutionFailures ?? 0, virtioOnly: virtioOnly(),
+            allowsReduction: coherence == nil)
+        // Un écran de l'invité éteint (veille) ignore les changements de résolution : une entrée
+        // inoffensive (Maj, au plus une fois toutes les 10 s) le rallume avant chaque demande.
+        if action != nil { display.wakeGuest() }
         switch action {
         case .sendVirtio(let size):
             do {
-                try display.requestSize(size)
+                let sent = try display.requestSize(size)
+                note("SetDesktopSize \(sent.width)x\(sent.height) envoyé")
             } catch {
+                note("SetDesktopSize \(size.width)x\(size.height) impossible : \(message(for: error))")
                 // Le serveur n'accepte pas (encore) SetDesktopSize : le repli prendra le relais.
                 FileHandle.standardError.write(
                     Data("[affichage] SetDesktopSize \(size) impossible : \(message(for: error))\n".utf8))
             }
         case .sendAgent(let size):
+            note("SetResolution \(size.width)x\(size.height) envoyé à l'agent")
             agent?.requestResolution(width: size.width, height: size.height)
         case nil:
             break

@@ -269,7 +269,11 @@ final class CoherenceView: NSView {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard event.type == .keyDown else { return false }
         let flags = KeyboardForwarder.modifierSet(event.modifierFlags)
-        if CoherenceShortcuts.reservedByMac(keyCode: event.keyCode, flags: flags) { return false }
+        if CoherenceShortcuts.reservedByMac(
+            keyCode: event.keyCode, characters: event.charactersIgnoringModifiers, flags: flags)
+        {
+            return false
+        }
         return controller.keyboard?.performKeyEquivalent(event) ?? false
     }
 

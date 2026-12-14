@@ -16,8 +16,51 @@ final class KeyboardForwarder {
     /// Composition des touches mortes (UCKeyTranslate sur la disposition Mac active).
     private let keyTranslator = KeyTranslator(layout: SystemKeyLayout())
 
+    /// ⌘ enfoncée sur le Mac, pas encore transmise à Windows (voir `CommandShortcuts`).
+    private var pendingCommand: UInt16?
+
     init(display: VMDisplay) {
         self.display = display
+    }
+
+    /// Préférence « ⌘ = Ctrl pour les raccourcis » (⌘C → Ctrl+C…), activée par défaut.
+    static let commandToControlKey = "commandShortcutsToControl"
+    static var commandToControl: Bool {
+        get { UserDefaults.standard.object(forKey: commandToControlKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: commandToControlKey) }
+    }
+
+    /// Envoie ⌘+lettre sous la forme Ctrl+lettre ; `false` si la combinaison n'est pas traduite.
+    private func sendControlShortcut(_ event: NSEvent) -> Bool {
+        guard Self.commandToControl else { return false }
+        let flags = Self.modifierSet(event.modifierFlags)
+        guard
+            let letter = CommandShortcuts.controlLetter(
+                characters: event.charactersIgnoringModifiers, keyCode: event.keyCode, flags: flags)
+        else { return false }
+        pendingCommand = nil  // ⌘ est consommée : son relâchement ne doit pas ouvrir le menu Démarrer
+        let steps = CommandShortcuts.controlSequence(
+            letter: translating ? letter : nil, keyCode: event.keyCode, shift: flags.contains(.shift),
+            guestPressed: pressedKeys)
+        for step in steps { apply(step) }
+        for k in CommandShortcuts.guestModifiers { pressedKeys.remove(k) }
+        traceDecision("⌘\(letter) -> Ctrl+\(letter)")
+        return true
+    }
+
+    private func apply(_ step: GuestKeyAction) {
+        switch step {
+        case .key(let code, let down): display.sendKey(code, down: down)
+        case .char(let c): _ = display.sendChar(String(c))
+        }
+    }
+
+    /// Transmet à Windows une ⌘ restée en attente, avant une autre touche (Win+E, Win+D…).
+    private func materializeCommand() {
+        if let c = pendingCommand {
+            pendingCommand = nil
+            press(c)
+        }
     }
 
     /// `FV_DEBUG_KEYS=1` : trace chaque touche reçue (code macOS + modificateurs) sur stderr.
@@ -47,12 +90,18 @@ final class KeyboardForwarder {
         for k in pressedKeys { display.sendKey(k, down: false) }
         pressedKeys.removeAll()
         translatedKeys.removeAll()
+        pendingCommand = nil
         keyTranslator.reset()
     }
 
     func keyDown(_ event: NSEvent) {
         traceKey("down", event)
         let code = event.keyCode
+        if sendControlShortcut(event) {
+            translatedKeys.insert(code)  // pas de relâchement à renvoyer
+            return
+        }
+        materializeCommand()
         if translating {
             // Les caractères sont calculés par UCKeyTranslate (NSEvent.characters ne compose pas
             // de façon fiable les touches mortes) ; `characters` ne sert que de repli.
@@ -139,6 +188,8 @@ final class KeyboardForwarder {
     /// traité (à laisser au Mac).
     func performKeyEquivalent(_ event: NSEvent) -> Bool {
         guard event.type == .keyDown else { return false }
+        // ⌘C, ⌘V… deviennent Ctrl+C, Ctrl+V… : avant les menus (⌘N, ⌘W…), sauf ⌘Q, ⌘H, ⌘M.
+        if sendControlShortcut(event) { return true }
         // Les raccourcis des menus de l'app (⌃⌘C Cohérence…) passent avant l'invité.
         if Self.menuOwns(event), NSApp.mainMenu?.performKeyEquivalent(with: event) == true {
             return true
@@ -150,6 +201,7 @@ final class KeyboardForwarder {
             return false
         }
         if !event.isARepeat {
+            materializeCommand()
             syncModifiers(event.modifierFlags)
             // macOS n'envoie pas de keyUp pour les combinaisons ⌘ : on relâche tout de suite.
             display.sendKey(event.keyCode, down: true)
@@ -213,7 +265,14 @@ final class KeyboardForwarder {
     func flagsChanged(_ event: NSEvent) -> Bool {
         traceKey("flags", event)
         let code = event.keyCode
-        if translating && (code == 0x39 || [0x38, 0x3C, 0x3A, 0x3D].contains(code)) {
+        if Self.commandToControl, CommandShortcuts.commandKeys.contains(code) {
+            let down = event.modifierFlags.rawValue & (Self.deviceMasks[code] ?? 0) != 0
+            let r = CommandShortcuts.commandChange(
+                code: code, down: down, pending: pendingCommand, guestPressed: pressedKeys)
+            pendingCommand = r.pending
+            for step in r.actions { apply(step) }
+            if !down { pressedKeys.remove(code) }
+        } else if translating && (code == 0x39 || [0x38, 0x3C, 0x3A, 0x3D].contains(code)) {
             // Mode Traduire : Verr. maj. n'est pas transmis (les majuscules sont envoyées avec
             // Maj explicite) ; Maj/Option ne sont qu'enregistrés localement, sauf relâchement.
             if code != 0x39 { syncModifiers(event.modifierFlags, pressMissing: false) }

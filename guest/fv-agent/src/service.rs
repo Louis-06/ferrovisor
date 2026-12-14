@@ -925,6 +925,7 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut *mut u16) {
         ),
     );
     crate::update::cleanup_after_update();
+    crate::power::keep_display_on();
 
     LAUNCH_EVENT.store(CreateEventW(null(), 0, 0, null()), Ordering::SeqCst);
     let (tx, rx) = channel::<String>();

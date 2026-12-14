@@ -30,6 +30,8 @@ mod gpudriver;
 #[cfg(windows)]
 mod io;
 #[cfg(windows)]
+mod power;
+#[cfg(windows)]
 mod service;
 #[cfg(windows)]
 mod share;

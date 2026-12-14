@@ -38,6 +38,8 @@ final class DisplayModel {
     /// Réglages d'affichage (la source de vérité est la configuration de la VM).
     var resizeMode: DisplayResize = .auto
     var retina = true
+    /// ⌘C, ⌘V… envoyés comme Ctrl+C, Ctrl+V… (préférence de l'app, activée par défaut).
+    var commandToControl = KeyboardForwarder.commandToControl
     let resizer: DisplayResizeController
     /// Après un changement local, les valeurs relues de la configuration sont ignorées un
     /// instant (le temps que l'écriture soit visible), pour éviter un va-et-vient.
@@ -177,6 +179,14 @@ struct DisplayWindow: View {
                         Text("Positions physiques").tag(KeyboardMode.physical)
                     }
                     .pickerStyle(.inline)
+                    Toggle(
+                        "⌘ = Ctrl pour les raccourcis (⌘C, ⌘V, ⌘A…)",
+                        isOn: Binding(
+                            get: { dm.commandToControl },
+                            set: { on in
+                                dm.commandToControl = on
+                                KeyboardForwarder.commandToControl = on
+                            }))
                 } label: {
                     Label("Clavier", systemImage: "keyboard")
                 }

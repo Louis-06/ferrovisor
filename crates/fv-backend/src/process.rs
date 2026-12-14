@@ -48,6 +48,26 @@ pub fn wait_gone(pid: u32, timeout: Duration) -> bool {
     true
 }
 
+/// Marge accordée après le délai d'un arrêt ACPI avant de le déclarer échoué : un invité qui
+/// s'éteint juste après (Windows termine ses applications ouvertes, notamment en mode Cohérence)
+/// ne doit pas être signalé comme resté allumé.
+pub const STOP_GRACE: Duration = Duration::from_secs(10);
+
+/// Attend la fin d'un arrêt ACPI : jusqu'à `timeout` depuis `start`, puis [`STOP_GRACE`]. Renvoie
+/// `true` si le processus a disparu.
+pub fn wait_gone_with_grace(pid: u32, start: Instant, timeout: Duration) -> bool {
+    wait_gone(pid, timeout.saturating_sub(start.elapsed())) || wait_gone(pid, STOP_GRACE)
+}
+
+/// Message d'un arrêt ACPI sans effet : durée réellement attendue (délai et marge).
+pub fn stop_timeout_message(waited: Duration) -> String {
+    format!(
+        "l'invité n'a pas éteint la VM après {} s (Windows attend peut-être une application \
+         ouverte : réessayez dans un instant ou avec --force)",
+        waited.as_secs()
+    )
+}
+
 /// Lance une commande détachée (nouvelle session via `setsid`), sortie vers `log`.
 pub fn spawn_detached(mut cmd: Command, log: &Path) -> Result<Child, BackendError> {
     let out = open_log(log)?;
@@ -87,6 +107,28 @@ pub fn tail(path: &Path, lines: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn message_d_arret_donne_la_duree_reellement_attendue() {
+        let m = stop_timeout_message(Duration::from_secs(70));
+        assert!(m.contains("après 70 s"), "{m}");
+        assert!(m.contains("--force"));
+    }
+
+    #[test]
+    fn marge_apres_le_delai() {
+        // Un processus qui disparaît pendant la marge n'est pas un échec.
+        let child = Command::new("/bin/sleep").arg("1").spawn().unwrap();
+        let pid = child.id();
+        let mut child = child;
+        let waiter = std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        // Délai déjà écoulé : seule la marge attend.
+        let start = Instant::now() - Duration::from_secs(100);
+        assert!(wait_gone_with_grace(pid, start, Duration::from_secs(60)));
+        waiter.join().unwrap();
+    }
 
     #[test]
     fn pid_courant_vivant() {

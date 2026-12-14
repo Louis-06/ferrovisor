@@ -58,21 +58,67 @@ import Testing
         #expect(p.poll(now: 1, frame: frame(b, 0), agentAvailable: false) == .sendVirtio(a))
     }
 
-    @Test func pasDeRepliSansAgentEtPasDeBoucle() {
+    @Test func pasDeRepliSansAgentMaisNouvellesTentativesEspacees() {
         var p = ResizePlanner()
         p.want(a, now: 0)
         #expect(p.poll(now: 1, frame: frame(b, 0), agentAvailable: false) == .sendVirtio(a))
-        #expect(p.poll(now: 4, frame: frame(b, 0), agentAvailable: false) == nil)
+        #expect(p.poll(now: 4, frame: frame(b, 0), agentAvailable: false) == nil)  // 1er échec
         #expect(!p.isBusy)
-        // La même taille n'est pas redemandée en boucle.
-        #expect(p.poll(now: 20, frame: frame(b, 0), agentAvailable: false) == nil)
-        // Ni quand l'événement de mise en page se répète à l'identique.
-        p.want(a, now: 21)
-        #expect(p.poll(now: 22, frame: frame(b, 0), agentAvailable: false) == nil)
-        // Une autre taille est de nouveau essayée.
+        // Pas de boucle serrée : rien avant 5 s, puis une nouvelle tentative.
+        #expect(p.poll(now: 8.9, frame: frame(b, 0), agentAvailable: false) == nil)
+        #expect(p.poll(now: 9, frame: frame(b, 0), agentAvailable: false) == .sendVirtio(a))
+        #expect(p.poll(now: 12, frame: frame(b, 0), agentAvailable: false) == nil)  // 2e échec
+        // Délais croissants : 15 s, puis 30 s, puis une minute.
+        #expect(p.poll(now: 26.9, frame: frame(b, 0), agentAvailable: false) == nil)
+        #expect(p.poll(now: 27, frame: frame(b, 0), agentAvailable: false) == .sendVirtio(a))
+        #expect(p.poll(now: 30, frame: frame(b, 0), agentAvailable: false) == nil)  // 3e échec
+        #expect(p.poll(now: 59.9, frame: frame(b, 0), agentAvailable: false) == nil)
+        #expect(p.poll(now: 60, frame: frame(b, 0), agentAvailable: false) == .sendVirtio(a))
+        #expect(p.poll(now: 63, frame: frame(b, 0), agentAvailable: false) == nil)  // 4e échec
+        #expect(p.poll(now: 122, frame: frame(b, 0), agentAvailable: false) == nil)
+        #expect(p.poll(now: 123, frame: frame(b, 0), agentAvailable: false) == .sendVirtio(a))
+        // L'évènement de mise en page répété à l'identique ne contourne pas ces délais.
+        _ = p.poll(now: 126, frame: frame(b, 0), agentAvailable: false)
+        p.want(a, now: 127)
+        #expect(p.poll(now: 128, frame: frame(b, 0), agentAvailable: false) == nil)
+        // Une autre taille est essayée tout de suite.
         let c = PixelSize(width: 1000, height: 700)
-        p.want(c, now: 30)
-        #expect(p.poll(now: 31, frame: frame(b, 0), agentAvailable: false) == .sendVirtio(c))
+        p.want(c, now: 130)
+        #expect(p.poll(now: 131, frame: frame(b, 0), agentAvailable: false) == .sendVirtio(c))
+    }
+
+    @Test func tentativeAutomatiqueReussitQuandLInviteSeReveille() {
+        // Écran de l'invité éteint à l'ouverture : virtio et agent restent sans effet, puis Windows
+        // se réveille et la nouvelle tentative aboutit.
+        var p = ResizePlanner()
+        p.want(a, now: 0)
+        #expect(p.poll(now: 1, frame: frame(b, 0), agentAvailable: true) == .sendVirtio(a))
+        #expect(p.poll(now: 4, frame: frame(b, 0), agentAvailable: true) == .sendAgent(a))
+        p.agentResolutionResult(ok: false, now: 4.2)
+        #expect(p.poll(now: 5, frame: frame(b, 0), agentAvailable: true) == nil)
+        #expect(p.poll(now: 9.3, frame: frame(b, 0), agentAvailable: true) == .sendVirtio(a))
+        #expect(p.poll(now: 9.7, frame: frame(a, 1), agentAvailable: true) == nil)
+        #expect(p.poll(now: 30, frame: frame(a, 1), agentAvailable: true) == nil)
+        #expect(!p.isBusy)
+    }
+
+    @Test func ouvertureDeFenetreRedemandeUneTailleRefusee() {
+        var p = ResizePlanner()
+        p.want(a, now: 0)
+        _ = p.poll(now: 1, frame: frame(b, 0), agentAvailable: false)
+        #expect(p.poll(now: 4, frame: frame(b, 0), agentAvailable: false) == nil)
+        p.windowOpened(now: 5)
+        #expect(p.poll(now: 5.1, frame: frame(b, 0), agentAvailable: false) == nil)  // anti-rebond
+        #expect(p.poll(now: 5.4, frame: frame(b, 0), agentAvailable: false) == .sendVirtio(a))
+    }
+
+    @Test func ouvertureDeFenetrePendantUneDemandeEnVolNeLaCoupePas() {
+        var p = ResizePlanner()
+        p.want(a, now: 0)
+        #expect(p.poll(now: 1, frame: frame(b, 0), agentAvailable: true) == .sendVirtio(a))
+        p.windowOpened(now: 1.5)
+        #expect(p.isBusy)
+        #expect(p.poll(now: 2, frame: frame(b, 0), agentAvailable: true) == nil)
     }
 
     @Test func echecAgentOublieLaMemoire() {
@@ -181,10 +227,18 @@ import Testing
         p.agentResolutionResult(ok: false, now: 3)
         #expect(p.pixelLimit == nil)
         #expect(p.poll(now: 4, frame: frame(b, 0), agentAvailable: true) == nil)
-        #expect(p.poll(now: 40, frame: frame(b, 0), agentAvailable: true) == nil)
+        // Pas de limite retenue : une nouvelle tentative différée (écran éteint, par exemple).
+        #expect(p.poll(now: 7, frame: frame(b, 0), agentAvailable: true) == nil)
+        #expect(p.poll(now: 8.1, frame: frame(b, 0), agentAvailable: true) != nil)
         // Une autre taille voulue redemande la pleine taille.
-        p.want(a, now: 50)
-        #expect(p.poll(now: 51, frame: frame(b, 0), agentAvailable: true) == .sendVirtio(a))
+        var q = ResizePlanner(remembered: .agent)
+        q.want(big, now: 0)
+        _ = q.poll(now: 1, frame: frame(b, 0), agentAvailable: true)
+        q.agentResolutionResult(ok: false, now: 2)
+        _ = q.poll(now: 2.1, frame: frame(b, 0), agentAvailable: true)
+        q.agentResolutionResult(ok: false, now: 3)
+        q.want(a, now: 50)
+        #expect(q.poll(now: 51, frame: frame(b, 0), agentAvailable: true) == .sendVirtio(a))
     }
 
     @Test func limiteMemoriseePartDirectementReduite() {
@@ -197,14 +251,15 @@ import Testing
         #expect(p.poll(now: 11, frame: frame(r, 1), agentAvailable: true) == .sendAgent(a))
     }
 
-    @Test func tailleReduiteRefuseeNEstPasRedemandeeEnBoucle() {
+    @Test func tailleReduiteRefuseeEstRedemandeeAvecDesDelaisSeulement() {
         var p = ResizePlanner(remembered: .agent, pixelLimit: ResizePlanner.driverPixelLimit)
         p.want(big, now: 0)
         let r = ResizePlanner.reduced(big, toPixels: ResizePlanner.driverPixelLimit)
         #expect(p.poll(now: 1, frame: frame(b, 0), agentAvailable: true) == .sendAgent(r))
         p.agentResolutionResult(ok: false, now: 2)
         #expect(p.poll(now: 3, frame: frame(b, 0), agentAvailable: true) == nil)
-        #expect(p.poll(now: 30, frame: frame(b, 0), agentAvailable: true) == nil)
+        #expect(p.poll(now: 6.9, frame: frame(b, 0), agentAvailable: true) == nil)
+        #expect(p.poll(now: 7, frame: frame(b, 0), agentAvailable: true) == .sendVirtio(r))
     }
 
     @Test func virtioSeulIgnoreLaLimiteDeSurface() {
