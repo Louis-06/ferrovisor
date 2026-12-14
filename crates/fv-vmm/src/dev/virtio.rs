@@ -647,6 +647,11 @@ pub struct VirtioPci {
 }
 
 impl VirtioPci {
+    /// BAR mémoire 64 bits supplémentaire (sans contenu : lectures à 0, écritures ignorées).
+    pub fn add_unused_bar(&mut self, index: usize, size: u64) {
+        self.cfg.add_mem_bar(index, size, true, false);
+    }
+
     /// `device_type` : type virtio (1 réseau, 2 bloc, 16 GPU, 18 entrée) ; `class` : classe PCI.
     pub fn new(device_type: u16, class: u32, core: VirtioCore) -> (Self, VirtioHandle) {
         let device_id = 0x1040 + device_type;

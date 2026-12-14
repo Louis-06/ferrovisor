@@ -539,30 +539,32 @@ win11-native status`, `exec`, `resolution`, `scale`, `launch https://example.com
 
 ### 12.1 Résolution à l'ouverture de la fenêtre Écran (1920×1200 jusqu'au premier redimensionnement)
 
-Reproduit hors de l'app (`vnc_resize` puis `fvctl agent … resolution`) : la cause n'est ni l'agent, ni le
-planificateur qui ne renverrait rien pour un moteur natif, mais la **limite de surface du pilote
-viogpudo 2D** (docs/phase-2c.md §2). `SetDisplayConfig` échoue avec le code 8 (`STATUS_NO_MEMORY`) pour
-toute taille de plus de 4 194 304 pixels : 2600×1600 (4,16 M) est appliqué, 2700×1600 (4,32 M) et 2760×1688
-(la fenêtre maximisée de l'essai, 4,66 M) sont refusés, quel que soit le chemin (VNC ou agent). Le même
-refus a été mesuré avec une taille de départ annoncée de 5120×2880 (`--gpu-size`) : la taille de départ
-n'élargit pas le segment sur cette image Windows. Le planificateur abandonnait alors la taille
-(« refusée ») ; il n'y avait donc plus de demande avant un redimensionnement manuel vers une taille
-admise (2456×1462 = 3,59 M). Non comparé à QEMU (pas de QEMU lancé, règle de l'essai) : la même limite
-y est documentée en phase 2c.
+Symptôme reproduit hors de l'app (`fvctl agent … resolution`) : `SetDisplayConfig` échoue (code 8,
+`STATUS_NO_MEMORY`) pour toute taille de plus de 4 194 304 pixels (2600×1600 passe, 2760×1688 non), même avec
+`--gpu-size 5120x2880`.
 
-Correctifs (`app/Sources/FerrovisorKit/ResizePlanner.swift`, `DisplayResizeController.swift`) :
-- après l'échec d'une taille de plus de 4 194 304 pixels sur tous les chemins, **un essai de la même forme
-  ramenée sous la limite** (proportions gardées, largeur multiple de 8 : 2760×1688 → 2616×1601). S'il réussit,
-  la limite est retenue par VM (`pixelLimit`, mémoire de l'app comme le chemin agent) et les demandes suivantes
-  partent directement à la bonne taille ; s'il échoue (écran éteint, agent absent), rien n'est retenu ;
-- inactif en mode « virtio seul » (3D, pas cette limite) et en Cohérence (correspondance 1:1 avec l'écran
-  du Mac : la taille exacte prime ; sur un Mac Retina plein écran la Cohérence reste donc impossible
-  sous le pilote 2D, comme avant) ;
-- une taille refusée est redemandée quand l'agent se connecte (fenêtre ouverte pendant le démarrage de Windows).
-Tests : `ResizePlannerTests` (essai réduit, limite retenue, refus de la taille réduite sans boucle, virtio seul
-et Cohérence inchangés) ; l'essai du test `relancerRetireLeRefusEtReessaie` utilise maintenant une taille
-sous la limite. Limite qui demeure : tant que le pilote 3D n'est pas utilisable sous le moteur natif, la
-fenêtre maximisée Retina est ramenée à ≈ 4,19 Mpx (mise à l'échelle du Mac) au lieu de la pleine taille.
+**Cause réelle (sources de viogpudo, `VioGpuAdapter::StartDevice`)** : le segment mémoire de l'écran vaut
+`max(16 Mio, pitch × hauteur du mode de démarrage, 4 × plus grand mode connu, taille du BAR0)`. Le « plus grand
+mode connu » comprend la taille personnalisée, mais `BuildModeList` la **remplace par la valeur du registre
+`PersistentDispMode0Width/Height`** (classe d'affichage `{4d36e968-…}\0000`) quand elle existe. Cette valeur
+est écrite par chaque changement de résolution du pilote ; l'image maître avait gardé 1280×800 (installation),
+donc la taille annoncée par l'hôte (`--gpu-size`) était ignorée et le segment restait à 16 Mio. Ce n'est pas
+une limite propre à viogpudo ni à fv-vmm : sous QEMU, la même règle donne un segment large dès que la valeur
+persistée ou le BAR0 est grande (la VM de l'utilisateur à 3024×1964 a une valeur persistée de cet ordre ;
+`virtio-gpu-pci` n'a pas de BAR0). Mesuré ici : en mettant `PersistentDispMode0*` à 3840×2400 puis en
+redémarrant, 3024×1964 et 3840×2400 passent.
+
+**Correctif côté fv-vmm** : un **BAR0 de 64 Mio** (64 bits, sans contenu) sur le virtio-gpu (`FB_SEGMENT_BYTES`).
+Avec `UsePhysicalMemory = 0` le pilote n'utilise que sa taille et alloue de la mémoire ordinaire ; le segment
+devient `max(…, 64 Mio)` indépendamment du registre. Vérifié sur `win11-native` avec la valeur persistée à
+1280×800 (état de l'image maître) : 3024×1964, 3840×2400, 5120×2880 et 5120×3200 sont appliqués (capture 3024×1964).
+Coût : 64 Mio de mémoire invité non paginée pour le segment (au lieu de 16 Mio).
+
+**Garde-fou conservé côté app** (`ResizePlanner.swift`, `DisplayResizeController.swift`) : si une taille de plus
+de 4 194 304 pixels est refusée partout (ancien binaire fv-vmm, registre inattendu), un essai unique à la même forme
+sous la limite, retenu par VM ; inactif en Cohérence et en mode virtio seul ; taille refusée redemandée à la
+connexion de l'agent. Il ne se déclenche plus normalement avec le nouveau fv-vmm (la VM doit redémarrer avec lui :
+le BAR est lu au démarrage du pilote). Tests : `ResizePlannerTests`.
 
 ### 12.2 Fiche VM
 

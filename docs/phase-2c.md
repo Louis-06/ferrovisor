@@ -206,7 +206,11 @@ Chaîne complète, avec la source de chaque maillon :
   1600×1000 (6,4 Mio) et 2560×1600 (16,4 Mio : juste en dessous de 16 Mio = 16 777 216 octets)
   passent ; **3008×1880 (22,6 Mio), 2880×1800 (20,7 Mio) et 3024×1964 ne passent pas**. Le plein
   écran Retina d'un MacBook dépasse donc la limite, sauf si le pilote a démarré alors que l'hôte
-  annonçait déjà une taille plus grande. Aucun réglage QEMU ne change cela (`max_hostmem`, 256 Mio
+  annonçait déjà une taille plus grande. **Correction (phase 10, §12.1 de docs/phase-10.md) :** le
+  segment vaut aussi au moins la taille du BAR0 du périphérique ; le moteur natif `fv-vmm` expose un
+  BAR0 vide de 64 Mio, ce qui lève la limite (3840×2400 et 5120×3200 mesurés). Sous QEMU,
+  `virtio-gpu-pci` n'a pas de BAR0 : la limite y dépend toujours des valeurs persistées
+  `PersistentDispMode0Width/Height`. Aucun réglage QEMU ne change cela (`max_hostmem`, 256 Mio
   par défaut, concerne les ressources 2D côté QEMU : `virtio_gpu_resource_create_2d` ; il couvre
   largement un 5120×2880 = 59 Mio mais pas deux à la fois avec d'autres ressources, à surveiller
   si l'on monte très haut).

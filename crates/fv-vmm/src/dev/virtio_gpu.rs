@@ -50,6 +50,8 @@ const EVENT_DISPLAY: u32 = 1;
 const MAX_SCANOUTS: usize = 16;
 
 /// Dimension maximale d'une ressource ou de l'écran (garde-fou).
+/// Taille du BAR0 annoncé (segment mémoire de l'écran de viogpudo).
+pub const FB_SEGMENT_BYTES: u64 = 64 << 20;
 const MAX_DIM: u32 = 16384;
 /// Mémoire hôte maximale pour l'ensemble des ressources (comme `max_hostmem` de QEMU, relevé).
 const MAX_HOST_BYTES: u64 = 1 << 30;
@@ -656,11 +658,18 @@ pub fn new_gpu(
     };
     // Classe PCI « contrôleur d'affichage, autre » : 0x0380, comme `virtio-gpu-pci` de QEMU. Pas
     // 0x0300 (VGA) : le firmware en ferait la console et Windows resterait sans écran de démarrage.
-    let (pci, core) = VirtioPci::new(
+    let (mut pci, core) = VirtioPci::new(
         DEVICE_TYPE_GPU,
         0x03_8000,
         VirtioCore::new(mem, irq, Box::new(backend)).with_msix(msi),
     );
+    // BAR0 de FB_SEGMENT_BYTES : viogpudo dimensionne le segment mémoire de l'écran à
+    // `max(16 Mio, mode de démarrage, 4 × plus grand mode, taille du BAR0)` (StartDevice). Le
+    // « plus grand mode » inclut la taille personnalisée mémorisée dans le registre de l'invité
+    // (PersistentDispMode0*), qui prime sur celle annoncée par l'hôte : une image installée à
+    // 1280×800 plafonnait donc à 4 194 304 pixels. Le BAR0 ne sert que de taille (le pilote
+    // alloue de la mémoire ordinaire, UsePhysicalMemory = 0) ; 64 Mio couvrent 5120×3200.
+    pci.add_unused_bar(0, FB_SEGMENT_BYTES);
     (pci, GpuHandle { shared, core })
 }
 
