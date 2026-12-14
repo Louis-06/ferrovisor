@@ -18,6 +18,7 @@ use crate::bus::IrqLine;
 use crate::console::FrameRef;
 use crate::mem::GuestMemory;
 use crate::msi::MsiSink;
+use crate::snap::{SnapReader, SnapResult, SnapWriter};
 
 pub const DEVICE_TYPE_GPU: u16 = 16;
 const F_EDID: u64 = 1 << 1;
@@ -332,6 +333,111 @@ impl VirtioGpu {
 
     pub(super) fn resize_frame_pub(&self, w: u32, h: u32) {
         self.resize_frame(w, h);
+    }
+
+    /// Ressources 2D (pixels et support de l'invité), écran, image présentée et taille demandée.
+    pub(super) fn save_2d(&self, w: &mut SnapWriter) {
+        let mut ids: Vec<_> = self.resources.keys().copied().collect();
+        ids.sort_unstable();
+        w.u32(ids.len() as u32);
+        for id in ids {
+            let r = &self.resources[&id];
+            w.u32(id);
+            w.u32(r.width);
+            w.u32(r.height);
+            for l in r.layout {
+                w.u8(l as u8);
+            }
+            w.sparse(&r.pixels);
+            w.u32(r.backing.len() as u32);
+            for (addr, len) in &r.backing {
+                w.u64(*addr);
+                w.u32(*len);
+            }
+        }
+        w.bool(self.scanout.is_some());
+        if let Some(s) = &self.scanout {
+            w.u32(s.resource);
+            for v in [s.rect.x, s.rect.y, s.rect.w, s.rect.h] {
+                w.u32(v);
+            }
+        }
+        let (rw, rh) = *self.shared.requested.lock().unwrap();
+        w.u32(rw);
+        w.u32(rh);
+        w.u32(self.shared.events_read.load(Ordering::Acquire));
+        let f = self.shared.frame.lock().unwrap();
+        w.u32(f.width);
+        w.u32(f.height);
+        w.sparse(&f.pixels);
+    }
+
+    pub(super) fn load_2d(&mut self, r: &mut SnapReader) -> SnapResult<()> {
+        let n = r.u32()? as usize;
+        let mut total = 0u64;
+        self.resources.clear();
+        for _ in 0..n {
+            let id = r.u32()?;
+            let (width, height) = (r.u32()?, r.u32()?);
+            if width == 0 || height == 0 || width > MAX_DIM || height > MAX_DIM {
+                return crate::snap::err("virtio-gpu : dimensions de ressource invalides");
+            }
+            let layout = [
+                usize::from(r.u8()?),
+                usize::from(r.u8()?),
+                usize::from(r.u8()?),
+            ];
+            let pixels = r.sparse(MAX_HOST_BYTES as usize)?;
+            if pixels.len() as u64 != u64::from(width) * u64::from(height) * 4 {
+                return crate::snap::err("virtio-gpu : taille de pixels incohérente");
+            }
+            total += pixels.len() as u64;
+            if total > MAX_HOST_BYTES {
+                return crate::snap::err("virtio-gpu : ressources trop grandes");
+            }
+            let nb = r.u32()? as usize;
+            let mut backing = Vec::with_capacity(nb.min(1 << 20));
+            for _ in 0..nb {
+                backing.push((r.u64()?, r.u32()?));
+            }
+            let mut res = Resource {
+                width,
+                height,
+                layout,
+                pixels,
+                backing: Vec::new(),
+                starts: Vec::new(),
+            };
+            res.set_backing(backing);
+            self.resources.insert(id, res);
+        }
+        self.scanout = if r.bool()? {
+            let resource = r.u32()?;
+            let rect = Rect {
+                x: r.u32()?,
+                y: r.u32()?,
+                w: r.u32()?,
+                h: r.u32()?,
+            };
+            Some(Scanout { resource, rect })
+        } else {
+            None
+        };
+        let (rw, rh) = (r.u32()?, r.u32()?);
+        *self.shared.requested.lock().unwrap() = (rw, rh);
+        self.shared.events_read.store(r.u32()?, Ordering::Release);
+        let (fw, fh) = (r.u32()?, r.u32()?);
+        let pixels = r.sparse(MAX_HOST_BYTES as usize)?;
+        if pixels.len() as u64 != u64::from(fw) * u64::from(fh) * 4 && !pixels.is_empty() {
+            return crate::snap::err("virtio-gpu : image présentée incohérente");
+        }
+        let mut f = self.shared.frame.lock().unwrap();
+        f.width = fw;
+        f.height = fh;
+        f.pixels = pixels;
+        drop(f);
+        self.shared.generation.fetch_add(1, Ordering::AcqRel);
+        Ok(())
     }
 
     pub(super) fn reset_state(&mut self) {
@@ -683,6 +789,14 @@ impl VirtioBackend for VirtioGpu {
         self.scanout = None;
         self.shared.events_read.store(0, Ordering::Release);
     }
+
+    fn save_state(&self, w: &mut SnapWriter) {
+        self.save_2d(w);
+    }
+
+    fn load_state(&mut self, r: &mut SnapReader) -> SnapResult<()> {
+        self.load_2d(r)
+    }
 }
 
 /// Crée le périphérique PCI (écran initial annoncé : `xres` × `yres`) et sa poignée.
@@ -921,6 +1035,47 @@ mod tests {
                 .with_frame(&mut |f| out = Some((f.width, f.height, f.pixels.to_vec())));
             out
         }
+    }
+
+    #[test]
+    fn etat_2d_aller_retour_ressources_scanout_et_image() {
+        use crate::snap::{SnapReader, SnapWriter};
+        let mut a = gpu(1280, 800);
+        assert_eq!(a.create(1, 4, 3), RESP_OK_NODATA);
+        let mut img = Vec::new();
+        for y in 0..3u8 {
+            for x in 0..4u8 {
+                img.extend_from_slice(&[x, y, 0x55, 0]);
+            }
+        }
+        a.rig.mem.write(GUEST_FB, &img);
+        assert_eq!(a.attach(1, GUEST_FB, img.len() as u32), RESP_OK_NODATA);
+        assert_eq!(a.scanout(1, 4, 3), RESP_OK_NODATA);
+        assert_eq!(a.transfer(1, [0, 0, 4, 3], 0), RESP_OK_NODATA);
+        assert_eq!(a.flush(1, [0, 0, 4, 3]), RESP_OK_NODATA);
+        let (w, h, pixels) = a.frame().unwrap();
+        let mut sw = SnapWriter::new();
+        a.rig.core.lock().unwrap().save_state(&mut sw);
+        let bytes = sw.into_bytes();
+        let mut b = gpu(1280, 800);
+        // Même mémoire invité (files et ressources) et mêmes indices côté « pilote ».
+        let mut raw = vec![0u8; 8 << 20];
+        a.rig.mem.read(RAM, &mut raw);
+        b.rig.mem.write(RAM, &raw);
+        b.rig.avail_idx = a.rig.avail_idx.clone();
+        b.rig.used_seen = a.rig.used_seen.clone();
+        b.next_desc = a.next_desc;
+        b.rig
+            .core
+            .lock()
+            .unwrap()
+            .load_state(&mut SnapReader::new(&bytes))
+            .unwrap();
+        assert_eq!(b.frame().unwrap(), (w, h, pixels), "image présentée");
+        // Les ressources et leur support sont revenus : un transfert fonctionne.
+        b.rig.mem.write(GUEST_FB, &img);
+        assert_eq!(b.transfer(1, [0, 0, 4, 3], 0), RESP_OK_NODATA);
+        assert_eq!(b.flush(1, [0, 0, 4, 3]), RESP_OK_NODATA);
     }
 
     #[test]

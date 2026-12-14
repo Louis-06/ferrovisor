@@ -12,6 +12,7 @@ use std::os::unix::fs::FileExt;
 
 use crate::bus::MmioDevice;
 use crate::mem::HostRegion;
+use crate::snap::{fnv1a, SnapReader, SnapResult, SnapWriter};
 
 /// Taille d'un bloc d'effacement (celle que suppose EDK2 sur la carte virt).
 pub const BLOCK_SIZE: usize = 256 * 1024;
@@ -255,6 +256,57 @@ impl Pflash {
 }
 
 impl MmioDevice for Pflash {
+    fn save_state(&self, w: &mut SnapWriter) -> SnapResult<()> {
+        w.u8(match self.mode {
+            Mode::Array => 0,
+            Mode::Status => 1,
+            Mode::Id => 2,
+            Mode::Cfi => 3,
+        });
+        w.u8(self.wcycle);
+        w.u8(self.cmd);
+        w.u32(self.counter);
+        w.u32(self.status);
+        w.bytes(&self.locks);
+        // Le contenu est dans `efi-vars.fd` (restauré par fv-core avec l'instantané) : on n'en
+        // garde que l'empreinte pour refuser un fichier qui ne correspond pas à l'état.
+        w.u64(fnv1a(self.contents()));
+        Ok(())
+    }
+
+    fn load_state(&mut self, r: &mut SnapReader) -> SnapResult<()> {
+        let mode = match r.u8()? {
+            0 => Mode::Array,
+            1 => Mode::Status,
+            2 => Mode::Id,
+            3 => Mode::Cfi,
+            n => return crate::snap::err(format!("flash : mode {n} inconnu")),
+        };
+        self.wcycle = r.u8()?;
+        self.cmd = r.u8()?;
+        self.counter = r.u32()?;
+        self.status = r.u32()?;
+        let locks = r.bytes()?;
+        if locks.len() != self.locks.len() {
+            return crate::snap::err("flash : nombre de blocs différent");
+        }
+        self.locks.copy_from_slice(locks);
+        let sum = r.u64()?;
+        r.finish("flash")?;
+        if sum != fnv1a(self.contents()) {
+            return crate::snap::err(
+                "les variables UEFI de la VM ne correspondent pas à l'instantané (efi-vars.fd \
+                 modifié depuis la prise de l'instantané)",
+            );
+        }
+        // Le mappage de lecture directe suit le mode (la flash démarre mappée en mode tableau).
+        if mode != Mode::Array {
+            self.mode = mode;
+            (self.mapper)(false);
+        }
+        Ok(())
+    }
+
     fn read(&mut self, offset: u64, size: usize) -> u64 {
         if self.mode == Mode::Array {
             let mut b = [0u8; 8];
@@ -429,5 +481,25 @@ mod tests {
         cmd(&mut f, 0, 0x98);
         let q: Vec<u64> = (0x10..0x13).map(|w| f.read(w * 4, 4) & 0xffff).collect();
         assert_eq!(q, [u64::from(b'Q'), u64::from(b'R'), u64::from(b'Y')]);
+    }
+
+    #[test]
+    fn etat_aller_retour_mode_et_verrous() {
+        let (mut a, _c, _d, _p) = flash(b"abcd");
+        cmd(&mut a, 0, 0x70); // lecture d'état : démappe
+        a.locks[1] = 1;
+        let mut w = SnapWriter::new();
+        a.save_state(&mut w).unwrap();
+        let bytes = w.into_bytes();
+        // Nouveau périphérique sur le même fichier : restauré en mode état, démappé.
+        let (mut b, calls, _d2, _p2) = flash(b"abcd");
+        b.load_state(&mut SnapReader::new(&bytes)).unwrap();
+        assert_eq!(b.mode(), Mode::Status);
+        assert_eq!(*calls.lock().unwrap(), vec![true, false]);
+        assert_eq!(b.locks[1], 1);
+        // Contenu différent : refus net.
+        let (mut c, _c3, _d3, _p3) = flash(b"zzzz");
+        let e = c.load_state(&mut SnapReader::new(&bytes)).unwrap_err();
+        assert!(e.0.contains("variables UEFI"), "{e}");
     }
 }

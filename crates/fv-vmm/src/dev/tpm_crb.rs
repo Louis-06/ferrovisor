@@ -19,6 +19,7 @@ use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 
 use crate::bus::MmioDevice;
+use crate::snap::{self, SnapReader, SnapResult, SnapWriter};
 
 pub const CRB_SIZE: u64 = 0x1000;
 const BUF_OFF: usize = 0x80;
@@ -49,7 +50,14 @@ const CMD_INIT: u32 = 2;
 /// Arrête le TPM (état volatil perdu, état permanent écrit) sans terminer swtpm : il peut être
 /// relancé par `CMD_INIT` (remise sous tension lors du redémarrage de l'invité).
 const CMD_STOP: u32 = 14;
+const CMD_GET_STATEBLOB: u32 = 12;
+const CMD_SET_STATEBLOB: u32 = 13;
 const CMD_SET_DATAFD: u32 = 16;
+/// Types de blobs d'état (`PTM_BLOB_TYPE_*`) et drapeau « état non chiffré ».
+pub const BLOB_PERMANENT: u32 = 1;
+pub const BLOB_VOLATILE: u32 = 2;
+const STATE_FLAG_DECRYPTED: u32 = 1;
+
 const CMD_SET_BUFFERSIZE: u32 = 17;
 
 /// Liaison avec swtpm : canal de contrôle + canal de données.
@@ -150,6 +158,90 @@ impl SwtpmLink {
         Ok(())
     }
 
+    /// Récupère un blob d'état de swtpm (`CMD_GET_STATEBLOB`, par morceaux). Le TPM doit être au
+    /// calme (aucune commande en cours : portail d'instantané fermé).
+    pub fn get_blob(&self, kind: u32) -> Result<Vec<u8>, String> {
+        let io = |e: std::io::Error| format!("swtpm CMD_GET_STATEBLOB : {e}");
+        let mut c = self.ctrl.lock().unwrap();
+        let mut out: Vec<u8> = Vec::new();
+        loop {
+            let mut req = CMD_GET_STATEBLOB.to_be_bytes().to_vec();
+            for v in [STATE_FLAG_DECRYPTED, kind, out.len() as u32] {
+                req.extend_from_slice(&v.to_be_bytes());
+            }
+            c.write_all(&req).map_err(io)?;
+            let mut hdr = [0u8; 16];
+            c.read_exact(&mut hdr).map_err(io)?;
+            let rc = be32(&hdr[0..4]);
+            if rc != 0 {
+                return Err(format!("swtpm CMD_GET_STATEBLOB (type {kind}) : {rc:#x}"));
+            }
+            let (total, len) = (be32(&hdr[8..12]) as usize, be32(&hdr[12..16]) as usize);
+            if len > total || total > (64 << 20) {
+                return Err(format!("swtpm : morceau d'état invalide ({len}/{total})"));
+            }
+            let mut chunk = vec![0u8; len];
+            c.read_exact(&mut chunk).map_err(io)?;
+            out.extend_from_slice(&chunk);
+            if len == 0 || out.len() >= total {
+                return Ok(out);
+            }
+        }
+    }
+
+    fn set_blob_locked(c: &mut UnixStream, kind: u32, data: &[u8]) -> Result<(), String> {
+        let io = |e: std::io::Error| format!("swtpm CMD_SET_STATEBLOB : {e}");
+        // Un seul message : l'en-tête annonce la longueur totale, suivie des données (swtpm
+        // lit ce qui dépasse la structure de base, comme le fait QEMU).
+        let mut req = CMD_SET_STATEBLOB.to_be_bytes().to_vec();
+        for v in [STATE_FLAG_DECRYPTED, kind, data.len() as u32] {
+            req.extend_from_slice(&v.to_be_bytes());
+        }
+        req.extend_from_slice(data);
+        let r = ctrl_exchange(c, &req, 4).map_err(io)?;
+        if be32(&r) != 0 {
+            return Err(format!(
+                "swtpm CMD_SET_STATEBLOB (type {kind}) : {:#x}",
+                be32(&r)
+            ));
+        }
+        Ok(())
+    }
+
+    /// Remet le TPM dans l'état sauvegardé : arrêt, blobs permanent et volatil, tampon, INIT
+    /// (comme `post_load` du TPM émulé de QEMU).
+    pub fn restore_blobs(&self, permanent: &[u8], volatile: &[u8]) -> Result<(), String> {
+        let mut c = self.ctrl.lock().unwrap();
+        let mut started = self.started.lock().unwrap();
+        let io = |e: std::io::Error| format!("swtpm : {e}");
+        if *started {
+            let r = ctrl_exchange(&mut c, &CMD_STOP.to_be_bytes(), 4).map_err(io)?;
+            if be32(&r) != 0 {
+                return Err(format!("swtpm CMD_STOP : {:#x}", be32(&r)));
+            }
+        }
+        if !permanent.is_empty() {
+            Self::set_blob_locked(&mut c, BLOB_PERMANENT, permanent)?;
+        }
+        if !volatile.is_empty() {
+            Self::set_blob_locked(&mut c, BLOB_VOLATILE, volatile)?;
+        }
+        let mut req = CMD_SET_BUFFERSIZE.to_be_bytes().to_vec();
+        req.extend_from_slice(&(BUF_SIZE as u32).to_be_bytes());
+        let r = ctrl_exchange(&mut c, &req, 16).map_err(io)?;
+        if be32(&r) != 0 {
+            return Err(format!("swtpm CMD_SET_BUFFERSIZE : {:#x}", be32(&r)));
+        }
+        let mut req = CMD_INIT.to_be_bytes().to_vec();
+        req.extend_from_slice(&0u32.to_be_bytes());
+        let r = ctrl_exchange(&mut c, &req, 4).map_err(io)?;
+        if be32(&r) != 0 {
+            return Err(format!("swtpm CMD_INIT : {:#x}", be32(&r)));
+        }
+        *started = true;
+        Ok(())
+    }
+
     /// Exécute une commande TPM brute ; renvoie la réponse (ou une réponse d'erreur TPM_RC_FAILURE).
     pub fn execute(&self, cmd: &[u8]) -> Vec<u8> {
         let mut d = self.data.lock().unwrap();
@@ -231,6 +323,9 @@ impl TpmCrb {
             .name("tpm-crb".into())
             .spawn(move || {
                 for () in rx {
+                    // Une commande TPM (lecture du tampon, swtpm, réponse) est un travail
+                    // indivisible pour un instantané.
+                    let _gate = snap::gate().enter();
                     let (link, cmd) = {
                         let g = i.lock().unwrap();
                         let len = if g.mem[BUF_OFF + 2..BUF_OFF + 6] != [0; 4] {
@@ -265,6 +360,38 @@ impl TpmCrb {
 }
 
 impl MmioDevice for TpmCrb {
+    fn save_state(&self, w: &mut SnapWriter) -> SnapResult<()> {
+        let g = self.inner.lock().unwrap();
+        w.raw(&g.mem);
+        let link = g.link.clone();
+        drop(g);
+        let perm = link.get_blob(BLOB_PERMANENT).map_err(snap::SnapError)?;
+        // Le blob volatil peut être absent (TPM jamais initialisé par l'invité).
+        let vol = link.get_blob(BLOB_VOLATILE).unwrap_or_default();
+        w.bytes(&perm);
+        w.bytes(&vol);
+        Ok(())
+    }
+
+    fn load_state(&mut self, r: &mut SnapReader) -> SnapResult<()> {
+        let mut mem = [0u8; 0x1000];
+        r.raw_into(&mut mem)?;
+        let perm = r.bytes()?.to_vec();
+        let vol = r.bytes()?.to_vec();
+        r.finish("tpm-crb")?;
+        let link = {
+            let mut g = self.inner.lock().unwrap();
+            g.mem = mem;
+            g.link.clone()
+        };
+        link.restore_blobs(&perm, &vol).map_err(snap::SnapError)?;
+        // Une commande lancée avant l'instantané n'est pas terminée : on la relance.
+        if self.inner.lock().unwrap().rd(R_CTRL_START) != 0 {
+            let _ = self.work.send(());
+        }
+        Ok(())
+    }
+
     fn read(&mut self, offset: u64, size: usize) -> u64 {
         let g = self.inner.lock().unwrap();
         let o = offset as usize;
@@ -324,6 +451,7 @@ impl MmioDevice for TpmCrb {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::snap::{SnapReader, SnapWriter};
     use std::os::unix::net::UnixListener;
 
     /// swtpm factice : répond au canal de contrôle (SET_DATAFD avec descripteur, BUFFERSIZE, INIT)
@@ -399,10 +527,76 @@ mod tests {
                         c.read_exact(&mut f).unwrap();
                         c.write_all(&0u32.to_be_bytes()).unwrap();
                     }
+                    CMD_GET_STATEBLOB => {
+                        let mut a = [0u8; 12];
+                        c.read_exact(&mut a).unwrap();
+                        let kind = be32(&a[4..8]);
+                        // Blob plus gros qu'un morceau de 3 Kio, renvoyé d'un seul bloc.
+                        let blob: Vec<u8> = (0..5000u32).map(|i| (i as u8) ^ kind as u8).collect();
+                        let mut r = vec![0u8; 4];
+                        for v in [0, blob.len() as u32, blob.len() as u32] {
+                            r.extend_from_slice(&v.to_be_bytes());
+                        }
+                        r.extend_from_slice(&blob);
+                        c.write_all(&r).unwrap();
+                    }
+                    CMD_SET_STATEBLOB => {
+                        let mut a = [0u8; 12];
+                        c.read_exact(&mut a).unwrap();
+                        let mut data = vec![0u8; be32(&a[8..12]) as usize];
+                        c.read_exact(&mut data).unwrap();
+                        assert_eq!(data.len(), 5000);
+                        c.write_all(&0u32.to_be_bytes()).unwrap();
+                    }
+                    CMD_STOP => c.write_all(&0u32.to_be_bytes()).unwrap(),
                     _ => c.write_all(&0u32.to_be_bytes()).unwrap(),
                 }
             }
         })
+    }
+
+    #[test]
+    fn etat_aller_retour_avec_blobs_swtpm() {
+        let d = tempfile::tempdir().unwrap();
+        let (p1, p2) = (d.path().join("a.sock"), d.path().join("b.sock"));
+        let (s1, s2) = (fake_swtpm(p1.clone()), fake_swtpm(p2.clone()));
+        let mut a = TpmCrb::new(0x0904_0000, SwtpmLink::connect(&p1).unwrap()).unwrap();
+        a.write(R_LOC_CTRL as u64, 4, 1);
+        a.write(R_CTRL_REQ as u64, 4, 1);
+        for (i, b) in [0x80u8, 0x01, 0, 0, 0, 12, 0, 0, 1, 0x44, 0, 0]
+            .iter()
+            .enumerate()
+        {
+            a.write(0x80 + i as u64, 1, u64::from(*b));
+        }
+        let mut w = SnapWriter::new();
+        a.save_state(&mut w).unwrap();
+        let bytes = w.into_bytes();
+        let mut b = TpmCrb::new(0x0904_0000, SwtpmLink::connect(&p2).unwrap()).unwrap();
+        b.load_state(&mut SnapReader::new(&bytes)).unwrap();
+        for off in [
+            R_LOC_CTRL,
+            R_CTRL_REQ,
+            R_CTRL_STS,
+            R_CTRL_START,
+            R_CMD_ADDR,
+            0x80,
+            0x84,
+        ] {
+            assert_eq!(
+                a.read(off as u64, 4),
+                b.read(off as u64, 4),
+                "registre {off:#x}"
+            );
+        }
+        drop((a, b));
+        let seen = s2.join().unwrap();
+        assert!(
+            seen.contains(&CMD_SET_STATEBLOB),
+            "blobs renvoyés à swtpm : {seen:?}"
+        );
+        assert!(seen.contains(&CMD_STOP));
+        let _ = s1;
     }
 
     #[test]

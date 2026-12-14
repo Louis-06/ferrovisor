@@ -21,6 +21,7 @@ pub mod pci;
 pub mod psci;
 pub mod serial;
 pub mod slirp;
+pub mod snap;
 pub mod virgl;
 pub mod vmconsole;
 pub mod vnc;
@@ -29,3 +30,4 @@ pub mod vnc;
 pub mod hvf;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod vm;
+pub mod vmsnap;

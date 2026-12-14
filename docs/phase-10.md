@@ -107,7 +107,7 @@ L'espace d'adresses physiques de la VM est de 40 bits (maximum de la machine ; 3
 | NVMe (Windows installe sans pilote virtio), ISO en NVMe lecture seule, framebuffer `ramfb` + export PNG | installation | 10g | **Fait** (stockage + écran) ; xHCI (clavier, souris) **à faire** |
 | virtio-gpu 2D (fait en 10e) puis 3D (pilote viogpu3d, Venus/virgl via ANGLE/Metal) et affichage direct dans l'app (surface partagée au lieu de VNC) | Windows 11 | 10h | 2D fait ; 3D à faire |
 | Canal agent : virtio-console multiport (même pilote `vioserial` et même socket que QEMU) ; vsock écarté | outils invité | 10i | **Fait** (voir §11.3) |
-| Snapshots à chaud (état vCPU, GIC `hv_gic_state_*`, RAM, périphériques) | snapshots | 10j | À faire |
+| Snapshots à chaud (état vCPU, GIC `hv_gic_state_*`, RAM, périphériques) | snapshots | 10j | Livré en 2D (§13.2) ; 3D refusé |
 | Mode Cohérence, dossiers partagés (virtiofs ou vsock), presse-papiers | fonctions Ferrovisor | 10k | À faire |
 | Secure Boot / variables : déjà couvert par le firmware EDK2 maison (phase 8) | | 10l | Hérité |
 | Installation complète de Windows 11 ARM sous `native`, parité fonctionnelle, bascule du défaut | | 10m | À faire |
@@ -608,38 +608,108 @@ restauration sur un disque ouvert (`AlreadyRunning`). `native_snapshot.rs` (test
 Vérifié sur `win11-native` : instantané `S1` VM arrêtée, démarrage, création de `C:\snaptest.txt`, arrêt,
 `restore S1`, redémarrage : fichier absent ; `delete` nettoie le clone.
 
-### 13.2 À chaud (non livré : ce qui manque)
+### 13.2 À chaud (livré en 2D, 14/12)
 
-**État au 14/12** : la conception ci-dessous reste valable et n'est pas implémentée. Choix retenus pour la suite :
-restauration dans un processus `fv-vmm` neuf démarré en pause (`hv_gic_set_state` après création des vCPU), commandes
-QMP `stop`/`cont`/`fv-save-state`/`fv-load-state`, module `snap.rs` à format versionné, portail global (`RwLock`) que
-tiennent les acteurs asynchrones (NVMe, net, console, série) pendant la sauvegarde, calme du TPM (CTRL_START=0 puis
-`STORE_VOLATILE`), disque cloné (`clonefile`) à l'arrêt des vCPU ; **3D : instantané à chaud refusé** (état virglrenderer
-non sérialisable) avec message explicite.
+`fvctl snapshot <vm> take|restore|list|delete` fonctionne à chaud sur une VM native **en 2D** (`display.gpu =
+virtio`), avec les mêmes métadonnées et la même UX que sous QEMU (`fv-core` inchangé dans son déroulement : pause,
+copie UEFI/TPM/config, sauvegarde de la mémoire, reprise). **En 3D (`virgl`) l'instantané à chaud est refusé** avec
+un message explicite (`live_snapshot_support` : « … pas pris en charge avec l'accélération 3D (l'état du moteur de
+rendu de l'hôte ne peut pas être sauvegardé) : repassez l'affichage en 2D … ou faites un instantané à froid ») ;
+l'app propose alors l'arrêt de Windows puis l'instantané à froid. Même refus pour un disque virtio-blk (non utilisé
+par le backend, qui n'emploie que NVMe).
 
-Une VM en marche refuse proprement (`live_snapshot_support` → `LiveUnsupported`, l'app propose « Arrêter Windows
-et prendre l'instantané »). Conception et inventaire de ce qu'il faudrait écrire :
-- **vCPU** : arrêter les vCPU (`hv_vcpus_exit` + attente de la sortie de `hv_vcpu_run`), puis pour chacun
-  `hv_vcpu_get_reg` (x0-x30, PC, CPSR), `hv_vcpu_get_sys_reg` (liste complète EL1 : SCTLR, TTBR0/1, TCR, MAIR,
-  VBAR, ELR/SPSR, SP_EL0/1, TPIDR*, CNTV_*, MDSCR, CPACR, ACTLR…, plus les registres d'identification forcés par
-  `with_pmuv3`), `hv_vcpu_get_simd_fp_reg` (Q0-Q31) + FPCR/FPSR, `hv_vcpu_get_vtimer_offset` / état du minuteur
-  virtuel, état « en pause PSCI » des vCPU secondaires. Restauration dans l'ordre inverse sur des vCPU neufs.
-- **GIC** : `hv_gic_state_create` / `hv_gic_state_get_size` / `hv_gic_state_get_data`, puis `hv_gic_set_state`
-  (macOS 15+, avant le premier `hv_vcpu_run`, et seulement avec les registres CPU du GIC restaurés de façon
-  compatible) ; l'état peut être refusé après une mise à jour de macOS.
-- **RAM** : écrire les 4 Gio (ou seulement les pages non nulles, ~1-2 Gio utilisés) dans un fichier à côté ;
-  restauration par `mmap`/lecture dans la carte mémoire avant le démarrage des vCPU.
-- **Périphériques** (le gros du travail : aucun n'a d'`export_state`) : PCI (config, BAR, MSI-X table/PBA, état
-  des adresses GICv2m), NVMe (registres, files d'admin et E/S, pointeurs de doorbell, commandes en vol à drainer),
-  virtio-pci générique (états de file, avail/used index, features, ISR, génération) pour gpu / input / net /
-  console, virtio-gpu (ressources 2D et leurs pages, scanout), PL011, PL031, GED/bouton ACPI, fw_cfg/ramfb,
-  flash CODE/VARS, TPM CRB (+ état swtpm : `CMD_GET_STATEBLOB` ou copie de `tpm/` VM en pause), VNC (rien),
-  NAT `slirp` (connexions TCP/UDP en cours : perdues, l'invité les verrait réinitialisées ; le DHCP est conservé).
-- **Protocole** : commande de contrôle `savevm`/`loadvm` du socket QMP, format de fichier versionné (en-tête,
-  sections par appareil, somme de contrôle), vérification du matériel (comme `hardware_mismatch` : vCPU, RAM).
-Estimation : plusieurs jours, surtout la sérialisation de chaque appareil et un banc d'essai fiable
-(arrêts intermittents liés au temps déjà rencontrés, §11.1). Non entrepris ici : un instantané de mémoire
-incohérent avec l'état d'un appareil corromprait Windows, ce qui est pire que son absence.
+#### Conception retenue (et écarts avec le plan initial)
+
+- **Pause** (`vmsnap.rs`) : QMP `stop` met `want = true`, envoie `hv_vcpus_exit` jusqu'à ce que chaque vCPU se soit
+  garé **entre deux sorties** (point de garage en haut de la boucle `vcpu_main` : une sortie en cours, PSCI ou accès
+  MMIO, est terminée avant ; l'état copié est donc toujours cohérent et rien n'est à rejouer). Les vCPU hors tension
+  ou en attente de `CPU_ON` comptent comme garés. Le **portail global** (`snap::Gate`, fermé ensuite) arrête les
+  acteurs asynchrones : thread NVMe (`process_pending`), NAT `slirp` et entrées VNC (`VirtioHandle::poll`), console
+  agent, TPM (une commande en vol se termine, aucune nouvelle ne démarre). Écart avec le plan : pas de `RwLock`
+  (équité non garantie) mais un portail maison (Mutex + Condvar, réentrant par thread, `pause(timeout)` qui rouvre en
+  cas de dépassement) ; les vCPU n'y entrent jamais (ils se garent eux-mêmes). `cont` rouvre le portail.
+- **Sauvegarde** (`fv-save-state {state, ram, disk-clone}`, VM en pause) : fichier d'état versionné
+  `snapshots/<id>.vmstate`, RAM dans `snapshots/<id>.ram` (fichier creux : les blocs de 16 Kio nuls ne sont pas
+  écrits), disque cloné par `clonefile` dans `snapshots/<id>.disk.raw` **au même instant** (VM figée, donc
+  cohérent avec la mémoire : c'est le disque que `restore` remet via `apply_disk_snapshot`, comme à froid). Les
+  fichiers sont écrits sous `.partial` puis renommés ; l'état est publié en dernier (sa présence atteste que
+  le reste est complet) ; un échec ne laisse rien. Le backend natif renvoie la taille (état + RAM allouée).
+- **Format** (`snap.rs`, magie `FVSNAP`) : en-tête (format, version du VMM, taille de RAM, nombre de vCPU, empreinte
+  lisible de la configuration matérielle : `cpus, ram, acpi, gpu:WxH, input, net, agent, tpm, guestfwd, NVMe
+  [taille de bloc + w/r]`), puis une section par élément (`vm`, `vcpuN`, `gic`, `bus:<nom>`, `pci:<emplacement>:<type>`,
+  chacune avec sa version) et une somme de contrôle FNV-1a. Au chargement, **avant toute modification**, refus net
+  (en français) si : magie ou format inconnu, somme invalide, RAM / vCPU / matériel différents, section absente,
+  section de version inconnue, section en trop. Le message remonte dans `fvctl` ; le rollback du cœur remet disque,
+  UEFI, TPM et config d'origine (vérifié avec une erreur TPM provoquée pendant la mise au point).
+- **vCPU** (`hvf.rs`, `VcpuState`) : X0-X30, PC, CPSR, FPCR/FPSR, Q0-Q31 (`hv_vcpu_get/set_simd_fp_reg` ; le setter
+  prend un vecteur par valeur : appel par `asm!` AAPCS64, le type SIMD n'étant pas autorisé en FFI stable), ~40
+  registres système EL1 (dont clés de pointeurs authentifiés, TPIDR*, CNTV_CTL/CVAL, SCXTNUM, MDSCR), masque du
+  minuteur virtuel, décalage du minuteur et **registres ICC** du GIC (PMR, BPR0/1, AP0R0, AP1R0, CTLR, IGRPEN0/1).
+  Lus par le fil propriétaire en se garant ; écrits par le fil propriétaire à la restauration (statut de
+  alimentation `Power::Resume`). Ordre : registres système, X/PC/CPSR, SIMD, décalage du minuteur, CNTV_CVAL puis
+  CNTV_CTL, masque, ICC.
+- **Temps** : à la restauration le décalage du minuteur virtuel est recalculé pour que `CNTVCT = valeur sauvegardée +
+  temps réel écoulé depuis la sauvegarde` : l'invité voit donc l'heure avancer comme si la VM était restée en pause
+  (pas de saut en arrière, pas de saut parasite du minuteur). Le RTC PL031 mémorise son décalage par rapport à l'heure
+  de l'hôte. **Vérifié** : après chaque restauration, l'heure de Windows suit celle du Mac à la seconde près
+  (`FV_VMM_RESTORE_CLOCK_FROZEN=1` désactive le rattrapage, diagnostic). Remarque sans lien avec le jalon : l'horloge
+  Windows de `win11-native` affiche l'heure UTC comme heure locale (1 h de moins que le Mac) avant comme après.
+- **GIC** : `hv_gic_state_create/get_size/get_data` à la sauvegarde ; `hv_gic_set_state` à la restauration, une fois
+  les vCPU créés et **avant** leur première exécution ; les registres ICC sont écrits ensuite par chaque vCPU ; puis
+  `restore_irq()` de chaque périphérique ré-affirme ses lignes (INTx, SPI) d'après l'état restauré.
+- **Restauration dans un `fv-vmm` neuf démarré en pause** (`--paused` : vCPU non démarrés, portail fermé). Le cœur
+  fait `restore_stopped` (disque, UEFI, TPM, config) puis `start(paused)` (swtpm et relais d'agent démarrent comme
+  d'habitude) puis QMP `fv-load-state`, puis `cont`. Aucune sortie de VM en cours n'est modifiée : l'ancienne
+  machine est arrêtée avant.
+- **Périphériques sérialisés** (chacun avec test aller-retour) : PL011, PL031, GED, flash VARS (mode, cycle, état,
+  verrous + empreinte du contenu : le fichier `efi-vars.fd` est rétabli par le cœur ; refus si l'empreinte diffère),
+  fw_cfg (sélecteur, décalage, DMA, fichiers inscriptibles dont ramfb : l'écrivain est rejoué), configuration PCI +
+  BAR, MSI-X (table, PBA, masque), transport virtio (files : adresses, `last_avail`, vecteurs ; statut, fonctions,
+  ISR, génération), virtio-input (sélecteurs, voyants, événements en attente), virtio-console (messages de contrôle,
+  état des ports ; l'agent se reconnecte tout seul, le nouveau processus ré-annonce l'ouverture du port),
+  virtio-net (aucun état : file de réception vidée), virtio-gpu 2D (ressources avec pixels creux, support, scanout,
+  taille demandée, image présentée), NVMe (registres, files admin et E/S, phase, guichets, coalescence, MSI-X),
+  TPM CRB (registres + blobs swtpm permanent et volatil par `CMD_GET_STATEBLOB` ; à la restauration `CMD_STOP`,
+  `CMD_SET_STATEBLOB`, `CMD_SET_BUFFERSIZE`, `CMD_INIT`, et relance d'une commande en cours). Le `slirp` n'est pas
+  sauvegardé : le nouveau processus repart avec l'adresse DHCP fixe (10.0.2.15), les connexions TCP en cours sont
+  perdues (remise à zéro côté invité), les nouvelles fonctionnent.
+- **Découverte swtpm** : `CMD_GET_STATEBLOB` renvoie le blob entier d'un coup (longueur > 3072) et
+  `CMD_SET_STATEBLOB` en veut un seul message (longueur totale + données) : pas de découpage en morceaux.
+- **Corrigé dans `fv-core`** : la restauration « avec mémoire » sauvegarde le disque d'origine
+  (`keep_backup`) ; elle visait `disk.qcow2` même pour une VM native (`No such file or directory`). Elle utilise
+  maintenant le disque que la VM emploie réellement (`disk.raw` pour le natif).
+
+#### Vérifications sur `win11-native` (2D, clone neuf du disque maître, `FV_HOME` court)
+
+Scénario : l'agent crée `C:\fvtest\note.txt`, `launch` ouvre Bloc-notes dessus (sans frappe), instantané à chaud,
+l'agent ferme Bloc-notes et modifie le fichier, `restore`.
+- Bloc-notes réapparaît (même fenêtre, même pid) avec le texte d'origine ; fichier d'origine relu par l'agent ;
+  bureau réactif (clic sur Démarrer par un client VNC écrit pour l'essai : le menu s'ouvre) ; heure de Windows =
+  heure du Mac (à 1 s près, au décalage UTC près) ; agent reconnecté en 0,2 s ; `Test-NetConnection` vers la
+  passerelle (10.0.2.2) et vers example.com:80 : réussis.
+- **Cinq cycles** prise / modification / restauration de suite : tous identiques. `chkdsk C:` en lecture seule à
+  la fin : « Windows a analysé le système de fichiers sans trouver de problème ».
+- Mesures (RAM 4 Gio, APFS) : **prise 3,5 à 8,8 s** (dont ~1 s de pause, le reste écriture de la RAM creuse),
+  **restauration 3,4 à 4,1 s** (démarrage du processus + lecture de la RAM + reprise), taille 3,9 Gio (état de 18 Mio
+  + 3,9 Gio de RAM non nulle) ; le disque cloné ne coûte rien au départ.
+- **Régression à froid** : `take` VM arrêtée, démarrage, écriture d'un fichier, arrêt, `restore` : fichier absent ;
+  la liste distingue « à froid » de « avec mémoire » ; `delete` supprime clone, état et RAM.
+- Tests : aller-retour pour chaque appareil (PL011, PL031, GED, flash, fw_cfg, PCI/MSI-X, virtio générique, GPU 2D,
+  input, NVMe, TPM avec faux swtpm), conteneur (somme, version, refus de compatibilité), portail, RAM creuse,
+  `VcpuState`, refus 3D du backend.
+
+#### Limites connues et suite
+
+- Pas de test d'intégration automatisé qui démarre Windows (il faut un disque de 64 Gio) ; la vérification a été faite
+  à la main, protocole ci-dessus.
+- 3D : refusée (état de `virglrenderer` non sérialisable). virtio-blk : refusé (le backend n'utilise que NVMe).
+- Connexions TCP de l'invité ouvertes au moment de la prise : perdues (le NAT repart à neuf).
+- Un fichier d'état d'une autre version du format (`FORMAT_VERSION`) est refusé net ; le disque cloné reste
+  utilisable (restauration « disque seul »).
+- Un instantané pris avec un `fv-vmm` d'une autre version du VMM (`VMM_VERSION`) est refusé de même.
+- Observé une fois : après un arrêt forcé (`stop --force`) suivi d'un redémarrage immédiat, le démarrage de Windows
+  est resté inactif (vCPU en WFI) plus de 5 minutes ; un nouvel arrêt forcé puis démarrage a été normal. Non
+  reproduit, probablement lié à l'arrêt sale du disque ; à surveiller.
 
 ## 14. Jalon 10k — dossiers partagés, presse-papiers, glisser-déposer
 

@@ -14,6 +14,7 @@ use crate::bus::IrqLine;
 use crate::mem::GuestMemory;
 use crate::msi::{msix_capability, MsiSink, MsiX, MSIX_ENABLE, MSIX_FUNCTION_MASK};
 use crate::pci::{ConfigSpace, PciDevice, CMD_INTX_DISABLE};
+use crate::snap::{self, SnapReader, SnapResult, SnapWriter};
 
 const VIRTIO_VENDOR: u16 = 0x1af4;
 const BAR: usize = 4;
@@ -225,6 +226,15 @@ pub trait VirtioBackend: Send {
     fn poll(&mut self, _io: &mut Io) {}
     /// Réinitialisation demandée par l'invité (état 0).
     fn reset(&mut self) {}
+    /// Version de la disposition de l'état propre au périphérique (instantanés à chaud).
+    fn state_version(&self) -> u32 {
+        1
+    }
+    /// Sérialise l'état propre au périphérique (hors files et registres du transport).
+    fn save_state(&self, _w: &mut SnapWriter) {}
+    fn load_state(&mut self, _r: &mut SnapReader) -> SnapResult<()> {
+        Ok(())
+    }
 }
 
 /// Registres communs et files d'un périphérique virtio.
@@ -283,6 +293,82 @@ impl VirtioCore {
             intx_disabled: false,
             msix: None,
         }
+    }
+
+    /// Sérialise registres du transport, files (adresses, indices), MSI-X et état du périphérique.
+    pub fn save_state(&self, w: &mut SnapWriter) {
+        w.u32(self.queues.len() as u32);
+        for q in &self.queues {
+            w.u16(q.size);
+            w.bool(q.ready);
+            w.u64(q.desc);
+            w.u64(q.avail);
+            w.u64(q.used);
+            w.u16(q.last_avail);
+            w.u16(q.msix_vector);
+        }
+        w.u8(self.device_status);
+        w.u32(self.feature_sel);
+        w.u32(self.driver_feature_sel);
+        w.u64(self.driver_features);
+        w.u16(self.queue_sel);
+        w.u16(self.msix_config);
+        w.u8(self.isr);
+        w.u8(self.config_generation);
+        w.bool(self.intx_disabled);
+        w.bool(self.msix.is_some());
+        if let Some(m) = &self.msix {
+            m.save_state(w);
+        }
+        w.u32(self.backend.state_version());
+        self.backend.save_state(w);
+    }
+
+    pub fn load_state(&mut self, r: &mut SnapReader) -> SnapResult<()> {
+        let n = r.u32()? as usize;
+        if n != self.queues.len() {
+            return snap::err(format!(
+                "virtio : {n} files dans l'état, {} dans la machine",
+                self.queues.len()
+            ));
+        }
+        for q in &mut self.queues {
+            q.size = r.u16()?;
+            q.ready = r.bool()?;
+            q.desc = r.u64()?;
+            q.avail = r.u64()?;
+            q.used = r.u64()?;
+            q.last_avail = r.u16()?;
+            q.msix_vector = r.u16()?;
+        }
+        self.device_status = r.u8()?;
+        self.feature_sel = r.u32()?;
+        self.driver_feature_sel = r.u32()?;
+        self.driver_features = r.u64()?;
+        self.queue_sel = r.u16()?;
+        self.msix_config = r.u16()?;
+        self.isr = r.u8()?;
+        self.config_generation = r.u8()?;
+        self.intx_disabled = r.bool()?;
+        let has_msix = r.bool()?;
+        match (&mut self.msix, has_msix) {
+            (Some(m), true) => m.load_state(r)?,
+            (None, false) => {}
+            _ => return snap::err("virtio : présence de MSI-X différente"),
+        }
+        let v = r.u32()?;
+        if v != self.backend.state_version() {
+            return snap::err(format!(
+                "virtio : état du périphérique en version {v} (attendue {})",
+                self.backend.state_version()
+            ));
+        }
+        self.backend.load_state(r)
+    }
+
+    /// Ré-affirme la ligne INTx selon l'ISR relu.
+    pub fn restore_irq(&self) {
+        self.update_line();
     }
 
     /// Active MSI-X : un vecteur de configuration et un par file (`files + 1` entrées).
@@ -611,9 +697,12 @@ pub struct VirtioHandle(pub Arc<Mutex<VirtioCore>>);
 
 impl VirtioHandle {
     pub fn poll(&self) {
+        // Travail asynchrone (entrées VNC, NAT, console) : touche la RAM et les files.
+        let _g = snap::gate().enter();
         self.0.lock().unwrap().poll();
     }
     pub fn config_changed(&self) {
+        let _g = snap::gate().enter();
         self.0.lock().unwrap().config_changed();
     }
 }
@@ -652,6 +741,8 @@ pub type BarHook = Arc<dyn Fn(Option<u64>) + Send + Sync>;
 
 /// Périphérique PCI virtio : espace de configuration + cœur partagé.
 pub struct VirtioPci {
+    /// Type virtio (nom de la section d'état).
+    device_type: u16,
     /// BAR de mémoire partagée : indice, dernière adresse signalée et rappel.
     shm: Option<(usize, Option<u64>, BarHook)>,
     last_cmd: u16,
@@ -705,6 +796,7 @@ impl VirtioPci {
         let core = Arc::new(Mutex::new(core));
         (
             Self {
+                device_type,
                 shm: None,
                 last_cmd: 0,
                 msix_cap,
@@ -717,6 +809,30 @@ impl VirtioPci {
 }
 
 impl PciDevice for VirtioPci {
+    fn state_name(&self) -> &'static str {
+        match self.device_type {
+            1 => "virtio-net",
+            2 => "virtio-blk",
+            3 => "virtio-console",
+            16 => "virtio-gpu",
+            18 => "virtio-input",
+            _ => "virtio",
+        }
+    }
+    fn save_state(&self, w: &mut SnapWriter) {
+        w.u16(self.last_cmd);
+        self.core.lock().unwrap().save_state(w);
+    }
+    fn load_state(&mut self, r: &mut SnapReader) -> SnapResult<()> {
+        if self.shm.is_some() {
+            return snap::err("virtio : mémoire partagée (3D) non prise en charge");
+        }
+        self.last_cmd = r.u16()?;
+        self.core.lock().unwrap().load_state(r)
+    }
+    fn restore_irq(&mut self) {
+        self.core.lock().unwrap().restore_irq();
+    }
     fn config_written(&mut self) {
         if self.msix_cap != 0 {
             let ctl = u16::from(self.cfg.raw_byte(self.msix_cap + 3)) << 8;
@@ -983,6 +1099,48 @@ mod tests {
         assert_eq!(r.isr(), 1, "ISR : file");
         assert!(!r.irq.level(), "lecture de l'ISR = acquittement");
         assert_eq!(r.isr(), 0);
+    }
+
+    #[test]
+    fn etat_du_transport_aller_retour_files_et_indices() {
+        let mut a = Rig::new(Box::new(Echo { resets: 0 }));
+        a.write(0x16, 2, 1);
+        // Un échange pour avancer les indices avail/used de la file 1.
+        a.mem.write(q_data(1), b"salut");
+        a.post(
+            1,
+            &[(q_data(1), 5, false), (q_data(1) + 0x100, 16, true)],
+            0,
+        );
+        a.kick(1);
+        assert_eq!(a.take_used(1), vec![(0, 5)]);
+        let mut w = SnapWriter::new();
+        a.core.lock().unwrap().save_state(&mut w);
+        let bytes = w.into_bytes();
+        // Restauration dans un transport neuf, avec la même mémoire invité.
+        let mut raw = vec![0u8; 8 << 20];
+        a.mem.read(RAM, &mut raw);
+        let mut b = Rig::new(Box::new(Echo { resets: 0 }));
+        b.mem.write(RAM, &raw);
+        b.core
+            .lock()
+            .unwrap()
+            .load_state(&mut SnapReader::new(&bytes))
+            .unwrap();
+        b.avail_idx = a.avail_idx.clone();
+        b.used_seen = a.used_seen.clone();
+        assert_eq!(a.read(0x14, 4), b.read(0x14, 4), "statut");
+        b.write(0x16, 2, 1);
+        assert_eq!(b.read(0x18, 2), 64, "taille de file conservée");
+        // La file continue sans rejouer l'échange déjà consommé.
+        b.mem.write(q_data(1), b"encore");
+        b.post(
+            1,
+            &[(q_data(1), 6, false), (q_data(1) + 0x100, 16, true)],
+            1,
+        );
+        b.kick(1);
+        assert_eq!(b.take_used(1), vec![(1, 6)]);
     }
 
     #[derive(Default)]

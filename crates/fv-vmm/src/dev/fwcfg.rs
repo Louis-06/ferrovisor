@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use crate::bus::MmioDevice;
 use crate::mem::GuestMemory;
+use crate::snap::{SnapReader, SnapResult, SnapWriter};
 
 pub const FW_CFG_SIGNATURE: u16 = 0x0000;
 pub const FW_CFG_ID: u16 = 0x0001;
@@ -191,6 +192,43 @@ impl FwCfg {
 }
 
 impl MmioDevice for FwCfg {
+    fn save_state(&self, w: &mut SnapWriter) -> SnapResult<()> {
+        w.u16(self.selector);
+        w.u64(self.offset as u64);
+        w.u32(self.dma_hi);
+        // Fichiers inscriptibles (ramfb) : leur contenu est écrit par l'invité.
+        w.u32(self.writers.len() as u32);
+        for sel in self.writers.keys() {
+            w.u16(*sel);
+            w.bytes(self.items.get(sel).map_or(&[][..], Vec::as_slice));
+        }
+        Ok(())
+    }
+
+    fn load_state(&mut self, r: &mut SnapReader) -> SnapResult<()> {
+        self.selector = r.u16()?;
+        self.offset = r.u64()? as usize;
+        self.dma_hi = r.u32()?;
+        let n = r.u32()?;
+        for _ in 0..n {
+            let sel = r.u16()?;
+            let data = r.bytes()?.to_vec();
+            match self.items.get(&sel) {
+                Some(cur) if self.writers.contains_key(&sel) && cur.len() == data.len() => {}
+                _ => {
+                    return crate::snap::err(format!(
+                        "fw_cfg : fichier inscriptible {sel:#x} absent ou de taille différente"
+                    ))
+                }
+            }
+            self.items.insert(sel, data.clone());
+            if let Some(w) = self.writers.get_mut(&sel) {
+                w(&data);
+            }
+        }
+        r.finish("fw_cfg")
+    }
+
     fn read(&mut self, offset: u64, size: usize) -> u64 {
         match offset {
             0x00..=0x07 => {
@@ -379,5 +417,53 @@ mod tests {
     fn signature_dma() {
         let (mut c, _) = cfg();
         assert_eq!(c.read(0x10, 8).to_be_bytes(), *b"QEMU CFG");
+    }
+
+    #[test]
+    fn etat_aller_retour_fichier_inscriptible_rejoue() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (mut a, mem) = cfg();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let s = seen.clone();
+        let sel = a.add_writable_file(
+            "etc/w",
+            vec![0; 4],
+            Box::new(move |d| s.lock().unwrap().push(d.to_vec())),
+        );
+        // L'invité écrit 4 octets par DMA.
+        let access = RAM + 0x100;
+        mem.write(RAM + 0x300, &[9, 8, 7, 6]);
+        mem.write_u32(
+            access,
+            ((u32::from(sel) << 16) | DMA_SELECT | DMA_WRITE).to_be(),
+        );
+        mem.write(access + 4, &4u32.to_be_bytes());
+        mem.write(access + 8, &(RAM + 0x300).to_be_bytes());
+        a.write(0x10, 8, access.swap_bytes());
+        select(&mut a, sel);
+        a.read(0, 1);
+        let mut w = SnapWriter::new();
+        a.save_state(&mut w).unwrap();
+        let bytes = w.into_bytes();
+        // Nouveau fw_cfg : le contenu est relu et l'écrivain (ramfb) est rejoué.
+        let (mut b, _) = cfg();
+        let n = Arc::new(AtomicUsize::new(0));
+        let n2 = n.clone();
+        let sel_b = b.add_writable_file(
+            "etc/w",
+            vec![0; 4],
+            Box::new(move |d| {
+                assert_eq!(d, [9, 8, 7, 6]);
+                n2.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+        assert_eq!(sel_b, sel);
+        b.load_state(&mut SnapReader::new(&bytes)).unwrap();
+        assert_eq!(n.load(Ordering::SeqCst), 1);
+        assert_eq!(b.read(0, 1), 8, "sélection et décalage conservés");
+        // Fichier de taille différente : refus.
+        let (mut c, _) = cfg();
+        c.add_writable_file("etc/w", vec![0; 8], Box::new(|_| {}));
+        assert!(c.load_state(&mut SnapReader::new(&bytes)).is_err());
     }
 }

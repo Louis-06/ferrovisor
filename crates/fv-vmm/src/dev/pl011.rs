@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use crate::bus::{IrqLine, MmioDevice};
+use crate::snap::{SnapReader, SnapResult, SnapWriter};
 
 const DR: u64 = 0x00;
 const RSR: u64 = 0x04;
@@ -104,6 +105,34 @@ impl Pl011 {
 }
 
 impl MmioDevice for Pl011 {
+    fn save_state(&self, w: &mut SnapWriter) -> SnapResult<()> {
+        w.bytes(&self.rx.iter().copied().collect::<Vec<u8>>());
+        for v in [
+            self.cr, self.lcr_h, self.ibrd, self.fbrd, self.ifls, self.imsc, self.dmacr,
+        ] {
+            w.u32(v);
+        }
+        w.bool(self.tx_ris);
+        Ok(())
+    }
+
+    fn load_state(&mut self, r: &mut SnapReader) -> SnapResult<()> {
+        self.rx = r.bytes()?.iter().copied().collect();
+        self.cr = r.u32()?;
+        self.lcr_h = r.u32()?;
+        self.ibrd = r.u32()?;
+        self.fbrd = r.u32()?;
+        self.ifls = r.u32()?;
+        self.imsc = r.u32()?;
+        self.dmacr = r.u32()?;
+        self.tx_ris = r.bool()?;
+        r.finish("pl011")
+    }
+
+    fn restore_irq(&mut self) {
+        self.update_irq();
+    }
+
     fn read(&mut self, offset: u64, _size: usize) -> u64 {
         match offset {
             DR => {
@@ -242,5 +271,33 @@ mod tests {
         assert_eq!(u.read(LCR_H, 4), 0x70);
         u.write(IBRD, 4, 13);
         assert_eq!(u.read(IBRD, 4), 13);
+    }
+
+    #[test]
+    fn etat_aller_retour() {
+        let (mut a, _, irq_a) = uart();
+        a.write(IBRD, 4, 13);
+        a.write(LCR_H, 4, 0x70);
+        a.write(CR, 4, 0x301);
+        a.write(IMSC, 4, u64::from(INT_RX));
+        a.push_rx(b"xyz");
+        assert!(irq_a.level());
+        let mut w = SnapWriter::new();
+        a.save_state(&mut w).unwrap();
+        let bytes = w.into_bytes();
+        let (mut b, _, irq_b) = uart();
+        let mut r = SnapReader::new(&bytes);
+        b.load_state(&mut r).unwrap();
+        assert!(!irq_b.level(), "la ligne n'est relevée qu'après le GIC");
+        b.restore_irq();
+        assert!(irq_b.level());
+        assert_eq!(b.read(IBRD, 4), 13);
+        assert_eq!(b.read(LCR_H, 4), 0x70);
+        assert_eq!(b.read(CR, 4), 0x301);
+        assert_eq!(b.read(DR, 4), u64::from(b'x'));
+        assert_eq!(b.rx_len(), 2);
+        // Troncature refusée.
+        let mut r = SnapReader::new(&bytes[..bytes.len() - 1]);
+        assert!(b.load_state(&mut r).is_err());
     }
 }

@@ -8,6 +8,8 @@
 
 use std::sync::Arc;
 
+use crate::snap::{SnapReader, SnapResult, SnapWriter};
+
 /// Destinataire des messages d'interruption.
 pub trait MsiSink: Send + Sync {
     fn send(&self, address: u64, data: u32);
@@ -68,6 +70,40 @@ impl MsiX {
             function_mask: false,
             sink,
         }
+    }
+
+    /// Table (adresse, donnée, contrôle), PBA, activation et masque de fonction.
+    pub fn save_state(&self, w: &mut SnapWriter) {
+        w.u32(self.entries.len() as u32);
+        for (e, p) in self.entries.iter().zip(&self.pending) {
+            w.u64(e.addr);
+            w.u32(e.data);
+            w.u32(e.ctrl);
+            w.bool(*p);
+        }
+        w.bool(self.enabled);
+        w.bool(self.function_mask);
+    }
+
+    pub fn load_state(&mut self, r: &mut SnapReader) -> SnapResult<()> {
+        let n = r.u32()? as usize;
+        if n != self.entries.len() {
+            return crate::snap::err(format!(
+                "MSI-X : {n} vecteurs dans l'état, {} dans la machine",
+                self.entries.len()
+            ));
+        }
+        for i in 0..n {
+            self.entries[i] = Entry {
+                addr: r.u64()?,
+                data: r.u32()?,
+                ctrl: r.u32()?,
+            };
+            self.pending[i] = r.bool()?;
+        }
+        self.enabled = r.bool()?;
+        self.function_mask = r.bool()?;
+        Ok(())
     }
 
     pub fn vectors(&self) -> usize {
@@ -246,5 +282,33 @@ mod tests {
         assert_eq!(r.0.lock().unwrap().len(), 3);
         // Vecteur hors table : ignoré sans panique.
         assert!(m.trigger(99));
+    }
+
+    #[test]
+    fn etat_aller_retour_table_pba_et_masques() {
+        let (mut a, rec) = setup();
+        a.table_write(0, 8, 0xfee0_0040);
+        a.table_write(8, 4, 77);
+        a.table_write(12, 4, 0); // vecteur 0 démasqué
+        a.table_write(16 + 8, 4, 5); // vecteur 1 : reste masqué
+        a.set_control(MSIX_ENABLE);
+        assert!(a.trigger(1)); // en attente (masqué)
+        assert!(a.trigger(0));
+        assert_eq!(rec.0.lock().unwrap().len(), 1);
+        let mut w = SnapWriter::new();
+        a.save_state(&mut w);
+        let bytes = w.into_bytes();
+        let (mut b, rec2) = setup();
+        b.load_state(&mut SnapReader::new(&bytes)).unwrap();
+        assert!(b.is_enabled());
+        assert_eq!(b.table_read(0, 8), 0xfee0_0040);
+        assert_eq!(b.table_read(8, 4), 77);
+        assert_eq!(b.pba_read(0, 8), 0b10, "vecteur 1 en attente");
+        // Démasquer livre l'interruption en attente avec la donnée restaurée.
+        b.table_write(16 + 12, 4, 0);
+        assert_eq!(rec2.0.lock().unwrap().as_slice(), &[(0, 5)]);
+        // Nombre de vecteurs différent : refus.
+        let mut c = MsiX::new(8, Arc::new(NullMsi));
+        assert!(c.load_state(&mut SnapReader::new(&bytes)).is_err());
     }
 }

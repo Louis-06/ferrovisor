@@ -8,6 +8,7 @@
 use std::sync::{Arc, Mutex};
 
 use crate::bus::MmioDevice;
+use crate::snap::{SnapReader, SnapResult, SnapWriter};
 
 pub const VENDOR_NONE: u32 = 0xffff_ffff;
 
@@ -20,6 +21,21 @@ pub trait PciDevice: Send {
     /// Appelé après chaque écriture de l'invité dans l'espace de configuration (le périphérique
     /// y relit, par exemple, l'activation de MSI-X).
     fn config_written(&mut self) {}
+    /// Nom stable du type de périphérique (nom de section d'état : `pci:<emplacement>:<nom>`).
+    fn state_name(&self) -> &'static str {
+        "pci"
+    }
+    /// Version de la disposition de l'état propre au périphérique (hors espace de configuration).
+    fn state_version(&self) -> u32 {
+        1
+    }
+    /// Sérialise l'état propre au périphérique (l'espace de configuration est écrit par l'hôte).
+    fn save_state(&self, _w: &mut SnapWriter) {}
+    fn load_state(&mut self, _r: &mut SnapReader) -> SnapResult<()> {
+        Ok(())
+    }
+    /// Après la restauration du GIC : ré-affirme les lignes d'interruption selon l'état relu.
+    fn restore_irq(&mut self) {}
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -158,6 +174,30 @@ impl ConfigSpace {
         }
     }
 
+    /// Sérialise l'espace de configuration (octets et adresses de BAR ; la structure — tailles,
+    /// capacités, masques — est reconstruite par le constructeur du périphérique).
+    pub fn save_state(&self, w: &mut SnapWriter) {
+        w.raw(&self.data);
+        for b in &self.bars {
+            w.u64(b.value);
+        }
+    }
+
+    pub fn load_state(&mut self, r: &mut SnapReader) -> SnapResult<()> {
+        let mut data = [0u8; 256];
+        r.raw_into(&mut data)?;
+        // L'identité (fabricant, modèle, classe) ne change jamais : garde-fou contre un
+        // instantané d'un autre périphérique au même emplacement.
+        if data[0..4] != self.data[0..4] || data[8..12] != self.data[8..12] {
+            return crate::snap::err("configuration PCI : identité du périphérique différente");
+        }
+        self.data = data;
+        for b in &mut self.bars {
+            b.value = r.u64()?;
+        }
+        Ok(())
+    }
+
     pub fn read(&self, off: usize, size: usize) -> u32 {
         if off + size > 256 {
             return 0;
@@ -237,6 +277,53 @@ impl PciHost {
         let slot = self.next_slot();
         self.slots[slot] = Some(dev);
         slot
+    }
+
+    /// Sections d'état des périphériques : `(nom, version, octets)`, un par emplacement occupé.
+    pub fn save_states(&self) -> Vec<(String, u32, SnapWriter)> {
+        let mut out = Vec::new();
+        for (slot, d) in self.slots.iter().enumerate() {
+            let Some(d) = d else { continue };
+            let mut w = SnapWriter::new();
+            d.config().save_state(&mut w);
+            d.save_state(&mut w);
+            out.push((
+                format!("pci:{slot}:{}", d.state_name()),
+                d.state_version(),
+                w,
+            ));
+        }
+        out
+    }
+
+    /// Noms et versions des sections attendues par la machine courante.
+    pub fn state_names(&self) -> Vec<(String, u32)> {
+        self.slots
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, d)| {
+                d.as_ref()
+                    .map(|d| (format!("pci:{slot}:{}", d.state_name()), d.state_version()))
+            })
+            .collect()
+    }
+
+    /// Relit la section `slot` (configuration puis état propre).
+    pub fn load_state(&mut self, slot: usize, r: &mut SnapReader) -> SnapResult<()> {
+        let d = self
+            .slots
+            .get_mut(slot)
+            .and_then(Option::as_mut)
+            .ok_or_else(|| crate::snap::SnapError(format!("emplacement PCI {slot} vide")))?;
+        d.config_mut().load_state(r)?;
+        d.load_state(r)?;
+        r.finish(d.state_name())
+    }
+
+    pub fn restore_irq(&mut self) {
+        for d in self.slots.iter_mut().flatten() {
+            d.restore_irq();
+        }
     }
 
     fn decode(offset: u64) -> (u64, usize, usize, usize) {
@@ -496,5 +583,41 @@ mod tests {
             base: 0x1000_0000,
         };
         assert_eq!(win.read(0x1000_0004, 4), 4);
+    }
+
+    #[test]
+    fn etat_configuration_aller_retour() {
+        let mut a = PciHost::new();
+        a.add_device(Box::new(Dummy::new()));
+        a.ecam_write(ecam(1, 0x10), 4, 0x1000_0000);
+        a.ecam_write(ecam(1, 0x20), 4, 0x0);
+        a.ecam_write(ecam(1, 0x24), 4, 0x80);
+        a.ecam_write(ecam(1, 0x04), 2, u64::from(CMD_MEMORY));
+        a.ecam_write(ecam(1, 0x3c), 1, 0x2a);
+        let secs = a.save_states();
+        assert_eq!(secs.len(), 2, "pont hôte + périphérique");
+        assert_eq!(secs[0].0, "pci:0:pci");
+        let names = a.state_names();
+        let mut b = PciHost::new();
+        b.add_device(Box::new(Dummy::new()));
+        assert_eq!(b.state_names(), names);
+        for (name, _, w) in secs {
+            let slot: usize = name.split(':').nth(1).unwrap().parse().unwrap();
+            let bytes = w.into_bytes();
+            b.load_state(slot, &mut SnapReader::new(&bytes)).unwrap();
+        }
+        assert_eq!(b.ecam_read(ecam(1, 0x10), 4), 0x1000_0000);
+        assert_eq!(b.ecam_read(ecam(1, 0x24), 4), 0x80);
+        assert_eq!(b.ecam_read(ecam(1, 0x3c), 1), 0x2a);
+        assert_eq!(b.mmio_read(0x1000_0010, 4), 0x10, "fenêtre BAR active");
+        // Identité différente à l'emplacement : refus.
+        let mut c = PciHost::new();
+        let mut d = Dummy::new();
+        d.cfg = ConfigSpace::new(0x9999, 0x5678, 0x01_0802, 1, (0x1af4, 2));
+        c.add_device(Box::new(d));
+        let mut w = SnapWriter::new();
+        a.slots[1].as_ref().unwrap().config().save_state(&mut w);
+        let bytes = w.into_bytes();
+        assert!(c.load_state(1, &mut SnapReader::new(&bytes)).is_err());
     }
 }

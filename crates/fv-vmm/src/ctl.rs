@@ -20,8 +20,60 @@ use crate::console::{bgrx_to_rgb, Console};
 use crate::dev::ramfb::{write_png, Frame};
 use crate::keymap;
 
+/// Demande de sauvegarde de l'état de la machine (commande `fv-save-state`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SaveRequest {
+    /// Fichier d'état (en-tête, vCPU, GIC, périphériques).
+    pub state: PathBuf,
+    /// Fichier creux de la RAM invitée.
+    pub ram: PathBuf,
+    /// Où cloner (`clonefile`) le disque brut à l'arrêt des vCPU, VM en pause.
+    pub disk_clone: Option<PathBuf>,
+}
+
+/// Résultat d'une sauvegarde.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SaveInfo {
+    pub state_bytes: u64,
+    /// Octets de RAM réellement écrits (blocs non nuls).
+    pub ram_bytes: u64,
+    /// Durées des étapes en millisecondes (`pause`, `etat`, `ram`, `disque`, `total`).
+    pub steps: Vec<(String, u64)>,
+}
+
+/// Demande de chargement d'un état (commande `fv-load-state`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadRequest {
+    pub state: PathBuf,
+    pub ram: PathBuf,
+}
+
+fn unsupported<T>() -> Result<T, String> {
+    Err("instantanés à chaud non pris en charge par ce contrôle".into())
+}
+
 /// Actions sur la machine elle-même.
 pub trait Control: Send + Sync {
+    /// Arrête les vCPU et les acteurs asynchrones (`stop` de QMP) : l'invité est figé.
+    fn pause(&self) -> Result<(), String> {
+        unsupported()
+    }
+    /// Reprend l'exécution (`cont`).
+    fn resume(&self) -> Result<(), String> {
+        unsupported()
+    }
+    /// La machine est-elle en pause ?
+    fn paused(&self) -> bool {
+        false
+    }
+    /// Sauvegarde l'état complet (machine en pause) : `fv-save-state`.
+    fn save_state(&self, _req: &SaveRequest) -> Result<SaveInfo, String> {
+        unsupported()
+    }
+    /// Charge un état dans une machine neuve démarrée en pause : `fv-load-state`.
+    fn load_state(&self, _req: &LoadRequest) -> Result<(), String> {
+        unsupported()
+    }
     /// Appuie sur le bouton d'alimentation virtuel.
     fn powerdown(&self) -> Result<(), String>;
     /// Redémarre la machine (équivalent d'un bouton « reset »).
@@ -138,7 +190,7 @@ fn execute(cmd: &str, args: &Value, ctl: &dyn Control, console: &dyn Console) ->
     match cmd {
         "qmp_capabilities" => Outcome::ret(json!({})),
         "query-status" => {
-            let running = ctl.running();
+            let running = ctl.running() && !ctl.paused();
             Outcome::ret(json!({
                 "status": if running { "running" } else { "paused" },
                 "running": running,
@@ -160,6 +212,44 @@ fn execute(cmd: &str, args: &Value, ctl: &dyn Control, console: &dyn Console) ->
             reply: json!({"return": {}}),
             after: Some(|c| c.quit()),
         },
+        "stop" => match ctl.pause() {
+            Ok(()) => Outcome::ret(json!({})),
+            Err(e) => Outcome::err("GenericError", e),
+        },
+        "cont" => match ctl.resume() {
+            Ok(()) => Outcome::ret(json!({})),
+            Err(e) => Outcome::err("GenericError", e),
+        },
+        "fv-save-state" => {
+            let path = |k: &str| args.get(k).and_then(Value::as_str).map(PathBuf::from);
+            let (Some(state), Some(ram)) = (path("state"), path("ram")) else {
+                return Outcome::err("GenericError", "paramètres « state » et « ram » requis");
+            };
+            let req = SaveRequest {
+                state,
+                ram,
+                disk_clone: path("disk-clone"),
+            };
+            match ctl.save_state(&req) {
+                Ok(i) => Outcome::ret(json!({
+                    "state-bytes": i.state_bytes,
+                    "ram-bytes": i.ram_bytes,
+                    "steps-ms": i.steps.iter().map(|(k, v)| (k.clone(), json!(v)))
+                        .collect::<serde_json::Map<_, _>>(),
+                })),
+                Err(e) => Outcome::err("GenericError", e),
+            }
+        }
+        "fv-load-state" => {
+            let path = |k: &str| args.get(k).and_then(Value::as_str).map(PathBuf::from);
+            let (Some(state), Some(ram)) = (path("state"), path("ram")) else {
+                return Outcome::err("GenericError", "paramètres « state » et « ram » requis");
+            };
+            match ctl.load_state(&LoadRequest { state, ram }) {
+                Ok(()) => Outcome::ret(json!({})),
+                Err(e) => Outcome::err("GenericError", e),
+            }
+        }
         "screendump" => screendump(console, args),
         "send-key" => send_key(console, args),
         other => Outcome::err(

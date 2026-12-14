@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::bus::{IrqLine, MmioDevice};
+use crate::snap::{SnapReader, SnapResult, SnapWriter};
 
 const DR: u64 = 0x00;
 const MR: u64 = 0x04;
@@ -26,6 +27,30 @@ pub fn host_clock() -> Clock {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs())
     })
+}
+
+/// Heure locale de l'hôte (secondes « murales » depuis 1970), comme `-rtc base=localtime` de
+/// QEMU : Windows considère le RTC comme local.
+pub fn host_local_clock() -> Clock {
+    Box::new(|| {
+        let utc = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        utc.wrapping_add_signed(local_utc_offset(utc as libc::time_t))
+    })
+}
+
+/// Décalage de l'heure locale par rapport à UTC à l'instant `t`, en secondes.
+fn local_utc_offset(t: libc::time_t) -> i64 {
+    // SAFETY: `localtime_r` remplit `tm` fourni par l'appelant ; aucun pointeur conservé.
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&t, &mut tm).is_null() {
+            0
+        } else {
+            tm.tm_gmtoff
+        }
+    }
 }
 
 pub struct Pl031 {
@@ -68,6 +93,30 @@ impl Pl031 {
 }
 
 impl MmioDevice for Pl031 {
+    fn save_state(&self, w: &mut SnapWriter) -> SnapResult<()> {
+        // Décalage par rapport à l'horloge de l'hôte : après la restauration, l'invité lit
+        // l'heure de l'hôte plus son décalage (l'heure réelle continue d'avancer).
+        w.u32(self.offset);
+        w.u32(self.match_reg);
+        w.bool(self.imsc);
+        w.bool(self.ris);
+        w.bool(self.armed);
+        Ok(())
+    }
+
+    fn load_state(&mut self, r: &mut SnapReader) -> SnapResult<()> {
+        self.offset = r.u32()?;
+        self.match_reg = r.u32()?;
+        self.imsc = r.bool()?;
+        self.ris = r.bool()?;
+        self.armed = r.bool()?;
+        r.finish("pl031")
+    }
+
+    fn restore_irq(&mut self) {
+        self.poll_alarm();
+    }
+
     fn read(&mut self, offset: u64, _size: usize) -> u64 {
         self.poll_alarm();
         match offset {
@@ -101,6 +150,16 @@ impl MmioDevice for Pl031 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn horloge_locale_decalee_du_fuseau() {
+        let utc = host_clock()();
+        let local = host_local_clock()();
+        let off = local_utc_offset(utc as libc::time_t);
+        assert!(off.abs() <= 14 * 3600);
+        let diff = local as i64 - utc as i64 - off;
+        assert!(diff.abs() <= 1, "écart {diff}");
+    }
+
     use super::*;
     use crate::bus::TestIrq;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -150,5 +209,27 @@ mod tests {
         assert_eq!(r.read(0xfe0, 4), 0x31);
         assert_eq!(r.read(0xffc, 4), 0xb1);
         assert_eq!(r.read(CR, 4), 1);
+    }
+
+    #[test]
+    fn etat_aller_retour_et_decalage_conserve() {
+        let t = Arc::new(AtomicU64::new(1_000));
+        let (mut a, _) = rtc(&t);
+        a.write(LR, 4, 5_000); // l'invité règle l'horloge
+        a.write(MR, 4, 5_100);
+        a.write(IMSC, 4, 1);
+        let mut w = SnapWriter::new();
+        a.save_state(&mut w).unwrap();
+        let bytes = w.into_bytes();
+        // Plus tard (horloge de l'hôte avancée de 60 s) : le décalage est conservé.
+        t.store(1_060, Ordering::SeqCst);
+        let (mut b, irq) = rtc(&t);
+        b.load_state(&mut SnapReader::new(&bytes)).unwrap();
+        assert_eq!(b.read(DR, 4), 5_060);
+        assert_eq!(b.read(MR, 4), 5_100);
+        assert!(!irq.level());
+        t.store(1_100, Ordering::SeqCst);
+        b.restore_irq();
+        assert!(irq.level(), "alarme armée avant l'instantané, échue depuis");
     }
 }

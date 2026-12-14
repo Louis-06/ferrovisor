@@ -24,7 +24,7 @@ pub(crate) fn snapshot_file(bundle: &VmBundle, tag: &str) -> PathBuf {
     bundle.snapshots_dir().join(format!("{tag}{SUFFIX}"))
 }
 
-fn valid_tag(tag: &str) -> Result<(), BackendError> {
+pub(crate) fn valid_tag(tag: &str) -> Result<(), BackendError> {
     if !tag.is_empty()
         && tag.len() <= 64
         && tag
@@ -36,6 +36,30 @@ fn valid_tag(tag: &str) -> Result<(), BackendError> {
         Err(BackendError::Snapshot(format!(
             "étiquette d'instantané invalide : « {tag} »"
         )))
+    }
+}
+
+/// Fichier d'état de la machine (en-tête, vCPU, GIC, périphériques) d'un instantané à chaud.
+pub(crate) fn state_file(bundle: &VmBundle, tag: &str) -> PathBuf {
+    bundle.snapshots_dir().join(format!("{tag}.vmstate"))
+}
+
+/// Fichier creux de la RAM d'un instantané à chaud.
+pub(crate) fn ram_file(bundle: &VmBundle, tag: &str) -> PathBuf {
+    bundle.snapshots_dir().join(format!("{tag}.ram"))
+}
+
+/// Taille de l'état de la machine (fichier d'état + RAM réellement occupée), 0 pour un
+/// instantané à froid.
+pub(crate) fn vm_state_size(bundle: &VmBundle, tag: &str) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    let state = fs::metadata(state_file(bundle, tag)).map_or(0, |m| m.len());
+    // Fichier creux : seuls les blocs alloués comptent.
+    let ram = fs::metadata(ram_file(bundle, tag)).map_or(0, |m| m.blocks() * 512);
+    if state == 0 {
+        0
+    } else {
+        state + ram
     }
 }
 
@@ -97,7 +121,7 @@ pub(crate) fn list(bundle: &VmBundle) -> Vec<DiskSnapshot> {
             let tag = name.strip_suffix(SUFFIX)?;
             (!tag.is_empty() && !tag.starts_with('.')).then(|| DiskSnapshot {
                 tag: tag.to_string(),
-                vm_state_size: 0,
+                vm_state_size: vm_state_size(bundle, tag),
             })
         })
         .collect();
@@ -149,6 +173,13 @@ pub(crate) fn apply(bundle: &VmBundle, tag: &str) -> Result<(), BackendError> {
 /// Supprime le clone (sans erreur s'il a déjà disparu).
 pub(crate) fn delete(bundle: &VmBundle, tag: &str) -> Result<(), BackendError> {
     valid_tag(tag)?;
+    for extra in [state_file(bundle, tag), ram_file(bundle, tag)] {
+        match fs::remove_file(&extra) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(snap_err("suppression de l'état de la machine", e)),
+        }
+    }
     match fs::remove_file(snapshot_file(bundle, tag)) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),

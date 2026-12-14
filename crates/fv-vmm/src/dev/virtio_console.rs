@@ -28,6 +28,7 @@ use super::virtio::{Io, VirtioBackend, VirtioCore, VirtioHandle, VirtioPci};
 use crate::bus::IrqLine;
 use crate::mem::GuestMemory;
 use crate::msi::MsiSink;
+use crate::snap::{SnapReader, SnapResult, SnapWriter};
 
 pub const DEVICE_TYPE_CONSOLE: u16 = 3;
 const F_MULTIPORT: u64 = 1 << 1;
@@ -231,6 +232,30 @@ impl VirtioBackend for VirtioConsole {
         self.port_ready = false;
         self.guest_open = false;
         self.announced_host = false;
+    }
+
+    fn save_state(&self, w: &mut SnapWriter) {
+        w.u32(self.control.len() as u32);
+        for m in &self.control {
+            w.bytes(m);
+        }
+        w.bool(self.port_ready);
+        w.bool(self.guest_open);
+        w.bool(self.announced_host);
+    }
+
+    fn load_state(&mut self, r: &mut SnapReader) -> SnapResult<()> {
+        let n = r.u32()? as usize;
+        self.control.clear();
+        for _ in 0..n {
+            self.control.push_back(r.bytes()?.to_vec());
+        }
+        self.port_ready = r.bool()?;
+        self.guest_open = r.bool()?;
+        // Le socket hôte du nouveau processus n'est pas encore joint : `sync_host_state` annonce
+        // « fermé » à l'invité puis « ouvert » à la connexion (l'agent se reconnecte).
+        self.announced_host = r.bool()?;
+        Ok(())
     }
 }
 

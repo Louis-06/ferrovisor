@@ -13,6 +13,7 @@ use super::virtio::{Io, VirtioBackend, VirtioCore, VirtioHandle, VirtioPci};
 use crate::bus::IrqLine;
 use crate::mem::GuestMemory;
 use crate::msi::MsiSink;
+use crate::snap::{SnapReader, SnapResult, SnapWriter};
 
 // Types d'événements Linux.
 pub const EV_SYN: u16 = 0;
@@ -290,6 +291,34 @@ impl VirtioBackend for VirtioInput {
         self.select = 0;
         self.subsel = 0;
         self.leds = 0;
+    }
+
+    fn save_state(&self, w: &mut SnapWriter) {
+        w.u8(self.select);
+        w.u8(self.subsel);
+        w.u8(self.leds);
+        let p = self.shared.pending.lock().unwrap();
+        w.u32(p.len() as u32);
+        for e in p.iter() {
+            w.raw(&e.bytes());
+        }
+    }
+
+    fn load_state(&mut self, r: &mut SnapReader) -> SnapResult<()> {
+        self.select = r.u8()?;
+        self.subsel = r.u8()?;
+        self.leds = r.u8()?;
+        let n = r.u32()? as usize;
+        let mut p = self.shared.pending.lock().unwrap();
+        p.clear();
+        for _ in 0..n {
+            p.push_back(InputEvent {
+                kind: r.u16()?,
+                code: r.u16()?,
+                value: r.i32()?,
+            });
+        }
+        Ok(())
     }
 }
 

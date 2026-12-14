@@ -9,6 +9,7 @@
 use std::sync::{Arc, Mutex};
 
 use crate::bus::{IrqLine, MmioDevice};
+use crate::snap::{SnapReader, SnapResult, SnapWriter};
 
 /// Événement « bouton d'alimentation enfoncé ».
 pub const EVT_POWER_DOWN: u32 = 1 << 1;
@@ -38,6 +39,20 @@ impl Ged {
 }
 
 impl MmioDevice for Ged {
+    fn save_state(&self, w: &mut SnapWriter) -> SnapResult<()> {
+        w.u32(self.pending);
+        Ok(())
+    }
+
+    fn load_state(&mut self, r: &mut SnapReader) -> SnapResult<()> {
+        self.pending = r.u32()?;
+        r.finish("ged")
+    }
+
+    fn restore_irq(&mut self) {
+        self.irq.set_level(self.pending != 0);
+    }
+
     fn read(&mut self, offset: u64, _size: usize) -> u64 {
         if offset != 0 {
             return 0;
@@ -92,5 +107,21 @@ mod tests {
         g.raise(EVT_POWER_DOWN);
         assert_eq!(g.read(0, 4), 2);
         assert_eq!(irq.rises(), 1);
+    }
+
+    #[test]
+    fn etat_aller_retour_ligne_reaffirmee() {
+        let irq = Arc::new(TestIrq::default());
+        let mut a = Ged::new(irq.clone());
+        a.raise(EVT_POWER_DOWN);
+        let mut w = SnapWriter::new();
+        a.save_state(&mut w).unwrap();
+        let irq2 = Arc::new(TestIrq::default());
+        let mut b = Ged::new(irq2.clone());
+        b.load_state(&mut SnapReader::new(&w.into_bytes())).unwrap();
+        assert_eq!(b.pending(), EVT_POWER_DOWN);
+        assert!(!irq2.level());
+        b.restore_irq();
+        assert!(irq2.level());
     }
 }

@@ -22,6 +22,7 @@ use crate::bus::IrqLine;
 use crate::mem::GuestMemory;
 use crate::msi::{msix_capability, MsiSink, MsiX, MSIX_ENABLE, MSIX_FUNCTION_MASK};
 use crate::pci::{ConfigSpace, PciDevice};
+use crate::snap::{self, SnapReader, SnapResult, SnapWriter};
 
 const PAGE: u64 = 4096;
 /// Nombre maximal de paires de files d'E/S et d'entrées par file.
@@ -281,6 +282,106 @@ impl Nvme {
         }
     }
 
+    /// Sérialise registres, files d'administration et d'E/S (adresses, têtes, queues, phase),
+    /// MSI-X et paramètres négociés.
+    fn save_ctrl(&self, w: &mut SnapWriter) {
+        let c = self.inner.ctrl.lock().unwrap();
+        for v in [c.cc, c.csts, c.intms, c.aqa] {
+            w.u32(v);
+        }
+        w.u64(c.asq);
+        w.u64(c.acq);
+        w.u16(c.queues_granted);
+        w.u32(c.coalescing);
+        w.u32(c.sqs.len() as u32);
+        for q in &c.sqs {
+            w.bool(q.is_some());
+            if let Some(q) = q {
+                w.u64(q.base);
+                w.u16(q.size);
+                w.u16(q.cqid);
+                w.u16(q.head);
+                w.u16(q.tail);
+            }
+        }
+        w.u32(c.cqs.len() as u32);
+        for q in &c.cqs {
+            w.bool(q.is_some());
+            if let Some(q) = q {
+                w.u64(q.base);
+                w.u16(q.size);
+                w.u16(q.head);
+                w.u16(q.tail);
+                w.bool(q.phase);
+                w.u16(q.vector);
+                w.bool(q.ien);
+            }
+        }
+        drop(c);
+        self.inner.msix.lock().unwrap().save_state(w);
+    }
+
+    fn load_ctrl(&mut self, r: &mut SnapReader) -> SnapResult<()> {
+        let mut c = self.inner.ctrl.lock().unwrap();
+        c.cc = r.u32()?;
+        c.csts = r.u32()?;
+        c.intms = r.u32()?;
+        c.aqa = r.u32()?;
+        c.asq = r.u64()?;
+        c.acq = r.u64()?;
+        c.queues_granted = r.u16()?;
+        c.coalescing = r.u32()?;
+        let n = r.u32()? as usize;
+        if n != c.sqs.len() {
+            return snap::err("NVMe : nombre de files de soumission différent");
+        }
+        for q in c.sqs.iter_mut() {
+            *q = if r.bool()? {
+                let q = Sq {
+                    base: r.u64()?,
+                    size: r.u16()?,
+                    cqid: r.u16()?,
+                    head: r.u16()?,
+                    tail: r.u16()?,
+                };
+                if q.size == 0 || q.head >= q.size || q.tail >= q.size {
+                    return snap::err("NVMe : indices d'une file de soumission invalides");
+                }
+                Some(q)
+            } else {
+                None
+            };
+        }
+        let n = r.u32()? as usize;
+        if n != c.cqs.len() {
+            return snap::err("NVMe : nombre de files de complétion différent");
+        }
+        for q in c.cqs.iter_mut() {
+            *q = if r.bool()? {
+                let q = Cq {
+                    base: r.u64()?,
+                    size: r.u16()?,
+                    head: r.u16()?,
+                    tail: r.u16()?,
+                    phase: r.bool()?,
+                    vector: r.u16()?,
+                    ien: r.bool()?,
+                };
+                if q.size == 0 || q.head >= q.size || q.tail >= q.size {
+                    return snap::err("NVMe : indices d'une file de complétion invalides");
+                }
+                Some(q)
+            } else {
+                None
+            };
+        }
+        drop(c);
+        self.inner.msix.lock().unwrap().load_state(r)?;
+        // Des commandes peuvent être en attente (portail fermé avant leur retrait).
+        self.inner.wake.notify_all();
+        Ok(())
+    }
+
     /// Traite toutes les commandes en attente (appelé par le thread d'E/S ; direct dans les tests).
     pub fn process_pending(&self) {
         self.inner.process_pending();
@@ -393,6 +494,28 @@ impl Drop for Nvme {
 }
 
 impl PciDevice for Nvme {
+    fn state_name(&self) -> &'static str {
+        "nvme"
+    }
+    fn save_state(&self, w: &mut SnapWriter) {
+        w.u64(self.inner.ns.blocks);
+        w.u32(self.inner.ns.block_size);
+        self.save_ctrl(w);
+    }
+    fn load_state(&mut self, r: &mut SnapReader) -> SnapResult<()> {
+        let (blocks, bs) = (r.u64()?, r.u32()?);
+        if blocks != self.inner.ns.blocks || bs != self.inner.ns.block_size {
+            return snap::err(format!(
+                "NVMe : le disque a changé (instantané : {blocks} blocs de {bs} octets ; \
+                 disque : {} blocs de {} octets)",
+                self.inner.ns.blocks, self.inner.ns.block_size
+            ));
+        }
+        self.load_ctrl(r)
+    }
+    fn restore_irq(&mut self) {
+        self.inner.refresh_intx();
+    }
     fn config(&self) -> &ConfigSpace {
         &self.cfg
     }
@@ -543,6 +666,9 @@ impl Inner {
             if self.stop.load(Ordering::SeqCst) {
                 return;
             }
+            // Une commande (retrait, E/S, complétion) est un travail indivisible pour un
+            // instantané : le portail attend sa fin et retient la suivante.
+            let _gate = snap::gate().enter();
             // Retire une commande (la file doit pouvoir accueillir sa complétion).
             let (sqid, cmd, sq_head, cq) = {
                 let mut c = self.ctrl.lock().unwrap();
@@ -1479,5 +1605,34 @@ mod tests {
         assert_eq!(mem.read_u16(ACQ + 12), Some(42));
         assert_eq!(mem.read_u64(BUF), Some(64));
         drop(dev); // arrêt propre du thread
+    }
+
+    #[test]
+    fn etat_aller_retour_files_phase_et_guichets() {
+        use crate::pci::PciDevice;
+        use crate::snap::{SnapReader, SnapWriter};
+        let mut a = rig(false, 512, 128);
+        a.enable();
+        a.io_queues(0);
+        // Une lecture d'E/S pour faire avancer files, guichets et phase.
+        let st = a.io(0, cmd(0x02, 3, 1, BUF, 0, 3, 0, 0));
+        assert_eq!(st, 0);
+        let mut w = SnapWriter::new();
+        PciDevice::save_state(&a.dev, &mut w);
+        let bytes = w.into_bytes();
+        let mut b = rig(false, 512, 128);
+        PciDevice::load_state(&mut b.dev, &mut SnapReader::new(&bytes)).unwrap();
+        for off in [REG_CC, REG_CSTS, REG_AQA, REG_ASQ, REG_ACQ] {
+            assert_eq!(a.r(off, 8), b.r(off, 8), "registre {off:#x}");
+        }
+        // La seconde machine reprend là où la première s'est arrêtée : même mémoire invité.
+        let mut raw = vec![0u8; 8 << 20];
+        a.mem.read(RAM, &mut raw);
+        b.mem.write(RAM, &raw);
+        let st = b.io(1, cmd(0x02, 4, 1, BUF, 0, 1, 0, 0));
+        assert_eq!(st, 0, "E/S après restauration");
+        // Un état d'un autre disque est refusé.
+        let mut c = rig(false, 512, 256);
+        assert!(PciDevice::load_state(&mut c.dev, &mut SnapReader::new(&bytes)).is_err());
     }
 }

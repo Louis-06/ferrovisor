@@ -15,7 +15,7 @@ use crate::dev::ged::{Ged, GedHandle};
 use crate::dev::nvme::{Namespace, Nvme};
 use crate::dev::pflash::Pflash;
 use crate::dev::pl011::Pl011;
-use crate::dev::pl031::{host_clock, Pl031};
+use crate::dev::pl031::{host_clock, host_local_clock, Pl031};
 use crate::dev::ramfb::{Ramfb, RAMFB_CFG_SIZE};
 use crate::dev::tpm_crb::{SwtpmLink, TpmCrb};
 use crate::dev::virtio_blk::VirtioBlk;
@@ -34,6 +34,7 @@ use crate::msi::MsiSink;
 use crate::pci::{EcamWindow, MmioWindow, PciHost};
 use crate::psci::{self, Action, PsciHost};
 use crate::serial::Console;
+use crate::snap;
 use crate::vmconsole::{Inputs, VmConsole};
 
 /// Paramètres d'une machine.
@@ -71,6 +72,10 @@ pub struct VmSpec {
     pub gl_hostmem_mib: u64,
     /// Trace des sorties inattendues vers stderr.
     pub trace: bool,
+    /// Démarre figée (vCPU garés, portail fermé) : attend `cont` ou `fv-load-state`.
+    pub paused: bool,
+    /// RTC à l'heure locale de l'hôte (Windows), sinon en UTC.
+    pub rtc_localtime: bool,
 }
 
 /// Carte graphique de la machine.
@@ -225,29 +230,90 @@ impl MmioDevice for Rom {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Power {
+pub(crate) enum Power {
     Off,
-    Start { entry: u64, context: u64 },
+    Start {
+        entry: u64,
+        context: u64,
+    },
     Running,
+    /// État restauré : le fil du vCPU applique les registres sauvegardés (chargement à chaud).
+    Resume,
 }
 
-struct CpuSlot {
-    power: Mutex<Power>,
-    cv: Condvar,
+pub(crate) struct CpuSlot {
+    pub(crate) power: Mutex<Power>,
+    pub(crate) cv: Condvar,
+}
+
+/// Ce que la machine sait de ses instantanés à chaud.
+pub(crate) struct SnapInfo {
+    /// Raison pour laquelle cette configuration n'est pas sauvegardable (3D, virtio-blk).
+    pub blocker: Option<String>,
+    /// Empreinte lisible du matériel (en-tête du fichier d'état).
+    pub desc: String,
+    /// Disques NVMe inscriptibles (le premier est cloné à la sauvegarde).
+    pub nvme_rw: Vec<PathBuf>,
+}
+
+fn snap_info(spec: &VmSpec) -> SnapInfo {
+    let blocker = if matches!(spec.gpu, GpuSpec::Virgl { .. }) {
+        Some("instantanés à chaud indisponibles avec le GPU 3D (virtio-gpu 3D : état du moteur de rendu non sauvegardable) ; repassez l'écran en 2D".to_string())
+    } else if spec.disk.is_some() {
+        Some("instantanés à chaud indisponibles avec un disque virtio-blk (seul NVMe est pris en charge)".to_string())
+    } else {
+        None
+    };
+    let gpu = match spec.gpu {
+        GpuSpec::Ramfb => "ramfb".to_string(),
+        GpuSpec::Virtio { width, height } => format!("virtio:{width}x{height}"),
+        GpuSpec::Virgl { width, height } => format!("virgl:{width}x{height}"),
+    };
+    let nvme: Vec<String> = spec
+        .nvme
+        .iter()
+        .map(|n| format!("{}{}", n.block_size, if n.readonly { "r" } else { "w" }))
+        .collect();
+    let desc = format!(
+        "cpus={};ram={};acpi={};gpu={};input={};net={};agent={};tpm={};guestfwd={};nvme=[{}]",
+        spec.cpus,
+        spec.ram_mib,
+        spec.acpi,
+        gpu,
+        spec.input,
+        spec.net,
+        spec.agent.as_ref().map_or("-", |a| a.0.as_str()),
+        spec.tpm.is_some(),
+        spec.guestfwd.len(),
+        nvme.join(",")
+    );
+    SnapInfo {
+        blocker,
+        desc,
+        nvme_rw: spec
+            .nvme
+            .iter()
+            .filter(|n| !n.readonly)
+            .map(|n| n.path.clone())
+            .collect(),
+    }
 }
 
 /// État partagé entre les threads (vCPU, coordinateur, signaux).
-struct Shared {
-    bus: Bus,
-    mem: Arc<GuestMemory>,
-    cpus: Vec<CpuSlot>,
+pub(crate) struct Shared {
+    pub(crate) bus: Bus,
+    pub(crate) mem: Arc<GuestMemory>,
+    pub(crate) cpus: Vec<CpuSlot>,
+    pub(crate) pci: Arc<Mutex<PciHost>>,
+    pub(crate) pause: crate::vmsnap::Pause,
+    pub(crate) snap: SnapInfo,
     stop: AtomicBool,
     /// Demande d'échantillonnage du compteur de programme (diagnostic `--trace`).
     sample: AtomicBool,
     exits: AtomicU64,
     event: Mutex<Option<VmExit>>,
     event_cv: Condvar,
-    hv_ids: Mutex<Vec<u64>>,
+    pub(crate) hv_ids: Mutex<Vec<u64>>,
     trace: bool,
     trace_mmio: bool,
     started: Instant,
@@ -264,6 +330,9 @@ impl Shared {
             }
         }
         self.stop.store(true, Ordering::SeqCst);
+        // Arrêt pendant une pause : plus rien ne doit rester garé.
+        self.pause.cancel();
+        snap::gate().resume();
         for c in &self.cpus {
             // Prend le verrou pour ne pas perdre le réveil d'un thread sur le point d'attendre.
             drop(c.power.lock().unwrap());
@@ -363,6 +432,22 @@ impl Control for StopHandle {
     fn running(&self) -> bool {
         !self.0.stop.load(Ordering::SeqCst)
     }
+    fn pause(&self) -> Result<(), String> {
+        crate::vmsnap::pause_all(&self.0)
+    }
+    fn resume(&self) -> Result<(), String> {
+        crate::vmsnap::resume_all(&self.0);
+        Ok(())
+    }
+    fn paused(&self) -> bool {
+        self.0.pause.wanted()
+    }
+    fn save_state(&self, req: &crate::ctl::SaveRequest) -> Result<crate::ctl::SaveInfo, String> {
+        crate::vmsnap::save(&self.0, req)
+    }
+    fn load_state(&self, req: &crate::ctl::LoadRequest) -> Result<(), String> {
+        crate::vmsnap::load(&self.0, req)
+    }
 }
 
 /// Contrôle permanent de la machine courante (la VM est recréée à chaque redémarrage).
@@ -410,6 +495,29 @@ impl Control for ControlHub {
     }
     fn running(&self) -> bool {
         self.get().is_some_and(|h| Control::running(&h))
+    }
+    fn pause(&self) -> Result<(), String> {
+        self.get()
+            .ok_or_else(|| "la machine n'est pas en marche".to_string())?
+            .pause()
+    }
+    fn resume(&self) -> Result<(), String> {
+        self.get()
+            .ok_or_else(|| "la machine n'est pas en marche".to_string())?
+            .resume()
+    }
+    fn paused(&self) -> bool {
+        self.get().is_some_and(|h| h.paused())
+    }
+    fn save_state(&self, req: &crate::ctl::SaveRequest) -> Result<crate::ctl::SaveInfo, String> {
+        self.get()
+            .ok_or_else(|| "la machine n'est pas en marche".to_string())?
+            .save_state(req)
+    }
+    fn load_state(&self, req: &crate::ctl::LoadRequest) -> Result<(), String> {
+        self.get()
+            .ok_or_else(|| "la machine n'est pas en marche".to_string())?
+            .load_state(req)
     }
 }
 
@@ -563,7 +671,11 @@ impl Vm {
             RTC_BASE,
             RTC_SIZE,
             Arc::new(Mutex::new(Pl031::new(
-                host_clock(),
+                if spec.rtc_localtime {
+                    host_local_clock()
+                } else {
+                    host_clock()
+                },
                 Arc::new(SpiLine(SPI_RTC)),
             ))),
         );
@@ -610,8 +722,8 @@ impl Vm {
         // PCI : pont hôte, ECAM et fenêtres MMIO (toujours présents : l'ACPI et le firmware les
         // attendent) ; disques virtio-blk et NVMe si demandés. Chaque périphérique reçoit
         // l'INTx A de son emplacement (SPI 3 + emplacement mod 4).
+        let host = Arc::new(Mutex::new(PciHost::new()));
         {
-            let host = Arc::new(Mutex::new(PciHost::new()));
             if let Some((path, readonly)) = &spec.disk {
                 let file = OpenOptions::new()
                     .read(true)
@@ -794,6 +906,9 @@ impl Vm {
             bus,
             mem: mem.clone(),
             cpus,
+            pci: host,
+            pause: crate::vmsnap::Pause::new(spec.cpus as usize, spec.paused),
+            snap: snap_info(spec),
             stop: AtomicBool::new(false),
             sample: AtomicBool::new(false),
             exits: AtomicU64::new(0),
@@ -812,6 +927,10 @@ impl Vm {
                 leds_known,
             )),
         });
+        if spec.paused {
+            // Démarrage figé : les acteurs asynchrones n'agissent pas avant `cont`.
+            snap::gate().pause(Duration::from_secs(5))?;
+        }
         Ok(Self {
             shared,
             _mem: mem,
@@ -908,29 +1027,51 @@ fn vcpu_main(sh: &Arc<Shared>, idx: usize, ready: &Barrier) {
     }
     'life: loop {
         // Attente de la mise sous tension (CPU_ON), sauf pour le processeur de démarrage.
-        let (entry, context) = {
+        let start = {
             let slot = &sh.cpus[idx];
             let mut p = slot.power.lock().unwrap();
             loop {
                 if sh.stop.load(Ordering::SeqCst) {
                     break 'life;
                 }
-                if let Power::Start { entry, context } = *p {
-                    *p = Power::Running;
-                    break (entry, context);
+                match *p {
+                    // Chargement à chaud : le fil propriétaire applique l'état sauvegardé.
+                    Power::Resume => {
+                        if let Some((st, cntvct)) = sh.pause.take_load(idx) {
+                            let r = vcpu.restore_state(&st, cntvct).map_err(|e| e.to_string());
+                            sh.pause.mark_applied(idx, r);
+                        }
+                        *p = Power::Running;
+                        break None;
+                    }
+                    // Pendant une pause, un démarrage demandé attend la reprise.
+                    Power::Start { entry, context } if !sh.pause.wanted() => {
+                        *p = Power::Running;
+                        break Some((entry, context));
+                    }
+                    _ => {}
                 }
                 p = slot.cv.wait(p).unwrap();
             }
         };
-        for r in 0..31 {
-            vcpu.set_reg(hvf::REG_X0 + r, 0);
+        if let Some((entry, context)) = start {
+            for r in 0..31 {
+                vcpu.set_reg(hvf::REG_X0 + r, 0);
+            }
+            vcpu.set_reg(hvf::REG_X0, context);
+            vcpu.set_reg(hvf::REG_PC, entry);
+            vcpu.set_reg(hvf::REG_CPSR, RESET_CPSR);
+            let _ = vcpu.set_sys_reg(hvf::SYS_SCTLR_EL1, RESET_SCTLR_EL1);
+            sh.trace(|| format!("vCPU {idx} démarre en {entry:#x} (x0={context:#x})"));
+        } else {
+            sh.trace(|| format!("vCPU {idx} reprend l'état restauré"));
         }
-        vcpu.set_reg(hvf::REG_X0, context);
-        vcpu.set_reg(hvf::REG_PC, entry);
-        vcpu.set_reg(hvf::REG_CPSR, RESET_CPSR);
-        let _ = vcpu.set_sys_reg(hvf::SYS_SCTLR_EL1, RESET_SCTLR_EL1);
-        sh.trace(|| format!("vCPU {idx} démarre en {entry:#x} (x0={context:#x})"));
         loop {
+            if sh.stop.load(Ordering::SeqCst) {
+                break 'life;
+            }
+            // Point de garage des instantanés : entre deux sorties, état cohérent.
+            sh.pause.park_point(idx, &vcpu);
             if sh.stop.load(Ordering::SeqCst) {
                 break 'life;
             }

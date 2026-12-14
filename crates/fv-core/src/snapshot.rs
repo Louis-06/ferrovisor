@@ -412,6 +412,18 @@ pub(crate) fn restore_cold_with(
     restore_cold_inner(manager, bundle, meta, restore_config, hook, false)
 }
 
+/// Disque que la VM utilise : le qcow2 de QEMU, ou le disque brut du moteur natif.
+fn active_disk_path(bundle: &VmBundle) -> std::path::PathBuf {
+    let native = bundle
+        .load()
+        .is_ok_and(|c| c.backend == fv_config::BackendKind::Native);
+    if native {
+        bundle.raw_disk_path()
+    } else {
+        bundle.disk_path()
+    }
+}
+
 /// Fichier de sauvegarde du disque dans `.restore-backup/` (restauration avec la mémoire).
 const DISK_BACKUP: &str = "disk.qcow2";
 
@@ -472,7 +484,7 @@ fn restore_cold_inner(
         }
         fs::copy(bundle.config_path(), backup.join("config.json"))?;
         if keep_backup {
-            clone_file(&bundle.disk_path(), &backup.join(DISK_BACKUP))?;
+            clone_file(&active_disk_path(bundle), &backup.join(DISK_BACKUP))?;
         }
         Ok(())
     })();
@@ -520,7 +532,7 @@ fn restore_cold_inner(
 /// disque, l'UEFI, le TPM et la configuration d'origine. VM arrêtée, verrou tenu.
 fn undo_kept_restore(bundle: &VmBundle) -> Result<(), CoreError> {
     let backup = bundle.snapshots_dir().join(BACKUP_DIR);
-    move_back(&backup.join(DISK_BACKUP), &bundle.disk_path())
+    move_back(&backup.join(DISK_BACKUP), &active_disk_path(bundle))
         .map_err(|e| io_err("retour arrière du disque".into(), e))?;
     rollback(bundle, &backup)
 }

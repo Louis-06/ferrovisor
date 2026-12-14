@@ -76,6 +76,24 @@ extern "C" {
     fn hv_gic_send_msi(address: HvIpa, intid: u32) -> HvReturn;
     fn hv_gic_get_redistributor_region_size(size: *mut usize) -> HvReturn;
     fn hv_gic_get_spi_interrupt_range(base: *mut u32, count: *mut u32) -> HvReturn;
+
+    // État (instantanés à chaud).
+    fn hv_vcpu_get_simd_fp_reg(vcpu: u64, reg: u32, value: *mut [u8; 16]) -> HvReturn;
+    // Le registre SIMD est passé par valeur dans v0 (type vectoriel : non exprimable en FFI
+    // stable) ; la déclaration n'est utilisée que pour son adresse, voir `set_simd_fp`.
+    fn hv_vcpu_set_simd_fp_reg();
+    fn hv_vcpu_get_vtimer_offset(vcpu: u64, offset: *mut u64) -> HvReturn;
+    fn hv_vcpu_set_vtimer_offset(vcpu: u64, offset: u64) -> HvReturn;
+    fn hv_vcpu_get_vtimer_mask(vcpu: u64, masked: *mut bool) -> HvReturn;
+    fn hv_vcpu_set_vtimer_mask(vcpu: u64, masked: bool) -> HvReturn;
+    fn hv_gic_get_icc_reg(vcpu: u64, reg: u16, value: *mut u64) -> HvReturn;
+    fn hv_gic_set_icc_reg(vcpu: u64, reg: u16, value: u64) -> HvReturn;
+    fn hv_gic_state_create() -> *mut c_void;
+    fn hv_gic_state_get_size(state: *mut c_void, size: *mut usize) -> HvReturn;
+    fn hv_gic_state_get_data(state: *mut c_void, data: *mut c_void) -> HvReturn;
+    fn hv_gic_set_state(data: *const c_void, size: usize) -> HvReturn;
+    fn mach_absolute_time() -> u64;
+    fn mach_timebase_info(info: *mut [u32; 2]) -> i32;
 }
 
 extern "C" {
@@ -291,6 +309,28 @@ pub struct Vcpu {
     exit: *mut RawExit,
 }
 
+/// Appelle `hv_vcpu_set_simd_fp_reg(vcpu, reg, value)` : `value` (`hv_simd_fp_uchar16_t`) est
+/// passé dans le registre vectoriel v0 selon l'AAPCS64.
+fn set_simd_fp(vcpu: u64, reg: u32, value: [u8; 16]) -> HvReturn {
+    use std::arch::aarch64::{uint8x16_t, vld1q_u8};
+    // SAFETY: lecture de 16 octets d'un tableau local.
+    let v: uint8x16_t = unsafe { vld1q_u8(value.as_ptr()) };
+    let ret: u64;
+    // SAFETY: appel C ordinaire ; `clobber_abi("C")` déclare tous les registres que l'appelé
+    // peut modifier (dont x30 par `blr`).
+    unsafe {
+        std::arch::asm!(
+            "blr {f}",
+            f = in(reg) hv_vcpu_set_simd_fp_reg as *const () as usize,
+            inlateout("x0") vcpu => ret,
+            in("w1") reg,
+            in("v0") v,
+            clobber_abi("C"),
+        );
+    }
+    ret as u32 as i32
+}
+
 impl Vcpu {
     pub fn create() -> Result<Self, HvError> {
         let mut id = 0u64;
@@ -335,6 +375,110 @@ impl Vcpu {
         )
     }
 
+    /// Copie complète de l'état du vCPU (registres, SIMD/FP, système EL1, minuteur virtuel, ICC).
+    pub fn save_state(&self) -> Result<VcpuState, HvError> {
+        let mut st = VcpuState::default();
+        for r in 0..31u32 {
+            st.x[r as usize] = self.reg(r);
+        }
+        st.pc = self.reg(REG_PC);
+        st.fpcr = self.reg(REG_FPCR);
+        st.fpsr = self.reg(REG_FPSR);
+        st.cpsr = self.reg(REG_CPSR);
+        for q in 0..32u32 {
+            let mut v = [0u8; 16];
+            // SAFETY: pointeur vers un tableau local de 16 octets ; vCPU du thread courant.
+            check(
+                unsafe { hv_vcpu_get_simd_fp_reg(self.id, q, &mut v) },
+                "hv_vcpu_get_simd_fp_reg",
+            )?;
+            st.q[q as usize] = v;
+        }
+        for &r in SAVED_SYS_REGS {
+            let mut v = 0u64;
+            // SAFETY: pointeur vers une variable locale. Un registre absent sur ce matériel
+            // (pointeurs authentifiés, SCXTNUM…) est simplement omis.
+            if unsafe { hv_vcpu_get_sys_reg(self.id, r, &mut v) } == 0 {
+                st.sys.push((r, v));
+            }
+        }
+        let mut off = 0u64;
+        // SAFETY: pointeur vers une variable locale.
+        check(
+            unsafe { hv_vcpu_get_vtimer_offset(self.id, &mut off) },
+            "hv_vcpu_get_vtimer_offset",
+        )?;
+        st.vtimer_offset = off;
+        let mut m = false;
+        // SAFETY: idem.
+        check(
+            unsafe { hv_vcpu_get_vtimer_mask(self.id, &mut m) },
+            "hv_vcpu_get_vtimer_mask",
+        )?;
+        st.vtimer_masked = m;
+        // Valeur du compteur virtuel (CNTVCT = temps hôte - décalage) au moment de la lecture.
+        // SAFETY: appel sans argument.
+        st.cntvct = unsafe { mach_absolute_time() }.wrapping_sub(off);
+        for &r in ICC_REGS {
+            let mut v = 0u64;
+            // SAFETY: pointeur vers une variable locale.
+            check(
+                unsafe { hv_gic_get_icc_reg(self.id, r, &mut v) },
+                "hv_gic_get_icc_reg",
+            )?;
+            st.icc.push((r, v));
+        }
+        Ok(st)
+    }
+
+    /// Restaure l'état d'un vCPU neuf (identification et MPIDR déjà positionnés par la création).
+    /// `cntvct_target` : valeur du compteur virtuel à reprendre (le décalage est recalculé : le
+    /// temps invité repart de là, sans saut parasite).
+    pub fn restore_state(&self, st: &VcpuState, cntvct_target: u64) -> Result<(), HvError> {
+        for &(r, v) in &st.sys {
+            // Les registres d'identification ne sont pas dans la liste ; une erreur ici
+            // (registre en lecture seule sur ce matériel) n'est pas fatale pour le reste.
+            let _ = self.set_sys_reg(r, v);
+        }
+        for r in 0..31u32 {
+            self.set_reg(r, st.x[r as usize]);
+        }
+        self.set_reg(REG_PC, st.pc);
+        self.set_reg(REG_FPCR, st.fpcr);
+        self.set_reg(REG_FPSR, st.fpsr);
+        self.set_reg(REG_CPSR, st.cpsr);
+        for q in 0..32u32 {
+            check(
+                set_simd_fp(self.id, q, st.q[q as usize]),
+                "hv_vcpu_set_simd_fp_reg",
+            )?;
+        }
+        // SAFETY: valeurs seulement.
+        let now = unsafe { mach_absolute_time() };
+        check(
+            unsafe { hv_vcpu_set_vtimer_offset(self.id, now.wrapping_sub(cntvct_target)) },
+            "hv_vcpu_set_vtimer_offset",
+        )?;
+        // CNTV_CVAL avant CNTV_CTL : l'activation ne doit pas voir une échéance périmée. Ils
+        // sont aussi dans `sys` (réécrits ici dans le bon ordre).
+        for id in [SYS_CNTV_CVAL_EL0, SYS_CNTV_CTL_EL0] {
+            if let Some(&(_, v)) = st.sys.iter().find(|(r, _)| *r == id) {
+                self.set_sys_reg(id, v)?;
+            }
+        }
+        check(
+            unsafe { hv_vcpu_set_vtimer_mask(self.id, st.vtimer_masked) },
+            "hv_vcpu_set_vtimer_mask",
+        )?;
+        for &(r, v) in &st.icc {
+            check(
+                unsafe { hv_gic_set_icc_reg(self.id, r, v) },
+                "hv_gic_set_icc_reg",
+            )?;
+        }
+        Ok(())
+    }
+
     /// Exécute l'invité jusqu'à la prochaine sortie.
     pub fn run(&self) -> Result<ExitReason, HvError> {
         // SAFETY: `exit` est la structure du framework, valide tant que le vCPU existe.
@@ -362,6 +506,177 @@ impl Drop for Vcpu {
     }
 }
 
+pub const REG_FPCR: u32 = 32;
+pub const REG_FPSR: u32 = 33;
+pub const SYS_CNTV_CTL_EL0: u16 = 0xdf19;
+pub const SYS_CNTV_CVAL_EL0: u16 = 0xdf1a;
+
+/// Registres système EL1 sauvegardés (identification exclue : forcée à la création du vCPU).
+const SAVED_SYS_REGS: &[u16] = &[
+    0xc080, // SCTLR_EL1
+    0xc081, // ACTLR_EL1
+    0xc082, // CPACR_EL1
+    0xc100, // TTBR0_EL1
+    0xc101, // TTBR1_EL1
+    0xc102, // TCR_EL1
+    0xc108, 0xc109, 0xc10a, 0xc10b, // APIA/APIB
+    0xc110, 0xc111, 0xc112, 0xc113, // APDA/APDB
+    0xc118, 0xc119, // APGA
+    0xc200, // SPSR_EL1
+    0xc201, // ELR_EL1
+    0xc208, // SP_EL0
+    0xe208, // SP_EL1
+    0xc288, // AFSR0_EL1
+    0xc289, // AFSR1_EL1
+    0xc290, // ESR_EL1
+    0xc300, // FAR_EL1
+    0xc3a0, // PAR_EL1
+    0xc510, // MAIR_EL1
+    0xc518, // AMAIR_EL1
+    0xc600, // VBAR_EL1
+    0xc681, // CONTEXTIDR_EL1
+    0xc684, // TPIDR_EL1
+    0xc687, // SCXTNUM_EL1
+    0xc708, // CNTKCTL_EL1
+    0xd000, // CSSELR_EL1
+    0xde82, // TPIDR_EL0
+    0xde83, // TPIDRRO_EL0
+    0xde85, // TPIDR2_EL0
+    0xde87, // SCXTNUM_EL0
+    0x8010, // MDCCINT_EL1
+    0x8012, // MDSCR_EL1
+    0xdf1a, // CNTV_CVAL_EL0
+    0xdf19, // CNTV_CTL_EL0
+];
+
+/// Registres ICC du GIC (interface CPU) : PMR, BPR0/1, AP0R0, AP1R0, CTLR, IGRPEN0/1.
+const ICC_REGS: &[u16] = &[
+    0xc230, 0xc643, 0xc644, 0xc648, 0xc663, 0xc664, 0xc666, 0xc667,
+];
+
+/// État complet d'un vCPU.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct VcpuState {
+    pub x: [u64; 31],
+    pub pc: u64,
+    pub fpcr: u64,
+    pub fpsr: u64,
+    pub cpsr: u64,
+    pub q: [[u8; 16]; 32],
+    pub sys: Vec<(u16, u64)>,
+    pub vtimer_offset: u64,
+    pub vtimer_masked: bool,
+    /// Compteur virtuel (CNTVCT) lu à la sauvegarde.
+    pub cntvct: u64,
+    pub icc: Vec<(u16, u64)>,
+}
+
+impl VcpuState {
+    pub fn write(&self, w: &mut crate::snap::SnapWriter) {
+        for v in &self.x {
+            w.u64(*v);
+        }
+        for v in [self.pc, self.fpcr, self.fpsr, self.cpsr] {
+            w.u64(v);
+        }
+        for q in &self.q {
+            w.raw(q);
+        }
+        w.u32(self.sys.len() as u32);
+        for (r, v) in &self.sys {
+            w.u16(*r);
+            w.u64(*v);
+        }
+        w.u64(self.vtimer_offset);
+        w.bool(self.vtimer_masked);
+        w.u64(self.cntvct);
+        w.u32(self.icc.len() as u32);
+        for (r, v) in &self.icc {
+            w.u16(*r);
+            w.u64(*v);
+        }
+    }
+
+    pub fn read(r: &mut crate::snap::SnapReader) -> crate::snap::SnapResult<Self> {
+        let mut st = Self::default();
+        for v in &mut st.x {
+            *v = r.u64()?;
+        }
+        st.pc = r.u64()?;
+        st.fpcr = r.u64()?;
+        st.fpsr = r.u64()?;
+        st.cpsr = r.u64()?;
+        for q in &mut st.q {
+            r.raw_into(q)?;
+        }
+        let n = r.u32()? as usize;
+        for _ in 0..n.min(1024) {
+            st.sys.push((r.u16()?, r.u64()?));
+        }
+        st.vtimer_offset = r.u64()?;
+        st.vtimer_masked = r.bool()?;
+        st.cntvct = r.u64()?;
+        let n = r.u32()? as usize;
+        for _ in 0..n.min(64) {
+            st.icc.push((r.u16()?, r.u64()?));
+        }
+        Ok(st)
+    }
+}
+
+/// État du GIC pour un instantané (octets opaques du framework).
+pub fn gic_save_state() -> Result<Vec<u8>, HvError> {
+    // SAFETY: l'objet d'état est créé, lu puis libéré ici ; le tampon a la taille annoncée.
+    unsafe {
+        let st = hv_gic_state_create();
+        if st.is_null() {
+            return Err(HvError {
+                what: "hv_gic_state_create",
+                code: 0xfae9_4001_u32 as i32,
+            });
+        }
+        let mut size = 0usize;
+        let r = check(
+            hv_gic_state_get_size(st, &mut size),
+            "hv_gic_state_get_size",
+        )
+        .and_then(|()| {
+            let mut buf = vec![0u8; size];
+            check(
+                hv_gic_state_get_data(st, buf.as_mut_ptr().cast()),
+                "hv_gic_state_get_data",
+            )
+            .map(|()| buf)
+        });
+        os_release(st);
+        r
+    }
+}
+
+/// Restaure le GIC (après la création des vCPU, avant leur première exécution).
+pub fn gic_restore_state(data: &[u8]) -> Result<(), HvError> {
+    // SAFETY: tampon valide de `len` octets, copié par le framework.
+    check(
+        unsafe { hv_gic_set_state(data.as_ptr().cast(), data.len()) },
+        "hv_gic_set_state",
+    )
+}
+
+/// Compteur de temps hôte (`mach_absolute_time`) et sa période : `(ticks, numer, denom)`.
+pub fn host_ticks() -> u64 {
+    // SAFETY: appel sans argument.
+    unsafe { mach_absolute_time() }
+}
+
+/// Convertit des nanosecondes en ticks du compteur hôte (= du compteur virtuel de l'invité).
+pub fn ns_to_ticks(ns: u128) -> u64 {
+    let mut tb = [0u32; 2];
+    // SAFETY: pointeur vers un tableau local de deux u32 (mach_timebase_info_data_t).
+    unsafe { mach_timebase_info(&mut tb) };
+    let (numer, denom) = (u128::from(tb[0].max(1)), u128::from(tb[1].max(1)));
+    (ns * denom / numer) as u64
+}
+
 /// Force la sortie de `hv_vcpu_run` pour ces vCPU (utilisable depuis n'importe quel thread).
 pub fn vcpus_exit(ids: &[u64]) {
     if ids.is_empty() {
@@ -370,4 +685,37 @@ pub fn vcpus_exit(ids: &[u64]) {
     let mut v = ids.to_vec();
     // SAFETY: tableau valide de `len` identifiants.
     unsafe { hv_vcpus_exit(v.as_mut_ptr(), v.len() as u32) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::snap::{SnapReader, SnapWriter};
+
+    #[test]
+    fn etat_de_vcpu_aller_retour_serialisation() {
+        let mut st = VcpuState::default();
+        for (i, x) in st.x.iter_mut().enumerate() {
+            *x = 0x1000 + i as u64;
+        }
+        st.pc = 0xffff_8000_1234_5678;
+        st.cpsr = 0x3c5;
+        st.fpcr = 0x0100_0000;
+        st.q[7] = [7; 16];
+        st.q[31][15] = 0xaa;
+        st.sys = vec![(0xc080, 0x30d0_0800), (0xdf1a, 42), (0xe208, u64::MAX)];
+        st.vtimer_offset = 99;
+        st.vtimer_masked = true;
+        st.cntvct = 123_456_789;
+        st.icc = vec![(0xc230, 0xf8), (0xc664, 2)];
+        let mut w = SnapWriter::new();
+        st.write(&mut w);
+        let bytes = w.into_bytes();
+        let mut r = SnapReader::new(&bytes);
+        let back = VcpuState::read(&mut r).unwrap();
+        r.finish("vcpu").unwrap();
+        assert_eq!(back, st);
+        // Tronqué : refus net, pas de panique.
+        assert!(VcpuState::read(&mut SnapReader::new(&bytes[..bytes.len() - 3])).is_err());
+    }
 }

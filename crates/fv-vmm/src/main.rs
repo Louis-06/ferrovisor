@@ -87,6 +87,8 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
         dump_acpi: Option<PathBuf>,
         bootargs: Option<String>,
         trace: bool,
+        paused: bool,
+        rtc_localtime: bool,
         timeout: Option<u64>,
     }
 
@@ -121,6 +123,8 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             dump_acpi: None,
             bootargs: None,
             trace: false,
+            paused: false,
+            rtc_localtime: false,
             timeout: None,
         };
         while let Some(k) = it.next() {
@@ -238,6 +242,8 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
                 "--dump-acpi" => a.dump_acpi = Some(val("--dump-acpi")?.into()),
                 "--bootargs" => a.bootargs = Some(val("--bootargs")?),
                 "--trace" => a.trace = true,
+                "--paused" => a.paused = true,
+                "--rtc-localtime" => a.rtc_localtime = true,
                 "--timeout" => {
                     a.timeout = Some(
                         val("--timeout")?
@@ -381,6 +387,8 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             net: args.net,
             guestfwd: args.guestfwd.clone(),
             trace: args.trace,
+            paused: args.paused,
+            rtc_localtime: args.rtc_localtime,
         };
         let code = loop {
             let vm = match Vm::new(&spec) {

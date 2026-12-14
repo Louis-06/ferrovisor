@@ -19,17 +19,25 @@ use tracing::{info, warn};
 use crate::process::{pid_alive, read_pid, signal, spawn_detached, tail, wait_gone};
 use crate::qmp::qmp_execute_with;
 use crate::sharing::ShareLaunch;
-use crate::{Backend, BackendError, DiskSnapshot, RunState, RunningVm, StartOptions, VmState};
+use crate::{
+    Backend, BackendError, DiskSnapshot, Progress, ProgressFn, RunState, RunningVm, StartOptions,
+    VmState,
+};
 
 /// Nom du binaire du VMM.
 pub const VMM_BINARY: &str = "fv-vmm";
 const FIRMWARE_CODE: &str = "ferrovisor-aarch64-code.fd";
 const FIRMWARE_VARS: &str = "ferrovisor-aarch64-vars.fd";
 const SOCKET_PATH_MAX: usize = 103;
-/// Raison affichée quand un instantané avec la mémoire est demandé au moteur natif (voir
-/// docs/phase-10.md, §13 : ce qu'il faudrait écrire).
-const LIVE_SNAPSHOT_UNSUPPORTED: &str = "le moteur natif ne sauvegarde pas encore la mémoire et \
-    l'état des périphériques de la VM";
+/// Raison affichée quand un instantané avec la mémoire est demandé avec l'écran 3D actif (le
+/// moteur de rendu hôte, `virglrenderer`, n'a pas d'état sérialisable ; voir docs/phase-10.md
+/// §13.2).
+const LIVE_SNAPSHOT_3D_UNSUPPORTED: &str = "les instantanés avec la mémoire ne sont pas pris en \
+    charge avec l'accélération 3D (l'état du moteur de rendu de l'hôte ne peut pas être \
+    sauvegardé) : repassez l'affichage en 2D (display.gpu = virtio), ou faites un instantané \
+    à froid (VM éteinte)";
+/// Délai d'une sauvegarde ou d'un chargement d'état (écriture de toute la RAM).
+const LIVE_STATE_TIMEOUT: Duration = Duration::from_secs(300);
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// Délai avant de répéter l'appui sur le bouton d'alimentation virtuel (arrêt ACPI).
 const GRACEFUL_RETRY: Duration = Duration::from_secs(15);
@@ -293,6 +301,22 @@ impl NativeBackend {
         qmp_execute_with(s, command, args)
     }
 
+    /// Commande QMP longue (sauvegarde ou chargement de la mémoire) : délai de lecture étendu.
+    fn qmp_call_long(
+        bundle: &VmBundle,
+        command: &str,
+        args: Option<&serde_json::Value>,
+    ) -> Result<serde_json::Value, BackendError> {
+        if !read_pid(&bundle.vmm_pid_file()).is_some_and(pid_alive) {
+            return Err(BackendError::NotRunning);
+        }
+        let s = UnixStream::connect(bundle.qmp_socket())
+            .map_err(|e| BackendError::io("connexion QMP", e))?;
+        s.set_read_timeout(Some(LIVE_STATE_TIMEOUT))
+            .map_err(|e| BackendError::io("délai QMP", e))?;
+        qmp_execute_with(s, command, args)
+    }
+
     /// Arrête le relais d'agent de la VM (SIGTERM, puis SIGKILL), s'il tourne.
     fn kill_relay(bundle: &VmBundle) {
         if let Some(pid) = read_pid(&bundle.agent_relay_pid_file()).filter(|p| pid_alive(*p)) {
@@ -435,7 +459,7 @@ impl Backend for NativeBackend {
         Ok(())
     }
 
-    fn start(&self, bundle: &VmBundle, _opts: &StartOptions) -> Result<RunningVm, BackendError> {
+    fn start(&self, bundle: &VmBundle, opts: &StartOptions) -> Result<RunningVm, BackendError> {
         if self.status(bundle) != VmState::Stopped {
             return Err(BackendError::AlreadyRunning);
         }
@@ -445,7 +469,15 @@ impl Backend for NativeBackend {
         let config = bundle.load()?;
         // Dossier partagé / transfert : smb.conf, mot de passe et compte Samba (comme sous QEMU).
         let share = crate::sharing::prepare_for_vm(bundle, &config);
-        let (vmm, args) = self.command(bundle, share.as_ref())?;
+        let (vmm, mut args) = self.command(bundle, share.as_ref())?;
+        if opts.paused {
+            // Restauration d'un instantané à chaud : la machine attend `fv-load-state` puis `cont`.
+            args.push("--paused".into());
+        }
+        if bundle.load()?.os == GuestOs::Windows11Arm {
+            // Windows lit le RTC comme une heure locale (QEMU : `-rtc base=localtime`).
+            args.push("--rtc-localtime".into());
+        }
         if bundle.load()?.os == GuestOs::Windows11Arm {
             Self::start_swtpm(bundle).inspect_err(|_| Self::clean_run_dir(bundle))?;
             Self::start_relay(bundle).inspect_err(|_| Self::clean_run_dir(bundle))?;
@@ -613,13 +645,103 @@ impl Backend for NativeBackend {
         crate::native_snapshot::delete(bundle, tag)
     }
 
-    /// Le clone est un simple fichier : sa suppression est possible VM en marche.
+    /// Les clones et fichiers d'état sont de simples fichiers : suppression possible VM en marche.
     fn live_snapshot_delete(&self, bundle: &VmBundle, tag: &str) -> Result<(), BackendError> {
         crate::native_snapshot::delete(bundle, tag)
     }
 
-    fn live_snapshot_support(&self, _bundle: &VmBundle) -> Result<(), String> {
-        Err(LIVE_SNAPSHOT_UNSUPPORTED.into())
+    fn live_snapshot_support(&self, bundle: &VmBundle) -> Result<(), String> {
+        let config = bundle.load().map_err(|e| e.to_string())?;
+        if config.os == GuestOs::Windows11Arm
+            && bundle.raw_disk_path().is_file()
+            && config.display.gpu == fv_config::GpuMode::Virgl
+        {
+            return Err(LIVE_SNAPSHOT_3D_UNSUPPORTED.into());
+        }
+        Ok(())
+    }
+
+    fn vm_pause(&self, bundle: &VmBundle) -> Result<(), BackendError> {
+        Self::qmp_call_long(bundle, "stop", None).map(|_| ())
+    }
+
+    fn vm_resume(&self, bundle: &VmBundle) -> Result<(), BackendError> {
+        Self::qmp_call(bundle, "cont", None).map(|_| ())
+    }
+
+    /// Le VMM natif n'a pas de média des outils.
+    fn tools_media_attached(&self, _bundle: &VmBundle) -> Result<bool, BackendError> {
+        Ok(false)
+    }
+
+    /// Instantané à chaud : la machine est déjà en pause (`vm_pause`) ; `fv-vmm` écrit l'état, la
+    /// RAM (fichier creux) et clone le disque au même instant.
+    fn live_snapshot_save(
+        &self,
+        bundle: &VmBundle,
+        tag: &str,
+        progress: ProgressFn<'_>,
+    ) -> Result<u64, BackendError> {
+        self.live_snapshot_support(bundle)
+            .map_err(BackendError::LiveSnapshotBlocked)?;
+        crate::native_snapshot::valid_tag(tag)?;
+        let dir = bundle.snapshots_dir();
+        fs::create_dir_all(&dir)
+            .map_err(|e| BackendError::io(format!("création de {}", dir.display()), e))?;
+        let disk = crate::native_snapshot::snapshot_file(bundle, tag);
+        if disk.exists() {
+            return Err(BackendError::Snapshot(format!(
+                "l'instantané « {tag} » existe déjà"
+            )));
+        }
+        progress(Progress::new("Enregistrement de la mémoire", None));
+        let args = serde_json::json!({
+            "state": crate::native_snapshot::state_file(bundle, tag),
+            "ram": crate::native_snapshot::ram_file(bundle, tag),
+            "disk-clone": disk,
+        });
+        let r = Self::qmp_call_long(bundle, "fv-save-state", Some(&args));
+        let r = match r {
+            Ok(v) => v,
+            Err(e) => {
+                // Un instantané partiel ne doit rien laisser.
+                let _ = crate::native_snapshot::delete(bundle, tag);
+                return Err(e);
+            }
+        };
+        info!(tag, durees = %r["steps-ms"], "instantané à chaud enregistré");
+        progress(Progress::new("Enregistrement de la mémoire", Some(1.0)));
+        Ok(crate::native_snapshot::vm_state_size(bundle, tag))
+    }
+
+    /// Restaure l'état dans la VM fraîchement lancée en pause (`start(paused)`), puis la reprend.
+    fn live_snapshot_load(
+        &self,
+        bundle: &VmBundle,
+        tag: &str,
+        progress: ProgressFn<'_>,
+    ) -> Result<(), BackendError> {
+        crate::native_snapshot::valid_tag(tag)?;
+        let (state, ram) = (
+            crate::native_snapshot::state_file(bundle, tag),
+            crate::native_snapshot::ram_file(bundle, tag),
+        );
+        if !state.is_file() || !ram.is_file() {
+            return Err(BackendError::Snapshot(format!(
+                "l'instantané « {tag} » n'a pas d'état de machine enregistré"
+            )));
+        }
+        progress(Progress::new("Restauration de la mémoire", None));
+        let args = serde_json::json!({ "state": state, "ram": ram });
+        Self::qmp_call_long(bundle, "fv-load-state", Some(&args)).map_err(|e| match e {
+            BackendError::Qmp(m) => BackendError::Snapshot(format!(
+                "restauration de l'état de la machine refusée : {m}"
+            )),
+            o => o,
+        })?;
+        Self::qmp_call(bundle, "cont", None)?;
+        progress(Progress::new("Restauration de la mémoire", Some(1.0)));
+        Ok(())
     }
 
     fn vm_run_state(&self, bundle: &VmBundle) -> Result<RunState, BackendError> {
@@ -774,6 +896,24 @@ mod tests {
 
     use super::*;
     use fv_config::VmConfig;
+
+    #[test]
+    fn instantane_a_chaud_accepte_en_2d_refuse_en_3d_avec_un_message_clair() {
+        let d = tempfile::tempdir().unwrap();
+        let bundle = VmBundle::at(d.path().join("t.fvm"));
+        let mut cfg = VmConfig::new("t");
+        cfg.os = GuestOs::Windows11Arm;
+        cfg.display.gpu = fv_config::GpuMode::Virtio;
+        fs::create_dir_all(bundle.root()).unwrap();
+        fs::write(bundle.raw_disk_path(), b"x").unwrap();
+        bundle.save(&cfg).unwrap();
+        let be = NativeBackend::new();
+        assert!(be.live_snapshot_support(&bundle).is_ok());
+        cfg.display.gpu = fv_config::GpuMode::Virgl;
+        bundle.save(&cfg).unwrap();
+        let why = be.live_snapshot_support(&bundle).unwrap_err();
+        assert!(why.contains("3D") && why.contains("2D"), "{why}");
+    }
 
     #[test]
     fn guestfwd_du_dossier_partage_pour_windows_seulement() {
