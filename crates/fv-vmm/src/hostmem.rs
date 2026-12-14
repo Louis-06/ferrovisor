@@ -134,13 +134,7 @@ impl HostMem {
             g.restore_background(base, offset, len);
             return Err(MapError::Hv(e));
         }
-        g.blobs.insert(
-            offset,
-            Overlay {
-                ptr: host,
-                len,
-            },
-        );
+        g.blobs.insert(offset, Overlay { ptr: host, len });
         Ok(())
     }
 
