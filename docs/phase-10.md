@@ -101,12 +101,12 @@ L'espace d'adresses physiques de la VM est de 40 bits (maximum de la machine ; 3
 | Pont hôte PCI (ECAM, BAR 32/64 bits, capacités), virtio-pci moderne, **virtio-blk** | disque | 10b | **Fait** (boucle de requêtes synchrone, INTx, sans MSI-X) |
 | ACPI (RSDP/XSDT/FADT/MADT/GTDT/DSDT/MCFG/SPCR/DBG2/PPTT) via fw_cfg table-loader ; IORT volontairement absente (pas d'ITS ni de SMMU) | Windows | 10c | **Fait** (installées par EDK2, validées par iasl ; non éprouvées avec Windows) |
 | MSI-X (cadre GICv2m + `hv_gic_send_msi`) + files multiples + thread d'E/S | performances | 10c | **Fait** pour NVMe ; virtio-blk reste en INTx synchrone ; `virtio-queue`/`vm-memory` non adoptées |
-| virtio-net sur **vmnet.framework** (mode partagé NAT ; l'entitlement `com.apple.vm.networking` est restreint : à tester en ad hoc, repli sur utilisateur « slirp » minimal ou vmnet en hôte uniquement) | réseau | 10d | À faire |
+| virtio-net sur **vmnet.framework** (mode partagé NAT ; l'entitlement `com.apple.vm.networking` est restreint : à tester en ad hoc, repli sur utilisateur « slirp » minimal ou vmnet en hôte uniquement) | réseau | 10d | **Fait** en repli : vmnet impossible (voir §11.5), NAT utilisateur « slirp » maison |
 | virtio-input (clavier/tablette), virtio-gpu 2D, serveur VNC (RFB 3.8), contrôle QMP, bouton d'alimentation ACPI (GED) | usage depuis l'app | 10e | **Fait** (voir §10) ; virtio-rng, virtio-console, 16550 à faire |
-| TPM 2.0 : interface CRB MMIO vers un socket swtpm (comme aujourd'hui) | Windows 11 | 10f | À faire |
+| TPM 2.0 : interface CRB MMIO vers un socket swtpm (comme aujourd'hui) | Windows 11 | 10f | **Fait** (voir §11.4) |
 | NVMe (Windows installe sans pilote virtio), ISO en NVMe lecture seule, framebuffer `ramfb` + export PNG | installation | 10g | **Fait** (stockage + écran) ; xHCI (clavier, souris) **à faire** |
 | virtio-gpu 2D (fait en 10e) puis 3D (pilote viogpu3d, Venus/virgl via ANGLE/Metal) et affichage direct dans l'app (surface partagée au lieu de VNC) | Windows 11 | 10h | 2D fait ; 3D à faire |
-| virtio-vsock → agent invité (phase 2b) à la place de virtio-serial | outils invité | 10i | À faire |
+| Canal agent : virtio-console multiport (même pilote `vioserial` et même socket que QEMU) ; vsock écarté | outils invité | 10i | **Fait** (voir §11.3) |
 | Snapshots à chaud (état vCPU, GIC `hv_gic_state_*`, RAM, périphériques) | snapshots | 10j | À faire |
 | Mode Cohérence, dossiers partagés (virtiofs ou vsock), presse-papiers | fonctions Ferrovisor | 10k | À faire |
 | Secure Boot / variables : déjà couvert par le firmware EDK2 maison (phase 8) | | 10l | Hérité |
@@ -450,17 +450,87 @@ avec `--force`, SIGTERM/SIGKILL en dernier recours) ; `send_keys`, `screendump`,
 
 ### 10.3 Limites connues
 
-- **Redimensionnement** : `SetDesktopSize` aboutit à `GET_DISPLAY_INFO` modifié + événement de
-  configuration, que viogpudo lit (une requête d'affichage suit), mais **viogpudo n'applique pas la
-  taille** sans `vgpusrv`/`viogpuap` dans l'invité (phase 2c) — même comportement que sous QEMU.
-  Non vérifié de bout en bout ici : l'image de test n'a pas ces exécutables.
-- **Arrêt ACPI intermittent** avec virtio-gpu : dans une partie des essais, Windows reste sur
-  « Arrêt en cours » après le démontage de l'affichage (un vCPU tourne à 100 %, les autres sont
-  inactifs, aucun accès périphérique) ; la dernière interruption INTx du GPU n'a alors pas été
-  acquittée. Cause non établie (voir les essais ci-dessus) ; `fvctl stop --force` reste fiable.
-  Sans virtio-gpu (ramfb) l'arrêt a réussi à chaque essai (≈ 12 s).
-- Pas de curseur matériel (le client de l'app dessine celui du Mac), pas de réseau, pas de TPM, pas de
-  canal agent (virtio-serial/vsock), pas de presse-papiers, pas de partage de dossiers.
-- Les messages de `fvctl` (« QEMU pid », « Firmware : EDK2 de Homebrew ») ne distinguent pas encore le
-  moteur natif.
+Cette liste est celle de la fin du jalon 10e ; l'arrêt intermittent, le réseau, le TPM, le canal
+agent et les messages de `fvctl` ont été traités ensuite (§11). Restent : pas de curseur matériel (le
+client de l'app dessine celui du Mac), pas de presse-papiers ni de partage de dossiers testés sous
+le moteur natif.
 
+
+## 11. Jalons 10i, 10f, 10d et correction de l'arrêt ACPI
+
+### 11.1 Arrêt ACPI intermittent : cause et correction
+
+Symptôme : avec virtio-gpu, Windows restait sur « Arrêt en cours » dans environ un tiers des essais
+(un vCPU à 100 %, les autres en WFI). Le `sample` macOS d'un processus bloqué montre le vCPU 0 dans
+l'invité (sorties fréquentes sur `PMCCNTR_EL0`, donc une boucle d'attente), la séquence de
+commandes GPU étant identique à celle d'un arrêt réussi (`DETACH_BACKING`, `UNREF`,
+`SET_SCANOUT(0)`) ; dans l'essai bloqué la dernière interruption n'est jamais acquittée.
+
+Le problème disparaît presque dès que l'on trace (bug sensible au temps). Essais **sans effet
+suffisant** : bit « INTx Disable » de la commande PCI (implémenté, conservé) ; réémission de la
+ligne INTx après 5 ms par un chien de garde (conservé comme garde-fou). **Correction retenue :
+MSI-X sur tous les périphériques virtio** (table en BAR4 + 0x4000, PBA en 0x5000, un vecteur par
+file via le cadre MSI GICv2m, repli sur l'ISR/INTx si le pilote n'active pas MSI-X). Windows active
+MSI-X pour le GPU et les interruptions partagées (une ligne INTx pour plusieurs périphériques)
+disparaissent du chemin d'arrêt.
+
+Mesure : 12 arrêts sur 12 réussis (≈ 10 à 12 s) sur des clones frais, puis 10 cycles
+`fvctl start` + agent + `fvctl stop` sur la VM complète (agent, TPM, réseau) : 10 sur 10 réussis.
+
+### 11.2 Nouveautés dans `fv-vmm`
+
+`dev/virtio.rs` (MSI-X), `dev/virtio_console.rs`, `dev/tpm_crb.rs`, `dev/virtio_net.rs`,
+`slirp.rs`, table ACPI `TPM2`, nœud device tree `tcg,tpm-tis-mmio`, options `--agent-socket`,
+`--agent-port`, `--tpm`, `--net user|none`. Le backend `native` lance swtpm (état `tpm/`, comme
+QEMU) et `fv-agent-relay <bundle> --native` avant le VMM, puis les arrête avec lui.
+
+### 11.3 Canal agent (10i)
+
+virtio-console (PCI 0x0780) multiport : 6 files (2 inutilisées pour le port 0, 2 de contrôle, 2 pour
+le port 1). Le port 1 est nommé `io.github.ferrovisor.agent.0` (événements `PORT_NAME`, `PORT_OPEN`).
+`fv-vmm` est **client** du socket Unix `run/agent-qemu.sock` servi par `fv-agent-relay` (reconnexion
+chaque seconde ; l'état de connexion hôte est annoncé à l'invité par `PORT_OPEN`). Résultat :
+`fvctl agent win11-native status` répond (agent 0.1.0), `exec`, `diag`, `resolution`, `scale`,
+`launch` fonctionnent comme sous QEMU. Redimensionnement : `fvctl agent … resolution 1600 900`
+change la résolution Windows et la taille du bureau VNC (vérifié par `vnc_resize`) ; un
+`SetDesktopSize` VNC seul n'est pas appliqué par viogpudo (même comportement que QEMU : c'est
+l'app qui relaie la demande à l'agent). Échelle 200 % appliquée à 1920×1200 ; à 1600×900 Windows
+n'accepte que 150 % (limite de Windows, journalisée par l'agent).
+
+### 11.4 TPM 2.0 (10f)
+
+Interface CRB à 0x0904_0000 (registres LOC_STATE/CTRL/STS, INTF_ID, CTRL_REQ/STS/START, tampon
+0x80..0x1000). Relais vers swtpm : socket de contrôle `run/tpm.sock`, `CMD_SET_DATAFD` (socketpair
+transmis par SCM_RIGHTS), `CMD_SET_BUFFERSIZE`, `CMD_INIT` ; les commandes TPM passent sur le canal
+de données. Le lien est créé une fois (swtpm `--terminate` s'arrête à la fermeture du contrôle) et
+survit aux redémarrages de la VM. EDK2 (Tpm2DeviceLibDTpm) trouve le TPM par le nœud
+`tcg,tpm-tis-mmio` ; il ne publie **pas** la table ACPI TPM2, que `acpi.rs` génère donc (rév. 3,
+méthode de démarrage 7 = CRB, zone de contrôle en 0x0904_0040) avec le périphérique DSDT `MSFT0101`.
+Trace : `FV_VMM_TRACE_TPM=1`. Résultat dans Windows : `tpmtool getdeviceinformation` → TPM 2.0
+présent, initialisé, prêt pour le stockage ; `Win32_Tpm` : activé, activé, propriétaire. Limite :
+`Get-Tpm` lancé par `fvctl agent exec` (LocalSystem, session 0) renvoie 0x80284001 ; non analysé.
+
+### 11.5 Réseau (10d)
+
+vmnet testé avec un petit programme C : sans entitlement `vmnet_start_interface` échoue (1001) ; signé
+ad hoc avec `com.apple.vm.networking`, le processus est tué par AMFI (code 137). Conclusion : vmnet
+est inutilisable sans profil d'approvisionnement Apple. Repli : NAT utilisateur maison
+(`slirp.rs`, `dev/virtio_net.rs`, virtio-net MAC|STATUS, 2 files, sans file de contrôle). Réseau
+10.0.2.0/24 : invité 10.0.2.15, passerelle 10.0.2.2, DNS 10.0.2.3 (relayé vers le premier
+serveur de `/etc/resolv.conf`). ARP et DHCP répondus localement ; UDP relayé par un socket hôte par
+flux ; TCP terminé dans le NAT (SYN-ACK après la fin de la connexion hôte non bloquante, retransmission
+300 ms) ; ICMP par socket `SOCK_DGRAM` hôte. Un fil `poll(2)`. Résultat : IP DHCP 10.0.2.15,
+`Test-NetConnection example.com -Port 443` réussi, `nslookup` et `ping 1.1.1.1` réussis, Edge affiche
+https://example.com. Limites : pas de redirection de ports entrante, pas d'IPv6 (adresses
+lien-local seulement), pas de fragmentation IP.
+
+### 11.6 Messages de `fvctl`
+
+« Moteur : natif (fv-vmm, Hypervisor.framework) » dans `status`, « fv-vmm pid » au démarrage et
+« Ferrovisor (moteur natif fv-vmm) » pour la ligne firmware, selon le moteur de la VM.
+
+### 11.7 Captures et reproduction
+
+Captures dans le dossier de travail de la session (`…/scratchpad/w/` : `scale200b.png`,
+`edge3.png`). Reproduire : cloner `disk-fresh.raw`, `fvctl start win11-native`, `fvctl agent
+win11-native status`, `exec`, `resolution`, `scale`, `launch https://example.com`, `fvctl screenshot`.

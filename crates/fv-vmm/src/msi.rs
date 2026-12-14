@@ -13,6 +13,13 @@ pub trait MsiSink: Send + Sync {
     fn send(&self, address: u64, data: u32);
 }
 
+/// Destinataire qui ignore les messages (tests).
+pub struct NullMsi;
+
+impl MsiSink for NullMsi {
+    fn send(&self, _address: u64, _data: u32) {}
+}
+
 /// Identifiant de capacité PCI MSI-X.
 pub const CAP_ID_MSIX: u8 = 0x11;
 /// Bits du contrôle de message (octet haut du mot à `cap + 2`).

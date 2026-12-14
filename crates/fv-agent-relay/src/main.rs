@@ -11,13 +11,20 @@ fn main() -> ExitCode {
         .with_writer(std::io::stderr)
         .with_ansi(false)
         .init();
-    let Some(root) = std::env::args_os().nth(1).map(PathBuf::from) else {
-        eprintln!("usage : fv-agent-relay <bundle.fvm>");
+    let mut args = std::env::args_os().skip(1);
+    let Some(root) = args.next().map(PathBuf::from) else {
+        eprintln!("usage : fv-agent-relay <bundle.fvm> [--native]");
         return ExitCode::from(2);
     };
+    let native = args.next().is_some_and(|a| a == "--native");
     let bundle = fv_config::VmBundle::at(root);
     let stop = install_signal_handlers();
-    match run(&RelayConfig::for_bundle(&bundle), stop) {
+    let mut config = RelayConfig::for_bundle(&bundle);
+    if native {
+        // Moteur natif : le relais suit le pid de `fv-vmm` (et non celui de QEMU).
+        config.qemu_pid_file = Some(bundle.vmm_pid_file());
+    }
+    match run(&config, stop) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("fv-agent-relay : {e}");

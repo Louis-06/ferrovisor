@@ -451,6 +451,13 @@ fn print_vm(v: &VmInfo) {
     println!("Nom      : {}", c.name);
     println!("Identité : {}", c.id);
     println!("État     : {}", v.state);
+    println!(
+        "Moteur   : {}",
+        match c.backend {
+            fv_config::BackendKind::Native => "natif (fv-vmm, Hypervisor.framework)",
+            _ => "QEMU",
+        }
+    );
     println!("vCPU     : {}", c.cpus);
     println!("Mémoire  : {} Mio", c.memory_mib);
     println!("Disque   : {} Gio", c.disk_gib);
@@ -2336,8 +2343,11 @@ fn yes_no(b: bool) -> &'static str {
 }
 
 /// Ligne de résumé dans `fvctl status`.
-fn print_secure_boot_line(r: &fv_core::SecureBootReport) {
-    let fw = if r.ferrovisor_firmware {
+fn print_secure_boot_line(r: &fv_core::SecureBootReport, native: bool) {
+    let fw = if native {
+        // Le moteur natif (fv-vmm) ne démarre que le firmware Ferrovisor.
+        "Ferrovisor (moteur natif fv-vmm)".to_string()
+    } else if r.ferrovisor_firmware {
         format!(
             "Ferrovisor{}",
             r.firmware_version
@@ -2362,7 +2372,7 @@ fn print_secure_boot_line(r: &fv_core::SecureBootReport) {
 }
 
 fn print_secure_boot_report(r: &fv_core::SecureBootReport) {
-    print_secure_boot_line(r);
+    print_secure_boot_line(r, false);
     println!(
         "Firmware Ferrovisor construit : {}",
         yes_no(r.firmware_available)
@@ -2645,7 +2655,11 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 if json_out {
                     print_json(&json!({ "name": name, "running": r }));
                 } else {
-                    println!("VM « {name} » démarrée (QEMU pid {}).", r.qemu_pid);
+                    let engine = match manager.get(&name).map(|i| i.config.backend) {
+                        Ok(fv_config::BackendKind::Native) => "fv-vmm",
+                        _ => "QEMU",
+                    };
+                    println!("VM « {name} » démarrée ({engine} pid {}).", r.qemu_pid);
                 }
                 if !no_autokey && manager.needs_autokey(&name)? {
                     // 12 s couvrent l'invite « Press any key to boot from CD » (qui apparaît
@@ -2676,7 +2690,7 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 print_json(&v);
             } else {
                 print_vm(&info);
-                print_secure_boot_line(&sb);
+                print_secure_boot_line(&sb, info.config.backend == fv_config::BackendKind::Native);
             }
         }
         Command::Firmware { vm, command } => {

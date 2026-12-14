@@ -18,6 +18,7 @@ pub mod msi;
 pub mod pci;
 pub mod psci;
 pub mod serial;
+pub mod slirp;
 pub mod vmconsole;
 pub mod vnc;
 

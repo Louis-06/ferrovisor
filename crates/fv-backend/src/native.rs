@@ -142,6 +142,22 @@ pub fn build_vmm_args(
     if has_disk && config.os == GuestOs::Windows11Arm {
         args.extend(["--gpu".into(), "virtio".into()]);
     }
+    // Canal de l'agent invité : port virtio-série nommé comme sous QEMU, relié en client au socket
+    // que le relais `fv-agent-relay` écoute (même fichier `run/agent-qemu.sock`).
+    if config.os == GuestOs::Windows11Arm {
+        args.extend([
+            "--agent-socket".into(),
+            s(&bundle.agent_qemu_socket()),
+            "--agent-port".into(),
+            crate::qemu::AGENT_PORT_NAME.into(),
+            // TPM 2.0 : interface CRB relayée vers le swtpm de la VM (même état `tpm/` que QEMU).
+            "--tpm".into(),
+            s(&bundle.tpm_socket()),
+            // Réseau : NAT utilisateur intégré (vmnet exige un entitlement Apple restreint).
+            "--net".into(),
+            "user".into(),
+        ]);
+    }
     args
 }
 
@@ -234,7 +250,94 @@ impl NativeBackend {
         qmp_execute_with(s, command, args)
     }
 
+    /// Arrête le relais d'agent de la VM (SIGTERM, puis SIGKILL), s'il tourne.
+    fn kill_relay(bundle: &VmBundle) {
+        if let Some(pid) = read_pid(&bundle.agent_relay_pid_file()).filter(|p| pid_alive(*p)) {
+            signal(pid, libc::SIGTERM);
+            if !wait_gone(pid, Duration::from_secs(2)) {
+                signal(pid, libc::SIGKILL);
+                wait_gone(pid, Duration::from_secs(2));
+            }
+        }
+    }
+
+    /// Lance le relais d'agent (suivant le pid de `fv-vmm`) et attend ses deux sockets.
+    fn start_relay(bundle: &VmBundle) -> Result<(), BackendError> {
+        let bin = crate::qemu::relay_binary()
+            .ok_or_else(|| BackendError::MissingTools("fv-agent-relay".into()))?;
+        let mut cmd = Command::new(bin);
+        cmd.args(crate::qemu::build_relay_args(bundle));
+        cmd.arg("--native");
+        cmd.current_dir(bundle.root());
+        let mut child = spawn_detached(cmd, &bundle.agent_relay_log())?;
+        let start = Instant::now();
+        loop {
+            if bundle.agent_qemu_socket().exists()
+                && bundle.agent_socket().exists()
+                && bundle.agent_relay_pid_file().exists()
+            {
+                return Ok(());
+            }
+            let dead = child.try_wait().ok().flatten();
+            if dead.is_some() || start.elapsed() > START_TIMEOUT {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(BackendError::CommandFailed {
+                    program: "fv-agent-relay".into(),
+                    status: dead.map_or_else(|| "délai dépassé".into(), |s| s.to_string()),
+                    stderr: tail(&bundle.agent_relay_log(), 15),
+                });
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Lance swtpm (état dans `tpm/`, comme sous QEMU) et attend son socket de contrôle.
+    fn start_swtpm(bundle: &VmBundle) -> Result<(), BackendError> {
+        let swtpm = crate::tools::Tools::discover().swtpm.ok_or_else(|| {
+            BackendError::MissingTools("swtpm (brew install swtpm : TPM 2.0 de Windows 11)".into())
+        })?;
+        fs::create_dir_all(bundle.tpm_dir())
+            .map_err(|e| BackendError::io("création du dossier tpm", e))?;
+        let mut cmd = Command::new(swtpm);
+        cmd.args(crate::qemu::build_swtpm_args(bundle));
+        cmd.current_dir(bundle.root());
+        let mut child = spawn_detached(cmd, &bundle.swtpm_log())?;
+        let start = Instant::now();
+        while !bundle.tpm_socket().exists() {
+            let dead = child.try_wait().ok().flatten();
+            if dead.is_some() || start.elapsed() > START_TIMEOUT {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(BackendError::CommandFailed {
+                    program: "swtpm".into(),
+                    status: dead.map_or_else(|| "délai dépassé".into(), |s| s.to_string()),
+                    stderr: tail(&bundle.swtpm_log(), 15),
+                });
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Ok(())
+    }
+
+    fn kill_swtpm(bundle: &VmBundle) {
+        // swtpm se termine seul (--terminate) quand fv-vmm ferme le canal de contrôle.
+        if let Some(pid) = read_pid(&bundle.swtpm_pid_file()).filter(|p| pid_alive(*p)) {
+            if !wait_gone(pid, Duration::from_secs(3)) {
+                signal(pid, libc::SIGTERM);
+                wait_gone(pid, Duration::from_secs(3));
+            }
+        }
+    }
+
     fn clean_run_dir(bundle: &VmBundle) {
+        Self::kill_relay(bundle);
+        Self::kill_swtpm(bundle);
+        let _ = fs::remove_file(bundle.tpm_socket());
+        let _ = fs::remove_file(bundle.swtpm_pid_file());
+        let _ = fs::remove_file(bundle.agent_socket());
+        let _ = fs::remove_file(bundle.agent_qemu_socket());
+        let _ = fs::remove_file(bundle.agent_relay_pid_file());
         let _ = fs::remove_file(bundle.vmm_pid_file());
         let _ = fs::remove_file(bundle.serial_socket());
         let _ = fs::remove_file(bundle.vnc_socket());
@@ -277,6 +380,10 @@ impl Backend for NativeBackend {
         self.prepare(bundle)?;
         Self::clean_run_dir(bundle);
         let (vmm, args) = self.command(bundle)?;
+        if bundle.load()?.os == GuestOs::Windows11Arm {
+            Self::start_swtpm(bundle).inspect_err(|_| Self::clean_run_dir(bundle))?;
+            Self::start_relay(bundle).inspect_err(|_| Self::clean_run_dir(bundle))?;
+        }
         let mut cmd = Command::new(&vmm);
         cmd.args(args).current_dir(bundle.root());
         let mut child = spawn_detached(cmd, &bundle.vmm_log())?;

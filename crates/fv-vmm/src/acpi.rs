@@ -62,6 +62,8 @@ const GSIV_VGIC_MAINTENANCE: u32 = 25;
 pub struct AcpiParams {
     pub cpus: u32,
     pub gicr_len_per_cpu: u32,
+    /// Périphérique TPM 2.0 CRB (`MSFT0101`) dans le DSDT.
+    pub tpm: bool,
 }
 
 impl AcpiParams {
@@ -71,6 +73,7 @@ impl AcpiParams {
             // Chaque redistributeur occupe 128 Kio (deux trames de 64 Kio) : c'est l'espacement
             // d'Hypervisor.framework, la plage de découverte ne couvre que les processeurs réels.
             gicr_len_per_cpu: 0x2_0000,
+            tpm: false,
         }
     }
 }
@@ -320,6 +323,16 @@ fn pptt(p: &AcpiParams) -> Vec<u8> {
     t.finish()
 }
 
+/// Table TPM2 : interface CRB (méthode de démarrage 7) ; la zone de contrôle commence à `TPM_BASE + 0x40`.
+fn tpm2() -> Vec<u8> {
+    let mut t = Table::new(b"TPM2", 3);
+    t.u16(0); // classe de plateforme : client
+    t.u16(0); // réservé
+    t.u64(TPM_BASE + 0x40);
+    t.u32(7); // méthode de démarrage : CRB
+    t.finish()
+}
+
 fn xsdt(entries: &[u64]) -> (Vec<u8>, u32) {
     let mut t = Table::new(b"XSDT", 1);
     let first = t.len() as u32;
@@ -440,7 +453,7 @@ fn prt() -> Vec<u8> {
     out
 }
 
-fn dsdt() -> Vec<u8> {
+fn dsdt(tpm: bool) -> Vec<u8> {
     // UART PL011
     let uart_mem = Memory32Fixed::new(true, UART_BASE as u32, UART_SIZE as u32);
     let uart_irq = Interrupt::new(true, false, false, false, SPI_BASE + SPI_UART);
@@ -530,7 +543,21 @@ fn dsdt() -> Vec<u8> {
     let pwrb_uid = Name::new("_UID".into(), &0u8);
     let pwrb = Device::new("PWRB".into(), vec![&pwrb_hid, &pwrb_uid]);
 
-    let sb = Scope::new("\\_SB_".into(), vec![&com0, &pci0, &ged, &pwrb]);
+    // TPM 2.0 à interface CRB : Windows lie `tpm.sys` à `MSFT0101` et lit l'adresse des registres
+    // dans `_CRS` (la table TPM2 donne la zone de contrôle et la méthode de démarrage).
+    let tpm_hid_v = bufstr("MSFT0101");
+    let tpm_hid = Name::new("_HID".into(), &tpm_hid_v);
+    let tpm_uid = Name::new("_UID".into(), &0u8);
+    let tpm_mem = Memory32Fixed::new(true, TPM_BASE as u32, TPM_SIZE as u32);
+    let tpm_crs_t = ResourceTemplate::new(vec![&tpm_mem]);
+    let tpm_crs = Name::new("_CRS".into(), &tpm_crs_t);
+    let tpm_dev = Device::new("TPM0".into(), vec![&tpm_hid, &tpm_uid, &tpm_crs]);
+
+    let mut devices: Vec<&dyn Aml> = vec![&com0, &pci0, &ged, &pwrb];
+    if tpm {
+        devices.push(&tpm_dev);
+    }
+    let sb = Scope::new("\\_SB_".into(), devices);
     let mut body = Vec::new();
     sb.to_aml_bytes(&mut body);
     let mut t = Table::new(b"DSDT", 2);
@@ -596,7 +623,7 @@ pub fn build(p: &AcpiParams) -> AcpiBlobs {
         tables.extend_from_slice(&t);
         off
     };
-    let dsdt_off = push(&mut tables, dsdt());
+    let dsdt_off = push(&mut tables, dsdt(p.tpm));
     let fadt_off = push(&mut tables, fadt());
     let madt_off = push(&mut tables, madt(p));
     let gtdt_off = push(&mut tables, gtdt());
@@ -604,10 +631,14 @@ pub fn build(p: &AcpiParams) -> AcpiBlobs {
     let spcr_off = push(&mut tables, spcr());
     let dbg2_off = push(&mut tables, dbg2());
     let pptt_off = push(&mut tables, pptt(p));
-    let entries = [
+    let mut entries = vec![
         fadt_off, madt_off, gtdt_off, mcfg_off, spcr_off, dbg2_off, pptt_off,
     ];
-    let (x, first) = xsdt(&entries.map(u64::from));
+    if p.tpm {
+        entries.push(push(&mut tables, tpm2()));
+    }
+    let entries_u64: Vec<u64> = entries.iter().map(|e| u64::from(*e)).collect();
+    let (x, first) = xsdt(&entries_u64);
     let xsdt_off = push(&mut tables, x);
 
     // X_DSDT de la FADT : contient d'abord le décalage du DSDT.
@@ -1020,7 +1051,7 @@ mod tests {
 
     #[test]
     fn dsdt_contient_les_peripheriques() {
-        let d = dsdt();
+        let d = dsdt(true);
         assert_eq!(&d[0..4], b"DSDT");
         let has = |needle: &[u8]| d.windows(needle.len()).any(|w| w == needle);
         assert!(has(b"ARMH0011"), "UART");

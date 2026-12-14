@@ -39,6 +39,11 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
   --vnc unix:CHEMIN     serveur VNC (RFB 3.8) de l'écran et des entrées, sur un socket Unix
   --qmp CHEMIN          socket de contrôle (QMP : system_powerdown, system_reset, quit,
                         query-status, screendump, send-key)
+  --agent-socket CHEMIN port virtio-série de l'agent invité (virtio-console multiport) relié, en
+                        client (reconnexion toutes les secondes), au socket Unix CHEMIN
+  --tpm CHEMIN          TPM 2.0 CRB relayé vers le canal de contrôle d'un swtpm (socket Unix)
+  --net user            carte virtio-net sur un réseau utilisateur 10.0.2.0/24 (DHCP, DNS, NAT)
+  --agent-port NOM      nom du port (défaut io.github.ferrovisor.agent.0)
   --name TEXTE          nom de la VM (annoncé par le VNC)
   --screenshot FICHIER  capture PNG de l'écran (ramfb) à la sortie, sur SIGUSR1 et périodiquement
   --screenshot-every S  intervalle des captures périodiques (secondes)
@@ -51,6 +56,10 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
     struct Args {
         gpu: GpuSpec,
         input: bool,
+        agent_socket: Option<PathBuf>,
+        agent_port: String,
+        tpm: Option<PathBuf>,
+        net: bool,
         vnc: Option<PathBuf>,
         qmp: Option<PathBuf>,
         name: String,
@@ -78,6 +87,10 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
         let mut a = Args {
             gpu: GpuSpec::Ramfb,
             input: false,
+            agent_socket: None,
+            tpm: None,
+            net: false,
+            agent_port: "io.github.ferrovisor.agent.0".into(),
             vnc: None,
             qmp: None,
             name: "VM".into(),
@@ -163,6 +176,14 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
                     };
                 }
                 "--input" => a.input = true,
+                "--agent-socket" => a.agent_socket = Some(val("--agent-socket")?.into()),
+                "--net" => match val("--net")?.as_str() {
+                    "user" => a.net = true,
+                    "none" => a.net = false,
+                    o => return Err(format!("--net : user ou none (reçu {o})")),
+                },
+                "--tpm" => a.tpm = Some(val("--tpm")?.into()),
+                "--agent-port" => a.agent_port = val("--agent-port")?,
                 "--vnc" => {
                     let v = val("--vnc")?;
                     let p = v
@@ -292,6 +313,17 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             libc::signal(libc::SIGUSR1, on_usr1 as *const () as libc::sighandler_t);
         }
 
+        // TPM : la liaison avec swtpm survit aux redémarrages (la fermer arrêterait swtpm).
+        let tpm = match &args.tpm {
+            Some(p) => match fv_vmm::dev::tpm_crb::SwtpmLink::connect(p) {
+                Ok(l) => Some(l),
+                Err(e) => {
+                    eprintln!("fv-vmm : {e}");
+                    return ExitCode::from(1);
+                }
+            },
+            None => None,
+        };
         let spec = VmSpec {
             cpus: args.cpus,
             ram_mib: args.memory,
@@ -304,6 +336,12 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             acpi: !args.no_acpi,
             gpu: args.gpu,
             input: args.input,
+            agent: args
+                .agent_socket
+                .clone()
+                .map(|p| (args.agent_port.clone(), p)),
+            tpm,
+            net: args.net,
             trace: args.trace,
         };
         let code = loop {

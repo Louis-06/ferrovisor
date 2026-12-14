@@ -17,6 +17,7 @@ use super::virtio::{Chain, Io, VirtioBackend, VirtioCore, VirtioHandle, VirtioPc
 use crate::bus::IrqLine;
 use crate::console::FrameRef;
 use crate::mem::GuestMemory;
+use crate::msi::MsiSink;
 
 pub const DEVICE_TYPE_GPU: u16 = 16;
 const F_EDID: u64 = 1 << 1;
@@ -632,6 +633,7 @@ impl VirtioBackend for VirtioGpu {
 pub fn new_gpu(
     mem: Arc<GuestMemory>,
     irq: Arc<dyn IrqLine>,
+    msi: Arc<dyn MsiSink>,
     xres: u32,
     yres: u32,
 ) -> (VirtioPci, GpuHandle) {
@@ -657,7 +659,7 @@ pub fn new_gpu(
     let (pci, core) = VirtioPci::new(
         DEVICE_TYPE_GPU,
         0x03_8000,
-        VirtioCore::new(mem, irq, Box::new(backend)),
+        VirtioCore::new(mem, irq, Box::new(backend)).with_msix(msi),
     );
     (pci, GpuHandle { shared, core })
 }

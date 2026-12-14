@@ -4,7 +4,7 @@ use std::fs::OpenOptions;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier, Condvar, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::acpi::{self, AcpiParams};
 use crate::bus::{Bus, IrqLine, MmioDevice};
@@ -17,9 +17,12 @@ use crate::dev::pflash::Pflash;
 use crate::dev::pl011::Pl011;
 use crate::dev::pl031::{host_clock, Pl031};
 use crate::dev::ramfb::{Ramfb, RAMFB_CFG_SIZE};
+use crate::dev::tpm_crb::{SwtpmLink, TpmCrb};
 use crate::dev::virtio_blk::VirtioBlk;
+use crate::dev::virtio_console::{new_console, ConsoleHandle};
 use crate::dev::virtio_gpu::new_gpu;
 use crate::dev::virtio_input::{new_input, InputKind, LedSink};
+use crate::dev::virtio_net::{new_net, NetHandle};
 use crate::esr::{self, DataAbort};
 use crate::fdt::{self, DtSpec};
 use crate::hvf::{self, ExitReason, HvVm, Vcpu};
@@ -52,6 +55,12 @@ pub struct VmSpec {
     pub gpu: GpuSpec,
     /// Clavier et tablette virtio-input (entrées de l'invité).
     pub input: bool,
+    /// Port virtio-série de l'agent invité : `(nom du port, socket Unix à joindre en client)`.
+    pub agent: Option<(String, PathBuf)>,
+    /// Carte réseau virtio-net sur le réseau utilisateur (NAT sans privilège, voir `slirp`).
+    pub net: bool,
+    /// Liaison avec swtpm : active le TPM 2.0 CRB (ACPI `MSFT0101`, nœud device tree).
+    pub tpm: Option<Arc<SwtpmLink>>,
     /// Trace des sorties inattendues vers stderr.
     pub trace: bool,
 }
@@ -87,6 +96,98 @@ pub enum VmExit {
 
 /// Ligne d'interruption SPI du GIC.
 struct SpiLine(u32);
+
+/// Les quatre lignes INTx du pont PCI : plusieurs périphériques peuvent partager la même ligne
+/// (emplacement mod 4) ; elle reste haute tant qu'un seul d'entre eux la maintient (OU câblé).
+///
+/// Un chien de garde ré-émet la montée d'une ligne restée haute sans acquittement : sous
+/// Hypervisor.framework, un front montant qui survient pendant que l'invité traite encore la
+/// précédente interruption de la même ligne (état actif, avant EOI) peut être perdu ; l'invité
+/// attend alors à jamais un événement déjà prêt (arrêt ACPI bloqué sur « Arrêt en cours »).
+/// Une interruption en trop est sans danger : l'ISR virtio relu à 0 la rend sans objet.
+#[derive(Default)]
+struct IntxLines {
+    state: Mutex<IntxState>,
+}
+
+#[derive(Default)]
+struct IntxState {
+    /// Pour chaque ligne, masque des emplacements qui la maintiennent haute.
+    asserted: [u32; 4],
+    /// Instant de la dernière montée (ou ré-émission) de chaque ligne haute.
+    since: [Option<Instant>; 4],
+    /// Ré-émissions faites (diagnostic).
+    repulses: u64,
+}
+
+/// Délai sans acquittement après lequel une ligne haute est ré-émise.
+const INTX_REPULSE_AFTER: Duration = Duration::from_millis(5);
+
+impl IntxLines {
+    /// Lance le chien de garde (s'arrête quand les lignes disparaissent avec la machine).
+    fn watchdog(lines: &Arc<IntxLines>) {
+        let weak = Arc::downgrade(lines);
+        let _ = std::thread::Builder::new()
+            .name("intx-watchdog".into())
+            .spawn(move || {
+                let trace = std::env::var_os("FV_VMM_TRACE_IRQ").is_some();
+                while let Some(l) = weak.upgrade() {
+                    {
+                        let mut st = l.state.lock().unwrap();
+                        let now = Instant::now();
+                        for line in 0..4 {
+                            let stale = st.asserted[line] != 0
+                                && st.since[line]
+                                    .is_some_and(|t| now.duration_since(t) >= INTX_REPULSE_AFTER);
+                            if stale {
+                                let intid = SPI_BASE + SPI_PCI_INTX + line as u32;
+                                hvf::gic_set_spi(intid, false);
+                                hvf::gic_set_spi(intid, true);
+                                st.since[line] = Some(now);
+                                st.repulses += 1;
+                                if trace {
+                                    eprintln!(
+                                        "[fv-vmm] INTx {line} : ré-émission ({})",
+                                        st.repulses
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    drop(l);
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            });
+    }
+}
+
+/// INTx A d'un emplacement.
+struct IntxLine {
+    lines: Arc<IntxLines>,
+    slot: usize,
+}
+
+impl IrqLine for IntxLine {
+    fn set_level(&self, level: bool) {
+        let line = self.slot % 4;
+        let mut st = self.lines.state.lock().unwrap();
+        let bit = 1u32 << self.slot;
+        let before = st.asserted[line] != 0;
+        if level {
+            st.asserted[line] |= bit;
+        } else {
+            st.asserted[line] &= !bit;
+        }
+        let after = st.asserted[line] != 0;
+        if before != after {
+            hvf::gic_set_spi(SPI_BASE + SPI_PCI_INTX + line as u32, after);
+            st.since[line] = after.then(Instant::now);
+        } else if level && after {
+            // Nouvelle demande sur une ligne déjà haute : le délai d'acquittement repart.
+            st.since[line] = Some(Instant::now());
+        }
+    }
+}
 
 impl IrqLine for SpiLine {
     fn set_level(&self, level: bool) {
@@ -308,6 +409,8 @@ pub struct Vm {
     // en dernier).
     _mem: Arc<GuestMemory>,
     _regions: Vec<HostRegion>,
+    _agent: Option<ConsoleHandle>,
+    _net: Option<NetHandle>,
     _hv: HvVm,
 }
 
@@ -461,7 +564,9 @@ impl Vm {
         fw.add_item(FW_CFG_NB_CPUS, (spec.cpus as u16).to_le_bytes().to_vec());
         // Tables ACPI (le firmware les installe quand etc/table-loader existe).
         if spec.acpi {
-            let blobs = acpi::build(&AcpiParams::new(spec.cpus));
+            let mut ap = AcpiParams::new(spec.cpus);
+            ap.tpm = spec.tpm.is_some();
+            let blobs = acpi::build(&ap);
             fw.add_file(acpi::FILE_RSDP, blobs.rsdp);
             fw.add_file(acpi::FILE_TABLES, blobs.tables);
             fw.add_file(acpi::FILE_LOADER, blobs.loader);
@@ -474,10 +579,20 @@ impl Vm {
         }
         bus.add("fw-cfg", FWCFG_BASE, 0x1000, Arc::new(Mutex::new(fw)));
 
+        // TPM 2.0 CRB relayé vers swtpm.
+        if let Some(link) = &spec.tpm {
+            let crb = TpmCrb::new(TPM_BASE, link.clone()).map_err(|e| format!("TPM : {e}"))?;
+            bus.add("tpm-crb", TPM_BASE, TPM_SIZE, Arc::new(Mutex::new(crb)));
+        }
+
         // Événements ACPI (bouton d'alimentation) : GED lu par la méthode `_EVT` du DSDT.
         let ged = Arc::new(Mutex::new(Ged::new(Arc::new(SpiLine(SPI_GED)))));
         bus.add("ged", GED_BASE, GED_SIZE, ged.clone());
+        let intx = Arc::new(IntxLines::default());
+        IntxLines::watchdog(&intx);
         let mut gpu = None;
+        let mut agent = None;
+        let mut net = None;
         let mut inputs = Inputs::default();
         let leds = Arc::new(std::sync::atomic::AtomicU8::new(0));
         let leds_known = Arc::new(AtomicBool::new(false));
@@ -494,7 +609,10 @@ impl Vm {
                     .open(path)
                     .map_err(|e| format!("disque {} : {e}", path.display()))?;
                 let mut h = host.lock().unwrap();
-                let irq = Arc::new(SpiLine(SPI_PCI_INTX + (h.next_slot() % 4) as u32));
+                let irq = Arc::new(IntxLine {
+                    lines: intx.clone(),
+                    slot: h.next_slot(),
+                });
                 let blk = VirtioBlk::new(file, *readonly, mem.clone(), irq)
                     .map_err(|e| format!("disque {} : {e}", path.display()))?;
                 h.add_device(Box::new(blk));
@@ -508,7 +626,10 @@ impl Vm {
                 let ns = Namespace::new(file, n.readonly, n.block_size)
                     .map_err(|e| format!("NVMe {} : {e}", n.path.display()))?;
                 let mut h = host.lock().unwrap();
-                let irq = Arc::new(SpiLine(SPI_PCI_INTX + (h.next_slot() % 4) as u32));
+                let irq = Arc::new(IntxLine {
+                    lines: intx.clone(),
+                    slot: h.next_slot(),
+                });
                 let dev = Nvme::new(
                     ns,
                     mem.clone(),
@@ -521,10 +642,40 @@ impl Vm {
             // virtio-gpu 2D, clavier et tablette virtio-input.
             if let GpuSpec::Virtio { width, height } = spec.gpu {
                 let mut h = host.lock().unwrap();
-                let irq = Arc::new(SpiLine(SPI_PCI_INTX + (h.next_slot() % 4) as u32));
-                let (dev, handle) = new_gpu(mem.clone(), irq, width, height);
+                let irq = Arc::new(IntxLine {
+                    lines: intx.clone(),
+                    slot: h.next_slot(),
+                });
+                let (dev, handle) = new_gpu(mem.clone(), irq, Arc::new(GicMsi), width, height);
                 h.add_device(Box::new(dev));
                 gpu = Some(handle);
+            }
+            if spec.net {
+                let mut h = host.lock().unwrap();
+                let irq = Arc::new(IntxLine {
+                    lines: intx.clone(),
+                    slot: h.next_slot(),
+                });
+                let (dev, handle) = new_net(mem.clone(), irq, Arc::new(GicMsi));
+                h.add_device(Box::new(dev));
+                net = Some(handle);
+            }
+            if let Some((name, path)) = &spec.agent {
+                let mut h = host.lock().unwrap();
+                let irq = Arc::new(IntxLine {
+                    lines: intx.clone(),
+                    slot: h.next_slot(),
+                });
+                let (dev, handle) = new_console(
+                    mem.clone(),
+                    irq,
+                    Arc::new(GicMsi),
+                    name,
+                    path.clone(),
+                    Duration::from_millis(1000),
+                );
+                h.add_device(Box::new(dev));
+                agent = Some(handle);
             }
             if spec.input {
                 let mut h = host.lock().unwrap();
@@ -535,11 +686,24 @@ impl Vm {
                         known.store(true, Ordering::Release);
                     })
                 };
-                let irq = Arc::new(SpiLine(SPI_PCI_INTX + (h.next_slot() % 4) as u32));
-                let (dev, kbd) = new_input(InputKind::Keyboard, mem.clone(), irq, Some(on_leds));
+                let irq = Arc::new(IntxLine {
+                    lines: intx.clone(),
+                    slot: h.next_slot(),
+                });
+                let (dev, kbd) = new_input(
+                    InputKind::Keyboard,
+                    mem.clone(),
+                    irq,
+                    Arc::new(GicMsi),
+                    Some(on_leds),
+                );
                 h.add_device(Box::new(dev));
-                let irq = Arc::new(SpiLine(SPI_PCI_INTX + (h.next_slot() % 4) as u32));
-                let (dev, tab) = new_input(InputKind::Tablet, mem.clone(), irq, None);
+                let irq = Arc::new(IntxLine {
+                    lines: intx.clone(),
+                    slot: h.next_slot(),
+                });
+                let (dev, tab) =
+                    new_input(InputKind::Tablet, mem.clone(), irq, Arc::new(GicMsi), None);
                 h.add_device(Box::new(dev));
                 inputs = Inputs {
                     keyboard: Some(kbd),
@@ -576,6 +740,7 @@ impl Vm {
             bootargs: spec.bootargs.clone(),
             rng_seed: None,
             pci: true,
+            tpm: spec.tpm.is_some(),
         })
         .map_err(|e| format!("device tree : {e}"))?;
         if !mem.write(DTB_ADDR, &dtb) {
@@ -621,6 +786,8 @@ impl Vm {
             shared,
             _mem: mem,
             _regions: regions,
+            _agent: agent,
+            _net: net,
             _hv: hv,
         })
     }

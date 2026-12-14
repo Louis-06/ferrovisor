@@ -40,7 +40,7 @@ const TOOLS_CD: &str = "fvtools-cd";
 /// d'installation et unattend (3 et 4) ne coexistent pas avec le média des outils.
 const TOOLS_USB_PORT: &str = "3";
 /// Nom du port virtio-série de l'agent invité.
-const AGENT_PORT_NAME: &str = "io.github.ferrovisor.agent.0";
+pub const AGENT_PORT_NAME: &str = "io.github.ferrovisor.agent.0";
 /// QEMU est client du relais d'agent et retente la connexion toutes les `n` ms.
 const AGENT_RECONNECT_MS: u32 = 1000;
 const RELAY_BINARY: &str = "fv-agent-relay";

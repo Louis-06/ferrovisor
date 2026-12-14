@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use super::virtio::{Io, VirtioBackend, VirtioCore, VirtioHandle, VirtioPci};
 use crate::bus::IrqLine;
 use crate::mem::GuestMemory;
+use crate::msi::MsiSink;
 
 // Types d'événements Linux.
 pub const EV_SYN: u16 = 0;
@@ -332,6 +333,7 @@ pub fn new_input(
     kind: InputKind,
     mem: Arc<GuestMemory>,
     irq: Arc<dyn IrqLine>,
+    msi: Arc<dyn MsiSink>,
     on_leds: Option<LedSink>,
 ) -> (VirtioPci, InputHandle) {
     let shared = Arc::new(Shared {
@@ -352,7 +354,7 @@ pub fn new_input(
     let (pci, core) = VirtioPci::new(
         DEVICE_TYPE_INPUT,
         class,
-        VirtioCore::new(mem, irq, Box::new(backend)),
+        VirtioCore::new(mem, irq, Box::new(backend)).with_msix(msi),
     );
     (pci, InputHandle { shared, core })
 }

@@ -20,6 +20,9 @@ pub struct DtSpec {
     pub rng_seed: Option<[u8; 32]>,
     /// Présence d'un hôte PCI (ECAM).
     pub pci: bool,
+    /// Présence du TPM (CRB) : le firmware le découvre par ce nœud (`tcg,tpm-tis-mmio`) puis
+    /// reconnaît l'interface CRB par son registre d'identification.
+    pub tpm: bool,
 }
 
 const IRQ_SPI: u32 = 0;
@@ -175,6 +178,12 @@ pub fn build(spec: &DtSpec) -> Result<Vec<u8>, Error> {
     w.property_u32("bank-width", 4)?;
     w.end_node(flash)?;
 
+    if spec.tpm {
+        let tpm = w.begin_node(&format!("tpm@{TPM_BASE:x}"))?;
+        w.property_string("compatible", "tcg,tpm-tis-mmio")?;
+        reg2(&mut w, &[(TPM_BASE, TPM_SIZE)])?;
+        w.end_node(tpm)?;
+    }
     if spec.pci {
         let pci = w.begin_node(&format!("pcie@{PCI_ECAM_BASE:x}"))?;
         w.property_string("compatible", "pci-host-ecam-generic")?;
@@ -253,6 +262,7 @@ mod tests {
             bootargs: None,
             rng_seed: None,
             pci: false,
+            tpm: false,
         }
     }
 

@@ -152,8 +152,20 @@ mod tests {
     fn console() -> (VmConsole, InputHandle, InputHandle, Arc<GuestMemory>) {
         let mem = Arc::new(GuestMemory::new(0x4000_0000, 1 << 20).unwrap());
         let irq = Arc::new(TestIrq::default());
-        let (_p1, kbd) = new_input(InputKind::Keyboard, mem.clone(), irq.clone(), None);
-        let (_p2, tab) = new_input(InputKind::Tablet, mem.clone(), irq.clone(), None);
+        let (_p1, kbd) = new_input(
+            InputKind::Keyboard,
+            mem.clone(),
+            irq.clone(),
+            std::sync::Arc::new(crate::msi::NullMsi),
+            None,
+        );
+        let (_p2, tab) = new_input(
+            InputKind::Tablet,
+            mem.clone(),
+            irq.clone(),
+            std::sync::Arc::new(crate::msi::NullMsi),
+            None,
+        );
         let ged = GedHandle(Arc::new(Mutex::new(Ged::new(irq))));
         let c = VmConsole::new(
             Ramfb::new(mem.clone()),

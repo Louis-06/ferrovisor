@@ -12,11 +12,17 @@ use std::sync::{Arc, Mutex};
 
 use crate::bus::IrqLine;
 use crate::mem::GuestMemory;
-use crate::pci::{ConfigSpace, PciDevice};
+use crate::msi::{msix_capability, MsiSink, MsiX, MSIX_ENABLE, MSIX_FUNCTION_MASK};
+use crate::pci::{ConfigSpace, PciDevice, CMD_INTX_DISABLE};
 
 const VIRTIO_VENDOR: u16 = 0x1af4;
 const BAR: usize = 4;
-const BAR_SIZE: u64 = 0x4000;
+const BAR_SIZE: u64 = 0x8000;
+/// Table MSI-X et PBA dans le BAR du périphérique.
+const MSIX_TABLE_OFF: u64 = 0x4000;
+const MSIX_PBA_OFF: u64 = 0x5000;
+/// Valeur « aucun vecteur » de `msix_config` et `queue_msix_vector`.
+const NO_VECTOR: u16 = 0xffff;
 
 const COMMON_OFF: u64 = 0x0000;
 const COMMON_LEN: u64 = 0x38;
@@ -50,12 +56,15 @@ pub struct Queue {
     pub avail: u64,
     pub used: u64,
     pub last_avail: u16,
+    /// Vecteur MSI-X de la file (`NO_VECTOR` : interruption INTx/ISR).
+    pub msix_vector: u16,
 }
 
 impl Queue {
     fn fresh() -> Self {
         Self {
             size: QUEUE_MAX,
+            msix_vector: NO_VECTOR,
             ..Self::default()
         }
     }
@@ -93,7 +102,8 @@ pub struct Io<'a> {
     pub mem: &'a GuestMemory,
     queues: &'a mut [Queue],
     driver_ok: bool,
-    used_any: bool,
+    /// Files dont au moins une chaîne a été rendue pendant ce traitement.
+    used_mask: u64,
     config_changed: bool,
 }
 
@@ -157,7 +167,7 @@ impl Io<'_> {
         self.mem.write_u32(e + 4, written);
         fence(Ordering::Release);
         self.mem.write_u16(queue.used + 2, used_idx.wrapping_add(1));
-        self.used_any = true;
+        self.used_mask |= 1u64 << (q & 63);
     }
 
     /// Données des descripteurs en lecture, mises bout à bout.
@@ -243,6 +253,11 @@ pub struct VirtioCore {
     msix_config: u16,
     isr: u8,
     config_generation: u8,
+    /// Bit « INTx Disable » de la commande PCI : l'OS coupe l'interruption (arrêt du pilote,
+    /// D3) ; la ligne reste basse même si l'ISR est non nul, comme sur un vrai périphérique.
+    intx_disabled: bool,
+    /// MSI-X (table, PBA, vecteurs) si le périphérique en offre.
+    msix: Option<MsiX>,
 }
 
 impl VirtioCore {
@@ -265,6 +280,33 @@ impl VirtioCore {
             msix_config: 0xffff,
             isr: 0,
             config_generation: 0,
+            intx_disabled: false,
+            msix: None,
+        }
+    }
+
+    /// Active MSI-X : un vecteur de configuration et un par file (`files + 1` entrées).
+    pub fn with_msix(mut self, sink: Arc<dyn MsiSink>) -> Self {
+        self.msix = Some(MsiX::new(self.queues.len() + 1, sink));
+        self
+    }
+
+    /// Recalcule la ligne INTx : haute si l'ISR est non nul et que l'OS n'a pas coupé INTx.
+    fn update_line(&self) {
+        self.irq.set_level(self.isr != 0 && !self.intx_disabled);
+    }
+
+    /// Écriture de la commande PCI par l'invité (bit 10 : INTx Disable).
+    pub fn set_intx_disabled(&mut self, disabled: bool) {
+        if self.intx_disabled != disabled {
+            if trace_irq() {
+                eprintln!(
+                    "[fv-vmm] virtio : INTx {}",
+                    if disabled { "coupé" } else { "rétabli" }
+                );
+            }
+            self.intx_disabled = disabled;
+            self.update_line();
         }
     }
 
@@ -282,6 +324,7 @@ impl VirtioCore {
             *q = Queue::fresh();
         }
         self.isr = 0;
+        self.msix_config = NO_VECTOR;
         self.irq.set_level(false);
         self.backend.reset();
     }
@@ -298,23 +341,50 @@ impl VirtioCore {
             mem,
             queues,
             driver_ok: *device_status & STATUS_DRIVER_OK != 0,
-            used_any: false,
+            used_mask: 0,
             config_changed: false,
         };
         f(backend.as_mut(), &mut io);
-        let (used, cfg) = (io.used_any, io.config_changed);
-        if used {
-            self.isr |= 1;
+        let (used_mask, cfg) = (io.used_mask, io.config_changed);
+        let mut intx = false;
+        for q in 0..self.queues.len().min(64) {
+            if used_mask & (1u64 << q) == 0 {
+                continue;
+            }
+            // MSI-X : un message par file (ou en attente si masqué) ; sinon bit 0 de l'ISR.
+            let v = self.queues[q].msix_vector;
+            let sent = v != NO_VECTOR
+                && self
+                    .msix
+                    .as_mut()
+                    .is_some_and(|m| m.trigger(usize::from(v)));
+            if sent {
+                if trace_irq() {
+                    eprintln!("[fv-vmm] virtio : MSI-X vecteur {v} (file {q})");
+                }
+            } else {
+                self.isr |= 1;
+                intx = true;
+            }
         }
         if cfg {
-            self.isr |= 2;
             self.config_generation = self.config_generation.wrapping_add(1);
+            let v = self.msix_config;
+            let sent = v != NO_VECTOR
+                && self
+                    .msix
+                    .as_mut()
+                    .is_some_and(|m| m.trigger(usize::from(v)));
+            if !sent {
+                self.isr |= 2;
+                intx = true;
+            }
         }
-        if used || cfg {
+        if intx {
             if trace_irq() {
                 eprintln!("[fv-vmm] virtio : IRQ levée (isr {:#x})", self.isr);
             }
-            self.irq.set_level(true);
+            self.update_line();
         }
     }
 
@@ -364,7 +434,7 @@ impl VirtioCore {
                         | u32::from(self.config_generation) << 8
                         | u32::from(self.queue_sel) << 16
                 }
-                0x18 => q.map_or(0, |q| u32::from(q.size)) | 0xffff << 16,
+                0x18 => q.map_or(0, |q| u32::from(q.size) | u32::from(q.msix_vector) << 16),
                 0x1c => q.map_or(0, |q| u32::from(q.ready)) | u32::from(self.queue_sel) << 16,
                 0x20 => q.map_or(0, |q| q.desc as u32),
                 0x24 => q.map_or(0, |q| (q.desc >> 32) as u32),
@@ -399,7 +469,13 @@ impl VirtioCore {
                 }
                 _ => {}
             },
-            (0x10, 2 | 4) => self.msix_config = val as u16,
+            (0x10, 2 | 4) => self.msix_config = self.valid_vector(val as u16),
+            (0x1a, 2) => {
+                let v = self.valid_vector(val as u16);
+                if let Some(q) = self.queues.get_mut(sel) {
+                    q.msix_vector = v;
+                }
+            }
             (0x14, 1) => self.write_status(val as u8),
             (0x16, 2) => self.queue_sel = val as u16,
             (0x18, 2) => {
@@ -435,6 +511,21 @@ impl VirtioCore {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Un vecteur doit exister dans la table MSI-X, sinon `NO_VECTOR` (relu par le pilote).
+    fn valid_vector(&self, v: u16) -> u16 {
+        match &self.msix {
+            Some(m) if usize::from(v) < m.vectors() => v,
+            _ => NO_VECTOR,
+        }
+    }
+
+    /// Contrôle de message MSI-X écrit par l'invité (activation, masque de fonction).
+    pub fn set_msix_control(&mut self, control: u16) {
+        if let Some(m) = &mut self.msix {
+            m.set_control(control & (MSIX_ENABLE | MSIX_FUNCTION_MASK));
         }
     }
 
@@ -482,6 +573,14 @@ impl VirtioCore {
             o if (DEVICE_OFF..DEVICE_OFF + DEVICE_LEN).contains(&o) => {
                 self.backend.config_read(o - DEVICE_OFF, size)
             }
+            o if (MSIX_TABLE_OFF..MSIX_PBA_OFF).contains(&o) => self
+                .msix
+                .as_ref()
+                .map_or(0, |m| m.table_read(o - MSIX_TABLE_OFF, size)),
+            o if (MSIX_PBA_OFF..MSIX_PBA_OFF + 0x1000).contains(&o) => self
+                .msix
+                .as_ref()
+                .map_or(0, |m| m.pba_read(o - MSIX_PBA_OFF, size)),
             _ => 0,
         }
     }
@@ -495,6 +594,11 @@ impl VirtioCore {
             }
             o if (DEVICE_OFF..DEVICE_OFF + DEVICE_LEN).contains(&o) => {
                 self.backend.config_write(o - DEVICE_OFF, size, value);
+            }
+            o if (MSIX_TABLE_OFF..MSIX_PBA_OFF).contains(&o) => {
+                if let Some(m) = &mut self.msix {
+                    m.table_write(o - MSIX_TABLE_OFF, size, value);
+                }
             }
             _ => {}
         }
@@ -535,6 +639,9 @@ fn vendor_cap(cfg_type: u8, offset: u64, len: u64, extra: Option<u32>) -> Vec<u8
 
 /// Périphérique PCI virtio : espace de configuration + cœur partagé.
 pub struct VirtioPci {
+    last_cmd: u16,
+    /// Décalage de la capacité MSI-X dans l'espace de configuration (0 : sans MSI-X).
+    msix_cap: usize,
     cfg: ConfigSpace,
     core: Arc<Mutex<VirtioCore>>,
 }
@@ -555,9 +662,22 @@ impl VirtioPci {
         ));
         cfg.add_capability(&vendor_cap(3, ISR_OFF, ISR_LEN, None));
         cfg.add_capability(&vendor_cap(4, DEVICE_OFF, DEVICE_LEN, None));
+        let mut msix_cap = 0;
+        if let Some(m) = &core.msix {
+            msix_cap = cfg.add_capability(&msix_capability(
+                m.vectors(),
+                BAR as u8,
+                MSIX_TABLE_OFF as u32,
+                MSIX_PBA_OFF as u32,
+            ));
+            // Octet haut du contrôle de message : activation (bit 7) et masque de fonction (bit 6).
+            cfg.add_writable(msix_cap + 3, 0xc0);
+        }
         let core = Arc::new(Mutex::new(core));
         (
             Self {
+                last_cmd: 0,
+                msix_cap,
                 cfg,
                 core: core.clone(),
             },
@@ -567,6 +687,27 @@ impl VirtioPci {
 }
 
 impl PciDevice for VirtioPci {
+    fn config_written(&mut self) {
+        if self.msix_cap != 0 {
+            let ctl = u16::from(self.cfg.raw_byte(self.msix_cap + 3)) << 8;
+            let mut c = self.core.lock().unwrap();
+            let was = c.msix.as_ref().is_some_and(MsiX::is_enabled);
+            c.set_msix_control(ctl);
+            if trace_irq() && was != c.msix.as_ref().is_some_and(MsiX::is_enabled) {
+                eprintln!("[fv-vmm] virtio : MSI-X {:#x}", ctl);
+            }
+        }
+        let cmd = self.cfg.command();
+        if cmd != self.last_cmd && trace_irq() {
+            eprintln!(
+                "[fv-vmm] virtio : commande PCI {:#x} -> {cmd:#x}",
+                self.last_cmd
+            );
+        }
+        self.last_cmd = cmd;
+        let off = cmd & CMD_INTX_DISABLE != 0;
+        self.core.lock().unwrap().set_intx_disabled(off);
+    }
     fn config(&self) -> &ConfigSpace {
         &self.cfg
     }
@@ -629,12 +770,21 @@ pub mod testutil {
             irq: Arc<TestIrq>,
             backend: Box<dyn VirtioBackend>,
         ) -> Self {
+            Self::with_memory_msix(mem, irq, backend, None)
+        }
+
+        pub fn with_memory_msix(
+            mem: Arc<GuestMemory>,
+            irq: Arc<TestIrq>,
+            backend: Box<dyn VirtioBackend>,
+            msi: Option<Arc<dyn MsiSink>>,
+        ) -> Self {
             let nq = backend.num_queues();
-            let core = Arc::new(Mutex::new(VirtioCore::new(
-                mem.clone(),
-                irq.clone(),
-                backend,
-            )));
+            let mut c = VirtioCore::new(mem.clone(), irq.clone(), backend);
+            if let Some(m) = msi {
+                c = c.with_msix(m);
+            }
+            let core = Arc::new(Mutex::new(c));
             let mut rig = Self {
                 mem,
                 irq,
@@ -796,6 +946,79 @@ mod tests {
         assert_eq!(r.isr(), 1, "ISR : file");
         assert!(!r.irq.level(), "lecture de l'ISR = acquittement");
         assert_eq!(r.isr(), 0);
+    }
+
+    #[derive(Default)]
+    struct Rec(Mutex<Vec<(u64, u32)>>);
+    impl MsiSink for Rec {
+        fn send(&self, a: u64, d: u32) {
+            self.0.lock().unwrap().push((a, d));
+        }
+    }
+
+    #[test]
+    fn msix_vecteurs_par_file_et_repli_intx() {
+        let rec = Arc::new(Rec::default());
+        let mem = Arc::new(GuestMemory::new(RAM, 8 * 1024 * 1024).unwrap());
+        let mut r = Rig::with_memory_msix(
+            mem,
+            Arc::new(crate::bus::TestIrq::default()),
+            Box::new(Echo { resets: 0 }),
+            Some(rec.clone()),
+        );
+        // Les vecteurs n'existent que si la table les décrit : 2 files + configuration = 3.
+        r.write(0x10, 2, 7);
+        assert_eq!(r.read(0x10, 2), 0xffff, "vecteur de configuration invalide");
+        r.write(0x10, 2, 2);
+        assert_eq!(r.read(0x10, 2), 2);
+        r.write(0x16, 2, 1);
+        assert_eq!(r.read(0x18, 4) >> 16, 0xffff, "pas de vecteur par défaut");
+        r.write(0x1a, 2, 1);
+        assert_eq!(r.read(0x18, 4) >> 16, 1);
+        // Table : vecteur 1 -> (adresse, donnée), démasqué ; MSI-X activé.
+        {
+            let mut c = r.core.lock().unwrap();
+            c.bar_write(MSIX_TABLE_OFF + 16, 8, 0x0801_0040);
+            c.bar_write(MSIX_TABLE_OFF + 24, 4, 930);
+            c.bar_write(MSIX_TABLE_OFF + 28, 4, 0);
+            c.set_msix_control(MSIX_ENABLE);
+        }
+        r.mem.write(q_data(1), b"salut");
+        r.post(
+            1,
+            &[(q_data(1), 5, false), (q_data(1) + 0x100, 16, true)],
+            0,
+        );
+        r.kick(1);
+        assert_eq!(*rec.0.lock().unwrap(), vec![(0x0801_0040, 930)]);
+        assert!(!r.irq.level(), "MSI-X : pas de ligne INTx");
+        assert_eq!(r.isr(), 0);
+        // File sans vecteur : retombe sur l'ISR et la ligne INTx.
+        r.write(0x16, 2, 0);
+        r.mem.write(q_data(0), b"x");
+        r.post(0, &[(q_data(0), 1, false), (q_data(0) + 0x100, 4, true)], 0);
+        r.kick(0);
+        assert!(r.irq.level());
+        assert_eq!(r.isr(), 1);
+        // Changement de configuration : vecteur 2, encore masqué dans la table : en attente (PBA).
+        r.core.lock().unwrap().config_changed();
+        assert_eq!(rec.0.lock().unwrap().len(), 1);
+        assert_eq!(r.core.lock().unwrap().bar_read(MSIX_PBA_OFF, 8), 1 << 2);
+    }
+
+    #[test]
+    fn intx_coupe_par_la_commande_pci() {
+        let mut r = Rig::new(Box::new(Echo { resets: 0 }));
+        r.mem.write(q_data(1), b"a");
+        r.post(1, &[(q_data(1), 1, false), (q_data(1) + 0x100, 4, true)], 0);
+        r.kick(1);
+        assert!(r.irq.level());
+        r.core.lock().unwrap().set_intx_disabled(true);
+        assert!(!r.irq.level(), "INTx Disable abaisse la ligne");
+        r.core.lock().unwrap().set_intx_disabled(false);
+        assert!(r.irq.level(), "rétablie si l'ISR est toujours non nul");
+        assert_eq!(r.isr(), 1);
+        assert!(!r.irq.level());
     }
 
     #[test]

@@ -50,6 +50,8 @@ const REG_BAR0: usize = 0x10;
 const REG_CAP_PTR: usize = 0x34;
 const STATUS_CAP_LIST: u16 = 1 << 4;
 pub const CMD_MEMORY: u16 = 1 << 1;
+/// Commande PCI, bit 10 : l'interruption INTx du périphérique est coupée.
+pub const CMD_INTX_DISABLE: u16 = 1 << 10;
 
 impl ConfigSpace {
     /// `class` = classe de base << 16 | sous-classe << 8 | interface de programmation.

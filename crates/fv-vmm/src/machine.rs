@@ -28,6 +28,9 @@ pub const FWCFG_BASE: u64 = 0x0902_0000;
 /// Périphérique d'événements ACPI générique (GED, `ACPI0013`) : bouton d'alimentation virtuel.
 pub const GED_BASE: u64 = 0x0903_0000;
 pub const GED_SIZE: u64 = 0x1000;
+/// TPM 2.0, interface CRB (registres de la localité 0 + tampon commande/réponse).
+pub const TPM_BASE: u64 = 0x0904_0000;
+pub const TPM_SIZE: u64 = 0x1000;
 
 /// Fenêtre PCI 32 bits (BAR en dessous de la RAM) et ports d'E/S.
 pub const PCI_MMIO32_BASE: u64 = 0x1000_0000;
@@ -74,7 +77,7 @@ mod tests {
     #[test]
     fn plages_disjointes() {
         // (nom, base, taille) des régions fixes ; le PCI 32 bits finit avant le PIO.
-        let regs: [(&str, u64, u64); 13] = [
+        let regs: [(&str, u64, u64); 14] = [
             ("code", FLASH_CODE_BASE, FLASH_SIZE),
             ("vars", FLASH_VARS_BASE, FLASH_SIZE),
             ("gicd", GICD_BASE, GICD_SIZE),
@@ -83,6 +86,7 @@ mod tests {
             ("rtc", RTC_BASE, RTC_SIZE),
             ("fwcfg", FWCFG_BASE, 0x1000),
             ("ged", GED_BASE, GED_SIZE),
+            ("tpm", TPM_BASE, TPM_SIZE),
             ("gicr", GICR_BASE, 0x200_0000),
             ("pci32", PCI_MMIO32_BASE, PCI_MMIO32_SIZE),
             ("pio", PCI_PIO_BASE, PCI_PIO_SIZE),
