@@ -344,6 +344,11 @@ pub struct VmConfig {
     /// Moteur d'exécution : `qemu` (défaut) ou `native` (phase 10).
     #[serde(default)]
     pub backend: BackendKind,
+    /// Installation de Windows entièrement automatique (`fvctl create --unattended`, phase 12) :
+    /// l'`autounattend.xml` partitionne le disque, installe, crée le compte local, puis installe
+    /// les outils et l'agent. Sans effet une fois l'ISO éjectée.
+    #[serde(default)]
+    pub unattended: bool,
     pub created_at: DateTime<Utc>,
 }
 
@@ -366,6 +371,7 @@ impl VmConfig {
             firmware: FirmwareConfig::default(),
             usb: UsbConfig::default(),
             backend: BackendKind::default(),
+            unattended: false,
             created_at: Utc::now(),
         }
     }

@@ -140,6 +140,16 @@ pub fn missing_for_native(config: &VmConfig) -> Vec<String> {
         v.push("firmware Ferrovisor du moteur natif (scripts/build-firmware.sh)".to_string());
     }
     let tools = crate::tools::Tools::discover();
+    if config.install_iso.is_some() {
+        if let Some(dir) = native_firmware_dir_for(true) {
+            if !firmware_has_cdrom(&dir) {
+                v.push(
+                    "firmware avec la pile AHCI pour l'ISO d'installation (scripts/build-firmware.sh)"
+                        .to_string(),
+                );
+            }
+        }
+    }
     if tools.swtpm.is_none() && config.os == GuestOs::Windows11Arm {
         v.push("swtpm (brew install swtpm)".to_string());
     }
@@ -152,13 +162,55 @@ pub fn missing_for_native(config: &VmConfig) -> Vec<String> {
     v
 }
 
-/// Arguments de `fv-vmm` pour une VM (fonction pure).
+/// Le firmware de ce dossier sait-il lire un lecteur de CD-ROM AHCI (pile `AtaAtapiPassThru`,
+/// `scripts/build-firmware.sh`, phase 12) ? Indiqué par `"cdrom_ahci": true` dans `manifest.json`.
+pub fn firmware_has_cdrom(dir: &Path) -> bool {
+    fs::read_to_string(dir.join("manifest.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .is_some_and(|v| v["cdrom_ahci"] == serde_json::Value::Bool(true))
+}
+
+/// Lecteurs de CD-ROM d'une VM, dans l'ordre des ports AHCI : l'ISO d'installation (port 0,
+/// celle que le firmware démarre), le média `autounattend`, puis le média des outils.
+pub fn cdrom_images(
+    config: &VmConfig,
+    bundle: &VmBundle,
+    tools_iso: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    if let Some(iso) = &config.install_iso {
+        v.push(iso.clone());
+        if crate::unattend::applies_to(config) {
+            v.push(bundle.unattend_iso());
+        }
+    }
+    if let (true, Some(t), GuestOs::Windows11Arm) = (config.tools_media, tools_iso, config.os) {
+        v.push(t.to_path_buf());
+    }
+    v
+}
+
+/// Arguments de `fv-vmm` pour une VM (fonction pure), sans média des outils.
 pub fn build_vmm_args(
     config: &VmConfig,
     bundle: &VmBundle,
     code: &Path,
     vars: &Path,
     share: Option<&ShareLaunch>,
+) -> Vec<String> {
+    build_vmm_args_with_media(config, bundle, code, vars, share, None)
+}
+
+/// Comme [`build_vmm_args`] ; `tools_iso` : ISO « Outils Ferrovisor », branchée si
+/// `config.tools_media` (au démarrage seulement : pas de branchement à chaud sous le natif).
+pub fn build_vmm_args_with_media(
+    config: &VmConfig,
+    bundle: &VmBundle,
+    code: &Path,
+    vars: &Path,
+    share: Option<&ShareLaunch>,
+    tools_iso: Option<&Path>,
 ) -> Vec<String> {
     let s = |p: &Path| p.to_string_lossy().into_owned();
     let mut args: Vec<String> = vec![
@@ -189,11 +241,14 @@ pub fn build_vmm_args(
     if has_disk {
         args.extend(["--nvme".into(), s(&bundle.raw_disk_path())]);
     }
-    if let Some(iso) = &config.install_iso {
-        args.extend(["--iso".into(), s(iso)]);
+    // Lecteurs de CD-ROM AHCI/ATAPI (et non NVMe : Windows PE ne monte l'ISO que sur un CD).
+    for iso in cdrom_images(config, bundle, tools_iso) {
+        args.extend(["--cdrom".into(), s(&iso)]);
     }
     // Windows : virtio-gpu (pilote viogpudo, taille libre, EDID) ; sinon ramfb du firmware.
-    if has_disk && config.os == GuestOs::Windows11Arm {
+    // Tant que l'ISO d'installation est présente : ramfb seul (le firmware et Windows PE n'ont
+    // pas de pilote virtio-gpu ; l'écran du firmware sert d'affichage pendant l'installation).
+    if has_disk && config.os == GuestOs::Windows11Arm && config.install_iso.is_none() {
         match config.display.gpu {
             fv_config::GpuMode::Virtio => args.extend(["--gpu".into(), "virtio".into()]),
             // Accélération 3D (jalon 10h) : virtio-gpu 3D de `fv-vmm`, pilote `viogpu3d` dans
@@ -236,6 +291,13 @@ pub fn build_vmm_args(
         }
     }
     args
+}
+
+/// ISO « Outils Ferrovisor » du dossier de données qui contient ce bundle
+/// (`<données>/VMs/<nom>.fvm` : `<données>/tools/`).
+fn tools_iso_for(bundle: &VmBundle) -> Option<PathBuf> {
+    let data = bundle.root().parent()?.parent()?;
+    Some(crate::tools_media::tools_iso_path(&data.join("tools")))
 }
 
 /// Backend du VMM natif.
@@ -445,7 +507,33 @@ impl NativeBackend {
     ) -> Result<(PathBuf, Vec<String>), BackendError> {
         let config = bundle.load()?;
         let (code, _) = self.firmware(Self::wants_production_firmware(bundle, &config))?;
-        let mut args = build_vmm_args(&config, bundle, &code, &bundle.efi_vars_path(), share);
+        let tools_iso = tools_iso_for(bundle).filter(|p| p.is_file());
+        if config.tools_media && config.os == GuestOs::Windows11Arm && tools_iso.is_none() {
+            return Err(BackendError::MissingTools(
+                "le média des outils est activé mais son ISO est introuvable : \
+                 fvctl tools attach <vm> la reconstruit"
+                    .into(),
+            ));
+        }
+        if !cdrom_images(&config, bundle, tools_iso.as_deref()).is_empty() {
+            let dir = code.parent().unwrap_or(Path::new("."));
+            if !firmware_has_cdrom(dir) {
+                return Err(BackendError::MissingTools(format!(
+                    "le firmware {} ne sait pas lire un lecteur de CD-ROM AHCI (installation depuis \
+                     une ISO, média des outils) : reconstruisez-le avec scripts/build-firmware.sh \
+                     (pile AHCI ajoutée en phase 12), ou utilisez QEMU (--backend qemu)",
+                    dir.display()
+                )));
+            }
+        }
+        let mut args = build_vmm_args_with_media(
+            &config,
+            bundle,
+            &code,
+            &bundle.efi_vars_path(),
+            share,
+            tools_iso.as_deref(),
+        );
         if args.iter().any(|a| a == "virgl") {
             // Pile 3D (libvirglrenderer, serveur de rendu, DXMT) : celle du QEMU 3D, dont le
             // préfixe est deux niveaux au-dessus du lanceur (`<préfixe>/bin/…`). Erreur claire
@@ -481,6 +569,11 @@ impl Backend for NativeBackend {
             let (_, vars) = self.firmware(production)?;
             fs::copy(&vars, bundle.efi_vars_path())
                 .map_err(|e| BackendError::io(format!("copie de {}", vars.display()), e))?;
+        }
+        if let Ok(config) = bundle.load() {
+            if crate::unattend::applies_to(&config) {
+                crate::unattend::prepare_unattend(bundle)?;
+            }
         }
         Ok(())
     }
@@ -698,6 +791,16 @@ impl Backend for NativeBackend {
 
     fn vm_resume(&self, bundle: &VmBundle) -> Result<(), BackendError> {
         Self::qmp_call(bundle, "cont", None).map(|_| ())
+    }
+
+    /// Espace réellement occupé par le disque brut (blocs alloués d'un fichier creux) : sert à
+    /// reconnaître un disque encore vierge (appui automatique sur une touche pour l'ISO).
+    fn disk_usage_bytes(&self, bundle: &VmBundle) -> Result<u64, BackendError> {
+        use std::os::unix::fs::MetadataExt;
+        let path = bundle.raw_disk_path();
+        let md = fs::metadata(&path)
+            .map_err(|e| BackendError::io(format!("lecture de {}", path.display()), e))?;
+        Ok(md.blocks() * 512)
     }
 
     /// Le VMM natif n'a pas de média des outils.
@@ -1048,7 +1151,7 @@ mod tests {
         assert!(args.contains(&"--input".to_string()));
         assert!(!args.contains(&"--nvme".to_string()));
         assert!(!args.contains(&"--gpu".to_string()));
-        // Disque brut + ISO : NVMe, ISO, virtio-gpu pour Windows.
+        // Disque brut + ISO : NVMe, lecteur de CD-ROM AHCI, ramfb tant que l'ISO est là.
         fs::create_dir_all(bundle.root()).unwrap();
         fs::write(bundle.raw_disk_path(), b"").unwrap();
         cfg.install_iso = Some(PathBuf::from("/iso/win.iso"));
@@ -1058,10 +1161,63 @@ mod tests {
             get(&args, "--nvme"),
             bundle.raw_disk_path().to_string_lossy()
         );
-        assert_eq!(get(&args, "--iso"), "/iso/win.iso");
+        assert_eq!(get(&args, "--cdrom"), "/iso/win.iso");
+        assert!(
+            !args.contains(&"--iso".to_string()),
+            "plus de NVMe pour l'ISO"
+        );
+        assert!(
+            !args.contains(&"--gpu".to_string()),
+            "ramfb pendant l'installation"
+        );
+        // ISO éjectée : virtio-gpu pour Windows.
+        cfg.install_iso = None;
+        let args = build_vmm_args(&cfg, &bundle, code, vars, None);
         assert_eq!(get(&args, "--gpu"), "virtio");
+        assert!(!args.contains(&"--cdrom".to_string()));
         cfg.os = GuestOs::Linux;
         assert!(!build_vmm_args(&cfg, &bundle, code, vars, None).contains(&"--gpu".to_string()));
+    }
+
+    #[test]
+    fn lecteurs_de_cd_dans_l_ordre_des_ports() {
+        let bundle = VmBundle::at("/d/VMs/w.fvm");
+        let mut cfg = VmConfig::new("w");
+        cfg.install_iso = Some(PathBuf::from("/iso/win.iso"));
+        let tools = Path::new("/d/tools/t.iso");
+        // ISO d'installation (démarrée par le firmware), autounattend, outils.
+        cfg.tools_media = true;
+        let v = cdrom_images(&cfg, &bundle, Some(tools));
+        assert_eq!(
+            v,
+            [
+                PathBuf::from("/iso/win.iso"),
+                bundle.unattend_iso(),
+                PathBuf::from("/d/tools/t.iso")
+            ]
+        );
+        // Outils seuls (VM installée) : un seul lecteur.
+        cfg.install_iso = None;
+        assert_eq!(
+            cdrom_images(&cfg, &bundle, Some(tools)),
+            [tools.to_path_buf()]
+        );
+        cfg.tools_media = false;
+        assert!(cdrom_images(&cfg, &bundle, Some(tools)).is_empty());
+        assert_eq!(
+            tools_iso_for(&bundle).unwrap().parent().unwrap(),
+            Path::new("/d/tools")
+        );
+    }
+
+    #[test]
+    fn firmware_avec_ou_sans_pile_ahci() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(!firmware_has_cdrom(d.path()));
+        fs::write(d.path().join("manifest.json"), r#"{"flavor":"secure"}"#).unwrap();
+        assert!(!firmware_has_cdrom(d.path()));
+        fs::write(d.path().join("manifest.json"), r#"{"cdrom_ahci": true}"#).unwrap();
+        assert!(firmware_has_cdrom(d.path()));
     }
 
     #[test]

@@ -13,7 +13,6 @@ Une VM existante ne change jamais de moteur toute seule.
 
 | Option | Natif | Raison |
 |---|---|---|
-| Installation depuis ISO (autounattend, média d'outils) | non validé | jalon 10m « À faire » |
 | Secure Boot `on` | non | pas d'enrôlement de clés |
 | USB (règles, redirection) | non | pas de xhci |
 | Invité Linux | non | pas d'agent ni de GPU |
@@ -21,7 +20,7 @@ Une VM existante ne change jamais de moteur toute seule.
 
 ### Politique de choix
 
-- Sans `--backend` et avec une option réservée à QEMU : QEMU est choisi automatiquement, avec une note (stderr, `backend_note` en JSON).
+- Sans `--backend` et avec une option réservée à QEMU (désormais : `--secure-boot on` seulement ; l'ISO d'installation ne l'est plus depuis la phase 12) : QEMU est choisi automatiquement, avec une note (stderr, `backend_note` en JSON).
 - `--backend native` explicite avec une telle option : refus (`CoreError::BackendChoice`), le message liste les raisons.
 - `--backend qemu` reste toujours possible. L'assistant de l'app a un sélecteur de moteur et une ligne qui explique le choix.
 - `--secure-boot auto` n'est pas un blocage (natif = sans Secure Boot).
@@ -101,6 +100,6 @@ Correctif :
 
 ## 6. À valider dans l'app (non testé, pas de pilotage d'écran)
 
-- Assistant « + » : sélecteur de moteur et ligne explicative ; ISO donne QEMU automatiquement.
+- Assistant « + » : sélecteur de moteur et ligne explicative ; l'ISO donne désormais le natif automatiquement (phase 12).
 - Fiche VM : bouton de conversion, feuille de progression, boutons Valider / Annuler la conversion avec confirmations.
 - Menu Présentation › Cohérence par clic après Ctrl+Option (clavier non capturé), avec la fenêtre Écran ouverte ; ^⌘C inchangé ; actions du menu Machine.

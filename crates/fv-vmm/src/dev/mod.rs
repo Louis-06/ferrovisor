@@ -1,5 +1,6 @@
 //! Périphériques émulés.
 
+pub mod ahci;
 pub mod fwcfg;
 pub mod ged;
 pub mod nvme;

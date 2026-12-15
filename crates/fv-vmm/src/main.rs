@@ -29,6 +29,9 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
   --disk-ro             ouvre le disque en lecture seule
   --nvme CHEMIN         disque NVMe (image brute, blocs de 512 octets), répétable
   --nvme-ro CHEMIN      idem en lecture seule
+  --cdrom CHEMIN        lecteur de CD-ROM AHCI/ATAPI en lecture seule (image ISO, blocs de 2048 octets),
+                        répétable (6 au plus) : Windows PE ne monte l'ISO d'installation que sur un
+                        vrai lecteur de CD ; nécessite le firmware avec la pile AHCI (phase 12)
   --iso CHEMIN          image ISO sur un NVMe en lecture seule, blocs de 2048 octets (support
                         d'installation, vu comme un CD par le firmware et par Windows)
   --no-acpi             ne fournit pas les tables ACPI (le firmware expose alors le device tree)
@@ -81,6 +84,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
         disk: Option<PathBuf>,
         disk_ro: bool,
         nvme: Vec<NvmeSpec>,
+        cdroms: Vec<PathBuf>,
         no_acpi: bool,
         screenshot: Option<PathBuf>,
         screenshot_every: Option<u64>,
@@ -117,6 +121,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             disk: None,
             disk_ro: false,
             nvme: Vec::new(),
+            cdroms: Vec::new(),
             no_acpi: false,
             screenshot: None,
             screenshot_every: None,
@@ -155,6 +160,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
                         block_size: 512,
                     });
                 }
+                "--cdrom" => a.cdroms.push(val("--cdrom")?.into()),
                 "--iso" => a.nvme.push(NvmeSpec {
                     path: val("--iso")?.into(),
                     readonly: true,
@@ -374,6 +380,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             bootargs: args.bootargs.clone(),
             disk: args.disk.clone().map(|d| (d, args.disk_ro)),
             nvme: args.nvme.clone(),
+            cdroms: args.cdroms.clone(),
             acpi: !args.no_acpi,
             gpu: args.gpu,
             gl_prefix: args.gl_prefix.clone(),

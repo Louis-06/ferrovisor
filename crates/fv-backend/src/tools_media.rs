@@ -24,7 +24,7 @@ pub const VIRTIO_WIN_SHA256: &str =
 /// Taille attendue de l'ISO virtio-win, en octets.
 pub const VIRTIO_WIN_SIZE: u64 = 877_373_440;
 /// Version du générateur du média : à incrémenter quand le contenu produit change.
-pub const GENERATOR_VERSION: &str = "6";
+pub const GENERATOR_VERSION: &str = "7";
 /// Nom de l'agent invité (compilé par `scripts/build-guest.sh`).
 pub const AGENT_EXE_NAME: &str = "fv-agent.exe";
 
@@ -354,6 +354,9 @@ pub fn installer_cmd() -> String {
 rem Ferrovisor - installation des pilotes invite (virtio) et de l'agent pour Windows 11 ARM64.
 setlocal
 set "LOG=%TEMP%\ferrovisor-tools.log"
+rem /silent : installation automatique (autounattend de Ferrovisor), sans attente finale.
+set "SILENT=0"
+if /i "%~1"=="/silent" set "SILENT=1"
 
 rem --- Auto-elevation : pnputil exige les droits administrateur.
 {ELEVATE}
@@ -437,7 +440,7 @@ if "%RC%"=="0" (
 ) else (
     echo pnputil a retourne le code %RC%. Consultez le journal : %LOG%
 )
-pause
+if not "%SILENT%"=="1" pause
 exit /b %RC%
 "#
     ))
@@ -802,6 +805,15 @@ mod tests {
     }
 
     #[test]
+    fn installer_silencieux_pour_l_installation_automatique() {
+        let s = installer_cmd();
+        assert!(s.contains(r#"if /i "%~1"=="/silent" set "SILENT=1""#));
+        // La pause finale est la seule, et elle est conditionnelle.
+        assert!(s.contains(r#"if not "%SILENT%"=="1" pause"#));
+        assert_eq!(s.matches("pause").count(), 1);
+    }
+
+    #[test]
     fn installer_installe_l_agent() {
         let s = installer_cmd();
         assert!(s.contains(r#"if not exist "%~dp0agent\fv-agent.exe" goto :noagent"#));
@@ -953,7 +965,7 @@ mod tests {
         );
         assert!(staging.join("Desinstaller-agent.cmd").is_file());
         let v = fs::read_to_string(staging.join("version.txt")).unwrap();
-        assert!(v.contains("generator=6") && v.contains("agent=oui") && v.contains("viogpu=non"));
+        assert!(v.contains("generator=7") && v.contains("agent=oui") && v.contains("viogpu=non"));
         // Sans agent : pas de dossier agent.
         let staging2 = d.path().join("stage2");
         fs::create_dir_all(&staging2).unwrap();
@@ -992,8 +1004,8 @@ mod tests {
         assert!(!staging4.join("viogpu").exists());
         // Le marqueur change avec l'agent (régénération de l'ISO).
         let a = marker_content(Some(&exe));
-        assert!(a.starts_with("6\nagent=") && !a.contains("none"));
-        assert_eq!(marker_content(None), "6\nagent=none\n");
+        assert!(a.starts_with("7\nagent=") && !a.contains("none"));
+        assert_eq!(marker_content(None), "7\nagent=none\n");
         fs::write(&exe, b"MZ-autre").unwrap();
         assert_ne!(marker_content(Some(&exe)), a);
     }

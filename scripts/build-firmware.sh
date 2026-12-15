@@ -106,7 +106,37 @@ if want basetools; then
     make -C BaseTools -j"$JOBS" CC=clang CXX=clang++ BUILD_OPTFLAGS="-Wno-error" 2>&1 | tail -5
 fi
 
+# Pile AHCI/ATAPI (phase 12) : l'invité Windows PE ne monte l'image ISO d'installation (UDF) que
+# sur un vrai lecteur de CD-ROM ; le moteur natif en émule un en AHCI (`dev/ahci.rs`), que le
+# firmware doit savoir lire (El Torito, « Press any key to boot from CD »). Pilote EDK2 d'origine,
+# ajouté aux composants de la plateforme (ScsiBusDxe et ScsiDiskDxe y sont déjà). Idempotent.
+apply_local_edk2_changes() {
+    local dsc="$SRC/ArmVirtPkg/ArmVirtQemu.dsc" fdf="$SRC/ArmVirtPkg/ArmVirtQemuFvMain.fdf.inc"
+    local nvme_dsc="  MdeModulePkg/Bus/Pci/NvmExpressDxe/NvmExpressDxe.inf"
+    local nvme_fdf="  INF MdeModulePkg/Bus/Pci/NvmExpressDxe/NvmExpressDxe.inf"
+    if ! grep -q "AtaAtapiPassThru" "$dsc"; then
+        python3 - "$dsc" "$nvme_dsc" "  MdeModulePkg/Bus/Pci/SataControllerDxe/SataControllerDxe.inf\n  MdeModulePkg/Bus/Ata/AtaAtapiPassThru/AtaAtapiPassThru.inf" <<'PY'
+import sys
+p, anchor, add = sys.argv[1:4]
+s = open(p, newline="").read()
+nl = "\r\n" if "\r\n" in s else "\n"
+assert s.count(anchor) == 1, p
+open(p, "w", newline="").write(s.replace(anchor, anchor + nl + add.replace("\\n", nl)))
+PY
+        python3 - "$fdf" "$nvme_fdf" "  INF MdeModulePkg/Bus/Pci/SataControllerDxe/SataControllerDxe.inf\n  INF MdeModulePkg/Bus/Ata/AtaAtapiPassThru/AtaAtapiPassThru.inf" <<'PY'
+import sys
+p, anchor, add = sys.argv[1:4]
+s = open(p, newline="").read()
+nl = "\r\n" if "\r\n" in s else "\n"
+assert s.count(anchor) == 1, p
+open(p, "w", newline="").write(s.replace(anchor, anchor + nl + add.replace("\\n", nl)))
+PY
+        echo "pile AHCI/ATAPI ajoutée au DSC et au FDF"
+    fi
+}
+
 if want build; then
+    apply_local_edk2_changes
     say "Firmware ArmVirtQemu AARCH64 ($TARGET, GCC, ${BUILD_FLAGS[*]})"
     edk2_env
     build -a AARCH64 -t GCC -b "$TARGET" -p "$DSC" -n "$JOBS" "${BUILD_FLAGS[@]}" 2>&1 | tail -40
@@ -134,6 +164,7 @@ if want install; then
   "toolchain": "GCC ($(${GCC_AARCH64_PREFIX}gcc -dumpfullversion))",
   "flags": "${BUILD_FLAGS[*]}",
   "secure_boot": $SB_JSON,
+  "cdrom_ahci": true,
   "flavor": "$FLAVOR",
   "code_sha256": "$code_sha",
   "vars_sha256": "$vars_sha"

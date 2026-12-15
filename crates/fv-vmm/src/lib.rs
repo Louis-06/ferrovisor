@@ -12,6 +12,7 @@ pub mod dev;
 pub mod esr;
 pub mod fdt;
 pub mod hostmem;
+pub mod insn;
 pub mod keymap;
 pub mod logguard;
 pub mod machine;

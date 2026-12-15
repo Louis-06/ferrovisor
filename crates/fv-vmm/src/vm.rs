@@ -10,6 +10,7 @@ use crate::acpi::{self, AcpiParams};
 use crate::bus::{Bus, IrqLine, MmioDevice};
 use crate::console::Console as DisplayConsole;
 use crate::ctl::Control;
+use crate::dev::ahci::{Ahci, Cd};
 use crate::dev::fwcfg::{FwCfg, FW_CFG_NB_CPUS, FW_CFG_RAM_SIZE};
 use crate::dev::ged::{Ged, GedHandle};
 use crate::dev::nvme::{Namespace, Nvme};
@@ -52,6 +53,8 @@ pub struct VmSpec {
     pub disk: Option<(PathBuf, bool)>,
     /// Contrôleurs NVMe (un par entrée, un espace de noms chacun).
     pub nvme: Vec<NvmeSpec>,
+    /// Lecteurs de CD-ROM ATAPI derrière un contrôleur AHCI (images ISO, lecture seule).
+    pub cdroms: Vec<PathBuf>,
     /// Fournit les tables ACPI par fw_cfg (sinon le firmware n'expose que le device tree).
     pub acpi: bool,
     /// Carte graphique : framebuffer ramfb (firmware, installation) ou virtio-gpu 2D.
@@ -257,7 +260,9 @@ pub(crate) struct SnapInfo {
 }
 
 fn snap_info(spec: &VmSpec) -> SnapInfo {
-    let blocker = if matches!(spec.gpu, GpuSpec::Virgl { .. }) {
+    let blocker = if !spec.cdroms.is_empty() {
+        Some("instantanés à chaud indisponibles avec un lecteur de CD-ROM (installation en cours : éjectez les ISO)".to_string())
+    } else if matches!(spec.gpu, GpuSpec::Virgl { .. }) {
         Some("instantanés à chaud indisponibles avec le GPU 3D (virtio-gpu 3D : état du moteur de rendu non sauvegardable) ; repassez l'écran en 2D".to_string())
     } else if spec.disk.is_some() {
         Some("instantanés à chaud indisponibles avec un disque virtio-blk (seul NVMe est pris en charge)".to_string())
@@ -275,7 +280,7 @@ fn snap_info(spec: &VmSpec) -> SnapInfo {
         .map(|n| format!("{}{}", n.block_size, if n.readonly { "r" } else { "w" }))
         .collect();
     let desc = format!(
-        "cpus={};ram={};acpi={};gpu={};input={};net={};agent={};tpm={};guestfwd={};nvme=[{}]",
+        "cpus={};ram={};acpi={};gpu={};input={};net={};agent={};tpm={};guestfwd={};nvme=[{}];cdroms={}",
         spec.cpus,
         spec.ram_mib,
         spec.acpi,
@@ -285,7 +290,8 @@ fn snap_info(spec: &VmSpec) -> SnapInfo {
         spec.agent.as_ref().map_or("-", |a| a.0.as_str()),
         spec.tpm.is_some(),
         spec.guestfwd.len(),
-        nvme.join(",")
+        nvme.join(","),
+        spec.cdroms.len()
     );
     SnapInfo {
         blocker,
@@ -761,6 +767,29 @@ impl Vm {
                 );
                 h.add_device(Box::new(dev));
             }
+            // Lecteurs de CD-ROM : un seul HBA AHCI, un port par ISO.
+            if !spec.cdroms.is_empty() {
+                let mut cds = Vec::new();
+                for p in &spec.cdroms {
+                    let file = OpenOptions::new()
+                        .read(true)
+                        .open(p)
+                        .map_err(|e| format!("CD-ROM {} : {e}", p.display()))?;
+                    cds.push(Cd::new(file).map_err(|e| format!("CD-ROM {} : {e}", p.display()))?);
+                }
+                if cds.len() > crate::dev::ahci::MAX_PORTS {
+                    return Err(format!(
+                        "au plus {} lecteurs de CD-ROM",
+                        crate::dev::ahci::MAX_PORTS
+                    ));
+                }
+                let mut h = host.lock().unwrap();
+                let irq = Arc::new(IntxLine {
+                    lines: intx.clone(),
+                    slot: h.next_slot(),
+                });
+                h.add_device(Box::new(Ahci::new(cds, mem.clone(), irq)));
+            }
             // virtio-gpu 2D, clavier et tablette virtio-input.
             if let GpuSpec::Virtio { width, height } = spec.gpu {
                 let mut h = host.lock().unwrap();
@@ -1202,15 +1231,22 @@ fn handle_exception(sh: &Shared, idx: usize, vcpu: &Vcpu, syn: u64, va: u64, pa:
         }
         esr::EC_DABT_LOWER => {
             let Some(a) = esr::decode_data_abort(syn) else {
-                return fatal(
-                    sh,
-                    idx,
-                    vcpu,
-                    "abandon de données non décodable (ISV=0)",
-                    syn,
-                    va,
-                    pa,
-                );
+                // Paire `stp`/`ldp` ou écriture de la base : décodée à partir de l'instruction.
+                return match emulate_undecoded(sh, vcpu, va, pa) {
+                    Ok(()) => {
+                        advance(4);
+                        Flow::Continue
+                    }
+                    Err(why) => fatal(
+                        sh,
+                        idx,
+                        vcpu,
+                        &format!("abandon de données non décodable (ISV=0) : {why}"),
+                        syn,
+                        va,
+                        pa,
+                    ),
+                };
             };
             mmio_access(sh, idx, vcpu, &a, pa);
             advance(4);
@@ -1228,6 +1264,63 @@ fn handle_exception(sh: &Shared, idx: usize, vcpu: &Vcpu, syn: u64, va: u64, pa:
         esr::EC_IABT_LOWER => fatal(sh, idx, vcpu, "exécution hors mémoire mappée", syn, va, pa),
         _ => fatal(sh, idx, vcpu, "exception inattendue", syn, va, pa),
     }
+}
+
+/// Registres et accès MMIO d'un vCPU pour `insn::emulate`.
+struct VcpuEnv<'a> {
+    sh: &'a Shared,
+    vcpu: &'a Vcpu,
+}
+
+impl crate::insn::Env for VcpuEnv<'_> {
+    fn x(&self, reg: u32) -> u64 {
+        self.vcpu.reg(hvf::REG_X0 + reg)
+    }
+    fn set_x(&mut self, reg: u32, v: u64) {
+        self.vcpu.set_reg(hvf::REG_X0 + reg, v);
+    }
+    fn read(&mut self, ipa: u64, size: usize) -> u64 {
+        if let Some(v) = self.sh.bus.read(ipa, size) {
+            return v;
+        }
+        let mut b = [0u8; 8];
+        if self.sh.mem.read(ipa, &mut b[..size]) {
+            return u64::from_le_bytes(b);
+        }
+        0
+    }
+    fn write(&mut self, ipa: u64, size: usize, v: u64) {
+        if !self.sh.bus.write(ipa, size, v) {
+            let _ = self.sh.mem.write(ipa, &v.to_le_bytes()[..size]);
+        }
+    }
+}
+
+/// Relit l'instruction fautive (adresse virtuelle du `pc` traduite par les tables de pages de
+/// l'invité), la décode et l'émule. Le message d'erreur contient le mot d'instruction.
+fn emulate_undecoded(sh: &Shared, vcpu: &Vcpu, va: u64, pa: u64) -> Result<(), String> {
+    let pc = vcpu.reg(hvf::REG_PC);
+    let st = crate::insn::Stage1 {
+        sctlr: vcpu.sys_reg(hvf::SYS_SCTLR_EL1),
+        tcr: vcpu.sys_reg(hvf::SYS_TCR_EL1),
+        ttbr0: vcpu.sys_reg(hvf::SYS_TTBR0_EL1),
+        ttbr1: vcpu.sys_reg(hvf::SYS_TTBR1_EL1),
+    };
+    let ipa = crate::insn::translate(&st, pc, &|a| sh.mem.read_u64(a)).ok_or_else(|| {
+        format!(
+            "traduction du pc {pc:#x} impossible (sctlr={:#x} tcr={:#x} ttbr0={:#x} ttbr1={:#x})",
+            st.sctlr, st.tcr, st.ttbr0, st.ttbr1
+        )
+    })?;
+    let word = sh
+        .mem
+        .read_u32(ipa)
+        .ok_or_else(|| format!("instruction à {ipa:#x} hors de la RAM"))?;
+    let d = crate::insn::decode(word)
+        .ok_or_else(|| format!("instruction {word:#010x} non prise en charge"))?;
+    sh.trace(|| format!("MMIO sans ISV : instruction {word:#010x} émulée @{pa:#x}"));
+    crate::insn::emulate(&mut VcpuEnv { sh, vcpu }, &d, va, pa);
+    Ok(())
 }
 
 fn mmio_access(sh: &Shared, idx: usize, vcpu: &Vcpu, a: &DataAbort, pa: u64) {

@@ -257,6 +257,7 @@ impl From<CreateVmRequest> for CreateRequest {
             },
             backend: r.engine.into(),
             no_disk: false,
+            unattended: false,
         }
     }
 }

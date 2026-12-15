@@ -110,7 +110,7 @@ L'espace d'adresses physiques de la VM est de 40 bits (maximum de la machine ; 3
 | Snapshots à chaud (état vCPU, GIC `hv_gic_state_*`, RAM, périphériques) | snapshots | 10j | Livré en 2D (§13.2) ; 3D refusé |
 | Mode Cohérence, dossiers partagés (virtiofs ou vsock), presse-papiers | fonctions Ferrovisor | 10k | À faire |
 | Secure Boot / variables : déjà couvert par le firmware EDK2 maison (phase 8) | | 10l | Hérité |
-| Installation complète de Windows 11 ARM sous `native`, parité fonctionnelle, bascule du défaut | | 10m | À faire |
+| Installation complète de Windows 11 ARM sous `native`, parité fonctionnelle, bascule du défaut | | 10m | **Fait** (phase 12, `docs/phase-12.md`) |
 | Retrait de QEMU du chemin par défaut (conservé en option) | | 10n | À faire |
 
 Critère de passage de chaque jalon : test d'intégration automatisé (comme `boot_shell.rs`) et mesure

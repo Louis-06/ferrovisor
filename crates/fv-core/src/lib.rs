@@ -130,6 +130,8 @@ pub struct CreateRequest {
     /// N'attache aucun disque à une VM native (VM jetable de `fvctl native-smoke`, qui démarre le
     /// firmware « shell » : il ne sait pas démarrer avec un disque). Sans effet sous QEMU.
     pub no_disk: bool,
+    /// Installation entièrement automatique (voir `VmConfig::unattended`) ; exige une ISO.
+    pub unattended: bool,
 }
 
 /// Moteur retenu pour une nouvelle VM et, s'il s'agit de QEMU alors que le natif est le défaut,
@@ -158,30 +160,43 @@ impl BackendPlan {
 }
 
 /// Options de création que le moteur natif ne gère pas (et que QEMU gère). Vérifié dans le code :
-/// - **image ISO** : l'installation de Windows demande le média `autounattend` (contournement
-///   Secure Boot et compte réseau), que seul `QemuBackend::prepare` génère et attache, et le média
-///   des pilotes (virtio-win : agent, affichage) que le moteur natif n'attache pas
-///   (`NativeBackend::tools_media_attached` renvoie toujours faux). Installation complète sous
-///   le natif : jalon 10m de `docs/phase-10.md`, non validée faute d'ISO ;
 /// - **Secure Boot exigé** (`--secure-boot on`) : l'enrôlement des clés dans `efi-vars.fd` n'est
 ///   prévu et testé que pour les VM QEMU (`prepare_new_vm_secure_boot` n'est pas appelé pour le
 ///   natif). `auto` n'est pas un blocage : sous le natif il donne « sans Secure Boot ».
 ///
+/// L'image ISO d'installation n'en est plus un depuis la phase 12 (jalon 10m validé : lecteur de
+/// CD-ROM AHCI, média `autounattend` et média des outils, voir `docs/phase-12.md`).
+///
 /// Hors création (donc traitées par la conversion, pas ici) : USB (règles, redirection),
-/// fenêtre QEMU, média des outils, instantanés internes qcow2.
+/// fenêtre QEMU, instantanés internes qcow2.
 pub fn native_blockers(req: &CreateRequest) -> Vec<String> {
+    native_blockers_with(req, native_firmware_reads_cdrom())
+}
+
+/// Le firmware de production du moteur natif sait-il lire l'ISO (pile AHCI, phase 12) ?
+pub fn native_firmware_reads_cdrom() -> bool {
+    fv_backend::native::native_firmware_dir_for(true)
+        .is_some_and(|dir| fv_backend::native::firmware_has_cdrom(&dir))
+}
+
+/// [`native_blockers`] avec l'état du firmware donné (testable sans dépendre de la machine).
+pub fn native_blockers_with(req: &CreateRequest, firmware_reads_cdrom: bool) -> Vec<String> {
     let mut v = Vec::new();
-    if req.iso.is_some() {
-        v.push(
-            "une image ISO d'installation est fournie : l'installation de Windows (média \
-             autounattend, pilotes virtio) n'est prise en charge que par QEMU"
-                .to_string(),
-        );
-    }
     if req.secure_boot == SecureBootChoice::On {
         v.push(
             "Secure Boot est exigé : l'enrôlement des clés n'est validé que sous QEMU".to_string(),
         );
+    }
+    // L'ISO demande un firmware natif avec la pile AHCI (phase 12) ; sans lui la VM serait
+    // refusée au démarrage : QEMU reste alors le bon choix.
+    if req.iso.is_some() && !firmware_reads_cdrom {
+        {
+            v.push(
+                "installation depuis l'ISO : le firmware du moteur natif n'a pas encore le lecteur \
+                 de CD-ROM (reconstruisez-le avec scripts/build-firmware.sh)"
+                    .to_string(),
+            );
+        }
     }
     v
 }
@@ -190,8 +205,16 @@ pub fn native_blockers(req: &CreateRequest) -> Vec<String> {
 /// n'existe que sous QEMU (QEMU est alors choisi, avec la raison). Un choix explicite du natif
 /// avec une telle option est **refusé** (pas de repli silencieux contre la volonté de l'utilisateur).
 pub fn plan_backend(req: &CreateRequest) -> Result<BackendPlan, CoreError> {
+    plan_backend_with(req, native_firmware_reads_cdrom())
+}
+
+/// [`plan_backend`] avec l'état du firmware donné (testable sans dépendre de la machine).
+pub fn plan_backend_with(
+    req: &CreateRequest,
+    firmware_reads_cdrom: bool,
+) -> Result<BackendPlan, CoreError> {
     use fv_config::BackendKind::{Native, Qemu};
-    let blockers = native_blockers(req);
+    let blockers = native_blockers_with(req, firmware_reads_cdrom);
     match req.backend {
         Some(Qemu) => Ok(BackendPlan {
             kind: Qemu,
@@ -386,6 +409,15 @@ impl Manager {
         // Les nouvelles VM ont 8 ports USB : de la place pour les appareils du Mac (les VM
         // existantes gardent les 4 ports d'origine, le matériel ne change pas sous elles).
         config.usb.ports = NEW_VM_USB_PORTS;
+        if req.unattended {
+            if config.install_iso.is_none() {
+                return Err(CoreError::InvalidIso {
+                    path: PathBuf::new(),
+                    reason: "--unattended exige une image ISO d'installation (--iso)".into(),
+                });
+            }
+            config.unattended = true;
+        }
         config.validate_with(&self.host)?;
 
         let bundle = self.bundle(&config.name)?;
@@ -915,28 +947,59 @@ mod tests {
     }
 
     #[test]
+    fn image_iso_choisit_le_natif_automatiquement() {
+        let d = tempfile::tempdir().unwrap();
+        let m = manager(d.path());
+        let iso = d.path().join("w.iso");
+        fs::write(&iso, b"iso").unwrap();
+        // Jalon 10m : l'ISO d'installation ne force plus QEMU.
+        let mut r = req("avec-iso");
+        r.iso = Some(iso.clone());
+        let plan = plan_backend_with(&r, true).unwrap();
+        assert_eq!(plan.kind, fv_config::BackendKind::Native);
+        assert!(plan.reasons.is_empty() && plan.note().is_none(), "{plan:?}");
+        // Firmware sans lecteur de CD-ROM : QEMU automatiquement, refus si natif explicite.
+        let plan = plan_backend_with(&r, false).unwrap();
+        assert_eq!(plan.kind, fv_config::BackendKind::Qemu);
+        assert!(plan.note().unwrap().contains("CD-ROM"));
+        let mut explicite = r.clone();
+        explicite.backend = Some(fv_config::BackendKind::Native);
+        assert!(plan_backend_with(&explicite, false).is_err());
+        // Création réelle : le moteur suit le firmware présent sur cette machine.
+        let attendu = plan_backend(&r).unwrap().kind;
+        let info = m.create(r).unwrap();
+        assert_eq!(info.config.backend, attendu);
+        if attendu == fv_config::BackendKind::Native {
+            assert!(VmBundle::at(&info.path).raw_disk_path().exists());
+        }
+        assert!(info.config.install_iso.is_some() && !info.config.unattended);
+        // Installation automatique : exige une ISO, et l'enregistre dans la configuration.
+        let mut r = req("sans-iso");
+        r.unattended = true;
+        assert!(matches!(m.create(r), Err(CoreError::InvalidIso { .. })));
+        let mut r = req("auto");
+        r.iso = Some(iso.clone());
+        r.unattended = true;
+        assert!(m.create(r).unwrap().config.unattended);
+    }
+
+    #[test]
     fn moteur_option_que_seul_qemu_gere() {
         let d = tempfile::tempdir().unwrap();
         let m = manager(d.path());
         let iso = d.path().join("w.iso");
         fs::write(&iso, b"iso").unwrap();
-        // Automatique : QEMU, avec la raison.
-        let mut r = req("avec-iso");
-        r.iso = Some(iso.clone());
+        // Secure Boot exigé : QEMU, avec la raison.
+        let mut r = req("sb");
+        r.secure_boot = SecureBootChoice::On;
         let plan = plan_backend(&r).unwrap();
         assert_eq!(plan.kind, fv_config::BackendKind::Qemu);
         assert!(!plan.explicit);
-        assert!(plan.note().unwrap().contains("ISO"), "{plan:?}");
-        let info = m.create(r).unwrap();
-        assert_eq!(info.config.backend, fv_config::BackendKind::Qemu);
-        assert!(!VmBundle::at(&info.path).raw_disk_path().exists());
-        // Secure Boot exigé : QEMU aussi.
-        let mut r = req("sb");
-        r.secure_boot = SecureBootChoice::On;
-        assert_eq!(plan_backend(&r).unwrap().kind, fv_config::BackendKind::Qemu);
+        assert!(plan.note().unwrap().contains("Secure Boot"), "{plan:?}");
         // Choix explicite du natif avec une telle option : refusé, rien n'est créé.
         let mut r = req("refus");
         r.iso = Some(iso.clone());
+        r.secure_boot = SecureBootChoice::On;
         r.backend = Some(fv_config::BackendKind::Native);
         let e = m.create(r).unwrap_err();
         assert!(matches!(e, CoreError::BackendChoice(_)), "{e}");

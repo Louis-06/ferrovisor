@@ -53,6 +53,11 @@ enum Command {
         /// message. `--backend native` avec une telle option est refusé.
         #[arg(long)]
         backend: Option<String>,
+        /// Installation de Windows entièrement automatique (exige --iso) : disque partitionné,
+        /// compte local « ferrovisor » sans mot de passe, outils et agent installés ; la VM
+        /// s'éteint à la fin (puis `fvctl eject` et `fvctl start`)
+        #[arg(long, requires = "iso")]
+        unattended: bool,
     },
     /// Convertit une VM arrêtée d'un moteur à l'autre (phase 11) : disque qcow2 ↔ brut, ancien
     /// disque gardé dans `conversion-backup/`. `--revert` annule, `--discard-backup` valide.
@@ -2845,6 +2850,7 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             disk,
             secure_boot,
             backend,
+            unattended,
         } => {
             let backend = backend
                 .map(|b| {
@@ -2873,11 +2879,17 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 disk_gib: disk,
                 secure_boot,
                 backend,
+                unattended,
                 ..Default::default()
             };
             // Le moteur est décidé (et expliqué) avant toute création.
             let plan = fv_core::plan_backend(&request)?;
-            let info = manager.create(request)?;
+            let mut info = manager.create(request)?;
+            if unattended {
+                // L'agent et les pilotes viennent du média des outils, branché dès le premier
+                // démarrage (virtio-win : cache de données, voir `fvctl tools fetch`).
+                info = manager.attach_tools(&info.config.name, None)?;
+            }
             if let (Some(note), false) = (plan.note(), json_out) {
                 eprintln!("{note}");
             }
