@@ -53,6 +53,31 @@ impl From<CoreState> for VmState {
     }
 }
 
+/// Étape de l'installation automatique de Windows (`fvctl create --unattended`, phase 12b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum InstallPhase {
+    /// Pas d'installation automatique (ou ISO déjà éjectée).
+    None,
+    /// Prête, ou interrompue par un arrêt forcé : le démarrage la relance.
+    Pending,
+    /// La VM installe Windows.
+    Installing,
+    /// Windows s'est éteint, installation finie : éjection de l'ISO et redémarrage à faire
+    /// (`finish_install`, ou simplement `start_vm`).
+    Finalizing,
+}
+
+impl From<fv_core::InstallPhase> for InstallPhase {
+    fn from(p: fv_core::InstallPhase) -> Self {
+        match p {
+            fv_core::InstallPhase::None => Self::None,
+            fv_core::InstallPhase::Pending => Self::Pending,
+            fv_core::InstallPhase::Installing => Self::Installing,
+            fv_core::InstallPhase::Finalizing => Self::Finalizing,
+        }
+    }
+}
+
 /// Où s'affiche l'écran de la VM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum DisplayFrontend {
@@ -164,6 +189,8 @@ pub struct VmInfo {
     /// Lettre du lecteur dans l'invité (« Z »).
     pub share_drive_letter: String,
     pub state: VmState,
+    /// Étape de l'installation automatique de Windows.
+    pub install_phase: InstallPhase,
 }
 
 /// Conséquences d'un changement de dossier partagé.
@@ -209,6 +236,7 @@ impl From<CoreInfo> for VmInfo {
             share_read_only: c.sharing.folder().is_some_and(|f| f.read_only),
             share_drive_letter: c.sharing.drive_letter.to_string(),
             state: v.state.into(),
+            install_phase: v.install.into(),
         }
     }
 }
@@ -321,6 +349,7 @@ impl From<CoreError> for FvError {
             | CoreError::SecureBoot(_)
             | CoreError::BackendChoice(_)
             | CoreError::Convert(_)
+            | CoreError::Install(_)
             | CoreError::Usb(_) => Self::Backend { message },
             CoreError::SnapshotNotFound(_) | CoreError::Snapshot(_) => Self::Backend { message },
             CoreError::SnapshotExists(_) | CoreError::InvalidSnapshotName(_) => {
@@ -395,6 +424,15 @@ impl FvManager {
 
     pub fn stop_vm(&self, name: String, force: bool) -> Result<(), FvError> {
         Ok(self.manager.stop(&name, !force)?)
+    }
+
+    /// Termine l'installation automatique d'une VM éteinte par Windows : éjecte l'ISO, le média
+    /// autounattend et celui des outils, puis redémarre la VM dans sa configuration normale. Une
+    /// seule tentative ; refusé si l'installation n'est pas réellement terminée (arrêt forcé).
+    /// Bloquant : à appeler hors du thread principal.
+    pub fn finish_install(&self, name: String) -> Result<(), FvError> {
+        self.manager.complete_install(&name)?;
+        Ok(())
     }
 
     pub fn eject_iso(&self, name: String) -> Result<(), FvError> {

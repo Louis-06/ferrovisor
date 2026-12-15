@@ -23,6 +23,12 @@ public final class VmService: Sendable {
         try await Task.detached { [manager] in try manager.stopVm(name: name, force: force) }.value
     }
 
+    /// Termine l'installation automatique : éjecte l'ISO, l'autounattend et les outils, puis
+    /// redémarre la VM (une seule tentative). Bloquant côté Rust.
+    public func finishInstall(_ name: String) async throws {
+        try await Task.detached { [manager] in try manager.finishInstall(name: name) }.value
+    }
+
     public func eject(_ name: String) async throws {
         try await Task.detached { [manager] in try manager.ejectIso(name: name) }.value
     }

@@ -4,6 +4,7 @@ pub mod agent;
 mod clone;
 mod convert;
 mod fsutil;
+pub mod install;
 mod secureboot;
 mod snapshot;
 #[cfg(test)]
@@ -17,6 +18,7 @@ pub use convert::{
 };
 pub use fv_backend::usb as usb_types;
 pub use fv_backend::{Progress, ProgressFn};
+pub use install::{InstallEvent, InstallOutcome, InstallPhase};
 pub use secureboot::{SbEnv, SecureBootChoice, SecureBootReport};
 pub use snapshot::{
     RestoreOptions, RestoreOutcome, Snapshot, SnapshotEntry, SnapshotHardware, SnapshotKind,
@@ -64,6 +66,9 @@ pub enum CoreError {
          de l'app), sinon l'affichage échouera (erreur 43)"
     )]
     GpuDriverInstalled(String),
+    /// Installation automatique : fin non reconnue, éjection ou redémarrage impossible.
+    #[error("{0}")]
+    Install(String),
     /// Choix du moteur impossible : option que le moteur demandé ne gère pas.
     #[error("{0}")]
     BackendChoice(String),
@@ -250,6 +255,8 @@ pub struct VmInfo {
     pub config: VmConfig,
     pub path: PathBuf,
     pub state: VmState,
+    /// Étape de l'installation automatique de Windows (`none` hors installation).
+    pub install: InstallPhase,
 }
 
 /// Résultat d'un changement de dossier partagé.
@@ -343,10 +350,12 @@ impl Manager {
     fn info(&self, bundle: VmBundle) -> Result<VmInfo, CoreError> {
         let config = bundle.load()?;
         let state = self.backend.status(&bundle);
+        let install = install::phase_of(&config, &bundle, &state);
         Ok(VmInfo {
             config,
             path: bundle.root().to_path_buf(),
             state,
+            install,
         })
     }
 
@@ -484,6 +493,19 @@ impl Manager {
     /// Démarre une VM avec des options propres à ce lancement.
     pub fn start_with(&self, name: &str, opts: &StartOptions) -> Result<RunningVm, CoreError> {
         let bundle = self.existing_bundle(name)?;
+        // Rattrapage : l'installation automatique s'est terminée sans que personne ne finisse le
+        // travail (app et fvctl fermés) : on éjecte d'abord, la VM démarre dans sa configuration
+        // normale. Un arrêt forcé n'est jamais « terminé » (voir `install`).
+        if self.install_phase(name)? == InstallPhase::Finalizing {
+            info!(%name, "installation terminée non finalisée : éjection avant le démarrage");
+            self.finalize_install(name)?;
+        } else if self.install_phase(name)? == InstallPhase::Pending
+            && bundle.agent_seen_marker().exists()
+        {
+            info!(%name, "Windows installé, arrêt demandé avant la fin : éjection avant le démarrage");
+            self.finalize_install_after_host_stop(name)?;
+        }
+        self.reset_interrupted_install(&bundle)?;
         let vm = self.backend.start(&bundle, opts)?;
         // Phase 9b : appareils avec pilote macOS désignés par une règle « toujours connecter ».
         if bundle
@@ -513,11 +535,18 @@ impl Manager {
     }
 
     /// Faut-il appuyer automatiquement sur une touche au démarrage de l'installateur ?
-    /// Vrai si un ISO d'installation est attaché et que le disque est quasi vierge (< 1 Gio).
+    /// Vrai si un ISO d'installation est attaché et que le disque est quasi vierge (< 1 Gio), ou
+    /// si l'installation est automatique : tant que l'ISO est là, l'installation n'est pas finie,
+    /// et après une interruption (arrêt forcé) le disque, déjà écrit mais pas amorçable, ne doit
+    /// pas empêcher de relancer Setup (qui efface le disque 0 : réinstallation propre).
     pub fn needs_autokey(&self, name: &str) -> Result<bool, CoreError> {
         let bundle = self.existing_bundle(name)?;
-        if bundle.load()?.install_iso.is_none() {
+        let config = bundle.load()?;
+        if config.install_iso.is_none() {
             return Ok(false);
+        }
+        if config.unattended {
+            return Ok(true);
         }
         Ok(self.backend.disk_usage_bytes(&bundle)? < AUTOKEY_DISK_THRESHOLD)
     }

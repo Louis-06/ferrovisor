@@ -20,6 +20,7 @@ struct State {
     running: bool,
     paused: bool,
     tools: bool,
+    disk_usage: u64,
     fail: HashSet<String>,
     log: Vec<String>,
     last_start_paused: Option<bool>,
@@ -50,6 +51,14 @@ impl FakeBackend {
         fs::write(b.efi_vars_path(), s).unwrap();
         fs::create_dir_all(b.tpm_dir()).unwrap();
         fs::write(b.tpm_dir().join("state"), s).unwrap();
+    }
+    /// Simule une VM qui s'éteint (ou démarre) d'elle-même, sans passer par `stop`.
+    pub fn set_running(&self, running: bool) {
+        self.st().running = running;
+    }
+    /// Espace que le disque dit occuper (pour `needs_autokey`, relance d'une installation).
+    pub fn set_disk_usage(&self, bytes: u64) {
+        self.st().disk_usage = bytes;
     }
     pub fn set_usb_host(&self, devices: Vec<fv_backend::usb::UsbHostDevice>) {
         self.st().usb_host = devices;
@@ -159,6 +168,9 @@ impl Backend for FakeBackend {
         Ok(())
     }
     fn start(&self, _: &VmBundle, o: &StartOptions) -> Result<RunningVm, BackendError> {
+        if self.failing("start") {
+            return Err(BackendError::Unsupported("échec simulé (start)".into()));
+        }
         self.push("start");
         let mut st = self.st();
         st.running = true;
@@ -183,6 +195,9 @@ impl Backend for FakeBackend {
         } else {
             VmState::Stopped
         }
+    }
+    fn disk_usage_bytes(&self, _: &VmBundle) -> Result<u64, BackendError> {
+        Ok(self.st().disk_usage)
     }
     fn dry_run(&self, _: &VmBundle, _: &StartOptions) -> Result<Vec<String>, BackendError> {
         Ok(vec![])

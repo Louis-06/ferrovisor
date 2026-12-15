@@ -48,6 +48,9 @@ pub struct RelayConfig {
     pub pid_file: Option<PathBuf>,
     /// `qemu.pid` : le relais s'arrête quand ce processus meurt (ou n'apparaît jamais).
     pub qemu_pid_file: Option<PathBuf>,
+    /// Fichier créé à la première annonce (`hello`) de l'agent invité (voir
+    /// `VmBundle::agent_seen_marker`).
+    pub hello_marker: Option<PathBuf>,
     /// Délai laissé à QEMU pour écrire son pid avant de conclure qu'il ne viendra pas.
     pub startup_grace: Duration,
 }
@@ -59,6 +62,7 @@ impl RelayConfig {
             client_socket: bundle.agent_socket(),
             pid_file: Some(bundle.agent_relay_pid_file()),
             qemu_pid_file: Some(bundle.qemu_pid_file()),
+            hello_marker: Some(bundle.agent_seen_marker()),
             startup_grace: Duration::from_secs(60),
         }
     }
@@ -104,6 +108,7 @@ enum Side {
 }
 
 struct Shared {
+    hello_marker: Option<PathBuf>,
     hub: Mutex<Hub>,
     next_id: AtomicU64,
 }
@@ -121,8 +126,9 @@ fn is_hello(line: &str) -> bool {
 }
 
 impl Shared {
-    fn new() -> Arc<Self> {
+    fn new(hello_marker: Option<PathBuf>) -> Arc<Self> {
         Arc::new(Self {
+            hello_marker,
             hub: Mutex::new(Hub::default()),
             next_id: AtomicU64::new(1),
         })
@@ -191,6 +197,10 @@ impl Shared {
             Side::Qemu => {
                 if is_hello(line) {
                     hub.last_hello = Some(msg.clone());
+                    if let Some(m) = &self.hello_marker {
+                        // Preuve durable que l'agent s'est annoncé (voir `agent_seen_marker`).
+                        let _ = fs::write(m, "");
+                    }
                 }
                 let dead: Vec<u64> = hub
                     .clients
@@ -345,7 +355,7 @@ fn run_inner(cfg: &RelayConfig, stop: &AtomicBool) -> std::io::Result<()> {
     }
     info!(qemu = %cfg.qemu_socket.display(), clients = %cfg.client_socket.display(), "relais prêt");
 
-    let shared = Shared::new();
+    let shared = Shared::new(cfg.hello_marker.clone());
     let local_stop = Arc::new(AtomicBool::new(false));
     let mut threads = Vec::new();
     for (l, side) in [(qemu_listener, Side::Qemu), (client_listener, Side::Client)] {
@@ -408,6 +418,7 @@ mod tests {
                 client_socket: dir.path().join("agent.sock"),
                 pid_file: Some(dir.path().join("agent-relay.pid")),
                 qemu_pid_file,
+                hello_marker: Some(dir.path().join("agent-seen")),
                 startup_grace: Duration::from_secs(60),
             };
             let stop = Arc::new(AtomicBool::new(false));
@@ -511,6 +522,20 @@ mod tests {
         let mut got = [qemu.hear(), qemu.hear()];
         got.sort();
         assert!(got[0].contains("\"id\":1") && got[1].contains("\"id\":2"));
+    }
+
+    #[test]
+    fn le_hello_pose_le_marqueur_et_pas_les_autres_messages() {
+        let rig = Rig::start(None);
+        let marker = rig.cfg.hello_marker.clone().unwrap();
+        let mut qemu = rig.qemu();
+        settle();
+        qemu.say(r#"{"v":1,"type":"pong","id":7}"#);
+        settle();
+        assert!(!marker.exists(), "un pong n'est pas une annonce");
+        qemu.say(HELLO);
+        settle();
+        assert!(marker.exists(), "le hello pose le marqueur");
     }
 
     #[test]
@@ -685,6 +710,7 @@ mod tests {
             client_socket: "/y".into(),
             pid_file: None,
             qemu_pid_file: Some(pidf.clone()),
+            hello_marker: None,
             startup_grace: Duration::from_millis(50),
         };
         let mut seen = false;

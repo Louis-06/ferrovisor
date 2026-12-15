@@ -68,8 +68,91 @@ Tests : `image_iso_choisit_le_natif_automatiquement`, `moteur_option_que_seul_qe
 
 - Le dossier de données `FV_HOME` porte `cache/` et `tools/` : pour `--unattended` il faut avoir fait
   `fvctl tools fetch --from <virtio-win.iso>` (aucun téléchargement n'a été fait ici).
-- Après l'installation, `fvctl eject` puis `fvctl start` restent des gestes manuels (la VM s'éteint seule à la fin).
-  `fvctl tools detach` a aussi retiré le média des outils.
+- ~~Après l'installation, `fvctl eject` puis `fvctl start` restent des gestes manuels~~ : supprimé par la phase 12b
+  (section 5). `fvctl eject` reste disponible (installation assistée, VM arrêtée).
 - Non essayé : installation « assistée » (sans `--unattended`) au clavier, assistant de l'app, réseau vers
   Internet (seul le SMB vers l'hôte est prouvé), instantané à chaud avec lecteur de CD (refusé exprès).
 - La mise à jour du firmware de production par l'utilisateur est nécessaire pour utiliser l'ISO en natif.
+
+## 5. Phase 12b : installation « en un clic »
+
+`fvctl create X --iso <ISO> --unattended` puis **un seul** `fvctl start X` (ou « Démarrer » dans l'app) : à la fin
+de l'installation, Ferrovisor éjecte l'ISO, le média autounattend et le média des outils, puis redémarre la VM
+dans sa configuration normale (virtio-gpu, sans lecteur de CD).
+
+### 5.1 Fin réelle de l'installation (choix)
+
+Deux faits, **durables sur disque** dans `run/` du bundle (lisibles par n'importe quel processus) :
+
+1. `agent-seen` : posé par le relais d'agent (`fv-agent-relay`) au premier `hello` de l'agent invité de la séance.
+   Setup, les redémarrages, l'OOBE, l'ouverture de session et l'installation de l'agent par `Installer.cmd` ont eu lieu.
+2. pas de `stop-requested` : posé par `Backend::stop` (natif et QEMU) **avant** tout arrêt demandé par l'hôte
+   (ACPI ou forcé). La VM s'est donc éteinte d'elle-même, par le `shutdown /s` final de l'`autounattend`.
+
+Les deux marqueurs sont effacés au démarrage de la VM, conservés à son arrêt. Un arrêt demandé qui échoue (VM encore
+vivante) retire sa demande. Alternatives écartées : message de l'agent ou marqueur d'`Installer.cmd` (exigeraient
+de reconstruire l'agent et le média), champ `installing/installed` dans `config.json` (état à synchroniser entre
+processus, écrit par un relais concurrent), signal PSCI de `fv-vmm` (le natif seul). Limite connue : un plantage de
+`fv-vmm` après l'annonce de l'agent ressemble à une fin (l'éjection serait prématurée) ; rare, car l'annonce a lieu
+à la fin de `Installer.cmd`.
+
+### 5.2 Phases et qui enchaîne
+
+`InstallPhase` (`fv-core/src/install.rs`, calculée à chaque lecture, aucun état stocké) :
+`none` (pas d'installation automatique, ou ISO éjectée), `pending` (prête ou interrompue), `installing` (VM en marche),
+`finalizing` (éteinte d'elle-même, ISO encore là). Elle est dans `VmInfo` (JSON de `fvctl status --json` :
+champ `install` ; FFI : `installPhase`).
+
+- **fvctl** : `fvctl start` d'une VM `--unattended` ne rend pas la main : après l'appui automatique, il surveille
+  (`Manager::supervise_install`), puis éjecte, redémarre et attend l'agent (`--no-wait` pour rendre la main).
+  Ctrl-C ou fermeture du terminal n'arrête pas la VM ; relancer `fvctl start X` reprend la surveillance.
+- **App** : `AppModel.refresh` voit `finalizing` et appelle `finishInstall` (éjection + redémarrage), une seule
+  tentative par passage en `finalizing`. Marche aussi pour une installation lancée par fvctl.
+- **Rattrapage** (aucun processus vivant à la fin) : `Manager::start_with` éjecte d'abord si la phase est
+  `finalizing`. Donc le prochain `start` (fvctl ou app) suffit, même après redémarrage du Mac.
+- Le média des outils est retiré aussi (`tools_media = false`) : pilotes et agent sont dans Windows, l'agent se met
+  à jour par le canal de l'agent.
+
+### 5.3 Progression
+
+App : bandeau de la fiche VM « Installation de Windows en cours… », puis « Finalisation : éjection de l'ISO et
+redémarrage de Windows… ». fvctl : `status` affiche « Install. : … » ; `start` écrit les étapes horodatées sur stderr.
+
+### 5.4 Erreurs
+
+- Éjection impossible : configuration inchangée, phase toujours `finalizing`, erreur claire, un nouveau `start` réessaie.
+- Redémarrage impossible après éjection : « Windows est installé et l'ISO éjectée, mais le redémarrage a échoué… » ;
+  VM arrêtée, phase `none`, aucune boucle (une seule tentative).
+- **Arrêt forcé (ou fermeture) pendant l'installation** : jamais d'éjection (`finalize_install` refuse hors
+  `finalizing`) ; le `fvctl start` qui surveillait s'arrête avec une erreur explicite. Constat réel : relancer Setup
+  sur le disque à moitié écrit s'arrête sur la boîte « Il semble que vous ayez lancé une mise à niveau… » que
+  personne ne valide. Le `start` suivant vide donc le disque d'une installation automatique interrompue (fichier creux
+  recréé, ou qcow2 supprimé puis recréé par QEMU) et appuie sur une touche : l'installation repart **depuis le
+  début** (~6 min). Jamais appliqué à une installation terminée (elle est finalisée d'abord).
+
+### 5.5 QEMU
+
+Même `autounattend`, même relais, même `stop` : la logique est celle du cœur, indépendante du moteur (tests sur
+backend factice, `install.rs`). Non lancé en réel sous QEMU (le natif est le moteur par défaut de l'ISO).
+
+### 5.6 Test réel (`FV_HOME=~/Library/Caches/Ferrovisor/fvh`)
+
+Moteur natif, ISO 26300 fr-fr, tout via `fvctl`, `fv-vmm` signé construit par `scripts/build-vmm.sh`.
+
+| Cas | Résultat |
+|---|---|
+| **Parcours principal** (VM neuve `oneclick-main`, `create --unattended` puis un seul `start`) | **6 min 11 s** (370 s) de `start` jusqu'à « Prête » : appui de touche 12 s, installation, extinction par Windows à 5 min 50, éjection, redémarrage (4 s), agent connecté 3 s plus tard. Bureau 3840x2400, `Red Hat VirtIO GPU DOD controller` actif et principal, `agent ping` 57 ms, `status` : plus d'ISO ni d'outils. |
+| **Arrêt forcé pendant Setup** (`stop --force` à ~90 s, Setup à 46 %) | ISO, autounattend et outils conservés, état « installation interrompue », le `start` qui surveillait sort avec une erreur claire. Premier essai de relance : Setup s'arrêtait sur la boîte « mise à niveau » (voir 5.4), d'où le vidage du disque. Relance corrigée : un seul `start`, installation depuis le début jusqu'au bureau, agent connecté (5 min 46 s, sans compter l'arrêt). |
+| **Rattrapage** (VM neuve `oneclick-catch`, `start --no-wait`, aucun superviseur, Windows s'éteint seul) | `status` : « finalisation… » avec ISO encore attachée ; un `fvctl start` : message de rattrapage, éjection, démarrage, agent connecté en moins de 40 s. |
+
+Tests : `fv-core/src/install.rs` (10 : phases, arrêt forcé jamais éjecté, rattrapage, supervision, vidage du disque,
+échec du redémarrage sans boucle), relais (marqueur du `hello`). `cargo fmt`, clippy `-D warnings` (hôte ; `fv-agent`
+inchangé), `FV_VMM_REQUIRE=1 cargo test --workspace --exclude fv-display`, `swift test` (184), `build-app.sh` vers
+`~/Library/Caches/Ferrovisor/testapp` : tous verts. VM de test supprimées, aucun processus restant, aucun disque gardé.
+
+### 5.7 À valider dans l'app (non testé, pas de pilotage d'écran)
+
+Bandeau « Installation… » puis « Finalisation… » ; la fenêtre Écran ouverte pendant la finalisation se reconnecte-t-elle
+au nouveau VNC après le redémarrage (ramfb vers virtio-gpu) ; erreur affichée si l'éjection échoue ; installation
+lancée par fvctl et suivie par l'app. Le `fv-vmm` installé dans `~/.ferrovisor/bin` est antérieur à la phase 12
+(sans `--cdrom`) : `scripts/build-vmm.sh --install` ; j'ai testé avec `FV_VMM=target/signed/fv-vmm`.

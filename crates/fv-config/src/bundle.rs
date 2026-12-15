@@ -125,6 +125,18 @@ impl VmBundle {
     pub fn share_active_marker(&self) -> PathBuf {
         self.run_dir().join("share.active")
     }
+    /// Marqueur posé par le relais d'agent dès que l'agent de l'invité s'annonce (`hello`) : preuve
+    /// que `Installer.cmd` a installé l'agent pendant cette séance (installation automatique,
+    /// phase 12b). Retiré au démarrage de la VM, jamais à son arrêt.
+    pub fn agent_seen_marker(&self) -> PathBuf {
+        self.run_dir().join("agent-seen")
+    }
+    /// Marqueur posé par l'hôte avant tout arrêt qu'il demande (`fvctl stop`, app, fermeture) :
+    /// un arrêt venu de l'hôte n'est jamais la fin d'une installation automatique. Retiré au
+    /// démarrage de la VM, jamais à son arrêt.
+    pub fn stop_requested_marker(&self) -> PathBuf {
+        self.run_dir().join("stop-requested")
+    }
     pub fn tpm_socket(&self) -> PathBuf {
         self.run_dir().join("tpm.sock")
     }

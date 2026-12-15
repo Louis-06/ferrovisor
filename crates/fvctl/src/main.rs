@@ -108,6 +108,10 @@ enum Command {
         /// N'appuie pas automatiquement sur une touche pour l'installateur
         #[arg(long)]
         no_autokey: bool,
+        /// Installation automatique : rend la main tout de suite, sans surveiller la fin de
+        /// l'installation (éjection de l'ISO et redémarrage : au prochain `start`)
+        #[arg(long)]
+        no_wait: bool,
         /// Ouvre la fenêtre QEMU au lieu de l'écran dans l'app (sans modifier la config)
         #[arg(long)]
         qemu_window: bool,
@@ -476,6 +480,73 @@ fn vm_json(v: &VmInfo) -> serde_json::Value {
     serde_json::to_value(v).unwrap_or(serde_json::Value::Null)
 }
 
+/// Surveille l'installation automatique d'une VM en marche jusqu'au bout : à l'extinction par
+/// Windows (fin réelle, voir `fv_core::install`), éjecte l'ISO et redémarre la VM dans sa
+/// configuration normale, puis attend l'agent. Bloquant ; Ctrl-C n'arrête pas la VM, qui continue
+/// (relancer `fvctl start <vm>` reprend la surveillance).
+fn watch_install(manager: &Manager, name: &str, json_out: bool) -> Result<(), CoreError> {
+    use fv_core::{InstallEvent, InstallOutcome};
+    let t0 = std::time::Instant::now();
+    let stamp = move || {
+        let s = t0.elapsed().as_secs();
+        format!("[{:02}:{:02}]", s / 60, s % 60)
+    };
+    let say = |text: &str| {
+        if !json_out {
+            eprintln!("{} {text}", stamp());
+        }
+    };
+    say(
+        "Installation de Windows en cours… (Setup, redémarrages, pilotes et agent : ~6 min ; \
+         la VM s'éteint seule à la fin, puis redémarre toute seule)",
+    );
+    let outcome = manager.supervise_install(
+        name,
+        Duration::from_secs(1),
+        &std::sync::atomic::AtomicBool::new(false),
+        |ev| match ev {
+            InstallEvent::Installing => {}
+            InstallEvent::Finalizing => {
+                say("Installation terminée (Windows s'est éteint) : finalisation, éjection de l'ISO…");
+            }
+            InstallEvent::Restarting => {
+                say("ISO, autounattend et outils éjectés : redémarrage de la VM (virtio-gpu)…");
+            }
+        },
+    )?;
+    match outcome {
+        InstallOutcome::Completed => {
+            say("VM redémarrée, attente de l'agent…");
+            let agent = manager.wait_agent_seen(name, Duration::from_secs(180))?;
+            let total = t0.elapsed().as_secs();
+            if json_out {
+                print_json(&json!({
+                    "name": name, "install": "completed", "agent_connected": agent,
+                    "elapsed_s": total,
+                }));
+            } else {
+                eprintln!(
+                    "{} {}",
+                    stamp(),
+                    if agent {
+                        "Prête : Windows installé, agent connecté."
+                    } else {
+                        "VM redémarrée, mais l'agent ne s'est pas annoncé en 3 min (fvctl agent \
+                         <vm> status pour vérifier)."
+                    }
+                );
+            }
+            Ok(())
+        }
+        InstallOutcome::Interrupted => Err(CoreError::Install(format!(
+            "installation de « {name} » interrompue (VM arrêtée avant la fin : arrêt forcé ou \
+             plantage). L'ISO reste attachée ; `fvctl start {name}` relance l'installation depuis le \
+             début (Setup efface le disque)."
+        ))),
+        InstallOutcome::NotApplicable | InstallOutcome::Cancelled => Ok(()),
+    }
+}
+
 fn print_json(value: &serde_json::Value) {
     println!(
         "{}",
@@ -488,6 +559,9 @@ fn print_vm(v: &VmInfo) {
     println!("Nom      : {}", c.name);
     println!("Identité : {}", c.id);
     println!("État     : {}", v.state);
+    if let Some(label) = v.install.label() {
+        println!("Install. : {label}");
+    }
     println!(
         "Moteur   : {}",
         match c.backend {
@@ -2929,6 +3003,7 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             name,
             dry_run,
             no_autokey,
+            no_wait,
             qemu_window,
         } => {
             let opts = StartOptions {
@@ -2944,7 +3019,23 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                         println!("{l}");
                     }
                 }
+            } else if manager.install_phase(&name)? == fv_core::InstallPhase::Installing {
+                // L'installation automatique tourne déjà (un autre `fvctl start` interrompu, ou
+                // l'app) : on reprend sa surveillance au lieu de refuser.
+                eprintln!(
+                    "VM « {name} » : installation automatique déjà en cours, reprise de la \
+                     surveillance."
+                );
+                if !no_wait {
+                    watch_install(&manager, &name, json_out)?;
+                }
             } else {
+                if manager.install_phase(&name)? == fv_core::InstallPhase::Finalizing {
+                    eprintln!(
+                        "L'installation de « {name} » est terminée mais n'a pas été finalisée : \
+                         éjection de l'ISO, de l'autounattend et des outils avant le démarrage."
+                    );
+                }
                 let r = manager.start_with(&name, &opts)?;
                 if json_out {
                     print_json(&json!({ "name": name, "running": r }));
@@ -2964,6 +3055,9 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                          (« Press any key to boot from CD »)..."
                     );
                     manager.autokey(&name, Duration::from_secs(12), Duration::from_millis(500))?;
+                }
+                if !no_wait && manager.install_phase(&name)? == fv_core::InstallPhase::Installing {
+                    watch_install(&manager, &name, json_out)?;
                 }
             }
         }

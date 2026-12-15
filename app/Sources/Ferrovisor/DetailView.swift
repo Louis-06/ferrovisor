@@ -11,6 +11,8 @@ struct DetailView: View {
     @State private var confirmingDiscard = false
 
     private var busyLabel: String? { model.pending[vm.name] }
+    /// Opération en cours, ou étape de l'installation automatique de Windows.
+    private var bannerLabel: String? { busyLabel ?? InstallProgress.label(vm.installPhase) }
     /// Ancien disque conservé par une conversion de moteur, s'il y en a un.
     private var backup: ConversionBackupInfo? { model.conversionBackups[vm.name] ?? nil }
     private var isStopped: Bool { vm.state == .stopped }
@@ -22,7 +24,7 @@ struct DetailView: View {
         return ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 header
-                if let label = busyLabel {
+                if let label = bannerLabel {
                     HStack(spacing: 10) {
                         if let f = model.progress[vm.name] {
                             ProgressView(value: f).frame(width: 140)

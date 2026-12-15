@@ -48,6 +48,10 @@ final class AppModel {
     /// Sessions d'affichage ouvertes, par nom de VM (une fenêtre « Écran » chacune).
     @ObservationIgnored private var displayModels: [String: DisplayModel] = [:]
 
+    /// VM dont la finalisation d'installation a déjà été tentée (une seule fois par passage en
+    /// `finalizing`, jamais de boucle si elle échoue).
+    @ObservationIgnored private var finishTried: Set<String> = []
+
     /// VM en marche au dernier rafraîchissement (le menu USB est mis à jour quand ça change).
     @ObservationIgnored private var lastRunning: Set<String> = []
 
@@ -126,12 +130,38 @@ final class AppModel {
             }
             sambaInstalled = service.sambaInstalled()
             syncAgents()
+            finishInstallations(list)
             if let sel = selection, !list.contains(where: { $0.name == sel }) {
                 selection = nil
             }
         } catch {
             errorMessage = message(for: error)
         }
+    }
+
+    /// Installation automatique terminée (Windows s'est éteint seul, agent vu, aucun arrêt demandé) :
+    /// éjecte l'ISO et redémarre la VM, sans geste. Marche aussi pour une installation lancée par
+    /// `fvctl` (l'état est dans le bundle) ; si l'app était fermée, `start` rattrape de lui-même.
+    private func finishInstallations(_ list: [VmInfo]) {
+        for vm in list {
+            if vm.installPhase != .finalizing {
+                finishTried.remove(vm.name)
+                continue
+            }
+            let go = InstallProgress.shouldFinish(
+                phase: vm.installPhase, state: vm.state,
+                alreadyTried: finishTried.contains(vm.name), busy: pending[vm.name] != nil)
+            guard go else { continue }
+            finishTried.insert(vm.name)
+            let name = vm.name
+            // `pending` est posé tout de suite : le prochain rafraîchissement ne relance rien.
+            pending[name] = InstallProgress.finalizingLabel
+            Task { await finishInstall(name) }
+        }
+    }
+
+    func finishInstall(_ name: String) async {
+        await run(name, InstallProgress.finalizingLabel) { try await service.finishInstall(name) }
     }
 
     /// Un lien d'agent par VM en marche ; fermé quand la VM s'arrête ou disparaît.
@@ -314,6 +344,7 @@ final class AppModel {
     @discardableResult
     func start(_ name: String) async -> Bool {
         var ok = false
+        finishTried.remove(name)
         await run(name, "Démarrage… appui automatique sur la touche de boot") {
             try await service.start(name)
             ok = true

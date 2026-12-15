@@ -48,6 +48,26 @@ pub fn wait_gone(pid: u32, timeout: Duration) -> bool {
     true
 }
 
+/// Début d'une séance : efface les marqueurs de la séance précédente (agent vu, arrêt demandé),
+/// que l'arrêt de la VM conserve exprès (voir `VmBundle::agent_seen_marker`).
+pub fn reset_session_markers(bundle: &fv_config::VmBundle) {
+    let _ = fs::remove_file(bundle.agent_seen_marker());
+    let _ = fs::remove_file(bundle.stop_requested_marker());
+}
+
+/// Note que l'hôte demande l'arrêt de la VM : cet arrêt ne signalera jamais la fin d'une
+/// installation automatique.
+pub fn mark_stop_requested(bundle: &fv_config::VmBundle) {
+    let _ = fs::create_dir_all(bundle.run_dir());
+    let _ = fs::write(bundle.stop_requested_marker(), "");
+}
+
+/// L'arrêt demandé a échoué et la VM tourne toujours : elle peut encore finir seule, la demande
+/// est retirée.
+pub fn withdraw_stop_requested(bundle: &fv_config::VmBundle) {
+    let _ = fs::remove_file(bundle.stop_requested_marker());
+}
+
 /// Marge accordée après le délai d'un arrêt ACPI avant de le déclarer échoué : un invité qui
 /// s'éteint juste après (Windows termine ses applications ouvertes, notamment en mode Cohérence)
 /// ne doit pas être signalé comme resté allumé.

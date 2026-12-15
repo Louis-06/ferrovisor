@@ -553,96 +553,8 @@ impl NativeBackend {
         }
         Ok((self.vmm()?, args))
     }
-}
 
-impl Backend for NativeBackend {
-    fn prepare(&self, bundle: &VmBundle) -> Result<(), BackendError> {
-        for dir in [bundle.run_dir(), bundle.logs_dir()] {
-            fs::create_dir_all(&dir)
-                .map_err(|e| BackendError::io(format!("création de {}", dir.display()), e))?;
-        }
-        if !bundle.efi_vars_path().exists() {
-            let production = bundle
-                .load()
-                .map(|c| Self::wants_production_firmware(bundle, &c))
-                .unwrap_or(false);
-            let (_, vars) = self.firmware(production)?;
-            fs::copy(&vars, bundle.efi_vars_path())
-                .map_err(|e| BackendError::io(format!("copie de {}", vars.display()), e))?;
-        }
-        if let Ok(config) = bundle.load() {
-            if crate::unattend::applies_to(&config) {
-                crate::unattend::prepare_unattend(bundle)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn start(&self, bundle: &VmBundle, opts: &StartOptions) -> Result<RunningVm, BackendError> {
-        if self.status(bundle) != VmState::Stopped {
-            return Err(BackendError::AlreadyRunning);
-        }
-        Self::check_socket(bundle)?;
-        self.prepare(bundle)?;
-        Self::clean_run_dir(bundle);
-        let config = bundle.load()?;
-        // Dossier partagé / transfert : smb.conf, mot de passe et compte Samba (comme sous QEMU).
-        let share = crate::sharing::prepare_for_vm(bundle, &config);
-        let (vmm, mut args) = self.command(bundle, share.as_ref())?;
-        if opts.paused {
-            // Restauration d'un instantané à chaud : la machine attend `fv-load-state` puis `cont`.
-            args.push("--paused".into());
-        }
-        if bundle.load()?.os == GuestOs::Windows11Arm {
-            // Windows lit le RTC comme une heure locale (QEMU : `-rtc base=localtime`).
-            args.push("--rtc-localtime".into());
-        }
-        if bundle.load()?.os == GuestOs::Windows11Arm {
-            Self::start_swtpm(bundle).inspect_err(|_| Self::clean_run_dir(bundle))?;
-            Self::start_relay(bundle).inspect_err(|_| Self::clean_run_dir(bundle))?;
-        }
-        rotate_log(&bundle.vmm_log(), VMM_LOG_ROTATE_BYTES);
-        let mut cmd = Command::new(&vmm);
-        cmd.args(args).current_dir(bundle.root());
-        let mut child = spawn_detached(cmd, &bundle.vmm_log())?;
-        let pidf = bundle.vmm_pid_file();
-        let socks = [
-            bundle.serial_socket(),
-            bundle.vnc_socket(),
-            bundle.qmp_socket(),
-        ];
-        let start = Instant::now();
-        loop {
-            if pidf.exists() && socks.iter().all(|s| s.exists()) {
-                break;
-            }
-            let dead = child.try_wait().ok().flatten();
-            if dead.is_some() || start.elapsed() > START_TIMEOUT {
-                let _ = child.kill();
-                let _ = child.wait();
-                let log = tail(&bundle.vmm_log(), 15);
-                Self::clean_run_dir(bundle);
-                return Err(BackendError::CommandFailed {
-                    program: VMM_BINARY.into(),
-                    status: dead.map_or_else(|| "délai dépassé".into(), |s| s.to_string()),
-                    stderr: log,
-                });
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let pid = read_pid(&pidf).unwrap_or_else(|| child.id());
-        if share.is_some() {
-            // Les liens d'agent ne montent le partage que si la redirection SMB est active.
-            let _ = fs::write(bundle.share_active_marker(), "");
-        }
-        info!(pid, "VM native démarrée");
-        Ok(RunningVm {
-            qemu_pid: pid,
-            swtpm_pid: None,
-        })
-    }
-
-    fn stop(&self, bundle: &VmBundle, graceful: bool) -> Result<(), BackendError> {
+    fn stop_inner(&self, bundle: &VmBundle, graceful: bool) -> Result<(), BackendError> {
         let Some(pid) = read_pid(&bundle.vmm_pid_file()).filter(|p| pid_alive(*p)) else {
             Self::clean_run_dir(bundle);
             return Err(BackendError::NotRunning);
@@ -719,6 +631,108 @@ impl Backend for NativeBackend {
         }
         Self::clean_run_dir(bundle);
         Ok(())
+    }
+}
+
+impl Backend for NativeBackend {
+    fn prepare(&self, bundle: &VmBundle) -> Result<(), BackendError> {
+        for dir in [bundle.run_dir(), bundle.logs_dir()] {
+            fs::create_dir_all(&dir)
+                .map_err(|e| BackendError::io(format!("création de {}", dir.display()), e))?;
+        }
+        if !bundle.efi_vars_path().exists() {
+            let production = bundle
+                .load()
+                .map(|c| Self::wants_production_firmware(bundle, &c))
+                .unwrap_or(false);
+            let (_, vars) = self.firmware(production)?;
+            fs::copy(&vars, bundle.efi_vars_path())
+                .map_err(|e| BackendError::io(format!("copie de {}", vars.display()), e))?;
+        }
+        if let Ok(config) = bundle.load() {
+            if crate::unattend::applies_to(&config) {
+                crate::unattend::prepare_unattend(bundle)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn start(&self, bundle: &VmBundle, opts: &StartOptions) -> Result<RunningVm, BackendError> {
+        if self.status(bundle) != VmState::Stopped {
+            return Err(BackendError::AlreadyRunning);
+        }
+        Self::check_socket(bundle)?;
+        self.prepare(bundle)?;
+        Self::clean_run_dir(bundle);
+        crate::process::reset_session_markers(bundle);
+        let config = bundle.load()?;
+        // Dossier partagé / transfert : smb.conf, mot de passe et compte Samba (comme sous QEMU).
+        let share = crate::sharing::prepare_for_vm(bundle, &config);
+        let (vmm, mut args) = self.command(bundle, share.as_ref())?;
+        if opts.paused {
+            // Restauration d'un instantané à chaud : la machine attend `fv-load-state` puis `cont`.
+            args.push("--paused".into());
+        }
+        if bundle.load()?.os == GuestOs::Windows11Arm {
+            // Windows lit le RTC comme une heure locale (QEMU : `-rtc base=localtime`).
+            args.push("--rtc-localtime".into());
+        }
+        if bundle.load()?.os == GuestOs::Windows11Arm {
+            Self::start_swtpm(bundle).inspect_err(|_| Self::clean_run_dir(bundle))?;
+            Self::start_relay(bundle).inspect_err(|_| Self::clean_run_dir(bundle))?;
+        }
+        rotate_log(&bundle.vmm_log(), VMM_LOG_ROTATE_BYTES);
+        let mut cmd = Command::new(&vmm);
+        cmd.args(args).current_dir(bundle.root());
+        let mut child = spawn_detached(cmd, &bundle.vmm_log())?;
+        let pidf = bundle.vmm_pid_file();
+        let socks = [
+            bundle.serial_socket(),
+            bundle.vnc_socket(),
+            bundle.qmp_socket(),
+        ];
+        let start = Instant::now();
+        loop {
+            if pidf.exists() && socks.iter().all(|s| s.exists()) {
+                break;
+            }
+            let dead = child.try_wait().ok().flatten();
+            if dead.is_some() || start.elapsed() > START_TIMEOUT {
+                let _ = child.kill();
+                let _ = child.wait();
+                let log = tail(&bundle.vmm_log(), 15);
+                Self::clean_run_dir(bundle);
+                return Err(BackendError::CommandFailed {
+                    program: VMM_BINARY.into(),
+                    status: dead.map_or_else(|| "délai dépassé".into(), |s| s.to_string()),
+                    stderr: log,
+                });
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let pid = read_pid(&pidf).unwrap_or_else(|| child.id());
+        if share.is_some() {
+            // Les liens d'agent ne montent le partage que si la redirection SMB est active.
+            let _ = fs::write(bundle.share_active_marker(), "");
+        }
+        info!(pid, "VM native démarrée");
+        Ok(RunningVm {
+            qemu_pid: pid,
+            swtpm_pid: None,
+        })
+    }
+
+    fn stop(&self, bundle: &VmBundle, graceful: bool) -> Result<(), BackendError> {
+        if self.status(bundle) != VmState::Running {
+            return self.stop_inner(bundle, graceful);
+        }
+        // Un arrêt demandé par l'hôte n'est jamais la fin d'une installation automatique.
+        crate::process::mark_stop_requested(bundle);
+        let r = self.stop_inner(bundle, graceful);
+        if r.is_err() && self.status(bundle) == VmState::Running {
+            crate::process::withdraw_stop_requested(bundle);
+        }
+        r
     }
 
     fn status(&self, bundle: &VmBundle) -> VmState {

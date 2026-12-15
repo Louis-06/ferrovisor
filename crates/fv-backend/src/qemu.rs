@@ -773,6 +773,64 @@ impl QemuBackend {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
+
+    fn stop_inner(&self, bundle: &VmBundle, graceful: bool) -> Result<(), BackendError> {
+        let Some(pid) = read_pid(&bundle.qemu_pid_file()).filter(|p| pid_alive(*p)) else {
+            Self::kill_relay(bundle);
+            Self::clean_run_dir(bundle);
+            return Err(BackendError::NotRunning);
+        };
+        // Rend d'abord les appareils USB au Mac (le pilote macOS est rattaché au retrait).
+        Self::release_usb(bundle);
+        let command = if graceful { "system_powerdown" } else { "quit" };
+        let qmp = UnixStream::connect(bundle.qmp_socket())
+            .map_err(|e| BackendError::io("connexion QMP", e))
+            .and_then(|s| {
+                s.set_read_timeout(Some(Duration::from_secs(5)))
+                    .map_err(|e| BackendError::io("délai QMP", e))?;
+                qmp_execute(s, command)
+            });
+        if let Err(e) = qmp {
+            if graceful {
+                return Err(e);
+            }
+            warn!(%e, "QMP indisponible, envoi de SIGTERM");
+            signal(pid, libc::SIGTERM);
+        }
+
+        let timeout = if graceful {
+            GRACEFUL_STOP_TIMEOUT
+        } else {
+            FORCED_STOP_TIMEOUT
+        };
+        let start = Instant::now();
+        let gone = if graceful {
+            wait_gone_with_grace(pid, start, timeout)
+        } else {
+            wait_gone(pid, timeout)
+        };
+        if !gone {
+            if graceful {
+                return Err(BackendError::Timeout(stop_timeout_message(start.elapsed())));
+            }
+            warn!(pid, "QEMU ne répond pas, envoi de SIGKILL");
+            signal(pid, libc::SIGKILL);
+            wait_gone(pid, Duration::from_secs(5));
+        }
+
+        // swtpm se termine seul (--terminate) ; on s'en assure.
+        if let Some(tpm) = read_pid(&bundle.swtpm_pid_file()) {
+            if !wait_gone(tpm, Duration::from_secs(3)) {
+                signal(tpm, libc::SIGTERM);
+                wait_gone(tpm, Duration::from_secs(3));
+            }
+        }
+        // Le relais s'arrête seul quand QEMU disparaît ; on s'en assure.
+        Self::kill_relay(bundle);
+        Self::clean_run_dir(bundle);
+        crate::transfer::cleanup_bundle(bundle);
+        Ok(())
+    }
 }
 
 impl Backend for QemuBackend {
@@ -825,6 +883,7 @@ impl Backend for QemuBackend {
         Self::check_socket_paths(bundle, &config)?;
         self.prepare(bundle)?;
         Self::clean_run_dir(bundle);
+        crate::process::reset_session_markers(bundle);
         // Dépôts de glisser-déposer oubliés (> 24 h).
         crate::transfer::cleanup_bundle(bundle);
 
@@ -967,61 +1026,16 @@ impl Backend for QemuBackend {
     }
 
     fn stop(&self, bundle: &VmBundle, graceful: bool) -> Result<(), BackendError> {
-        let Some(pid) = read_pid(&bundle.qemu_pid_file()).filter(|p| pid_alive(*p)) else {
-            Self::kill_relay(bundle);
-            Self::clean_run_dir(bundle);
-            return Err(BackendError::NotRunning);
-        };
-        // Rend d'abord les appareils USB au Mac (le pilote macOS est rattaché au retrait).
-        Self::release_usb(bundle);
-        let command = if graceful { "system_powerdown" } else { "quit" };
-        let qmp = UnixStream::connect(bundle.qmp_socket())
-            .map_err(|e| BackendError::io("connexion QMP", e))
-            .and_then(|s| {
-                s.set_read_timeout(Some(Duration::from_secs(5)))
-                    .map_err(|e| BackendError::io("délai QMP", e))?;
-                qmp_execute(s, command)
-            });
-        if let Err(e) = qmp {
-            if graceful {
-                return Err(e);
-            }
-            warn!(%e, "QMP indisponible, envoi de SIGTERM");
-            signal(pid, libc::SIGTERM);
+        if self.status(bundle) != VmState::Running {
+            return self.stop_inner(bundle, graceful);
         }
-
-        let timeout = if graceful {
-            GRACEFUL_STOP_TIMEOUT
-        } else {
-            FORCED_STOP_TIMEOUT
-        };
-        let start = Instant::now();
-        let gone = if graceful {
-            wait_gone_with_grace(pid, start, timeout)
-        } else {
-            wait_gone(pid, timeout)
-        };
-        if !gone {
-            if graceful {
-                return Err(BackendError::Timeout(stop_timeout_message(start.elapsed())));
-            }
-            warn!(pid, "QEMU ne répond pas, envoi de SIGKILL");
-            signal(pid, libc::SIGKILL);
-            wait_gone(pid, Duration::from_secs(5));
+        // Un arrêt demandé par l'hôte n'est jamais la fin d'une installation automatique.
+        crate::process::mark_stop_requested(bundle);
+        let r = self.stop_inner(bundle, graceful);
+        if r.is_err() && self.status(bundle) == VmState::Running {
+            crate::process::withdraw_stop_requested(bundle);
         }
-
-        // swtpm se termine seul (--terminate) ; on s'en assure.
-        if let Some(tpm) = read_pid(&bundle.swtpm_pid_file()) {
-            if !wait_gone(tpm, Duration::from_secs(3)) {
-                signal(tpm, libc::SIGTERM);
-                wait_gone(tpm, Duration::from_secs(3));
-            }
-        }
-        // Le relais s'arrête seul quand QEMU disparaît ; on s'en assure.
-        Self::kill_relay(bundle);
-        Self::clean_run_dir(bundle);
-        crate::transfer::cleanup_bundle(bundle);
-        Ok(())
+        r
     }
 
     fn status(&self, bundle: &VmBundle) -> VmState {
