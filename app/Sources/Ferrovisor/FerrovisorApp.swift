@@ -49,8 +49,12 @@ struct MachineCommands: Commands {
     @FocusedValue(\.vmName) private var vmName
     @Environment(\.openWindow) private var openWindow
 
+    /// VM de l'écran actif : valeur focalisée, sinon la fenêtre Écran clé (le clavier rendu au Mac
+    /// retire la valeur focalisée sans changer de fenêtre ; voir `MenuTarget`).
+    private var screenVM: String? { vmName ?? model.keyDisplayVM }
+
     /// VM visée par les commandes d'instantané : celle de l'écran actif, sinon la sélection.
-    private var targetVM: String? { vmName ?? model.selection }
+    private var targetVM: String? { screenVM ?? model.selection }
 
     private var canSnapshot: Bool {
         guard let n = targetVM, let vm = model.vms.first(where: { $0.name == n }) else { return false }
@@ -58,21 +62,21 @@ struct MachineCommands: Commands {
     }
 
     private var running: Bool {
-        vmName.flatMap { n in model.vms.first { $0.name == n } }?.state == .running
+        screenVM.flatMap { n in model.vms.first { $0.name == n } }?.state == .running
     }
 
     private var agentConnected: Bool {
-        vmName.flatMap { model.agents[$0] }?.isConnected ?? false
+        screenVM.flatMap { model.agents[$0] }?.isConnected ?? false
     }
 
     var body: some Commands {
         CommandMenu("Machine") {
             Button("Arrêter Windows") {
-                if let n = vmName { Task { await model.shutdownWindows(n) } }
+                if let n = model.menuTarget(focused: vmName) { Task { await model.shutdownWindows(n) } }
             }
             .disabled(!running)
             Button("Redémarrer Windows") {
-                if let n = vmName { model.rebootWindows(n) }
+                if let n = model.menuTarget(focused: vmName) { model.rebootWindows(n) }
             }
             .disabled(!running || !agentConnected)
             Divider()
@@ -160,7 +164,7 @@ struct UsbCommands: Commands {
     let model: AppModel
     @FocusedValue(\.vmName) private var vmName
 
-    private var target: String? { vmName ?? model.selection }
+    private var target: String? { vmName ?? model.keyDisplayVM ?? model.selection }
 
     var body: some Commands {
         CommandMenu("Périphériques") {
@@ -174,9 +178,13 @@ struct PresentationCommands: Commands {
     let model: AppModel
     @FocusedValue(\.vmName) private var vmName
 
-    /// VM visée : celle de l'écran actif ; en Cohérence la fenêtre Écran est cachée et ne porte plus
-    /// le focus, on retombe alors sur la VM en Cohérence, puis sur la sélection.
-    private var target: String? { vmName ?? model.coherence.activeVM ?? model.selection }
+    /// VM visée pour le titre du menu (voir `MenuTarget` : le clavier rendu au Mac retire la valeur
+    /// focalisée ; la fenêtre Écran clé, elle, reste connue du modèle).
+    private var target: String? {
+        MenuTarget.resolve(
+            focused: vmName, keyDisplay: model.keyDisplayVM, coherenceActive: model.coherence.activeVM,
+            selection: model.selection)
+    }
 
     private var reason: String? { model.coherence.unavailableReason(for: target) }
 
@@ -188,11 +196,13 @@ struct PresentationCommands: Commands {
                 Button("Quitter la Cohérence") { model.coherence.exit(nil) }
                     .keyboardShortcut("c", modifiers: [.control, .command])
             } else {
+                // Jamais désactivé : un élément grisé sur une valeur périmée ne laissait aucune
+                // trace ; le clic dit maintenant toujours pourquoi la Cohérence est impossible
+                // (alerte dans la fenêtre Écran). La VM est recalculée au moment du clic.
                 Button(reason.map { "Cohérence (indisponible : \($0))" } ?? "Cohérence") {
-                    if let n = target { model.coherence.enter(n) }
+                    model.coherence.enterFromMenu(model.menuTarget(focused: vmName))
                 }
                 .keyboardShortcut("c", modifiers: [.control, .command])
-                .disabled(reason != nil)
             }
         }
     }

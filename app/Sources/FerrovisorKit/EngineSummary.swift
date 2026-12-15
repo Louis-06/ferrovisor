@@ -24,4 +24,84 @@ public enum EngineSummary {
         let state = secureBootEffective ?? (secureBootConfigured && ferrovisor)
         return fw + " · Secure Boot " + (state ? "actif" : "inactif")
     }
+
+    // MARK: Choix du moteur à la création (phase 11)
+
+    /// Libellé des choix de l'assistant de création.
+    public static func choiceTitle(_ choice: EngineChoice) -> String {
+        switch choice {
+        case .auto: "Automatique (recommandé)"
+        case .native: "Natif (fv-vmm)"
+        case .qemu: "QEMU"
+        }
+    }
+
+    /// Ligne affichée sous le sélecteur : moteur retenu et, s'il y a lieu, pourquoi.
+    public static func newVMLine(_ plan: EnginePlan) -> String {
+        if let refusal = plan.refusal { return refusal }
+        if let note = plan.note { return note }
+        if plan.explicit { return "Moteur choisi : " + engine(native: plan.native) + "." }
+        return plan.native
+            ? "Moteur retenu : natif (fv-vmm), le moteur par défaut des nouvelles VM."
+            : "Moteur retenu : QEMU."
+    }
+
+    // MARK: Conversion de moteur (phase 11)
+
+    /// Titre du bouton de conversion : vers l'autre moteur que celui de la VM.
+    public static func convertButtonTitle(native: Bool) -> String {
+        native ? "Convertir vers QEMU…" : "Convertir vers le moteur natif…"
+    }
+
+    /// Texte de confirmation de la conversion (ce qui est identique, ce qui change, l'ancien disque).
+    public static func convertMessage(vm: String, plan: ConvertPlanInfo) -> String {
+        let target = plan.toNative ? "natif (fv-vmm)" : "QEMU"
+        var lines = [
+            "« \(vm) » sera convertie vers le moteur \(target). Le disque est réécrit "
+                + "(\(plan.toNative ? "qcow2 vers brut" : "brut vers qcow2")) : l'opération relit tout "
+                + "le disque (plusieurs minutes) et occupe environ \(byteString(plan.sourceBytes)) de plus."
+        ]
+        lines.append(
+            "L'ancien disque est conservé jusqu'à ce que vous validiez la conversion, "
+                + "ou pour l'annuler (« Annuler la conversion »).")
+        if !plan.unchanged.isEmpty {
+            lines.append("Identique : " + plan.unchanged.joined(separator: " ; "))
+        }
+        if !plan.changed.isEmpty {
+            lines.append("Change : " + plan.changed.joined(separator: " ; "))
+        }
+        if !plan.warnings.isEmpty {
+            lines.append("À noter : " + plan.warnings.joined(separator: " ; "))
+        }
+        return lines.joined(separator: "\n\n")
+    }
+
+    /// Raisons pour lesquelles la conversion est refusée.
+    public static func convertRefusal(_ plan: ConvertPlanInfo) -> String {
+        "Conversion impossible :\n" + plan.blockers.map { "• " + $0 }.joined(separator: "\n")
+    }
+
+    /// Ligne « Conversion » de la fiche quand l'ancien disque est conservé.
+    public static func backupLine(_ b: ConversionBackupInfo) -> String {
+        let from = b.fromNative ? "natif" : "QEMU"
+        if !b.complete {
+            return "Conversion interrompue (ancien moteur : \(from)) : « Annuler la conversion » remet l'état d'avant."
+        }
+        return "Ancien disque (\(from)) conservé : \(byteString(b.oldDiskBytes)). Validez la conversion pour le supprimer."
+    }
+
+    /// Confirmation de l'annulation : ce qui est perdu.
+    public static let revertMessage =
+        "La VM reviendra à son ancien moteur, avec son ancien disque, sa configuration, ses variables UEFI et son TPM "
+        + "d'avant la conversion. Tout ce qui a été fait dans Windows depuis la conversion sera perdu."
+
+    /// Confirmation de la validation : l'ancien disque disparaît.
+    public static func discardMessage(_ b: ConversionBackupInfo) -> String {
+        "L'ancien disque (\(byteString(b.oldDiskBytes))) sera supprimé : le retour arrière ne sera plus possible."
+    }
+
+    static func byteString(_ bytes: UInt64) -> String {
+        let gib = Double(bytes) / 1_073_741_824
+        return gib >= 1 ? String(format: "%.1f Gio", gib) : String(format: "%.0f Mio", Double(bytes) / 1_048_576)
+    }
 }

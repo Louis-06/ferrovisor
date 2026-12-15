@@ -1,3 +1,4 @@
+import AppKit
 import FerrovisorKit
 import Observation
 import SwiftUI
@@ -225,6 +226,17 @@ struct DisplayWindow: View {
             }
         }
         .focusedSceneValue(\.vmName, name)
+        // Suivi de la fenêtre clé pour les menus (la valeur focalisée disparaît quand le clavier est
+        // rendu au Mac) et alerte d'erreur posée sur cette fenêtre quand c'est elle qui est devant.
+        .background(DisplayKeyObserver(name: name, model: model))
+        .alert(
+            "Erreur",
+            isPresented: Binding(
+                get: { model.shouldShowError(inDisplay: name) },
+                set: { if !$0 { model.errorMessage = nil } }),
+            actions: { Button("OK", role: .cancel) {} },
+            message: { Text(model.errorMessage ?? "") }
+        )
         .task {
             let service = model.service
             await dm.run {
@@ -271,5 +283,60 @@ struct DisplayWindow: View {
         }
         .foregroundStyle(.white.opacity(0.9))
         .padding(24)
+    }
+}
+
+/// Signale au modèle quand la fenêtre Écran de `name` devient ou cesse d'être la fenêtre clé.
+struct DisplayKeyObserver: NSViewRepresentable {
+    let name: String
+    let model: AppModel
+
+    func makeNSView(context: Context) -> NSView {
+        let view = KeyObserverView()
+        view.name = name
+        view.model = model
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    @MainActor
+    final class KeyObserverView: NSView {
+        var name = ""
+        weak var model: AppModel?
+        private var tokens: [NSObjectProtocol] = []
+        private var registered: Int?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            detach()
+            guard let window, let model else { return }
+            let id = ObjectIdentifier(window).hashValue
+            registered = id
+            model.displayWindowAppeared(id, vm: name, isKey: window.isKeyWindow)
+            let center = NotificationCenter.default
+            tokens.append(
+                center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) {
+                    [weak model] _ in
+                    MainActor.assumeIsolated { model?.displayWindowBecameKey(id) }
+                })
+            tokens.append(
+                center.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) {
+                    [weak model] _ in
+                    MainActor.assumeIsolated { model?.displayWindowResignedKey(id) }
+                })
+            tokens.append(
+                center.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) {
+                    [weak model] _ in
+                    MainActor.assumeIsolated { model?.displayWindowClosed(id) }
+                })
+        }
+
+        private func detach() {
+            for t in tokens { NotificationCenter.default.removeObserver(t) }
+            tokens = []
+            if let id = registered { model?.displayWindowClosed(id) }
+            registered = nil
+        }
     }
 }

@@ -70,7 +70,7 @@ impl From<RestoreOutcome> for RestoreResult {
 }
 
 /// Adapte l'écouteur Swift (optionnel) au rappel de progression du cœur.
-fn bridge(listener: Option<Arc<dyn ProgressListener>>) -> impl Fn(Progress) + Sync {
+pub(crate) fn bridge(listener: Option<Arc<dyn ProgressListener>>) -> impl Fn(Progress) + Sync {
     move |p: Progress| {
         if let Some(l) = &listener {
             l.on_progress(p.phase, p.fraction);

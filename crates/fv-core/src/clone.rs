@@ -65,7 +65,13 @@ impl Manager {
                 .map_err(|e| io_err(format!("clonage de {}", src.root().display()), e))?;
             let b = VmBundle::at(&partial);
             progress(Progress::new("Nouvelle identité du clone", None));
-            for d in [b.run_dir(), b.logs_dir(), b.shares_dir()] {
+            // La sauvegarde d'une conversion de moteur appartient à la VM d'origine.
+            for d in [
+                b.run_dir(),
+                b.logs_dir(),
+                b.shares_dir(),
+                b.conversion_backup_dir(),
+            ] {
                 remove_any(&d).map_err(|e| io_err(format!("nettoyage de {}", d.display()), e))?;
             }
             for d in [b.run_dir(), b.logs_dir()] {

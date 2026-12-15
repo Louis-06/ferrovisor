@@ -24,6 +24,13 @@ final class AppModel {
     /// État de la fenêtre « Instantanés » et de la feuille « Cloner… ».
     let snapshotUI = SnapshotUI()
     let cloneUI = CloneUI()
+    /// Feuille « Convertir le moteur… » (phase 11).
+    let convertUI = ConvertUI()
+    /// Sauvegarde laissée par une conversion de moteur, par VM (nil : aucune).
+    var conversionBackups: [String: ConversionBackupInfo?] = [:]
+    /// VM de la fenêtre Écran clé (observable : les menus se mettent à jour) ; voir `MenuTarget`.
+    private(set) var keyDisplayVM: String?
+    @ObservationIgnored private var displayTracker = DisplayKeyTracker()
     /// Avancement (0 à 1) de l'opération en cours, par VM ; absent = indéterminé.
     var progress: [String: Double] = [:]
 
@@ -55,6 +62,44 @@ final class AppModel {
         limits = service.hostLimits()
         coherence.model = self
         usb.start(model: self)
+    }
+
+    // MARK: Fenêtre Écran clé (cible des menus)
+
+    func displayWindowAppeared(_ window: Int, vm: String, isKey: Bool) {
+        displayTracker.register(window: window, vm: vm, isKey: isKey)
+        keyDisplayVM = displayTracker.keyVM
+    }
+
+    func displayWindowBecameKey(_ window: Int) {
+        displayTracker.becameKey(window: window)
+        keyDisplayVM = displayTracker.keyVM
+    }
+
+    func displayWindowResignedKey(_ window: Int) {
+        displayTracker.resignedKey(window: window)
+        keyDisplayVM = displayTracker.keyVM
+    }
+
+    func displayWindowClosed(_ window: Int) {
+        displayTracker.unregister(window: window)
+        keyDisplayVM = displayTracker.keyVM
+    }
+
+    /// VM visée par un menu, calculée au moment du clic : valeur focalisée de SwiftUI si elle est
+    /// là, sinon la fenêtre clé du moment (lue directement dans AppKit, jamais périmée), sinon la
+    /// VM suivie, la Cohérence en cours, la sélection.
+    func menuTarget(focused: String?) -> String? {
+        let live = displayTracker.vm(forWindow: NSApp.keyWindow.map { ObjectIdentifier($0).hashValue })
+        return MenuTarget.resolve(
+            focused: focused, keyDisplay: live ?? keyDisplayVM, coherenceActive: coherence.activeVM,
+            selection: selection)
+    }
+
+    /// Une erreur doit s'afficher dans la fenêtre que l'utilisateur regarde : la fenêtre Écran clé
+    /// quand il y en a une (sinon l'alerte, posée sur la liste, restait invisible derrière).
+    func shouldShowError(inDisplay vm: String?) -> Bool {
+        errorMessage != nil && keyDisplayVM == vm
     }
 
     func openNewVM() {
@@ -388,6 +433,8 @@ final class NewVMDraft {
     var cpus = 4
     var memoryGiB = 6.0
     var diskGiB = 64
+    /// Moteur : automatique par défaut (natif, sauf option que seul QEMU gère).
+    var engine: EngineChoice = .auto
     var importing = false
     var creating = false
     var error: String?
@@ -398,6 +445,7 @@ final class NewVMDraft {
         cpus = min(4, Int(limits.cpus))
         memoryGiB = min(6, Double(max(1, limits.maxVmMemoryMib / 1024)))
         diskGiB = 64
+        engine = .auto
         importing = false
         creating = false
         error = nil

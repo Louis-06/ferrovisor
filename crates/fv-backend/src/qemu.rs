@@ -338,6 +338,22 @@ pub fn build_qemu_args_with_share(
     a
 }
 
+/// Ce qui manque sur cette machine pour démarrer la VM sous QEMU (vide : tout est là).
+pub fn missing_for_qemu(config: &VmConfig) -> Vec<String> {
+    let tools = crate::tools::Tools::discover();
+    let fw = tools.ferrovisor_firmware.is_some();
+    let mut v = Vec::new();
+    match tools.resolve() {
+        Ok(_) => {}
+        Err(BackendError::MissingTools(m)) => v.push(m),
+        Err(e) => v.push(e.to_string()),
+    }
+    if (config.firmware.ferrovisor || config.firmware.secure_boot) && !fw {
+        v.push("firmware Ferrovisor (scripts/build-firmware.sh)".to_string());
+    }
+    v
+}
+
 /// Taille de la fenêtre mémoire des blobs 3D (`hostmem`, BAR de `virtio-gpu-gl`) pour une VM de
 /// `memory_mib` Mio : toujours 4 Gio. 1 Gio et 2 Gio ne suffisent pas : l'écran de connexion à
 /// 3840x2400 et DWM épuisent la fenêtre (RESOURCE_CREATE_BLOB refusé, erreur 0x1200, écran

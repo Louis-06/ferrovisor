@@ -116,6 +116,10 @@ impl FakeBackend {
         v.sort();
         v
     }
+    /// Ajoute un instantané interne « qcow2 » du disque.
+    pub fn create_tag(&self, b: &VmBundle, tag: &str) {
+        self.add_snap(b, tag, 0);
+    }
     pub fn forget_disk_tags(&self, b: &VmBundle) {
         let _ = fs::remove_dir_all(Self::snap_dir(b));
     }
@@ -405,6 +409,9 @@ pub(crate) fn req(name: &str) -> CreateRequest {
         cpus: Some(2),
         memory_mib: Some(512),
         disk_gib: Some(1),
+        // Les tests existants portent sur le moteur QEMU (disque qcow2) : le défaut des nouvelles
+        // VM (natif) est testé à part dans `lib.rs` (`tests::moteur_*`).
+        backend: Some(fv_config::BackendKind::Qemu),
         ..Default::default()
     }
 }

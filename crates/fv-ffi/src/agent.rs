@@ -719,6 +719,7 @@ mod tests {
             memory_mib: 512,
             disk_gib: 1,
             secure_boot: false,
+            engine: crate::EngineChoice::Qemu,
         })
         .unwrap();
         let sock = dir.path().join("VMs/a.fvm/run/agent.sock");

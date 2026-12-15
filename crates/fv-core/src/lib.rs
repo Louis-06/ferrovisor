@@ -2,6 +2,7 @@
 
 pub mod agent;
 mod clone;
+mod convert;
 mod fsutil;
 mod secureboot;
 mod snapshot;
@@ -10,6 +11,10 @@ mod testutil;
 mod usb;
 
 pub use clone::CloneOptions;
+pub use convert::{
+    native_blockers_for_config, shared_hardware_summary, ConversionBackup, ConversionOutcome,
+    ConvertEnv, ConvertOptions, ConvertPlan,
+};
 pub use fv_backend::usb as usb_types;
 pub use fv_backend::{Progress, ProgressFn};
 pub use secureboot::{SbEnv, SecureBootChoice, SecureBootReport};
@@ -59,6 +64,13 @@ pub enum CoreError {
          de l'app), sinon l'affichage échouera (erreur 43)"
     )]
     GpuDriverInstalled(String),
+    /// Choix du moteur impossible : option que le moteur demandé ne gère pas.
+    #[error("{0}")]
+    BackendChoice(String),
+    /// Conversion de moteur refusée ou échouée (la VM n'a pas été modifiée, ou a été remise
+    /// dans son état d'origine : le message le dit).
+    #[error("{0}")]
+    Convert(String),
     /// Secure Boot : firmware, clés ou certificats Microsoft indisponibles ou invalides.
     #[error("Secure Boot : {0}")]
     SecureBoot(String),
@@ -112,8 +124,101 @@ pub struct CreateRequest {
     pub disk_gib: Option<u64>,
     /// Firmware et Secure Boot de la nouvelle VM (défaut : firmware de Homebrew, sans Secure Boot).
     pub secure_boot: SecureBootChoice,
-    /// Moteur d'exécution (défaut QEMU ; `native` : VMM maison, phase 10).
-    pub backend: fv_config::BackendKind,
+    /// Moteur d'exécution : `None` (défaut) = automatique, voir [`plan_backend`] (natif, sauf
+    /// option que seul QEMU gère) ; `Some(..)` : choix explicite de l'utilisateur.
+    pub backend: Option<fv_config::BackendKind>,
+    /// N'attache aucun disque à une VM native (VM jetable de `fvctl native-smoke`, qui démarre le
+    /// firmware « shell » : il ne sait pas démarrer avec un disque). Sans effet sous QEMU.
+    pub no_disk: bool,
+}
+
+/// Moteur retenu pour une nouvelle VM et, s'il s'agit de QEMU alors que le natif est le défaut,
+/// les raisons (une phrase chacune, en français).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BackendPlan {
+    pub kind: fv_config::BackendKind,
+    /// Choisi par l'utilisateur (`--backend`, assistant) et non par la règle automatique.
+    pub explicit: bool,
+    /// Pourquoi QEMU alors que le natif est le défaut (vide : natif, ou QEMU demandé).
+    pub reasons: Vec<String>,
+}
+
+impl BackendPlan {
+    /// Message à montrer à l'utilisateur quand le moteur n'est pas celui par défaut à cause de ses
+    /// options (`None` : rien à dire).
+    pub fn note(&self) -> Option<String> {
+        if self.reasons.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "Moteur QEMU choisi automatiquement (le moteur natif est le défaut des nouvelles VM) : {}.",
+            self.reasons.join(" ; ")
+        ))
+    }
+}
+
+/// Options de création que le moteur natif ne gère pas (et que QEMU gère). Vérifié dans le code :
+/// - **image ISO** : l'installation de Windows demande le média `autounattend` (contournement
+///   Secure Boot et compte réseau), que seul `QemuBackend::prepare` génère et attache, et le média
+///   des pilotes (virtio-win : agent, affichage) que le moteur natif n'attache pas
+///   (`NativeBackend::tools_media_attached` renvoie toujours faux). Installation complète sous
+///   le natif : jalon 10m de `docs/phase-10.md`, non validée faute d'ISO ;
+/// - **Secure Boot exigé** (`--secure-boot on`) : l'enrôlement des clés dans `efi-vars.fd` n'est
+///   prévu et testé que pour les VM QEMU (`prepare_new_vm_secure_boot` n'est pas appelé pour le
+///   natif). `auto` n'est pas un blocage : sous le natif il donne « sans Secure Boot ».
+///
+/// Hors création (donc traitées par la conversion, pas ici) : USB (règles, redirection),
+/// fenêtre QEMU, média des outils, instantanés internes qcow2.
+pub fn native_blockers(req: &CreateRequest) -> Vec<String> {
+    let mut v = Vec::new();
+    if req.iso.is_some() {
+        v.push(
+            "une image ISO d'installation est fournie : l'installation de Windows (média \
+             autounattend, pilotes virtio) n'est prise en charge que par QEMU"
+                .to_string(),
+        );
+    }
+    if req.secure_boot == SecureBootChoice::On {
+        v.push(
+            "Secure Boot est exigé : l'enrôlement des clés n'est validé que sous QEMU".to_string(),
+        );
+    }
+    v
+}
+
+/// Moteur d'une nouvelle VM : choix explicite respecté ; sinon natif, sauf si une option demandée
+/// n'existe que sous QEMU (QEMU est alors choisi, avec la raison). Un choix explicite du natif
+/// avec une telle option est **refusé** (pas de repli silencieux contre la volonté de l'utilisateur).
+pub fn plan_backend(req: &CreateRequest) -> Result<BackendPlan, CoreError> {
+    use fv_config::BackendKind::{Native, Qemu};
+    let blockers = native_blockers(req);
+    match req.backend {
+        Some(Qemu) => Ok(BackendPlan {
+            kind: Qemu,
+            explicit: true,
+            reasons: Vec::new(),
+        }),
+        Some(Native) if !blockers.is_empty() => Err(CoreError::BackendChoice(format!(
+            "le moteur natif ne gère pas cette combinaison : {}. Choisissez QEMU (--backend qemu) \
+             ou retirez l'option.",
+            blockers.join(" ; ")
+        ))),
+        Some(Native) => Ok(BackendPlan {
+            kind: Native,
+            explicit: true,
+            reasons: Vec::new(),
+        }),
+        None if blockers.is_empty() => Ok(BackendPlan {
+            kind: fv_config::BackendKind::NEW_VM_DEFAULT,
+            explicit: false,
+            reasons: Vec::new(),
+        }),
+        None => Ok(BackendPlan {
+            kind: Qemu,
+            explicit: false,
+            reasons: blockers,
+        }),
+    }
 }
 
 /// Une VM, sa configuration, son emplacement et son état.
@@ -146,6 +251,18 @@ pub struct ShareState {
     pub running: bool,
 }
 
+/// Crée un disque brut creux de `gib` Gio (échoue s'il existe : ne jamais écraser un disque).
+fn create_sparse_raw_disk(path: &Path, gib: u64) -> Result<(), CoreError> {
+    let io = |context: String, source| CoreError::Io { context, source };
+    let f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| io(format!("création du disque {}", path.display()), e))?;
+    f.set_len(gib * 1024 * 1024 * 1024)
+        .map_err(|e| io(format!("dimensionnement du disque {}", path.display()), e))
+}
+
 /// Samba est-il installé (smbd et pdbedit de Homebrew) ?
 pub fn share_tools_present() -> bool {
     fv_backend::sharing::SambaTools::locate().is_some()
@@ -157,6 +274,7 @@ pub struct Manager {
     backend: Box<dyn Backend>,
     host: HostInfo,
     sb: SbEnv,
+    convert_env: ConvertEnv,
 }
 
 impl Manager {
@@ -172,6 +290,7 @@ impl Manager {
             backend,
             host: HostInfo::detect(),
             sb: SbEnv::default(),
+            convert_env: ConvertEnv::default(),
         }
     }
 
@@ -239,6 +358,8 @@ impl Manager {
 
     /// Crée une VM (bundle, configuration, disque, variables UEFI).
     pub fn create(&self, req: CreateRequest) -> Result<VmInfo, CoreError> {
+        // Moteur choisi avant tout effet de bord (refus d'une combinaison impossible).
+        let plan = plan_backend(&req)?;
         let mut config = VmConfig::new(&req.name);
         if let Some(c) = req.cpus {
             config.cpus = c;
@@ -275,10 +396,11 @@ impl Manager {
             context: format!("création de {}", self.root.display()),
             source: e,
         })?;
-        config.backend = req.backend;
-        // Secure Boot : décidé et préparé AVANT de créer le bundle (réseau, clés). Le VMM natif
-        // (jalon 10a) n'a ni TPM ni Secure Boot : le firmware vient de son propre dossier.
-        let prepared = if req.backend == fv_config::BackendKind::Native {
+        config.backend = plan.kind;
+        // Secure Boot : décidé et préparé AVANT de créer le bundle (réseau, clés). Le moteur natif
+        // démarre toujours le firmware Ferrovisor sans clés enrôlées (`secure-boot on` y est refusé
+        // par `plan_backend`) : rien à préparer.
+        let prepared = if plan.kind == fv_config::BackendKind::Native {
             None
         } else {
             self.prepare_new_vm_secure_boot(req.secure_boot)?
@@ -295,6 +417,12 @@ impl Manager {
                 self.write_initial_vars(&bundle, p)?;
             }
             self.backend.prepare(&bundle)?;
+            // Le moteur natif lit un disque brut (`disk.raw`, jamais du qcow2) : fichier creux de
+            // la taille demandée (APFS : aucune place consommée avant l'usage). QEMU crée son
+            // qcow2 dans `prepare`.
+            if plan.kind == fv_config::BackendKind::Native && !req.no_disk {
+                create_sparse_raw_disk(&bundle.raw_disk_path(), config.disk_gib)?;
+            }
             Ok(())
         })();
         if let Err(e) = result {
@@ -759,6 +887,72 @@ mod tests {
             disk_gib: Some(1),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn moteur_des_nouvelles_vm_natif_par_defaut_avec_disque_brut() {
+        let d = tempfile::tempdir().unwrap();
+        let m = manager(d.path());
+        let info = m.create(req("neuve")).unwrap();
+        assert_eq!(info.config.backend, fv_config::BackendKind::Native);
+        let b = VmBundle::at(&info.path);
+        // Disque brut creux de la taille demandée (jamais de qcow2 pour le natif).
+        let disk = fs::metadata(b.raw_disk_path()).unwrap();
+        assert_eq!(disk.len(), 1024 * 1024 * 1024);
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert!(disk.blocks() * 512 < 1024 * 1024, "fichier creux");
+        }
+        // Sans Secure Boot enrôlé : le natif démarre le firmware Ferrovisor tel quel.
+        assert!(!info.config.firmware.secure_boot);
+        // `secure-boot auto` (valeur par défaut de la CLI et de l'app) ne force pas QEMU.
+        let mut r = req("auto-sb");
+        r.secure_boot = SecureBootChoice::Auto;
+        assert_eq!(
+            m.create(r).unwrap().config.backend,
+            fv_config::BackendKind::Native
+        );
+    }
+
+    #[test]
+    fn moteur_option_que_seul_qemu_gere() {
+        let d = tempfile::tempdir().unwrap();
+        let m = manager(d.path());
+        let iso = d.path().join("w.iso");
+        fs::write(&iso, b"iso").unwrap();
+        // Automatique : QEMU, avec la raison.
+        let mut r = req("avec-iso");
+        r.iso = Some(iso.clone());
+        let plan = plan_backend(&r).unwrap();
+        assert_eq!(plan.kind, fv_config::BackendKind::Qemu);
+        assert!(!plan.explicit);
+        assert!(plan.note().unwrap().contains("ISO"), "{plan:?}");
+        let info = m.create(r).unwrap();
+        assert_eq!(info.config.backend, fv_config::BackendKind::Qemu);
+        assert!(!VmBundle::at(&info.path).raw_disk_path().exists());
+        // Secure Boot exigé : QEMU aussi.
+        let mut r = req("sb");
+        r.secure_boot = SecureBootChoice::On;
+        assert_eq!(plan_backend(&r).unwrap().kind, fv_config::BackendKind::Qemu);
+        // Choix explicite du natif avec une telle option : refusé, rien n'est créé.
+        let mut r = req("refus");
+        r.iso = Some(iso.clone());
+        r.backend = Some(fv_config::BackendKind::Native);
+        let e = m.create(r).unwrap_err();
+        assert!(matches!(e, CoreError::BackendChoice(_)), "{e}");
+        assert!(e.to_string().contains("--backend qemu"), "{e}");
+        assert!(matches!(m.get("refus"), Err(CoreError::NotFound(_))));
+        // Choix explicite de QEMU : respecté, même sans option particulière.
+        let mut r = req("q");
+        r.backend = Some(fv_config::BackendKind::Qemu);
+        let p = plan_backend(&r).unwrap();
+        assert!(p.explicit && p.reasons.is_empty() && p.note().is_none());
+        // Sans disque (VM jetable du test d'amorçage) : pas de disque brut.
+        let mut r = req("smoke");
+        r.no_disk = true;
+        let info = m.create(r).unwrap();
+        assert_eq!(info.config.backend, fv_config::BackendKind::Native);
+        assert!(!VmBundle::at(&info.path).raw_disk_path().exists());
     }
 
     #[test]

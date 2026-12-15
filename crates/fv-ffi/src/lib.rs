@@ -11,10 +11,14 @@ use fv_config::{
 use fv_core::{CoreError, CreateRequest, Manager, VmInfo as CoreInfo};
 
 mod agent;
+mod convert;
 mod display;
 mod snapshot;
 mod usb;
 pub use agent::{AgentInfo, AgentListener, AgentSession, DropTicket, FileEntry};
+pub use convert::{
+    ConversionBackupInfo, ConversionInfo, ConvertPlanInfo, EngineChoice, EnginePlan,
+};
 pub use display::{clamp_display_size, DisplaySession, DisplaySize, FrameSize, GuestLayoutKind};
 pub use snapshot::{ProgressListener, RestoreResult, SnapshotInfo};
 pub use usb::{UsbDeviceInfo, UsbHelperInfo, UsbHelperKind, UsbStatusInfo, UsbVerdict};
@@ -146,6 +150,8 @@ pub struct VmInfo {
     /// Moteur natif (`fv-vmm`, Hypervisor.framework) au lieu de QEMU. Le moteur natif ne démarre
     /// que le firmware Ferrovisor.
     pub engine_native: bool,
+    /// Une conversion de moteur a laissé l'ancien disque en sauvegarde (à valider ou annuler).
+    pub has_conversion_backup: bool,
     /// La VM utilise le firmware Ferrovisor (Secure Boot compilé) au lieu de celui de Homebrew.
     pub firmware_ferrovisor: bool,
     /// Secure Boot demandé pour cette VM (clés enrôlées dans ses variables UEFI).
@@ -171,6 +177,7 @@ pub struct ShareChange {
 
 impl From<CoreInfo> for VmInfo {
     fn from(v: CoreInfo) -> Self {
+        let has_conversion_backup = v.path.join("conversion-backup").is_dir();
         let c = v.config;
         Self {
             name: c.name,
@@ -191,6 +198,7 @@ impl From<CoreInfo> for VmInfo {
             display_retina: c.display.retina,
             display_gpu3d: c.display.gpu == fv_core::GpuMode::Virgl,
             engine_native: c.backend == fv_config::BackendKind::Native,
+            has_conversion_backup,
             firmware_ferrovisor: c.firmware.ferrovisor,
             secure_boot: c.firmware.secure_boot,
             gpu_driver_installed: c.display.gpu_driver_installed,
@@ -216,6 +224,8 @@ pub struct CreateVmRequest {
     /// Active Secure Boot si le firmware Ferrovisor est construit (sinon : comme avant, sans
     /// Secure Boot). Les clés sont créées et enrôlées automatiquement.
     pub secure_boot: bool,
+    /// Moteur : automatique (natif sauf option que seul QEMU gère), natif ou QEMU.
+    pub engine: EngineChoice,
 }
 
 /// État Secure Boot d'une VM, pour la fiche VM de l'app.
@@ -245,7 +255,8 @@ impl From<CreateVmRequest> for CreateRequest {
             } else {
                 fv_core::SecureBootChoice::Off
             },
-            backend: fv_config::BackendKind::Qemu,
+            backend: r.engine.into(),
+            no_disk: false,
         }
     }
 }
@@ -307,6 +318,8 @@ impl From<CoreError> for FvError {
             CoreError::Running(_)
             | CoreError::GpuDriverInstalled(_)
             | CoreError::SecureBoot(_)
+            | CoreError::BackendChoice(_)
+            | CoreError::Convert(_)
             | CoreError::Usb(_) => Self::Backend { message },
             CoreError::SnapshotNotFound(_) | CoreError::Snapshot(_) => Self::Backend { message },
             CoreError::SnapshotExists(_) | CoreError::InvalidSnapshotName(_) => {
@@ -582,6 +595,7 @@ mod tests {
             memory_mib: 512,
             disk_gib: 1,
             secure_boot: false,
+            engine: crate::EngineChoice::Qemu,
         })
         .unwrap();
         let v = &m.list_vms().unwrap()[0];
@@ -612,6 +626,7 @@ mod tests {
             memory_mib: 512,
             disk_gib: 1,
             secure_boot: false,
+            engine: crate::EngineChoice::Qemu,
         })
         .unwrap();
         let v = &m.list_vms().unwrap()[0];
@@ -675,6 +690,7 @@ mod tests {
             memory_mib: 2048,
             disk_gib: 64,
             secure_boot: true,
+            engine: EngineChoice::Auto,
         }
         .into();
         assert_eq!(r.secure_boot, fv_core::SecureBootChoice::Auto);
@@ -697,6 +713,7 @@ mod tests {
                 memory_mib: 512,
                 disk_gib: 1,
                 secure_boot: false,
+                engine: EngineChoice::Qemu,
             })
             .unwrap();
         assert_eq!(info.state, VmState::Stopped);
@@ -709,7 +726,8 @@ mod tests {
                 cpus: 1,
                 memory_mib: 512,
                 disk_gib: 1,
-                secure_boot: false
+                secure_boot: false,
+                engine: EngineChoice::Qemu,
             }),
             Err(FvError::AlreadyExists { .. })
         ));
@@ -741,6 +759,7 @@ mod tests {
             memory_mib: 512,
             disk_gib: 1,
             secure_boot: false,
+            engine: crate::EngineChoice::Qemu,
         })
         .unwrap();
         assert!(m.list_snapshots("s".into()).unwrap().is_empty());

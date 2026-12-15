@@ -22,8 +22,8 @@ pub use auto::AutoBackend;
 pub use error::BackendError;
 pub use native::NativeBackend;
 pub use qemu::{
-    build_qemu_args, build_qemu_args_with_share, build_relay_args, build_swtpm_args, relay_binary,
-    shell_quote, QemuBackend,
+    build_qemu_args, build_qemu_args_with_share, build_relay_args, build_swtpm_args,
+    missing_for_qemu, relay_binary, shell_quote, QemuBackend,
 };
 pub use qmp::{qmp_execute, qmp_execute_with, QmpClient};
 pub use tools::{doctor, DoctorCheck, ResolvedTools, Tools};

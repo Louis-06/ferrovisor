@@ -46,6 +46,14 @@ struct NewVMSheet: View {
                     ForEach([64, 128, 256], id: \.self) { Text("\($0) Gio").tag($0) }
                 }
                 .pickerStyle(.segmented)
+
+                Picker("Moteur", selection: $draft.engine) {
+                    ForEach([EngineChoice.auto, .native, .qemu], id: \.self) {
+                        Text(EngineSummary.choiceTitle($0)).tag($0)
+                    }
+                }
+                Text(EngineSummary.newVMLine(model.service.planNewVMEngine(makeRequest(draft))))
+                    .font(.caption).foregroundStyle(.secondary)
             }
             .formStyle(.grouped)
 
@@ -71,18 +79,25 @@ struct NewVMSheet: View {
         }
     }
 
-    private func create() {
-        let draft = model.draft
-        draft.creating = true
-        draft.error = nil
-        let request = CreateVmRequest(
+    private func makeRequest(_ draft: NewVMDraft) -> CreateVmRequest {
+        CreateVmRequest(
             name: draft.name,
             isoPath: draft.isoURL?.path,
             cpus: UInt32(draft.cpus),
             memoryMib: UInt64(draft.memoryGiB) * 1024,
             diskGib: UInt64(draft.diskGiB),
-            secureBoot: true
+            // Secure Boot « si possible » : actif sous QEMU quand le firmware Ferrovisor est
+            // construit ; le moteur natif démarre sans clés enrôlées (voir docs/phase-11.md).
+            secureBoot: true,
+            engine: draft.engine
         )
+    }
+
+    private func create() {
+        let draft = model.draft
+        draft.creating = true
+        draft.error = nil
+        let request = makeRequest(draft)
         Task {
             do {
                 try await model.create(request)

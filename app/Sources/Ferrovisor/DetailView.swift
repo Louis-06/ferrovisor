@@ -7,8 +7,12 @@ struct DetailView: View {
     let vm: VmInfo
     @State private var confirmingDriverInstall = false
     @State private var confirmingGpuDisable = false
+    @State private var confirmingRevert = false
+    @State private var confirmingDiscard = false
 
     private var busyLabel: String? { model.pending[vm.name] }
+    /// Ancien disque conservé par une conversion de moteur, s'il y en a un.
+    private var backup: ConversionBackupInfo? { model.conversionBackups[vm.name] ?? nil }
     private var isStopped: Bool { vm.state == .stopped }
     private var isRunning: Bool { vm.state == .running }
     private var hasAppDisplay: Bool { vm.displayFrontend == .app }
@@ -70,6 +74,7 @@ struct DetailView: View {
             row("Mémoire", "\(vm.memoryMib / 1024) Gio (\(vm.memoryMib) Mio)")
             row("Disque", "\(vm.diskGib) Gio")
             row("Moteur", EngineSummary.engine(native: vm.engineNative))
+            if let b = backup { row("Conversion", EngineSummary.backupLine(b)) }
             row("Écran", EngineSummary.display(appWindow: hasAppDisplay, native: vm.engineNative))
             row(
                 "Clavier",
@@ -236,6 +241,64 @@ struct DetailView: View {
         }
     }
 
+    /// Section « Moteur » : conversion explicite QEMU ↔ natif, validation ou annulation.
+    private func engineSection(idle: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Moteur").font(.headline)
+            Text(
+                "Une VM ne change jamais de moteur toute seule. La conversion réécrit le disque (VM arrêtée) "
+                    + "et garde l'ancien jusqu'à votre validation."
+            )
+            .font(.callout).foregroundStyle(.secondary)
+            HStack(spacing: 12) {
+                Button {
+                    Task { await model.startConvert(vm.name) }
+                } label: {
+                    Label(EngineSummary.convertButtonTitle(native: vm.engineNative), systemImage: "arrow.left.arrow.right")
+                }
+                .help("VM arrêtée ; l'ancien disque est conservé jusqu'à validation")
+                .disabled(!idle || !isStopped || backup != nil)
+                if let b = backup {
+                    Button {
+                        confirmingDiscard = true
+                    } label: {
+                        Label("Valider la conversion", systemImage: "checkmark.circle")
+                    }
+                    .disabled(!idle || !isStopped || !b.complete)
+                    Button(role: .destructive) {
+                        confirmingRevert = true
+                    } label: {
+                        Label("Annuler la conversion", systemImage: "arrow.uturn.backward")
+                    }
+                    .disabled(!idle || !isStopped)
+                }
+            }
+        }
+        .task(id: "\(vm.name)-\(vm.state)-\(vm.engineNative)-\(vm.hasConversionBackup)") {
+            await model.refreshConversionBackup(vm.name)
+        }
+        .confirmationDialog(
+            "Annuler la conversion de « \(vm.name) » ?", isPresented: $confirmingRevert,
+            titleVisibility: .visible
+        ) {
+            Button("Annuler la conversion", role: .destructive) {
+                Task { await model.revertConversion(vm.name) }
+            }
+        } message: {
+            Text(EngineSummary.revertMessage)
+        }
+        .confirmationDialog(
+            "Valider la conversion de « \(vm.name) » ?", isPresented: $confirmingDiscard,
+            titleVisibility: .visible
+        ) {
+            Button("Supprimer l'ancien disque", role: .destructive) {
+                Task { await model.discardConversionBackup(vm.name) }
+            }
+        } message: {
+            Text(backup.map(EngineSummary.discardMessage) ?? "")
+        }
+    }
+
     /// Section « Partage » : dossier du Mac monté comme lecteur dans Windows (via l'agent).
     private func sharing(idle: Bool) -> some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -390,6 +453,7 @@ struct DetailView: View {
                 .disabled(!idle || !isStopped)
             }
 
+            engineSection(idle: idle)
             secureBootSection(idle: idle)
             gpu3d(idle: idle)
             sharing(idle: idle)

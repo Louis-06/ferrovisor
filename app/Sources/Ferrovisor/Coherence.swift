@@ -396,6 +396,15 @@ final class CoherenceController {
         return nil
     }
 
+    /// Entrée depuis le menu : sans VM visée on le dit au lieu de ne rien faire.
+    func enterFromMenu(_ vm: String?) {
+        guard let vm else {
+            model?.errorMessage = "Cohérence impossible : \(unavailableReason(for: nil) ?? "aucune machine virtuelle")."
+            return
+        }
+        enter(vm)
+    }
+
     func toggle(_ vm: String) {
         if isActive { exit(nil) } else { enter(vm) }
     }

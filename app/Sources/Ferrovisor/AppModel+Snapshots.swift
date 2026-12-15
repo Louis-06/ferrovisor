@@ -13,7 +13,7 @@ extension AppModel {
 
     /// Exécute une opération longue sur une VM avec progression ; les erreurs vont à `onError`
     /// (sinon à l'alerte générale).
-    private func runLong(
+    func runLong(
         _ name: String, _ label: String,
         _ work: (@escaping ProgressHandler) async throws -> Void,
         onError: ((Error) -> Bool)? = nil

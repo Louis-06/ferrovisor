@@ -129,6 +129,29 @@ pub fn native_firmware_dir_for(production: bool) -> Option<PathBuf> {
     order.iter().map(|r| home.join(r)).find(|d| has(d))
 }
 
+/// Ce qui manque sur cette machine pour démarrer la VM sous le moteur natif (vide : tout est là).
+/// Sert à la conversion de moteur, qui refuse de convertir vers un moteur qui ne démarrerait pas.
+pub fn missing_for_native(config: &VmConfig) -> Vec<String> {
+    let mut v = Vec::new();
+    if vmm_binary().is_none() {
+        v.push("fv-vmm (scripts/build-vmm.sh)".to_string());
+    }
+    if native_firmware_dir_for(true).is_none() {
+        v.push("firmware Ferrovisor du moteur natif (scripts/build-firmware.sh)".to_string());
+    }
+    let tools = crate::tools::Tools::discover();
+    if tools.swtpm.is_none() && config.os == GuestOs::Windows11Arm {
+        v.push("swtpm (brew install swtpm)".to_string());
+    }
+    if crate::qemu::relay_binary().is_none() && config.os == GuestOs::Windows11Arm {
+        v.push("fv-agent-relay".to_string());
+    }
+    if config.display.gpu == fv_config::GpuMode::Virgl && tools.qemu_3d.is_none() {
+        v.push("pile 3D (scripts/build-qemu-3d-d3d.sh) : la VM est en 3D".to_string());
+    }
+    v
+}
+
 /// Arguments de `fv-vmm` pour une VM (fonction pure).
 pub fn build_vmm_args(
     config: &VmConfig,

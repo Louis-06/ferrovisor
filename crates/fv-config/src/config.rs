@@ -19,19 +19,28 @@ pub enum GuestOs {
     Linux,
 }
 
-/// Moteur d'exécution de la VM (phase 10).
+/// Moteur d'exécution de la VM (phase 10, bascule du défaut en phase 11).
+///
+/// **Deux défauts distincts, volontairement** :
+/// - [`Default`] (donc `#[serde(default)]` du champ `VmConfig::backend`) reste **QEMU** : une
+///   configuration écrite avant la phase 10 n'a pas de champ `backend` et ne doit jamais changer de
+///   moteur toute seule ;
+/// - [`BackendKind::NEW_VM_DEFAULT`] (natif) est le moteur des **nouvelles** VM, choisi à la
+///   création (`fv_core::Manager::create`), pas au chargement.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BackendKind {
-    /// QEMU + HVF (défaut, toutes les VM existantes).
+    /// QEMU + HVF (défaut au chargement : toutes les VM existantes).
     #[default]
     Qemu,
-    /// VMM maison `fv-vmm` sur Hypervisor.framework (jalon 10a : démarre EDK2 jusqu'au shell UEFI ;
-    /// pas encore de disque ni de réseau, donc pas de VM Windows).
+    /// VMM maison `fv-vmm` sur Hypervisor.framework (défaut des nouvelles VM depuis la phase 11).
     Native,
 }
 
 impl BackendKind {
+    /// Moteur des nouvelles VM quand l'utilisateur n'en choisit pas (phase 11).
+    pub const NEW_VM_DEFAULT: Self = Self::Native;
+
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "qemu" => Some(Self::Qemu),
@@ -44,6 +53,14 @@ impl BackendKind {
         match self {
             Self::Qemu => "qemu",
             Self::Native => "native",
+        }
+    }
+
+    /// Nom lisible (fiche VM, `fvctl list`).
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Qemu => "QEMU",
+            Self::Native => "natif (fv-vmm)",
         }
     }
 }
@@ -614,5 +631,59 @@ mod tests {
         assert_eq!(BackendKind::parse("natif"), Some(BackendKind::Native));
         assert_eq!(BackendKind::parse("kvm"), None);
         assert_eq!(BackendKind::Qemu.as_str(), "qemu");
+    }
+
+    /// Configuration écrite par la phase 9 (la dernière avant `backend`), telle qu'elle est sur le
+    /// disque d'un utilisateur : le moteur ne doit jamais devenir natif au chargement.
+    const CONFIG_PHASE_9: &str = r#"{
+      "id": "67e55044-10b1-426f-9247-bb680e5fe0c8", "name": "win11", "os": "windows11_arm",
+      "cpus": 4, "memory_mib": 6144, "disk_gib": 64, "install_iso": null,
+      "display": {"width": 1920, "height": 1080, "frontend": "app", "resize": "auto",
+                  "retina": true, "gpu": "virtio", "gpu_driver_installed": false},
+      "network": {"mode": "user"},
+      "keyboard": {"mode": "translate", "guest_layout": "windows_french"},
+      "sharing": {"clipboard": true, "folders": [], "drive_letter": "Z"},
+      "tools_media": true,
+      "firmware": {"ferrovisor": true, "secure_boot": true},
+      "usb": {"ports": 4, "rules": [], "redir": false},
+      "created_at": "2026-12-01T10:00:00Z"
+    }"#;
+
+    #[test]
+    fn ancienne_config_sans_backend_reste_qemu_apres_mise_a_jour() {
+        let c: VmConfig = serde_json::from_str(CONFIG_PHASE_9).unwrap();
+        assert_eq!(c.backend, BackendKind::Qemu);
+        // Le défaut des nouvelles VM n'influence jamais le chargement.
+        assert_eq!(BackendKind::NEW_VM_DEFAULT, BackendKind::Native);
+        assert_eq!(BackendKind::default(), BackendKind::Qemu);
+        // Réécrite par une version récente, elle déclare désormais son moteur explicitement et
+        // le garde au rechargement.
+        let out = serde_json::to_string(&c).unwrap();
+        assert!(out.contains(r#""backend":"qemu""#), "{out}");
+        assert_eq!(
+            serde_json::from_str::<VmConfig>(&out).unwrap().backend,
+            BackendKind::Qemu
+        );
+    }
+
+    #[test]
+    fn ancienne_config_dans_un_bundle_garde_son_moteur() {
+        let d = std::env::temp_dir().join(format!("fv-cfg-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        let b = crate::VmBundle::at(d.join("win11.fvm"));
+        std::fs::create_dir_all(b.root()).unwrap();
+        std::fs::write(b.config_path(), CONFIG_PHASE_9).unwrap();
+        assert_eq!(b.load().unwrap().backend, BackendKind::Qemu);
+        // Un `save` sans autre changement ne change pas le moteur.
+        let c = b.load().unwrap();
+        b.save(&c).unwrap();
+        assert_eq!(b.load().unwrap().backend, BackendKind::Qemu);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn libelles_des_moteurs() {
+        assert_eq!(BackendKind::Qemu.label(), "QEMU");
+        assert!(BackendKind::Native.label().contains("natif"));
     }
 }

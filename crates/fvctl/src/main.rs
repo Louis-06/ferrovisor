@@ -47,10 +47,36 @@ enum Command {
         /// `on` (exigé) ou `off` (firmware de Homebrew, sans Secure Boot)
         #[arg(long, default_value = "auto")]
         secure_boot: String,
-        /// Moteur d'exécution : `qemu` (défaut) ou `native` (VMM maison fv-vmm, phase 10 : démarre
-        /// EDK2 jusqu'au shell UEFI ; pas encore de disque, donc pas de VM Windows)
-        #[arg(long, default_value = "qemu")]
-        backend: String,
+        /// Moteur d'exécution : `native` (VMM maison fv-vmm) ou `qemu`. Sans cette option : le
+        /// moteur natif, sauf si une option que seul QEMU gère est demandée (image ISO
+        /// d'installation, `--secure-boot on`) : QEMU est alors choisi automatiquement, avec un
+        /// message. `--backend native` avec une telle option est refusé.
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// Convertit une VM arrêtée d'un moteur à l'autre (phase 11) : disque qcow2 ↔ brut, ancien
+    /// disque gardé dans `conversion-backup/`. `--revert` annule, `--discard-backup` valide.
+    ConvertBackend {
+        name: String,
+        /// Moteur cible : `native` ou `qemu`
+        #[arg(long)]
+        to: Option<String>,
+        /// Annule la dernière conversion (ancien disque, configuration, variables UEFI et TPM
+        /// d'avant) : ce qui a été fait dans Windows depuis la conversion est perdu
+        #[arg(long, conflicts_with_all = ["to", "discard_backup"])]
+        revert: bool,
+        /// Valide la dernière conversion : supprime l'ancien disque conservé
+        #[arg(long, conflicts_with_all = ["to", "revert"])]
+        discard_backup: bool,
+        /// Compare le nouveau disque à l'ancien secteur par secteur avant de basculer (lent)
+        #[arg(long)]
+        verify: bool,
+        /// Montre ce que ferait la conversion, sans rien modifier
+        #[arg(long)]
+        dry_run: bool,
+        /// Ne demande pas de confirmation
+        #[arg(long, short = 'y')]
+        yes: bool,
     },
     /// Démarre une VM jetable sous le VMM natif, attend le shell UEFI sur la console série, mesure
     /// le temps de démarrage puis supprime la VM (phase 10a ; ne touche aucune autre VM)
@@ -464,6 +490,13 @@ fn print_vm(v: &VmInfo) {
             _ => "QEMU",
         }
     );
+    if v.path.join("conversion-backup").is_dir() {
+        println!(
+            "Conversion : ancien disque conservé (fvctl convert-backend {} --discard-backup pour \
+             valider, --revert pour annuler)",
+            c.name
+        );
+    }
     println!("vCPU     : {}", c.cpus);
     println!("Mémoire  : {} Mio", c.memory_mib);
     println!("Disque   : {} Gio", c.disk_gib);
@@ -2038,6 +2071,12 @@ fn run_share(
     command: ShareCommand,
     json_out: bool,
 ) -> Result<ExitCode, CoreError> {
+    // Moteur de la VM : les messages nomment celui qui tourne (la redirection SMB est créée par
+    // QEMU ou par fv-vmm).
+    let engine = match manager.get(vm).map(|i| i.config.backend) {
+        Ok(fv_config::BackendKind::Native) => "fv-vmm",
+        _ => "QEMU",
+    };
     match command {
         ShareCommand::Set { folder, read_only } => {
             let folder = std::fs::canonicalize(&folder).unwrap_or(folder);
@@ -2056,7 +2095,7 @@ fn run_share(
                 if ch.restart_needed {
                     println!(
                         "La VM tourne sans la redirection SMB : le partage sera actif après \
-                         son redémarrage (la ligne de commande de QEMU ne change pas à chaud)."
+                         son redémarrage (la ligne de commande de {engine} ne change pas à chaud)."
                     );
                 } else if ch.info.state == fv_backend::VmState::Running {
                     println!("smbd relit sa configuration à chaque connexion : pris en compte.");
@@ -2123,7 +2162,7 @@ fn run_share(
                             st.drive_letter
                         );
                         if st.running {
-                            println!("Redirection SMB dans QEMU : {}", yn(st.forwarded));
+                            println!("Redirection SMB dans {engine} : {}", yn(st.forwarded));
                             if !st.forwarded {
                                 println!("  (redémarrez la VM pour activer le partage)");
                             }
@@ -2145,6 +2184,183 @@ fn run_share(
                 }
             }
         }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+struct ConvertArgs {
+    to: Option<String>,
+    revert: bool,
+    discard_backup: bool,
+    verify: bool,
+    dry_run: bool,
+    yes: bool,
+}
+
+/// `fvctl convert-backend` : conversion, annulation ou validation (phase 11).
+fn run_convert_backend(
+    manager: &Manager,
+    name: &str,
+    a: ConvertArgs,
+    json_out: bool,
+) -> Result<ExitCode, CoreError> {
+    let progress = progress_printer(json_out);
+    let say = |s: &str| {
+        if !json_out {
+            println!("{s}");
+        }
+    };
+    let ask = |q: &str, yes: bool| -> Result<bool, CoreError> {
+        if yes {
+            return Ok(true);
+        }
+        confirm_text(q).map_err(CoreError::Convert)
+    };
+    if a.revert {
+        let bk = manager.conversion_backup(name)?.ok_or_else(|| {
+            CoreError::Convert(format!("« {name} » n'a pas de conversion à annuler"))
+        })?;
+        if a.dry_run {
+            say(&format!(
+                "Annulerait la conversion {} → {} de « {name} »",
+                bk.from.label(),
+                bk.to.label()
+            ));
+            return Ok(ExitCode::SUCCESS);
+        }
+        let q = format!(
+            "Revenir au moteur {} pour « {name} » ? Le nouveau disque est supprimé : tout ce qui a \
+             été fait dans Windows depuis la conversion est perdu.",
+            bk.from.label()
+        );
+        if !ask(&q, a.yes)? {
+            say("Annulé.");
+            return Ok(ExitCode::from(2));
+        }
+        manager.revert_conversion(name, &progress)?;
+        if json_out {
+            print_json(&json!({ "name": name, "reverted": true, "backend": bk.from.as_str() }));
+        } else {
+            println!(
+                "« {name} » est revenue au moteur {} (disque, configuration, variables UEFI et TPM \
+                 d'avant la conversion).",
+                bk.from.label()
+            );
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    if a.discard_backup {
+        let bk = manager.conversion_backup(name)?.ok_or_else(|| {
+            CoreError::Convert(format!("« {name} » n'a pas de sauvegarde de conversion"))
+        })?;
+        let q = format!(
+            "Supprimer l'ancien disque de « {name} » ({}) ? Le retour arrière ne sera plus possible.",
+            human_bytes(bk.old_disk_bytes)
+        );
+        if !a.dry_run && !ask(&q, a.yes)? {
+            say("Annulé.");
+            return Ok(ExitCode::from(2));
+        }
+        if a.dry_run {
+            say(&q);
+            return Ok(ExitCode::SUCCESS);
+        }
+        let freed = manager.discard_conversion_backup(name)?;
+        if json_out {
+            print_json(&json!({ "name": name, "discarded": true, "freed_bytes": freed }));
+        } else {
+            println!(
+                "Ancien disque supprimé ({} libérés) : la conversion est définitive.",
+                human_bytes(freed)
+            );
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    let to = a.to.as_deref().ok_or_else(|| {
+        CoreError::Convert(
+            "indiquez le moteur cible : --to native ou --to qemu (ou --revert / --discard-backup)"
+                .into(),
+        )
+    })?;
+    let to = fv_config::BackendKind::parse(to)
+        .ok_or_else(|| CoreError::Convert(format!("moteur inconnu : « {to} » (native ou qemu)")))?;
+    let plan = manager.convert_plan(name, to)?;
+    if json_out && a.dry_run {
+        print_json(&serde_json::to_value(&plan).unwrap_or_default());
+        return Ok(if plan.possible() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(1)
+        });
+    }
+    if !json_out {
+        println!(
+            "Conversion de « {name} » : {} → {}",
+            plan.from.label(),
+            plan.to.label()
+        );
+        println!(
+            "  Disque : {} → {} ({} occupés, {} libres sur le volume)",
+            plan.source_disk
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy(),
+            plan.target_disk
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy(),
+            human_bytes(plan.source_bytes),
+            human_bytes(plan.free_bytes)
+        );
+        for u in &plan.unchanged {
+            println!("  = {u}");
+        }
+        for c in &plan.changed {
+            println!("  ~ {c}");
+        }
+        for w in &plan.warnings {
+            println!("  ! {w}");
+        }
+    }
+    if !plan.possible() {
+        return Err(CoreError::Convert(format!(
+            "conversion impossible :\n  - {}",
+            plan.blockers.join("\n  - ")
+        )));
+    }
+    if a.dry_run {
+        say("(simulation : rien n'a été modifié)");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let q = format!(
+        "Convertir « {name} » vers {} ? L'ancien disque est conservé (retour : --revert ; validation : --discard-backup).",
+        plan.to.label()
+    );
+    if !ask(&q, a.yes)? {
+        say("Annulé.");
+        return Ok(ExitCode::from(2));
+    }
+    let out = manager.convert_backend(
+        name,
+        to,
+        fv_core::ConvertOptions { verify: a.verify },
+        &progress,
+    )?;
+    if json_out {
+        print_json(&serde_json::to_value(&out).unwrap_or_default());
+    } else {
+        println!(
+            "« {name} » utilise maintenant le moteur {} (en {:.0} s ; nouveau disque : {}).",
+            out.to.label(),
+            out.seconds,
+            human_bytes(out.new_disk_bytes)
+        );
+        println!(
+            "Ancien disque conservé ({}) dans {} : `fvctl convert-backend {name} --discard-backup` \
+             une fois Windows vérifié, ou `--revert` pour tout annuler.",
+            human_bytes(out.backup_bytes),
+            out.backup.display()
+        );
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -2438,7 +2654,9 @@ fn run_native_smoke(
         memory_mib: Some(memory),
         disk_gib: Some(1),
         secure_boot: fv_core::SecureBootChoice::Off,
-        backend: fv_config::BackendKind::Native,
+        backend: Some(fv_config::BackendKind::Native),
+        // Le firmware « shell » ne démarre pas avec un disque.
+        no_disk: true,
         ..Default::default()
     })?;
     let info = manager.get(name)?;
@@ -2600,14 +2818,18 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 println!("Aucune VM.");
             } else {
                 println!(
-                    "{:<24} {:<14} {:>5} {:>9} {:>8}",
-                    "NOM", "ÉTAT", "VCPU", "MÉMOIRE", "DISQUE"
+                    "{:<24} {:<14} {:<7} {:>5} {:>9} {:>8}",
+                    "NOM", "ÉTAT", "MOTEUR", "VCPU", "MÉMOIRE", "DISQUE"
                 );
                 for v in vms {
                     println!(
-                        "{:<24} {:<14} {:>5} {:>6} Mio {:>5} Gio",
+                        "{:<24} {:<14} {:<7} {:>5} {:>6} Mio {:>5} Gio",
                         v.config.name,
                         v.state.to_string(),
+                        match v.config.backend {
+                            fv_config::BackendKind::Native => "natif",
+                            fv_config::BackendKind::Qemu => "QEMU",
+                        },
                         v.config.cpus,
                         v.config.memory_mib,
                         v.config.disk_gib
@@ -2624,11 +2846,15 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             secure_boot,
             backend,
         } => {
-            let backend = fv_config::BackendKind::parse(&backend).ok_or_else(|| {
-                CoreError::SecureBoot(format!(
-                    "valeur inconnue pour --backend : « {backend} » (qemu ou native)"
-                ))
-            })?;
+            let backend = backend
+                .map(|b| {
+                    fv_config::BackendKind::parse(&b).ok_or_else(|| {
+                        CoreError::BackendChoice(format!(
+                            "valeur inconnue pour --backend : « {b} » (qemu ou native)"
+                        ))
+                    })
+                })
+                .transpose()?;
             let secure_boot = match secure_boot.as_str() {
                 "auto" => fv_core::SecureBootChoice::Auto,
                 "on" => fv_core::SecureBootChoice::On,
@@ -2639,7 +2865,7 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                     )))
                 }
             };
-            let info = manager.create(CreateRequest {
+            let request = CreateRequest {
                 name,
                 iso,
                 cpus,
@@ -2647,13 +2873,45 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 disk_gib: disk,
                 secure_boot,
                 backend,
-            })?;
+                ..Default::default()
+            };
+            // Le moteur est décidé (et expliqué) avant toute création.
+            let plan = fv_core::plan_backend(&request)?;
+            let info = manager.create(request)?;
+            if let (Some(note), false) = (plan.note(), json_out) {
+                eprintln!("{note}");
+            }
             if json_out {
-                print_json(&vm_json(&info));
+                let mut v = vm_json(&info);
+                v["backend_note"] = json!(plan.note());
+                print_json(&v);
             } else {
                 println!("VM « {} » créée.", info.config.name);
                 print_vm(&info);
             }
+        }
+        Command::ConvertBackend {
+            name,
+            to,
+            revert,
+            discard_backup,
+            verify,
+            dry_run,
+            yes,
+        } => {
+            return run_convert_backend(
+                &manager,
+                &name,
+                ConvertArgs {
+                    to,
+                    revert,
+                    discard_backup,
+                    verify,
+                    dry_run,
+                    yes,
+                },
+                json_out,
+            );
         }
         Command::Start {
             name,

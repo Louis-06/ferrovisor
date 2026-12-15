@@ -209,4 +209,35 @@ mod tests {
         auto.status(&VmBundle::at(d.path().join("absent.fvm")));
         assert_eq!((q.load(Ordering::SeqCst), n.load(Ordering::SeqCst)), (2, 1));
     }
+
+    /// Non-régression phase 11 : une VM créée par une version d'avant la phase 10 (aucun champ
+    /// `backend` dans `config.json`) reste sur QEMU après la mise à jour, même si le défaut des
+    /// nouvelles VM est le moteur natif.
+    #[test]
+    fn ancienne_config_sans_backend_reste_sur_qemu() {
+        let d = tempfile::tempdir().unwrap();
+        let (q, n) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
+        let auto =
+            AutoBackend::with_backends(Box::new(Counter(q.clone())), Box::new(Counter(n.clone())));
+        let b = VmBundle::at(d.path().join("win11.fvm"));
+        std::fs::create_dir_all(b.root()).unwrap();
+        std::fs::write(
+            b.config_path(),
+            r#"{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","name":"win11","os":"windows11_arm",
+                "cpus":4,"memory_mib":6144,"disk_gib":64,"install_iso":null,
+                "firmware":{"ferrovisor":true,"secure_boot":true},
+                "usb":{"ports":4,"rules":[],"redir":false},
+                "created_at":"2026-12-01T10:00:00Z"}"#,
+        )
+        .unwrap();
+        assert_eq!(BackendKind::NEW_VM_DEFAULT, BackendKind::Native);
+        for _ in 0..3 {
+            auto.status(&b);
+        }
+        assert_eq!((q.load(Ordering::SeqCst), n.load(Ordering::SeqCst)), (3, 0));
+        // Config illisible : QEMU aussi (jamais le natif par erreur).
+        std::fs::write(b.config_path(), "{ pas du json").unwrap();
+        auto.status(&b);
+        assert_eq!((q.load(Ordering::SeqCst), n.load(Ordering::SeqCst)), (4, 0));
+    }
 }
