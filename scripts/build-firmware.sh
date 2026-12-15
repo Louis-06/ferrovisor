@@ -83,7 +83,10 @@ if want fetch; then
     [ "$(git -C "$SRC" rev-parse "$EDK2_TAG^{commit}")" = "$EDK2_REV" ] || { echo "le commit de $EDK2_TAG ne correspond pas à $EDK2_REV" >&2; exit 1; }
     git -C "$SRC" submodule update -q --init --recursive --depth 1 -j8
     for fix in "${EDK2_FIXES[@]}"; do
-        if ! git -C "$SRC" merge-base --is-ancestor "$fix" HEAD 2>/dev/null; then
+        # Déjà présent : ancêtre direct, ou picoré lors d'une construction précédente (`-x` laisse
+        # « cherry picked from commit <hash> » dans le message ; le hash du picorage diffère).
+        if ! git -C "$SRC" merge-base --is-ancestor "$fix" HEAD 2>/dev/null &&
+           ! git -C "$SRC" log -n 20 --format=%B HEAD | grep -q "cherry picked from commit $fix"; then
             git -C "$SRC" fetch -q --depth 2 origin "$fix"
             git -C "$SRC" -c user.name=ferrovisor -c user.email=ferrovisor@localhost -c commit.gpgsign=false cherry-pick -x "$fix" >/dev/null
             echo "correctif amont appliqué : $fix"
