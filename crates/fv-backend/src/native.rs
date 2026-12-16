@@ -370,7 +370,11 @@ impl NativeBackend {
 
     /// Une VM avec disque ou ISO démarre avec le firmware de production.
     fn wants_production_firmware(bundle: &VmBundle, config: &VmConfig) -> bool {
-        bundle.raw_disk_path().is_file() || config.install_iso.is_some()
+        // Une VM avec Secure Boot a des clés enrôlées dans `efi-vars.fd` : seul le firmware de
+        // production (Secure Boot compilé) les vérifie ; le firmware « shell » ne les lirait pas.
+        bundle.raw_disk_path().is_file()
+            || config.install_iso.is_some()
+            || config.firmware.secure_boot
     }
 
     /// Commande QMP sur la VM en cours.
@@ -1026,6 +1030,22 @@ pub fn wait_for_shell(bundle: &VmBundle, timeout: Duration) -> Result<ShellTimin
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn secure_boot_demande_le_firmware_de_production() {
+        let d = tempfile::tempdir().unwrap();
+        let bundle = super::VmBundle::at(d.path().join("t.fvm"));
+        let mut cfg = super::VmConfig::new("t");
+        // Ni disque, ni ISO : firmware « shell » (VM jetable) ...
+        assert!(!super::NativeBackend::wants_production_firmware(
+            &bundle, &cfg
+        ));
+        // ... sauf avec Secure Boot : seul le firmware de production vérifie les clés enrôlées.
+        cfg.firmware.secure_boot = true;
+        assert!(super::NativeBackend::wants_production_firmware(
+            &bundle, &cfg
+        ));
+    }
+
     #[test]
     fn rotation_du_journal() {
         let d = tempfile::tempdir().unwrap();

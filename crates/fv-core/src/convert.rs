@@ -446,10 +446,6 @@ impl Manager {
                         .to_string(),
                 );
             }
-        } else if config.firmware.secure_boot {
-            warnings.push(
-                "Secure Boot est configuré pour cette VM : il sera effectif sous QEMU".to_string(),
-            );
         }
         if self.convert_env.preflight {
             let missing = match to {
@@ -909,6 +905,35 @@ esac
         assert!(cfg.firmware.ferrovisor, "QEMU reprend le firmware du natif");
         assert_eq!(fs::read_to_string(b.disk_path()).unwrap(), "windows-v2");
         assert!(!b.raw_disk_path().exists());
+    }
+
+    #[test]
+    fn secure_boot_se_conserve_dans_les_deux_sens() {
+        let d = tempfile::tempdir().unwrap();
+        let (m, _fake) = manager(d.path());
+        let m = m
+            .with_convert_env(env(d.path()))
+            .with_secure_boot_env(crate::secureboot::tests::env(d.path()));
+        let mut r = req("sb");
+        r.backend = Some(Qemu);
+        r.secure_boot = crate::SecureBootChoice::On;
+        let info = m.create(r).unwrap();
+        let b = VmBundle::at(&info.path);
+        let vars = fs::read(b.efi_vars_path()).unwrap();
+        for to in [Native, Qemu] {
+            let plan = m.convert_plan("sb", to).unwrap();
+            assert!(
+                !plan.warnings.iter().any(|w| w.contains("Secure Boot")),
+                "{plan:?}"
+            );
+            m.convert_backend("sb", to, ConvertOptions::default(), &noop)
+                .unwrap();
+            let cfg = b.load().unwrap();
+            assert_eq!(cfg.backend, to);
+            assert!(cfg.firmware.ferrovisor && cfg.firmware.secure_boot);
+            assert_eq!(fs::read(b.efi_vars_path()).unwrap(), vars);
+            m.discard_conversion_backup("sb").unwrap();
+        }
     }
 
     #[test]

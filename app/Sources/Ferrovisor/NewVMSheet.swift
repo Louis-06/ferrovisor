@@ -100,8 +100,8 @@ struct NewVMSheet: View {
             cpus: UInt32(draft.cpus),
             memoryMib: UInt64(draft.memoryGiB) * 1024,
             diskGib: UInt64(draft.diskGiB),
-            // Secure Boot « si possible » : actif sous QEMU quand le firmware Ferrovisor est
-            // construit ; le moteur natif démarre sans clés enrôlées (voir docs/phase-11.md).
+            // Secure Boot « si possible » : actif, sous les deux moteurs (QEMU et natif), quand le
+            // firmware Ferrovisor est construit (voir docs/phase-13.md).
             secureBoot: true,
             engine: draft.engine,
             unattended: draft.isoURL != nil && draft.unattended

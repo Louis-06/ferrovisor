@@ -1,0 +1,38 @@
+# Feuille de route
+
+Décidée le 2026-12-16, dans cet ordre. L'USB est abandonné (les appareils pilotés par macOS exigent une
+autorisation qu'Apple réserve aux développeurs inscrits).
+
+## 1. Secure Boot sous le moteur natif (phase 13, en cours)
+
+Fonctionne déjà techniquement ; retrait des garde-fous qui renvoyaient Secure Boot vers QEMU.
+
+## 2. Accélération 3D
+
+Aujourd'hui expérimentale : pilote viogpu3d signé par un certificat de test, mode test de Windows,
+incompatible avec Secure Boot. Chercher une solution utilisable au quotidien.
+
+## 3. Réseau avancé (façon VMware Workstation Pro)
+
+Demandé :
+- serveur DHCP intégré ;
+- VM reliées à des adaptateurs Ethernet USB du Mac ;
+- sortie d'une VM par un tunnel Cloudflare ou Tailscale ;
+- gestionnaire de redirections de ports ;
+- capture de trafic intégrée (façon Wireshark).
+
+Suggestions retenues :
+- réseaux virtuels nommés (isolé, privé avec le Mac, NAT, pont) et plusieurs cartes réseau par VM ;
+- DNS local (`nom-de-vm.ferrovisor`) et réservations DHCP par adresse MAC ;
+- simulation de liens dégradés (latence, perte, débit) ;
+- règles de pare-feu par VM et coupure réseau en un clic ;
+- statistiques réseau en direct par VM ;
+- routage d'une seule VM par un proxy ou le VPN du Mac ;
+- éditeur graphique de la topologie (VM, réseaux, ponts, tunnels).
+
+À prévoir : le mode pont et les adaptateurs Ethernet USB exigent un petit service privilégié sur le Mac
+(installation avec l'accord de l'utilisateur).
+
+## 4. VM Linux
+
+## 5. Version pour Mac Intel (plus tard, si possible)

@@ -14,7 +14,8 @@ public enum EngineSummary {
     }
 
     /// Ligne « Firmware » : « Ferrovisor (edk2-stable…) · Secure Boot actif ». Le moteur natif ne
-    /// démarre que le firmware Ferrovisor, quel que soit l'indicateur de la configuration.
+    /// démarre que le firmware Ferrovisor, quel que soit l'indicateur de la configuration ; Secure
+    /// Boot s'y comporte comme sous QEMU (état réel des variables UEFI, sinon la configuration).
     public static func firmware(
         native: Bool, firmwareFerrovisor: Bool, version: String?, secureBootConfigured: Bool,
         secureBootEffective: Bool?

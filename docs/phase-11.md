@@ -13,17 +13,17 @@ Une VM existante ne change jamais de moteur toute seule.
 
 | Option | Natif | Raison |
 |---|---|---|
-| Secure Boot `on` | non | pas d'enrôlement de clés |
+| Secure Boot `on` | oui (depuis la phase 13) | l'enrôlement écrit `efi-vars.fd`, indépendant du moteur : voir `docs/phase-13.md` (à la phase 11 : non, pas d'enrôlement de clés sous le natif) |
 | USB (règles, redirection) | non | pas de xhci |
 | Invité Linux | non | pas d'agent ni de GPU |
 | Fenêtre QEMU, snapshots qcow2 internes | non | propres à QEMU |
 
 ### Politique de choix
 
-- Sans `--backend` et avec une option réservée à QEMU (désormais : `--secure-boot on` seulement ; l'ISO d'installation ne l'est plus depuis la phase 12) : QEMU est choisi automatiquement, avec une note (stderr, `backend_note` en JSON).
+- Sans `--backend` et avec une option réservée à QEMU (à la phase 11 : `--secure-boot on` ; ni lui depuis la phase 13, ni l'ISO d'installation depuis la phase 12 : il ne reste que l'ISO avec un firmware sans pile CD-ROM) : QEMU est choisi automatiquement, avec une note (stderr, `backend_note` en JSON).
 - `--backend native` explicite avec une telle option : refus (`CoreError::BackendChoice`), le message liste les raisons.
 - `--backend qemu` reste toujours possible. L'assistant de l'app a un sélecteur de moteur et une ligne qui explique le choix.
-- `--secure-boot auto` n'est pas un blocage (natif = sans Secure Boot).
+- `--secure-boot auto` n'est pas un blocage ; depuis la phase 13, sous le natif comme sous QEMU, il active Secure Boot quand le firmware Ferrovisor est construit.
 
 ### Format de disque
 

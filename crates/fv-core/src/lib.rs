@@ -164,10 +164,11 @@ impl BackendPlan {
     }
 }
 
-/// Options de création que le moteur natif ne gère pas (et que QEMU gère). Vérifié dans le code :
-/// - **Secure Boot exigé** (`--secure-boot on`) : l'enrôlement des clés dans `efi-vars.fd` n'est
-///   prévu et testé que pour les VM QEMU (`prepare_new_vm_secure_boot` n'est pas appelé pour le
-///   natif). `auto` n'est pas un blocage : sous le natif il donne « sans Secure Boot ».
+/// Options de création que le moteur natif ne gère pas (et que QEMU gère). Vérifié dans le code.
+///
+/// Secure Boot n'en est plus une depuis la phase 13 : l'enrôlement des clés écrit `efi-vars.fd`
+/// (indépendant du moteur), que le natif passe en `--vars` au firmware Ferrovisor ; `on`, `auto`
+/// et `off` se comportent donc comme sous QEMU.
 ///
 /// L'image ISO d'installation n'en est plus un depuis la phase 12 (jalon 10m validé : lecteur de
 /// CD-ROM AHCI, média `autounattend` et média des outils, voir `docs/phase-12.md`).
@@ -187,11 +188,6 @@ pub fn native_firmware_reads_cdrom() -> bool {
 /// [`native_blockers`] avec l'état du firmware donné (testable sans dépendre de la machine).
 pub fn native_blockers_with(req: &CreateRequest, firmware_reads_cdrom: bool) -> Vec<String> {
     let mut v = Vec::new();
-    if req.secure_boot == SecureBootChoice::On {
-        v.push(
-            "Secure Boot est exigé : l'enrôlement des clés n'est validé que sous QEMU".to_string(),
-        );
-    }
     // L'ISO demande un firmware natif avec la pile AHCI (phase 12) ; sans lui la VM serait
     // refusée au démarrage : QEMU reste alors le bon choix.
     if req.iso.is_some() && !firmware_reads_cdrom {
@@ -438,14 +434,10 @@ impl Manager {
             source: e,
         })?;
         config.backend = plan.kind;
-        // Secure Boot : décidé et préparé AVANT de créer le bundle (réseau, clés). Le moteur natif
-        // démarre toujours le firmware Ferrovisor sans clés enrôlées (`secure-boot on` y est refusé
-        // par `plan_backend`) : rien à préparer.
-        let prepared = if plan.kind == fv_config::BackendKind::Native {
-            None
-        } else {
-            self.prepare_new_vm_secure_boot(req.secure_boot)?
-        };
+        // Secure Boot : décidé et préparé AVANT de créer le bundle (réseau, clés), pour les deux
+        // moteurs : `efi-vars.fd` enrôlé est écrit ici, avant `prepare`, qui ne copie le modèle de
+        // variables du firmware que si le fichier n'existe pas (l'enrôlement n'est jamais écrasé).
+        let prepared = self.prepare_new_vm_secure_boot(req.secure_boot)?;
         if let Some(p) = &prepared {
             config.firmware = fv_config::FirmwareConfig {
                 ferrovisor: true,
@@ -513,6 +505,16 @@ impl Manager {
         if config.unattended && config.install_iso.is_some() && !config.tools_media {
             info!(%name, "installation automatique : média des outils branché");
             self.attach_tools(name, None)?;
+        }
+        // Secure Boot et 3D s'excluent (pilote signé par un certificat de test, voir
+        // `set_secure_boot` et `set_display_gpu`) : refus explicite aussi au démarrage, quel que
+        // soit le moteur, si une configuration modifiée à la main les combine.
+        if config.firmware.secure_boot && config.display.gpu == fv_config::GpuMode::Virgl {
+            return Err(CoreError::SecureBoot(format!(
+                "« {name} » combine la 3D et Secure Boot : le pilote 3D (mode test de Windows) \
+                 ne se charge pas avec Secure Boot. Coupez l'un des deux : fvctl firmware {name} \
+                 secure-boot off, ou fvctl gpu {name} virtio"
+            )));
         }
         let vm = self.backend.start(&bundle, opts)?;
         // Phase 9b : appareils avec pilote macOS désignés par une règle « toujours connecter ».
@@ -972,15 +974,16 @@ mod tests {
             use std::os::unix::fs::MetadataExt;
             assert!(disk.blocks() * 512 < 1024 * 1024, "fichier creux");
         }
-        // Sans Secure Boot enrôlé : le natif démarre le firmware Ferrovisor tel quel.
+        // Sans Secure Boot demandé : le natif démarre le firmware Ferrovisor tel quel.
         assert!(!info.config.firmware.secure_boot);
-        // `secure-boot auto` (valeur par défaut de la CLI et de l'app) ne force pas QEMU.
+        // `secure-boot auto` (valeur par défaut de la CLI et de l'app) ne force pas QEMU ; le
+        // firmware factice de l'environnement de test (sans lecture du disque du Mac) est enrôlé.
+        let m = m.with_secure_boot_env(crate::secureboot::tests::env(d.path()));
         let mut r = req("auto-sb");
         r.secure_boot = SecureBootChoice::Auto;
-        assert_eq!(
-            m.create(r).unwrap().config.backend,
-            fv_config::BackendKind::Native
-        );
+        let info = m.create(r).unwrap();
+        assert_eq!(info.config.backend, fv_config::BackendKind::Native);
+        assert!(info.config.firmware.secure_boot);
     }
 
     #[test]
@@ -1026,19 +1029,23 @@ mod tests {
         let m = manager(d.path());
         let iso = d.path().join("w.iso");
         fs::write(&iso, b"iso").unwrap();
-        // Secure Boot exigé : QEMU, avec la raison.
+        // Secure Boot exigé : n'est plus une option réservée à QEMU (phase 13) : natif, sans note.
         let mut r = req("sb");
         r.secure_boot = SecureBootChoice::On;
-        let plan = plan_backend(&r).unwrap();
-        assert_eq!(plan.kind, fv_config::BackendKind::Qemu);
-        assert!(!plan.explicit);
-        assert!(plan.note().unwrap().contains("Secure Boot"), "{plan:?}");
-        // Choix explicite du natif avec une telle option : refusé, rien n'est créé.
+        let plan = plan_backend_with(&r, true).unwrap();
+        assert_eq!(plan.kind, fv_config::BackendKind::Native);
+        assert!(!plan.explicit && plan.reasons.is_empty() && plan.note().is_none());
+        r.backend = Some(fv_config::BackendKind::Native);
+        assert_eq!(
+            plan_backend_with(&r, true).unwrap().kind,
+            fv_config::BackendKind::Native
+        );
+        // Choix explicite du natif avec une telle option (ISO sans pile CD-ROM du firmware) :
+        // refusé, rien n'est créé.
         let mut r = req("refus");
         r.iso = Some(iso.clone());
-        r.secure_boot = SecureBootChoice::On;
         r.backend = Some(fv_config::BackendKind::Native);
-        let e = m.create(r).unwrap_err();
+        let e = plan_backend_with(&r, false).unwrap_err();
         assert!(matches!(e, CoreError::BackendChoice(_)), "{e}");
         assert!(e.to_string().contains("--backend qemu"), "{e}");
         assert!(matches!(m.get("refus"), Err(CoreError::NotFound(_))));

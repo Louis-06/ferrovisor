@@ -14,6 +14,8 @@ use fv_secureboot::{ms, SbError};
 use serde::Serialize;
 use tracing::{info, warn};
 
+#[cfg(test)]
+use crate::CreateRequest;
 use crate::{CoreError, Manager, VmInfo};
 
 /// Secure Boot demandé à la création d'une VM.
@@ -275,14 +277,14 @@ fn write_atomic(p: &Path, data: &[u8]) -> Result<(), CoreError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::testutil::{manager, req};
     use fv_secureboot::esl;
     use fv_secureboot::guid::owner_microsoft;
     use fv_secureboot::varstore::{synthetic_template, Variable, ATTR_BS, ATTR_NV, ATTR_RT};
 
-    fn env(dir: &Path) -> SbEnv {
+    pub(crate) fn env(dir: &Path) -> SbEnv {
         let fw = dir.join("fw");
         fs::create_dir_all(&fw).unwrap();
         fs::write(fw.join("code.fd"), b"code").unwrap();
@@ -348,6 +350,95 @@ mod tests {
         assert_eq!(v.kek.len(), 2);
         // les clés privées sont bien dans le dossier de l'environnement, droits 0600
         assert!(keys::audit_permissions(&d.path().join("keys")).is_empty());
+    }
+
+    fn native(name: &str, choice: SecureBootChoice) -> CreateRequest {
+        let mut r = req(name);
+        r.backend = Some(fv_config::BackendKind::Native);
+        r.secure_boot = choice;
+        r
+    }
+
+    #[test]
+    fn nouvelle_vm_native_on_et_auto_enrolent_les_cles() {
+        let d = tempfile::tempdir().unwrap();
+        let (m, _) = manager(d.path());
+        let m = m.with_secure_boot_env(env(d.path()));
+        for (name, choice) in [
+            ("n-on", SecureBootChoice::On),
+            ("n-auto", SecureBootChoice::Auto),
+        ] {
+            let info = m.create(native(name, choice)).unwrap();
+            assert_eq!(info.config.backend, fv_config::BackendKind::Native);
+            assert!(info.config.firmware.ferrovisor && info.config.firmware.secure_boot);
+            let rep = m.secure_boot_report(name).unwrap();
+            assert!(rep.effective, "{rep:?}");
+            let v = rep.vars.unwrap();
+            assert_eq!(v.pk[0].name, "Ferrovisor Platform Key");
+            assert_eq!(v.kek.len(), 2);
+            // `prepare` du backend ne remplace pas les variables enrôlées par le modèle vierge.
+            let b = m.existing_bundle(name).unwrap();
+            let vars = VarStore::parse(&fs::read(b.efi_vars_path()).unwrap()).unwrap();
+            assert!(vars
+                .get("PK", fv_secureboot::guid::global_variable())
+                .is_some());
+            assert!(b.raw_disk_path().is_file());
+        }
+    }
+
+    #[test]
+    fn nouvelle_vm_native_off_sans_secure_boot_et_on_exige_le_firmware() {
+        let d = tempfile::tempdir().unwrap();
+        let (m, _) = manager(d.path());
+        let m = m.with_secure_boot_env(env(d.path()));
+        let info = m.create(native("n-off", SecureBootChoice::Off)).unwrap();
+        assert!(!info.config.firmware.secure_boot);
+        assert!(!m.secure_boot_report("n-off").unwrap().effective);
+        // Sans firmware Ferrovisor : `auto` retombe sur « sans », `on` est refusé (rien créé).
+        let (m, _) = manager(d.path());
+        let mut e = env(d.path());
+        e.firmware = None;
+        let m = m.with_secure_boot_env(e);
+        let info = m.create(native("n-auto", SecureBootChoice::Auto)).unwrap();
+        assert_eq!(info.config.firmware, FirmwareConfig::default());
+        assert!(matches!(
+            m.create(native("n-on", SecureBootChoice::On)),
+            Err(CoreError::SecureBoot(_))
+        ));
+        assert!(!m.root().join("n-on.fvm").exists());
+    }
+
+    #[test]
+    fn demarrage_refuse_3d_avec_secure_boot_meme_natif() {
+        let d = tempfile::tempdir().unwrap();
+        let (m, _) = manager(d.path());
+        let m = m.with_secure_boot_env(env(d.path()));
+        m.create(native("n3d", SecureBootChoice::On)).unwrap();
+        // Les deux réglages s'excluent dans les deux sens.
+        let e = m
+            .set_display_gpu("n3d", fv_config::GpuMode::Virgl)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("secure-boot off"), "{e}");
+        // Configuration modifiée à la main : le démarrage refuse.
+        let b = m.existing_bundle("n3d").unwrap();
+        let mut c = b.load().unwrap();
+        c.display.gpu = fv_config::GpuMode::Virgl;
+        b.save(&c).unwrap();
+        let e = m.start("n3d").unwrap_err();
+        assert!(matches!(e, CoreError::SecureBoot(_)), "{e}");
+        c.display.gpu = fv_config::GpuMode::Virtio;
+        b.save(&c).unwrap();
+        m.start("n3d").unwrap();
+        m.stop("n3d", true).unwrap();
+        // Et l'activation sur une VM native en 3D est refusée.
+        m.create(native("n3d-b", SecureBootChoice::Off)).unwrap();
+        m.set_display_gpu("n3d-b", fv_config::GpuMode::Virgl)
+            .unwrap();
+        assert!(matches!(
+            m.set_secure_boot("n3d-b", true),
+            Err(CoreError::SecureBoot(_))
+        ));
     }
 
     #[test]

@@ -12,6 +12,24 @@ import Testing
         #expect(EngineSummary.display(appWindow: false, native: true) == "Fenêtre fv-vmm")
     }
 
+    @Test func moteurNatifSecureBootActif() {
+        // Secure Boot enrôlé sous le natif : « actif », comme sous QEMU (phase 13).
+        #expect(
+            EngineSummary.firmware(
+                native: true, firmwareFerrovisor: true, version: "v1", secureBootConfigured: true,
+                secureBootEffective: true) == "Ferrovisor (v1) · Secure Boot actif")
+        // Sans rapport du cœur : l'état configuré fait foi, le natif ne le force pas à « inactif ».
+        #expect(
+            EngineSummary.firmware(
+                native: true, firmwareFerrovisor: true, version: nil, secureBootConfigured: true,
+                secureBootEffective: nil) == "Ferrovisor · Secure Boot actif")
+        // Clés non enrôlées dans les variables : inactif, quel que soit le moteur.
+        #expect(
+            EngineSummary.firmware(
+                native: true, firmwareFerrovisor: true, version: nil, secureBootConfigured: true,
+                secureBootEffective: false) == "Ferrovisor · Secure Boot inactif")
+    }
+
     @Test func qemuInchange() {
         #expect(
             EngineSummary.firmware(
