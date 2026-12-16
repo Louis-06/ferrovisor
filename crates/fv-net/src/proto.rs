@@ -1,0 +1,206 @@
+//! Protocole de contrôle de `fv-netd` : une requête JSON par ligne, une réponse par ligne, sur
+//! `FV_HOME/run/netd.sock`. Versionné (`v`).
+
+use std::net::Ipv4Addr;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::def::NetworkDef;
+
+pub const PROTOCOL_VERSION: u32 = 1;
+
+pub fn run_dir(home: &Path) -> PathBuf {
+    home.join("run")
+}
+pub fn control_socket(home: &Path) -> PathBuf {
+    run_dir(home).join("netd.sock")
+}
+pub fn lock_file(home: &Path) -> PathBuf {
+    run_dir(home).join("netd.lock")
+}
+pub fn cards_file(home: &Path) -> PathBuf {
+    run_dir(home).join("netd-cards.json")
+}
+pub fn leases_file(home: &Path) -> PathBuf {
+    home.join("leases.json")
+}
+pub fn log_file(home: &Path) -> PathBuf {
+    home.join("logs").join("netd.log")
+}
+
+/// Sockets de données d'une carte : (côté démon, côté moteur). Noms courts (limite de 104
+/// octets des chemins Unix) : 8 premiers caractères de l'identifiant de VM + numéro de carte.
+pub fn card_paths(home: &Path, vm_id: &str, nic: u32) -> (PathBuf, PathBuf) {
+    let short: String = vm_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(8)
+        .collect();
+    let d = run_dir(home);
+    (
+        d.join(format!("n{short}-{nic}.d")),
+        d.join(format!("n{short}-{nic}.c")),
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FwdSpec {
+    pub ip: Ipv4Addr,
+    pub port: u16,
+    pub command: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachReq {
+    pub network: String,
+    pub vm: String,
+    pub nic: u32,
+    pub mac: String,
+    /// Socket de données créé par le démon.
+    pub daemon_path: String,
+    /// Socket du moteur (QEMU ou fv-vmm), auquel le démon envoie ses trames.
+    pub client_path: String,
+    /// Fichier de pid du moteur : la carte est déconnectée quand le processus disparaît.
+    #[serde(default)]
+    pub pidfile: Option<String>,
+    #[serde(default)]
+    pub guestfwd: Vec<FwdSpec>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+pub enum Request {
+    Ping,
+    List,
+    Show {
+        network: String,
+    },
+    Cards,
+    Attach(AttachReq),
+    Detach {
+        vm: String,
+        nic: u32,
+    },
+    /// Relit `networks.json`.
+    Reload,
+    Shutdown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Envelope<T> {
+    pub v: u32,
+    #[serde(flatten)]
+    pub body: T,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Response {
+    pub v: u32,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub data: serde_json::Value,
+}
+
+impl Response {
+    pub fn ok(data: impl Serialize) -> Self {
+        Self {
+            v: PROTOCOL_VERSION,
+            ok: true,
+            error: None,
+            data: serde_json::to_value(data).unwrap_or_default(),
+        }
+    }
+    pub fn err(e: impl Into<String>) -> Self {
+        Self {
+            v: PROTOCOL_VERSION,
+            ok: false,
+            error: Some(e.into()),
+            data: serde_json::Value::Null,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PingInfo {
+    pub version: u32,
+    pub pid: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CardInfo {
+    pub network: String,
+    pub vm: String,
+    pub nic: u32,
+    pub mac: String,
+    pub ip: Option<Ipv4Addr>,
+    pub rx_frames: u64,
+    pub tx_frames: u64,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub dropped: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeaseInfo {
+    pub mac: String,
+    pub ip: Ipv4Addr,
+    pub hostname: Option<String>,
+    pub vm: Option<String>,
+    pub expires: u64,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NetworkInfo {
+    pub def: NetworkDef,
+    pub cards: usize,
+    pub leases: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShowInfo {
+    pub def: NetworkDef,
+    pub gateway: Ipv4Addr,
+    pub dns: Ipv4Addr,
+    pub leases: Vec<LeaseInfo>,
+    pub cards: Vec<CardInfo>,
+    /// Le démon tourne (sinon, baux lus sur disque, aucune carte connectée).
+    pub running: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requetes_versionnees_et_stables() {
+        let e = Envelope {
+            v: PROTOCOL_VERSION,
+            body: Request::Show {
+                network: "partage".into(),
+            },
+        };
+        let s = serde_json::to_string(&e).unwrap();
+        assert_eq!(s, r#"{"v":1,"cmd":"show","network":"partage"}"#);
+        let back: Envelope<Request> = serde_json::from_str(&s).unwrap();
+        assert_eq!(back.body, e.body);
+        let a: Envelope<Request> = serde_json::from_str(
+            r#"{"v":1,"cmd":"attach","network":"n","vm":"v","nic":0,"mac":"52:54:00:00:00:01","daemon_path":"/a","client_path":"/b"}"#,
+        )
+        .unwrap();
+        assert!(
+            matches!(a.body, Request::Attach(r) if r.guestfwd.is_empty() && r.pidfile.is_none())
+        );
+        assert!(serde_json::from_str::<Envelope<Request>>(r#"{"v":1,"cmd":"inconnue"}"#).is_err());
+    }
+
+    #[test]
+    fn chemins_courts() {
+        let (d, c) = card_paths(Path::new("/h"), "1234abcd-5678-90ef", 1);
+        assert_eq!(d, Path::new("/h/run/n1234abcd-1.d"));
+        assert_eq!(c, Path::new("/h/run/n1234abcd-1.c"));
+    }
+}

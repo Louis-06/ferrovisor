@@ -51,6 +51,9 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
   --guestfwd A:P=CMD    connexions de l'invité vers A:P (réseau user) -> commande CMD (flux sur son
                         entrée/sortie, ex. smbd), répétable
   --net user            carte virtio-net sur un réseau utilisateur 10.0.2.0/24 (DHCP, DNS, NAT)
+  --net socket=CHEMIN,mac=MAC[,local=CHEMIN]
+                        carte virtio-net reliée au démon fv-netd (socket datagramme du démon ; `local`
+                        : notre socket, défaut CHEMIN.vm), répétable pour plusieurs cartes
   --agent-port NOM      nom du port (défaut io.github.ferrovisor.agent.0)
   --name TEXTE          nom de la VM (annoncé par le VNC)
   --screenshot FICHIER  capture PNG de l'écran (ramfb) à la sortie, sur SIGUSR1 et périodiquement
@@ -70,6 +73,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
         agent_port: String,
         tpm: Option<PathBuf>,
         net: bool,
+        socket_nets: Vec<fv_vmm::dev::virtio_net::SocketNet>,
         guestfwd: Vec<fv_vmm::slirp::GuestFwd>,
         vnc: Option<PathBuf>,
         qmp: Option<PathBuf>,
@@ -106,6 +110,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             agent_socket: None,
             tpm: None,
             net: false,
+            socket_nets: Vec::new(),
             guestfwd: Vec::new(),
             agent_port: "io.github.ferrovisor.agent.0".into(),
             vnc: None,
@@ -221,7 +226,10 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
                 "--net" => match val("--net")?.as_str() {
                     "user" => a.net = true,
                     "none" => a.net = false,
-                    o => return Err(format!("--net : user ou none (reçu {o})")),
+                    o if o.starts_with("socket=") => a
+                        .socket_nets
+                        .push(fv_vmm::dev::virtio_net::SocketNet::parse(o)?),
+                    o => return Err(format!("--net : user, none ou socket=… (reçu {o})")),
                 },
                 "--guestfwd" => a
                     .guestfwd
@@ -392,6 +400,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
                 .map(|p| (args.agent_port.clone(), p)),
             tpm,
             net: args.net,
+            socket_nets: args.socket_nets.clone(),
             guestfwd: args.guestfwd.clone(),
             trace: args.trace,
             paused: args.paused,

@@ -26,6 +26,8 @@ final class AppModel {
     let cloneUI = CloneUI()
     /// Feuille « Convertir le moteur… » (phase 11).
     let convertUI = ConvertUI()
+    /// Fenêtre « Réseaux » et cartes réseau des VM (étape 15a).
+    let networkUI = NetworkUI()
     /// Sauvegarde laissée par une conversion de moteur, par VM (nil : aucune).
     var conversionBackups: [String: ConversionBackupInfo?] = [:]
     /// VM de la fenêtre Écran clé (observable : les menus se mettent à jour) ; voir `MenuTarget`.

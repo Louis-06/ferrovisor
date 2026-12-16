@@ -13,7 +13,7 @@ echo "==> Agent invité Windows"
 "$ROOT/scripts/build-guest.sh"
 
 echo "==> Compilation du cœur Rust"
-cargo build --release -p fv-ffi -p uniffi-bindgen -p fv-agent-relay
+cargo build --release -p fv-ffi -p uniffi-bindgen -p fv-agent-relay -p fv-net
 
 echo "==> Génération des bindings Swift"
 target/release/uniffi-bindgen generate \
@@ -42,6 +42,8 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Helpers"
 cp "$(swift build -c release --package-path app --show-bin-path)/Ferrovisor" "$APP/Contents/MacOS/Ferrovisor"
 # Relais du canal de l'agent (lancé détaché avec chaque VM Windows ; trouvé à côté de l'exécutable).
 cp target/release/fv-agent-relay "$APP/Contents/MacOS/fv-agent-relay"
+# Démon réseau (étape 15a) : lancé à la demande par le cœur, trouvé à côté de l'exécutable.
+cp target/release/fv-netd "$APP/Contents/MacOS/fv-netd"
 # Relais du Dock de la Cohérence (phase 6b) : exécutable commun copié dans chaque bundle relais
 # généré à l'exécution (~/Library/Application Support/Ferrovisor/AppProxies).
 cp "$(swift build -c release --package-path app --show-bin-path)/FerrovisorAppProxy" "$APP/Contents/Helpers/FerrovisorAppProxy"
@@ -68,9 +70,11 @@ cp app/Resources/Info.plist "$APP/Contents/Info.plist"
 
 echo "==> Signature ad-hoc"
 codesign --force --options runtime -s - "$APP/Contents/MacOS/fv-agent-relay"
+codesign --force --options runtime -s - "$APP/Contents/MacOS/fv-netd"
 codesign --force --options runtime -s - "$APP/Contents/Helpers/FerrovisorAppProxy"
 codesign --force --options runtime --entitlements app/Ferrovisor.entitlements -s - "$APP"
 
 codesign --verify --deep --strict "$APP"
+[ -x "$APP/Contents/MacOS/fv-netd" ] || { echo "fv-netd absent de l'application" >&2; exit 1; }
 [ -x "$APP/Contents/Helpers/FerrovisorAppProxy" ] || { echo "relais du Dock absent de l'application" >&2; exit 1; }
 echo "Application prête : $(cd "$(dirname "$APP")" && pwd)/$(basename "$APP")"

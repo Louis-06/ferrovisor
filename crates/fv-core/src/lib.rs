@@ -6,6 +6,7 @@ mod convert;
 mod fsutil;
 pub mod gpu3d;
 pub mod install;
+pub mod network;
 mod secureboot;
 mod snapshot;
 #[cfg(test)]
@@ -92,6 +93,9 @@ pub enum CoreError {
     /// Secure Boot : firmware, clés ou certificats Microsoft indisponibles ou invalides.
     #[error("Secure Boot : {0}")]
     SecureBoot(String),
+    /// Réseaux virtuels (`fv-netd`, cartes des VM).
+    #[error("réseau : {0}")]
+    Network(String),
     #[error("instantané « {0} » introuvable")]
     SnapshotNotFound(String),
     #[error("un instantané nommé « {0} » existe déjà")]
@@ -443,6 +447,9 @@ impl Manager {
         // Les nouvelles VM ont 8 ports USB : de la place pour les appareils du Mac (les VM
         // existantes gardent les 4 ports d'origine, le matériel ne change pas sous elles).
         config.usb.ports = NEW_VM_USB_PORTS;
+        // Réseau : les nouvelles VM passent par `fv-netd`, réseau « partage » (NAT, DHCP, DNS) ;
+        // les VM créées avant l'étape 15a gardent le mode `user` historique.
+        config.network.adapters = vec![fv_config::NetAdapter::new(fv_config::DEFAULT_NETWORK)];
         if req.unattended {
             if config.install_iso.is_none() {
                 return Err(CoreError::InvalidIso {

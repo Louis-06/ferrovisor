@@ -7,9 +7,12 @@
 
 use std::collections::VecDeque;
 use std::io::Write;
-use std::os::unix::net::UnixStream;
+use std::os::fd::AsRawFd;
+use std::os::unix::net::{UnixDatagram, UnixStream};
+use std::path::PathBuf;
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use super::virtio::{Io, VirtioBackend, VirtioCore, VirtioHandle, VirtioPci};
 use crate::bus::IrqLine;
@@ -24,12 +27,19 @@ const STATUS_LINK_UP: u16 = 1;
 /// `virtio_net_hdr_v1` : flags, gso_type, hdr_len, gso_size, csum_start, csum_offset, num_buffers.
 const HDR_LEN: usize = 12;
 
+/// Où partent les trames émises par l'invité.
+enum Tx {
+    /// NAT utilisateur historique : canal + réveil du fil `slirp`.
+    Nat(Sender<Vec<u8>>, Mutex<UnixStream>),
+    /// Réseau `fv-netd` : socket datagramme Unix (une trame par datagramme).
+    Socket(UnixDatagram),
+}
+
 pub struct VirtioNet {
     /// Trames à remettre à l'invité.
     rx: FrameQueue,
-    /// Trames émises par l'invité vers le NAT.
-    tx: Sender<Vec<u8>>,
-    wake: Mutex<UnixStream>,
+    tx: Tx,
+    mac: [u8; 6],
 }
 
 impl VirtioNet {
@@ -60,13 +70,20 @@ impl VirtioNet {
         while let Some(chain) = io.pop(1) {
             let data = io.read_chain(&chain);
             if data.len() > HDR_LEN {
-                let _ = self.tx.send(data[HDR_LEN..].to_vec());
-                sent = true;
+                match &self.tx {
+                    Tx::Nat(tx, _) => {
+                        let _ = tx.send(data[HDR_LEN..].to_vec());
+                        sent = true;
+                    }
+                    Tx::Socket(s) => send_frame(s, &data[HDR_LEN..]),
+                }
             }
             io.complete(1, &chain, 0);
         }
         if sent {
-            let _ = self.wake.lock().unwrap().write(&[1]);
+            if let Tx::Nat(_, wake) = &self.tx {
+                let _ = wake.lock().unwrap().write(&[1]);
+            }
         }
     }
 }
@@ -82,7 +99,7 @@ impl VirtioBackend for VirtioNet {
     fn config_read(&self, off: u64, size: usize) -> u64 {
         // mac[6], status u16.
         let mut c = [0u8; 8];
-        c[..6].copy_from_slice(&GUEST_MAC);
+        c[..6].copy_from_slice(&self.mac);
         c[6..8].copy_from_slice(&STATUS_LINK_UP.to_le_bytes());
         let mut out = [0u8; 8];
         for (k, b) in out.iter_mut().enumerate().take(size.min(8)) {
@@ -106,7 +123,8 @@ impl VirtioBackend for VirtioNet {
 
 /// Poignée de la carte (arrêt du fil réseau à la destruction de la machine).
 pub struct NetHandle {
-    _wake: UnixStream,
+    _wake: Option<UnixStream>,
+    _sock: Option<SockGuard>,
 }
 
 /// Crée la carte et le réseau utilisateur (un fil de NAT).
@@ -121,8 +139,8 @@ pub fn new_net(
     let (wake_a, wake_b) = UnixStream::pair().expect("socketpair");
     let backend = VirtioNet {
         rx: rx.clone(),
-        tx,
-        wake: Mutex::new(wake_a.try_clone().expect("socketpair")),
+        tx: Tx::Nat(tx, Mutex::new(wake_a.try_clone().expect("socketpair"))),
+        mac: GUEST_MAC,
     };
     // Classe PCI « contrôleur réseau Ethernet » (0x0200).
     let (pci, core) = VirtioPci::new(
@@ -131,7 +149,189 @@ pub fn new_net(
         VirtioCore::new(mem, irq, Box::new(backend)).with_msix(msi),
     );
     spawn_nat(rx, core, tx_rx, wake_b, guestfwd);
-    (pci, NetHandle { _wake: wake_a })
+    (
+        pci,
+        NetHandle {
+            _wake: Some(wake_a),
+            _sock: None,
+        },
+    )
+}
+
+/// Carte reliée à `fv-netd` : `socket` est le socket de données du démon, `local` le nôtre (le
+/// démon y renvoie les trames). Une trame Ethernet par datagramme.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SocketNet {
+    pub socket: PathBuf,
+    pub local: PathBuf,
+    pub mac: [u8; 6],
+}
+
+impl SocketNet {
+    /// Analyse `socket=CHEMIN,mac=aa:bb:cc:dd:ee:ff[,local=CHEMIN]` (option `--net`).
+    pub fn parse(spec: &str) -> Result<Self, String> {
+        let (mut socket, mut local, mut mac) = (None, None, None);
+        for kv in spec.split(',') {
+            let (k, v) = kv
+                .split_once('=')
+                .ok_or_else(|| format!("--net : « {kv} » (clé=valeur attendu)"))?;
+            match k {
+                "socket" => socket = Some(PathBuf::from(v)),
+                "local" => local = Some(PathBuf::from(v)),
+                "mac" => {
+                    let parts: Vec<&str> = v.split([':', '-']).collect();
+                    if parts.len() != 6 {
+                        return Err(format!("--net : adresse MAC invalide « {v} »"));
+                    }
+                    let mut m = [0u8; 6];
+                    for (i, p) in parts.iter().enumerate() {
+                        m[i] = u8::from_str_radix(p, 16)
+                            .map_err(|_| format!("--net : adresse MAC invalide « {v} »"))?;
+                    }
+                    mac = Some(m);
+                }
+                _ => return Err(format!("--net : clé inconnue « {k} »")),
+            }
+        }
+        let socket = socket.ok_or("--net socket=CHEMIN,mac=… : socket manquant")?;
+        let mut l = socket.clone().into_os_string();
+        l.push(".vm");
+        Ok(Self {
+            local: local.unwrap_or_else(|| PathBuf::from(l)),
+            mac: mac.ok_or("--net socket=CHEMIN,mac=… : mac manquante")?,
+            socket,
+        })
+    }
+}
+
+/// Envoi non bloquant avec une courte attente si le tampon du socket est plein (comme une carte
+/// dont la file d'émission est saturée : au-delà de 2 ms la trame est perdue).
+fn send_frame(s: &UnixDatagram, frame: &[u8]) {
+    for attempt in 0..2 {
+        match s.send(frame) {
+            Ok(_) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && attempt == 0 => {
+                let mut p = libc::pollfd {
+                    fd: s.as_raw_fd(),
+                    events: libc::POLLOUT,
+                    revents: 0,
+                };
+                // SAFETY: un seul pollfd valide.
+                unsafe {
+                    libc::poll(&mut p, 1, 2);
+                }
+            }
+            Err(_) => return,
+        }
+    }
+}
+
+/// Crée une carte virtio-net reliée à `fv-netd` (fil de réception dédié).
+pub fn new_net_socket(
+    mem: Arc<GuestMemory>,
+    irq: Arc<dyn IrqLine>,
+    msi: Arc<dyn MsiSink>,
+    cfg: &SocketNet,
+) -> Result<(VirtioPci, NetHandle), String> {
+    let _ = std::fs::remove_file(&cfg.local);
+    let sock = UnixDatagram::bind(&cfg.local)
+        .map_err(|e| format!("socket {} : {e}", cfg.local.display()))?;
+    sock.connect(&cfg.socket)
+        .map_err(|e| format!("connexion à {} : {e}", cfg.socket.display()))?;
+    let buf: libc::c_int = 4 * 1024 * 1024;
+    for opt in [libc::SO_SNDBUF, libc::SO_RCVBUF] {
+        // SAFETY: option entière sur un descripteur valide.
+        unsafe {
+            libc::setsockopt(
+                sock.as_raw_fd(),
+                libc::SOL_SOCKET,
+                opt,
+                (&buf as *const libc::c_int).cast(),
+                4,
+            );
+        }
+    }
+    sock.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let rx: FrameQueue = Arc::new(Mutex::new(VecDeque::new()));
+    let backend = VirtioNet {
+        rx: rx.clone(),
+        tx: Tx::Socket(sock.try_clone().map_err(|e| e.to_string())?),
+        mac: cfg.mac,
+    };
+    let (pci, core) = VirtioPci::new(
+        DEVICE_TYPE_NET,
+        0x02_0000,
+        VirtioCore::new(mem, irq, Box::new(backend)).with_msix(msi),
+    );
+    // Réception : un fil bloque sur le socket (poll 100 ms pour voir l'arrêt) et réveille la carte.
+    let reader = sock.try_clone().map_err(|e| e.to_string())?;
+    let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let a2 = alive.clone();
+    std::thread::Builder::new()
+        .name("net-sock".into())
+        .spawn(move || {
+            let mut buf = vec![0u8; 65536];
+            while a2.load(std::sync::atomic::Ordering::Relaxed) {
+                let mut p = libc::pollfd {
+                    fd: reader.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: un seul pollfd valide.
+                unsafe {
+                    libc::poll(&mut p, 1, 100);
+                }
+                let mut got = false;
+                // File de réception pleine (l'invité tarde à poster des tampons) : on laisse les
+                // datagrammes dans le tampon du socket au lieu de les jeter ; le démon voit alors
+                // le socket plein et suspend les flux au lieu de perdre des trames.
+                let mut full = false;
+                loop {
+                    if rx.lock().unwrap().len() >= 2048 {
+                        full = true;
+                        break;
+                    }
+                    match reader.recv(&mut buf) {
+                        Ok(n) => {
+                            rx.lock().unwrap().push_back(buf[..n].to_vec());
+                            got = true;
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if got || full {
+                    core.poll();
+                }
+                if full {
+                    std::thread::sleep(Duration::from_micros(300));
+                }
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    Ok((
+        pci,
+        NetHandle {
+            _wake: None,
+            _sock: Some(SockGuard {
+                alive,
+                path: cfg.local.clone(),
+            }),
+        },
+    ))
+}
+
+/// Arrête le fil de réception et supprime notre socket à la destruction de la carte.
+struct SockGuard {
+    alive: Arc<std::sync::atomic::AtomicBool>,
+    path: PathBuf,
+}
+
+impl Drop for SockGuard {
+    fn drop(&mut self) {
+        self.alive
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        let _ = std::fs::remove_file(&self.path);
+    }
 }
 
 fn spawn_nat(
@@ -157,6 +357,19 @@ mod tests {
     use std::sync::mpsc::channel;
 
     #[test]
+    fn option_net_socket() {
+        let n = SocketNet::parse("socket=/r/a.d,mac=52:54:00:aa:bb:cc").unwrap();
+        assert_eq!(n.mac, [0x52, 0x54, 0, 0xaa, 0xbb, 0xcc]);
+        assert_eq!(n.local, PathBuf::from("/r/a.d.vm"));
+        let n = SocketNet::parse("socket=/r/a.d,mac=52-54-00-aa-bb-cc,local=/r/a.c").unwrap();
+        assert_eq!(n.local, PathBuf::from("/r/a.c"));
+        assert!(SocketNet::parse("socket=/r/a.d").is_err());
+        assert!(SocketNet::parse("mac=52:54:00:aa:bb:cc").is_err());
+        assert!(SocketNet::parse("socket=/a,mac=zz:54:00:aa:bb:cc").is_err());
+        assert!(SocketNet::parse("socket=/a,mac=52:54:00:aa:bb:cc,x=1").is_err());
+    }
+
+    #[test]
     fn configuration_emission_et_reception() {
         let rx: FrameQueue = Arc::new(Mutex::new(VecDeque::new()));
         let (tx, tx_rx) = channel();
@@ -164,8 +377,8 @@ mod tests {
         b.set_nonblocking(true).unwrap();
         let backend = VirtioNet {
             rx: rx.clone(),
-            tx,
-            wake: Mutex::new(a),
+            tx: Tx::Nat(tx, Mutex::new(a)),
+            mac: GUEST_MAC,
         };
         let mut r = Rig::new(Box::new(backend));
         assert_eq!(r.device_features() & (F_MAC | F_STATUS), F_MAC | F_STATUS);

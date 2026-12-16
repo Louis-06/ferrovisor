@@ -1,0 +1,21 @@
+//! Réseau virtuel de Ferrovisor (étape 15a) : bibliothèque pure, testable sans VM.
+pub mod client;
+pub mod daemon;
+pub mod def;
+pub mod dhcp;
+pub mod dns;
+pub mod gateway;
+pub mod nat;
+pub mod pkt;
+pub mod proto;
+pub mod switch;
+pub mod testkit;
+
+/// Dossier de données par défaut (`$FV_HOME`, sinon `~/Library/Application Support/Ferrovisor`).
+pub fn default_home() -> std::path::PathBuf {
+    if let Some(d) = std::env::var_os("FV_HOME").filter(|v| !v.is_empty()) {
+        return d.into();
+    }
+    std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+        .join("Library/Application Support/Ferrovisor")
+}

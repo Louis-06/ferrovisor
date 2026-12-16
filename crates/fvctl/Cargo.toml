@@ -13,6 +13,7 @@ fv-agent-proto.workspace = true
 fv-backend.workspace = true
 fv-usb-proto.workspace = true
 fv-config.workspace = true
+fv-net.workspace = true
 fv-core.workspace = true
 fv-secureboot.workspace = true
 serde_json.workspace = true

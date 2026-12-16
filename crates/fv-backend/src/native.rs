@@ -272,13 +272,29 @@ pub fn build_vmm_args_with_media(
             // TPM 2.0 : interface CRB relayée vers le swtpm de la VM (même état `tpm/` que QEMU).
             "--tpm".into(),
             s(&bundle.tpm_socket()),
-            // Réseau : NAT utilisateur intégré (vmnet exige un entitlement Apple restreint).
-            "--net".into(),
-            "user".into(),
         ]);
+        // Réseau : avec des cartes `network.adapters` (étape 15a), un socket vers `fv-netd` par
+        // carte ; sinon NAT utilisateur intégré historique (vmnet exige un entitlement Apple
+        // restreint), inchangé.
+        let nics = crate::netcards::nics(config, bundle);
+        for n in &nics {
+            args.extend([
+                "--net".into(),
+                format!(
+                    "socket={},mac={},local={}",
+                    s(&n.daemon_path),
+                    n.mac,
+                    s(&n.client_path)
+                ),
+            ]);
+        }
+        if nics.is_empty() {
+            args.extend(["--net".into(), "user".into()]);
+        }
         // Dossier partagé : même mécanisme que sous QEMU (`guestfwd` du réseau utilisateur vers
-        // notre `smbd` en mode inetd), voir `sharing`.
-        if let Some(sh) = share {
+        // notre `smbd` en mode inetd), voir `sharing`. Avec `fv-netd`, la redirection est portée
+        // par le démon (10.0.2.4 du réseau).
+        if let (Some(sh), true) = (share, nics.is_empty()) {
             args.extend([
                 "--guestfwd".into(),
                 format!(
@@ -490,6 +506,7 @@ impl NativeBackend {
     }
 
     fn clean_run_dir(bundle: &VmBundle) {
+        crate::netcards::detach_all(bundle);
         Self::kill_relay(bundle);
         Self::kill_swtpm(bundle);
         let _ = fs::remove_file(bundle.tpm_socket());
@@ -673,6 +690,9 @@ impl Backend for NativeBackend {
         // Dossier partagé / transfert : smb.conf, mot de passe et compte Samba (comme sous QEMU).
         let share = crate::sharing::prepare_for_vm(bundle, &config);
         let (vmm, mut args) = self.command(bundle, share.as_ref())?;
+        // Cartes `fv-netd` : sockets créés avant le lancement du VMM (qui s'y connecte).
+        crate::netcards::attach_all(bundle, &config, &bundle.vmm_pid_file(), share.as_ref())
+            .inspect_err(|_| Self::clean_run_dir(bundle))?;
         if opts.paused {
             // Restauration d'un instantané à chaud : la machine attend `fv-load-state` puis `cont`.
             args.push("--paused".into());
@@ -1364,5 +1384,51 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert!(lines[0].starts_with("/x/fv-vmm --code "), "{}", lines[0]);
         assert!(lines[0].contains("--serial-log"));
+    }
+
+    #[test]
+    fn cartes_fv_netd_donnent_net_socket_sans_guestfwd() {
+        let d = tempfile::tempdir().unwrap();
+        let bundle = VmBundle::at(d.path().join("VMs").join("t.fvm"));
+        let mut cfg = VmConfig::new("t");
+        cfg.os = GuestOs::Windows11Arm;
+        cfg.network.adapters = vec![
+            fv_config::NetAdapter {
+                network: "partage".into(),
+                mac: "52:54:00:bb:00:01".into(),
+            },
+            fv_config::NetAdapter {
+                network: "lab".into(),
+                mac: "52:54:00:bb:00:02".into(),
+            },
+        ];
+        let share = ShareLaunch {
+            smbd_command: "'/opt/smbd'".into(),
+        };
+        let args = build_vmm_args(
+            &cfg,
+            &bundle,
+            Path::new("/c"),
+            Path::new("/v"),
+            Some(&share),
+        );
+        let nets: Vec<&String> = args
+            .iter()
+            .zip(args.iter().skip(1))
+            .filter(|(a, _)| *a == "--net")
+            .map(|(_, v)| v)
+            .collect();
+        assert_eq!(nets.len(), 2);
+        assert!(
+            nets[0].starts_with("socket=") && nets[0].contains(",mac=52:54:00:bb:00:01,local=")
+        );
+        assert!(!args.contains(&"user".to_string()));
+        assert!(!args.contains(&"--guestfwd".to_string()));
+        // Sans cartes : `--net user` et guestfwd, comme avant.
+        let mut c0 = cfg.clone();
+        c0.network.adapters.clear();
+        let a0 = build_vmm_args(&c0, &bundle, Path::new("/c"), Path::new("/v"), Some(&share));
+        assert!(a0.windows(2).any(|w| w[0] == "--net" && w[1] == "user"));
+        assert!(a0.contains(&"--guestfwd".to_string()));
     }
 }

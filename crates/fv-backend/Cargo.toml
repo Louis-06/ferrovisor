@@ -9,6 +9,7 @@ rust-version.workspace = true
 [dependencies]
 fv-agent-proto.workspace = true
 fv-config.workspace = true
+fv-net.workspace = true
 fv-secureboot.workspace = true
 fv-usb-proto.workspace = true
 libc.workspace = true

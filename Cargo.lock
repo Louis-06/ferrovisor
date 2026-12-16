@@ -476,6 +476,7 @@ version = "0.1.0"
 dependencies = [
  "fv-agent-proto",
  "fv-config",
+ "fv-net",
  "fv-secureboot",
  "fv-usb-proto",
  "libc",
@@ -509,6 +510,7 @@ dependencies = [
  "fv-agent-proto",
  "fv-backend",
  "fv-config",
+ "fv-net",
  "fv-secureboot",
  "fv-usb-proto",
  "libc",
@@ -542,6 +544,16 @@ dependencies = [
  "tempfile",
  "thiserror",
  "uniffi",
+]
+
+[[package]]
+name = "fv-net"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -582,6 +594,7 @@ version = "0.1.0"
 dependencies = [
  "acpi_tables",
  "fv-display",
+ "fv-net",
  "libc",
  "png",
  "serde_json",
@@ -599,6 +612,7 @@ dependencies = [
  "fv-backend",
  "fv-config",
  "fv-core",
+ "fv-net",
  "fv-secureboot",
  "fv-usb-proto",
  "serde_json",

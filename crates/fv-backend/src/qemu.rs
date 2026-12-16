@@ -297,15 +297,33 @@ pub fn build_qemu_args_with_share(
     }
     // Dossier partagé : même mécanisme que `smb=` de QEMU, mais avec notre smbd et notre
     // smb.conf (voir `sharing`). La redirection est dans le réseau « user » de la carte.
-    match share {
-        Some(s) => push(&[
-            "-nic",
+    // Avec des cartes `network.adapters` (étape 15a) : un socket datagramme par carte vers
+    // `fv-netd` (le `smbd` est alors derrière 10.0.2.4 du réseau, pas ici). Sinon, mode `user`
+    // historique, inchangé.
+    let nics = crate::netcards::nics(config, bundle);
+    if nics.is_empty() {
+        match share {
+            Some(s) => push(&[
+                "-nic",
+                &format!(
+                    "user,model=virtio-net-pci,{}",
+                    crate::sharing::guestfwd_option(&s.smbd_command)
+                ),
+            ]),
+            None => push(&["-nic", "user,model=virtio-net-pci"]),
+        }
+    }
+    for n in &nics {
+        push(&[
+            "-netdev",
             &format!(
-                "user,model=virtio-net-pci,{}",
-                crate::sharing::guestfwd_option(&s.smbd_command)
+                "dgram,id=net{},local.type=fd,local.str={}",
+                n.index,
+                crate::netcards::QEMU_FD_BASE + n.index as i32,
             ),
-        ]),
-        None => push(&["-nic", "user,model=virtio-net-pci"]),
+            "-device",
+            &format!("virtio-net-pci,netdev=net{},mac={}", n.index, n.mac),
+        ]);
     }
     push(&["-rtc", "base=localtime"]);
     // GPU 3D (phase 7a) : `virtio-gpu-gl` exige un affichage QEMU compatible GL. `cocoa,gl=es`
@@ -727,6 +745,7 @@ impl QemuBackend {
     }
 
     fn clean_run_dir(bundle: &VmBundle) {
+        crate::netcards::detach_all(bundle);
         for f in [
             bundle.qemu_pid_file(),
             bundle.swtpm_pid_file(),
@@ -923,6 +942,16 @@ impl Backend for QemuBackend {
         let mut qemu_cmd = Command::new(tools.qemu_for_vm(config.display.gpu, config.usb.redir)?);
         let tools_iso = self.tools_iso();
         let share = Self::prepare_share(bundle, &config);
+        // Cartes `fv-netd` : le démon doit avoir créé ses sockets avant le lancement de QEMU.
+        if let Err(e) =
+            crate::netcards::attach_all(bundle, &config, &bundle.qemu_pid_file(), share.as_ref())
+        {
+            let _ = swtpm.kill();
+            let _ = swtpm.wait();
+            Self::kill_relay(bundle);
+            Self::clean_run_dir(bundle);
+            return Err(e);
+        }
         if config.tools_media && tools_iso.is_none() {
             warn!("média des outils absent : non branché (réattachez-le)");
         }
@@ -934,6 +963,36 @@ impl Backend for QemuBackend {
             share.as_ref(),
         ));
         qemu_cmd.args(Self::extra_args());
+        // Sockets des cartes `fv-netd` (voir `open_engine_sockets`) : hérités sous des numéros fixes.
+        let engine_socks = match crate::netcards::open_engine_sockets(bundle, &config) {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = swtpm.kill();
+                let _ = swtpm.wait();
+                Self::kill_relay(bundle);
+                Self::clean_run_dir(bundle);
+                return Err(e);
+            }
+        };
+        if !engine_socks.is_empty() {
+            use std::os::fd::AsRawFd;
+            use std::os::unix::process::CommandExt;
+            let map: Vec<(i32, i32)> = engine_socks
+                .iter()
+                .map(|(n, s)| (s.as_raw_fd(), *n))
+                .collect();
+            // SAFETY: seulement des appels async-signal-safe (dup2) entre fork et exec.
+            unsafe {
+                qemu_cmd.pre_exec(move || {
+                    for (src, dst) in &map {
+                        if libc::dup2(*src, *dst) < 0 {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                    }
+                    Ok(())
+                });
+            }
+        }
         if opts.paused {
             qemu_cmd.arg("-S");
         }
@@ -952,7 +1011,9 @@ impl Backend for QemuBackend {
         }
         debug!(?qemu_cmd, "lancement de QEMU");
         crate::crash::begin_log_session(&bundle.qemu_log());
-        let mut qemu = match spawn_detached(qemu_cmd, &bundle.qemu_log()) {
+        let spawned = spawn_detached(qemu_cmd, &bundle.qemu_log());
+        drop(engine_socks); // QEMU en a gardé sa copie
+        let mut qemu = match spawned {
             Ok(c) => c,
             Err(e) => {
                 let _ = swtpm.kill();
@@ -2046,5 +2107,39 @@ mod tests {
             .unwrap();
         assert!(!normal.last().unwrap().ends_with(" -S"));
         assert!(paused.last().unwrap().ends_with(" -S"));
+    }
+
+    #[test]
+    fn cartes_fv_netd_remplacent_nic_user() {
+        let (mut c, b) = sample(None);
+        c.network.adapters = vec![
+            fv_config::NetAdapter {
+                network: "partage".into(),
+                mac: "52:54:00:aa:00:01".into(),
+            },
+            fv_config::NetAdapter {
+                network: "lab".into(),
+                mac: "52:54:00:aa:00:02".into(),
+            },
+        ];
+        let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"), None);
+        assert!(!a.iter().any(|s| s == "-nic"), "plus de -nic user");
+        let netdevs: Vec<&String> = a.iter().filter(|s| s.starts_with("dgram,")).collect();
+        assert_eq!(netdevs.len(), 2);
+        assert_eq!(
+            netdevs[0].as_str(),
+            "dgram,id=net0,local.type=fd,local.str=200"
+        );
+        assert!(a.contains(&"virtio-net-pci,netdev=net0,mac=52:54:00:aa:00:01".to_string()));
+        assert!(a.contains(&"virtio-net-pci,netdev=net1,mac=52:54:00:aa:00:02".to_string()));
+        assert!(
+            !a.iter().any(|s| s.contains("guestfwd")),
+            "le smbd est porté par fv-netd"
+        );
+        // Sans cartes : strictement le mode historique.
+        let (c0, b0) = sample(None);
+        let a0 = build_qemu_args(&c0, &b0, Path::new("/fw/code.fd"), None);
+        assert!(pairs(&a0).contains(&("-nic", "user,model=virtio-net-pci")));
+        assert!(!a0.iter().any(|s| s.starts_with("dgram,")));
     }
 }

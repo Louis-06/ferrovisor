@@ -40,6 +40,11 @@ struct FerrovisorApp: App {
             }
         }
         .defaultSize(width: 680, height: 460)
+
+        WindowGroup("Réseaux", id: "networks") {
+            NetworksWindow().environment(model)
+        }
+        .defaultSize(width: 820, height: 520)
     }
 }
 
@@ -92,6 +97,8 @@ struct MachineCommands: Commands {
                 if let n = targetVM { openWindow(id: "snapshots", value: n) }
             }
             .disabled(targetVM == nil)
+            Divider()
+            Button("Réseaux…") { openWindow(id: "networks") }
         }
     }
 }

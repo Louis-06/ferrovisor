@@ -16,6 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 libc.workspace = true
+fv-net.workspace = true
 # Écriture de device tree (rust-vmm, Apache-2.0 / BSD-3-Clause), compilée depuis les sources.
 vm-fdt = "0.3"
 # Construction des tables ACPI statiques et du DSDT (AML), Apache-2.0, compilée depuis les sources.

@@ -132,6 +132,52 @@ public final class VmService: Sendable {
     /// Pourquoi la 3D est indisponible sur ce Mac (`nil` : QEMU 3D présent).
     public func gpu3dUnavailableReason() -> String? { manager.gpu3dUnavailableReason() }
 
+    // MARK: Réseaux (étape 15a)
+
+    public func networks() async throws -> [NetworkSummary] {
+        try await Task.detached { [manager] in try manager.listNetworks() }.value
+    }
+
+    public func networkDetail(_ name: String) async throws -> NetworkDetail {
+        try await Task.detached { [manager] in try manager.showNetwork(name: name) }.value
+    }
+
+    public func createNetwork(
+        _ name: String, kind: NetworkKind, subnet: String?, dhcp: Bool?
+    ) async throws -> NetworkSummary {
+        try await Task.detached { [manager] in
+            try manager.createNetwork(name: name, kind: kind, subnet: subnet, dhcp: dhcp)
+        }.value
+    }
+
+    public func deleteNetwork(_ name: String) async throws {
+        try await Task.detached { [manager] in try manager.deleteNetwork(name: name) }.value
+    }
+
+    public func reserveAddress(network: String, mac: String, ip: String?) async throws {
+        try await Task.detached { [manager] in
+            try manager.reserveNetworkAddress(network: network, mac: mac, ip: ip)
+        }.value
+    }
+
+    public func vmNics(_ name: String) async throws -> [VmNic] {
+        try await Task.detached { [manager] in try manager.listVmNics(name: name) }.value
+    }
+
+    public func addNic(_ name: String, network: String) async throws -> VmNic {
+        try await Task.detached { [manager] in try manager.addVmNic(name: name, network: network) }.value
+    }
+
+    public func removeNic(_ name: String, index: UInt32) async throws {
+        try await Task.detached { [manager] in try manager.removeVmNic(name: name, index: index) }.value
+    }
+
+    public func setNicNetwork(_ name: String, index: UInt32, network: String) async throws {
+        try await Task.detached { [manager] in
+            try manager.setVmNicNetwork(name: name, index: index, network: network)
+        }.value
+    }
+
     // MARK: USB (phase 9)
 
     /// Appareils USB du Mac avec leur verdict ; `vm` annote ceux connectés à cette VM.

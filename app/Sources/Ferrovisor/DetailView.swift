@@ -332,6 +332,72 @@ struct DetailView: View {
         }
     }
 
+    /// Section « Réseau » : une ligne par carte (menu du réseau, retrait) ; VM arrêtée pour modifier.
+    private func networkSection(idle: Bool) -> some View {
+        let nics = model.networkUI.nics[vm.name] ?? []
+        let block = NetworkLogic.nicEditBlock(running: isRunning, stopped: isStopped)
+        let editable = idle && block == nil
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("Réseau").font(.headline)
+            if nics.isEmpty {
+                Text(NetworkLogic.legacyNotice).font(.callout).foregroundStyle(.secondary)
+                Button {
+                    Task { await model.addNic(vm.name, network: NetworkLogic.defaultNetwork) }
+                } label: {
+                    Label("Passer sur le réseau « \(NetworkLogic.defaultNetwork) »", systemImage: "network")
+                }
+                .disabled(!editable)
+            }
+            ForEach(nics, id: \.index) { nic in
+                HStack(spacing: 8) {
+                    Text("Carte \(nic.index + 1)").frame(width: 60, alignment: .leading)
+                    Picker(
+                        "", selection: Binding(
+                            get: { nic.network },
+                            set: { net in Task { await model.setNicNetwork(vm.name, index: nic.index, network: net) } })
+                    ) {
+                        ForEach(NetworkLogic.menuChoices(networks: model.networkUI.networks, current: nic.network), id: \.self) {
+                            Text($0).tag($0)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 160)
+                    .disabled(!editable)
+                    Text(nic.ip ?? "—").monospaced().foregroundStyle(.secondary)
+                    Spacer()
+                    Button {
+                        Task { await model.removeNic(vm.name, index: nic.index) }
+                    } label: {
+                        Image(systemName: "minus.circle")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Retirer cette carte")
+                    .disabled(!editable || nics.count < 2)
+                }
+            }
+            HStack(spacing: 12) {
+                if !nics.isEmpty {
+                    Button {
+                        Task { await model.addNic(vm.name, network: NetworkLogic.defaultNetwork) }
+                    } label: {
+                        Label("Ajouter une carte", systemImage: "plus")
+                    }
+                    .disabled(!editable || !NetworkLogic.canAddNic(count: nics.count))
+                }
+                Button {
+                    openWindow(id: "networks")
+                } label: {
+                    Label("Réseaux…", systemImage: "point.3.connected.trianglepath.dotted")
+                }
+            }
+            if let block, !nics.isEmpty { Text(block).font(.callout).foregroundStyle(.secondary) }
+        }
+        .task(id: "\(vm.name)-\(vm.state)") {
+            await model.loadNetworks()
+            await model.loadNics(vm.name)
+        }
+    }
+
     /// Section « Moteur » : conversion explicite QEMU ↔ natif, validation ou annulation.
     private func engineSection(idle: Bool) -> some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -545,6 +611,7 @@ struct DetailView: View {
             }
 
             engineSection(idle: idle)
+            networkSection(idle: idle)
             secureBootSection(idle: idle)
             gpu3d(idle: idle)
             sharing(idle: idle)

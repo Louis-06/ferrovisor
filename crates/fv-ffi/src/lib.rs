@@ -13,6 +13,7 @@ use fv_core::{CoreError, CreateRequest, Manager, VmInfo as CoreInfo};
 mod agent;
 mod convert;
 mod display;
+mod network;
 mod snapshot;
 mod usb;
 pub use agent::{AgentInfo, AgentListener, AgentSession, DropTicket, FileEntry};
@@ -409,7 +410,8 @@ impl From<CoreError> for FvError {
             | CoreError::BackendChoice(_)
             | CoreError::Convert(_)
             | CoreError::Install(_)
-            | CoreError::Usb(_) => Self::Backend { message },
+            | CoreError::Usb(_)
+            | CoreError::Network(_) => Self::Backend { message },
             CoreError::SnapshotNotFound(_) | CoreError::Snapshot(_) => Self::Backend { message },
             CoreError::SnapshotExists(_) | CoreError::InvalidSnapshotName(_) => {
                 Self::InvalidConfig { message }

@@ -97,6 +97,10 @@ impl Manager {
                 }
             }
             config.id = Uuid::new_v4();
+            // Nouvelles adresses MAC : deux cartes de même MAC ne peuvent pas être sur un réseau.
+            for a in &mut config.network.adapters {
+                *a = fv_config::NetAdapter::new(&a.network);
+            }
             config.name = new_name.to_string();
             config.created_at = chrono::Utc::now();
             let config: VmConfig = config.clone();

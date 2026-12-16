@@ -158,6 +158,17 @@ enum Command {
     },
     /// Affiche l'état d'une VM
     Status { name: String },
+    /// Réseaux virtuels (fv-netd) : liste, création, baux, réservations DHCP
+    Network {
+        #[command(subcommand)]
+        command: NetworkCommand,
+    },
+    /// Cartes réseau d'une VM arrêtée : `fvctl vm-nic <vm> list|add <réseau>|remove <n>|set <n> <réseau>`
+    VmNic {
+        vm: String,
+        #[command(subcommand)]
+        command: NicCommand,
+    },
     /// Supprime une VM et son disque
     Delete {
         name: String,
@@ -231,6 +242,62 @@ enum Command {
     },
     /// Vérifie que les outils nécessaires sont installés
     Doctor,
+}
+
+#[derive(Subcommand)]
+enum NetworkCommand {
+    /// Liste les réseaux (type, sous-réseau, cartes connectées, baux)
+    List,
+    /// Crée un réseau
+    Create {
+        name: String,
+        /// `shared` (Partagé : Internet par le Mac), `internal` (VM entre elles, DHCP) ou
+        /// `isolated` (VM entre elles ; DHCP seulement avec --dhcp)
+        #[arg(long, default_value = "internal")]
+        kind: String,
+        /// Sous-réseau a.b.c.0/24 (défaut : le premier 10.0.N.0/24 libre à partir de N = 3)
+        #[arg(long)]
+        subnet: Option<String>,
+        /// Active le DHCP (Isolé : désactivé par défaut)
+        #[arg(long)]
+        dhcp: bool,
+        /// Désactive le DHCP
+        #[arg(long)]
+        no_dhcp: bool,
+    },
+    /// Supprime un réseau (refusé s'il est utilisé par une VM ; « partage » est permanent)
+    Delete { name: String },
+    /// Détail d'un réseau : adressage, réservations, baux, cartes connectées
+    Show { network: String },
+    /// Baux DHCP d'un réseau
+    Leases { network: String },
+    /// Réserve une adresse pour une carte (adresse MAC) : `network reserve partage 52:54:00:… 10.0.2.50`
+    Reserve {
+        network: String,
+        mac: String,
+        ip: String,
+    },
+    /// Retire une réservation
+    Unreserve { network: String, mac: String },
+    /// Migre explicitement une VM arrêtée vers une carte unique sur ce réseau (y compris une VM
+    /// au mode `user` historique ; son adresse change)
+    Use { vm: String, network: String },
+    /// Remet une VM arrêtée au mode `user` historique (NAT 10.0.2.15 du moteur)
+    Legacy { vm: String },
+    /// Démon fv-netd : `status`, `start` ou `stop`
+    Daemon { action: String },
+}
+
+#[derive(Subcommand)]
+enum NicCommand {
+    /// Liste les cartes (réseau, adresse MAC, adresse IP si la VM tourne)
+    List,
+    /// Ajoute une carte sur un réseau
+    Add { network: String },
+    /// Retire la carte n
+    Remove { n: usize },
+    /// Branche la carte n sur un autre réseau
+    Set { n: usize, network: String },
 }
 
 #[derive(Subcommand)]
@@ -735,6 +802,248 @@ fn watch_gpu3d(manager: &Manager, name: &str, json_out: bool) -> Result<(), Core
         Gpu3dOutcome::Failed(m) => Err(CoreError::Gpu3d(m)),
         _ => Ok(()),
     }
+}
+
+fn nics_json(nics: &[fv_core::network::NicInfo]) -> serde_json::Value {
+    json!(nics
+        .iter()
+        .map(|n| json!({ "index": n.index, "network": n.network, "mac": n.mac, "ip": n.ip.map(|i| i.to_string()) }))
+        .collect::<Vec<_>>())
+}
+
+fn print_nics(nics: &[fv_core::network::NicInfo]) {
+    if nics.is_empty() {
+        println!("Réseau : mode « user » historique (NAT du moteur, 10.0.2.15)");
+        return;
+    }
+    for n in nics {
+        println!(
+            "Carte {} : réseau {}, MAC {}, IP {}",
+            n.index,
+            n.network,
+            n.mac,
+            n.ip.map_or_else(|| "-".to_string(), |i| i.to_string())
+        );
+    }
+}
+
+fn fmt_expiry(expires: u64, active: bool) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    if !active {
+        "expiré".to_string()
+    } else {
+        let left = expires.saturating_sub(now);
+        format!("expire dans {} h {:02} min", left / 3600, left % 3600 / 60)
+    }
+}
+
+fn print_leases(s: &fv_core::network::ShowInfo) {
+    if s.leases.is_empty() {
+        println!("  (aucun bail)");
+    }
+    for l in &s.leases {
+        println!(
+            "  {:<15} {}  {:<18} VM {:<14} {}",
+            l.ip.to_string(),
+            l.mac,
+            l.hostname
+                .as_deref()
+                .map(|h| format!("{h}.ferrovisor"))
+                .unwrap_or_default(),
+            l.vm.as_deref().unwrap_or("-"),
+            fmt_expiry(l.expires, l.active)
+        );
+    }
+}
+
+fn run_network(
+    manager: &Manager,
+    command: NetworkCommand,
+    json_out: bool,
+) -> Result<ExitCode, CoreError> {
+    use fv_core::network::NetKind;
+    let net_err = |s: String| CoreError::Network(s);
+    match command {
+        NetworkCommand::List => {
+            let l = manager.network_list()?;
+            if json_out {
+                print_json(&serde_json::to_value(&l).unwrap_or_default());
+            } else {
+                println!(
+                    "{:<14} {:<15} {:<16} {:<6} {:>6} {:>5}",
+                    "RÉSEAU", "TYPE", "SOUS-RÉSEAU", "DHCP", "CARTES", "BAUX"
+                );
+                for n in l {
+                    println!(
+                        "{:<14} {:<15} {:<16} {:<6} {:>6} {:>5}",
+                        n.def.name,
+                        n.def.kind.label(),
+                        n.def.subnet,
+                        if n.def.dhcp { "oui" } else { "non" },
+                        n.cards,
+                        n.leases
+                    );
+                }
+                if !manager.netd_running() {
+                    println!("(fv-netd arrêté : il démarre avec la première VM qui l'utilise)");
+                }
+            }
+        }
+        NetworkCommand::Create {
+            name,
+            kind,
+            subnet,
+            dhcp,
+            no_dhcp,
+        } => {
+            let k = NetKind::parse(&kind).ok_or_else(|| {
+                net_err(format!(
+                    "type inconnu « {kind} » (shared, internal, isolated)"
+                ))
+            })?;
+            let d = manager.network_create(
+                &name,
+                k,
+                subnet.as_deref(),
+                if dhcp {
+                    Some(true)
+                } else if no_dhcp {
+                    Some(false)
+                } else {
+                    None
+                },
+            )?;
+            if json_out {
+                print_json(&serde_json::to_value(&d).unwrap_or_default());
+            } else {
+                println!(
+                    "Réseau « {} » créé : {}, {}, DHCP {}.",
+                    d.name,
+                    d.kind.label(),
+                    d.subnet,
+                    if d.dhcp { "oui" } else { "non" }
+                );
+            }
+        }
+        NetworkCommand::Delete { name } => {
+            manager.network_delete(&name)?;
+            if !json_out {
+                println!("Réseau « {name} » supprimé.");
+            }
+        }
+        NetworkCommand::Show { network } => {
+            let s = manager.network_show(&network)?;
+            if json_out {
+                print_json(&serde_json::to_value(&s).unwrap_or_default());
+            } else {
+                println!("Réseau : {} ({})", s.def.name, s.def.kind.label());
+                println!(
+                    "Sous-réseau : {}   passerelle {}   DNS {}   DHCP : {}",
+                    s.def.subnet,
+                    s.gateway,
+                    s.dns,
+                    if s.def.dhcp { "oui" } else { "non" }
+                );
+                if s.def.has_nat() {
+                    println!("Internet : par le Mac (NAT) ; Samba des VM : 10.0.2.4 (adresse .4 du réseau)");
+                } else {
+                    println!("Internet : non");
+                }
+                for (m, ip) in &s.def.reservations {
+                    println!("Réservation : {m} -> {ip}");
+                }
+                println!("Baux :");
+                print_leases(&s);
+                println!(
+                    "Cartes connectées{} :",
+                    if s.running { "" } else { " (fv-netd arrêté)" }
+                );
+                for c in &s.cards {
+                    println!(
+                        "  VM {} carte {}  {}  IP {}  reçu {} trames / {} o, émis {} trames / {} o, perdues {}",
+                        c.vm, c.nic, c.mac, c.ip.map_or_else(|| "-".into(), |i| i.to_string()),
+                        c.rx_frames, c.rx_bytes, c.tx_frames, c.tx_bytes, c.dropped
+                    );
+                }
+            }
+        }
+        NetworkCommand::Leases { network } => {
+            let s = manager.network_show(&network)?;
+            if json_out {
+                print_json(&serde_json::to_value(&s.leases).unwrap_or_default());
+            } else {
+                print_leases(&s);
+            }
+        }
+        NetworkCommand::Reserve { network, mac, ip } => {
+            let ip: std::net::Ipv4Addr = ip
+                .parse()
+                .map_err(|_| net_err(format!("adresse IP invalide : {ip}")))?;
+            manager.network_reserve(&network, &mac, Some(ip))?;
+            if !json_out {
+                println!("Adresse {ip} réservée à {mac} sur « {network} » (prise en compte au prochain renouvellement du bail ou démarrage de la VM).");
+            }
+        }
+        NetworkCommand::Unreserve { network, mac } => {
+            manager.network_reserve(&network, &mac, None)?;
+            if !json_out {
+                println!("Réservation de {mac} retirée sur « {network} ».");
+            }
+        }
+        NetworkCommand::Use { vm, network } => {
+            let n = manager.network_use(&vm, &network)?;
+            if json_out {
+                print_json(&nics_json(&[n]));
+            } else {
+                println!(
+                    "« {vm} » : une carte sur « {} » (MAC {}). Son adresse IP changera.",
+                    n.network, n.mac
+                );
+            }
+        }
+        NetworkCommand::Legacy { vm } => {
+            manager.network_use_legacy(&vm)?;
+            if !json_out {
+                println!("« {vm} » : retour au mode « user » historique.");
+            }
+        }
+        NetworkCommand::Daemon { action } => match action.as_str() {
+            "status" => {
+                let up = manager.netd_running();
+                if json_out {
+                    print_json(&json!({ "running": up }));
+                } else {
+                    println!("fv-netd : {}", if up { "en marche" } else { "arrêté" });
+                }
+            }
+            "start" => {
+                fv_net::client::ensure_daemon(&manager.data_home()).map_err(CoreError::Network)?;
+                if !json_out {
+                    println!("fv-netd : en marche.");
+                }
+            }
+            "stop" => {
+                let home = manager.data_home();
+                if fv_net::client::is_running(&home) {
+                    let _ = fv_net::client::request::<serde_json::Value>(
+                        &home,
+                        fv_net::proto::Request::Shutdown,
+                    );
+                }
+                if !json_out {
+                    println!("fv-netd : arrêt demandé.");
+                }
+            }
+            o => {
+                return Err(net_err(format!(
+                    "action inconnue « {o} » (status, start, stop)"
+                )))
+            }
+        },
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn print_json(value: &serde_json::Value) {
@@ -3267,13 +3576,50 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
         Command::Status { name } => {
             let info = manager.get(&name)?;
             let sb = manager.secure_boot_report(&name)?;
+            let nics = manager.vm_nics(&name)?;
             if json_out {
                 let mut v = vm_json(&info);
                 v["secure_boot"] = serde_json::to_value(&sb).unwrap_or_default();
+                v["network_mode"] = json!(if nics.is_empty() { "user" } else { "netd" });
+                v["nics"] = nics_json(&nics);
                 print_json(&v);
             } else {
                 print_vm(&info);
                 print_secure_boot_line(&sb, info.config.backend == fv_config::BackendKind::Native);
+                print_nics(&nics);
+            }
+        }
+        Command::Network { command } => return run_network(&manager, command, json_out),
+        Command::VmNic { vm, command } => {
+            match command {
+                NicCommand::List => {}
+                NicCommand::Add { network } => {
+                    let n = manager.vm_nic_add(&vm, &network)?;
+                    if !json_out {
+                        println!(
+                            "Carte {} ajoutée à « {vm} » : réseau {}, MAC {}.",
+                            n.index, n.network, n.mac
+                        );
+                    }
+                }
+                NicCommand::Remove { n } => {
+                    manager.vm_nic_remove(&vm, n)?;
+                    if !json_out {
+                        println!("Carte {n} retirée de « {vm} ».");
+                    }
+                }
+                NicCommand::Set { n, network } => {
+                    manager.vm_nic_set(&vm, n, &network)?;
+                    if !json_out {
+                        println!("Carte {n} de « {vm} » branchée sur « {network} ».");
+                    }
+                }
+            }
+            let nics = manager.vm_nics(&vm)?;
+            if json_out {
+                print_json(&nics_json(&nics));
+            } else {
+                print_nics(&nics);
             }
         }
         Command::Firmware { vm, command } => {

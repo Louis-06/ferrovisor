@@ -24,7 +24,7 @@ use crate::dev::virtio_console::{new_console, ConsoleHandle};
 use crate::dev::virtio_gpu::new_gpu;
 use crate::dev::virtio_gpu3d::new_gpu3d;
 use crate::dev::virtio_input::{new_input, InputKind, LedSink};
-use crate::dev::virtio_net::{new_net, NetHandle};
+use crate::dev::virtio_net::{new_net, new_net_socket, NetHandle};
 use crate::esr::{self, DataAbort};
 use crate::fdt::{self, DtSpec};
 use crate::hostmem::HvfMapper;
@@ -65,6 +65,8 @@ pub struct VmSpec {
     pub agent: Option<(String, PathBuf)>,
     /// Carte réseau virtio-net sur le réseau utilisateur (NAT sans privilège, voir `slirp`).
     pub net: bool,
+    /// Cartes virtio-net reliées à `fv-netd` (une par `--net socket=…`).
+    pub socket_nets: Vec<crate::dev::virtio_net::SocketNet>,
     /// Redirections invité → commande de l'hôte du réseau utilisateur (dossier partagé SMB).
     pub guestfwd: Vec<crate::slirp::GuestFwd>,
     /// Liaison avec swtpm : active le TPM 2.0 CRB (ACPI `MSFT0101`, nœud device tree).
@@ -293,6 +295,17 @@ fn snap_info(spec: &VmSpec) -> SnapInfo {
         nvme.join(","),
         spec.cdroms.len()
     );
+    // Cartes `fv-netd` : ajoutées à la description seulement s'il y en a (VM historiques inchangées).
+    let desc = if spec.socket_nets.is_empty() {
+        desc
+    } else {
+        let macs: Vec<String> = spec
+            .socket_nets
+            .iter()
+            .map(|n| n.mac.iter().map(|b| format!("{b:02x}")).collect::<String>())
+            .collect();
+        format!("{desc};nets=[{}]", macs.join(","))
+    };
     SnapInfo {
         blocker,
         desc,
@@ -534,7 +547,7 @@ pub struct Vm {
     _mem: Arc<GuestMemory>,
     _regions: Vec<HostRegion>,
     _agent: Option<ConsoleHandle>,
-    _net: Option<NetHandle>,
+    _net: Vec<NetHandle>,
     _hv: HvVm,
 }
 
@@ -720,7 +733,7 @@ impl Vm {
         IntxLines::watchdog(&intx);
         let mut gpu = None;
         let mut agent = None;
-        let mut net = None;
+        let mut net: Vec<NetHandle> = Vec::new();
         let mut inputs = Inputs::default();
         let leds = Arc::new(std::sync::atomic::AtomicU8::new(0));
         let leds_known = Arc::new(AtomicBool::new(false));
@@ -829,7 +842,18 @@ impl Vm {
                 let (dev, handle) =
                     new_net(mem.clone(), irq, Arc::new(GicMsi), spec.guestfwd.clone());
                 h.add_device(Box::new(dev));
-                net = Some(handle);
+                net.push(handle);
+            }
+            for sn in &spec.socket_nets {
+                let mut h = host.lock().unwrap();
+                let irq = Arc::new(IntxLine {
+                    lines: intx.clone(),
+                    slot: h.next_slot(),
+                });
+                let (dev, handle) = new_net_socket(mem.clone(), irq, Arc::new(GicMsi), sn)
+                    .map_err(|e| format!("réseau {} : {e}", sn.socket.display()))?;
+                h.add_device(Box::new(dev));
+                net.push(handle);
             }
             if let Some((name, path)) = &spec.agent {
                 let mut h = host.lock().unwrap();

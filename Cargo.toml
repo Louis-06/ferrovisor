@@ -6,6 +6,7 @@ members = [
     "crates/fv-config",
     "crates/fv-backend",
     "crates/fv-core",
+    "crates/fv-net",
     "crates/fv-secureboot",
     "crates/fv-usb-proto",
     "crates/fv-usb-helper",
@@ -42,6 +43,7 @@ fv-config = { path = "crates/fv-config" }
 fv-backend = { path = "crates/fv-backend" }
 fv-core = { path = "crates/fv-core" }
 fv-display = { path = "crates/fv-display" }
+fv-net = { path = "crates/fv-net" }
 fv-secureboot = { path = "crates/fv-secureboot" }
 fv-usb-proto = { path = "crates/fv-usb-proto" }
 

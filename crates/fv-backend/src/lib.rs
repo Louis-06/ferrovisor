@@ -6,6 +6,7 @@ pub mod crash;
 mod error;
 pub mod native;
 mod native_snapshot;
+pub mod netcards;
 mod plist;
 mod process;
 mod qemu;

@@ -214,11 +214,48 @@ pub enum NetworkMode {
     User,
 }
 
+/// Une carte réseau reliée à un réseau virtuel de `fv-netd` (étape 15a).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetAdapter {
+    /// Nom du réseau (`partage` par défaut ; voir `fvctl network list`).
+    pub network: String,
+    /// Adresse MAC stable (`52:54:00:xx:xx:xx`), générée à la création de la carte.
+    pub mac: String,
+}
+
+/// Nom du réseau par défaut des nouvelles VM.
+pub const DEFAULT_NETWORK: &str = "partage";
+
+impl NetAdapter {
+    /// Nouvelle carte sur `network`, avec une MAC aléatoire de l'OUI QEMU (`52:54:00`).
+    pub fn new(network: &str) -> Self {
+        let u = Uuid::new_v4();
+        let b = u.as_bytes();
+        Self {
+            network: network.into(),
+            mac: format!("52:54:00:{:02x}:{:02x}:{:02x}", b[0], b[1], b[2]),
+        }
+    }
+}
+
 /// Configuration réseau.
+///
+/// Sans `adapters` (VM créées avant l'étape 15a), le mode historique `user` s'applique, inchangé :
+/// une carte sur le NAT du moteur (10.0.2.15). Avec `adapters`, chaque carte est reliée à un
+/// réseau de `fv-netd`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetworkConfig {
     #[serde(default)]
     pub mode: NetworkMode,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub adapters: Vec<NetAdapter>,
+}
+
+impl NetworkConfig {
+    /// La VM utilise `fv-netd` (au moins une carte) ?
+    pub fn uses_netd(&self) -> bool {
+        !self.adapters.is_empty()
+    }
 }
 
 /// Un dossier du Mac partagé avec l'invité (Samba).
@@ -721,5 +758,35 @@ mod tests {
     fn libelles_des_moteurs() {
         assert_eq!(BackendKind::Qemu.label(), "QEMU");
         assert!(BackendKind::Native.label().contains("natif"));
+    }
+}
+
+#[cfg(test)]
+mod tests_reseau {
+    use super::*;
+
+    #[test]
+    fn ancienne_config_reste_mode_user_sans_cartes() {
+        let c: NetworkConfig = serde_json::from_str(r#"{"mode": "user"}"#).unwrap();
+        assert!(!c.uses_netd());
+        // Sérialisation inchangée pour une VM historique : pas de champ `adapters`.
+        assert_eq!(serde_json::to_string(&c).unwrap(), r#"{"mode":"user"}"#);
+        let v: NetworkConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(v, c);
+    }
+
+    #[test]
+    fn cartes_aller_retour_et_mac_stable() {
+        let a = NetAdapter::new("partage");
+        assert!(a.mac.starts_with("52:54:00:") && a.mac.len() == 17);
+        assert_ne!(a.mac, NetAdapter::new("partage").mac);
+        let c = NetworkConfig {
+            mode: NetworkMode::User,
+            adapters: vec![a.clone()],
+        };
+        let s = serde_json::to_string(&c).unwrap();
+        let back: NetworkConfig = serde_json::from_str(&s).unwrap();
+        assert_eq!(back, c);
+        assert!(back.uses_netd());
     }
 }

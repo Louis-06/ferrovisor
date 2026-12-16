@@ -1,0 +1,23 @@
+[package]
+name = "fv-net"
+description = "Réseau virtuel de Ferrovisor : commutateur L2, DHCP, DNS, NAT, démon fv-netd (étape 15a)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "fv_net"
+path = "src/lib.rs"
+
+[[bin]]
+name = "fv-netd"
+path = "src/bin/fv-netd.rs"
+
+[dependencies]
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
