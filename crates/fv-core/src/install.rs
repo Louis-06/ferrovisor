@@ -515,6 +515,19 @@ mod tests {
     }
 
     #[test]
+    fn le_media_des_outils_est_branche_au_demarrage_de_l_installation() {
+        let r = rig(true);
+        let mut c = r.b.load().unwrap();
+        c.tools_media = false;
+        r.b.save(&c).unwrap();
+        r.m.start("w").unwrap();
+        assert!(
+            r.b.load().unwrap().tools_media,
+            "sans outils, pas d'agent : boucle"
+        );
+    }
+
+    #[test]
     fn un_disque_ecrit_n_est_jamais_vide_quand_l_installation_est_finie() {
         let r = rig(true);
         let target = if r.b.raw_disk_path().exists() {

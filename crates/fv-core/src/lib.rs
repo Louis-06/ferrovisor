@@ -506,6 +506,14 @@ impl Manager {
             self.finalize_install_after_host_stop(name)?;
         }
         self.reset_interrupted_install(&bundle)?;
+        // Installation automatique : l'agent et les pilotes viennent du média des outils
+        // (`Installer.cmd`). Sans lui Windows s'éteindrait sans agent, et l'installation
+        // recommencerait sans fin : on le branche quel que soit le chemin de création.
+        let config = bundle.load()?;
+        if config.unattended && config.install_iso.is_some() && !config.tools_media {
+            info!(%name, "installation automatique : média des outils branché");
+            self.attach_tools(name, None)?;
+        }
         let vm = self.backend.start(&bundle, opts)?;
         // Phase 9b : appareils avec pilote macOS désignés par une règle « toujours connecter ».
         if bundle

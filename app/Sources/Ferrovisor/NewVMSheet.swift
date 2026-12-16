@@ -31,6 +31,20 @@ struct NewVMSheet: View {
                     }
                 }
 
+                if draft.isoURL != nil {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Toggle("Installation automatique de Windows", isOn: $draft.unattended)
+                        Text(
+                            draft.unattended
+                                ? "Windows 11 Pro en français, compte local « ferrovisor » sans mot de passe, "
+                                    + "outils Ferrovisor installés : rien à faire, la VM redémarre seule sur le bureau "
+                                    + "(une dizaine de minutes). Activez Windows ensuite avec votre propre clé."
+                                : "Vous répondez vous-même aux questions de l'installation de Windows."
+                        )
+                        .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+
                 Stepper(
                     "vCPU : \(draft.cpus)",
                     value: $draft.cpus,
@@ -89,7 +103,8 @@ struct NewVMSheet: View {
             // Secure Boot « si possible » : actif sous QEMU quand le firmware Ferrovisor est
             // construit ; le moteur natif démarre sans clés enrôlées (voir docs/phase-11.md).
             secureBoot: true,
-            engine: draft.engine
+            engine: draft.engine,
+            unattended: draft.isoURL != nil && draft.unattended
         )
     }
 

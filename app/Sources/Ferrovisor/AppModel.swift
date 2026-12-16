@@ -466,6 +466,8 @@ final class NewVMDraft {
     var diskGiB = 64
     /// Moteur : automatique par défaut (natif, sauf option que seul QEMU gère).
     var engine: EngineChoice = .auto
+    /// Installation automatique de Windows (proposée seulement avec une ISO), cochée par défaut.
+    var unattended = true
     var importing = false
     var creating = false
     var error: String?
@@ -477,6 +479,7 @@ final class NewVMDraft {
         memoryGiB = min(6, Double(max(1, limits.maxVmMemoryMib / 1024)))
         diskGiB = 64
         engine = .auto
+        unattended = true
         importing = false
         creating = false
         error = nil

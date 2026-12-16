@@ -254,6 +254,9 @@ pub struct CreateVmRequest {
     pub secure_boot: bool,
     /// Moteur : automatique (natif sauf option que seul QEMU gère), natif ou QEMU.
     pub engine: EngineChoice,
+    /// Installation de Windows entièrement automatique (comme `fvctl create --unattended`) :
+    /// exige une ISO ; ignoré sans ISO.
+    pub unattended: bool,
 }
 
 /// État Secure Boot d'une VM, pour la fiche VM de l'app.
@@ -272,9 +275,11 @@ pub struct SecureBootInfo {
 
 impl From<CreateVmRequest> for CreateRequest {
     fn from(r: CreateVmRequest) -> Self {
+        let iso = r.iso_path.map(PathBuf::from);
+        let unattended = r.unattended && iso.is_some();
         Self {
             name: r.name,
-            iso: r.iso_path.map(PathBuf::from),
+            iso,
             cpus: Some(r.cpus),
             memory_mib: Some(r.memory_mib),
             disk_gib: Some(r.disk_gib),
@@ -285,7 +290,7 @@ impl From<CreateVmRequest> for CreateRequest {
             },
             backend: r.engine.into(),
             no_disk: false,
-            unattended: false,
+            unattended,
         }
     }
 }
@@ -635,6 +640,7 @@ mod tests {
             disk_gib: 1,
             secure_boot: false,
             engine: crate::EngineChoice::Qemu,
+            unattended: false,
         })
         .unwrap();
         let v = &m.list_vms().unwrap()[0];
@@ -666,6 +672,7 @@ mod tests {
             disk_gib: 1,
             secure_boot: false,
             engine: crate::EngineChoice::Qemu,
+            unattended: false,
         })
         .unwrap();
         let v = &m.list_vms().unwrap()[0];
@@ -730,6 +737,7 @@ mod tests {
             disk_gib: 64,
             secure_boot: true,
             engine: EngineChoice::Auto,
+            unattended: false,
         }
         .into();
         assert_eq!(r.secure_boot, fv_core::SecureBootChoice::Auto);
@@ -753,6 +761,7 @@ mod tests {
                 disk_gib: 1,
                 secure_boot: false,
                 engine: EngineChoice::Qemu,
+                unattended: false,
             })
             .unwrap();
         assert_eq!(info.state, VmState::Stopped);
@@ -767,6 +776,7 @@ mod tests {
                 disk_gib: 1,
                 secure_boot: false,
                 engine: EngineChoice::Qemu,
+                unattended: false,
             }),
             Err(FvError::AlreadyExists { .. })
         ));
@@ -799,6 +809,7 @@ mod tests {
             disk_gib: 1,
             secure_boot: false,
             engine: crate::EngineChoice::Qemu,
+            unattended: false,
         })
         .unwrap();
         assert!(m.list_snapshots("s".into()).unwrap().is_empty());

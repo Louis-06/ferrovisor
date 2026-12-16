@@ -150,9 +150,19 @@ Tests : `fv-core/src/install.rs` (10 : phases, arrêt forcé jamais éjecté, ra
 inchangé), `FV_VMM_REQUIRE=1 cargo test --workspace --exclude fv-display`, `swift test` (184), `build-app.sh` vers
 `~/Library/Caches/Ferrovisor/testapp` : tous verts. VM de test supprimées, aucun processus restant, aucun disque gardé.
 
-### 5.7 À valider dans l'app (non testé, pas de pilotage d'écran)
+### 5.7 Test dans l'app (2026-12-16)
 
-Bandeau « Installation… » puis « Finalisation… » ; la fenêtre Écran ouverte pendant la finalisation se reconnecte-t-elle
-au nouveau VNC après le redémarrage (ramfb vers virtio-gpu) ; erreur affichée si l'éjection échoue ; installation
-lancée par fvctl et suivie par l'app. Le `fv-vmm` installé dans `~/.ferrovisor/bin` est antérieur à la phase 12
-(sans `--cdrom`) : `scripts/build-vmm.sh --install` ; j'ai testé avec `FV_VMM=target/signed/fv-vmm`.
+L'assistant « Nouvelle machine virtuelle » propose, dès qu'une ISO est choisie, « Installation automatique de
+Windows » (cochée par défaut ; `CreateVmRequest.unattended`). Premier essai : échec instructif. `fvctl create
+--unattended` branchait le média des outils après la création, l'app non : sans `Installer.cmd`, pas d'agent,
+Windows s'éteint sans s'annoncer, et le démarrage suivant vide le disque (boucle). Désormais `Manager::start_with`
+branche le média des outils à chaque démarrage d'une installation automatique qui ne l'a pas (test
+`le_media_des_outils_est_branche_au_demarrage_de_l_installation`).
+
+Second essai, un seul clic sur Démarrer (la VM du premier essai, disque vidé à la relance comme prévu) : bandeau
+« Installation de Windows en cours… », agent connecté à 5 min 11, extinction, éjection de l'ISO, du média
+`autounattend` et des outils, redémarrage en 3 s, bureau à environ 6 min. La fenêtre Écran, restée ouverte, se
+reconnecte seule et affiche le bureau à sa taille.
+
+Reste : erreur affichée si l'éjection échoue ; installation lancée par fvctl et suivie par l'app. Le bouton
+« Installer les outils Ferrovisor » reste actif pendant l'installation (sans effet nuisible, à griser).
