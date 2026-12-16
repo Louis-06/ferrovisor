@@ -420,14 +420,14 @@ struct DetailView: View {
                     Label("Installer les outils Ferrovisor", systemImage: "wrench.and.screwdriver")
                 }
                 .help("Attache le média FV_TOOLS (pilotes réseau et virtio), même VM en cours")
-                .disabled(!idle || vm.toolsAttached)
+                .disabled(!idle || vm.toolsAttached || InstallProgress.locksToolsMedia(vm.installPhase))
 
                 Button {
                     Task { await model.detachTools(vm.name) }
                 } label: {
                     Label("Retirer le média des outils", systemImage: "eject")
                 }
-                .disabled(!idle || !vm.toolsAttached)
+                .disabled(!idle || !vm.toolsAttached || InstallProgress.locksToolsMedia(vm.installPhase))
             }
 
             Toggle(

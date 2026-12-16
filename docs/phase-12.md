@@ -164,5 +164,15 @@ Second essai, un seul clic sur Démarrer (la VM du premier essai, disque vidé �
 `autounattend` et des outils, redémarrage en 3 s, bureau à environ 6 min. La fenêtre Écran, restée ouverte, se
 reconnecte seule et affiche le bureau à sa taille.
 
-Reste : erreur affichée si l'éjection échoue ; installation lancée par fvctl et suivie par l'app. Le bouton
-« Installer les outils Ferrovisor » reste actif pendant l'installation (sans effet nuisible, à griser).
+Reste : erreur affichée si l'éjection échoue ; installation lancée par fvctl et suivie par l'app. Les boutons du
+média des outils sont grisés pendant l'installation (`InstallProgress.locksToolsMedia`).
+
+### 5.8 Vérifications annexes (2026-12-16)
+
+- Secure Boot sous QEMU avec le firmware reconstruit (AHCI) : `win11-native` convertie vers QEMU, `fvctl firmware
+  … secure-boot on`, démarrage dans l'app : `Confirm-SecureBootUEFI` répond `True`. Conversion annulée ensuite.
+- Échelle Windows à 100 % sous QEMU (vue après la phase 11) : non reproduite, l'agent rapporte 200 % courant.
+- Arrêt ACPI dépassant 70 s : vu deux fois, au premier démarrage dans un environnement neuf (Windows tout juste
+  installé ; premier démarrage sous QEMU après conversion). Mesuré ensuite : 6 s à 2 min du démarrage, 9 s juste
+  après l'agent, 12 s avec l'app et l'écran ouverts. Windows finit sa configuration ; le message de délai le dit.
+- `fvctl` : la progression d'une conversion n'affiche plus « Conversion du disque » deux fois (100 % à la fin).

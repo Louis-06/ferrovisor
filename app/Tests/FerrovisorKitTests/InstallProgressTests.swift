@@ -24,4 +24,11 @@ final class InstallProgressTests: XCTestCase {
         XCTAssertFalse(go(.finalizing, .stopped, busy: true))
         XCTAssertFalse(go(.finalizing, .running))
     }
+
+    func testToolsMediaLockedDuringInstall() {
+        XCTAssertFalse(InstallProgress.locksToolsMedia(.none))
+        for phase in [InstallPhase.pending, .installing, .finalizing] {
+            XCTAssertTrue(InstallProgress.locksToolsMedia(phase))
+        }
+    }
 }

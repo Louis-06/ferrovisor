@@ -2452,7 +2452,7 @@ fn progress_printer(json_out: bool) -> impl Fn(fv_core::Progress) + Sync {
             return;
         }
         let line = match p.fraction {
-            Some(f) if f > 0.0 && f < 1.0 => format!("{} : {:.0} %", p.phase, f * 100.0),
+            Some(f) if f > 0.0 => format!("{} : {:.0} %", p.phase, f.min(1.0) * 100.0),
             _ => p.phase.clone(),
         };
         let mut g = last.lock().unwrap_or_else(|e| e.into_inner());

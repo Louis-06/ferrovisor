@@ -16,6 +16,12 @@ public enum InstallProgress {
         }
     }
 
+    /// Le média des outils appartient à l'installation automatique tant qu'elle n'est pas finie :
+    /// le retirer priverait Windows de l'agent (et l'installation recommencerait).
+    public static func locksToolsMedia(_ phase: InstallPhase) -> Bool {
+        phase != .none
+    }
+
     /// Libellé de l'opération de finalisation (affiché pendant `finishInstall`).
     public static let finalizingLabel = "Finalisation : éjection de l'ISO et redémarrage de Windows…"
 
