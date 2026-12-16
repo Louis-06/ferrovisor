@@ -1,0 +1,84 @@
+# Conception du réseau avancé (étape 3 de la feuille de route)
+
+Rédigée le 2026-12-16. À valider avant tout code.
+
+## 1. Point de départ
+
+- QEMU : `-nic user` (SLIRP), dossier partagé par `guestfwd` vers 10.0.2.4:445.
+- Natif : NAT maison `fv-vmm/src/slirp.rs` (10.0.2.0/24, DHCP fixe 10.0.2.15, pas de redirection entrante).
+- Une seule carte par VM, aucun réseau entre VM.
+- vmnet : refusé sans entitlement (1001), tué par AMFI avec un entitlement ad hoc (phase 10 §11.5).
+  **Non testé en root** : c'est ce que font socket_vmnet et `sudo qemu … vmnet-bridged`. À vérifier en premier (étape 15e).
+
+## 2. Architecture
+
+```
+VM (QEMU -netdev dgram unix)  ─┐                ┌─ NAT (sockets du Mac, par VPN/interface/proxy)
+VM (fv-vmm, backend « socket ») ┼─► fv-netd ─────┼─ DHCP, DNS local, pare-feu, liens dégradés, capture, stats
+                                │  (utilisateur) └─ fv-net-helper (root, optionnel) : pont, Ethernet USB, hôte seul
+fvctl / app  ── socket de contrôle (JSON) ──┘                       cloudflared / tailscale (installés par l'utilisateur)
+```
+
+- **Crate `fv-net`** (bibliothèque pure, testable sans VM) : commutateur L2, serveur DHCP (baux, réservations par MAC),
+  DNS (`nom-de-vm.ferrovisor` + relais vers le résolveur du Mac), NAT (repris de `slirp.rs`, avec `guestfwd` pour Samba),
+  pare-feu, mise en forme du trafic, capture pcapng, compteurs, analyseur de trames.
+- **Démon `fv-netd`** : un par utilisateur, sans privilège, lancé à la demande par fv-core, quitte quand plus aucune VM ne
+  l'utilise. Nécessaire pour que plusieurs VM partagent un même réseau et pour que l'app lise stats et capture en direct.
+  Données : un socket Unix `SOCK_DGRAM` par carte (une trame par datagramme ; QEMU 11 le gère nativement). Contrôle : socket
+  JSON versionné dans `FV_HOME/run/`, mode 0700. Réseaux dans `FV_HOME/networks.json`, baux persistés.
+- **Moteurs** : QEMU `-netdev dgram,…` par carte ; fv-vmm reçoit `--net socket=<chemin>` (plusieurs cartes virtio-net).
+  Coupure réseau = lien « câble débranché » (bit STATUS de virtio-net ; `set_link` sous QEMU).
+- **Compatibilité** : les VM existantes gardent `mode: user` inchangé (dont `win11`, `win11-test`) ; passage au nouveau
+  réseau seulement à la demande. Les nouvelles VM utilisent `fv-netd`. Config : `network.adapters: [{network, mac}]`.
+
+## 3. Types de réseau
+
+| Type | Ce que ça fait | Privilège |
+|---|---|---|
+| Partagé (NAT) | Internet par le Mac, DHCP, DNS ; défaut 10.0.2.0/24 (garde 10.0.2.4 pour Samba) | non |
+| Interne | VM entre elles + accès du Mac par redirections de ports | non |
+| Isolé | VM entre elles seulement, DHCP optionnel | non |
+| Hôte seul | vraie interface sur le Mac (vmnet host) | assistant |
+| Pont | VM sur le réseau local (Wi-Fi ou Ethernet) | assistant |
+| Ethernet USB | carte USB du Mac dédiée à une ou plusieurs VM (pont sur cette interface) | assistant |
+
+## 4. Fonctions
+
+- **Ports** : port du Mac (127.0.0.1 par défaut ; 0.0.0.0 avec avertissement) → VM par nom ou IP, TCP/UDP, conflits détectés.
+- **Pare-feu par carte** : règles ordonnées (sens, protocole, réseau, ports) ; modèles « Internet seulement »,
+  « Réseau local bloqué », « Coupé ».
+- **Statistiques** : octets, paquets et pertes par carte, débits, flux principaux (suivi du NAT).
+- **Capture** : tampon circulaire par réseau ou carte, filtre simple (`host`, `port`, protocole, et/ou/non), export
+  pcapng, vue en direct dans l'app avec décodage Ethernet, ARP, IPv4/IPv6, ICMP, TCP, UDP, DHCP, DNS, HTTP, SNI TLS,
+  commandes SMB2 ; « Suivre le flux TCP » ; ouverture dans Wireshark s'il est installé.
+- **Liens dégradés** : latence, gigue, perte, débit, par sens.
+- **Sortie par VPN, interface ou proxy** : sockets du NAT liés à une interface (`IP_BOUND_IF`, ex. utun de Tailscale ou
+  du VPN) ou via SOCKS5/HTTP CONNECT ; coupure de sécurité si l'interface tombe (aucune fuite).
+- **Tunnels** (outils gratuits installés par l'utilisateur, Ferrovisor ne fait que les piloter) :
+  - Cloudflare : tunnel rapide sans compte (URL aléatoire) ou tunnel nommé avec jeton, vers un port de la VM ;
+  - Tailscale : sortie par un nœud de sortie (via l'interface utun) et `tailscale serve` vers un port de la VM.
+- **Éditeur de topologie** : canevas SwiftUI (Mac, Internet, réseaux, VM, ponts, tunnels), glisser une carte sur un
+  réseau, états et débits en direct.
+- **Assistant privilégié `fv-net-helper`** : même modèle que l'ancien assistant USB (launchd root, installé et
+  désinstallable par l'utilisateur avec sudo, appelant vérifié, bac à sable). vmnet en mode pont ou hôte ; repli BPF
+  pour l'Ethernet filaire si vmnet en root échoue.
+
+## 5. Étapes
+
+| Étape | Contenu | Taille |
+|---|---|---|
+| 15a | `fv-net` + `fv-netd`, backend socket des deux moteurs, réseaux Partagé/Interne/Isolé, plusieurs cartes, DHCP avec réservations, DNS local, Samba conservé, `fvctl network`, choix du réseau dans l'app | grande |
+| 15b | Redirections de ports, pare-feu, coupure en un clic, statistiques en direct | moyenne |
+| 15c | Capture et analyseur intégré | moyenne à grande |
+| 15d | Liens dégradés, sortie par VPN/interface/proxy | moyenne |
+| 15e | Assistant privilégié : test vmnet en root (lancé par l'utilisateur), pont, Ethernet USB, hôte seul | moyenne, risque macOS |
+| 15f | Tunnels Cloudflare et Tailscale | petite à moyenne |
+| 15g | Éditeur de topologie, finitions, guide utilisateur | moyenne |
+
+Chaque étape : tests unitaires de `fv-net`, essais réels sur VM jetables (jamais `win11`/`win11-test`), deux moteurs.
+
+## 6. Risques
+
+- vmnet en root peut être refusé par macOS 27 : repli BPF (Ethernet filaire seulement ; le pont Wi-Fi resterait impossible).
+- Débit par un démon intermédiaire : viser ≥ 1 Gbit/s, mesuré dès 15a.
+- Exposition publique (ports 0.0.0.0, tunnels) : désactivée par défaut, avertissements explicites.

@@ -30,6 +30,8 @@ Suggestions retenues :
 - routage d'une seule VM par un proxy ou le VPN du Mac ;
 - éditeur graphique de la topologie (VM, réseaux, ponts, tunnels).
 
+Conception : `docs/conception-reseau.md`.
+
 À prévoir : le mode pont et les adaptateurs Ethernet USB exigent un petit service privilégié sur le Mac
 (installation avec l'accord de l'utilisateur).
 
