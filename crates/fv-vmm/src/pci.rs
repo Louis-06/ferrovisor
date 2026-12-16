@@ -371,21 +371,68 @@ impl PciHost {
         None
     }
 
-    /// Lecture dans une fenêtre MMIO : adresse physique absolue de l'invité.
-    pub fn mmio_read(&mut self, addr: u64, size: usize) -> u64 {
+    /// Diagnostic : quel BAR sert `addr` aujourd'hui (et l'état des BAR mémoire des périphériques
+    /// de l'emplacement concerné), pour les messages d'erreur fatale.
+    pub fn describe_addr(&self, addr: u64) -> String {
         match self.find_bar(addr) {
-            Some((s, bar, off)) => self.slots[s].as_mut().unwrap().bar_read(bar, off, size),
-            None => u64::MAX,
+            Some((s, bar, off)) => {
+                format!("servie par le BAR {bar} de l'emplacement {s} (+{off:#x})")
+            }
+            None => {
+                let mut bars = Vec::new();
+                for (s, d) in self.slots.iter().enumerate() {
+                    let Some(d) = d else { continue };
+                    for i in 0..6 {
+                        if let Some((b, sz)) = d.config().bar_base(i) {
+                            bars.push(format!("emplacement {s} BAR {i} @{b:#x}+{sz:#x}"));
+                        }
+                    }
+                }
+                format!("aucun BAR ne la sert ; BAR actifs : [{}]", bars.join(", "))
+            }
         }
     }
 
+    /// Un BAR actif sert-il `addr` ?
+    pub fn serves(&self, addr: u64) -> bool {
+        self.find_bar(addr).is_some()
+    }
+
+    /// Lecture dans une fenêtre MMIO : adresse physique absolue de l'invité. Comme sur du vrai
+    /// matériel, une adresse qu'aucun BAR ne sert (BAR désactivé ou déplacé) lit des 1.
+    pub fn mmio_read(&mut self, addr: u64, size: usize) -> u64 {
+        match self.find_bar(addr) {
+            Some((s, bar, off)) => self.slots[s].as_mut().unwrap().bar_read(bar, off, size),
+            None => {
+                log_unserved("lecture", addr, size);
+                u64::MAX
+            }
+        }
+    }
+
+    /// Écriture dans une fenêtre MMIO ; ignorée si aucun BAR ne sert l'adresse.
     pub fn mmio_write(&mut self, addr: u64, size: usize, value: u64) {
-        if let Some((s, bar, off)) = self.find_bar(addr) {
-            self.slots[s]
+        match self.find_bar(addr) {
+            Some((s, bar, off)) => self.slots[s]
                 .as_mut()
                 .unwrap()
-                .bar_write(bar, off, size, value);
+                .bar_write(bar, off, size, value),
+            None => log_unserved("écriture", addr, size),
         }
+    }
+}
+
+/// Journalise (les premières fois seulement) un accès de l'invité à une adresse de fenêtre PCI que
+/// plus aucun BAR ne sert.
+fn log_unserved(what: &str, addr: u64, size: usize) {
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if n < 20 {
+        eprintln!(
+            "fv-vmm: pci {} : {what} de {size} o à {addr:#x} sans BAR actif : absorbée{}",
+            crate::logguard::stamp(),
+            if n == 19 { " (journal suspendu)" } else { "" }
+        );
     }
 }
 
@@ -530,6 +577,30 @@ mod tests {
         assert_eq!(h.mmio_read(0x80_0000_0000 + 0x20, 4), 0x4000 + 0x20);
         h.mmio_write(0x80_0000_0000 + 0x3000, 4, 7);
         assert_eq!(h.mmio_read(0x1000_1000, 4), u64::MAX, "hors BAR");
+    }
+
+    #[test]
+    fn decodage_coupe_ou_bar_deplace_absorbe_les_acces() {
+        let mut h = PciHost::new();
+        h.add_device(Box::new(Dummy::new()));
+        h.ecam_write(ecam(1, 0x20), 4, 0);
+        h.ecam_write(ecam(1, 0x24), 4, 0xbf);
+        h.ecam_write(ecam(1, 0x04), 2, u64::from(CMD_MEMORY));
+        let a = 0xbf_0000_0100;
+        assert!(h.serves(a));
+        assert_eq!(h.mmio_read(a, 8), 0x4000 + 0x100);
+        // Windows coupe le décodage (redémarrage du périphérique) : plus rien ne sert l'adresse,
+        // écriture perdue, lecture à 1, sans erreur.
+        h.ecam_write(ecam(1, 0x04), 2, 0);
+        assert!(!h.serves(a));
+        h.mmio_write(a, 4, 5);
+        assert_eq!(h.mmio_read(a, 8), u64::MAX);
+        assert!(h.describe_addr(a).contains("aucun BAR"));
+        // BAR déplacé : l'ancienne adresse n'est plus servie, la nouvelle l'est.
+        h.ecam_write(ecam(1, 0x24), 4, 0xc0);
+        h.ecam_write(ecam(1, 0x04), 2, u64::from(CMD_MEMORY));
+        assert!(!h.serves(a));
+        assert!(h.serves(0xc0_0000_0100));
     }
 
     #[test]

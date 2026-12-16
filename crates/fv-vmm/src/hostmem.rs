@@ -75,6 +75,26 @@ pub fn heal_fault(ipa: u64) -> bool {
     hm.is_some_and(|h| h.heal(ipa))
 }
 
+fn fmt_base(b: Option<u64>) -> String {
+    b.map_or_else(|| "aucune".to_string(), |b| format!("{b:#x}"))
+}
+
+/// Description de la fenêtre du processus (base et taille) pour les messages d'erreur fatale.
+pub fn describe_active() -> String {
+    match ACTIVE.lock().unwrap().clone() {
+        None => "fenêtre hostmem : aucune".to_string(),
+        Some(h) => {
+            let g = h.0.lock().unwrap();
+            format!(
+                "fenêtre hostmem : base {} taille {:#x}, {} blob(s)",
+                fmt_base(g.base),
+                g.size,
+                g.blobs.len()
+            )
+        }
+    }
+}
+
 /// Erreurs de mappage d'un blob.
 #[derive(Debug, PartialEq, Eq)]
 pub enum MapError {
@@ -159,6 +179,13 @@ impl HostMem {
         if g.base == base {
             return;
         }
+        eprintln!(
+            "fv-vmm: hostmem {} : base {} -> {} ({} blob(s) mappé(s))",
+            crate::logguard::stamp(),
+            fmt_base(g.base),
+            fmt_base(base),
+            g.blobs.len()
+        );
         g.unmap_all();
         g.base = base;
         if base.is_some() {

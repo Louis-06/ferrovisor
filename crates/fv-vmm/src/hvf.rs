@@ -363,6 +363,18 @@ impl Vcpu {
         unsafe { hv_vcpu_set_reg(self.id, reg, value) };
     }
 
+    /// Registre SIMD/FP `Vreg` (16 octets).
+    pub fn simd_reg(&self, reg: u32) -> [u8; 16] {
+        let mut v = [0u8; 16];
+        // SAFETY: pointeur vers un tableau local de 16 octets ; vCPU du thread courant.
+        unsafe { hv_vcpu_get_simd_fp_reg(self.id, reg, &mut v) };
+        v
+    }
+
+    pub fn set_simd_reg(&self, reg: u32, value: [u8; 16]) {
+        set_simd_fp(self.id, reg, value);
+    }
+
     pub fn sys_reg(&self, reg: u16) -> u64 {
         let mut v = 0u64;
         // SAFETY: pointeur vers une variable locale.

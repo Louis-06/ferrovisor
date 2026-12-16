@@ -17,6 +17,7 @@ pub use convert::{
     native_blockers_for_config, shared_hardware_summary, ConversionBackup, ConversionOutcome,
     ConvertEnv, ConvertOptions, ConvertPlan,
 };
+pub use fv_backend::crash::UnexpectedStop;
 pub use fv_backend::usb as usb_types;
 pub use fv_backend::{Progress, ProgressFn};
 pub use gpu3d::{Gpu3dEvent, Gpu3dOutcome, Gpu3dPhase, Gpu3dTimings};
@@ -267,6 +268,9 @@ pub struct VmInfo {
     pub install: InstallPhase,
     /// Étape de l'activation/désactivation automatique de la 3D (`none` hors opération).
     pub gpu3d: Gpu3dPhase,
+    /// La VM s'est arrêtée de façon inattendue pendant sa dernière séance (plantage du moteur) :
+    /// dernière ligne d'erreur et journal. `None` : en marche, arrêt demandé ou extinction normale.
+    pub unexpected_stop: Option<UnexpectedStop>,
 }
 
 /// Résultat d'un changement de dossier partagé.
@@ -362,12 +366,21 @@ impl Manager {
         let state = self.backend.status(&bundle);
         let install = install::phase_of(&config, &bundle, &state);
         let gpu3d = gpu3d::phase_of(&config, &bundle, &state);
+        let unexpected_stop = (state == VmState::Stopped)
+            .then(|| {
+                fv_backend::crash::unexpected_stop(
+                    &bundle,
+                    config.backend == fv_config::BackendKind::Native,
+                )
+            })
+            .flatten();
         Ok(VmInfo {
             config,
             path: bundle.root().to_path_buf(),
             state,
             install,
             gpu3d,
+            unexpected_stop,
         })
     }
 
@@ -1189,6 +1202,46 @@ mod tests {
         assert!(!b.unattend_iso().exists());
         assert!(m.get("w").unwrap().config.install_iso.is_none());
         assert!(!m.needs_autokey("w").unwrap());
+    }
+
+    #[test]
+    fn arret_inattendu_signale_seulement_apres_un_plantage() {
+        use std::io::Write;
+        let d = tempfile::tempdir().unwrap();
+        let m = manager(d.path());
+        let info = m.create(req("w")).unwrap();
+        let b = VmBundle::at(&info.path);
+        fs::create_dir_all(b.logs_dir()).unwrap();
+        // Séance propre : Windows s'est éteint seul, aucune erreur dans le journal.
+        for log in [b.vmm_log(), b.qemu_log()] {
+            fv_backend::crash::begin_log_session(&log);
+            writeln!(
+                fs::OpenOptions::new().append(true).open(&log).unwrap(),
+                "fv-vmm : redémarrage de la machine"
+            )
+            .unwrap();
+        }
+        assert!(m.get("w").unwrap().unexpected_stop.is_none());
+        // Plantage du moteur (les deux journaux : indépendant du moteur choisi à la création).
+        for log in [b.vmm_log(), b.qemu_log()] {
+            let mut f = fs::OpenOptions::new().append(true).open(&log).unwrap();
+            writeln!(f, "fv-vmm : erreur fatale : vCPU 0 : boum").unwrap();
+            writeln!(f, "qemu-system-aarch64: boum").unwrap();
+        }
+        let u = m
+            .get("w")
+            .unwrap()
+            .unexpected_stop
+            .expect("plantage détecté");
+        assert!(u.detail.contains("boum"));
+        assert!(u.log.ends_with("vmm.log") || u.log.ends_with("qemu.log"));
+        // En marche : jamais signalé ; arrêt demandé par l'hôte : jamais signalé.
+        m.start("w").unwrap();
+        assert!(m.get("w").unwrap().unexpected_stop.is_none());
+        m.stop("w", true).unwrap();
+        fs::create_dir_all(b.run_dir()).unwrap();
+        fs::write(b.stop_requested_marker(), "").unwrap();
+        assert!(m.get("w").unwrap().unexpected_stop.is_none());
     }
 
     #[test]

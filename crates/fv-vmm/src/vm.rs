@@ -1171,9 +1171,52 @@ fn vcpu_main(sh: &Arc<Shared>, idx: usize, ready: &Barrier) {
     }
 }
 
+/// L'adresse physique est-elle dans une fenêtre mémoire PCI (32 ou 64 bits) ?
+fn in_pci_window(pa: u64) -> bool {
+    (PCI_MMIO32_BASE..PCI_MMIO32_BASE + PCI_MMIO32_SIZE).contains(&pa)
+        || (PCI_MMIO64_BASE..PCI_MMIO64_BASE + PCI_MMIO64_SIZE).contains(&pa)
+}
+
+/// Journal (les premières fois) d'une instruction inconnue sautée sur une adresse PCI sans BAR.
+fn log_skipped(vcpu: &Vcpu, pa: u64) {
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if n < 20 {
+        eprintln!(
+            "fv-vmm: pci {} : instruction non décodable à pc={:#x} sur {pa:#x} (aucun BAR) : sautée",
+            crate::logguard::stamp(),
+            vcpu.reg(hvf::REG_PC)
+        );
+    }
+}
+
 fn fatal(sh: &Shared, idx: usize, vcpu: &Vcpu, what: &str, syn: u64, va: u64, pa: u64) -> Flow {
+    // Faute de données : l'adresse tombe-t-elle dans la fenêtre PCI ? Alors on dit quel BAR la
+    // sert (ou aucun) et où est la fenêtre de blobs du GPU 3D.
+    let ctx = if esr::exception_class(syn) == esr::EC_DABT_LOWER {
+        let in_pci = in_pci_window(pa);
+        let kind = if esr::is_translation_fault(syn) {
+            "faute de traduction"
+        } else {
+            "autre faute"
+        };
+        if in_pci {
+            let bar = sh
+                .pci
+                .try_lock()
+                .map_or_else(|_| "verrou PCI occupé".to_string(), |p| p.describe_addr(pa));
+            format!(
+                " [{kind} ; fenêtre PCI : {bar} ; {}]",
+                crate::hostmem::describe_active()
+            )
+        } else {
+            format!(" [{kind}]")
+        }
+    } else {
+        String::new()
+    };
     sh.request(VmExit::Error(format!(
-        "vCPU {idx} : {what} (pc={:#x} esr={syn:#x} ec={:#x} far={va:#x} ipa={pa:#x})",
+        "vCPU {idx} : {what} (pc={:#x} esr={syn:#x} ec={:#x} far={va:#x} ipa={pa:#x}){ctx}",
         vcpu.reg(hvf::REG_PC),
         esr::exception_class(syn)
     )));
@@ -1245,6 +1288,14 @@ fn handle_exception(sh: &Shared, idx: usize, vcpu: &Vcpu, syn: u64, va: u64, pa:
                         advance(4);
                         Flow::Continue
                     }
+                    // Fenêtre PCI qu'aucun BAR ne sert (décodage coupé, BAR déplacé) : comme sur
+                    // du vrai matériel, l'accès est absorbé (écriture perdue, lecture à 1) et
+                    // l'instruction sautée, même si on ne sait pas la décoder.
+                    Err(_) if in_pci_window(pa) && !sh.pci.lock().unwrap().serves(pa) => {
+                        log_skipped(vcpu, pa);
+                        advance(4);
+                        Flow::Continue
+                    }
                     Err(why) => fatal(
                         sh,
                         idx,
@@ -1311,6 +1362,12 @@ impl crate::insn::Env for VcpuEnv<'_> {
     }
     fn set_x(&mut self, reg: u32, v: u64) {
         self.vcpu.set_reg(hvf::REG_X0 + reg, v);
+    }
+    fn v(&self, reg: u32) -> [u8; 16] {
+        self.vcpu.simd_reg(reg)
+    }
+    fn set_v(&mut self, reg: u32, v: [u8; 16]) {
+        self.vcpu.set_simd_reg(reg, v);
     }
     fn read(&mut self, ipa: u64, size: usize) -> u64 {
         if let Some(v) = self.sh.bus.read(ipa, size) {

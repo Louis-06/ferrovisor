@@ -595,6 +595,15 @@ fn print_gpu3d_state(v: &VmInfo) {
     }
 }
 
+/// Ligne « Arrêt inattendu » de `fvctl status` (plantage du moteur pendant la dernière séance).
+fn print_unexpected_stop(v: &VmInfo) {
+    if let Some(u) = &v.unexpected_stop {
+        println!("ATTENTION: la machine virtuelle s'est arrêtée de façon inattendue.");
+        println!("Erreur   : {}", u.detail);
+        println!("Journal  : {}", u.log.display());
+    }
+}
+
 /// `fvctl gpu <vm> virgl|virtio --auto-driver` (voir l'aide de la commande).
 fn gpu_auto_driver(
     manager: &Manager,
@@ -744,6 +753,7 @@ fn print_vm(v: &VmInfo) {
         println!("Install. : {label}");
     }
     print_gpu3d_state(v);
+    print_unexpected_stop(v);
     println!(
         "Moteur   : {}",
         match c.backend {

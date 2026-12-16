@@ -71,6 +71,79 @@ pc/IPA et par seconde, sinon comportement d'avant). Les 20 premières réparatio
 faute ne s'est plus reproduite (trois redémarrages de plus sans aucune réparation journalisée). `fv-vmm` réinstallé
 (`scripts/build-vmm.sh --install`).
 
+## 3 bis. Plantage après la vérification du pilote
+
+**Symptôme** (vu dans l'app, VM `app3d`, natif, 3D) : environ 2 s après la vérification du pilote, `fv-vmm : erreur fatale :
+vCPU 0 : abandon de données non décodable (ISV=0) : instruction 0x2d004510 non prise en charge (pc=0x7ffe9190d580
+esr=0x92000046 ec=0x24 far=0x153f779d100 ipa=0xbf82271100)`. `0x2d004510` = `stp s16, s17, [x8]` en mode utilisateur ;
+DFSC 0x06 = faute de traduction du stage 2.
+
+**Cause établie.** Journal ajouté (permanent, sobre) : chaque changement de base de la fenêtre hostmem (`hostmem +T :
+base A -> B`), chaque changement de commande ou de BAR du GPU 3D (`pci gpu3d +T : commande … BAR …`), et, dans l'erreur
+fatale d'une faute de données en fenêtre PCI, le BAR qui sert l'adresse et la base/taille de la fenêtre. Lecture des
+journaux réels :
+
+- Windows place le BAR hostmem (BAR 2, 4 Gio) en `0xbf00000000` (`BAR [0,0,c,bf,…]`, BAR 4 de 32 Kio juste en dessous,
+  en `0xbeffff8000`) : l'IPA fautive `0xbf82271100` est bien dans `[0xbf00000000, 0xc000000000)`, à +0x82271100.
+- À chaque redémarrage ou désactivation de l'adaptateur (`pnputil /restart-device`, `/disable-device`), Windows coupe le
+  décodage mémoire (`commande 0x0416 -> 0x0410`) : `hostmem +…s : base 0xbf00000000 -> aucune`, puis le rétablit
+  (`0x0410 -> 0x0416`, `base aucune -> 0xbf00000000`) 30 à 180 ms plus tard. Pendant ce laps, le pilote noyau lui-même
+  écrit encore dans le BAR 4 (`pci +…s : écriture de 1 o à 0xbeffff8014 sans BAR actif : absorbée`).
+- Pendant ce laps rien ne sert la fenêtre (`base = None`) : `heal` rend faux sans rien journaliser (c'est le silence
+  observé), et un processus qui écrit encore dans un blob qu'il avait mappé fait une faute de traduction. Les accès
+  décodés par le matériel allaient déjà au bus (écriture perdue, lecture à 1) ; **seules les instructions sans ISV**
+  (toute instruction SIMD/FP : le matériel ne les décode jamais) tuaient la machine, parce que `insn.rs` ne connaissait
+  que les registres entiers. L'hypothèse initiale (`set_base` qui démappe pendant la réaffectation) est donc exacte,
+  l'agent déclencheur étant la coupure du décodage mémoire plutôt qu'un dimensionnement des BAR (ceux-ci se font avec
+  le décodage coupé : le journal montre les écritures `0xffffffff` à `commande 0x0000`/`0x0400`, sans effet).
+- Non reproduit tel quel : le fautif (écriture SIMD utilisateur dans un blob au moment exact de la coupure) ; la sonde
+  `d3d11_mapstress.exe` (`guest/3d-probes`) écrit en boucle (`stp s16,s17`, `stp d`, `stp q`, `ldp q`) dans une texture
+  « staging » mappée pendant les redémarrages : son mappage n'est pas dans le BAR (elle meurt en 0xC0000005 quand le
+  pilote repart, sans toucher la fenêtre). Les accès absorbés du noyau (octet de statut virtio) montrent en revanche le
+  même cas (BAR coupé) pris en charge.
+
+**Correctifs.**
+
+1. `insn.rs` : chargements/rangements SIMD&FP — `LDR/STR/LDUR/STUR` de B, H, S, D, Q (décalage non signé, non mis à
+   l'échelle, pré/post-indexé, registre décalé UXTW/SXTW/LSL/SXTX) et `LDP/STP/LDNP/STNP` de S, D, Q (décalage,
+   pré/post-indexé), registres V lus/écrits par `hv_vcpu_get/set_simd_fp_reg` (`Vcpu::simd_reg`/`set_simd_reg`),
+   Q en deux accès de 8 octets, chargement qui remet à zéro les bits hauts. Tests : `0x2d004510`, paires Q avec
+   écriture de la base, registre unique, forme à registre d'index, instructions refusées.
+2. `vm.rs`/`pci.rs` : un accès à une adresse de fenêtre PCI (32 ou 64 bits) qu'aucun BAR ne sert n'arrête plus jamais la
+   machine : écriture ignorée, lecture à 1 (`PciHost::mmio_read/write`, journal limité à 20 lignes « absorbée ») ; si
+   l'instruction n'est pas décodable, elle est sautée (`pc += 4`, journal « instruction non décodable … sautée »).
+   Ailleurs (RAM ordinaire, autre région) le comportement d'avant demeure (fatal avec contexte). Test `pci` :
+   décodage coupé puis BAR déplacé.
+3. `hostmem::heal` est **conservé** : il ne sert pas dans ce cas (base `None`), mais couvre la course théorique
+   (remappage d'un blob voisin par le fil GPU) que le SIMD émulé ne saurait réparer (une écriture absorbée serait
+   perdue alors que la page existe). Rien n'indique qu'il soit inutile ; il n'a toujours pas été vu à l'œuvre.
+
+**App et `fvctl`** (arrêt inattendu). `fv_backend::crash` : le backend ajoute un en-tête de séance au journal du
+moteur (`vmm.log` ou `qemu.log`) avant chaque lancement ; `unexpected_stop` regarde, VM arrêtée et **sans**
+`run/stop-requested`, la dernière ligne `fv-vmm : erreur fatale : …` (ou `panicked at`, ou une erreur `qemu-system-aarch64:`
+hors avertissements) **de la séance courante**. Une extinction normale de Windows ne laisse aucune de ces lignes ; un
+arrêt demandé (`fvctl stop`, app) pose le marqueur. `VmInfo.unexpected_stop` (JSON de `fvctl status` aussi), FFI
+`unexpectedStopDetail`/`unexpectedStopLog`, `fvctl status` : « ATTENTION: la machine virtuelle s'est arrêtée de façon
+inattendue », la ligne d'erreur et le chemin du journal. Fiche de l'app : bandeau orange « La machine virtuelle s'est
+arrêtée de façon inattendue », la ligne d'erreur, boutons « Afficher le journal dans le Finder » et « Ouvrir dans
+Console » (`UnexpectedStop.swift`, `UnexpectedStopTests`). Limites : un `fv-vmm` tué sans message (SIGKILL, signal) ou un
+QEMU mort sur signal ne laisse aucune ligne : non détecté (on ne le distingue pas d'une extinction de Windows).
+
+**Validation réelle** (`app3d`, natif, Secure Boot actif au départ, 3 cycles complets sans arrêt de `fv-vmm`) : activation
+3D automatique (coupure de Secure Boot, installation, redémarrages, vérification « 3D controller | OK | 0 », 53 à 57 s)
+→ bureau 3D → `dxdiag /t` (« Red Hat VirtIO GPU 3D controller », DDI 11.1, niveaux 11_1…9_1, « No Problem ») → charge
+(`d3d11_probe` x4, `d3d11_mapstress`) avec `pnputil /scan-devices`, `/restart-device`, `/disable-device`, `/enable-device`
+→ désactivation (`--auto-driver --restore-secure-boot`) → Secure Boot « actif », GPU `virtio`. Chaque réinitialisation de
+l'adaptateur produit les lignes « base 0xbf00000000 -> aucune » et « écriture … sans BAR actif : absorbée ».
+
+**Point ouvert, côté invité (non corrigé).** Après **cinq** réinitialisations consécutives de l'adaptateur (essais :
+12 redémarrages rapprochés ; 3 redémarrages + désactivation/activation ; 5 redémarrages à 4 s d'intervalle), Windows se
+fige : vCPU 0 en boucle dans le noyau (compteur de programme alternant entre deux adresses, interruptions autorisées, aucune
+sortie vers le VMM), vCPU 1 à 3 au repos, fil GPU 3D inactif, agent muet, écran figé ; `fv-vmm` ne meurt pas, `stop
+--force` rétablit. Quatre réinitialisations passent toujours. Cause non établie (boucle du pilote d'affichage ou de Windows
+après des redémarrages répétés ; non attribuée à `fv-vmm`) : à reprendre avec un débogueur noyau. Hors de ce scénario
+d'abus (cycles ci-dessus : au plus trois réinitialisations par séance) rien d'anormal.
+
 ## 4. Test réel de bout en bout (VM neuve `gpu3d`, natif, Secure Boot actif par défaut, sans app)
 
 | Étape | Durée |
@@ -168,7 +241,8 @@ faits sur Mesa/vkd3d-proton hors de ces dépôts sont à revérifier avant de s'
 - L'app embarquée n'est pas candidate pour `virgl::find_prefix` (phase 10 §15.4) et le paquet du pilote doit être dans
   ses Resources : `host_problem` le dit si absent, à vérifier dans un bundle construit par `build-app.sh`.
 - Chemin « politique Code Integrity » : message testé en unitaire, jamais joué dans une VM réelle.
-- Le correctif `heal` de `fv-vmm` : course non reproduite après correction (voir § 3).
+- Le correctif `heal` de `fv-vmm` : course non reproduite ; la vraie cause du plantage (décodage mémoire coupé) est traitée en § 3 bis.
+- Gel de Windows après cinq réinitialisations consécutives de l'adaptateur (§ 3 bis) : non élucidé.
 - Sous QEMU : même cœur Rust, mais l'exécuteur n'a pas été essayé sous ce moteur ici (seul le natif a été testé).
 - Une activation sur une VM conservant l'ancien état (pilote noté installé, par ex. après un essai manuel) arme
   `verify` et non `install`.

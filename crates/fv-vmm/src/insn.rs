@@ -8,8 +8,13 @@
 //!
 //! Instructions prises en charge (registres entiers) : `LDP`/`STP`/`LDPSW` (décalage, pré- et
 //! post-indexé) et `LDR`/`STR`/`LDRS*` d'un seul registre avec écriture de la base (pré- et
-//! post-indexé). Tout le reste (registres SIMD, instructions exclusives ou atomiques, base = SP)
-//! reste fatal, avec le mot d'instruction dans le message pour le diagnostic.
+//! post-indexé).
+//!
+//! Registres SIMD et virgule flottante (le matériel ne décode JAMAIS ces accès : `ISV = 0`) :
+//! `LDR`/`STR`/`LDUR`/`STUR` d'un registre B, H, S, D ou Q (décalage immédiat non signé ou non
+//! mis à l'échelle, pré- et post-indexé, registre décalé) et `LDP`/`STP`/`LDNP`/`STNP` de deux
+//! registres S, D ou Q (décalage, pré- et post-indexé). Tout le reste (instructions exclusives ou
+//! atomiques, structures `LD1`..., base = SP) n'est pas pris en charge : l'appelant décide.
 
 /// Un accès élémentaire d'une instruction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +29,25 @@ pub struct Elem {
     /// Extension de signe du chargement (vers 64 bits si `is_64`, sinon vers 32 bits).
     pub sign_extend: bool,
     pub is_64: bool,
+    /// Registre SIMD/FP `Vt` (octets bas, jusqu'à 16) au lieu d'un registre entier.
+    pub simd: bool,
+}
+
+/// Extension d'un registre d'index (`LDR Q0, [Xn, Xm, ...]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexExt {
+    Uxtw,
+    Sxtw,
+    /// `LSL` ou `SXTX` : 64 bits.
+    Full,
+}
+
+/// Registre d'index : numéro `Xm` (31 = zéro), extension et décalage à gauche.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Index {
+    pub reg: u32,
+    pub ext: IndexExt,
+    pub shift: u32,
 }
 
 /// Instruction décodée.
@@ -35,6 +59,8 @@ pub struct Decoded {
     pub first: i64,
     /// Nouvelle valeur de base relative à l'ancienne, si écriture de la base.
     pub writeback: Option<i64>,
+    /// Registre d'index ajouté à la base (forme « registre décalé »).
+    pub index: Option<Index>,
     pub elems: Vec<Elem>,
 }
 
@@ -52,12 +78,41 @@ pub fn decode(insn: u32) -> Option<Decoded> {
     }
     // Paire de registres : x x 1 0 1 V 0 type(2) L imm7 Rt2 Rn Rt
     if (insn >> 27) & 7 == 0b101 && (insn >> 25) & 1 == 0 {
-        if (insn >> 26) & 1 == 1 {
-            return None; // SIMD et virgule flottante
-        }
         let opc = insn >> 30;
         let kind = (insn >> 23) & 3;
         let load = (insn >> 22) & 1 == 1;
+        if (insn >> 26) & 1 == 1 {
+            // Paire SIMD/FP : S, D ou Q ; LDNP/STNP (kind 0) se comporte comme un décalage.
+            let size = match opc {
+                0 => 4,
+                1 => 8,
+                2 => 16,
+                _ => return None,
+            };
+            let rt2 = (insn >> 10) & 0x1f;
+            let imm = sext((insn >> 15) & 0x7f, 7) * size as i64;
+            let elem = |reg, offset| Elem {
+                reg,
+                offset,
+                size,
+                write: !load,
+                sign_extend: false,
+                is_64: true,
+                simd: true,
+            };
+            let (first, writeback) = match kind {
+                1 => (0, Some(imm)),
+                0 | 2 => (imm, None),
+                _ => (imm, Some(imm)),
+            };
+            return Some(Decoded {
+                base: rn,
+                first,
+                writeback,
+                index: None,
+                elems: vec![elem(rt, 0), elem(rt2, size as i64)],
+            });
+        }
         if kind == 0 {
             return None; // LDNP/STNP (non temporel) : hors périmètre
         }
@@ -76,6 +131,7 @@ pub fn decode(insn: u32) -> Option<Decoded> {
             write: !load,
             sign_extend: sign,
             is_64,
+            simd: false,
         };
         let (first, writeback) = match kind {
             1 => (0, Some(imm)),   // post-indexé
@@ -86,8 +142,13 @@ pub fn decode(insn: u32) -> Option<Decoded> {
             base: rn,
             first,
             writeback,
+            index: None,
             elems: vec![elem(rt, 0), elem(rt2, size as i64)],
         });
+    }
+    // Un registre SIMD/FP : size 1 1 1 1 0 0 type opc ... (V = 1)
+    if (insn >> 27) & 7 == 0b111 && (insn >> 26) & 1 == 1 {
+        return decode_simd_single(insn, rn, rt);
     }
     // Un registre, immédiat 9 bits avec écriture : size 1 1 1 0 0 0 opc 0 imm9 idx Rn Rt
     if (insn >> 27) & 7 == 0b111
@@ -115,6 +176,7 @@ pub fn decode(insn: u32) -> Option<Decoded> {
             base: rn,
             first,
             writeback: Some(writeback),
+            index: None,
             elems: vec![Elem {
                 reg: rt,
                 offset: 0,
@@ -122,16 +184,79 @@ pub fn decode(insn: u32) -> Option<Decoded> {
                 write,
                 sign_extend: sign,
                 is_64,
+                simd: false,
             }],
         });
     }
     None
 }
 
+/// `LDR`/`STR`/`LDUR`/`STUR` d'un registre SIMD/FP (B, H, S, D, Q).
+fn decode_simd_single(insn: u32, rn: u32, rt: u32) -> Option<Decoded> {
+    let sz = (insn >> 30) & 3;
+    let opc = (insn >> 22) & 3;
+    let lg = match (opc >> 1, sz) {
+        (0, s) => s,
+        (1, 0) => 4, // registre Q
+        _ => return None,
+    };
+    let size = 1usize << lg;
+    let load = opc & 1 == 1;
+    let (first, writeback, index) = match (insn >> 24) & 3 {
+        1 => (i64::from((insn >> 10) & 0xfff) << lg, None, None),
+        0 if (insn >> 21) & 1 == 0 => {
+            let imm = sext((insn >> 12) & 0x1ff, 9);
+            match (insn >> 10) & 3 {
+                0 => (imm, None, None),      // LDUR/STUR
+                1 => (0, Some(imm), None),   // post-indexé
+                3 => (imm, Some(imm), None), // pré-indexé
+                _ => return None,
+            }
+        }
+        0 if (insn >> 10) & 3 == 2 => {
+            let ext = match (insn >> 13) & 7 {
+                0b010 => IndexExt::Uxtw,
+                0b110 => IndexExt::Sxtw,
+                0b011 | 0b111 => IndexExt::Full,
+                _ => return None,
+            };
+            let shift = if (insn >> 12) & 1 == 1 { lg } else { 0 };
+            (
+                0,
+                None,
+                Some(Index {
+                    reg: (insn >> 16) & 0x1f,
+                    ext,
+                    shift,
+                }),
+            )
+        }
+        _ => return None,
+    };
+    Some(Decoded {
+        base: rn,
+        first,
+        writeback,
+        index,
+        elems: vec![Elem {
+            reg: rt,
+            offset: 0,
+            size,
+            write: !load,
+            sign_extend: false,
+            is_64: true,
+            simd: true,
+        }],
+    })
+}
+
 /// Accès aux registres et à la mémoire de la machine pour [`emulate`].
 pub trait Env {
     fn x(&self, reg: u32) -> u64;
     fn set_x(&mut self, reg: u32, v: u64);
+    /// Registre SIMD/FP `Vreg` (16 octets, petit-boutiste).
+    fn v(&self, reg: u32) -> [u8; 16];
+    fn set_v(&mut self, reg: u32, v: [u8; 16]);
     /// Lecture MMIO (ou RAM) à l'adresse physique `ipa`.
     fn read(&mut self, ipa: u64, size: usize) -> u64;
     fn write(&mut self, ipa: u64, size: usize, v: u64);
@@ -141,7 +266,16 @@ pub trait Env {
 /// `fault_ipa` son adresse physique : les autres éléments sont à la même distance.
 pub fn emulate(env: &mut dyn Env, d: &Decoded, fault_va: u64, fault_ipa: u64) {
     let base = env.x(d.base);
-    let first = base.wrapping_add(d.first as u64);
+    let mut first = base.wrapping_add(d.first as u64);
+    if let Some(ix) = d.index {
+        let xm = if ix.reg == 31 { 0 } else { env.x(ix.reg) };
+        let v = match ix.ext {
+            IndexExt::Uxtw => u64::from(xm as u32),
+            IndexExt::Sxtw => i64::from(xm as u32 as i32) as u64,
+            IndexExt::Full => xm,
+        };
+        first = first.wrapping_add(v << ix.shift);
+    }
     // Quel élément a fauté ? L'adresse fautive est celle d'un des éléments ; on prend
     // l'élément dont l'adresse virtuelle coïncide, sinon le premier.
     let anchor = d
@@ -150,20 +284,42 @@ pub fn emulate(env: &mut dyn Env, d: &Decoded, fault_va: u64, fault_ipa: u64) {
         .find(|e| first.wrapping_add(e.offset as u64) == fault_va)
         .map_or(0, |e| e.offset);
     // Les valeurs écrites sont lues avant tout chargement (`stp x0, x1, [x0]`).
-    let values: Vec<u64> = d
+    let values: Vec<[u8; 16]> = d
         .elems
         .iter()
-        .map(|e| if e.reg == 31 { 0 } else { env.x(e.reg) })
+        .map(|e| {
+            if e.simd {
+                env.v(e.reg)
+            } else {
+                let x = if e.reg == 31 { 0 } else { env.x(e.reg) };
+                let mut b = [0u8; 16];
+                b[..8].copy_from_slice(&x.to_le_bytes());
+                b
+            }
+        })
         .collect();
     for (e, v) in d.elems.iter().zip(values) {
         let ipa = fault_ipa.wrapping_add((e.offset - anchor) as u64);
         if e.write {
-            let m = if e.size < 8 {
-                v & ((1u64 << (e.size * 8)) - 1)
-            } else {
-                v
-            };
-            env.write(ipa, e.size, m);
+            // Par morceaux d'au plus 8 octets (un registre Q fait deux écritures).
+            let mut done = 0;
+            while done < e.size {
+                let n = (e.size - done).min(8);
+                let mut w = [0u8; 8];
+                w[..n].copy_from_slice(&v[done..done + n]);
+                env.write(ipa.wrapping_add(done as u64), n, u64::from_le_bytes(w));
+                done += n;
+            }
+        } else if e.simd {
+            let mut out = [0u8; 16];
+            let mut done = 0;
+            while done < e.size {
+                let n = (e.size - done).min(8);
+                let raw = env.read(ipa.wrapping_add(done as u64), n);
+                out[done..done + n].copy_from_slice(&raw.to_le_bytes()[..n]);
+                done += n;
+            }
+            env.set_v(e.reg, out);
         } else {
             let raw = env.read(ipa, e.size);
             let bits = e.size * 8;
@@ -254,6 +410,7 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         x: [u64; 32],
+        v: [[u8; 16]; 32],
         mem: HashMap<u64, u64>,
         log: Vec<String>,
     }
@@ -263,6 +420,12 @@ mod tests {
         }
         fn set_x(&mut self, reg: u32, v: u64) {
             self.x[reg as usize] = v;
+        }
+        fn v(&self, reg: u32) -> [u8; 16] {
+            self.v[reg as usize]
+        }
+        fn set_v(&mut self, reg: u32, v: [u8; 16]) {
+            self.v[reg as usize] = v;
         }
         fn read(&mut self, ipa: u64, size: usize) -> u64 {
             self.log.push(format!("R {ipa:#x} {size}"));
@@ -372,12 +535,94 @@ mod tests {
     fn hors_perimetre() {
         // base = SP
         assert!(decode(pair(2, 2, false, 0, 2, 31, 1)).is_none());
-        // SIMD
-        assert!(decode(pair(2, 2, false, 0, 2, 0, 1) | (1 << 26)).is_none());
+        // SIMD : paire de registres de 16 octets valide, opc = 3 invalide
+        assert!(decode(pair(2, 2, false, 0, 2, 0, 1) | (1 << 26)).is_some());
+        assert!(decode(pair(3, 2, false, 0, 2, 0, 1) | (1 << 26)).is_none());
+        // LD1 (structure) : hors périmètre
+        assert!(decode(0x4c40_7000).is_none());
         // LDNP
         assert!(decode(pair(2, 0, true, 0, 2, 0, 1)).is_none());
         // ldr x0, [x1] (hors écriture de la base : ISV = 1, pas notre cas)
         assert!(decode(0xf940_0020).is_none());
+    }
+
+    #[test]
+    fn stp_simd_32_bits_vu_dans_windows() {
+        // Instruction du plantage observé (phase 14) : stp s16, s17, [x8]
+        let d = decode(0x2d00_4510).unwrap();
+        assert_eq!((d.base, d.first, d.writeback, d.index), (8, 0, None, None));
+        assert_eq!(d.elems.len(), 2);
+        assert!(d.elems.iter().all(|e| e.simd && e.write && e.size == 4));
+        assert_eq!((d.elems[0].reg, d.elems[1].reg), (16, 17));
+        let mut f = Fake::default();
+        f.x[8] = 0x0153_f779_d100;
+        f.v[16][..4].copy_from_slice(&0x1122_3344u32.to_le_bytes());
+        f.v[17][..4].copy_from_slice(&0x5566_7788u32.to_le_bytes());
+        emulate(&mut f, &d, 0x0153_f779_d100, 0xbf_8227_1100);
+        assert_eq!(
+            f.log,
+            ["W 0xbf82271100 4 0x11223344", "W 0xbf82271104 4 0x55667788"]
+        );
+    }
+
+    #[test]
+    fn simd_q_pre_et_post_indexe_et_paire() {
+        // ldp q0, q1, [x2, #32]!  : opc=2 kind=3 imm7=2
+        let d = decode(pair(2, 3, true, 2, 1, 2, 0) | (1 << 26)).unwrap();
+        assert_eq!((d.first, d.writeback), (32, Some(32)));
+        assert_eq!((d.elems[0].size, d.elems[1].offset), (16, 16));
+        let mut f = Fake::default();
+        f.x[2] = 0x1000;
+        f.mem.insert(0x500, 0x0807_0605_0403_0201);
+        f.mem.insert(0x508, 0x100f_0e0d_0c0b_0a09);
+        f.mem.insert(0x510, 0xaa);
+        emulate(&mut f, &d, 0x1020, 0x500);
+        assert_eq!(f.v[0][0], 1);
+        assert_eq!(f.v[0][15], 0x10);
+        assert_eq!(f.v[1][0], 0xaa);
+        assert_eq!(f.x[2], 0x1020);
+        // str q3, [x4], #-16 : size=0 opc=2 idx=1
+        let i = (0b111 << 27) | (1 << 26) | (2 << 22) | (0x1f0 << 12) | (1 << 10) | (4 << 5) | 3;
+        let d = decode(i).unwrap();
+        assert_eq!((d.first, d.writeback), (0, Some(-16)));
+        let mut f = Fake::default();
+        f.x[4] = 0x2000;
+        f.v[3] = [7; 16];
+        emulate(&mut f, &d, 0x2000, 0x700);
+        assert_eq!(f.log.len(), 2);
+        assert_eq!(f.x[4], 0x1ff0);
+    }
+
+    #[test]
+    fn simd_registre_unique_decalage_et_registre_decale() {
+        // ldr d1, [x0, #16] : size=3 opc=1 imm12=2 (échelle 8)
+        let i = (3 << 30) | (0b111 << 27) | (1 << 26) | (1 << 24) | (1 << 22) | (2 << 10);
+        let d = decode(i | 1).unwrap();
+        assert_eq!((d.first, d.elems[0].size, d.elems[0].write), (16, 8, false));
+        // ldur b5, [x1, #-3]
+        let i = (0b111 << 27) | (1 << 26) | (1 << 22) | (0x1fd << 12) | (1 << 5) | 5;
+        let d = decode(i).unwrap();
+        assert_eq!((d.first, d.writeback, d.elems[0].size), (-3, None, 1));
+        // str q0, [x1, x2, lsl #4] : size=0 opc=2 option=011 S=1
+        let i = (0b111 << 27)
+            | (1 << 26)
+            | (2 << 22)
+            | (1 << 21)
+            | (2 << 16)
+            | (3 << 13)
+            | (1 << 12)
+            | (2 << 10)
+            | (1 << 5);
+        let d = decode(i).unwrap();
+        let ix = d.index.unwrap();
+        assert_eq!((ix.reg, ix.shift, ix.ext), (2, 4, IndexExt::Full));
+        let mut f = Fake::default();
+        f.x[1] = 0x1000;
+        f.x[2] = 3;
+        emulate(&mut f, &d, 0x1030, 0x900);
+        assert_eq!(f.log, ["W 0x900 8 0x0", "W 0x908 8 0x0"]);
+        // size=1 opc=2 (H avec opc 2) : invalide
+        assert!(decode(i | (1 << 30)).is_none());
     }
 
     #[test]

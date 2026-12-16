@@ -951,6 +951,7 @@ impl Backend for QemuBackend {
             qemu_cmd.env("DYLD_FALLBACK_LIBRARY_PATH", paths);
         }
         debug!(?qemu_cmd, "lancement de QEMU");
+        crate::crash::begin_log_session(&bundle.qemu_log());
         let mut qemu = match spawn_detached(qemu_cmd, &bundle.qemu_log()) {
             Ok(c) => c,
             Err(e) => {

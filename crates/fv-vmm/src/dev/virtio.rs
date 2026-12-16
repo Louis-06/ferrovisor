@@ -746,6 +746,8 @@ pub struct VirtioPci {
     /// BAR de mémoire partagée : indice, dernière adresse signalée et rappel.
     shm: Option<(usize, Option<u64>, BarHook)>,
     last_cmd: u16,
+    /// Derniers registres de BAR vus (journal de diagnostic des périphériques à mémoire partagée).
+    last_bars: [u32; 6],
     /// Décalage de la capacité MSI-X dans l'espace de configuration (0 : sans MSI-X).
     msix_cap: usize,
     cfg: ConfigSpace,
@@ -799,6 +801,7 @@ impl VirtioPci {
                 device_type,
                 shm: None,
                 last_cmd: 0,
+                last_bars: [0; 6],
                 msix_cap,
                 cfg,
                 core: core.clone(),
@@ -844,6 +847,21 @@ impl PciDevice for VirtioPci {
             }
         }
         let cmd = self.cfg.command();
+        if self.shm.is_some() {
+            // Diagnostic permanent (sobre) : le BAR de mémoire partagée du GPU 3D ne bouge que
+            // lors d'un dimensionnement ou d'une réaffectation par Windows.
+            let bars: [u32; 6] = std::array::from_fn(|i| self.cfg.read(0x10 + 4 * i, 4));
+            if cmd != self.last_cmd || bars != self.last_bars {
+                eprintln!(
+                    "fv-vmm: pci gpu3d {} : commande {:#06x} -> {cmd:#06x}, BAR {:x?} -> {:x?}",
+                    crate::logguard::stamp(),
+                    self.last_cmd,
+                    self.last_bars,
+                    bars
+                );
+                self.last_bars = bars;
+            }
+        }
         if cmd != self.last_cmd && trace_irq() {
             eprintln!(
                 "[fv-vmm] virtio : commande PCI {:#x} -> {cmd:#x}",

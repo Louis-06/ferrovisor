@@ -2,6 +2,7 @@
 //! `fv-vmm` (phase 10), choisis par VM (`AutoBackend`).
 
 mod auto;
+pub mod crash;
 mod error;
 pub mod native;
 mod native_snapshot;

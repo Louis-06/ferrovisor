@@ -1,3 +1,4 @@
+import AppKit
 import FerrovisorKit
 import SwiftUI
 
@@ -27,6 +28,9 @@ struct DetailView: View {
         return ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 header
+                if let stop = UnexpectedStop.notice(for: vm) {
+                    unexpectedStopBanner(stop)
+                }
                 if let label = bannerLabel {
                     HStack(spacing: 10) {
                         if let f = model.progress[vm.name] {
@@ -57,6 +61,38 @@ struct DetailView: View {
         } message: {
             Text("La VM et son disque seront supprimés. Cette action est irréversible.")
         }
+    }
+
+    /// Plantage du moteur : message, dernière ligne d'erreur et accès au journal.
+    private func unexpectedStopBanner(_ stop: UnexpectedStop.Notice) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(stop.title, systemImage: "exclamationmark.triangle.fill")
+                .font(.headline).foregroundStyle(.orange)
+            Text(stop.detail).font(.callout.monospaced()).textSelection(.enabled)
+            HStack(spacing: 12) {
+                Button {
+                    NSWorkspace.shared.activateFileViewerSelecting([stop.log])
+                } label: {
+                    Label("Afficher le journal dans le Finder", systemImage: "folder")
+                }
+                Button {
+                    if let console = NSWorkspace.shared.urlForApplication(
+                        withBundleIdentifier: "com.apple.Console")
+                    {
+                        NSWorkspace.shared.open(
+                            [stop.log], withApplicationAt: console,
+                            configuration: NSWorkspace.OpenConfiguration())
+                    } else {
+                        NSWorkspace.shared.open(stop.log)
+                    }
+                } label: {
+                    Label("Ouvrir dans Console", systemImage: "doc.text.magnifyingglass")
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
     }
 
     private var header: some View {

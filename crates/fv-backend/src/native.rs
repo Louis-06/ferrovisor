@@ -686,6 +686,7 @@ impl Backend for NativeBackend {
             Self::start_relay(bundle).inspect_err(|_| Self::clean_run_dir(bundle))?;
         }
         rotate_log(&bundle.vmm_log(), VMM_LOG_ROTATE_BYTES);
+        crate::crash::begin_log_session(&bundle.vmm_log());
         let mut cmd = Command::new(&vmm);
         cmd.args(args).current_dir(bundle.root());
         let mut child = spawn_detached(cmd, &bundle.vmm_log())?;

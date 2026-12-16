@@ -5,6 +5,13 @@
 use std::os::fd::RawFd;
 use std::time::Duration;
 
+/// Horodatage relatif au premier appel (« +12.345s »), pour les lignes de diagnostic du journal.
+pub fn stamp() -> String {
+    static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let t = T0.get_or_init(std::time::Instant::now).elapsed();
+    format!("+{}.{:03}s", t.as_secs(), t.subsec_millis())
+}
+
 /// Taille maximale du journal avant troncature (8 Mio).
 pub const MAX_LOG_BYTES: u64 = 8 * 1024 * 1024;
 

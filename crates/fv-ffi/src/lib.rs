@@ -229,6 +229,11 @@ pub struct VmInfo {
     pub gpu3d_error: Option<String>,
     /// Secure Boot était actif avant la 3D : proposer de le réactiver une fois la 3D coupée.
     pub restore_secure_boot: bool,
+    /// La VM s'est arrêtée de façon inattendue (plantage du moteur, ni arrêt demandé ni
+    /// extinction de Windows) : dernière ligne d'erreur du journal.
+    pub unexpected_stop_detail: Option<String>,
+    /// Journal du moteur à ouvrir (Finder, Console) pour l'arrêt inattendu.
+    pub unexpected_stop_log: Option<String>,
 }
 
 /// Conséquences d'un changement de dossier partagé.
@@ -280,6 +285,10 @@ impl From<CoreInfo> for VmInfo {
             gpu3d_label: v.gpu3d.label(task).map(str::to_string),
             gpu3d_error: c.display.gpu_driver_error,
             restore_secure_boot: c.display.restore_secure_boot,
+            unexpected_stop_detail: v.unexpected_stop.as_ref().map(|u| u.detail.clone()),
+            unexpected_stop_log: v
+                .unexpected_stop
+                .map(|u| u.log.to_string_lossy().into_owned()),
         }
     }
 }
