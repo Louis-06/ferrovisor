@@ -109,6 +109,23 @@ pub enum ResizeMode {
     Fixed,
 }
 
+/// Opération sur le pilote 3D (viogpu3d) que Ferrovisor doit mener dans Windows dès que l'agent
+/// est connecté (phase 14). Persistée dans la configuration : n'importe quel processus (app,
+/// `fvctl`) peut la reprendre, même après un redémarrage du Mac.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpuDriverTask {
+    /// Rien à faire.
+    #[default]
+    None,
+    /// Installer le pilote (certificat, mode test, `pnputil`) puis redémarrer Windows.
+    Install,
+    /// Pilote installé, Windows redémarré (ou en cours) : vérifier qu'il est chargé.
+    Verify,
+    /// Désinstaller le pilote (et le mode test), arrêter Windows et repasser la VM en 2D.
+    Uninstall,
+}
+
 /// Configuration d'affichage.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DisplayConfig {
@@ -130,6 +147,16 @@ pub struct DisplayConfig {
     /// sans le désinstaller donnerait l'erreur 43 (même périphérique PCI).
     #[serde(default)]
     pub gpu_driver_installed: bool,
+    /// Opération à mener sur le pilote 3D dès que l'agent est connecté (phase 14).
+    #[serde(default)]
+    pub gpu_driver_task: GpuDriverTask,
+    /// Dernier échec de l'opération automatique (message lisible), effacé au prochain essai.
+    #[serde(default)]
+    pub gpu_driver_error: Option<String>,
+    /// Secure Boot était actif avant que l'activation de la 3D le coupe : l'app propose de le
+    /// réactiver quand la 3D est désactivée.
+    #[serde(default)]
+    pub restore_secure_boot: bool,
 }
 
 impl Default for DisplayConfig {
@@ -142,6 +169,9 @@ impl Default for DisplayConfig {
             retina: true,
             gpu: GpuMode::default(),
             gpu_driver_installed: false,
+            gpu_driver_task: GpuDriverTask::None,
+            gpu_driver_error: None,
+            restore_secure_boot: false,
         }
     }
 }

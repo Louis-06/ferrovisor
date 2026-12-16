@@ -226,6 +226,9 @@ pub struct GpuDriverReport {
 /// `pnputil`, `bcdedit` : de quelques secondes à quelques minutes).
 const GPU_DRIVER_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// Délai d'attente de la lecture d'état du pilote 3D.
+const GPU_STATUS_TIMEOUT: Duration = Duration::from_secs(45);
+
 /// Taille d'un morceau de mise à jour (octets avant base64) : ~43 Kio par ligne, très en deçà
 /// de la file du relais (512 lignes) pour un exécutable de ~1,2 Mio.
 const UPDATE_CHUNK: usize = 32 * 1024;
@@ -266,6 +269,8 @@ struct Inner {
     update_wait: Mutex<Option<std::sync::mpsc::Sender<(bool, String)>>>,
     /// Une mise à jour à la fois.
     updating: Mutex<()>,
+    /// Attend la réponse de l'agent à une commande `exec_sync` : identifiant → canal.
+    exec_wait: Mutex<HashMap<u64, std::sync::mpsc::Sender<String>>>,
     /// Attend la réponse de l'agent à l'opération sur le pilote 3D en cours.
     gpu_wait: Mutex<Option<std::sync::mpsc::Sender<GpuDriverReport>>>,
     /// Une opération sur le pilote 3D à la fois.
@@ -318,6 +323,7 @@ impl AgentLink {
             drops: Mutex::new(HashMap::new()),
             drop_margin_ms: AtomicU64::new(fv_backend::transfer::DROP_MARGIN.as_millis() as u64),
             update_wait: Mutex::new(None),
+            exec_wait: Mutex::new(HashMap::new()),
             gpu_wait: Mutex::new(None),
             gpu_busy: Mutex::new(()),
             updating: Mutex::new(()),
@@ -436,6 +442,26 @@ impl AgentLink {
             command: command.to_string(),
             timeout_ms,
         })
+    }
+
+    /// Exécute `command` dans Windows (service de l'agent, `cmd.exe /C`) et renvoie sa sortie
+    /// (ajoutée du code de sortie si non nul). Bloquant jusqu'à `timeout` (+ 15 s de marge).
+    pub fn exec_sync(&self, command: &str, timeout: Duration) -> Result<String, AgentError> {
+        if lock(&self.inner.info).is_none() {
+            return Err(AgentError::NotConnected);
+        }
+        let id = self.inner.next_id.fetch_add(1, Ordering::SeqCst) + (1 << 40);
+        let (tx, rx) = std::sync::mpsc::channel();
+        lock(&self.inner.exec_wait).insert(id, tx);
+        let sent = self.exec(id, command, timeout.as_millis() as u64);
+        let result = match sent {
+            Ok(()) => rx
+                .recv_timeout(timeout + Duration::from_secs(15))
+                .map_err(|_| AgentError::Update("pas de réponse de l'agent à la commande".into())),
+            Err(e) => Err(e),
+        };
+        lock(&self.inner.exec_wait).remove(&id);
+        result
     }
 
     /// Opération sur le pilote 3D (viogpu3d) dans Windows. `Install` envoie d'abord le paquet
@@ -798,11 +824,18 @@ impl Inner {
                 testsigning,
                 remove_ci_policy,
             })?;
-            rx.recv_timeout(GPU_DRIVER_TIMEOUT).map_err(|_| {
+            // La lecture d'état est rapide : un agent qui ne répond pas (Windows redémarre) ne doit
+            // pas bloquer l'appelant 5 minutes.
+            let timeout = if action == GpuDriverAction::Status {
+                GPU_STATUS_TIMEOUT
+            } else {
+                GPU_DRIVER_TIMEOUT
+            };
+            rx.recv_timeout(timeout).map_err(|_| {
                 AgentError::Update(format!(
                     "pas de réponse de l'agent dans les {} s (agent trop ancien ? : « fvctl agent \
                      <vm> update »)",
-                    GPU_DRIVER_TIMEOUT.as_secs()
+                    timeout.as_secs()
                 ))
             })
         })();
@@ -1287,13 +1320,24 @@ impl Inner {
                 exit_code,
                 timed_out,
                 output,
-            } => self.emit(AgentEvent::ExecResult {
-                id,
-                ok,
-                exit_code,
-                timed_out,
-                output,
-            }),
+            } => {
+                if let Some(tx) = lock(&self.exec_wait).get(&id) {
+                    let mut text = output.clone();
+                    if timed_out {
+                        text.push_str("\n[délai dépassé]");
+                    } else if exit_code != 0 {
+                        text.push_str(&format!("\n[code de sortie {exit_code}]"));
+                    }
+                    let _ = tx.send(text);
+                }
+                self.emit(AgentEvent::ExecResult {
+                    id,
+                    ok,
+                    exit_code,
+                    timed_out,
+                    output,
+                });
+            }
         }
     }
 }

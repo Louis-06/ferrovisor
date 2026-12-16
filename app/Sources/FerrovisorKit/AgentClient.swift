@@ -169,6 +169,11 @@ public final class AgentClient: Sendable {
         try session.uninstallGpuDriver(testsigning: testsigning)
     }
 
+    /// Mène l'opération 3D armée dans la configuration (installation puis vérification du pilote,
+    /// ou désinstallation) : logique dans le cœur Rust. Bloquant (jusqu'à ~10 min) : hors du fil
+    /// principal.
+    public func runGpu3dTask() throws -> Gpu3dRunResult { try session.runGpu3dTask() }
+
     public func setClipboard(_ text: String) throws { try session.setClipboard(text: text) }
     /// Active la Cohérence (ou la renouvelle : à renvoyer toutes les 2 s). Voir `CoherenceFlow`.
     public func setCoherence(

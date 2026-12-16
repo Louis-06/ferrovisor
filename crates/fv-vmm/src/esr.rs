@@ -12,6 +12,12 @@ pub fn exception_class(syndrome: u64) -> u64 {
     (syndrome >> 26) & 0x3f
 }
 
+/// Le défaut est-il une faute de traduction du stage 2 (DFSC 0b0001xx : page non mappée, niveaux
+/// 0 à 3) ? Seul cas où un accès peut être rejoué après avoir (re)mappé la page.
+pub fn is_translation_fault(syndrome: u64) -> bool {
+    (syndrome & 0x3c) == 0x04
+}
+
 /// Accès mémoire décodé par le matériel (ISV = 1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DataAbort {
@@ -107,6 +113,17 @@ mod tests {
                 write: true
             }
         );
+    }
+
+    #[test]
+    fn faute_de_traduction_reconnue() {
+        // Cas réel (phase 14) : ESR 0x92000046 = DFSC 0x06, faute de traduction de niveau 2.
+        assert!(is_translation_fault(0x9200_0046));
+        assert!(is_translation_fault(0x04) && is_translation_fault(0x07));
+        // Faute d'accès (0x09..) ou de permission (0x0d..) : pas une page à remapper.
+        assert!(!is_translation_fault(0x9200_0049));
+        assert!(!is_translation_fault(0x9200_004d));
+        assert!(!is_translation_fault(0x9200_0010));
     }
 
     #[test]

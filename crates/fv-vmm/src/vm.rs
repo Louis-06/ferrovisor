@@ -1230,6 +1230,14 @@ fn handle_exception(sh: &Shared, idx: usize, vcpu: &Vcpu, syn: u64, va: u64, pa:
             }
         }
         esr::EC_DABT_LOWER => {
+            // Faute de traduction dans la fenêtre de blobs du GPU 3D : page remappée, instruction
+            // rejouée (pas d'avance du pc). Au plus quelques essais pour la même instruction.
+            if esr::is_translation_fault(syn)
+                && retry_budget(vcpu.reg(hvf::REG_PC), pa)
+                && crate::hostmem::heal_fault(pa)
+            {
+                return Flow::Continue;
+            }
             let Some(a) = esr::decode_data_abort(syn) else {
                 // Paire `stp`/`ldp` ou écriture de la base : décodée à partir de l'instruction.
                 return match emulate_undecoded(sh, vcpu, va, pa) {
@@ -1264,6 +1272,31 @@ fn handle_exception(sh: &Shared, idx: usize, vcpu: &Vcpu, syn: u64, va: u64, pa:
         esr::EC_IABT_LOWER => fatal(sh, idx, vcpu, "exécution hors mémoire mappée", syn, va, pa),
         _ => fatal(sh, idx, vcpu, "exception inattendue", syn, va, pa),
     }
+}
+
+/// Nombre maximal de rejeux d'une même instruction fautive (même `pc`, même adresse) : au-delà, le
+/// remappage n'a pas réglé la faute et elle est traitée comme avant (fatale si non décodable).
+const MAX_FAULT_RETRIES: u32 = 8;
+
+thread_local! {
+    static LAST_FAULT: std::cell::Cell<Option<(u64, u64, u32, std::time::Instant)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Autorise-t-on un rejeu de l'instruction fautive à `pc` sur `ipa` ? (par fil de vCPU ; le compte
+/// repart de zéro si la dernière faute identique date de plus d'une seconde)
+fn retry_budget(pc: u64, ipa: u64) -> bool {
+    LAST_FAULT.with(|c| {
+        let now = std::time::Instant::now();
+        let n = match c.get() {
+            Some((p, a, n, t)) if (p, a) == (pc, ipa) && now.duration_since(t).as_secs() < 1 => {
+                n + 1
+            }
+            _ => 1,
+        };
+        c.set(Some((pc, ipa, n, now)));
+        n <= MAX_FAULT_RETRIES
+    })
 }
 
 /// Registres et accès MMIO d'un vCPU pour `insn::emulate`.

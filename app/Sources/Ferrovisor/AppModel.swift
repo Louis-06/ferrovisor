@@ -131,6 +131,7 @@ final class AppModel {
             sambaInstalled = service.sambaInstalled()
             syncAgents()
             finishInstallations(list)
+            driveGpu3d(list)
             if let sel = selection, !list.contains(where: { $0.name == sel }) {
                 selection = nil
             }
@@ -281,11 +282,95 @@ final class AppModel {
     /// Message de la dernière opération sur le pilote 3D, par VM.
     var gpuDriverMessage: [String: String] = [:]
 
-    /// Active la 3D (VM arrêtée). La désactivation passe par `disableGpu3d` quand le pilote est
-    /// installé dans Windows.
-    func setGpu3d(_ name: String, _ enabled: Bool) async {
-        await run(name, enabled ? "Activation de la 3D…" : "Retour à l'affichage 2D…") {
-            try await service.setDisplayGpu3d(name, enabled)
+    @ObservationIgnored private var gpu3dTried: Set<String> = []
+    /// VM dont la 3D vient d'être coupée : la fiche propose de réactiver Secure Boot.
+    var secureBootOffer: String?
+
+    /// Active la 3D (VM arrêtée) : coupe Secure Boot si `cutSecureBoot` (déjà confirmé), passe en
+    /// 3D et arme l'installation automatique du pilote (cœur Rust). Au prochain démarrage, dès que
+    /// l'agent est connecté, `driveGpu3d` la mène sans autre clic. Démarre la VM si `thenStart`.
+    func enableGpu3d(_ name: String, cutSecureBoot: Bool, thenStart: Bool = false) async {
+        gpu3dTried.remove(name)
+        gpuDriverMessage[name] = nil
+        await run(name, "Activation de la 3D…") {
+            try await service.enableGpu3d(name, cutSecureBoot: cutSecureBoot)
+        }
+        await refreshSecureBoot(name)
+        if thenStart, errorMessage == nil { await start(name) }
+    }
+
+    /// Coupe la 3D. Pilote installé : la désinstallation est armée (la VM est démarrée au besoin,
+    /// `driveGpu3d` la mène, puis Windows s'arrête et la VM repasse en 2D). Sinon : retour au 2D
+    /// immédiat (VM arrêtée).
+    func disableGpu3d(_ name: String) async {
+        gpu3dTried.remove(name)
+        gpuDriverMessage[name] = nil
+        var needsStart = false
+        await run(name, "Désactivation de la 3D…") {
+            let uninstall = try await service.disableGpu3d(name)
+            needsStart = uninstall && vms.first(where: { $0.name == name })?.state == .stopped
+        }
+        if needsStart, errorMessage == nil { await start(name) }
+    }
+
+    /// Relance l'installation automatique après un échec.
+    func retryGpu3d(_ name: String) async {
+        gpu3dTried.remove(name)
+        await run(name, "Nouvel essai…") { try await service.retryGpu3d(name) }
+    }
+
+    /// Réactive Secure Boot (VM arrêtée, 3D coupée) et ferme la proposition.
+    func restoreSecureBoot(_ name: String) async {
+        secureBootOffer = nil
+        await run(name, "Réactivation de Secure Boot…") { try await service.restoreSecureBoot(name) }
+        await refreshSecureBoot(name)
+    }
+
+    /// Mène l'opération 3D armée (installation du pilote, redémarrage de Windows, vérification, ou
+    /// désinstallation) dès que la VM tourne avec l'agent connecté : une tentative par armement.
+    /// Toute la logique est dans le cœur Rust ; l'état s'affiche via `VmInfo.gpu3dPhase`.
+    private func driveGpu3d(_ list: [VmInfo]) {
+        for vm in list {
+            if vm.gpu3dPhase == .none || vm.gpu3dPhase == .failed {
+                gpu3dTried.remove(vm.name)
+                continue
+            }
+            let client = agents[vm.name]?.gpuClient
+            guard
+                Gpu3dFlow.shouldRun(
+                    phase: vm.gpu3dPhase, state: vm.state, agentConnected: client != nil,
+                    alreadyTried: gpu3dTried.contains(vm.name), busy: pending[vm.name] != nil),
+                let client
+            else { continue }
+            let name = vm.name
+            gpu3dTried.insert(name)
+            pending[name] = vm.gpu3dLabel ?? "Pilote 3D…"
+            Task { await runGpu3dTask(name, client) }
+        }
+    }
+
+    private func runGpu3dTask(_ name: String, _ client: AgentClient) async {
+        defer { pending[name] = nil }
+        do {
+            let r = try await Task.detached { try client.runGpu3dTask() }.value
+            if r.finished {
+                gpuDriverMessage[name] = r.message
+                if r.error == nil, vms.first(where: { $0.name == name })?.restoreSecureBoot == true {
+                    secureBootOffer = name
+                }
+            }
+        } catch {
+            errorMessage = message(for: error)
+        }
+        await refresh()
+        if let vm = vms.first(where: { $0.name == name }),
+            Gpu3dFlow.offersSecureBootRestore(
+                restoreFlag: vm.restoreSecureBoot, secureBoot: vm.secureBoot,
+                gpu3d: vm.displayGpu3d, state: vm.state)
+        {
+            secureBootOffer = name
+        } else if secureBootOffer == name {
+            secureBootOffer = nil
         }
     }
 
@@ -302,30 +387,6 @@ final class AppModel {
             gpuDriverMessage[name] = r.message
             if !r.ok { errorMessage = "Pilote 3D : \(r.message)" }
             else if r.rebootRequired { rebootWindows(name) }
-        }
-    }
-
-    /// Désinstalle le pilote 3D (agent connecté), arrête Windows puis repasse la VM en 2D.
-    func disableGpu3d(_ name: String) async {
-        guard let client = agents[name]?.gpuClient else {
-            errorMessage = "Pour revenir au 2D, démarrez la VM, attendez l'agent, puis relancez cette action."
-            return
-        }
-        gpuDriverMessage[name] = nil
-        await run(name, "Désinstallation du pilote 3D… (quelques minutes)") {
-            let r = try await Task.detached { try client.uninstallGpuDriver(testsigning: false) }.value
-            gpuDriverMessage[name] = r.message
-            guard r.ok else {
-                errorMessage = "Pilote 3D : \(r.message)"
-                return
-            }
-            _ = agents[name]?.shutdown(reboot: false)
-            for _ in 0..<60 {
-                try await Task.sleep(for: .seconds(2))
-                await refresh()
-                if vms.first(where: { $0.name == name })?.state == .stopped { break }
-            }
-            try await service.setDisplayGpu3d(name, false)
         }
     }
 

@@ -94,6 +94,29 @@ public final class VmService: Sendable {
         }.value
     }
 
+    /// Active la 3D (VM arrêtée) et arme l'installation automatique du pilote ; `cutSecureBoot` :
+    /// l'utilisateur a confirmé la coupure de Secure Boot.
+    public func enableGpu3d(_ name: String, cutSecureBoot: Bool) async throws {
+        try await Task.detached { [manager] in
+            try manager.enableGpu3d(name: name, cutSecureBoot: cutSecureBoot)
+        }.value
+    }
+
+    /// Désactive la 3D ; `true` : désinstallation du pilote armée (la VM doit tourner).
+    public func disableGpu3d(_ name: String) async throws -> Bool {
+        try await Task.detached { [manager] in try manager.disableGpu3d(name: name) }.value
+    }
+
+    /// Relance l'installation automatique après un échec.
+    public func retryGpu3d(_ name: String) async throws {
+        try await Task.detached { [manager] in try manager.retryGpu3d(name: name) }.value
+    }
+
+    /// Réactive Secure Boot (VM arrêtée, 3D coupée).
+    public func restoreSecureBoot(_ name: String) async throws {
+        try await Task.detached { [manager] in try manager.restoreSecureBoot(name: name) }.value
+    }
+
     /// État Secure Boot d'une VM (firmware, certificats enrôlés).
     public func secureBootInfo(_ name: String) async throws -> SecureBootInfo {
         try await Task.detached { [manager] in try manager.secureBootInfo(name: name) }.value

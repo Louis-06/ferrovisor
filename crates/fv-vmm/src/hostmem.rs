@@ -12,7 +12,7 @@
 //! rend au fond.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::mem::{HostRegion, PAGE};
 
@@ -63,6 +63,18 @@ struct Inner {
 #[derive(Clone)]
 pub struct HostMem(Arc<Mutex<Inner>>);
 
+/// Fenêtre du processus, pour réparer les fautes de traduction des vCPU (une seule par VM).
+static ACTIVE: Mutex<Option<HostMem>> = Mutex::new(None);
+/// Nombre de réparations journalisées (les premières seulement).
+static HEALED_LOGGED: OnceLock<Mutex<u32>> = OnceLock::new();
+
+/// Répare une faute de traduction de l'invité à `ipa` si elle tombe dans la fenêtre de blobs : voir
+/// [`HostMem::heal`]. `false` : hors fenêtre (ou aucune fenêtre) ; l'appelant traite le défaut.
+pub fn heal_fault(ipa: u64) -> bool {
+    let hm = ACTIVE.lock().unwrap().clone();
+    hm.is_some_and(|h| h.heal(ipa))
+}
+
 /// Erreurs de mappage d'un blob.
 #[derive(Debug, PartialEq, Eq)]
 pub enum MapError {
@@ -92,6 +104,52 @@ impl HostMem {
 
     pub fn size(&self) -> u64 {
         self.0.lock().unwrap().size
+    }
+
+    /// Fait de cette fenêtre celle que [`heal_fault`] répare (appelé par le périphérique GPU 3D).
+    pub fn register_active(&self) {
+        *ACTIVE.lock().unwrap() = Some(self.clone());
+    }
+
+    /// Faute de traduction (stage 2) de l'invité à `ipa`, dans la fenêtre : la page devrait être
+    /// mappée (fond ou blob). Observé (phase 14) : pendant que le fil GPU démappe/remappe des
+    /// blobs voisins, un vCPU qui écrit dans un blob déjà mappé prend une faute transitoire
+    /// (instruction `stp` SIMD sans ISV : fatale). Prendre le verrou attend la fin de l'opération
+    /// en cours ; on remappe ensuite la page fautive (blob ou fond ; « déjà mappé » est ignoré)
+    /// et l'appelant rejoue l'instruction. `false` si `ipa` est hors de la fenêtre.
+    pub fn heal(&self, ipa: u64) -> bool {
+        let mut g = self.0.lock().unwrap();
+        let Some(base) = g.base else { return false };
+        if ipa < base || ipa >= base + g.size {
+            return false;
+        }
+        let page = PAGE as u64;
+        let off = (ipa - base) & !(page - 1);
+        let blob = g
+            .blobs
+            .range(..=off)
+            .next_back()
+            .filter(|(o, b)| off < **o + b.len)
+            .map(|(o, b)| (*o, *b));
+        let (ptr, what) = match blob {
+            Some((o, b)) => ((b.ptr + (off - o) as usize) as *mut u8, "blob"),
+            None => (g.bg_ptr(off), "fond"),
+        };
+        // SAFETY: pointeur dans le blob (valide tant qu'il existe, verrou tenu) ou dans le fond.
+        let r = unsafe { g.mapper.map(ptr, base + off, PAGE) };
+        let n = {
+            let mut n = HEALED_LOGGED.get_or_init(|| Mutex::new(0)).lock().unwrap();
+            *n += 1;
+            *n
+        };
+        if n <= 20 {
+            eprintln!(
+                "fv-vmm: hostmem : faute de traduction @{ipa:#x} (fenêtre +{off:#x}, {what}) : \
+                 page remappée ({})",
+                r.as_ref().map_or_else(|e| e.clone(), |()| "ok".to_string())
+            );
+        }
+        true
     }
 
     /// Adresse du BAR dans l'espace de l'invité (ou `None` : mémoire désactivée). Remappe tout
@@ -313,6 +371,31 @@ mod tests {
         assert_eq!(
             log.lock().unwrap().0,
             ["unmap 0x8000010000+0x8000", "map 0x8000010000+0x8000"]
+        );
+    }
+
+    #[test]
+    fn faute_de_traduction_remappe_la_page_fautive() {
+        let (hm, log, blob) = rig(16 * PAGE as u64);
+        // Hors fenêtre ou fenêtre désactivée : rien à réparer.
+        assert!(!hm.heal(0x80_0000_0000));
+        hm.set_base(Some(0x80_0000_0000));
+        hm.map_blob(4 * PAGE as u64, blob.as_ptr() as usize, 2 * PAGE as u64)
+            .unwrap();
+        log.lock().unwrap().0.clear();
+        assert!(!hm.heal(0x7f_ffff_ffff), "avant la fenêtre");
+        assert!(
+            !hm.heal(0x80_0000_0000 + 16 * PAGE as u64),
+            "après la fenêtre"
+        );
+        assert!(log.lock().unwrap().0.is_empty());
+        // Page de blob : remappée à elle seule (la deuxième page du blob).
+        assert!(hm.heal(0x80_0000_0000 + 5 * PAGE as u64 + 0x123));
+        // Page de fond.
+        assert!(hm.heal(0x80_0000_0000 + 2 * PAGE as u64));
+        assert_eq!(
+            log.lock().unwrap().0,
+            ["map 0x8000014000+0x4000", "map 0x8000008000+0x4000"]
         );
     }
 

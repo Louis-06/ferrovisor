@@ -229,6 +229,16 @@ pub struct GpuDriverInfo {
     pub adapter: String,
 }
 
+/// Résultat de [`AgentSession::run_gpu3d_task`].
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Gpu3dRunResult {
+    /// L'opération est allée au bout (réussie ou en échec) ; faux : rien à faire, occupée, annulée.
+    pub finished: bool,
+    /// Message de l'échec.
+    pub error: Option<String>,
+    pub message: String,
+}
+
 impl From<fv_core::agent::GpuDriverReport> for GpuDriverInfo {
     fn from(r: fv_core::agent::GpuDriverReport) -> Self {
         Self {
@@ -572,6 +582,46 @@ impl AgentSession {
     /// Désinstalle le pilote 3D (retour au pilote 2D) ; `testsigning` désactive aussi le mode test.
     pub fn uninstall_gpu_driver(&self, testsigning: bool) -> Result<GpuDriverInfo, FvError> {
         self.gpu_driver_op(fv_agent_proto::GpuDriverAction::Uninstall, testsigning)
+    }
+
+    /// Mène l'opération 3D armée dans la configuration de la VM (installation puis vérification
+    /// du pilote, ou désinstallation, voir `fv_core::gpu3d`) : à appeler quand la VM tourne et
+    /// l'agent est connecté. Bloquant (jusqu'à ~10 min) : hors du fil principal.
+    /// `Gpu3dRunResult.finished` : l'opération est terminée (sinon : annulée, occupée ou rien à
+    /// faire) ; `error` : message de l'échec, déjà enregistré dans `VmInfo.gpu3d_error`.
+    pub fn run_gpu3d_task(&self) -> Result<Gpu3dRunResult, FvError> {
+        use fv_core::{Gpu3dOutcome, Gpu3dTimings};
+        let out = Manager::new().run_gpu3d_task(
+            &self.vm_name,
+            &self.link,
+            &std::sync::atomic::AtomicBool::new(false),
+            Gpu3dTimings::default(),
+            |_| {},
+        )?;
+        Ok(match out {
+            Gpu3dOutcome::Installed(a) => Gpu3dRunResult {
+                finished: true,
+                error: None,
+                message: format!("Pilote 3D installé et chargé : {a}"),
+            },
+            Gpu3dOutcome::Uninstalled => Gpu3dRunResult {
+                finished: true,
+                error: None,
+                message: "Pilote 3D désinstallé, VM repassée en 2D".into(),
+            },
+            Gpu3dOutcome::Failed(m) => Gpu3dRunResult {
+                finished: true,
+                error: Some(m.clone()),
+                message: m,
+            },
+            Gpu3dOutcome::NothingToDo | Gpu3dOutcome::Busy | Gpu3dOutcome::Cancelled => {
+                Gpu3dRunResult {
+                    finished: false,
+                    error: None,
+                    message: String::new(),
+                }
+            }
+        })
     }
 
     /// Ferme le lien (aussi fait à la libération de l'objet).

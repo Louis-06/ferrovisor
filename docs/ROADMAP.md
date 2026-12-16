@@ -36,3 +36,13 @@ Suggestions retenues :
 ## 4. VM Linux
 
 ## 5. Version pour Mac Intel (plus tard, si possible)
+
+## Versions futures (après la v1)
+
+Décidé le 2026-12-16 : hors v1.
+
+- **Virtualisation imbriquée** (hyperviseur de Windows dans la VM : WSL2, Docker Desktop, Bac à sable,
+  Hyper-V). Faisable sur M5 (`hv_vm_config_set_el2_enabled`), 2 à 4 semaines (voir `docs/etude-secure-launch.md`).
+- **Secure Launch / custom kernel signers** (pilote 3D chargé avec Secure Boot, sans mode test) : d'abord un
+  essai court du service DRTM d'Arm pour savoir si Windows exige les pièces Qualcomm ; chantier complet estimé
+  à 4 à 8 mois si c'est possible.

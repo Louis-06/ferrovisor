@@ -963,6 +963,7 @@ pub fn new_gpu3d(
         return Err("virglrenderer n'offre ni Venus ni Neptune".into());
     }
     let hostmem = HostMem::new(hostmem_size, mapper)?;
+    hostmem.register_active();
     let shared = Shared::new(size.0, size.1);
     let (tx, rx) = channel();
     let done = Arc::new(Mutex::new(Vec::new()));

@@ -78,6 +78,36 @@ impl From<fv_core::InstallPhase> for InstallPhase {
     }
 }
 
+/// Étape de l'activation/désactivation automatique de la 3D (phase 14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum Gpu3dPhase {
+    /// Aucune opération en attente.
+    None,
+    /// Armée : commence dès que Windows tourne avec l'agent connecté.
+    Pending,
+    /// Installation du pilote dans Windows en cours.
+    Installing,
+    /// Pilote installé, redémarrage de Windows puis vérification.
+    Verifying,
+    /// Désinstallation du pilote, arrêt de Windows, retour en 2D.
+    Uninstalling,
+    /// La dernière opération a échoué (`gpu3d_error`).
+    Failed,
+}
+
+impl From<fv_core::Gpu3dPhase> for Gpu3dPhase {
+    fn from(p: fv_core::Gpu3dPhase) -> Self {
+        match p {
+            fv_core::Gpu3dPhase::None => Self::None,
+            fv_core::Gpu3dPhase::Pending => Self::Pending,
+            fv_core::Gpu3dPhase::Installing => Self::Installing,
+            fv_core::Gpu3dPhase::Verifying => Self::Verifying,
+            fv_core::Gpu3dPhase::Uninstalling => Self::Uninstalling,
+            fv_core::Gpu3dPhase::Failed => Self::Failed,
+        }
+    }
+}
+
 /// Où s'affiche l'écran de la VM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum DisplayFrontend {
@@ -191,6 +221,14 @@ pub struct VmInfo {
     pub state: VmState,
     /// Étape de l'installation automatique de Windows.
     pub install_phase: InstallPhase,
+    /// Étape de l'activation/désactivation automatique de la 3D.
+    pub gpu3d_phase: Gpu3dPhase,
+    /// Texte de l'étape (« installation du pilote 3D… »), `None` hors opération.
+    pub gpu3d_label: Option<String>,
+    /// Dernier échec de l'opération automatique (message lisible, pistes de correction).
+    pub gpu3d_error: Option<String>,
+    /// Secure Boot était actif avant la 3D : proposer de le réactiver une fois la 3D coupée.
+    pub restore_secure_boot: bool,
 }
 
 /// Conséquences d'un changement de dossier partagé.
@@ -206,6 +244,7 @@ impl From<CoreInfo> for VmInfo {
     fn from(v: CoreInfo) -> Self {
         let has_conversion_backup = v.path.join("conversion-backup").is_dir();
         let c = v.config;
+        let task = c.display.gpu_driver_task;
         Self {
             name: c.name,
             id: c.id.to_string(),
@@ -237,6 +276,10 @@ impl From<CoreInfo> for VmInfo {
             share_drive_letter: c.sharing.drive_letter.to_string(),
             state: v.state.into(),
             install_phase: v.install.into(),
+            gpu3d_phase: v.gpu3d.into(),
+            gpu3d_label: v.gpu3d.label(task).map(str::to_string),
+            gpu3d_error: c.display.gpu_driver_error,
+            restore_secure_boot: c.display.restore_secure_boot,
         }
     }
 }
@@ -351,6 +394,8 @@ impl From<CoreError> for FvError {
             CoreError::AlreadyExists(name) => Self::AlreadyExists { name },
             CoreError::Running(_)
             | CoreError::GpuDriverInstalled(_)
+            | CoreError::Gpu3d(_)
+            | CoreError::Gpu3dNeedsSecureBootOff(_)
             | CoreError::SecureBoot(_)
             | CoreError::BackendChoice(_)
             | CoreError::Convert(_)
@@ -520,13 +565,38 @@ impl FvManager {
         Ok(())
     }
 
-    /// Le QEMU 3D est-il installé ? (`None` : oui ; sinon le message à afficher.)
+    /// La 3D est-elle utilisable sur cet hôte ? (`None` : oui ; sinon le message à afficher :
+    /// pile de rendu ou paquet du pilote absents.)
     pub fn gpu3d_unavailable_reason(&self) -> Option<String> {
-        fv_backend::Tools::discover().qemu_3d.is_none().then(|| {
-            "QEMU 3D introuvable : construisez-le avec scripts/build-qemu-3d.sh (installé dans \
-             ~/.ferrovisor/qemu-3d-next)."
-                .to_string()
-        })
+        fv_core::gpu3d::host_problem()
+    }
+
+    /// Active la 3D (VM arrêtée) et arme l'installation automatique du pilote : au prochain
+    /// démarrage, dès que l'agent est connecté, il s'installe tout seul (mode test, redémarrage
+    /// de Windows). Secure Boot actif : refusé tant que `cut_secure_boot` est faux (l'app demande
+    /// d'abord confirmation) ; vrai, Secure Boot est coupé.
+    pub fn enable_gpu3d(&self, name: String, cut_secure_boot: bool) -> Result<(), FvError> {
+        self.manager.enable_3d(&name, cut_secure_boot)?;
+        Ok(())
+    }
+
+    /// Désactive la 3D. `true` : le pilote est installé dans Windows, sa désinstallation est
+    /// armée (VM en marche avec l'agent : elle arrête ensuite Windows et repasse la VM en 2D) ;
+    /// `false` : la VM est déjà repassée en 2D.
+    pub fn disable_gpu3d(&self, name: String) -> Result<bool, FvError> {
+        Ok(self.manager.disable_3d(&name)?.1)
+    }
+
+    /// Relance l'installation automatique après un échec.
+    pub fn retry_gpu3d(&self, name: String) -> Result<(), FvError> {
+        self.manager.retry_3d(&name)?;
+        Ok(())
+    }
+
+    /// Réactive Secure Boot (VM arrêtée, 3D coupée et pilote retiré).
+    pub fn restore_secure_boot(&self, name: String) -> Result<(), FvError> {
+        self.manager.restore_secure_boot(&name)?;
+        Ok(())
     }
 
     /// État Secure Boot d'une VM (firmware, clés enrôlées dans ses variables UEFI).

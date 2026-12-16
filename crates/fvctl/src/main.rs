@@ -118,14 +118,28 @@ enum Command {
     },
     /// Retire l'ISO d'installation et le média unattend (VM arrêtée)
     Eject { name: String },
-    /// Accélération 3D (expérimental) : `virtio` (2D, défaut) ou `virgl` (3D : QEMU 3D unique,
-    /// Vulkan + Direct3D 11, pilote viogpu3d et mode test de Windows : voir
+    /// Accélération 3D (expérimental) : `virtio` (2D, défaut) ou `virgl` (3D : pile virglrenderer,
+    /// DXMT et MoltenVK, pilote viogpu3d et mode test de Windows : voir
     /// `fvctl agent <vm> gpu-driver`). VM arrêtée ; effet au prochain démarrage. Sans argument,
-    /// affiche le réglage.
+    /// affiche le réglage et l'état de l'opération automatique. `resume` reprend sur une VM en
+    /// marche l'opération armée (installation ou désinstallation) restée en plan ; `retry` relance
+    /// l'installation après un échec (VM en marche, agent connecté).
+    ///
+    /// `--auto-driver` (l'équivalent de l'interrupteur de l'app) : avec `virgl`, COUPE Secure Boot
+    /// (le pilote n'est signé que par notre certificat de test : mode test de Windows, filigrane
+    /// « Mode test »), passe en 3D et arme l'installation du pilote, qu'un `fvctl start` mène
+    /// seul dès que l'agent est connecté. Avec `virtio`, désinstalle le pilote (la VM est
+    /// démarrée si besoin), arrête Windows et repasse en 2D.
     Gpu {
         name: String,
-        /// `virtio` ou `virgl`
+        /// `virtio`, `virgl`, `resume` ou `retry`
         mode: Option<String>,
+        /// Installe / désinstalle le pilote 3D tout seul (voir ci-dessus)
+        #[arg(long)]
+        auto_driver: bool,
+        /// Avec `virtio --auto-driver` : réactive Secure Boot une fois la 3D coupée
+        #[arg(long)]
+        restore_secure_boot: bool,
     },
     /// Capture l'écran d'une VM en cours dans un fichier PNG
     Screenshot { name: String, file: PathBuf },
@@ -547,6 +561,173 @@ fn watch_install(manager: &Manager, name: &str, json_out: bool) -> Result<(), Co
     }
 }
 
+/// Une opération 3D (installation, vérification, désinstallation) est-elle armée ?
+fn gpu3d_armed(manager: &Manager, name: &str) -> Result<bool, CoreError> {
+    Ok(manager.get(name)?.config.display.gpu_driver_task != fv_config::GpuDriverTask::None)
+}
+
+/// Lignes « 3D » de `fvctl status` et `fvctl gpu`.
+fn print_gpu3d_state(v: &VmInfo) {
+    let d = &v.config.display;
+    if let Some(label) = v.gpu3d.label(d.gpu_driver_task) {
+        println!("3D       : {label}");
+    }
+    if let Some(e) = &d.gpu_driver_error {
+        println!("3D       : ÉCHEC de l'opération automatique : {e}");
+    }
+    if d.gpu == fv_core::GpuMode::Virgl {
+        println!(
+            "Pilote 3D: {}",
+            if d.gpu_driver_installed {
+                "installé dans Windows"
+            } else {
+                "pas encore installé"
+            }
+        );
+    }
+    if d.restore_secure_boot && d.gpu == fv_core::GpuMode::Virtio && !v.config.firmware.secure_boot
+    {
+        println!(
+            "Secure Boot : coupé par l'activation de la 3D ; fvctl gpu {} virtio --auto-driver \
+             --restore-secure-boot (ou fvctl firmware {} secure-boot on) le réactive.",
+            v.config.name, v.config.name
+        );
+    }
+}
+
+/// `fvctl gpu <vm> virgl|virtio --auto-driver` (voir l'aide de la commande).
+fn gpu_auto_driver(
+    manager: &Manager,
+    name: &str,
+    mode: fv_core::GpuMode,
+    restore_secure_boot: bool,
+    json_out: bool,
+) -> Result<(), CoreError> {
+    match mode {
+        fv_core::GpuMode::Virgl => {
+            let before = manager.get(name)?;
+            let had_sb = before.config.firmware.secure_boot;
+            let info = manager.enable_3d(name, true)?;
+            if json_out {
+                print_json(&json!({
+                    "name": name, "gpu": "virgl", "secure_boot_cut": had_sb,
+                    "gpu3d_phase": info.gpu3d,
+                }));
+            } else {
+                if had_sb {
+                    println!(
+                        "Secure Boot coupé pour « {name} » (le pilote 3D exige le mode test de \
+                         Windows : filigrane « Mode test » sur le bureau)."
+                    );
+                }
+                println!(
+                    "3D activée pour « {name} » : au prochain `fvctl start {name}`, dès que l'agent \
+                     est connecté, le pilote s'installe tout seul (mode test, redémarrage de \
+                     Windows)."
+                );
+            }
+            Ok(())
+        }
+        fv_core::GpuMode::Virtio => {
+            let (info, pending) = manager.disable_3d(name)?;
+            if pending {
+                if matches!(info.state, fv_backend::VmState::Stopped) {
+                    eprintln!("Démarrage de « {name} » pour désinstaller le pilote 3D…");
+                    manager.start(name)?;
+                }
+                watch_gpu3d(manager, name, json_out)?;
+            } else if !json_out {
+                println!("3D désactivée pour « {name} » (retour en 2D).");
+            }
+            let info = manager.get(name)?;
+            if info.config.display.gpu != fv_core::GpuMode::Virtio {
+                return Err(CoreError::Gpu3d(format!(
+                    "« {name} » est toujours en 3D : voir fvctl gpu {name}"
+                )));
+            }
+            if restore_secure_boot && info.config.display.restore_secure_boot {
+                manager.restore_secure_boot(name)?;
+                if !json_out {
+                    println!("Secure Boot réactivé pour « {name} ».");
+                }
+            } else if !json_out {
+                print_gpu3d_state(&info);
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Mène l'opération 3D armée (voir `fv_core::gpu3d`) : attend l'agent, puis installe (mode test,
+/// redémarrage de Windows, vérification) ou désinstalle (arrêt de Windows, retour en 2D).
+/// Bloquant ; écrit les étapes horodatées sur stderr.
+fn watch_gpu3d(manager: &Manager, name: &str, json_out: bool) -> Result<(), CoreError> {
+    use fv_core::{Gpu3dEvent, Gpu3dOutcome, Gpu3dTimings};
+    let t0 = std::time::Instant::now();
+    let say = |text: &str| {
+        if !json_out {
+            let s = t0.elapsed().as_secs();
+            eprintln!("[{:02}:{:02}] {text}", s / 60, s % 60);
+        }
+    };
+    let link = manager.open_agent(name, |_| {})?;
+    let outcome = manager.run_gpu3d_task(
+        name,
+        &link,
+        &std::sync::atomic::AtomicBool::new(false),
+        Gpu3dTimings::default(),
+        |ev| match ev {
+            Gpu3dEvent::WaitingAgent => say("Attente de l'agent Ferrovisor dans Windows…"),
+            Gpu3dEvent::Installing => {
+                say("Installation du pilote 3D (certificat de test, mode test, pnputil)…");
+            }
+            Gpu3dEvent::Rebooting => say("Pilote installé : redémarrage de Windows…"),
+            Gpu3dEvent::Verifying => say("Vérification : pilote « 3D controller » chargé ?"),
+            Gpu3dEvent::Uninstalling => {
+                say("Désinstallation du pilote 3D (et du mode test)…");
+            }
+            Gpu3dEvent::ShuttingDown => say("Arrêt de Windows, puis retour en 2D…"),
+        },
+    );
+    link.close();
+    let outcome = outcome?;
+    let elapsed = t0.elapsed().as_secs();
+    let (state, message) = match &outcome {
+        Gpu3dOutcome::Installed(a) => ("installed", format!("Pilote 3D actif : {a}")),
+        Gpu3dOutcome::Uninstalled => (
+            "uninstalled",
+            "Pilote 3D désinstallé : VM arrêtée et repassée en 2D.".to_string(),
+        ),
+        Gpu3dOutcome::NothingToDo => ("nothing", "Rien à faire.".to_string()),
+        Gpu3dOutcome::Busy => (
+            "busy",
+            "Une autre exécution (app ou fvctl) mène déjà l'opération.".to_string(),
+        ),
+        Gpu3dOutcome::Cancelled => (
+            "cancelled",
+            "Interrompue (VM arrêtée) : elle reprendra au prochain démarrage.".to_string(),
+        ),
+        Gpu3dOutcome::Failed(m) => ("failed", m.clone()),
+    };
+    if json_out {
+        print_json(&json!({
+            "name": name, "gpu3d": state, "message": message, "elapsed_s": elapsed,
+        }));
+    } else if matches!(outcome, Gpu3dOutcome::Failed(_)) {
+        eprintln!(
+            "[{:02}:{:02}] ÉCHEC : {message}",
+            elapsed / 60,
+            elapsed % 60
+        );
+    } else {
+        say(&message);
+    }
+    match outcome {
+        Gpu3dOutcome::Failed(m) => Err(CoreError::Gpu3d(m)),
+        _ => Ok(()),
+    }
+}
+
 fn print_json(value: &serde_json::Value) {
     println!(
         "{}",
@@ -562,6 +743,7 @@ fn print_vm(v: &VmInfo) {
     if let Some(label) = v.install.label() {
         println!("Install. : {label}");
     }
+    print_gpu3d_state(v);
     println!(
         "Moteur   : {}",
         match c.backend {
@@ -3059,6 +3241,9 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 if !no_wait && manager.install_phase(&name)? == fv_core::InstallPhase::Installing {
                     watch_install(&manager, &name, json_out)?;
                 }
+                if !no_wait && gpu3d_armed(&manager, &name)? {
+                    watch_gpu3d(&manager, &name, json_out)?;
+                }
             }
         }
         Command::Stop { name, force } => {
@@ -3128,15 +3313,38 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 println!("ISO d'installation et média unattend retirés de « {name} ».");
             }
         }
-        Command::Gpu { name, mode } => {
+        Command::Gpu {
+            name,
+            mode,
+            auto_driver,
+            restore_secure_boot,
+        } => {
+            if mode.as_deref() == Some("retry") {
+                manager.retry_3d(&name)?;
+                watch_gpu3d(&manager, &name, json_out)?;
+                return Ok(ExitCode::SUCCESS);
+            }
+            if mode.as_deref() == Some("resume") {
+                if !gpu3d_armed(&manager, &name)? {
+                    return Err(CoreError::Gpu3d(format!(
+                        "aucune opération 3D en attente pour « {name} » (fvctl gpu {name})"
+                    )));
+                }
+                watch_gpu3d(&manager, &name, json_out)?;
+                return Ok(ExitCode::SUCCESS);
+            }
             let gpu = match mode.as_deref() {
                 None => manager.get(&name)?.config.display.gpu,
                 Some(m) => {
                     let Some(g) = fv_core::GpuMode::parse(m) else {
                         return Err(CoreError::Snapshot(format!(
-                            "mode GPU inconnu : « {m} » (virtio ou virgl)"
+                            "mode GPU inconnu : « {m} » (virtio, virgl ou resume)"
                         )));
                     };
+                    if auto_driver {
+                        gpu_auto_driver(&manager, &name, g, restore_secure_boot, json_out)?;
+                        return Ok(ExitCode::SUCCESS);
+                    }
                     manager.set_display_gpu(&name, g)?;
                     if g == fv_core::GpuMode::Virgl
                         && fv_backend::Tools::discover().qemu_3d.is_none()
@@ -3153,10 +3361,17 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 fv_core::GpuMode::Virtio => "virtio",
                 fv_core::GpuMode::Virgl => "virgl",
             };
+            let info = manager.get(&name)?;
+            let d = &info.config.display;
             if json_out {
-                print_json(&json!({ "name": name, "gpu": label }));
+                print_json(&json!({
+                    "name": name, "gpu": label, "driver_installed": d.gpu_driver_installed,
+                    "gpu3d_phase": info.gpu3d, "gpu3d_error": d.gpu_driver_error,
+                    "restore_secure_boot": d.restore_secure_boot,
+                }));
             } else {
                 println!("GPU de « {name} » : {label} (effet au prochain démarrage)");
+                print_gpu3d_state(&info);
             }
         }
         Command::Screenshot { name, file } => {

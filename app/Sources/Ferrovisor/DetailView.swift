@@ -7,12 +7,15 @@ struct DetailView: View {
     let vm: VmInfo
     @State private var confirmingDriverInstall = false
     @State private var confirmingGpuDisable = false
+    @State private var confirmingSecureBootCut = false
     @State private var confirmingRevert = false
     @State private var confirmingDiscard = false
 
     private var busyLabel: String? { model.pending[vm.name] }
     /// Opération en cours, ou étape de l'installation automatique de Windows.
-    private var bannerLabel: String? { busyLabel ?? InstallProgress.label(vm.installPhase) }
+    private var bannerLabel: String? {
+        busyLabel ?? InstallProgress.label(vm.installPhase) ?? vm.gpu3dLabel
+    }
     /// Ancien disque conservé par une conversion de moteur, s'il y en a un.
     private var backup: ConversionBackupInfo? { model.conversionBackups[vm.name] ?? nil }
     private var isStopped: Bool { vm.state == .stopped }
@@ -156,12 +159,16 @@ struct DetailView: View {
         return model.agents[vm.name]?.statusText ?? "non connecté"
     }
 
-    /// Section « Accélération 3D (expérimental) » : QEMU 3D (Venus/Vulkan et D3D11 par Neptune),
-    /// pilote viogpu3d dans Windows.
+    /// Section « Accélération 3D (expérimental) » : un seul interrupteur. Activer coupe Secure Boot
+    /// (après confirmation), passe en 3D et arme l'installation du pilote, qui se fait toute seule au
+    /// démarrage suivant (cœur Rust, bandeau de progression en haut de la fiche). Désactiver désinstalle
+    /// le pilote, arrête Windows et repasse en 2D, puis propose de réactiver Secure Boot.
     private func gpu3d(idle: Bool) -> some View {
         let agent = model.agents[vm.name]
         let connected = isRunning && agent?.isConnected == true
         let unavailable = model.gpu3dUnavailableReason
+        let driverLine = Gpu3dFlow.driverLine(
+            gpu3d: vm.displayGpu3d, driverInstalled: vm.gpuDriverInstalled, phase: vm.gpu3dPhase)
         return VStack(alignment: .leading, spacing: 6) {
             Text("Accélération 3D (expérimental)").font(.headline)
             Toggle(
@@ -169,77 +176,123 @@ struct DetailView: View {
                 isOn: Binding(
                     get: { vm.displayGpu3d },
                     set: { on in
-                        if on { Task { await model.setGpu3d(vm.name, true) } }
-                        else if vm.gpuDriverInstalled { confirmingGpuDisable = true }
-                        else { Task { await model.setGpu3d(vm.name, false) } }
+                        switch Gpu3dFlow.toggleAction(
+                            turningOn: on, secureBoot: vm.secureBoot, driverInstalled: vm.gpuDriverInstalled)
+                        {
+                        case .confirmSecureBootCut: confirmingSecureBootCut = true
+                        case .enable(let cut): Task { await model.enableGpu3d(vm.name, cutSecureBoot: cut) }
+                        case .confirmUninstall: confirmingGpuDisable = true
+                        case .disable: Task { await model.disableGpu3d(vm.name) }
+                        }
                     })
             )
-            .disabled(!idle || !isStopped && !vm.displayGpu3d || (unavailable != nil && !vm.displayGpu3d))
-            .help("Réglage à modifier VM arrêtée ; effectif au prochain démarrage")
+            .disabled(
+                !Gpu3dFlow.toggleEnabled(
+                    isOn: vm.displayGpu3d, state: vm.state, driverInstalled: vm.gpuDriverInstalled,
+                    phase: vm.gpu3dPhase, idle: idle, hostAvailable: unavailable == nil))
+            .help("VM arrêtée pour l'activer. Le pilote s'installe tout seul au démarrage suivant.")
             Text(
-                "Vulkan et Direct3D 11 accélérés par le GPU du Mac. Nécessite le pilote 3D dans Windows "
-                    + "et le mode test de Windows (signature de pilotes de test) ; Secure Boot doit être "
-                    + "désactivé (Windows refuse les pilotes non signés par Microsoft quand il est actif). "
-                    + "Fonctionnalité expérimentale."
+                "Vulkan et Direct3D 11 accélérés par le GPU du Mac. Le pilote 3D n'est pas signé par Microsoft : "
+                    + "Windows passe en mode test (filigrane « Mode test ») et Secure Boot est coupé. "
+                    + "L'installation est automatique. Fonctionnalité expérimentale."
             )
             .font(.callout).foregroundStyle(.secondary)
             if let reason = unavailable {
                 Label(reason, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             }
-            if vm.displayGpu3d {
-                Text(vm.gpuDriverInstalled ? "Pilote 3D : installé dans Windows" : "Pilote 3D : non installé")
-                    .foregroundStyle(.secondary)
+            if vm.displayGpu3d, vm.gpu3dPhase == .pending {
+                Text(
+                    isRunning
+                        ? "En attente de l'agent Ferrovisor dans Windows…"
+                        : "Démarrez la VM : le pilote 3D s'installera tout seul dès que l'agent est connecté.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            if let driverLine {
+                Text(driverLine).foregroundStyle(.secondary)
+            }
+            if let err = vm.gpu3dError {
+                Label(err, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    .textSelection(.enabled)
+                Button {
+                    Task { await model.retryGpu3d(vm.name) }
+                } label: {
+                    Label("Réessayer l'installation", systemImage: "arrow.clockwise")
+                }
+                .disabled(!idle)
+            }
+            if Gpu3dFlow.offersSecureBootRestore(
+                restoreFlag: vm.restoreSecureBoot, secureBoot: vm.secureBoot, gpu3d: vm.displayGpu3d,
+                state: vm.state)
+            {
                 HStack(spacing: 12) {
-                    Button {
-                        confirmingDriverInstall = true
-                    } label: {
-                        Label(vm.gpuDriverInstalled ? "Réinstaller le pilote 3D" : "Installer le pilote 3D", systemImage: "square.and.arrow.down")
-                    }
-                    .disabled(!idle || !connected)
-                    .help("VM démarrée avec l'agent connecté ; Windows redémarre ensuite")
-                    Button {
-                        confirmingGpuDisable = true
-                    } label: {
-                        Label("Désinstaller le pilote 3D", systemImage: "trash")
-                    }
-                    .disabled(!idle || !connected || !vm.gpuDriverInstalled)
+                    Label("Secure Boot avait été coupé pour la 3D.", systemImage: "lock.open")
+                    Button("Réactiver Secure Boot") { Task { await model.restoreSecureBoot(vm.name) } }
+                        .disabled(!idle)
                 }
-                if !connected {
-                    Text("Démarrez la VM et attendez l'agent pour installer ou désinstaller le pilote.")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-                if let m = model.gpuDriverMessage[vm.name] {
-                    Text(m).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            if vm.displayGpu3d {
+                DisclosureGroup("Avancé") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 12) {
+                            Button {
+                                confirmingDriverInstall = true
+                            } label: {
+                                Label("Réinstaller le pilote 3D", systemImage: "square.and.arrow.down")
+                            }
+                            .disabled(!idle || !connected || Gpu3dFlow.isBusy(vm.gpu3dPhase))
+                            .help("VM démarrée avec l'agent connecté ; Windows redémarre ensuite")
+                        }
+                        if let m = model.gpuDriverMessage[vm.name] {
+                            Text(m).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                        }
+                    }
+                    .padding(.top, 4)
                 }
             }
         }
         .confirmationDialog(
-            "Installer le pilote 3D dans « \(vm.name) » ?", isPresented: $confirmingDriverInstall,
+            Gpu3dFlow.secureBootDialogTitle, isPresented: $confirmingSecureBootCut, titleVisibility: .visible
+        ) {
+            Button(Gpu3dFlow.secureBootDialogConfirm) {
+                Task { await model.enableGpu3d(vm.name, cutSecureBoot: true) }
+            }
+        } message: {
+            Text(Gpu3dFlow.secureBootDialogMessage)
+        }
+        .confirmationDialog(
+            "Réinstaller le pilote 3D dans « \(vm.name) » ?", isPresented: $confirmingDriverInstall,
             titleVisibility: .visible
         ) {
-            Button("Activer le mode test et installer") {
+            Button("Activer le mode test et réinstaller") {
                 Task { await model.installGpuDriver(vm.name, testsigning: true) }
             }
         } message: {
             Text(
-                "Le pilote est signé par un certificat de test : Windows doit passer en mode test "
-                    + "(filigrane « Mode test » sur le bureau, signature de pilotes moins stricte). "
-                    + "Le certificat sera ajouté aux autorités de confiance de Windows et la VM "
-                    + "redémarrera. Secure Boot doit être désactivé dans la VM.")
+                "Windows redémarrera. Le certificat de test est ajouté aux autorités de confiance de Windows "
+                    + "et le mode test (filigrane « Mode test ») reste actif.")
         }
         .confirmationDialog(
-            "Revenir à l'affichage 2D ?", isPresented: $confirmingGpuDisable, titleVisibility: .visible
+            Gpu3dFlow.uninstallDialogTitle, isPresented: $confirmingGpuDisable, titleVisibility: .visible
         ) {
-            Button("Désinstaller le pilote et revenir au 2D") {
+            Button(Gpu3dFlow.uninstallDialogConfirm) {
                 Task { await model.disableGpu3d(vm.name) }
             }
         } message: {
-            Text(
-                vm.gpuDriverInstalled
-                    ? "Le pilote 3D sera désinstallé de Windows (la VM doit tourner avec l'agent connecté), "
-                        + "puis Windows s'arrêtera et la VM repassera en 2D. Sans cela, l'écran resterait noir "
-                        + "(erreur 43)."
-                    : "La VM repassera en affichage 2D au prochain démarrage.")
+            Text(Gpu3dFlow.uninstallDialogMessage(running: isRunning))
+        }
+        .confirmationDialog(
+            Gpu3dFlow.restoreSecureBootTitle,
+            isPresented: Binding(
+                get: { model.secureBootOffer == vm.name },
+                set: { if !$0 { model.secureBootOffer = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button(Gpu3dFlow.restoreSecureBootConfirm) {
+                Task { await model.restoreSecureBoot(vm.name) }
+            }
+            Button("Laisser coupé", role: .cancel) { model.secureBootOffer = nil }
+        } message: {
+            Text(Gpu3dFlow.restoreSecureBootMessage)
         }
     }
 

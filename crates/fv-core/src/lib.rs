@@ -4,6 +4,7 @@ pub mod agent;
 mod clone;
 mod convert;
 mod fsutil;
+pub mod gpu3d;
 pub mod install;
 mod secureboot;
 mod snapshot;
@@ -18,6 +19,7 @@ pub use convert::{
 };
 pub use fv_backend::usb as usb_types;
 pub use fv_backend::{Progress, ProgressFn};
+pub use gpu3d::{Gpu3dEvent, Gpu3dOutcome, Gpu3dPhase, Gpu3dTimings};
 pub use install::{InstallEvent, InstallOutcome, InstallPhase};
 pub use secureboot::{SbEnv, SecureBootChoice, SecureBootReport};
 pub use snapshot::{
@@ -66,6 +68,16 @@ pub enum CoreError {
          de l'app), sinon l'affichage échouera (erreur 43)"
     )]
     GpuDriverInstalled(String),
+    /// 3D automatique : pile de rendu ou paquet du pilote absents, état incohérent.
+    #[error("{0}")]
+    Gpu3d(String),
+    /// L'activation de la 3D coupe Secure Boot : à confirmer par l'utilisateur.
+    #[error(
+        "la 3D de « {0} » exige de couper Secure Boot : le pilote 3D n'est signé que par un \
+         certificat de test, que Windows n'accepte qu'en mode test (filigrane « Mode test » sur \
+         le bureau). Confirmez pour couper Secure Boot et activer la 3D"
+    )]
+    Gpu3dNeedsSecureBootOff(String),
     /// Installation automatique : fin non reconnue, éjection ou redémarrage impossible.
     #[error("{0}")]
     Install(String),
@@ -253,6 +265,8 @@ pub struct VmInfo {
     pub state: VmState,
     /// Étape de l'installation automatique de Windows (`none` hors installation).
     pub install: InstallPhase,
+    /// Étape de l'activation/désactivation automatique de la 3D (`none` hors opération).
+    pub gpu3d: Gpu3dPhase,
 }
 
 /// Résultat d'un changement de dossier partagé.
@@ -347,11 +361,13 @@ impl Manager {
         let config = bundle.load()?;
         let state = self.backend.status(&bundle);
         let install = install::phase_of(&config, &bundle, &state);
+        let gpu3d = gpu3d::phase_of(&config, &bundle, &state);
         Ok(VmInfo {
             config,
             path: bundle.root().to_path_buf(),
             state,
             install,
+            gpu3d,
         })
     }
 
