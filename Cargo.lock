@@ -511,6 +511,7 @@ dependencies = [
  "fv-agent-proto",
  "fv-backend",
  "fv-config",
+ "fv-image",
  "fv-net",
  "fv-secureboot",
  "fv-usb-proto",
@@ -553,6 +554,18 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "tempfile",
+]
+
+[[package]]
+name = "fv-image"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "flate2",
+ "libc",
+ "sha2",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]

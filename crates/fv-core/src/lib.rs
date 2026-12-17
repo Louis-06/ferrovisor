@@ -7,6 +7,8 @@ mod convert;
 mod fsutil;
 pub mod gpu3d;
 pub mod install;
+#[cfg(test)]
+mod linux_tests;
 pub mod network;
 mod secureboot;
 mod snapshot;
@@ -138,6 +140,39 @@ pub enum CoreError {
     Backend(#[from] BackendError),
 }
 
+/// Mot de passe en mémoire seulement : `Debug` ne l'affiche jamais (journaux, traces).
+#[derive(Clone, Default)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(s: impl Into<String>) -> Self {
+        Self(s.into())
+    }
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(***)")
+    }
+}
+
+/// Création d'une VM Linux (étape 16a) : distribution et premier démarrage.
+#[derive(Debug, Clone, Default)]
+pub struct LinuxCreate {
+    pub distro: fv_config::LinuxDistro,
+    /// Image disque cloud (qcow2 ou brut) : convertie en disque brut dans le bundle, configurée
+    /// au premier démarrage par un média cloud-init `cidata`. Sans image : installation par ISO.
+    pub image: Option<PathBuf>,
+    /// Compte créé par cloud-init (obligatoire avec `image`).
+    pub username: Option<String>,
+    /// Mot de passe du compte (obligatoire avec `image`) : seul son hachage est écrit, dans le
+    /// média `cidata` du bundle ; jamais dans `config.json`.
+    pub password: Option<Secret>,
+}
+
 /// Paramètres de création d'une VM (les `None` prennent les valeurs par défaut).
 #[derive(Debug, Clone, Default)]
 pub struct CreateRequest {
@@ -156,6 +191,8 @@ pub struct CreateRequest {
     pub no_disk: bool,
     /// Installation entièrement automatique (voir `VmConfig::unattended`) ; exige une ISO.
     pub unattended: bool,
+    /// VM Linux (sinon : Windows 11 ARM).
+    pub linux: Option<LinuxCreate>,
 }
 
 /// Moteur retenu pour une nouvelle VM et, s'il s'agit de QEMU alors que le natif est le défaut,
@@ -209,7 +246,8 @@ pub fn native_blockers_with(req: &CreateRequest, firmware_reads_cdrom: bool) -> 
     let mut v = Vec::new();
     // L'ISO demande un firmware natif avec la pile AHCI (phase 12) ; sans lui la VM serait
     // refusée au démarrage : QEMU reste alors le bon choix.
-    if req.iso.is_some() && !firmware_reads_cdrom {
+    let needs_cdrom = req.iso.is_some() || req.linux.as_ref().is_some_and(|l| l.image.is_some());
+    if needs_cdrom && !firmware_reads_cdrom {
         {
             v.push(
                 "installation depuis l'ISO : le firmware du moteur natif n'a pas encore le lecteur \
@@ -311,6 +349,94 @@ fn create_sparse_raw_disk(path: &Path, gib: u64) -> Result<(), CoreError> {
         .map_err(|e| io(format!("création du disque {}", path.display()), e))?;
     f.set_len(gib * 1024 * 1024 * 1024)
         .map_err(|e| io(format!("dimensionnement du disque {}", path.display()), e))
+}
+
+/// Image cloud prête à être installée : source, média `cidata` déjà construit (hachage compris).
+struct CloudSetup {
+    image: PathBuf,
+    cidata: Vec<u8>,
+}
+
+fn image_err(e: fv_image::ImageError) -> CoreError {
+    CoreError::InvalidIso {
+        path: PathBuf::new(),
+        reason: e.to_string(),
+    }
+}
+
+fn prepare_cloud_image(
+    image: &Path,
+    username: Option<&str>,
+    password: Option<&Secret>,
+    distro: fv_config::LinuxDistro,
+    config: &VmConfig,
+) -> Result<CloudSetup, CoreError> {
+    let abs = fs::canonicalize(image).map_err(|e| CoreError::InvalidIso {
+        path: image.to_path_buf(),
+        reason: e.to_string(),
+    })?;
+    if !abs.is_file() {
+        return Err(CoreError::InvalidIso {
+            path: image.to_path_buf(),
+            reason: "n'est pas un fichier".into(),
+        });
+    }
+    let missing = |what: &str| CoreError::InvalidIso {
+        path: image.to_path_buf(),
+        reason: format!("une image cloud exige {what} (compte créé au premier démarrage)"),
+    };
+    let username = username.ok_or_else(|| missing("un nom d'utilisateur (--user)"))?;
+    let password = password.ok_or_else(|| missing("un mot de passe"))?;
+    fv_image::cloudinit::validate_username(username).map_err(image_err)?;
+    fv_image::cloudinit::validate_password(password.expose()).map_err(image_err)?;
+    let hash = fv_image::crypt::hash_password(password.expose());
+    let groups: &[&str] = match distro {
+        fv_config::LinuxDistro::Fedora => &["wheel"],
+        _ => &["sudo", "adm"],
+    };
+    let hostname = fv_image::cloudinit::sanitize_hostname(&config.name);
+    let instance = fv_image::cloudinit::new_instance_id();
+    let cidata = fv_image::cloudinit::build_iso(&fv_image::cloudinit::CloudInit {
+        instance_id: &instance,
+        hostname: &hostname,
+        username,
+        password_hash: &hash,
+        groups,
+    })
+    .map_err(image_err)?;
+    Ok(CloudSetup { image: abs, cidata })
+}
+
+fn install_cloud_disk(bundle: &VmBundle, c: &CloudSetup, disk_gib: u64) -> Result<(), CoreError> {
+    let want = disk_gib * 1024 * 1024 * 1024;
+    let dst = bundle.raw_disk_path();
+    if fv_image::qcow2::is_qcow2(&c.image) {
+        fv_image::qcow2::convert_to_raw(&c.image, &dst, want).map_err(image_err)?;
+    } else {
+        // Image brute : copie (clone APFS quand c'est possible), puis agrandissement.
+        fs::copy(&c.image, &dst).map_err(|e| CoreError::Io {
+            context: format!("copie de {}", c.image.display()),
+            source: e,
+        })?;
+        let f = fs::OpenOptions::new()
+            .write(true)
+            .open(&dst)
+            .map_err(|e| CoreError::Io {
+                context: "ouverture du disque".into(),
+                source: e,
+            })?;
+        let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+        if len < want {
+            f.set_len(want).map_err(|e| CoreError::Io {
+                context: "agrandissement du disque".into(),
+                source: e,
+            })?;
+        }
+    }
+    fs::write(bundle.cidata_iso(), &c.cidata).map_err(|e| CoreError::Io {
+        context: "écriture du média cidata".into(),
+        source: e,
+    })
 }
 
 /// Samba est-il installé (smbd et pdbedit de Homebrew) ?
@@ -423,7 +549,38 @@ impl Manager {
     pub fn create(&self, req: CreateRequest) -> Result<VmInfo, CoreError> {
         // Moteur choisi avant tout effet de bord (refus d'une combinaison impossible).
         let plan = plan_backend(&req)?;
-        let mut config = VmConfig::new(&req.name);
+        if plan.kind == fv_config::BackendKind::Qemu
+            && req.linux.as_ref().is_some_and(|l| l.image.is_some())
+        {
+            return Err(CoreError::BackendChoice(
+                "la création depuis une image cloud n'existe que sous le moteur natif".into(),
+            ));
+        }
+        let mut config = match &req.linux {
+            None => VmConfig::new(&req.name),
+            Some(l) => {
+                if l.image.is_some() && req.iso.is_some() {
+                    return Err(CoreError::InvalidIso {
+                        path: req.iso.clone().unwrap_or_default(),
+                        reason: "une VM Linux se crée depuis une ISO (--iso) ou une image cloud \
+                                 (--image), pas les deux"
+                            .into(),
+                    });
+                }
+                VmConfig::new_linux(
+                    &req.name,
+                    fv_config::LinuxConfig {
+                        distro: l.distro,
+                        source: if l.image.is_some() {
+                            fv_config::LinuxSource::CloudImage
+                        } else {
+                            fv_config::LinuxSource::Iso
+                        },
+                        username: l.image.as_ref().and(l.username.clone()),
+                    },
+                )
+            }
+        };
         if let Some(c) = req.cpus {
             config.cpus = c;
         }
@@ -452,6 +609,13 @@ impl Manager {
         // Réseau : les nouvelles VM passent par `fv-netd`, réseau « partage » (NAT, DHCP, DNS) ;
         // les VM créées avant l'étape 15a gardent le mode `user` historique.
         config.network.adapters = vec![fv_config::NetAdapter::new(fv_config::DEFAULT_NETWORK)];
+        if req.unattended && config.is_linux() {
+            return Err(CoreError::InvalidIso {
+                path: PathBuf::new(),
+                reason: "--unattended ne concerne que Windows (Linux : --image avec cloud-init)"
+                    .into(),
+            });
+        }
         if req.unattended {
             if config.install_iso.is_none() {
                 return Err(CoreError::InvalidIso {
@@ -462,6 +626,23 @@ impl Manager {
             config.unattended = true;
         }
         config.validate_with(&self.host)?;
+        // Image cloud : compte et mot de passe vérifiés avant tout effet de bord ; le hachage est
+        // calculé ici (le mot de passe ne va pas plus loin).
+        let cloud = match &req.linux {
+            Some(LinuxCreate {
+                image: Some(image),
+                username,
+                password,
+                distro,
+            }) => Some(prepare_cloud_image(
+                image,
+                username.as_deref(),
+                password.as_ref(),
+                *distro,
+                &config,
+            )?),
+            _ => None,
+        };
 
         let bundle = self.bundle(&config.name)?;
         if bundle.root().exists() {
@@ -475,7 +656,20 @@ impl Manager {
         // Secure Boot : décidé et préparé AVANT de créer le bundle (réseau, clés), pour les deux
         // moteurs : `efi-vars.fd` enrôlé est écrit ici, avant `prepare`, qui ne copie le modèle de
         // variables du firmware que si le fichier n'existe pas (l'enrôlement n'est jamais écrasé).
-        let prepared = self.prepare_new_vm_secure_boot(req.secure_boot)?;
+        // Linux : les ISO et images de distributions sans shim signé (Alpine, inconnues) ne
+        // démarrent pas avec Secure Boot ; `auto` y reste donc sans.
+        let sb_choice = match (&req.linux, req.secure_boot) {
+            (Some(l), SecureBootChoice::Auto)
+                if matches!(
+                    l.distro,
+                    fv_config::LinuxDistro::Alpine | fv_config::LinuxDistro::Other
+                ) =>
+            {
+                SecureBootChoice::Off
+            }
+            (_, c) => c,
+        };
+        let prepared = self.prepare_new_vm_secure_boot(sb_choice)?;
         if let Some(p) = &prepared {
             config.firmware = fv_config::FirmwareConfig {
                 ferrovisor: true,
@@ -491,7 +685,11 @@ impl Manager {
             // Le moteur natif lit un disque brut (`disk.raw`, jamais du qcow2) : fichier creux de
             // la taille demandée (APFS : aucune place consommée avant l'usage). QEMU crée son
             // qcow2 dans `prepare`.
-            if plan.kind == fv_config::BackendKind::Native && !req.no_disk {
+            if let Some(c) = &cloud {
+                // Disque : l'image cloud convertie en brut (Rust pur), agrandie à `disk_gib` ;
+                // média cloud-init `cidata` à côté.
+                install_cloud_disk(&bundle, c, config.disk_gib)?;
+            } else if plan.kind == fv_config::BackendKind::Native && !req.no_disk {
                 create_sparse_raw_disk(&bundle.raw_disk_path(), config.disk_gib)?;
             }
             Ok(())
@@ -590,7 +788,8 @@ impl Manager {
     pub fn needs_autokey(&self, name: &str) -> Result<bool, CoreError> {
         let bundle = self.existing_bundle(name)?;
         let config = bundle.load()?;
-        if config.install_iso.is_none() {
+        // Linux : GRUB démarre seul ; une touche dans son menu arrêterait le compte à rebours.
+        if config.install_iso.is_none() || config.is_linux() {
             return Ok(false);
         }
         if config.unattended {
@@ -677,7 +876,7 @@ impl Manager {
     ) -> Result<VmInfo, CoreError> {
         let bundle = self.existing_bundle(name)?;
         let mut config = bundle.load()?;
-        if config.os != GuestOs::Windows11Arm {
+        if !config.is_windows() {
             return Err(BackendError::Unsupported(
                 "le média des outils ne concerne que Windows 11 ARM".into(),
             )

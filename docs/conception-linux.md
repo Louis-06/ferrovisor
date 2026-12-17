@@ -487,3 +487,36 @@ binaire musl : `rustup target add aarch64-unknown-linux-musl` (installation de c
 - Images de test téléchargées et vérifiées (SHA-256 + signature GPG des clés officielles) dans
   `~/Library/Application Support/Ferrovisor-tests/images/` : `alpine-virt-3.25.1-aarch64.iso`,
   `ubuntu-26.04-server-cloudimg-arm64.img`.
+
+## Révision après l'étape 16a (natif d'abord, Kali placé)
+
+Résultats de `docs/phase-16a.md` qui corrigent ce document :
+
+- **MSI** : pas d'IORT nécessaire ; les MSI-X passent par la trame GICv2m de la MADT (preuve : `/proc/interrupts`
+  d'Alpine et d'Ubuntu). Le §4.8 (« ACPI sans IORT : INTx seulement ») est levé.
+- **Écran du firmware** : virtio-gpu seul donne le GOP (le firmware actuel suffit, pas de `VirtioGpuDxe` à
+  ajouter, pas de ramfb pour Linux) : le §4.3 est tranché en faveur d'une seule carte.
+- **RTC** : UTC par défaut sous le natif ; **arrêt ACPI** : le GED suffit sous systemd ; **virtio-rng** ajouté.
+- **Image cloud et cloud-init** : la conversion qcow2 -> brut et l'ISO `cidata` sont en Rust (`crates/fv-image`),
+  l'écrivain ISO 9660 + Joliet remplace `hdiutil makehybrid` pour Linux. Le §4.2 (« `qemu-img`, `hdiutil` ») ne
+  vaut plus pour Linux.
+- La résolution dynamique sans agent n'a pas encore été essayée sous un bureau (console texte seulement) : reste
+  le premier essai de 16d.
+
+Ordre des étapes revu (le moteur natif est l'unique moteur visé, QEMU ne sert plus qu'à comparer) :
+
+| Étape | Contenu | État |
+|---|---|---|
+| **16a** | fondations natives : configuration, création ISO et image cloud, virtio-rng, cloud-init en Rust, essais Alpine et Ubuntu | **faite** |
+| **16b** | catalogue épinglé et téléchargement vérifié (Ubuntu, Debian, Fedora, **Kali**), essais Debian/Fedora/Kali en image cloud, ISO Kali (installateur) | à faire |
+| **16c** | agent Linux en Rust (musl), média FVTOOLS-LINUX, arrêt/diagnostic, mise à jour | à faire |
+| **16d** | bureau : résolution dynamique par EDID, Retina, presse-papiers (X11 d'abord : **Kali Xfce**, puis GNOME Wayland), dispositions clavier XKB | à faire |
+| **16e** | dossier partagé Samba, glisser-déposer par copie | à faire |
+| **16f** | installation automatique depuis ISO (Ubuntu autoinstall, Fedora kickstart, Debian preseed, **Kali preseed**) | à faire |
+| **16g** | 3D (Venus ; virgl dans `fv-vmm` ou Zink), mesures | à faire |
+| **16h** | clones et instantanés Linux (machine-id, clés SSH, nouvel `instance-id`), instantanés à chaud sous le natif ; plus de conversion de moteur : la suppression de QEMU migre `convert-backend` vers `fv-image` | à faire |
+| **16i** | virtio-fs natif, audio, ballon mémoire, noyau direct | plus tard |
+
+**Kali Linux** : mêmes chemins que Debian (arm64, UEFI, shim signé) ; images « prêtes à l'emploi » ou installateur
+ISO. Xfce par défaut, donc X11 : le presse-papiers et la résolution (xrandr) y seront plus simples que sous GNOME
+Wayland ; Kali sert donc de premier bureau pour 16d. `fvctl create --os linux --distro kali` est déjà disponible.

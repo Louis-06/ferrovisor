@@ -325,7 +325,15 @@ pub fn build_qemu_args_with_share(
             &format!("virtio-net-pci,netdev=net{},mac={}", n.index, n.mac),
         ]);
     }
-    push(&["-rtc", "base=localtime"]);
+    // Windows lit le RTC en heure locale ; Linux en UTC.
+    push(&[
+        "-rtc",
+        if config.is_linux() {
+            "base=utc"
+        } else {
+            "base=localtime"
+        },
+    ]);
     // GPU 3D (phase 7a) : `virtio-gpu-gl` exige un affichage QEMU compatible GL. `cocoa,gl=es`
     // (fenêtre QEMU, ANGLE/Metal) n'accepte pas le VNC (« incompatible with the GL context »),
     // mais `egl-headless` (même ANGLE, sans fenêtre) relit chaque image dans la surface 2D de la
@@ -401,6 +409,10 @@ pub fn xhci_device_arg(config: &VmConfig) -> String {
 /// `FV_3D_HOSTMEM` (débogage) remplace la taille calculée par [`hostmem_mib`] ;
 /// `FV_3D_NEPTUNE=0` désactive Neptune. Les autres invités gardent `ramfb`.
 pub fn gpu_device_arg(config: &VmConfig) -> String {
+    if config.is_linux() {
+        // Étape 16a : pilote DRM `virtio_gpu` du noyau.
+        return "virtio-gpu-pci".into();
+    }
     if config.os != GuestOs::Windows11Arm {
         return "ramfb".into();
     }
@@ -1679,13 +1691,14 @@ mod tests {
     }
 
     #[test]
-    fn ramfb_pour_les_autres_invites() {
+    fn linux_virtio_gpu_et_rtc_utc() {
         let (mut c, b) = sample(None);
         c.os = GuestOs::Linux;
         let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"), None);
         let p = pairs(&a);
-        assert!(p.contains(&("-device", "ramfb")));
-        assert!(!a.iter().any(|s| s.contains("virtio-gpu")));
+        assert!(p.contains(&("-device", "virtio-gpu-pci")));
+        assert!(!a.iter().any(|s| s == "ramfb"));
+        assert!(p.contains(&("-rtc", "base=utc")));
     }
 
     #[test]

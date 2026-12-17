@@ -771,6 +771,7 @@ mod tests {
             secure_boot: false,
             engine: crate::EngineChoice::Qemu,
             unattended: false,
+            linux: None,
         })
         .unwrap();
         let sock = dir.path().join("VMs/a.fvm/run/agent.sock");

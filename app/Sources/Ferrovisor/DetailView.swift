@@ -110,7 +110,7 @@ struct DetailView: View {
 
     private var specs: some View {
         Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 8) {
-            row("Système", vm.os)
+            row("Système", vm.linuxDistro.map { "Linux · \($0)" } ?? vm.os)
             row("vCPU", "\(vm.cpus)")
             row("Mémoire", "\(vm.memoryMib / 1024) Gio (\(vm.memoryMib) Mio)")
             row("Disque", "\(vm.diskGib) Gio")
@@ -122,9 +122,15 @@ struct DetailView: View {
                 vm.keyboardMode == .translate
                     ? "Traduction des caractères (Windows Français)" : "Positions physiques")
             row("ISO attachée", vm.installIso.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "Aucune")
-            row("Outils Ferrovisor", vm.toolsAttached ? "Média attaché (lecteur FV_TOOLS)" : "Non attaché")
+            if !vm.isLinux {
+                row("Outils Ferrovisor", vm.toolsAttached ? "Média attaché (lecteur FV_TOOLS)" : "Non attaché")
+            }
             row("Firmware", firmwareText)
-            row("Agent", agentText)
+            if vm.isLinux {
+                row("Agent", "Pas d'agent Linux pour l'instant (console série et réseau)")
+            } else {
+                row("Agent", agentText)
+            }
             row("Identifiant", vm.id)
         }
     }
@@ -617,20 +623,22 @@ struct DetailView: View {
                 }
                 .disabled(!idle || !isStopped || vm.installIso == nil)
 
-                Button {
-                    Task { await model.attachTools(vm.name) }
-                } label: {
-                    Label("Installer les outils Ferrovisor", systemImage: "wrench.and.screwdriver")
-                }
-                .help("Attache le média FV_TOOLS (pilotes réseau et virtio), même VM en cours")
-                .disabled(!idle || vm.toolsAttached || InstallProgress.locksToolsMedia(vm.installPhase))
+                if !vm.isLinux {
+                    Button {
+                        Task { await model.attachTools(vm.name) }
+                    } label: {
+                        Label("Installer les outils Ferrovisor", systemImage: "wrench.and.screwdriver")
+                    }
+                    .help("Attache le média FV_TOOLS (pilotes réseau et virtio), même VM en cours")
+                    .disabled(!idle || vm.toolsAttached || InstallProgress.locksToolsMedia(vm.installPhase))
 
-                Button {
-                    Task { await model.detachTools(vm.name) }
-                } label: {
-                    Label("Retirer le média des outils", systemImage: "eject")
+                    Button {
+                        Task { await model.detachTools(vm.name) }
+                    } label: {
+                        Label("Retirer le média des outils", systemImage: "eject")
+                    }
+                    .disabled(!idle || !vm.toolsAttached || InstallProgress.locksToolsMedia(vm.installPhase))
                 }
-                .disabled(!idle || !vm.toolsAttached || InstallProgress.locksToolsMedia(vm.installPhase))
             }
 
             Toggle(
@@ -664,8 +672,10 @@ struct DetailView: View {
                 vm: vm.name, running: isRunning,
                 hasNics: !(model.networkUI.nics[vm.name] ?? []).isEmpty)
             secureBootSection(idle: idle)
-            gpu3d(idle: idle)
-            sharing(idle: idle)
+            if !vm.isLinux {
+                gpu3d(idle: idle)
+                sharing(idle: idle)
+            }
 
             if vm.toolsAttached || model.toolsHint[vm.name] != nil {
                 Label(AppModel.toolsHintText, systemImage: "info.circle")

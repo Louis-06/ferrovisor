@@ -96,6 +96,10 @@ impl VmBundle {
     pub fn unattend_iso(&self) -> PathBuf {
         self.root.join("unattend.iso")
     }
+    /// Média cloud-init NoCloud (étiquette `cidata`) des VM Linux créées depuis une image cloud.
+    pub fn cidata_iso(&self) -> PathBuf {
+        self.root.join("cidata.iso")
+    }
     pub fn qmp_socket(&self) -> PathBuf {
         self.run_dir().join("qmp.sock")
     }

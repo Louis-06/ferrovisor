@@ -1,0 +1,107 @@
+import Foundation
+
+/// Création d'une VM Linux depuis l'assistant (étape 16a) : validation, valeurs par défaut et
+/// construction de la requête. Logique pure, testée dans `LinuxCreationTests`.
+public enum LinuxCreation {
+    /// D'où vient le système de la VM.
+    public enum Source: String, CaseIterable, Sendable {
+        /// Image disque cloud préinstallée : compte créé au premier démarrage (rapide).
+        case cloudImage
+        /// Installateur d'une ISO (la distribution se pilote soi-même).
+        case iso
+
+        public var title: String {
+            switch self {
+            case .cloudImage: "Image disque cloud"
+            case .iso: "Image ISO (installateur)"
+            }
+        }
+    }
+
+    /// Distributions proposées, dans l'ordre d'affichage : (identifiant du cœur, nom).
+    public static let distros: [(id: String, name: String)] = [
+        ("ubuntu", "Ubuntu"), ("debian", "Debian"), ("fedora", "Fedora"),
+        ("kali", "Kali Linux"), ("alpine", "Alpine"), ("other", "Autre"),
+    ]
+
+    /// Devine la distribution d'après le nom du fichier (`ubuntu-26.04-…img`, `kali-linux-…`).
+    public static func guessDistro(fromFileName name: String) -> String {
+        let n = name.lowercased()
+        for (id, _) in distros where id != "other" && n.contains(id) { return id }
+        return "other"
+    }
+
+    /// Nom d'utilisateur Linux valide : `[a-z_][a-z0-9_-]{0,31}`, pas `root`.
+    public static func isValidUsername(_ u: String) -> Bool {
+        guard !u.isEmpty, u.utf8.count <= 32, u != "root" else { return false }
+        for (i, c) in u.unicodeScalars.enumerated() {
+            let lower = c.value >= 97 && c.value <= 122
+            let digit = c.value >= 48 && c.value <= 57
+            if lower || c == "_" { continue }
+            if i > 0 && (digit || c == "-") { continue }
+            return false
+        }
+        return true
+    }
+
+    /// Propose un compte d'après le nom de session du Mac (minuscules, sans accents ni espaces).
+    public static func suggestedUsername(from macUser: String) -> String {
+        let folded = macUser.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
+            .lowercased()
+        var out = ""
+        for c in folded.unicodeScalars {
+            if (c.value >= 97 && c.value <= 122) || c == "_" { out.unicodeScalars.append(c) }
+            else if !out.isEmpty && ((c.value >= 48 && c.value <= 57) || c == "-") { out.unicodeScalars.append(c) }
+        }
+        let name = String(out.prefix(32))
+        return isValidUsername(name) ? name : "linux"
+    }
+
+    /// Mot de passe acceptable : non vide, sans caractère de contrôle (saut de ligne compris).
+    public static func isValidPassword(_ p: String) -> Bool {
+        !p.isEmpty && !p.unicodeScalars.contains { $0.value < 32 || $0.value == 127 }
+    }
+
+    /// Ce qui empêche de créer la VM (`nil` : tout est prêt).
+    public static func problem(
+        source: Source, filePath: String?, username: String, password: String
+    ) -> String? {
+        switch source {
+        case .iso:
+            return filePath == nil ? "Choisissez une image ISO." : nil
+        case .cloudImage:
+            if filePath == nil { return "Choisissez une image disque cloud (.img, .qcow2)." }
+            if !isValidUsername(username) {
+                return "Nom de compte invalide : minuscules, chiffres, « - » et « _ », sans « root »."
+            }
+            if !isValidPassword(password) { return "Choisissez un mot de passe." }
+            return nil
+        }
+    }
+
+    /// Requête de création Linux (`nil` : `problem` n'est pas vide).
+    public static func request(
+        name: String, source: Source, distro: String, filePath: String?, username: String,
+        password: String, cpus: UInt32, memoryMib: UInt64, diskGib: UInt64, engine: EngineChoice
+    ) -> CreateVmRequest? {
+        guard problem(source: source, filePath: filePath, username: username, password: password) == nil
+        else { return nil }
+        let cloud = source == .cloudImage
+        return CreateVmRequest(
+            name: name,
+            isoPath: cloud ? nil : filePath,
+            cpus: cpus,
+            memoryMib: memoryMib,
+            diskGib: diskGib,
+            secureBoot: true,
+            engine: engine,
+            unattended: false,
+            linux: LinuxCreateRequest(
+                distro: distro,
+                imagePath: cloud ? filePath : nil,
+                username: cloud ? username : nil,
+                password: cloud ? password : nil
+            )
+        )
+    }
+}

@@ -19,6 +19,81 @@ pub enum GuestOs {
     Linux,
 }
 
+/// Distribution Linux de l'invité (étape 16a). Informatif : choisit les recettes (utilisateur
+/// par défaut, paquets) des étapes suivantes ; le matériel est le même pour toutes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinuxDistro {
+    Ubuntu,
+    Debian,
+    Fedora,
+    Kali,
+    Alpine,
+    /// Autre distribution ARM64 (UEFI).
+    #[default]
+    Other,
+}
+
+impl LinuxDistro {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "ubuntu" => Some(Self::Ubuntu),
+            "debian" => Some(Self::Debian),
+            "fedora" => Some(Self::Fedora),
+            "kali" => Some(Self::Kali),
+            "alpine" => Some(Self::Alpine),
+            "other" | "autre" => Some(Self::Other),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ubuntu => "Ubuntu",
+            Self::Debian => "Debian",
+            Self::Fedora => "Fedora",
+            Self::Kali => "Kali Linux",
+            Self::Alpine => "Alpine",
+            Self::Other => "Linux",
+        }
+    }
+}
+
+/// D'où vient le système d'une VM Linux.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinuxSource {
+    /// Installateur d'une ISO (amorçage par le lecteur de CD).
+    #[default]
+    Iso,
+    /// Image disque cloud préinstallée, configurée au premier démarrage par cloud-init (NoCloud,
+    /// média `cidata`).
+    CloudImage,
+}
+
+/// Réglages propres à une VM Linux (`VmConfig::linux`). Jamais de mot de passe ici : le hachage
+/// n'existe que dans le média `cidata` du bundle.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinuxConfig {
+    #[serde(default)]
+    pub distro: LinuxDistro,
+    #[serde(default)]
+    pub source: LinuxSource,
+    /// Compte créé par cloud-init au premier démarrage (images cloud).
+    #[serde(default)]
+    pub username: Option<String>,
+}
+
+impl Default for LinuxConfig {
+    fn default() -> Self {
+        Self {
+            distro: LinuxDistro::Other,
+            source: LinuxSource::Iso,
+            username: None,
+        }
+    }
+}
+
 /// Moteur d'exécution de la VM (phase 10, bascule du défaut en phase 11).
 ///
 /// **Deux défauts distincts, volontairement** :
@@ -445,6 +520,10 @@ pub struct VmConfig {
     /// les outils et l'agent. Sans effet une fois l'ISO éjectée.
     #[serde(default)]
     pub unattended: bool,
+    /// Réglages propres à Linux (étape 16a). Absent : VM Windows ou ancienne VM Linux sans ces
+    /// réglages (les anciens `config.json` restent lisibles).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linux: Option<LinuxConfig>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -468,8 +547,27 @@ impl VmConfig {
             usb: UsbConfig::default(),
             backend: BackendKind::default(),
             unattended: false,
+            linux: None,
             created_at: Utc::now(),
         }
+    }
+
+    /// Invité Windows 11 ARM ?
+    pub fn is_windows(&self) -> bool {
+        self.os == GuestOs::Windows11Arm
+    }
+
+    /// Invité Linux ?
+    pub fn is_linux(&self) -> bool {
+        self.os == GuestOs::Linux
+    }
+
+    /// Nouvelle configuration Linux (UEFI, matériel virtio, sans TPM ni outils Windows).
+    pub fn new_linux(name: impl Into<String>, linux: LinuxConfig) -> Self {
+        let mut c = Self::new(name);
+        c.os = GuestOs::Linux;
+        c.linux = Some(linux);
+        c
     }
 
     /// Valide la configuration par rapport à l'hôte courant.
@@ -600,6 +698,32 @@ mod tests {
         assert!(c.sharing.clipboard, "presse-papiers partagé par défaut");
         assert_eq!(c.firmware, FirmwareConfig::default());
         assert!(!c.firmware.ferrovisor && !c.firmware.secure_boot);
+    }
+
+    #[test]
+    fn ancien_fichier_sans_linux_et_aller_retour_linux() {
+        // Un config.json d'avant l'étape 16a (Linux ou Windows) n'a pas de champ `linux`.
+        let json = r#"{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","name":"x","os":"linux",
+            "cpus":2,"memory_mib":2048,"disk_gib":8,"install_iso":null,
+            "created_at":"2026-01-01T00:00:00Z"}"#;
+        let c: VmConfig = serde_json::from_str(json).unwrap();
+        assert!(c.is_linux() && !c.is_windows());
+        assert_eq!(c.linux, None);
+        // Une VM Windows ne sérialise pas le champ.
+        let w = serde_json::to_string(&VmConfig::new("w")).unwrap();
+        assert!(!w.contains("\"linux\""));
+        // Aller-retour Linux, sans aucun secret.
+        let l = VmConfig::new_linux(
+            "u",
+            LinuxConfig {
+                distro: LinuxDistro::Ubuntu,
+                source: LinuxSource::CloudImage,
+                username: Some("louis".into()),
+            },
+        );
+        let s = serde_json::to_string(&l).unwrap();
+        assert!(s.contains("\"cloud_image\"") && !s.to_lowercase().contains("password"));
+        assert_eq!(serde_json::from_str::<VmConfig>(&s).unwrap(), l);
     }
 
     #[test]

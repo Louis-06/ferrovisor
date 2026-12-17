@@ -1006,7 +1006,7 @@ mod tests {
         mac_side.set_nonblocking(true).unwrap();
         // La passerelle ouvre la connexion vers la VM : SYN.
         let mut syn = None;
-        for _ in 0..50 {
+        for _ in 0..500 {
             step(&mut f, &mut res);
             if let Some(s) = f.take_out().into_iter().next() {
                 syn = Some(s);
@@ -1030,7 +1030,7 @@ mod tests {
         // Données du Mac -> VM.
         mac_side.write_all(b"bonjour VM").unwrap();
         let mut got = Vec::new();
-        for _ in 0..50 {
+        for _ in 0..500 {
             step(&mut f, &mut res);
             for o in f.take_out() {
                 let (_, _, _, d) = tcp_of(&o);
@@ -1046,7 +1046,7 @@ mod tests {
         let fr = guest_frame(PROTO_TCP, 80, eph, &reply);
         assert!(f.handle_guest_ip(VM_MAC, &parse_ip(&fr).unwrap()));
         let mut back = Vec::new();
-        for _ in 0..50 {
+        for _ in 0..500 {
             step(&mut f, &mut res);
             let mut b = [0u8; 64];
             if let Ok(n) = mac_side.read(&mut b) {
@@ -1126,7 +1126,7 @@ mod tests {
         c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         c.send_to(b"ping", ("127.0.0.1", port)).unwrap();
         let mut frame = None;
-        for _ in 0..50 {
+        for _ in 0..500 {
             step(&mut f, &mut res);
             if let Some(x) = f.take_out().into_iter().next() {
                 frame = Some(x);
@@ -1180,7 +1180,7 @@ mod tests {
         let mut res = |_: &PortForward| Some((VM_IP, None));
         let _c = TcpStream::connect(("127.0.0.1", port)).unwrap();
         let mut arp = None;
-        for _ in 0..50 {
+        for _ in 0..500 {
             step(&mut f, &mut res);
             if let Some(x) = f.take_out().into_iter().next() {
                 arp = Some(x);

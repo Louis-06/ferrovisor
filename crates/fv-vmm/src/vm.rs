@@ -81,6 +81,8 @@ pub struct VmSpec {
     pub paused: bool,
     /// RTC à l'heure locale de l'hôte (Windows), sinon en UTC.
     pub rtc_localtime: bool,
+    /// Générateur aléatoire virtio-rng (Linux : `/dev/hwrng`, entropie dès le démarrage).
+    pub rng: bool,
 }
 
 /// Carte graphique de la machine.
@@ -295,6 +297,12 @@ fn snap_info(spec: &VmSpec) -> SnapInfo {
         nvme.join(","),
         spec.cdroms.len()
     );
+    // Matériel ajouté plus tard : mentionné seulement s'il est présent (VM historiques inchangées).
+    let desc = if spec.rng {
+        format!("{desc};rng=1")
+    } else {
+        desc
+    };
     // Cartes `fv-netd` : ajoutées à la description seulement s'il y en a (VM historiques inchangées).
     let desc = if spec.socket_nets.is_empty() {
         desc
@@ -832,6 +840,18 @@ impl Vm {
                 .map_err(|e| format!("GPU 3D : {e}"))?;
                 h.add_device(Box::new(dev));
                 gpu = Some(handle);
+            }
+            if spec.rng {
+                let mut h = host.lock().unwrap();
+                let irq = Arc::new(IntxLine {
+                    lines: intx.clone(),
+                    slot: h.next_slot(),
+                });
+                h.add_device(Box::new(crate::dev::virtio_rng::new_rng(
+                    mem.clone(),
+                    irq,
+                    Arc::new(GicMsi),
+                )));
             }
             if spec.net {
                 let mut h = host.lock().unwrap();

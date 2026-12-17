@@ -535,12 +535,23 @@ final class NewVMDraft {
     var engine: EngineChoice = .auto
     /// Installation automatique de Windows (proposée seulement avec une ISO), cochée par défaut.
     var unattended = true
+    /// Système invité : Windows (défaut) ou Linux (étape 16a).
+    var isLinux = false
+    var linuxSource: LinuxCreation.Source = .cloudImage
+    var linuxDistro = "ubuntu"
+    var linuxUser = LinuxCreation.suggestedUsername(from: NSUserName())
+    var linuxPassword = ""
     var importing = false
     var creating = false
     var error: String?
 
     func reset(limits: HostLimits) {
         name = "Windows 11"
+        isLinux = false
+        linuxSource = .cloudImage
+        linuxDistro = "ubuntu"
+        linuxUser = LinuxCreation.suggestedUsername(from: NSUserName())
+        linuxPassword = ""
         isoURL = nil
         cpus = min(4, Int(limits.cpus))
         memoryGiB = min(6, Double(max(1, limits.maxVmMemoryMib / 1024)))

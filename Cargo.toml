@@ -7,6 +7,7 @@ members = [
     "crates/fv-backend",
     "crates/fv-core",
     "crates/fv-helper-common",
+    "crates/fv-image",
     "crates/fv-net",
     "crates/fv-net-helper",
     "crates/fv-net-proto",
@@ -47,6 +48,7 @@ fv-backend = { path = "crates/fv-backend" }
 fv-core = { path = "crates/fv-core" }
 fv-display = { path = "crates/fv-display" }
 fv-helper-common = { path = "crates/fv-helper-common" }
+fv-image = { path = "crates/fv-image" }
 fv-net = { path = "crates/fv-net" }
 fv-net-proto = { path = "crates/fv-net-proto" }
 fv-secureboot = { path = "crates/fv-secureboot" }
@@ -57,4 +59,8 @@ lto = "thin"
 
 # Empreintes SHA-256 de l'ISO virtio-win (877 Mo) : rapides même en build de débogage.
 [profile.dev.package.sha2]
+opt-level = 3
+
+# Conversion qcow2 (décompression de ~1 Gio) et SHA-512 crypt : rapides même en débogage.
+[profile.dev.package.miniz_oxide]
 opt-level = 3

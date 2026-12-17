@@ -160,6 +160,39 @@ enum Command {
         /// s'éteint à la fin (puis `fvctl eject` et `fvctl start`)
         #[arg(long, requires = "iso")]
         unattended: bool,
+        /// Système invité : `windows` (défaut) ou `linux` (étape 16a : moteur natif, UEFI,
+        /// virtio ; sans TPM, sans outils Windows)
+        #[arg(long, default_value = "windows")]
+        os: String,
+        /// Linux : image disque cloud préinstallée (qcow2 ou brut ; convertie en brut dans le
+        /// bundle). Exige --user et un mot de passe ; cloud-init crée le compte au premier
+        /// démarrage (média `cidata` généré par Ferrovisor)
+        #[arg(long, conflicts_with = "iso")]
+        image: Option<PathBuf>,
+        /// Linux : distribution (ubuntu, debian, fedora, kali, alpine, other)
+        #[arg(long, default_value = "other")]
+        distro: String,
+        /// Linux (image cloud) : nom du compte créé au premier démarrage
+        #[arg(long)]
+        user: Option<String>,
+        /// Linux (image cloud) : lit le mot de passe du compte sur l'entrée standard (jamais en
+        /// argument : il serait visible dans `ps`). Seul son hachage est enregistré.
+        #[arg(long)]
+        password_stdin: bool,
+        /// Linux (image cloud) : lit le mot de passe dans un fichier (première ligne)
+        #[arg(long, conflicts_with = "password_stdin")]
+        password_file: Option<PathBuf>,
+    },
+    /// Affiche la fin du journal de la console série d'une VM (logs/serial.log), pour les tests
+    /// et le diagnostic d'un invité sans écran utilisable (Linux)
+    Serial {
+        name: String,
+        /// Nombre de lignes à afficher (défaut : 40 ; 0 = tout)
+        #[arg(long, short = 'n', default_value_t = 40)]
+        lines: usize,
+        /// Retire les séquences d'échappement VT100
+        #[arg(long)]
+        plain: bool,
     },
     /// Convertit une VM arrêtée d'un moteur à l'autre (phase 11) : disque qcow2 ↔ brut, ancien
     /// disque gardé dans `conversion-backup/`. `--revert` annule, `--discard-backup` valide.
@@ -5604,7 +5637,64 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             secure_boot,
             backend,
             unattended,
+            os,
+            image,
+            distro,
+            user,
+            password_stdin,
+            password_file,
         } => {
+            let linux = match os.as_str() {
+                "windows" | "win" => {
+                    if image.is_some()
+                        || user.is_some()
+                        || password_stdin
+                        || password_file.is_some()
+                    {
+                        return Err(CoreError::BackendChoice(
+                            "--image, --user et --password-* ne concernent que --os linux".into(),
+                        ));
+                    }
+                    None
+                }
+                "linux" => {
+                    let distro = fv_config::LinuxDistro::parse(&distro).ok_or_else(|| {
+                        CoreError::BackendChoice(format!(
+                            "distribution inconnue : « {distro} » (ubuntu, debian, fedora, kali, \
+                             alpine, other)"
+                        ))
+                    })?;
+                    let password = if password_stdin {
+                        let mut s = String::new();
+                        std::io::stdin()
+                            .read_line(&mut s)
+                            .map_err(|e| CoreError::Io {
+                                context: "lecture du mot de passe".into(),
+                                source: e,
+                            })?;
+                        Some(s.trim_end_matches(['\n', '\r']).to_string())
+                    } else if let Some(f) = password_file {
+                        let s = std::fs::read_to_string(&f).map_err(|e| CoreError::Io {
+                            context: format!("lecture de {}", f.display()),
+                            source: e,
+                        })?;
+                        Some(s.lines().next().unwrap_or("").to_string())
+                    } else {
+                        None
+                    };
+                    Some(fv_core::LinuxCreate {
+                        distro,
+                        image,
+                        username: user,
+                        password: password.map(fv_core::Secret::new),
+                    })
+                }
+                other => {
+                    return Err(CoreError::BackendChoice(format!(
+                        "valeur inconnue pour --os : « {other} » (windows ou linux)"
+                    )))
+                }
+            };
             let backend = backend
                 .map(|b| {
                     fv_config::BackendKind::parse(&b).ok_or_else(|| {
@@ -5633,6 +5723,7 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 secure_boot,
                 backend,
                 unattended,
+                linux,
                 ..Default::default()
             };
             // Le moteur est décidé (et expliqué) avant toute création.
@@ -5771,6 +5862,24 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                         fv_backend::VmState::Running | fv_backend::VmState::Starting
                     ),
                 );
+            }
+        }
+        Command::Serial { name, lines, plain } => {
+            let info = manager.get(&name)?;
+            let raw = std::fs::read(info.path.join("logs/serial.log")).unwrap_or_default();
+            let text = if plain {
+                fv_backend::native::strip_vt100(&raw)
+            } else {
+                String::from_utf8_lossy(&raw).into_owned()
+            };
+            let all: Vec<&str> = text.lines().collect();
+            let from = if lines == 0 {
+                0
+            } else {
+                all.len().saturating_sub(lines)
+            };
+            for l in &all[from..] {
+                println!("{l}");
             }
         }
         Command::Network { command } => return run_network(&manager, command, json_out),

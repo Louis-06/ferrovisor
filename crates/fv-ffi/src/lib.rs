@@ -189,6 +189,10 @@ pub struct VmInfo {
     pub name: String,
     pub id: String,
     pub os: String,
+    /// Invité Linux (étape 16a) : pas d'agent, pas d'outils Windows ; l'app adapte la fiche.
+    pub is_linux: bool,
+    /// Distribution Linux (« Ubuntu », « Kali Linux »…), si connue.
+    pub linux_distro: Option<String>,
     pub cpus: u32,
     pub memory_mib: u64,
     pub disk_gib: u64,
@@ -253,6 +257,10 @@ impl From<CoreInfo> for VmInfo {
         let has_conversion_backup = v.path.join("conversion-backup").is_dir();
         let c = v.config;
         let task = c.display.gpu_driver_task;
+        let (is_linux, linux_distro) = (
+            c.is_linux(),
+            c.linux.as_ref().map(|l| l.distro.label().to_string()),
+        );
         Self {
             name: c.name,
             id: c.id.to_string(),
@@ -260,6 +268,8 @@ impl From<CoreInfo> for VmInfo {
                 GuestOs::Windows11Arm => "Windows 11 ARM".to_string(),
                 GuestOs::Linux => "Linux".to_string(),
             },
+            is_linux,
+            linux_distro,
             cpus: c.cpus,
             memory_mib: c.memory_mib,
             disk_gib: c.disk_gib,
@@ -312,6 +322,33 @@ pub struct CreateVmRequest {
     /// Installation de Windows entièrement automatique (comme `fvctl create --unattended`) :
     /// exige une ISO ; ignoré sans ISO.
     pub unattended: bool,
+    /// VM Linux (sinon Windows 11 ARM). Ignore `unattended`.
+    pub linux: Option<LinuxCreateRequest>,
+}
+
+/// Création d'une VM Linux (étape 16a) : image disque cloud (compte créé par cloud-init) ou ISO.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LinuxCreateRequest {
+    /// `ubuntu`, `debian`, `fedora`, `kali`, `alpine` ou `other`.
+    pub distro: String,
+    /// Image disque cloud (qcow2 ou brut) ; sans image, l'ISO de `CreateVmRequest.iso_path`.
+    pub image_path: Option<String>,
+    /// Compte créé au premier démarrage (image cloud).
+    pub username: Option<String>,
+    /// Mot de passe du compte (image cloud) : seul son hachage est écrit, dans le média
+    /// cloud-init du bundle ; jamais dans la configuration.
+    pub password: Option<String>,
+}
+
+impl std::fmt::Debug for LinuxCreateRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LinuxCreateRequest")
+            .field("distro", &self.distro)
+            .field("image_path", &self.image_path)
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "***"))
+            .finish()
+    }
 }
 
 /// État Secure Boot d'une VM, pour la fiche VM de l'app.
@@ -331,7 +368,13 @@ pub struct SecureBootInfo {
 impl From<CreateVmRequest> for CreateRequest {
     fn from(r: CreateVmRequest) -> Self {
         let iso = r.iso_path.map(PathBuf::from);
-        let unattended = r.unattended && iso.is_some();
+        let linux = r.linux.map(|l| fv_core::LinuxCreate {
+            distro: fv_config::LinuxDistro::parse(&l.distro).unwrap_or_default(),
+            image: l.image_path.map(PathBuf::from),
+            username: l.username,
+            password: l.password.map(fv_core::Secret::new),
+        });
+        let unattended = r.unattended && iso.is_some() && linux.is_none();
         Self {
             name: r.name,
             iso,
@@ -346,6 +389,7 @@ impl From<CreateVmRequest> for CreateRequest {
             backend: r.engine.into(),
             no_disk: false,
             unattended,
+            linux,
         }
     }
 }
@@ -724,6 +768,7 @@ mod tests {
             secure_boot: false,
             engine: crate::EngineChoice::Qemu,
             unattended: false,
+            linux: None,
         })
         .unwrap();
         let v = &m.list_vms().unwrap()[0];
@@ -756,6 +801,7 @@ mod tests {
             secure_boot: false,
             engine: crate::EngineChoice::Qemu,
             unattended: false,
+            linux: None,
         })
         .unwrap();
         let v = &m.list_vms().unwrap()[0];
@@ -821,11 +867,49 @@ mod tests {
             secure_boot: true,
             engine: EngineChoice::Auto,
             unattended: false,
+            linux: None,
         }
         .into();
         assert_eq!(r.secure_boot, fv_core::SecureBootChoice::Auto);
         assert_eq!(r.iso, Some(PathBuf::from("/a.iso")));
         assert_eq!(r.cpus, Some(2));
+    }
+
+    #[test]
+    fn conversion_requete_linux() {
+        let r: CreateRequest = CreateVmRequest {
+            name: "u".into(),
+            iso_path: None,
+            cpus: 2,
+            memory_mib: 2048,
+            disk_gib: 16,
+            secure_boot: true,
+            engine: EngineChoice::Auto,
+            unattended: true,
+            linux: Some(LinuxCreateRequest {
+                distro: "kali".into(),
+                image_path: Some("/c.img".into()),
+                username: Some("louis".into()),
+                password: Some("secret-x".into()),
+            }),
+        }
+        .into();
+        let l = r.linux.unwrap();
+        assert_eq!(l.distro, fv_config::LinuxDistro::Kali);
+        assert_eq!(l.image, Some(PathBuf::from("/c.img")));
+        assert_eq!(l.password.unwrap().expose(), "secret-x");
+        assert!(!r.unattended, "jamais d'installation Windows pour Linux");
+        // Le mot de passe n'apparaît pas dans Debug.
+        let d = format!(
+            "{:?}",
+            LinuxCreateRequest {
+                distro: "x".into(),
+                image_path: None,
+                username: None,
+                password: Some("secret-x".into())
+            }
+        );
+        assert!(!d.contains("secret-x"));
     }
 
     #[test]
@@ -845,6 +929,7 @@ mod tests {
                 secure_boot: false,
                 engine: EngineChoice::Qemu,
                 unattended: false,
+                linux: None,
             })
             .unwrap();
         assert_eq!(info.state, VmState::Stopped);
@@ -860,6 +945,7 @@ mod tests {
                 secure_boot: false,
                 engine: EngineChoice::Qemu,
                 unattended: false,
+                linux: None,
             }),
             Err(FvError::AlreadyExists { .. })
         ));
@@ -893,6 +979,7 @@ mod tests {
             secure_boot: false,
             engine: crate::EngineChoice::Qemu,
             unattended: false,
+            linux: None,
         })
         .unwrap();
         assert!(m.list_snapshots("s".into()).unwrap().is_empty());

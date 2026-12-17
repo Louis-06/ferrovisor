@@ -1,0 +1,17 @@
+[package]
+name = "fv-image"
+description = "Images disque et médias en Rust pur : qcow2 -> brut, ISO 9660 (cidata), cloud-init NoCloud"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+chrono.workspace = true
+flate2 = "1"
+libc.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

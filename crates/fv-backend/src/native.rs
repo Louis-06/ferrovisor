@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use fv_config::{GuestOs, VmBundle, VmConfig};
+use fv_config::{VmBundle, VmConfig};
 use tracing::{info, warn};
 
 use crate::process::{
@@ -150,10 +150,10 @@ pub fn missing_for_native(config: &VmConfig) -> Vec<String> {
             }
         }
     }
-    if tools.swtpm.is_none() && config.os == GuestOs::Windows11Arm {
+    if tools.swtpm.is_none() && config.is_windows() {
         v.push("swtpm (brew install swtpm)".to_string());
     }
-    if crate::qemu::relay_binary().is_none() && config.os == GuestOs::Windows11Arm {
+    if crate::qemu::relay_binary().is_none() && config.is_windows() {
         v.push("fv-agent-relay".to_string());
     }
     if config.display.gpu == fv_config::GpuMode::Virgl && tools.qemu_3d.is_none() {
@@ -185,7 +185,11 @@ pub fn cdrom_images(
             v.push(bundle.unattend_iso());
         }
     }
-    if let (true, Some(t), GuestOs::Windows11Arm) = (config.tools_media, tools_iso, config.os) {
+    // Linux depuis une image cloud : média cloud-init NoCloud (`cidata`).
+    if config.is_linux() && bundle.cidata_iso().is_file() {
+        v.push(bundle.cidata_iso());
+    }
+    if let (true, Some(t), true) = (config.tools_media, tools_iso, config.is_windows()) {
         v.push(t.to_path_buf());
     }
     v
@@ -248,7 +252,7 @@ pub fn build_vmm_args_with_media(
     // Windows : virtio-gpu (pilote viogpudo, taille libre, EDID) ; sinon ramfb du firmware.
     // Tant que l'ISO d'installation est présente : ramfb seul (le firmware et Windows PE n'ont
     // pas de pilote virtio-gpu ; l'écran du firmware sert d'affichage pendant l'installation).
-    if has_disk && config.os == GuestOs::Windows11Arm && config.install_iso.is_none() {
+    if has_disk && config.is_windows() && config.install_iso.is_none() {
         match config.display.gpu {
             fv_config::GpuMode::Virtio => args.extend(["--gpu".into(), "virtio".into()]),
             // Accélération 3D (jalon 10h) : virtio-gpu 3D de `fv-vmm`, pilote `viogpu3d` dans
@@ -261,9 +265,21 @@ pub fn build_vmm_args_with_media(
             ]),
         }
     }
+    // Linux : virtio-gpu (pilote DRM `virtio_gpu` de tous les noyaux ; le firmware en tire aussi
+    // le GOP, donc GRUB s'affiche sans ramfb), même avec une ISO ; virtio-rng (`/dev/hwrng`).
+    // Taille de départ raisonnable (l'app la change ensuite par l'EDID, comme pour Windows).
+    if config.is_linux() {
+        args.extend([
+            "--gpu".into(),
+            "virtio".into(),
+            "--gpu-size".into(),
+            format!("{}x{}", config.display.width, config.display.height),
+            "--rng".into(),
+        ]);
+    }
     // Canal de l'agent invité : port virtio-série nommé comme sous QEMU, relié en client au socket
     // que le relais `fv-agent-relay` écoute (même fichier `run/agent-qemu.sock`).
-    if config.os == GuestOs::Windows11Arm {
+    if config.is_windows() {
         args.extend([
             "--agent-socket".into(),
             s(&bundle.agent_qemu_socket()),
@@ -273,7 +289,9 @@ pub fn build_vmm_args_with_media(
             "--tpm".into(),
             s(&bundle.tpm_socket()),
         ]);
-        // Réseau : avec des cartes `network.adapters` (étape 15a), un socket vers `fv-netd` par
+    }
+    {
+        // Réseau (tous les invités) : avec des cartes `network.adapters` (étape 15a), un socket vers `fv-netd` par
         // carte ; sinon NAT utilisateur intégré historique (vmnet exige un entitlement Apple
         // restreint), inchangé.
         let nics = crate::netcards::nics(config, bundle);
@@ -531,7 +549,7 @@ impl NativeBackend {
         let config = bundle.load()?;
         let (code, _) = self.firmware(Self::wants_production_firmware(bundle, &config))?;
         let tools_iso = tools_iso_for(bundle).filter(|p| p.is_file());
-        if config.tools_media && config.os == GuestOs::Windows11Arm && tools_iso.is_none() {
+        if config.tools_media && config.is_windows() && tools_iso.is_none() {
             return Err(BackendError::MissingTools(
                 "le média des outils est activé mais son ISO est introuvable : \
                  fvctl tools attach <vm> la reconstruit"
@@ -699,11 +717,11 @@ impl Backend for NativeBackend {
             // Restauration d'un instantané à chaud : la machine attend `fv-load-state` puis `cont`.
             args.push("--paused".into());
         }
-        if bundle.load()?.os == GuestOs::Windows11Arm {
+        if bundle.load()?.is_windows() {
             // Windows lit le RTC comme une heure locale (QEMU : `-rtc base=localtime`).
             args.push("--rtc-localtime".into());
         }
-        if bundle.load()?.os == GuestOs::Windows11Arm {
+        if bundle.load()?.is_windows() {
             Self::start_swtpm(bundle).inspect_err(|_| Self::clean_run_dir(bundle))?;
             Self::start_relay(bundle).inspect_err(|_| Self::clean_run_dir(bundle))?;
         }
@@ -817,7 +835,7 @@ impl Backend for NativeBackend {
 
     fn live_snapshot_support(&self, bundle: &VmBundle) -> Result<(), String> {
         let config = bundle.load().map_err(|e| e.to_string())?;
-        if config.os == GuestOs::Windows11Arm
+        if config.is_windows()
             && bundle.raw_disk_path().is_file()
             && config.display.gpu == fv_config::GpuMode::Virgl
         {
@@ -935,7 +953,7 @@ impl Backend for NativeBackend {
         // Simulation : n'écrit rien (pas de smb.conf ni de compte Samba).
         let config = bundle.load()?;
         let share = match crate::sharing::SambaTools::locate() {
-            Some(t) if config.os == GuestOs::Windows11Arm => Some(ShareLaunch {
+            Some(t) if config.is_windows() => Some(ShareLaunch {
                 smbd_command: crate::sharing::smbd_command(
                     &t,
                     &crate::sharing::ShareLayout::new(bundle),
@@ -1086,7 +1104,7 @@ mod tests {
     }
 
     use super::*;
-    use fv_config::VmConfig;
+    use fv_config::{GuestOs, VmConfig};
 
     #[test]
     fn instantane_a_chaud_accepte_en_2d_refuse_en_3d_avec_un_message_clair() {
@@ -1128,15 +1146,6 @@ mod tests {
             !build_vmm_args(&cfg, &bundle, Path::new("/c"), Path::new("/v"), None)
                 .contains(&"--guestfwd".to_string())
         );
-        cfg.os = GuestOs::Linux;
-        assert!(!build_vmm_args(
-            &cfg,
-            &bundle,
-            Path::new("/c"),
-            Path::new("/v"),
-            Some(&share)
-        )
-        .contains(&"--guestfwd".to_string()));
     }
 
     #[test]
@@ -1232,8 +1241,35 @@ mod tests {
         let args = build_vmm_args(&cfg, &bundle, code, vars, None);
         assert_eq!(get(&args, "--gpu"), "virtio");
         assert!(!args.contains(&"--cdrom".to_string()));
+        // Linux (étape 16a) : virtio-gpu même avec une ISO, virtio-rng, réseau, mais ni agent ni
+        // TPM (pas d'agent Linux avant 16c ; TPM facultatif).
         cfg.os = GuestOs::Linux;
-        assert!(!build_vmm_args(&cfg, &bundle, code, vars, None).contains(&"--gpu".to_string()));
+        cfg.install_iso = Some(PathBuf::from("/iso/alpine.iso"));
+        let args = build_vmm_args(&cfg, &bundle, code, vars, None);
+        assert_eq!(get(&args, "--gpu"), "virtio");
+        assert_eq!(get(&args, "--gpu-size"), "1920x1080");
+        assert!(args.contains(&"--rng".to_string()));
+        assert_eq!(get(&args, "--cdrom"), "/iso/alpine.iso");
+        assert!(args.contains(&"--net".to_string()), "réseau pour Linux");
+        for absent in ["--tpm", "--agent-socket", "--rtc-localtime"] {
+            assert!(!args.contains(&absent.to_string()), "{absent}");
+        }
+    }
+
+    #[test]
+    fn linux_cloud_attache_cidata_apres_l_iso() {
+        let bundle = VmBundle::at("/d/VMs/l.fvm");
+        let cfg = VmConfig::new_linux("l", fv_config::LinuxConfig::default());
+        // `cidata.iso` n'existe pas sur ce chemin fictif : pas de lecteur.
+        assert!(cdrom_images(&cfg, &bundle, None).is_empty());
+        let d = tempfile::tempdir().unwrap();
+        let b = VmBundle::at(d.path().join("l.fvm"));
+        fs::create_dir_all(b.root()).unwrap();
+        fs::write(b.cidata_iso(), b"x").unwrap();
+        assert_eq!(cdrom_images(&cfg, &b, None), [b.cidata_iso()]);
+        // Windows n'attache jamais cidata.
+        let w = VmConfig::new("w");
+        assert!(cdrom_images(&w, &b, None).is_empty());
     }
 
     #[test]

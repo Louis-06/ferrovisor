@@ -20,7 +20,7 @@ use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use fv_backend::{Progress, ProgressFn, VmState};
-use fv_config::{BackendKind, GuestOs, VmBundle, VmConfig};
+use fv_config::{BackendKind, VmBundle, VmConfig};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
@@ -299,13 +299,6 @@ fn run_qemu_img_convert(
 /// Liste vérifiée dans le code des deux moteurs (voir `docs/phase-11.md`, inventaire).
 pub fn native_blockers_for_config(config: &VmConfig) -> Vec<String> {
     let mut v = Vec::new();
-    if config.os != GuestOs::Windows11Arm {
-        v.push(
-            "invité Linux : le moteur natif ne sait démarrer que Windows 11 ARM (pas d'agent, \
-             pas de pilote d'écran pour un autre système)"
-                .to_string(),
-        );
-    }
     if config.usb.redir || !config.usb.rules.is_empty() {
         v.push(
             "USB : cette VM a des règles « toujours connecter » ou la capture d'appareils \
@@ -1036,11 +1029,11 @@ esac
         c.usb.rules.clear();
         b.save(&c).unwrap();
         assert!(m.convert_plan("bloc", Native).unwrap().possible());
-        // Invité Linux.
-        c.os = GuestOs::Linux;
+        // Invité Linux : le moteur natif le gère (étape 16a), plus de blocage.
+        c.os = fv_config::GuestOs::Linux;
         b.save(&c).unwrap();
         let plan = m.convert_plan("bloc", Native).unwrap();
-        assert!(plan.blockers.iter().any(|x| x.contains("Linux")));
+        assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
     }
 
     #[test]

@@ -19,9 +19,31 @@ struct NewVMSheet: View {
         return VStack(alignment: .leading, spacing: 16) {
             Text("Nouvelle machine virtuelle").font(.title2.bold())
             Form {
+                Picker("Système", selection: $draft.isLinux) {
+                    Text("Windows 11 ARM").tag(false)
+                    Text("Linux").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: draft.isLinux) { _, linux in
+                    // Nom proposé tant que l'utilisateur n'a pas écrit le sien.
+                    if linux, draft.name == "Windows 11" { draft.name = "Linux" }
+                    if !linux, draft.name == "Linux" { draft.name = "Windows 11" }
+                }
+
                 TextField("Nom", text: $draft.name)
 
-                LabeledContent("Image ISO") {
+                if draft.isLinux {
+                    Picker("Source", selection: $draft.linuxSource) {
+                        ForEach(LinuxCreation.Source.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    Picker("Distribution", selection: $draft.linuxDistro) {
+                        ForEach(LinuxCreation.distros, id: \.id) { Text($0.name).tag($0.id) }
+                    }
+                }
+
+                LabeledContent(
+                    draft.isLinux && draft.linuxSource == .cloudImage ? "Image disque" : "Image ISO"
+                ) {
                     HStack {
                         Text(draft.isoURL?.lastPathComponent ?? "Aucune")
                             .foregroundStyle(.secondary)
@@ -31,7 +53,20 @@ struct NewVMSheet: View {
                     }
                 }
 
-                if draft.isoURL != nil {
+                if draft.isLinux && draft.linuxSource == .cloudImage {
+                    TextField("Compte", text: $draft.linuxUser)
+                    SecureField("Mot de passe", text: $draft.linuxPassword)
+                    Text(
+                        "Le compte est créé au premier démarrage (cloud-init). Le mot de passe n'est "
+                            + "jamais enregistré en clair : seule son empreinte est écrite dans le dossier de la VM."
+                    )
+                    .font(.caption).foregroundStyle(.secondary)
+                } else if draft.isLinux {
+                    Text("L'installateur de la distribution se pilote depuis la fenêtre de la VM.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+
+                if !draft.isLinux && draft.isoURL != nil {
                     VStack(alignment: .leading, spacing: 4) {
                         Toggle("Installation automatique de Windows", isOn: $draft.unattended)
                         Text(
@@ -73,6 +108,8 @@ struct NewVMSheet: View {
 
             if let error = draft.error {
                 Text(error).foregroundStyle(.red).textSelection(.enabled)
+            } else if draft.isLinux, let hint = linuxProblem(draft), draft.isoURL != nil {
+                Text(hint).font(.caption).foregroundStyle(.secondary)
             }
 
             HStack {
@@ -83,18 +120,41 @@ struct NewVMSheet: View {
                 Button("Créer") { create() }
                     .keyboardShortcut(.defaultAction)
                     .buttonStyle(.borderedProminent)
-                    .disabled(draft.creating || draft.name.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(
+                        draft.creating || draft.name.trimmingCharacters(in: .whitespaces).isEmpty
+                            || (draft.isLinux && linuxProblem(draft) != nil))
             }
         }
         .padding(20)
         .frame(width: 480)
         .fileImporter(isPresented: $draft.importing, allowedContentTypes: isoTypes) { result in
-            if case .success(let url) = result { draft.isoURL = url }
+            if case .success(let url) = result {
+                draft.isoURL = url
+                if draft.isLinux {
+                    draft.linuxDistro = LinuxCreation.guessDistro(fromFileName: url.lastPathComponent)
+                }
+            }
         }
     }
 
+    private func linuxProblem(_ draft: NewVMDraft) -> String? {
+        LinuxCreation.problem(
+            source: draft.linuxSource, filePath: draft.isoURL?.path, username: draft.linuxUser,
+            password: draft.linuxPassword)
+    }
+
     private func makeRequest(_ draft: NewVMDraft) -> CreateVmRequest {
-        CreateVmRequest(
+        if draft.isLinux,
+            let linux = LinuxCreation.request(
+                name: draft.name, source: draft.linuxSource, distro: draft.linuxDistro,
+                filePath: draft.isoURL?.path, username: draft.linuxUser,
+                password: draft.linuxPassword, cpus: UInt32(draft.cpus),
+                memoryMib: UInt64(draft.memoryGiB) * 1024, diskGib: UInt64(draft.diskGiB),
+                engine: draft.engine)
+        {
+            return linux
+        }
+        return CreateVmRequest(
             name: draft.name,
             isoPath: draft.isoURL?.path,
             cpus: UInt32(draft.cpus),
@@ -104,7 +164,10 @@ struct NewVMSheet: View {
             // firmware Ferrovisor est construit (voir docs/phase-13.md).
             secureBoot: true,
             engine: draft.engine,
-            unattended: draft.isoURL != nil && draft.unattended
+            unattended: !draft.isLinux && draft.isoURL != nil && draft.unattended,
+            linux: draft.isLinux
+                ? LinuxCreateRequest(distro: draft.linuxDistro, imagePath: nil, username: nil, password: nil)
+                : nil
         )
     }
 

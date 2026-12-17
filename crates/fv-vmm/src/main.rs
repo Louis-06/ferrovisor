@@ -41,6 +41,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
   --3d-prefix DIR       pile 3D (défaut : ~/.ferrovisor/qemu-3d-next, ou FV_VMM_3D_PREFIX)
   --hostmem MIB         fenêtre de mémoire partagée du GPU 3D (puissance de 2, défaut 4096)
   --gpu-size LxH        taille annoncée au démarrage avec --gpu virtio (défaut 3840x2400)
+  --rng                 générateur aléatoire virtio-rng (/dev/hwrng de Linux)
   --input               clavier et tablette virtio-input
   --vnc unix:CHEMIN     serveur VNC (RFB 3.8) de l'écran et des entrées, sur un socket Unix
   --qmp CHEMIN          socket de contrôle (QMP : system_powerdown, system_reset, quit,
@@ -97,6 +98,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
         trace: bool,
         paused: bool,
         rtc_localtime: bool,
+        rng: bool,
         timeout: Option<u64>,
     }
 
@@ -135,6 +137,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             trace: false,
             paused: false,
             rtc_localtime: false,
+            rng: false,
             timeout: None,
         };
         while let Some(k) = it.next() {
@@ -258,6 +261,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
                 "--trace" => a.trace = true,
                 "--paused" => a.paused = true,
                 "--rtc-localtime" => a.rtc_localtime = true,
+                "--rng" => a.rng = true,
                 "--timeout" => {
                     a.timeout = Some(
                         val("--timeout")?
@@ -405,6 +409,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             trace: args.trace,
             paused: args.paused,
             rtc_localtime: args.rtc_localtime,
+            rng: args.rng,
         };
         let code = loop {
             let vm = match Vm::new(&spec) {
