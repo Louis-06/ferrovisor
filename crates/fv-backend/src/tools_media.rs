@@ -251,7 +251,9 @@ pub fn fetch_iso(
                 .arg(source.url)
                 .output()
                 .map_err(|e| BackendError::io("lancement de curl", e))?;
-            if !out.status.success() {
+            // Le curl de macOS 27.3 (8.14.1) sort avec 0 sur une erreur `file://` quand `--retry`
+            // est donné : un fichier absent est donc aussi un échec.
+            if !out.status.success() || !part.is_file() {
                 let _ = fs::remove_file(&part);
                 return Err(BackendError::CommandFailed {
                     program: "curl".into(),
@@ -1158,7 +1160,7 @@ mod tests {
         // Échec de curl (fichier absent) : erreur propre.
         let miss = format!("file://{}/absent", d.path().display());
         let e = fetch_iso(&bad_cache, &bad_dest, None, &src(&miss), "curl").unwrap_err();
-        assert!(matches!(e, BackendError::CommandFailed { .. }));
+        assert!(matches!(e, BackendError::CommandFailed { .. }), "{e:?}");
     }
 
     #[test]

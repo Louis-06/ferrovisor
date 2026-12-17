@@ -12,6 +12,7 @@ use crate::egress::{EgressConfig, EgressStatus, Secret};
 use crate::firewall::{FirewallConfig, FirewallStats};
 use crate::portfwd::FwdStatus;
 use crate::shaping::{ShapeConfig, ShapeStats};
+use crate::uplink::UplinkStatus;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
@@ -346,6 +347,9 @@ pub struct ShowInfo {
     /// Redirections de ports du réseau et leur état.
     #[serde(default)]
     pub forwards: Vec<FwdStatus>,
+    /// Pont et hôte seul (étape 15e) : état de l'interface ouverte par l'assistant privilégié.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uplink: Option<UplinkStatus>,
 }
 
 #[cfg(test)]

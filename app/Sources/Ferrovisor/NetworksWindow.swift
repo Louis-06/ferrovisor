@@ -20,9 +20,11 @@ struct NetworksWindow: View {
                         .tag(n.name)
                     }
                 }
+                HelperBar()
                 HStack {
                     Button {
                         ui.startCreate(existing: ui.networks.map(\.name))
+                        Task { await model.loadNetHelper() }
                     } label: {
                         Label("Nouveau réseau…", systemImage: "plus")
                     }
@@ -36,7 +38,10 @@ struct NetworksWindow: View {
                 .frame(minWidth: 560)
         }
         .frame(minWidth: 820, minHeight: 440)
-        .task { await model.loadNetworks() }
+        .task {
+            await model.loadNetworks()
+            await model.loadNetHelper()
+        }
         .onChange(of: ui.selected) { _, _ in Task { await model.loadNetworkDetail() } }
         .sheet(isPresented: $ui.showCreate) { CreateNetworkSheet().environment(model) }
         .confirmationDialog(
@@ -58,21 +63,25 @@ struct NetworksWindow: View {
                 VStack(alignment: .leading, spacing: 14) {
                     Text(d.summary.name).font(.title2).bold()
                     Text(NetworkLogic.kindExplanation(d.summary.kind)).foregroundStyle(.secondary)
-                    Text(
-                        "Sous-réseau \(d.summary.subnet) · passerelle \(d.gateway) · DNS \(d.dns)"
-                            + (d.daemonRunning ? "" : " · démon réseau arrêté (baux enregistrés)")
-                    )
-                    .font(.callout)
-                    Text("Les VM se résolvent par « nom-de-la-vm.ferrovisor ».").font(.callout).foregroundStyle(.secondary)
+                    if NetHelperLogic.needsHelper(d.summary.kind) {
+                        passiveInfo(d)
+                    } else {
+                        Text(
+                            "Sous-réseau \(d.summary.subnet) · passerelle \(d.gateway) · DNS \(d.dns)"
+                                + (d.daemonRunning ? "" : " · démon réseau arrêté (baux enregistrés)")
+                        )
+                        .font(.callout)
+                        Text("Les VM se résolvent par « nom-de-la-vm.ferrovisor ».").font(.callout).foregroundStyle(.secondary)
+                    }
 
                     HStack {
-                        Text("Baux DHCP").font(.headline)
+                        Text(NetHelperLogic.needsHelper(d.summary.kind) ? "Trafic" : "Baux DHCP").font(.headline)
                         Spacer()
                         Button {
                             openWindow(id: "capture", value: CaptureWindowTarget(network: d.summary.name))
                         } label: { Label("Capturer ce réseau…", systemImage: "waveform.path.ecg") }
                     }
-                    if d.leases.isEmpty {
+                    if !NetHelperLogic.needsHelper(d.summary.kind) && d.leases.isEmpty {
                         Text("Aucun bail.").foregroundStyle(.secondary)
                     }
                     ForEach(d.leases, id: \.mac) { l in
@@ -106,9 +115,10 @@ struct NetworksWindow: View {
                             .font(.callout)
                         }
                     }
-                    reserveForm
-
-                    ForwardsSection(network: d.summary)
+                    if !NetHelperLogic.needsHelper(d.summary.kind) {
+                        reserveForm
+                        ForwardsSection(network: d.summary)
+                    }
 
                     if !d.cards.isEmpty {
                         Text("Cartes connectées").font(.headline)
@@ -146,6 +156,37 @@ struct NetworksWindow: View {
         }
     }
 
+    /// Pont et hôte seul : pas de passerelle Ferrovisor ; état de l'interface réelle et de l'assistant.
+    @ViewBuilder private func passiveInfo(_ d: NetworkDetail) -> some View {
+        if d.summary.kind == .bridge {
+            Text("Pont sur \(d.summary.interface ?? "?") · les VM reçoivent leur adresse du réseau réel (ni DHCP ni NAT de Ferrovisor).")
+                .font(.callout)
+            if let i = model.networkUI.bridgeInterfaces.first(where: { $0.name == d.summary.interface }),
+                let w = NetHelperLogic.interfaceWarning(i)
+            {
+                Label(w, systemImage: i.usb ? "cable.connector" : "exclamationmark.triangle")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        } else {
+            Text("Hôte seul · le Mac a une adresse sur l'interface vmnet et joint les VM directement ; DHCP de vmnet, pas d'Internet.")
+                .font(.callout)
+        }
+        let up = NetHelperLogic.uplinkText(d.uplink)
+        if !up.isEmpty {
+            Text(up).font(.callout).foregroundStyle(d.uplink?.connected == true ? Color.secondary : Color.orange)
+        }
+        if let u = d.uplink, u.connected {
+            Text("Reçu \(NetworkLogic.bytesText(u.rxBytes)) · émis \(NetworkLogic.bytesText(u.txBytes)) · perdues \(u.dropped) trames")
+                .font(.callout).foregroundStyle(.secondary)
+        }
+        if model.networkUI.helper?.ready != true {
+            Text("L'assistant réseau doit être installé pour utiliser ce réseau : bouton « Installer l'assistant réseau… » à gauche.")
+                .font(.callout).foregroundStyle(.orange)
+        }
+        Text("Modèles de pare-feu : « tout autoriser » et « coupé » (pas de passerelle Ferrovisor) ; règles personnalisées possibles.")
+            .font(.caption).foregroundStyle(.secondary)
+    }
+
     private var reserveForm: some View {
         @Bindable var ui = model.networkUI
         return HStack {
@@ -170,12 +211,34 @@ struct CreateNetworkSheet: View {
                 Text(NetworkLogic.kindTitle(.shared)).tag(NetworkKind.shared)
                 Text(NetworkLogic.kindTitle(.internal)).tag(NetworkKind.internal)
                 Text(NetworkLogic.kindTitle(.isolated)).tag(NetworkKind.isolated)
+                Text(NetworkLogic.kindTitle(.bridge)).tag(NetworkKind.bridge)
+                Text(NetworkLogic.kindTitle(.hostOnly)).tag(NetworkKind.hostOnly)
             }
             Text(NetworkLogic.kindExplanation(ui.newKind)).font(.callout).foregroundStyle(.secondary)
             if ui.newKind == .isolated {
                 Toggle("Serveur DHCP", isOn: $ui.newDhcp)
             }
-            TextField("Sous-réseau /24 (vide : automatique)", text: $ui.newSubnet)
+            if ui.newKind == .bridge {
+                Picker("Interface", selection: $ui.newInterface) {
+                    Text("Choisir…").tag("")
+                    ForEach(ui.bridgeInterfaces, id: \.name) { i in
+                        Text(NetHelperLogic.interfaceTitle(i)).tag(i.name)
+                    }
+                }
+                if let i = ui.bridgeInterfaces.first(where: { $0.name == ui.newInterface }),
+                    let w = NetHelperLogic.interfaceWarning(i)
+                {
+                    Text(w).font(.callout).foregroundStyle(.secondary)
+                }
+                Toggle("Repli BPF si vmnet échoue (Ethernet filaire seulement)", isOn: $ui.newBpfFallback)
+            }
+            if NetHelperLogic.needsHelper(ui.newKind) && ui.helper?.ready != true {
+                Text("L'assistant réseau n'est pas installé : le réseau se crée, mais ne fonctionnera qu'après son installation.")
+                    .font(.callout).foregroundStyle(.orange)
+            }
+            if ui.newKind != .bridge {
+                TextField("Sous-réseau /24 (vide : automatique)", text: $ui.newSubnet)
+            }
             if let e = ui.createError { Text(e).foregroundStyle(.red) }
             HStack {
                 Spacer()
@@ -186,5 +249,48 @@ struct CreateNetworkSheet: View {
         }
         .padding(20)
         .frame(width: 420)
+    }
+}
+
+
+/// Barre d'état de l'assistant réseau privilégié, avec installation et retrait par la demande de
+/// mot de passe d'administrateur de macOS.
+struct HelperBar: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var ui = model.networkUI
+        return VStack(alignment: .leading, spacing: 4) {
+            if let h = ui.helper {
+                Text(NetHelperLogic.helperTitle(h)).font(.caption).bold()
+                if let n = NetHelperLogic.sandboxNote(h) { Text(n).font(.caption).foregroundStyle(.orange) }
+            }
+            if let m = ui.helperMessage { Text(m).font(.caption).foregroundStyle(.secondary).lineLimit(6) }
+            HStack {
+                Button(ui.helper?.state == "outdated" ? "Mettre à jour l'assistant…" : "Installer l'assistant réseau…") {
+                    ui.confirmInstallHelper = true
+                }
+                .disabled(ui.helperBusy || ui.helper?.state == "ready")
+                if ui.helper?.state != "not_installed" {
+                    Button("Désinstaller…") { ui.confirmUninstallHelper = true }.disabled(ui.helperBusy)
+                }
+                if ui.helperBusy { ProgressView().controlSize(.small) }
+            }
+            .font(.caption)
+        }
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .alert("Installer l'assistant réseau ?", isPresented: $ui.confirmInstallHelper) {
+            Button("Continuer") { Task { await model.installNetHelper() } }
+            Button("Annuler", role: .cancel) {}
+        } message: {
+            Text(NetHelperLogic.helperExplanation)
+        }
+        .alert("Désinstaller l'assistant réseau ?", isPresented: $ui.confirmUninstallHelper) {
+            Button("Désinstaller", role: .destructive) { Task { await model.uninstallNetHelper() } }
+            Button("Annuler", role: .cancel) {}
+        } message: {
+            Text("Les réseaux en pont et hôte seul cesseront de fonctionner jusqu'à la réinstallation. macOS demandera votre mot de passe administrateur.")
+        }
     }
 }

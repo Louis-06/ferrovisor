@@ -41,6 +41,16 @@ final class NetworkUI {
     var newDhcp = true
     var newSubnet = ""
     var createError: String?
+    // Étape 15e : ponts, hôte seul, assistant réseau.
+    var newInterface = ""
+    var newBpfFallback = false
+    var bridgeInterfaces: [BridgeInterface] = []
+    var helper: NetHelperStatus?
+    /// Installation ou retrait de l'assistant en cours, et son résultat.
+    var helperBusy = false
+    var helperMessage: String?
+    var confirmInstallHelper = false
+    var confirmUninstallHelper = false
 
     // Réservation DHCP.
     var reserveMac = ""
@@ -87,6 +97,8 @@ final class NetworkUI {
         newKind = .internal
         newDhcp = true
         newSubnet = ""
+        newInterface = ""
+        newBpfFallback = false
         createError = nil
         showCreate = true
     }
@@ -118,17 +130,104 @@ extension AppModel {
         }
     }
 
+    /// Relit l'état de l'assistant réseau et la liste des interfaces physiques (lecture seule).
+    func loadNetHelper() async {
+        networkUI.helper = await service.netHelperStatus()
+        networkUI.bridgeInterfaces = NetHelperLogic.sortedInterfaces(await service.bridgeInterfaces())
+    }
+
+    /// Ressources embarquées de l'assistant (script et binaire), seulement si elles sont bien dans l'app.
+    private func netHelperResources(script: String) -> (script: String, binary: String)? {
+        guard let res = Bundle.main.resourceURL?.path else { return nil }
+        let dir = res + "/net-helper"
+        let s = dir + "/" + script
+        let b = dir + "/fv-net-helper"
+        guard NetHelperLogic.isInside(s, bundleResources: res), NetHelperLogic.isInside(b, bundleResources: res),
+            FileManager.default.isExecutableFile(atPath: s)
+        else { return nil }
+        return (s, b)
+    }
+
+    /// Lance `command` avec la demande de mot de passe administrateur de macOS : c'est l'utilisateur
+    /// qui le tape, dans la fenêtre du système ; Ferrovisor ne le voit pas.
+    private func runAsAdministrator(_ command: String, prompt: String) async -> (ok: Bool, output: String) {
+        let source = NetHelperLogic.appleScript(forShellCommand: command, prompt: prompt)
+        return await Task.detached {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            p.arguments = ["-e", source]
+            let pipe = Pipe()
+            p.standardOutput = pipe
+            p.standardError = pipe
+            do { try p.run() } catch { return (false, "osascript : \(error.localizedDescription)") }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+            let out = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            return (p.terminationStatus == 0, out)
+        }.value
+    }
+
+    /// Installe (ou met à jour) l'assistant réseau, après confirmation explicite de l'utilisateur.
+    func installNetHelper() async {
+        let ui = networkUI
+        guard let r = netHelperResources(script: "install-net-helper.sh"),
+            FileManager.default.isExecutableFile(atPath: r.binary)
+        else {
+            ui.helperMessage =
+                "Cette version de Ferrovisor n'embarque pas l'assistant réseau (lancez scripts/build-net-helper.sh puis scripts/build-app.sh, ou `fvctl net-helper install-command`)."
+            return
+        }
+        ui.helperBusy = true
+        defer { ui.helperBusy = false }
+        let cmd = NetHelperLogic.installCommand(script: r.script, binary: r.binary, uid: getuid())
+        let res = await runAsAdministrator(cmd, prompt: "Ferrovisor installe l'assistant réseau (ponts et hôte seul).")
+        ui.helperMessage = res.ok ? res.output : "Installation non effectuée : \(res.output)"
+        await loadNetHelper()
+    }
+
+    func uninstallNetHelper() async {
+        let ui = networkUI
+        guard let r = netHelperResources(script: "uninstall-net-helper.sh") else {
+            ui.helperMessage = "Script de désinstallation introuvable dans l'application (`fvctl net-helper uninstall-command`)."
+            return
+        }
+        ui.helperBusy = true
+        defer { ui.helperBusy = false }
+        let res = await runAsAdministrator(
+            NetHelperLogic.uninstallCommand(script: r.script),
+            prompt: "Ferrovisor retire l'assistant réseau.")
+        ui.helperMessage = res.ok ? res.output : "Retrait non effectué : \(res.output)"
+        await loadNetHelper()
+    }
+
     func createNetwork() async {
         let ui = networkUI
         if let problem = NetworkLogic.nameProblem(ui.newName, existing: ui.networks.map(\.name)) {
             ui.createError = problem
             return
         }
+        if let problem = NetHelperLogic.createProblem(
+            kind: ui.newKind, interface: ui.newInterface, subnet: ui.newSubnet, networks: ui.networks)
+        {
+            ui.createError = problem
+            return
+        }
         do {
-            let made = try await service.createNetwork(
-                ui.newName.trimmingCharacters(in: .whitespaces), kind: ui.newKind,
-                subnet: ui.newSubnet.isEmpty ? nil : ui.newSubnet,
-                dhcp: ui.newKind == .isolated ? ui.newDhcp : nil)
+            let name = ui.newName.trimmingCharacters(in: .whitespaces)
+            let made: NetworkSummary
+            switch ui.newKind {
+            case .bridge:
+                made = try await service.createBridgeNetwork(
+                    name, interface: ui.newInterface, bpfFallback: ui.newBpfFallback)
+            case .hostOnly:
+                made = try await service.createHostOnlyNetwork(
+                    name, subnet: ui.newSubnet.trimmingCharacters(in: .whitespaces).isEmpty ? nil : ui.newSubnet)
+            default:
+                made = try await service.createNetwork(
+                    name, kind: ui.newKind,
+                    subnet: ui.newSubnet.isEmpty ? nil : ui.newSubnet,
+                    dhcp: ui.newKind == .isolated ? ui.newDhcp : nil)
+            }
             ui.showCreate = false
             ui.selected = made.name
             await loadNetworks()

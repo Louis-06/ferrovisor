@@ -150,6 +150,30 @@ public final class VmService: Sendable {
         }.value
     }
 
+    public func createBridgeNetwork(_ name: String, interface: String, bpfFallback: Bool) async throws
+        -> NetworkSummary
+    {
+        try await Task.detached { [manager] in
+            try manager.createBridgeNetwork(name: name, interface: interface, bpfFallback: bpfFallback)
+        }.value
+    }
+
+    public func createHostOnlyNetwork(_ name: String, subnet: String?) async throws -> NetworkSummary {
+        try await Task.detached { [manager] in
+            try manager.createHostOnlyNetwork(name: name, subnet: subnet)
+        }.value
+    }
+
+    /// Interfaces physiques utilisables pour un pont (lecture seule ; adaptateurs USB repérés).
+    public func bridgeInterfaces() async -> [BridgeInterface] {
+        await Task.detached { [manager] in manager.listBridgeInterfaces() }.value
+    }
+
+    /// État de l'assistant réseau privilégié.
+    public func netHelperStatus() async -> NetHelperStatus {
+        await Task.detached { [manager] in manager.netHelperStatus() }.value
+    }
+
     public func deleteNetwork(_ name: String) async throws {
         try await Task.detached { [manager] in try manager.deleteNetwork(name: name) }.value
     }

@@ -1,0 +1,18 @@
+[package]
+name = "fv-net-proto"
+description = "Protocole, politique de sécurité et client de l'assistant réseau privilégié fv-net-helper (étape 15e)"
+# Version de l'assistant (HELPER_VERSION) : indépendante de celle de l'espace de travail,
+# incrémentée à chaque changement du démon root (l'installateur et `fvctl` la comparent).
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+fv-helper-common.workspace = true
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -20,6 +20,7 @@ pub mod shaping;
 pub mod switch;
 pub mod testkit;
 pub mod testproxy;
+pub mod uplink;
 
 /// Dossier de données par défaut (`$FV_HOME`, sinon `~/Library/Application Support/Ferrovisor`).
 pub fn default_home() -> std::path::PathBuf {

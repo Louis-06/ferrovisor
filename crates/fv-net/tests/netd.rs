@@ -1109,3 +1109,337 @@ fn mot_de_passe_du_proxy_jamais_sur_disque() {
     );
     d.shutdown();
 }
+
+// ---- Étape 15e : ponts et hôte seul (interface réelle fournie par un faux assistant) -----------
+
+mod uplinks {
+    use super::*;
+    use fv_net::uplink::{Uplink, UplinkProvider, UplinkSpec};
+    use fv_net_proto::{Backend, LinkInfo};
+    use std::sync::Mutex;
+
+    /// Faux assistant : chaque ouverture crée une paire de sockets ; le test garde le bout du
+    /// « réseau physique ».
+    #[derive(Default)]
+    pub struct FakeUplinks {
+        pub specs: Mutex<Vec<UplinkSpec>>,
+        pub wires: Mutex<Vec<UnixDatagram>>,
+        pub fail: Mutex<Option<String>>,
+    }
+
+    impl UplinkProvider for FakeUplinks {
+        fn open(&self, spec: &UplinkSpec) -> Result<Uplink, String> {
+            if let Some(e) = self.fail.lock().unwrap().clone() {
+                return Err(e);
+            }
+            self.specs.lock().unwrap().push(spec.clone());
+            let (a, b) = UnixDatagram::pair().unwrap();
+            b.set_read_timeout(Some(Duration::from_millis(300)))
+                .unwrap();
+            self.wires.lock().unwrap().push(b);
+            Ok(Uplink {
+                sock: a,
+                info: LinkInfo {
+                    id: "l1".into(),
+                    label: spec.label.clone(),
+                    backend: Backend::Vmnet,
+                    interface: spec.interface.clone(),
+                    mac: "02:00:00:aa:bb:cc".into(),
+                    mtu: 1500,
+                    max_packet: 1518,
+                    start_address: None,
+                    end_address: None,
+                    subnet_mask: None,
+                    to_guest_frames: 0,
+                    from_guest_frames: 0,
+                    dropped_frames: 0,
+                },
+            })
+        }
+    }
+
+    pub fn setup_with(defs: &[NetworkDef], up: Arc<FakeUplinks>) -> (tempfile::TempDir, Arc<Netd>) {
+        let dir = tempfile::Builder::new()
+            .prefix("fvn")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let mut s = NetworkStore::default();
+        for d in defs {
+            s.create(d.clone()).unwrap();
+        }
+        s.save(dir.path()).unwrap();
+        std::fs::create_dir_all(run_dir(dir.path())).unwrap();
+        let d = Netd::with_uplinks(dir.path(), up).unwrap();
+        (dir, d)
+    }
+
+    pub fn eth(dst: Mac, src: Mac, n: u8) -> Vec<u8> {
+        let mut f = dst.to_vec();
+        f.extend_from_slice(&src);
+        f.extend_from_slice(&[0x88, 0xb5, n, n, n, n, n, n, n, n, n, n, n, n, n, n]);
+        f
+    }
+
+    pub fn recv_on(sock: &UnixDatagram) -> Option<Vec<u8>> {
+        let mut b = vec![0u8; 4096];
+        sock.recv(&mut b).ok().map(|n| b[..n].to_vec())
+    }
+
+    pub fn recv_nic(nic: &Nic, pred: impl Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
+        nic.recv_until(|f| pred(f))
+    }
+}
+
+#[test]
+fn pont_les_vm_sont_sur_le_reseau_reel() {
+    use uplinks::*;
+    let up = Arc::new(FakeUplinks::default());
+    let (dir, d) = setup_with(&[NetworkDef::bridge("br", "en7")], up.clone());
+    // Sans assistant : la carte n'est pas connectée, le message dit quoi faire.
+    *up.fail.lock().unwrap() =
+        Some("assistant réseau non installé (sudo scripts/install-net-helper.sh)".into());
+    let mac_a = [0x52, 0x54, 0, 0, 0, 1];
+    let (dp, cp) = card_paths(dir.path(), "a100000000", 0);
+    let req = |dp: &std::path::Path, cp: &std::path::Path, vm: &str, mac: Mac| AttachReq {
+        network: "br".into(),
+        vm: vm.into(),
+        nic: 0,
+        mac: mac_to_string(&mac),
+        daemon_path: dp.to_string_lossy().into(),
+        client_path: cp.to_string_lossy().into(),
+        pidfile: None,
+        guestfwd: vec![],
+        firewall: Default::default(),
+        link_up: true,
+        shaping: Default::default(),
+        egress: Default::default(),
+        egress_password: None,
+    };
+    let e = d.attach(req(&dp, &cp, "a", mac_a)).unwrap_err();
+    assert!(e.contains("non installé"), "{e}");
+    assert!(d.all_cards_for_test().is_empty());
+    let show = |d: &Arc<Netd>| -> ShowInfo {
+        let r = d.handle(Request::Show {
+            network: "br".into(),
+        });
+        assert!(r.ok, "{:?}", r.error);
+        serde_json::from_value(r.data).unwrap()
+    };
+    let st = show(&d);
+    assert!(!st.uplink.as_ref().unwrap().connected);
+    assert!(st.uplink.unwrap().message.contains("non installé"));
+    assert_eq!(st.gateway, Ipv4Addr::UNSPECIFIED);
+
+    // L'assistant répond : deux VM sur le pont.
+    *up.fail.lock().unwrap() = None;
+    let a = attach(&d, dir.path(), "br", "a", 1, vec![]);
+    let b = attach(&d, dir.path(), "br", "b", 2, vec![]);
+    assert_eq!(
+        up.specs.lock().unwrap().len(),
+        1,
+        "une seule interface par réseau"
+    );
+    {
+        let sp = up.specs.lock().unwrap();
+        assert_eq!(sp[0].interface.as_deref(), Some("en7"));
+        assert_eq!(sp[0].label, "br");
+    }
+    let wire = up.wires.lock().unwrap().remove(0);
+    let ext: Mac = [0x3c, 0x22, 0xfb, 1, 2, 3];
+
+    // Pas de passerelle côté Ferrovisor : ni DHCP ni ARP ni DNS ne reçoivent de réponse du démon.
+    let gw_like: Mac = [0x52, 0x55, 10, 0, 2, 2];
+    a.send(&eth(gw_like, a.mac, 1));
+    let bcast = eth([0xff; 6], a.mac, 2);
+    a.send(&bcast);
+    // La diffusion de a arrive sur le réseau réel et à b, pas à a.
+    let mut seen_wire = false;
+    for _ in 0..3 {
+        if let Some(f) = recv_on(&wire) {
+            if f == bcast {
+                seen_wire = true;
+                break;
+            }
+        }
+    }
+    assert!(seen_wire, "diffusion non vue sur le réseau réel");
+    assert!(recv_nic(&b, |f| f == &bcast[..]).is_some());
+
+    // Réseau réel -> a (unicast) : seule a le reçoit.
+    let to_a = eth(a.mac, ext, 3);
+    wire.send(&to_a).unwrap();
+    assert!(recv_nic(&a, |f| f == &to_a[..]).is_some());
+    assert!(
+        recv_nic(&b, |f| f == &to_a[..]).is_none(),
+        "unicast de a vu par b"
+    );
+    // Réseau réel -> diffusion : les deux.
+    let bc_in = eth([0xff; 6], ext, 4);
+    wire.send(&bc_in).unwrap();
+    assert!(recv_nic(&a, |f| f == &bc_in[..]).is_some());
+    assert!(recv_nic(&b, |f| f == &bc_in[..]).is_some());
+    // a -> b (adresse connue) : reste local, le réseau réel ne le voit pas.
+    let ab = eth(b.mac, a.mac, 5);
+    a.send(&ab);
+    assert!(recv_nic(&b, |f| f == &ab[..]).is_some());
+    while let Some(f) = recv_on(&wire) {
+        assert_ne!(f, ab, "trafic entre VM fuité sur le réseau réel");
+    }
+    // a -> hôte du réseau réel appris : va sur le réseau réel seulement.
+    let a_ext = eth(ext, a.mac, 6);
+    a.send(&a_ext);
+    let mut got = false;
+    while let Some(f) = recv_on(&wire) {
+        got |= f == a_ext;
+    }
+    assert!(got);
+
+    // Pare-feu « coupé » sur a : plus rien ne part vers le réseau réel, compté.
+    let addr = NetworkDef::new("t", NetKind::Shared, "10.0.2.0/24", true)
+        .addressing()
+        .unwrap();
+    d.set_firewall(
+        "a",
+        0,
+        fv_net::firewall::FirewallConfig::from_template("cut", &addr).unwrap(),
+    )
+    .unwrap();
+    let ip_frame = build_ip_frame(
+        ext,
+        a.mac,
+        9,
+        Ipv4Addr::new(10, 0, 2, 9),
+        Ipv4Addr::new(10, 0, 2, 10),
+        PROTO_ICMP,
+        &[8, 0, 0, 0, 0, 1, 0, 1],
+    );
+    a.send(&ip_frame);
+    std::thread::sleep(Duration::from_millis(100));
+    while let Some(f) = recv_on(&wire) {
+        assert_ne!(
+            f, ip_frame,
+            "le pare-feu de la carte doit s'appliquer au pont"
+        );
+    }
+    assert!(d.stats(Some("br"), Some("a"))[0].drops_firewall >= 1);
+    d.set_firewall("a", 0, Default::default()).unwrap();
+
+    // Câble débranché : rien ne part.
+    d.set_link("a", 0, false).unwrap();
+    a.send(&a_ext);
+    std::thread::sleep(Duration::from_millis(100));
+    while let Some(f) = recv_on(&wire) {
+        assert_ne!(f, a_ext, "câble débranché");
+    }
+    d.set_link("a", 0, true).unwrap();
+
+    // Capture du réseau : voit le trafic entrant du réseau réel.
+    use fv_net::capture::{CaptureSpec, CaptureTarget};
+    let r = d.handle(Request::CaptureStart(CaptureSpec::new(
+        CaptureTarget::Network {
+            network: "br".into(),
+        },
+    )));
+    assert!(r.ok, "{:?}", r.error);
+    wire.send(&eth(a.mac, ext, 7)).unwrap();
+    assert!(recv_nic(&a, |f| f.len() > 14 && f[14] == 7).is_some());
+    let l = d.handle(Request::CaptureList);
+    let infos: Vec<fv_net::capture::CaptureInfo> = serde_json::from_value(l.data).unwrap();
+    assert!(infos[0].stored >= 1, "{:?}", infos[0]);
+
+    // État : interface connectée, compteurs, aucune adresse de passerelle.
+    let st = show(&d);
+    let u = st.uplink.unwrap();
+    assert!(u.connected && u.rx_frames >= 3 && u.tx_frames >= 2, "{u:?}");
+    assert_eq!(u.interface.as_deref(), Some("en7"));
+    assert_eq!(u.backend.as_deref(), Some("vmnet"));
+    assert_eq!(st.cards.len(), 2);
+    assert!(st.leases.is_empty());
+
+    // L'assistant disparaît (interface fermée) : état « déconnecté », puis réouverture seule.
+    drop(wire);
+    up.wires.lock().unwrap().clear();
+    let t = Instant::now();
+    loop {
+        let u = show(&d).uplink.unwrap();
+        if !u.connected {
+            assert!(u.message.contains("déconnecté"), "{u:?}");
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(5), "perte non détectée");
+        a.send(&eth(ext, a.mac, 8)); // une écriture révèle aussi la perte
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let t = Instant::now();
+    while up.wires.lock().unwrap().is_empty() {
+        d.housekeeping();
+        assert!(t.elapsed() < Duration::from_secs(8), "pas de réouverture");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(up.specs.lock().unwrap().len(), 2);
+    let wire2 = up.wires.lock().unwrap().remove(0);
+    let again = eth(a.mac, ext, 9);
+    let t = Instant::now();
+    loop {
+        if wire2.send(&again).is_ok() && recv_nic(&a, |f| f == &again[..]).is_some() {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(5), "trafic non rétabli");
+    }
+    d.shutdown();
+}
+
+#[test]
+fn hote_seul_sous_reseau_et_pas_de_passerelle() {
+    use uplinks::*;
+    let up = Arc::new(FakeUplinks::default());
+    let (dir, d) = setup_with(&[NetworkDef::host_only("h", "10.88.0.0/24")], up.clone());
+    let a = attach(&d, dir.path(), "h", "a", 1, vec![]);
+    {
+        let sp = up.specs.lock().unwrap();
+        assert_eq!(sp[0].kind, NetKind::HostOnly);
+        assert_eq!(sp[0].subnet.as_deref(), Some("10.88.0.0/24"));
+        assert!(sp[0].interface.is_none());
+    }
+    let wire = up.wires.lock().unwrap().remove(0);
+    // Le Mac (côté vmnet) joint la VM.
+    let mac_host: Mac = [0x02, 0, 0, 0xaa, 0xbb, 0xcc];
+    let f = eth(a.mac, mac_host, 1);
+    wire.send(&f).unwrap();
+    assert!(recv_nic(&a, |x| x == &f[..]).is_some());
+    // Aucune passerelle Ferrovisor : pas d'offre DHCP du démon.
+    let r = d.handle(Request::Show {
+        network: "h".into(),
+    });
+    let st: ShowInfo = serde_json::from_value(r.data).unwrap();
+    assert!(st.uplink.unwrap().connected);
+    assert!(st.def.kind.is_passive() && st.leases.is_empty());
+    // Un autre type de carte (egress) est refusé sans NAT.
+    let e = d
+        .set_egress(
+            "a",
+            0,
+            fv_net::egress::EgressConfig::Socks5 {
+                host: "127.0.0.1".into(),
+                port: 1,
+                user: None,
+                dns: None,
+            },
+            None,
+        )
+        .unwrap_err();
+    assert!(e.contains("Partagés"), "{e}");
+    d.shutdown();
+}
+
+#[test]
+fn les_reseaux_sans_interface_privilegiee_n_appellent_jamais_l_assistant() {
+    use uplinks::*;
+    let up = Arc::new(FakeUplinks::default());
+    *up.fail.lock().unwrap() = Some("ne doit pas être appelé".into());
+    let (dir, d) = setup_with(&[], up.clone());
+    let mut a = attach(&d, dir.path(), "partage", "a", 1, vec![]);
+    a.dhcp(None);
+    assert!(up.specs.lock().unwrap().is_empty());
+    d.shutdown();
+}

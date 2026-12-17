@@ -69,26 +69,7 @@ pub fn evaluate(d: &DeviceInfo) -> Result<(), String> {
     Ok(())
 }
 
-/// Un appelant est-il autorisé ? `uid` de l'utilisateur installateur uniquement (le démon tourne
-/// en root : root lui-même est refusé comme client, ce qui évite qu'un `sudo` hors cadre ne passe
-/// par ce canal) ; l'exécutable de l'appelant doit s'appeler comme un des clients de Ferrovisor.
-/// Le nom d'exécutable n'est qu'une défense en profondeur : un processus de l'utilisateur peut
-/// s'appeler comme il veut (voir `docs/phase-9b.md`, modèle de menace).
-pub fn caller_allowed(
-    peer_uid: u32,
-    allowed_uid: u32,
-    peer_exe_name: Option<&str>,
-    allowed_names: &[&str],
-) -> Result<(), String> {
-    if peer_uid != allowed_uid {
-        return Err(format!("uid {peer_uid} non autorisé"));
-    }
-    match peer_exe_name {
-        Some(n) if allowed_names.contains(&n) => Ok(()),
-        Some(n) => Err(format!("exécutable « {n} » non autorisé")),
-        None => Err("exécutable de l'appelant introuvable".into()),
-    }
-}
+pub use fv_helper_common::caller_allowed;
 
 /// Noms d'exécutables clients acceptés.
 pub const CLIENT_NAMES: [&str; 2] = ["fvctl", "Ferrovisor"];

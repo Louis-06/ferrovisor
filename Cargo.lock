@@ -548,9 +548,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "fv-helper-common"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tempfile",
+]
+
+[[package]]
 name = "fv-net"
 version = "0.1.0"
 dependencies = [
+ "fv-net-proto",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "fv-net-helper"
+version = "0.1.0"
+dependencies = [
+ "fv-helper-common",
+ "fv-net-proto",
+ "libc",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "fv-net-proto"
+version = "0.1.0"
+dependencies = [
+ "fv-helper-common",
  "libc",
  "serde",
  "serde_json",
@@ -573,6 +604,7 @@ dependencies = [
 name = "fv-usb-helper"
 version = "0.1.0"
 dependencies = [
+ "fv-helper-common",
  "fv-usb-proto",
  "libc",
  "serde_json",
@@ -583,6 +615,7 @@ dependencies = [
 name = "fv-usb-proto"
 version = "0.1.1"
 dependencies = [
+ "fv-helper-common",
  "libc",
  "serde",
  "serde_json",

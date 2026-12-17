@@ -25,6 +25,9 @@ pub use fv_net::shaping::{
     profile_label as shape_profile_label, DirShape, LaneStats, ShapeConfig, ShapeStats,
     PROFILES as SHAPE_PROFILES,
 };
+pub use fv_net::uplink::{
+    bridgeable_interfaces, helper_state, BridgeIface, HelperState, UplinkStatus,
+};
 
 use crate::{CoreError, Manager};
 
@@ -200,7 +203,17 @@ impl Manager {
             .get(name)
             .cloned()
             .ok_or_else(|| e(format!("réseau « {name} » inconnu")))?;
-        let a = def.addressing().map_err(e)?;
+        let (gateway, dns) = if def.kind.is_passive() {
+            (Ipv4Addr::UNSPECIFIED, Ipv4Addr::UNSPECIFIED)
+        } else {
+            let a = def.addressing().map_err(e)?;
+            (a.gateway(), a.dns())
+        };
+        let uplink = def.kind.is_passive().then(|| fv_net::uplink::UplinkStatus {
+            interface: def.interface.clone(),
+            message: "interface non ouverte (aucune VM connectée)".into(),
+            ..Default::default()
+        });
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
@@ -217,8 +230,9 @@ impl Manager {
             })
             .collect();
         Ok(ShowInfo {
-            gateway: a.gateway(),
-            dns: a.dns(),
+            gateway,
+            dns,
+            uplink,
             leases,
             cards: vec![],
             running: false,
@@ -248,7 +262,36 @@ impl Manager {
         subnet: Option<&str>,
         dhcp: Option<bool>,
     ) -> Result<NetworkDef, CoreError> {
+        self.network_create_ext(name, kind, subnet, dhcp, None, false)
+    }
+
+    /// Création complète : `interface` et `bpf_fallback` pour un pont (étape 15e). Un pont exige
+    /// une interface physique ; un hôte seul prend un sous-réseau libre si aucun n'est donné.
+    pub fn network_create_ext(
+        &self,
+        name: &str,
+        kind: NetKind,
+        subnet: Option<&str>,
+        dhcp: Option<bool>,
+        interface: Option<&str>,
+        bpf_fallback: bool,
+    ) -> Result<NetworkDef, CoreError> {
         let mut s = self.store()?;
+        if kind == NetKind::Bridge {
+            if subnet.is_some() || dhcp == Some(true) {
+                return Err(e("pont : ni sous-réseau ni DHCP (c'est le réseau réel)"));
+            }
+            let i = interface
+                .ok_or_else(|| e("pont : interface physique requise (--interface en7)"))?;
+            let mut def = NetworkDef::bridge(name, i);
+            def.bpf_fallback = bpf_fallback;
+            s.create(def.clone()).map_err(e)?;
+            self.save_store(&s)?;
+            return Ok(def);
+        }
+        if interface.is_some() || bpf_fallback {
+            return Err(e("l'interface physique ne sert qu'aux réseaux en pont"));
+        }
         let subnet = match subnet {
             Some(x) => x.to_string(),
             None => (3..250u8)
@@ -257,7 +300,11 @@ impl Manager {
                 .ok_or_else(|| e("plus de sous-réseau libre"))?,
         };
         // Isolé : DHCP optionnel (désactivé par défaut) ; Interne et Partagé : activé.
-        let dhcp = dhcp.unwrap_or(kind != NetKind::Isolated);
+        let dhcp = if kind == NetKind::HostOnly {
+            true // DHCP de vmnet
+        } else {
+            dhcp.unwrap_or(kind != NetKind::Isolated)
+        };
         let def = NetworkDef::new(name, kind, &subnet, dhcp);
         s.create(def.clone()).map_err(e)?;
         self.save_store(&s)?;
@@ -617,11 +664,23 @@ impl Manager {
             ))
         })?;
         let (a, running) = self.edit_nic(vm, n, |a, store| {
-            let addr = store
+            let def = store
                 .get(&a.network)
-                .ok_or_else(|| e(format!("réseau « {} » inconnu", a.network)))?
-                .addressing()
-                .map_err(e)?;
+                .ok_or_else(|| e(format!("réseau « {} » inconnu", a.network)))?;
+            // Pont, hôte seul : pas de passerelle de Ferrovisor, donc seuls « tout autoriser » et
+            // « coupé » ont un sens ; des règles personnalisées restent possibles.
+            let addr = if def.kind.is_passive() {
+                if !matches!(id, "allow_all" | "cut") {
+                    return Err(e(
+                        "sur un pont ou un réseau hôte seul, seuls les modèles « tout autoriser » \
+                         et « coupé » existent (pas de passerelle Ferrovisor) ; ajoutez des règles \
+                         personnalisées",
+                    ));
+                }
+                fv_net::def::Addressing { base: [0, 0, 0] }
+            } else {
+                def.addressing().map_err(e)?
+            };
             a.firewall = FirewallConfig::from_template(id, &addr).expect("modèle connu");
             Ok(())
         })?;

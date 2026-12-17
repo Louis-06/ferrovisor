@@ -17,6 +17,10 @@ pub enum NetworkKind {
     Internal,
     /// VM entre elles seulement ; DHCP optionnel.
     Isolated,
+    /// Pont sur une interface physique (Wi-Fi, Ethernet, Ethernet USB) ; assistant réseau requis.
+    Bridge,
+    /// Interface réelle côté Mac (vmnet, mode hôte) ; assistant réseau requis.
+    HostOnly,
 }
 
 impl From<NetKind> for NetworkKind {
@@ -25,6 +29,8 @@ impl From<NetKind> for NetworkKind {
             NetKind::Shared => Self::Shared,
             NetKind::Internal => Self::Internal,
             NetKind::Isolated => Self::Isolated,
+            NetKind::Bridge => Self::Bridge,
+            NetKind::HostOnly => Self::HostOnly,
         }
     }
 }
@@ -35,6 +41,8 @@ impl From<NetworkKind> for NetKind {
             NetworkKind::Shared => Self::Shared,
             NetworkKind::Internal => Self::Internal,
             NetworkKind::Isolated => Self::Isolated,
+            NetworkKind::Bridge => Self::Bridge,
+            NetworkKind::HostOnly => Self::HostOnly,
         }
     }
 }
@@ -51,6 +59,10 @@ pub struct NetworkSummary {
     pub leases: u32,
     /// Réservations DHCP : (MAC, adresse).
     pub reservations: Vec<NetworkReservation>,
+    /// Pont : interface physique (`en7`).
+    pub interface: Option<String>,
+    /// Pont : repli BPF si vmnet échoue.
+    pub bpf_fallback: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -66,6 +78,8 @@ impl From<NetworkInfo> for NetworkSummary {
             kind: n.def.kind.into(),
             subnet: n.def.subnet,
             dhcp: n.def.dhcp,
+            interface: n.def.interface,
+            bpf_fallback: n.def.bpf_fallback,
             cards: n.cards as u32,
             leases: n.leases as u32,
             reservations: n
@@ -141,6 +155,75 @@ pub struct NetworkDetail {
     pub leases: Vec<NetworkLease>,
     pub cards: Vec<NetworkCard>,
     pub daemon_running: bool,
+    /// Pont et hôte seul : état de l'interface ouverte par l'assistant.
+    pub uplink: Option<NetworkUplink>,
+}
+
+/// État de l'interface réelle d'un pont ou d'un réseau hôte seul (étape 15e).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NetworkUplink {
+    pub connected: bool,
+    pub interface: Option<String>,
+    pub backend: Option<String>,
+    pub mac: Option<String>,
+    pub mtu: u32,
+    pub start_address: Option<String>,
+    pub end_address: Option<String>,
+    pub subnet_mask: Option<String>,
+    pub message: String,
+    pub rx_frames: u64,
+    pub tx_frames: u64,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub dropped: u64,
+}
+
+impl From<fv_core::network::UplinkStatus> for NetworkUplink {
+    fn from(u: fv_core::network::UplinkStatus) -> Self {
+        Self {
+            connected: u.connected,
+            interface: u.interface,
+            backend: u.backend,
+            mac: u.mac,
+            mtu: u.mtu,
+            start_address: u.start_address,
+            end_address: u.end_address,
+            subnet_mask: u.subnet_mask,
+            message: u.message,
+            rx_frames: u.rx_frames,
+            tx_frames: u.tx_frames,
+            rx_bytes: u.rx_bytes,
+            tx_bytes: u.tx_bytes,
+            dropped: u.dropped,
+        }
+    }
+}
+
+/// Interface physique du Mac utilisable pour un pont (lecture seule).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BridgeInterface {
+    pub name: String,
+    /// Nom lisible (« USB 10/100/1000 LAN (en7) »).
+    pub label: String,
+    /// `wifi` ou `ethernet`.
+    pub kind: String,
+    /// Adaptateur Ethernet USB.
+    pub usb: bool,
+    pub up: bool,
+    pub addresses: Vec<String>,
+    /// Porte la route par défaut du Mac (un pont dessus est déconseillé).
+    pub is_default: bool,
+}
+
+/// État de l'assistant réseau privilégié.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NetHelperStatus {
+    /// `not_installed`, `not_running`, `outdated` ou `ready`.
+    pub state: String,
+    pub message: String,
+    pub version: Option<String>,
+    pub sandboxed: bool,
+    pub ready: bool,
 }
 
 impl From<ShowInfo> for NetworkDetail {
@@ -157,6 +240,7 @@ impl From<ShowInfo> for NetworkDetail {
             leases: s.leases.into_iter().map(Into::into).collect(),
             cards: s.cards.into_iter().map(Into::into).collect(),
             daemon_running: s.running,
+            uplink: s.uplink.map(Into::into),
         }
     }
 }
@@ -649,6 +733,87 @@ impl FvManager {
             cards: 0,
             leases: 0,
         }))
+    }
+
+    /// Crée un réseau en pont sur une interface physique (`en7`). Utilisable seulement si
+    /// l'assistant réseau est installé.
+    pub fn create_bridge_network(
+        &self,
+        name: String,
+        interface: String,
+        bpf_fallback: bool,
+    ) -> Result<NetworkSummary, FvError> {
+        let def = self.manager.network_create_ext(
+            &name,
+            NetKind::Bridge,
+            None,
+            None,
+            Some(&interface),
+            bpf_fallback,
+        )?;
+        Ok(NetworkSummary::from(NetworkInfo {
+            def,
+            cards: 0,
+            leases: 0,
+        }))
+    }
+
+    /// Crée un réseau « hôte seul » ; `subnet` vide : sous-réseau libre choisi automatiquement.
+    pub fn create_host_only_network(
+        &self,
+        name: String,
+        subnet: Option<String>,
+    ) -> Result<NetworkSummary, FvError> {
+        let def = self.manager.network_create_ext(
+            &name,
+            NetKind::HostOnly,
+            subnet.as_deref().filter(|s| !s.is_empty()),
+            None,
+            None,
+            false,
+        )?;
+        Ok(NetworkSummary::from(NetworkInfo {
+            def,
+            cards: 0,
+            leases: 0,
+        }))
+    }
+
+    /// Interfaces physiques utilisables pour un pont, adaptateurs USB repérés (lecture seule).
+    pub fn list_bridge_interfaces(&self) -> Vec<BridgeInterface> {
+        fv_core::network::bridgeable_interfaces()
+            .into_iter()
+            .map(|i| BridgeInterface {
+                name: i.name,
+                label: i.label,
+                kind: i.kind,
+                usb: i.usb,
+                up: i.up,
+                addresses: i.addrs.iter().map(|a| a.to_string()).collect(),
+                is_default: i.is_default,
+            })
+            .collect()
+    }
+
+    /// État de l'assistant réseau privilégié (un `hello` au démon, sans effet).
+    pub fn net_helper_status(&self) -> NetHelperStatus {
+        use fv_core::network::HelperState;
+        let st = fv_core::network::helper_state();
+        let (state, version, sandboxed) = match &st {
+            HelperState::NotInstalled => ("not_installed", None, false),
+            HelperState::NotRunning { .. } => ("not_running", None, false),
+            HelperState::Outdated { installed, .. } => ("outdated", Some(installed.clone()), false),
+            HelperState::Ready { version, sandboxed } => {
+                ("ready", Some(version.clone()), *sandboxed)
+            }
+        };
+        NetHelperStatus {
+            state: state.into(),
+            message: st.describe(),
+            version,
+            sandboxed,
+            ready: st.is_ready(),
+        }
     }
 
     /// Supprime un réseau (refusé s'il est utilisé par une VM, ou s'il s'agit de « partage »).

@@ -163,6 +163,12 @@ enum Command {
         #[command(subcommand)]
         command: NetworkCommand,
     },
+    /// Assistant réseau privilégié (ponts, hôte seul) : `status`, `install-command`,
+    /// `uninstall-command`, `interfaces`. N'exécute jamais sudo : affiche les commandes à lancer.
+    NetHelper {
+        #[command(subcommand)]
+        command: NetHelperCommand,
+    },
     /// Pare-feu d'une carte réseau (VM arrêtée ou en marche, appliqué à chaud)
     Firewall {
         vm: String,
@@ -260,16 +266,44 @@ enum Command {
 }
 
 #[derive(Subcommand)]
+enum NetHelperCommand {
+    /// État de l'assistant (installé ? prêt ? version, bac à sable)
+    Status,
+    /// Affiche la commande d'installation (sudo, à lancer vous-même)
+    InstallCommand {
+        /// Installe l'assistant SANS bac à sable (diagnostic seulement)
+        #[arg(long)]
+        no_sandbox: bool,
+    },
+    /// Affiche la commande de désinstallation (sudo, à lancer vous-même)
+    UninstallCommand {
+        /// Supprime aussi le journal
+        #[arg(long)]
+        purge_logs: bool,
+    },
+    /// Interfaces physiques utilisables pour un pont (lecture seule), adaptateurs USB repérés
+    Interfaces,
+}
+
+#[derive(Subcommand)]
 enum NetworkCommand {
     /// Liste les réseaux (type, sous-réseau, cartes connectées, baux)
     List,
     /// Crée un réseau
     Create {
         name: String,
-        /// `shared` (Partagé : Internet par le Mac), `internal` (VM entre elles, DHCP) ou
-        /// `isolated` (VM entre elles ; DHCP seulement avec --dhcp)
-        #[arg(long, default_value = "internal")]
+        /// `shared` (Partagé : Internet par le Mac), `internal` (VM entre elles, DHCP),
+        /// `isolated` (VM entre elles ; DHCP seulement avec --dhcp), `bridge` (pont sur une
+        /// interface physique, --interface requis) ou `host-only` (interface réelle côté Mac).
+        /// Pont et hôte seul exigent l'assistant réseau (`fvctl net-helper status`).
+        #[arg(long = "type", visible_alias = "kind", default_value = "internal")]
         kind: String,
+        /// Pont : interface physique du Mac (en0, en7…) ; voir `fvctl net-helper interfaces`
+        #[arg(long)]
+        interface: Option<String>,
+        /// Pont : essayer BPF si vmnet échoue (Ethernet filaire seulement, voir docs/phase-15e.md)
+        #[arg(long)]
+        bpf_fallback: bool,
         /// Sous-réseau a.b.c.0/24 (défaut : le premier 10.0.N.0/24 libre à partir de N = 3)
         #[arg(long)]
         subnet: Option<String>,
@@ -1690,6 +1724,7 @@ fn dir_text(d: fv_core::capture::CaptureDir) -> &'static str {
         fv_core::capture::CaptureDir::FromVm => "VM→",
         fv_core::capture::CaptureDir::ToVm => "→VM",
         fv_core::capture::CaptureDir::FromGateway => "GW→",
+        fv_core::capture::CaptureDir::FromUplink => "NET→",
     }
 }
 
@@ -2221,6 +2256,126 @@ fn run_firewall(
     Ok(ExitCode::SUCCESS)
 }
 
+/// Dossier qui contient `install-net-helper.sh` et le binaire : à côté de l'app (`Resources`) ou
+/// dans le dépôt (`scripts/` et `target/release/`). Aucun de ces chemins n'est exécuté ici.
+fn net_helper_dirs() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let exe_dir = exe.parent()?.to_path_buf();
+    let mut dir = exe_dir.clone();
+    // dans l'app : Contents/MacOS/fvctl -> Contents/Resources/net-helper
+    let res = dir.parent()?.join("Resources/net-helper");
+    if res.join("install-net-helper.sh").is_file() {
+        return Some((res.clone(), res));
+    }
+    // dans le dépôt : target/release/fvctl -> <dépôt>/scripts, <dépôt>/target/release
+    for _ in 0..4 {
+        let scripts = dir.parent()?.join("scripts");
+        if scripts.join("install-net-helper.sh").is_file() {
+            return Some((scripts, exe_dir));
+        }
+        dir = dir.parent()?.to_path_buf();
+    }
+    None
+}
+
+fn run_net_helper(command: NetHelperCommand, json_out: bool) -> Result<ExitCode, CoreError> {
+    let q = |p: &std::path::Path| format!("'{}'", p.display());
+    match command {
+        NetHelperCommand::Status => {
+            let st = fv_core::network::helper_state();
+            if json_out {
+                print_json(&serde_json::to_value(&st).unwrap_or_default());
+            } else {
+                println!("{}", st.describe());
+                if !st.is_ready() {
+                    println!("Installation : fvctl net-helper install-command");
+                }
+            }
+            return Ok(if st.is_ready() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            });
+        }
+        NetHelperCommand::InstallCommand { no_sandbox } => {
+            let Some((scripts, bin_dir)) = net_helper_dirs() else {
+                return Err(CoreError::Network(
+                    "scripts d'installation introuvables (lancer scripts/build-net-helper.sh dans le dépôt, \
+                     ou utiliser l'app)"
+                        .into(),
+                ));
+            };
+            let bin = bin_dir.join("fv-net-helper");
+            if !bin.is_file() {
+                return Err(CoreError::Network(format!(
+                    "binaire {} introuvable : lancer scripts/build-net-helper.sh d'abord",
+                    bin.display()
+                )));
+            }
+            let cmd = format!(
+                "sudo {} --binary {}{}",
+                q(&scripts.join("install-net-helper.sh")),
+                q(&bin),
+                if no_sandbox { " --no-sandbox" } else { "" }
+            );
+            if json_out {
+                print_json(&serde_json::json!({ "command": cmd }));
+            } else {
+                println!("À lancer vous-même dans un Terminal (fvctl n'exécute jamais sudo) :\n\n  {cmd}\n");
+                println!("L'assistant est un démon root (launchd) qui ouvre vmnet ou BPF pour fv-netd, rien d'autre.");
+                println!("Modèle de menace : docs/phase-15e.md. Retrait : fvctl net-helper uninstall-command");
+            }
+        }
+        NetHelperCommand::UninstallCommand { purge_logs } => {
+            let Some((scripts, _)) = net_helper_dirs() else {
+                return Err(CoreError::Network("scripts introuvables".into()));
+            };
+            let cmd = format!(
+                "sudo {}{}",
+                q(&scripts.join("uninstall-net-helper.sh")),
+                if purge_logs { " --purge-logs" } else { "" }
+            );
+            if json_out {
+                print_json(&serde_json::json!({ "command": cmd }));
+            } else {
+                println!("À lancer vous-même dans un Terminal :\n\n  {cmd}\n");
+            }
+        }
+        NetHelperCommand::Interfaces => {
+            let l = fv_core::network::bridgeable_interfaces();
+            if json_out {
+                print_json(&serde_json::to_value(&l).unwrap_or_default());
+            } else {
+                println!(
+                    "{:<6} {:<10} {:<5} {:<5} {:<34} ADRESSES",
+                    "NOM", "TYPE", "USB", "ACTIF", "LIBELLÉ"
+                );
+                for i in l {
+                    println!(
+                        "{:<6} {:<10} {:<5} {:<5} {:<34} {}{}",
+                        i.name,
+                        i.kind,
+                        if i.usb { "oui" } else { "non" },
+                        if i.up { "oui" } else { "non" },
+                        i.label,
+                        i.addrs
+                            .iter()
+                            .map(|a| a.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        if i.is_default {
+                            "  (route par défaut du Mac : pont déconseillé)"
+                        } else {
+                            ""
+                        }
+                    );
+                }
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn run_network(
     manager: &Manager,
     command: NetworkCommand,
@@ -2243,7 +2398,11 @@ fn run_network(
                         "{:<14} {:<15} {:<16} {:<6} {:>6} {:>5}",
                         n.def.name,
                         n.def.kind.label(),
-                        n.def.subnet,
+                        match (&n.def.interface, n.def.subnet.is_empty()) {
+                            (Some(i), _) => format!("sur {i}"),
+                            (None, true) => "(vmnet)".to_string(),
+                            _ => n.def.subnet.clone(),
+                        },
                         if n.def.dhcp { "oui" } else { "non" },
                         n.cards,
                         n.leases
@@ -2257,16 +2416,18 @@ fn run_network(
         NetworkCommand::Create {
             name,
             kind,
+            interface,
+            bpf_fallback,
             subnet,
             dhcp,
             no_dhcp,
         } => {
             let k = NetKind::parse(&kind).ok_or_else(|| {
                 net_err(format!(
-                    "type inconnu « {kind} » (shared, internal, isolated)"
+                    "type inconnu « {kind} » (shared, internal, isolated, bridge, host-only)"
                 ))
             })?;
-            let d = manager.network_create(
+            let d = manager.network_create_ext(
                 &name,
                 k,
                 subnet.as_deref(),
@@ -2277,17 +2438,38 @@ fn run_network(
                 } else {
                     None
                 },
+                interface.as_deref(),
+                bpf_fallback,
             )?;
+            if k.is_passive() && !json_out && !fv_core::network::helper_state().is_ready() {
+                eprintln!(
+                    "Attention : {}. Le réseau ne sera utilisable qu'une fois l'assistant installé \
+                     (`fvctl net-helper install-command`).",
+                    fv_core::network::helper_state().describe()
+                );
+            }
             if json_out {
                 print_json(&serde_json::to_value(&d).unwrap_or_default());
             } else {
-                println!(
-                    "Réseau « {} » créé : {}, {}, DHCP {}.",
-                    d.name,
-                    d.kind.label(),
-                    d.subnet,
-                    if d.dhcp { "oui" } else { "non" }
-                );
+                match (&d.interface, d.kind.is_passive()) {
+                    (Some(i), _) => println!("Réseau « {} » créé : pont sur {i}.", d.name),
+                    (None, true) => println!(
+                        "Réseau « {} » créé : hôte seul, {} (DHCP de vmnet).",
+                        d.name,
+                        if d.subnet.is_empty() {
+                            "sous-réseau choisi par vmnet"
+                        } else {
+                            &d.subnet
+                        }
+                    ),
+                    _ => println!(
+                        "Réseau « {} » créé : {}, {}, DHCP {}.",
+                        d.name,
+                        d.kind.label(),
+                        d.subnet,
+                        if d.dhcp { "oui" } else { "non" }
+                    ),
+                }
             }
         }
         NetworkCommand::Delete { name } => {
@@ -2302,13 +2484,37 @@ fn run_network(
                 print_json(&serde_json::to_value(&s).unwrap_or_default());
             } else {
                 println!("Réseau : {} ({})", s.def.name, s.def.kind.label());
-                println!(
-                    "Sous-réseau : {}   passerelle {}   DNS {}   DHCP : {}",
-                    s.def.subnet,
-                    s.gateway,
-                    s.dns,
-                    if s.def.dhcp { "oui" } else { "non" }
-                );
+                if s.def.kind.is_passive() {
+                    match &s.def.interface {
+                        Some(i) => println!("Pont sur l'interface {i} : adresses du réseau réel (ni DHCP ni NAT de Ferrovisor)."),
+                        None => println!("Hôte seul : le Mac a une adresse sur l'interface vmnet ; DHCP de vmnet, pas d'Internet."),
+                    }
+                    if let Some(u) = &s.uplink {
+                        if u.connected {
+                            println!(
+                                "Interface ouverte ({}, MAC {}, MTU {}){} : reçu {} trames / {} o, émis {} trames / {} o, perdues {}",
+                                u.backend.as_deref().unwrap_or("?"),
+                                u.mac.as_deref().unwrap_or("?"),
+                                u.mtu,
+                                match (&u.start_address, &u.end_address, &u.subnet_mask) {
+                                    (Some(a), Some(b), Some(m)) => format!(", plage {a}-{b} masque {m}"),
+                                    _ => String::new(),
+                                },
+                                u.rx_frames, u.rx_bytes, u.tx_frames, u.tx_bytes, u.dropped
+                            );
+                        } else {
+                            println!("Interface non ouverte : {}", u.message);
+                        }
+                    }
+                } else {
+                    println!(
+                        "Sous-réseau : {}   passerelle {}   DNS {}   DHCP : {}",
+                        s.def.subnet,
+                        s.gateway,
+                        s.dns,
+                        if s.def.dhcp { "oui" } else { "non" }
+                    );
+                }
                 if s.def.has_nat() {
                     println!("Internet : par le Mac (NAT) ; Samba des VM : 10.0.2.4 (adresse .4 du réseau)");
                 } else {
@@ -5057,6 +5263,7 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             }
         }
         Command::Network { command } => return run_network(&manager, command, json_out),
+        Command::NetHelper { command } => return run_net_helper(command, json_out),
         Command::Capture { command } => return run_capture(&manager, command, json_out),
         Command::Firewall { vm, nic, command } => {
             return run_firewall(&manager, &vm, nic_index(nic), command, json_out)

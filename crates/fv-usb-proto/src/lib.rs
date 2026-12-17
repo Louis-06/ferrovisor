@@ -7,7 +7,8 @@
 
 pub mod client;
 pub mod policy;
-pub mod wire;
+/// Transport commun (ligne JSON + descripteur), partagé avec l'assistant réseau.
+pub use fv_helper_common::wire;
 
 use serde::{Deserialize, Serialize};
 
@@ -28,7 +29,7 @@ pub const SOCKET_NAME: &str = "usb-helper.sock";
 pub const LOG_PATH: &str = "/Library/Logs/Ferrovisor/usb-helper.log";
 
 /// Taille maximale d'une requête ou d'une réponse (ligne JSON comprise).
-pub const MAX_LINE: usize = 4096;
+pub const MAX_LINE: usize = fv_helper_common::wire::MAX_LINE;
 /// Nombre maximal de sessions de capture simultanées.
 pub const MAX_SESSIONS: usize = 8;
 /// Taille maximale cumulée des lignes d'un rapport de diagnostic dans une réponse (le détail

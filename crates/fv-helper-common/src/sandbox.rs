@@ -1,7 +1,8 @@
-//! Bac à sable (Seatbelt) appliqué par le démon une fois son socket créé : même compromis (par
-//! une faille dans usbredir/libusb, exposés à des octets venus de l'invité Windows), il ne peut ni
-//! lancer de programme, ni créer de processus, ni écrire ailleurs que dans son journal et son
-//! dossier de socket. Défense en profondeur : le reste (IOKit, USB) reste autorisé, c'est ce dont
+//! Bac à sable (Seatbelt) appliqué par un démon assistant une fois son socket créé : même compromis
+//! (par une faille dans usbredir/libusb ou vmnet, exposés à des octets venus de l'invité Windows),
+//! il ne peut ni lancer de programme, ni créer de processus, ni écrire ailleurs que dans son journal
+//! et son dossier de socket (plus, au besoin, des chemins explicitement listés, par exemple
+//! `/dev/bpf*`). Défense en profondeur : le reste (IOKit, USB, vmnet) reste autorisé, c'est ce dont
 //! le démon vit.
 
 use std::ffi::{c_char, c_int, CStr, CString};
@@ -29,6 +30,28 @@ fn quote(p: &Path) -> Result<String, String> {
 /// Profil SBPL : tout est permis sauf lancer/créer des processus et écrire hors de `log_dir`,
 /// `socket_dir` et `/dev/null`.
 pub fn profile(log_dir: &Path, socket_dir: &Path) -> Result<String, String> {
+    profile_with(log_dir, socket_dir, &[])
+}
+
+/// Comme [`profile`], avec des expressions régulières SBPL de chemins supplémentaires où l'écriture
+/// reste permise (`^/dev/bpf[0-9]+$`). Elles sont écrites par le code de l'assistant, jamais par
+/// un client : seuls des caractères sûrs sont acceptés.
+pub fn profile_with(
+    log_dir: &Path,
+    socket_dir: &Path,
+    extra_write_regex: &[&str],
+) -> Result<String, String> {
+    let mut extra = String::new();
+    for r in extra_write_regex {
+        if r.is_empty()
+            || !r
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "^$/[]+._-".contains(c))
+        {
+            return Err(format!("expression refusée dans le profil : {r:?}"));
+        }
+        extra.push_str(&format!("                 (regex #\"{r}\")\n"));
+    }
     Ok(format!(
         "(version 1)\n\
          (allow default)\n\
@@ -38,6 +61,7 @@ pub fn profile(log_dir: &Path, socket_dir: &Path) -> Result<String, String> {
              (require-not (require-any\n\
                  (subpath {log})\n\
                  (subpath {sock})\n\
+{extra}\
                  (literal \"/dev/null\"))))\n",
         log = quote(log_dir)?,
         sock = quote(socket_dir)?,
@@ -46,7 +70,13 @@ pub fn profile(log_dir: &Path, socket_dir: &Path) -> Result<String, String> {
 
 /// Applique le bac à sable au processus (irréversible).
 pub fn enter(log_dir: &Path, socket_dir: &Path) -> Result<(), String> {
-    let prof = CString::new(profile(log_dir, socket_dir)?).map_err(|e| e.to_string())?;
+    enter_with(log_dir, socket_dir, &[])
+}
+
+/// Comme [`enter`], avec des chemins supplémentaires inscriptibles (voir [`profile_with`]).
+pub fn enter_with(log_dir: &Path, socket_dir: &Path, extra: &[&str]) -> Result<(), String> {
+    let prof =
+        CString::new(profile_with(log_dir, socket_dir, extra)?).map_err(|e| e.to_string())?;
     let mut err: *mut c_char = std::ptr::null_mut();
     // SAFETY: profil C valide ; en cas d'erreur, `err` est une chaîne allouée par le système,
     // libérée par sandbox_free_error.
@@ -86,6 +116,14 @@ mod tests {
         assert!(p.contains("(deny process-exec*)"));
         assert!(profile(Path::new("/a\"b"), Path::new("/c")).is_err());
         assert!(profile(Path::new("/a"), Path::new("/c\n(allow default)")).is_err());
+    }
+
+    #[test]
+    fn chemins_supplementaires() {
+        let p = profile_with(Path::new("/a"), Path::new("/c"), &["^/dev/bpf[0-9]+$"]).unwrap();
+        assert!(p.contains("(regex #\"^/dev/bpf[0-9]+$\")"));
+        assert!(profile_with(Path::new("/a"), Path::new("/c"), &["\")(allow default"]).is_err());
+        assert!(profile_with(Path::new("/a"), Path::new("/c"), &[""]).is_err());
     }
 
     #[test]

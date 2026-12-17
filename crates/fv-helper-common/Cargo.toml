@@ -1,0 +1,13 @@
+[package]
+name = "fv-helper-common"
+description = "Briques communes des assistants privilégiés de Ferrovisor (USB, réseau) : transport, journal, bac à sable, socket protégé"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

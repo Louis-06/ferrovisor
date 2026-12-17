@@ -52,6 +52,9 @@ pub enum Dir {
     ToVm,
     /// Émise par la passerelle du réseau (DHCP, DNS, NAT).
     FromGateway,
+    /// Venue du réseau réel (pont) ou du Mac (hôte seul) par l'assistant privilégié : entre dans
+    /// le commutateur (étape 15e).
+    FromUplink,
 }
 
 impl Dir {
@@ -60,6 +63,7 @@ impl Dir {
             Dir::FromVm => "sortant",
             Dir::ToVm => "entrant",
             Dir::FromGateway => "passerelle",
+            Dir::FromUplink => "réseau réel",
         }
     }
 }
@@ -307,7 +311,7 @@ fn direction_flag(d: Dir) -> u32 {
     match d {
         Dir::FromVm => 2,
         Dir::ToVm => 1,
-        Dir::FromGateway => 0,
+        Dir::FromGateway | Dir::FromUplink => 0,
     }
 }
 
@@ -316,6 +320,7 @@ fn comment_of(v: Verdict, d: Dir) -> Option<String> {
         Dir::FromVm => "sortant",
         Dir::ToVm => "entrant",
         Dir::FromGateway => "passerelle",
+        Dir::FromUplink => "réseau réel",
     };
     match v {
         Verdict::Pass => None,
@@ -327,23 +332,25 @@ fn comment_of(v: Verdict, d: Dir) -> Option<String> {
 
 impl CapState {
     fn iface_for(&mut self, ev: &Ev) -> u32 {
-        if let Some(i) = self
-            .ifaces
-            .iter()
-            .position(|i| i.vm.as_deref() == ev.vm && i.nic == ev.nic && i.network == ev.network)
-        {
-            return i as u32;
-        }
-        let (name, descr) = match ev.vm {
-            Some(v) => (
+        let (name, descr) = match (ev.vm, ev.dir) {
+            (Some(v), _) => (
                 format!("{v}/carte{}", ev.nic + 1),
                 format!("réseau {}", ev.network),
             ),
-            None => (
+            (None, Dir::FromUplink) => (
+                format!("réseau-réel/{}", ev.network),
+                format!("réseau {}", ev.network),
+            ),
+            (None, _) => (
                 format!("passerelle/{}", ev.network),
                 format!("réseau {}", ev.network),
             ),
         };
+        if let Some(i) = self.ifaces.iter().position(|i| {
+            i.vm.as_deref() == ev.vm && i.nic == ev.nic && i.network == ev.network && i.name == name
+        }) {
+            return i as u32;
+        }
         self.ifaces.push(Iface {
             vm: ev.vm.map(String::from),
             nic: ev.nic,
@@ -366,7 +373,7 @@ impl Capture {
             CaptureTarget::Network { network } => {
                 ev.network == network
                     && match ev.dir {
-                        Dir::FromVm | Dir::FromGateway => true,
+                        Dir::FromVm | Dir::FromGateway | Dir::FromUplink => true,
                         // Vu à l'entrée du commutateur ; la remise n'ajoute que les pertes.
                         Dir::ToVm => v != Verdict::Pass,
                     }

@@ -6,7 +6,8 @@ import Testing
 @Suite struct NetworkLogicTests {
     private func net(_ name: String, _ kind: NetworkKind = .shared, dhcp: Bool = true) -> NetworkSummary {
         NetworkSummary(
-            name: name, kind: kind, subnet: "10.0.2.0/24", dhcp: dhcp, cards: 0, leases: 0, reservations: [])
+            name: name, kind: kind, subnet: "10.0.2.0/24", dhcp: dhcp, cards: 0, leases: 0, reservations: [],
+            interface: nil, bpfFallback: false)
     }
 
     @Test func titresEtResume() {

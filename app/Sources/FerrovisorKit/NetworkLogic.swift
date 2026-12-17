@@ -10,6 +10,8 @@ public enum NetworkLogic {
         case .shared: return "Partagé (NAT)"
         case .internal: return "Interne"
         case .isolated: return "Isolé"
+        case .bridge: return "Pont"
+        case .hostOnly: return "Hôte seul"
         }
     }
 
@@ -18,12 +20,21 @@ public enum NetworkLogic {
         case .shared: return "Internet par le Mac (NAT), DHCP et DNS ; les VM se voient entre elles."
         case .internal: return "Les VM se voient entre elles, sans Internet ; DHCP et DNS."
         case .isolated: return "Les VM se voient entre elles seulement ; DHCP au choix, pas de DNS vers l'extérieur."
+        case .bridge:
+            return "Les VM sont sur le réseau réel d'une interface du Mac (Wi-Fi, Ethernet, Ethernet USB) et en reçoivent leur adresse. Pas de DHCP ni de NAT de Ferrovisor ; pare-feu, qualité du lien, statistiques et capture s'appliquent. Exige l'assistant réseau."
+        case .hostOnly:
+            return "Une vraie interface côté Mac : le Mac joint les VM directement, sans Internet. DHCP de vmnet. Exige l'assistant réseau."
         }
     }
 
     /// Ligne de la liste des réseaux : « Partagé (NAT) · 10.0.2.0/24 · DHCP ».
     public static func summary(_ n: NetworkSummary) -> String {
-        "\(kindTitle(n.kind)) · \(n.subnet) · \(n.dhcp ? "DHCP" : "sans DHCP")"
+        switch n.kind {
+        case .bridge: return "\(kindTitle(n.kind)) · sur \(n.interface ?? "?")"
+        case .hostOnly:
+            return "\(kindTitle(n.kind)) · \(n.subnet.isEmpty ? "sous-réseau choisi par vmnet" : n.subnet) · DHCP de vmnet"
+        default: return "\(kindTitle(n.kind)) · \(n.subnet) · \(n.dhcp ? "DHCP" : "sans DHCP")"
+        }
     }
 
     /// Raison pour laquelle le réseau ne peut pas être supprimé ; `nil` : possible.

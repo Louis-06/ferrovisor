@@ -25,6 +25,8 @@ pub struct Gateway {
     /// Redirections de ports du Mac vers les VM.
     fwd: Forwarder,
     forwards: Vec<PortForward>,
+    /// Réseau en pont ou hôte seul : aucune fonction de passerelle.
+    passive: bool,
 }
 
 /// Étiquettes des descripteurs de la passerelle : NAT puis redirections.
@@ -74,8 +76,34 @@ impl Names for View<'_> {
 }
 
 impl Gateway {
+    /// Passerelle inerte des réseaux en pont et hôte seul : aucune réponse ARP, DHCP, DNS ni NAT
+    /// (le réseau réel, ou vmnet, s'en charge) ; le commutateur n'y envoie jamais de trame.
+    pub fn passive() -> Self {
+        let addr = Addressing { base: [0, 0, 0] };
+        Self {
+            addr,
+            mac: [0; 6],
+            dhcp: None,
+            nat: None,
+            out: Arc::new(Mutex::new(VecDeque::new())),
+            cards: HashMap::new(),
+            now: 0,
+            ip_id: 1,
+            fwd: Forwarder::new(Ipv4Addr::UNSPECIFIED, [0; 6]),
+            forwards: Vec::new(),
+            passive: true,
+        }
+    }
+
+    pub fn is_passive(&self) -> bool {
+        self.passive
+    }
+
     pub fn new(def: &NetworkDef, dns_upstream: Ipv4Addr) -> Result<Self, String> {
         def.validate()?;
+        if def.kind.is_passive() {
+            return Ok(Self::passive());
+        }
         let addr = def.addressing()?;
         let out: FrameQueue = Arc::new(Mutex::new(VecDeque::new()));
         let nat = def.has_nat().then(|| {
@@ -108,6 +136,7 @@ impl Gateway {
             ip_id: 1,
             fwd: Forwarder::new(addr.gateway(), addr.gateway_mac()),
             forwards: Vec::new(),
+            passive: false,
         })
     }
 
@@ -332,6 +361,9 @@ impl Gateway {
 
     /// Traite une trame adressée à la passerelle ou diffusée.
     pub fn handle_frame(&mut self, frame: &[u8], now: u64) {
+        if self.passive {
+            return;
+        }
         self.now = now;
         let Some(src_mac) = eth_src(frame) else {
             return;

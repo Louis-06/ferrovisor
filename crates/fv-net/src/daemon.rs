@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
+use std::net::Ipv4Addr;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
@@ -27,6 +28,7 @@ use crate::proto::*;
 use crate::shaping::ShapeConfig;
 use crate::shaping::{Fate, Lane, Shaper};
 use crate::switch::{Node, PortId, Switch};
+use crate::uplink::{HelperUplinks, Uplink, UplinkProvider, UplinkSpec, UplinkStatus};
 
 /// Délai sans carte avant l'arrêt du démon.
 pub const IDLE_EXIT: Duration = Duration::from_secs(5);
@@ -168,12 +170,97 @@ impl Card {
     }
 }
 
+/// Port du commutateur relié à l'interface réelle (pont, hôte seul) ; les cartes commencent à 1.
+const UPLINK_PORT: PortId = 0;
+
+/// Interface réelle ouverte par l'assistant privilégié (réseaux en pont et hôte seul).
+struct UplinkRt {
+    up: Uplink,
+    rx_frames: u64,
+    tx_frames: u64,
+    rx_bytes: u64,
+    tx_bytes: u64,
+    dropped: u64,
+}
+
 struct NetState {
     def: NetworkDef,
     switch: Switch,
     gateway: Gateway,
     cards: HashMap<PortId, Card>,
     next_port: PortId,
+    /// Pont et hôte seul : l'interface ouverte (absente : assistant non installé, arrêté, ou perdu).
+    uplink: Option<UplinkRt>,
+    /// Pourquoi il n'y en a pas (affiché dans l'état du réseau).
+    uplink_msg: String,
+    /// Dernier essai de (ré)ouverture.
+    uplink_try: Option<Instant>,
+    /// Compteurs d'une interface perdue (conservés pour l'affichage).
+    uplink_last: Option<UplinkStatus>,
+}
+
+impl NetState {
+    /// Envoie une trame vers l'interface réelle ; perdue (et comptée) si elle n'est pas là ou si
+    /// son tampon est plein.
+    fn uplink_send(&mut self, frame: &[u8]) {
+        let Some(u) = self.uplink.as_mut() else {
+            return;
+        };
+        match u.up.sock.send(frame) {
+            Ok(_) => {
+                u.tx_frames += 1;
+                u.tx_bytes += frame.len() as u64;
+            }
+            Err(e) if full_buffer(&e) => u.dropped += 1,
+            Err(e) => {
+                u.dropped += 1;
+                if matches!(
+                    e.raw_os_error(),
+                    Some(libc::ECONNRESET | libc::ENOTCONN | libc::EPIPE | libc::ECONNREFUSED)
+                ) {
+                    self.lose_uplink("assistant réseau déconnecté (l'interface a été refermée)");
+                }
+            }
+        }
+    }
+
+    fn uplink_status(&self) -> UplinkStatus {
+        match &self.uplink {
+            Some(u) => UplinkStatus {
+                connected: true,
+                interface: u.up.info.interface.clone(),
+                backend: Some(u.up.info.backend.label().to_string()),
+                mac: Some(u.up.info.mac.clone()),
+                mtu: u.up.info.mtu,
+                start_address: u.up.info.start_address.clone(),
+                end_address: u.up.info.end_address.clone(),
+                subnet_mask: u.up.info.subnet_mask.clone(),
+                message: String::new(),
+                rx_frames: u.rx_frames,
+                tx_frames: u.tx_frames,
+                rx_bytes: u.rx_bytes,
+                tx_bytes: u.tx_bytes,
+                dropped: u.dropped,
+            },
+            None => {
+                let mut s = self.uplink_last.clone().unwrap_or_default();
+                s.connected = false;
+                s.interface = self.def.interface.clone();
+                s.message = self.uplink_msg.clone();
+                s
+            }
+        }
+    }
+
+    fn lose_uplink(&mut self, why: &str) {
+        if self.uplink.is_some() {
+            self.uplink_last = Some(self.uplink_status());
+            self.uplink = None;
+            self.switch.remove_port(UPLINK_PORT);
+            self.uplink_msg = why.to_string();
+            log(&format!("réseau {} : {why}", self.def.name));
+        }
+    }
 }
 
 struct NetRt {
@@ -198,6 +285,8 @@ pub struct Netd {
     last_fwd_sync: Mutex<Instant>,
     /// Captures de trafic (étape 15c) ; coût nul tant qu'aucune n'est active.
     hub: Arc<CaptureHub>,
+    /// Fournisseur des interfaces privilégiées (pont, hôte seul) : l'assistant `fv-net-helper`.
+    uplinks: Arc<dyn UplinkProvider>,
 }
 
 /// Remet une trame à une carte, après son état de lien et son pare-feu entrant. Une capture voit
@@ -250,6 +339,7 @@ fn route_from_port(
     let dests = st.switch.forward(Node::Port(id), frame, now);
     for d in dests {
         match d {
+            Node::Port(UPLINK_PORT) => st.uplink_send(frame),
             Node::Port(q) => deliver(st, hub, name, q, frame),
             Node::Gateway => st.gateway.handle_frame(frame, now),
         }
@@ -320,7 +410,7 @@ fn data_loop(
     let mut last_save = Instant::now();
     loop {
         // 1. Descripteurs à surveiller.
-        let (mut fds, ids, tags, base, waiting, wait_ms) = {
+        let (mut fds, ids, tags, base, waiting, wait_ms, up_idx) = {
             let st = rt.state.lock().unwrap();
             let mut fds = vec![libc::pollfd {
                 fd: wake_r.as_raw_fd(),
@@ -336,6 +426,15 @@ fn data_loop(
                 });
                 ids.push(*id);
             }
+            // Interface réelle (pont, hôte seul) : surveillée comme une carte.
+            let up_idx = st.uplink.as_ref().map(|u| {
+                fds.push(libc::pollfd {
+                    fd: u.up.sock.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                });
+                fds.len() - 1
+            });
             let base = fds.len();
             let tags = st.gateway.poll_fds(&mut fds);
             let waiting = st.cards.values().any(|c| !c.pending.is_empty());
@@ -349,7 +448,7 @@ fn data_loop(
                     (d.saturating_duration_since(Instant::now()).as_micros() as i32 / 1000 + 1)
                         .clamp(0, 20)
                 });
-            (fds, ids, tags, base, waiting, wait_ms)
+            (fds, ids, tags, base, waiting, wait_ms, up_idx)
         };
         // SAFETY: tableau valide ; les sockets restent ouverts tant que les cartes existent
         // (un retrait concurrent ferme le descripteur : poll renvoie alors POLLNVAL, sans danger).
@@ -427,6 +526,38 @@ fn data_loop(
                     continue;
                 }
                 route_from_port(&mut st, &hub, &name, *id, frame, now);
+            }
+        }
+        // 2a. Trames de l'interface réelle (réseau physique ou vmnet) vers le commutateur.
+        if let Some(i) = up_idx {
+            if fds[i].revents != 0 {
+                for _ in 0..256 {
+                    let n = match st.uplink.as_mut().map(|u| u.up.sock.recv(&mut buf)) {
+                        Some(Ok(n)) => n,
+                        Some(Err(e)) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                        Some(Err(_)) => {
+                            st.lose_uplink(
+                                "assistant réseau déconnecté (l'interface a été refermée)",
+                            );
+                            break;
+                        }
+                        None => break,
+                    };
+                    if let Some(u) = st.uplink.as_mut() {
+                        u.rx_frames += 1;
+                        u.rx_bytes += n as u64;
+                    }
+                    if hub.is_active() {
+                        let ev = Ev {
+                            network: &name,
+                            vm: None,
+                            nic: 0,
+                            dir: CapDir::FromUplink,
+                        };
+                        hub.record(&ev, Verdict::Pass, &buf[..n]);
+                    }
+                    route_from_port(&mut st, &hub, &name, UPLINK_PORT, &buf[..n], now);
+                }
             }
         }
         // 2b. Trames retardées échues (lien dégradé).
@@ -523,8 +654,17 @@ fn pid_alive_from(file: &str) -> bool {
 
 impl Netd {
     pub fn new(home: &Path) -> Result<Arc<Self>, String> {
+        Self::with_uplinks(home, Arc::new(HelperUplinks))
+    }
+
+    /// Comme [`Netd::new`], avec un autre fournisseur d'interfaces privilégiées (tests).
+    pub fn with_uplinks(
+        home: &Path,
+        uplinks: Arc<dyn UplinkProvider>,
+    ) -> Result<Arc<Self>, String> {
         let store = NetworkStore::load(home)?;
         Ok(Arc::new(Self {
+            uplinks,
             home: home.to_path_buf(),
             nets: Mutex::new(HashMap::new()),
             store: Mutex::new(store),
@@ -551,9 +691,11 @@ impl Netd {
         let mut gateway = Gateway::new(&def, host_resolver())?;
         gateway.import_leases(&persisted_leases(&self.home, name), unix_now());
         gateway.sync_forwards(&def.forwards);
-        let switch = Switch::new(Some(gateway.mac()));
+        // Pont, hôte seul : pas de passerelle, donc aucune adresse de passerelle dans le commutateur.
+        let switch = Switch::new((!gateway.is_passive()).then(|| gateway.mac()));
         let (wake_r, wake_w) = UnixStream::pair().map_err(|e| e.to_string())?;
         let _ = wake_w.set_nonblocking(true);
+        let def_passive = def.kind.is_passive();
         let rt = Arc::new(NetRt {
             state: Mutex::new(NetState {
                 def,
@@ -561,6 +703,14 @@ impl Netd {
                 gateway,
                 cards: HashMap::new(),
                 next_port: 1,
+                uplink: None,
+                uplink_msg: if def_passive {
+                    "interface non ouverte (aucune VM connectée)".into()
+                } else {
+                    String::new()
+                },
+                uplink_try: None,
+                uplink_last: None,
             }),
             wake: wake_w,
             stop: AtomicBool::new(false),
@@ -646,6 +796,9 @@ impl Netd {
             .validate()
             .map_err(|e| format!("lien dégradé : {e}"))?;
         let rt = self.runtime(&req.network)?;
+        // Pont, hôte seul : l'interface réelle doit être ouverte (assistant installé et prêt), sinon
+        // la carte n'est pas connectée et le message dit quoi faire.
+        self.ensure_uplink(&rt)?;
         let egress = if req.egress.is_default() {
             None
         } else {
@@ -720,6 +873,82 @@ impl Netd {
         ));
         self.seq.fetch_add(1, Ordering::Relaxed);
         Ok(req.daemon_path)
+    }
+
+    /// Ouvre l'interface réelle d'un réseau en pont ou hôte seul si elle ne l'est pas. L'appel à
+    /// l'assistant (jusqu'à plusieurs secondes) se fait hors des verrous.
+    fn ensure_uplink(&self, rt: &Arc<NetRt>) -> Result<(), String> {
+        let def = {
+            let st = rt.state.lock().unwrap();
+            if !st.def.kind.is_passive() || st.uplink.is_some() {
+                return Ok(());
+            }
+            st.def.clone()
+        };
+        let opened = self.uplinks.open(&UplinkSpec::of(&def));
+        let mut st = rt.state.lock().unwrap();
+        st.uplink_try = Some(Instant::now());
+        match opened {
+            Ok(up) => {
+                if st.uplink.is_some() {
+                    return Ok(()); // une autre attache a ouvert entre-temps : `up` se referme
+                }
+                up.sock.set_nonblocking(true).map_err(|e| e.to_string())?;
+                set_buf(up.sock.as_raw_fd());
+                log(&format!(
+                    "réseau {} : interface {} ouverte ({}, MAC {}, MTU {})",
+                    def.name,
+                    up.info.interface.as_deref().unwrap_or("hôte seul"),
+                    up.info.backend.label(),
+                    up.info.mac,
+                    up.info.mtu
+                ));
+                st.switch.add_port(UPLINK_PORT, None);
+                st.uplink = Some(UplinkRt {
+                    up,
+                    rx_frames: 0,
+                    tx_frames: 0,
+                    rx_bytes: 0,
+                    tx_bytes: 0,
+                    dropped: 0,
+                });
+                st.uplink_msg.clear();
+                drop(st);
+                rt.wake();
+                Ok(())
+            }
+            Err(e) => {
+                st.uplink_msg = e.clone();
+                Err(e)
+            }
+        }
+    }
+
+    /// Réseaux en pont ou hôte seul dont l'interface a été perdue (assistant relancé, mis à jour) :
+    /// nouvel essai toutes les 3 s tant que des cartes y sont connectées, dans un fil à part.
+    fn reconnect_uplinks(self: &Arc<Self>) {
+        let nets: Vec<Arc<NetRt>> = self.nets.lock().unwrap().values().cloned().collect();
+        for rt in nets {
+            let due = {
+                let st = rt.state.lock().unwrap();
+                st.def.kind.is_passive()
+                    && st.uplink.is_none()
+                    && !st.cards.is_empty()
+                    && st
+                        .uplink_try
+                        .map_or(true, |t| t.elapsed() > Duration::from_secs(3))
+            };
+            if !due {
+                continue;
+            }
+            rt.state.lock().unwrap().uplink_try = Some(Instant::now());
+            let me = self.clone();
+            let _ = std::thread::Builder::new()
+                .name("uplink-retry".into())
+                .spawn(move || {
+                    let _ = me.ensure_uplink(&rt);
+                });
+        }
     }
 
     pub fn detach(&self, vm: &str, nic: u32) -> Result<(), String> {
@@ -804,8 +1033,9 @@ impl Netd {
     }
 
     /// Surveillance : cartes dont le moteur a disparu, arrêt à vide. `true` : le démon doit quitter.
-    pub fn housekeeping(&self) -> bool {
+    pub fn housekeeping(self: &Arc<Self>) -> bool {
         self.sample_rates();
+        self.reconnect_uplinks();
         // Redirections : retente les ports pris au moment de l'activation, suit les baux.
         if self.last_fwd_sync.lock().unwrap().elapsed() > Duration::from_secs(3) {
             *self.last_fwd_sync.lock().unwrap() = Instant::now();
@@ -1094,9 +1324,23 @@ impl Netd {
             .get(name)
             .cloned()
             .ok_or_else(|| format!("réseau « {name} » inconnu"))?;
-        let a = def.addressing()?;
+        // Pont, hôte seul : ni passerelle ni DNS de Ferrovisor (adresses 0.0.0.0).
+        let (gateway, dns) = if def.kind.is_passive() {
+            (Ipv4Addr::UNSPECIFIED, Ipv4Addr::UNSPECIFIED)
+        } else {
+            let a = def.addressing()?;
+            (a.gateway(), a.dns())
+        };
         let now = unix_now();
         let rt = self.nets.lock().unwrap().get(name).cloned();
+        let uplink = def.kind.is_passive().then(|| match &rt {
+            Some(rt) => rt.state.lock().unwrap().uplink_status(),
+            None => UplinkStatus {
+                interface: def.interface.clone(),
+                message: "interface non ouverte (aucune VM connectée)".into(),
+                ..UplinkStatus::default()
+            },
+        });
         let forwards;
         let (leases, cards) = match rt {
             Some(rt) => {
@@ -1125,8 +1369,9 @@ impl Netd {
         };
         Ok(ShowInfo {
             forwards,
-            gateway: a.gateway(),
-            dns: a.dns(),
+            gateway,
+            dns,
+            uplink,
             def,
             leases,
             cards,

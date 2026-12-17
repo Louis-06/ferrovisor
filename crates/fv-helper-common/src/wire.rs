@@ -1,12 +1,13 @@
-//! Transport : une ligne JSON (4 096 octets au plus) par message, avec au plus un descripteur de
-//! fichier joint (`SCM_RIGHTS`) sur un socket Unix.
+//! Transport commun aux assistants : une ligne JSON (4 096 octets au plus) par message, avec au plus
+//! un descripteur de fichier joint (`SCM_RIGHTS`) sur un socket Unix.
 
 use std::io;
 use std::mem;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::time::{Duration, Instant};
 
-use crate::MAX_LINE;
+/// Taille maximale d'un message (ligne JSON comprise).
+pub const MAX_LINE: usize = 4096;
 
 /// Nombre maximal de descripteurs lus par message (le surplus est fermé, jamais conservé).
 const MAX_FDS: usize = 4;

@@ -48,6 +48,7 @@ public enum CaptureLogic {
         switch row.dir {
         case "out": return "VM →"
         case "in": return "→ VM"
+        case "network": return "réseau réel"
         default: return "passerelle"
         }
     }

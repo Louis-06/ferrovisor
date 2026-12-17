@@ -90,7 +90,7 @@ extension NetworkLogic {
         "Les redirections de ports ne concernent pas les VM en réseau historique (« user ») : passez la VM sur un réseau Ferrovisor."
 
     /// Seuls les réseaux Partagé et Interne acceptent des redirections.
-    public static func supportsForwards(_ kind: NetworkKind) -> Bool { kind != .isolated }
+    public static func supportsForwards(_ kind: NetworkKind) -> Bool { kind == .shared || kind == .internal }
 
     /// « 127.0.0.1:8080 → web:80 (TCP) ».
     public static func forwardTitle(_ f: PortForwardInfo) -> String {

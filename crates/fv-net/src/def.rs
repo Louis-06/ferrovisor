@@ -22,6 +22,12 @@ pub enum NetKind {
     Internal,
     /// VM entre elles seulement ; DHCP optionnel.
     Isolated,
+    /// Pont sur une interface physique du Mac (Wi-Fi, Ethernet, Ethernet USB) : les VM sont sur le
+    /// réseau réel et en reçoivent leur adresse. Ni DHCP ni NAT côté Ferrovisor. Assistant privilégié.
+    Bridge,
+    /// Interface réelle côté Mac (vmnet, mode hôte) : le Mac joint les VM directement ; DHCP de
+    /// vmnet, pas d'Internet. Assistant privilégié.
+    HostOnly,
 }
 
 impl NetKind {
@@ -30,13 +36,24 @@ impl NetKind {
             NetKind::Shared => "partagé (NAT)",
             NetKind::Internal => "interne",
             NetKind::Isolated => "isolé",
+            NetKind::Bridge => "pont",
+            NetKind::HostOnly => "hôte seul",
         }
+    }
+    /// Réseau relié à une interface réelle du Mac par l'assistant privilégié : pas de passerelle
+    /// ni de DHCP ni de DNS côté Ferrovisor.
+    pub fn is_passive(self) -> bool {
+        matches!(self, NetKind::Bridge | NetKind::HostOnly)
     }
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "shared" | "partage" | "partagé" | "nat" => Some(NetKind::Shared),
             "internal" | "interne" => Some(NetKind::Internal),
             "isolated" | "isole" | "isolé" => Some(NetKind::Isolated),
+            "bridge" | "pont" => Some(NetKind::Bridge),
+            "host-only" | "hostonly" | "host_only" | "hote-seul" | "hôte-seul" | "hote_seul" => {
+                Some(NetKind::HostOnly)
+            }
             _ => None,
         }
     }
@@ -46,7 +63,8 @@ impl NetKind {
 pub struct NetworkDef {
     pub name: String,
     pub kind: NetKind,
-    /// Sous-réseau `a.b.c.0/24` (seul /24 pris en charge).
+    /// Sous-réseau `a.b.c.0/24` (seul /24 pris en charge). Pont : vide (le réseau réel décide).
+    /// Hôte seul : vide = choisi par vmnet.
     pub subnet: String,
     pub dhcp: bool,
     /// Réservations DHCP : MAC (`aa:bb:..`) -> adresse.
@@ -55,6 +73,12 @@ pub struct NetworkDef {
     /// Redirections de ports du Mac vers des VM du réseau (étape 15b).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub forwards: Vec<PortForward>,
+    /// Pont : interface physique du Mac (`en7`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
+    /// Pont : si vmnet échoue, essayer BPF (Ethernet filaire seulement ; voir `docs/phase-15e.md`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bpf_fallback: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -198,7 +222,21 @@ impl NetworkDef {
             dhcp,
             reservations: BTreeMap::new(),
             forwards: Vec::new(),
+            interface: None,
+            bpf_fallback: false,
         }
+    }
+
+    /// Pont sur une interface physique du Mac.
+    pub fn bridge(name: &str, interface: &str) -> Self {
+        let mut d = Self::new(name, NetKind::Bridge, "", false);
+        d.interface = Some(interface.to_string());
+        d
+    }
+
+    /// Hôte seul ; `subnet` vide : vmnet choisit.
+    pub fn host_only(name: &str, subnet: &str) -> Self {
+        Self::new(name, NetKind::HostOnly, subnet, true)
     }
 
     pub fn addressing(&self) -> Result<Addressing, String> {
@@ -218,7 +256,66 @@ impl NetworkDef {
         })
     }
 
+    fn validate_passive(&self) -> Result<(), String> {
+        validate_net_name(&self.name)?;
+        if !self.reservations.is_empty() {
+            return Err(
+                "les réservations DHCP ne servent que sur les réseaux Partagé, Interne et Isolé \
+                 (ici, c'est le réseau réel ou vmnet qui attribue les adresses)"
+                    .into(),
+            );
+        }
+        if !self.forwards.is_empty() {
+            return Err(
+                "les redirections de ports ne servent que sur les réseaux Partagé et Interne"
+                    .into(),
+            );
+        }
+        match self.kind {
+            NetKind::Bridge => {
+                let i = self.interface.as_deref().unwrap_or("");
+                if !fv_net_proto::policy::valid_interface_name(i) {
+                    return Err(format!(
+                        "pont : interface physique attendue (en0, en7…), reçu « {i} »"
+                    ));
+                }
+                if !self.subnet.is_empty() {
+                    return Err("pont : pas de sous-réseau (c'est le réseau réel)".into());
+                }
+                if self.dhcp {
+                    return Err("pont : le DHCP est celui du réseau réel".into());
+                }
+            }
+            _ => {
+                if self.interface.is_some() || self.bpf_fallback {
+                    return Err("hôte seul : pas d'interface physique".into());
+                }
+                if !self.subnet.is_empty()
+                    && fv_net_proto::policy::parse_subnet24(&self.subnet).is_none()
+                {
+                    return Err(format!(
+                        "sous-réseau invalide : {} (attendu a.b.c.0/24)",
+                        self.subnet
+                    ));
+                }
+            }
+        }
+        if self.kind == NetKind::HostOnly && !self.subnet.is_empty() {
+            self.addressing()?;
+        }
+        if self.kind == NetKind::Bridge && self.bpf_fallback && self.interface.is_none() {
+            return Err("repli BPF : interface requise".into());
+        }
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<(), String> {
+        if self.kind.is_passive() {
+            return self.validate_passive();
+        }
+        if self.interface.is_some() || self.bpf_fallback {
+            return Err("l'interface physique ne sert qu'aux réseaux en pont".into());
+        }
         validate_net_name(&self.name)?;
         let a = self.addressing()?;
         for (m, ip) in &self.reservations {
@@ -355,11 +452,27 @@ impl NetworkStore {
         if self.get(&def.name).is_some() {
             return Err(format!("le réseau « {} » existe déjà", def.name));
         }
-        if let Some(o) = self.networks.iter().find(|n| n.subnet == def.subnet) {
+        if let Some(o) = self
+            .networks
+            .iter()
+            .find(|n| !def.subnet.is_empty() && n.subnet == def.subnet)
+        {
             return Err(format!(
                 "le sous-réseau {} est déjà utilisé par « {} »",
                 def.subnet, o.name
             ));
+        }
+        if let Some(i) = def.interface.as_deref() {
+            if let Some(o) = self
+                .networks
+                .iter()
+                .find(|n| n.interface.as_deref() == Some(i))
+            {
+                return Err(format!(
+                    "l'interface {i} est déjà utilisée par le pont « {} »",
+                    o.name
+                ));
+            }
         }
         self.networks.push(def);
         Ok(())
@@ -506,6 +619,74 @@ mod tests {
             .is_err());
         assert!(s.delete("partage").is_err());
         assert!(s.delete("zzz").is_err());
+    }
+
+    #[test]
+    fn ponts_et_hote_seul() {
+        let mut s = NetworkStore::default();
+        s.create(NetworkDef::bridge("usb", "en7")).unwrap();
+        // même interface deux fois : refusé
+        assert!(s
+            .create(NetworkDef::bridge("autre", "en7"))
+            .unwrap_err()
+            .contains("déjà utilisée"));
+        // interfaces qui ne sont pas physiques : refusées
+        for bad in ["lo0", "utun3", "bridge100", "en", "en1234", "en7; id", ""] {
+            assert!(NetworkDef::bridge("x", bad).validate().is_err(), "{bad:?}");
+        }
+        // hôte seul : sous-réseau facultatif, /24 seulement ; deux fois « vide » est permis
+        s.create(NetworkDef::host_only("h1", "")).unwrap();
+        s.create(NetworkDef::host_only("h2", "")).unwrap();
+        s.create(NetworkDef::host_only("h3", "10.77.0.0/24"))
+            .unwrap();
+        assert!(s
+            .create(NetworkDef::host_only("h4", "10.77.0.0/24"))
+            .is_err());
+        assert!(NetworkDef::host_only("h5", "10.77.0.0/16")
+            .validate()
+            .is_err());
+        assert!(NetworkDef::host_only("h5", "pas-un-reseau")
+            .validate()
+            .is_err());
+        // un pont n'a ni sous-réseau, ni DHCP, ni réservation, ni redirection
+        let mut b = NetworkDef::bridge("b", "en0");
+        b.subnet = "10.0.0.0/24".into();
+        assert!(b.validate().is_err());
+        let mut b = NetworkDef::bridge("b", "en0");
+        b.dhcp = true;
+        assert!(b.validate().is_err());
+        assert!(s
+            .reserve("usb", &[0x52, 0x54, 0, 0, 0, 1], Ipv4Addr::new(10, 0, 0, 9))
+            .is_err());
+        let f = PortForward::new(FwdProto::Tcp, 8080, "10.0.0.9", 80);
+        assert!(s.add_forward("usb", f).is_err());
+        // interface physique sur un réseau qui n'est pas un pont : refusé
+        let mut d = NetworkDef::new("x", NetKind::Internal, "10.0.9.0/24", true);
+        d.interface = Some("en7".into());
+        assert!(d.validate().is_err());
+        // persistance
+        s.save(&std::env::temp_dir().join(format!("fvdef{}", std::process::id())))
+            .unwrap();
+        let t = serde_json::to_string(&s).unwrap();
+        let back: NetworkStore = serde_json::from_str(&t).unwrap();
+        assert_eq!(s, back);
+        let _ = std::fs::remove_dir_all(
+            std::env::temp_dir().join(format!("fvdef{}", std::process::id())),
+        );
+        assert_eq!(NetKind::parse("pont"), Some(NetKind::Bridge));
+        assert_eq!(NetKind::parse("host-only"), Some(NetKind::HostOnly));
+        assert!(NetKind::Bridge.is_passive() && !NetKind::Shared.is_passive());
+    }
+
+    #[test]
+    fn anciennes_definitions_sans_champs_de_pont() {
+        // un networks.json d'avant l'étape 15e se relit tel quel
+        let old = r#"{"networks":[{"name":"partage","kind":"shared","subnet":"10.0.2.0/24","dhcp":true}]}"#;
+        let s: NetworkStore = serde_json::from_str(old).unwrap();
+        assert_eq!(s.networks[0].interface, None);
+        assert!(!s.networks[0].bpf_fallback);
+        // et ces champs ne sont pas écrits quand ils ne servent pas
+        assert!(!serde_json::to_string(&s).unwrap().contains("interface"));
     }
 
     #[test]

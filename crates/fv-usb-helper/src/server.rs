@@ -2,9 +2,7 @@
 //! registre des captures. L'accès aux appareils est derrière [`DeviceBackend`] (libusb/usbredir
 //! en production, un faux appareil dans les tests).
 
-use std::ffi::CString;
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fv_usb_proto::policy::{self, DeviceInfo};
-use fv_usb_proto::wire::{exe_name_of, exe_path_of, peer_ids, peer_pid, recv_line, send_line};
+use fv_usb_proto::wire::{recv_line, send_line};
 use fv_usb_proto::{
     bound_report, truncate_utf8, valid_ports, valid_vm_name, HelperDevice, HelperSession, Request,
     Response, HELPER_VERSION, MAX_ERROR_BYTES, MAX_SESSIONS, PROTOCOL_VERSION,
@@ -76,10 +74,6 @@ pub struct Server {
     next_id: u64,
 }
 
-fn io_err(what: &str, e: std::io::Error) -> String {
-    format!("{what} : {e}")
-}
-
 impl Server {
     /// Crée le dossier et le socket. Le dossier appartient à l'utilisateur courant du démon (root),
     /// en 0755 ; le socket en 0600 appartient à l'utilisateur autorisé.
@@ -88,49 +82,11 @@ impl Server {
         backend: Arc<dyn DeviceBackend>,
         log: Arc<Logger>,
     ) -> Result<Self, String> {
-        // SAFETY: geteuid sans effet de bord.
-        let me = unsafe { libc::geteuid() };
-        match std::fs::symlink_metadata(&cfg.socket_dir) {
-            Ok(m) => {
-                if !m.is_dir() || m.file_type().is_symlink() || m.uid() != me {
-                    return Err(format!(
-                        "{} existe mais n'est pas un dossier de l'assistant",
-                        cfg.socket_dir.display()
-                    ));
-                }
-            }
-            Err(_) => std::fs::create_dir(&cfg.socket_dir)
-                .map_err(|e| io_err("création du dossier", e))?,
-        }
-        // Pendant la création du socket, le dossier est fermé à tous (0700) : aucun instant où
-        // un autre utilisateur pourrait atteindre un socket aux droits pas encore posés.
-        std::fs::set_permissions(&cfg.socket_dir, std::fs::Permissions::from_mode(0o700))
-            .map_err(|e| io_err("droits du dossier", e))?;
-        let path = cfg.socket_dir.join(&cfg.socket_name);
-        // Un ancien socket (arrêt brutal) est retiré ; tout autre objet est refusé.
-        if let Ok(m) = std::fs::symlink_metadata(&path) {
-            if !m.file_type().is_socket() {
-                return Err(format!("{} existe et n'est pas un socket", path.display()));
-            }
-            std::fs::remove_file(&path).map_err(|e| io_err("ancien socket", e))?;
-        }
-        let listener = UnixListener::bind(&path).map_err(|e| io_err("socket", e))?;
-        let cpath = CString::new(path.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
-        // SAFETY: chemin C valide ; gid inchangé (-1). Rien à faire si le démon est déjà cet utilisateur
-        // (essais sans root).
-        if cfg.allowed_uid != me
-            && unsafe { libc::chown(cpath.as_ptr(), cfg.allowed_uid, u32::MAX) } != 0
-        {
-            return Err(io_err("chown du socket", std::io::Error::last_os_error()));
-        }
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| io_err("droits du socket", e))?;
-        // Dossier ouvert en lecture/traversée seulement : root seul peut y créer ou remplacer.
-        std::fs::set_permissions(&cfg.socket_dir, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| io_err("droits du dossier", e))?;
-        listener
-            .set_nonblocking(true)
-            .map_err(|e| io_err("socket non bloquant", e))?;
+        let listener = fv_helper_common::sock::bind_private_socket(
+            &cfg.socket_dir,
+            &cfg.socket_name,
+            cfg.allowed_uid,
+        )?;
         Ok(Self {
             cfg,
             backend,
@@ -201,21 +157,8 @@ impl Server {
     }
 
     fn authorize(&self, s: &UnixStream) -> Result<String, String> {
-        let fd = s.as_raw_fd();
-        let (uid, _gid) = peer_ids(fd).map_err(|e| format!("identité du pair : {e}"))?;
-        let pid = peer_pid(fd).map_err(|e| format!("pid du pair : {e}"))?;
-        let path = exe_path_of(pid).unwrap_or_default();
-        let name = exe_name_of(pid);
         let names: Vec<&str> = self.cfg.allowed_names.iter().map(String::as_str).collect();
-        if names.is_empty() {
-            if uid != self.cfg.allowed_uid {
-                return Err(format!("uid {uid} non autorisé (pid {pid})"));
-            }
-        } else {
-            policy::caller_allowed(uid, self.cfg.allowed_uid, name.as_deref(), &names)
-                .map_err(|e| format!("{e} (pid {pid}, {path:?})"))?;
-        }
-        Ok(format!("uid {uid} pid {pid} {path:?}"))
+        fv_helper_common::sock::authorize(s, self.cfg.allowed_uid, &names).map(|c| c.describe())
     }
 
     /// Traite une connexion : une requête, une réponse.
@@ -472,11 +415,7 @@ impl Server {
 }
 
 fn is_socket(fd: &OwnedFd) -> bool {
-    // SAFETY: fstat sur un descripteur valide avec un tampon local.
-    unsafe {
-        let mut st: libc::stat = std::mem::zeroed();
-        libc::fstat(fd.as_raw_fd(), &mut st) == 0 && (st.st_mode & libc::S_IFMT) == libc::S_IFSOCK
-    }
+    fv_helper_common::sock::is_socket(fd.as_raw_fd())
 }
 
 fn resp_json(r: &Response) -> String {
@@ -587,7 +526,9 @@ mod tests {
     use super::*;
     use fv_usb_proto::client::{ClientError, HelperClient};
     use fv_usb_proto::policy::IfaceInfo;
+    use fv_usb_proto::wire::exe_name_of;
     use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
     use std::sync::Mutex;
 
     fn dev(vid: u16, pid: u16, bus: u8, ports: &[u8]) -> DeviceEntry {

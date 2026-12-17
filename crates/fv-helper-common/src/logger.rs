@@ -1,4 +1,4 @@
-//! Journal du démon : un seul fichier (`usb-helper.log`), ouvert sans suivre de lien, rotation à
+//! Journal d'un démon assistant : un seul fichier (`usb-helper.log`, `net-helper.log`), ouvert sans suivre de lien, rotation à
 //! 1 Mio (un seul `.1`), en 0644 (lisible par l'utilisateur autorisé). Rien d'autre n'est écrit
 //! sur le disque.
 

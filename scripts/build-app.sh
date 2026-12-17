@@ -13,7 +13,7 @@ echo "==> Agent invité Windows"
 "$ROOT/scripts/build-guest.sh"
 
 echo "==> Compilation du cœur Rust"
-cargo build --release -p fv-ffi -p uniffi-bindgen -p fv-agent-relay -p fv-net
+cargo build --release -p fv-ffi -p uniffi-bindgen -p fv-agent-relay -p fv-net -p fv-net-helper
 
 echo "==> Génération des bindings Swift"
 target/release/uniffi-bindgen generate \
@@ -65,6 +65,16 @@ if [ -x target/release/fv-usb-helper ] && nm target/release/fv-usb-helper 2>/dev
   cp scripts/install-usb-helper.sh scripts/uninstall-usb-helper.sh "$APP/Contents/Resources/usb-helper/"
 else
   echo "avertissement : assistant USB non construit (scripts/build-usb-helper.sh), l'app ne pourra pas l'installer" >&2
+fi
+# Assistant réseau privilégié (étape 15e) : binaire (signé ad hoc) et scripts d'installation,
+# embarqués pour le bouton « Installer l'assistant réseau… » (demande de mot de passe de macOS).
+if [ -x target/release/fv-net-helper ] && nm target/release/fv-net-helper 2>/dev/null | grep -q fvv_open; then
+  mkdir -p "$APP/Contents/Resources/net-helper"
+  cp target/release/fv-net-helper "$APP/Contents/Resources/net-helper/fv-net-helper"
+  cp scripts/install-net-helper.sh scripts/uninstall-net-helper.sh "$APP/Contents/Resources/net-helper/"
+  codesign --force -s - "$APP/Contents/Resources/net-helper/fv-net-helper"
+else
+  echo "avertissement : assistant réseau non construit (scripts/build-net-helper.sh), l'app ne pourra pas l'installer" >&2
 fi
 cp app/Resources/Info.plist "$APP/Contents/Info.plist"
 

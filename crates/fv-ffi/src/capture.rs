@@ -90,6 +90,7 @@ fn dir_key(d: CaptureDir) -> &'static str {
         CaptureDir::FromVm => "out",
         CaptureDir::ToVm => "in",
         CaptureDir::FromGateway => "gateway",
+        CaptureDir::FromUplink => "network",
     }
 }
 

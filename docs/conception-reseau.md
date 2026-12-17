@@ -38,9 +38,9 @@ fvctl / app  ── socket de contrôle (JSON) ──┘                       c
 | Partagé (NAT) | Internet par le Mac, DHCP, DNS ; défaut 10.0.2.0/24 (garde 10.0.2.4 pour Samba) | non |
 | Interne | VM entre elles + accès du Mac par redirections de ports | non |
 | Isolé | VM entre elles seulement, DHCP optionnel | non |
-| Hôte seul | vraie interface sur le Mac (vmnet host) | assistant |
-| Pont | VM sur le réseau local (Wi-Fi ou Ethernet) | assistant |
-| Ethernet USB | carte USB du Mac dédiée à une ou plusieurs VM (pont sur cette interface) | assistant |
+| Hôte seul | vraie interface sur le Mac (vmnet host), DHCP de vmnet | assistant |
+| Pont | VM sur le réseau local (Wi-Fi à confirmer, Ethernet) ; ni DHCP ni NAT de Ferrovisor | assistant |
+| Ethernet USB | un Pont sur un adaptateur USB, repéré comme « dédié » dans l'app et `fvctl net-helper interfaces` | assistant |
 
 ## 4. Fonctions
 
@@ -59,9 +59,10 @@ fvctl / app  ── socket de contrôle (JSON) ──┘                       c
   - Tailscale : sortie par un nœud de sortie (via l'interface utun) et `tailscale serve` vers un port de la VM.
 - **Éditeur de topologie** : canevas SwiftUI (Mac, Internet, réseaux, VM, ponts, tunnels), glisser une carte sur un
   réseau, états et débits en direct.
-- **Assistant privilégié `fv-net-helper`** : même modèle que l'ancien assistant USB (launchd root, installé et
-  désinstallable par l'utilisateur avec sudo, appelant vérifié, bac à sable). vmnet en mode pont ou hôte ; repli BPF
-  pour l'Ethernet filaire si vmnet en root échoue.
+- **Assistant privilégié `fv-net-helper`** (étape 15e, `docs/phase-15e.md`) : même modèle que l'assistant USB (launchd root,
+  installé et désinstallable par l'utilisateur avec sudo ou la demande de mot de passe de macOS, appelant vérifié,
+  bac à sable, briques communes dans `fv-helper-common`). vmnet en mode pont ou hôte, trames relayées sur un socket
+  `SOCK_DGRAM` donné à `fv-netd` ; repli BPF (option) pour l'Ethernet filaire seulement.
 
 ## 5. Étapes
 
@@ -71,7 +72,7 @@ fvctl / app  ── socket de contrôle (JSON) ──┘                       c
 | 15b (fait, voir `phase-15b.md`) | Redirections de ports, pare-feu par carte, coupure en un clic, statistiques en direct | moyenne |
 | 15c (fait, voir `phase-15c.md`) | Capture et analyseur intégré : tampon borné et pcapng continu par `fv-netd`, langage de filtre, analyseur Rust (DNS, DHCP, TLS/SNI, HTTP, SMB2, QUIC…), trafic bloqué marqué, suivi de flux TCP, `fvctl capture`, fenêtre « Capture » | moyenne à grande |
 | 15d (fait, voir `phase-15d.md`) | Liens dégradés par carte (latence, gigue, perte, débit, duplication, réordonnancement ; profils 3G, 4G, Wi-Fi médiocre, Satellite…), sortie imposée par interface (Wi-Fi, VPN, Tailscale) ou proxy SOCKS5 / HTTP CONNECT avec coupure de sécurité, mots de passe au Trousseau, DNS suivant la même sortie | moyenne |
-| 15e | Assistant privilégié : test vmnet en root (lancé par l'utilisateur), pont, Ethernet USB, hôte seul | moyenne, risque macOS |
+| 15e (code fait, installation et essais réels à faire, voir `phase-15e.md`) | Assistant privilégié `fv-net-helper` (vmnet, repli BPF), réseaux Pont (dont Ethernet USB dédié) et Hôte seul, `fvctl net-helper`, installation depuis l'app ; faisabilité prouvée par la sonde du 2026-12-17 (vmnet en root sans entitlement ; pont Wi-Fi non concluant) | moyenne, risque macOS |
 | 15f | Tunnels Cloudflare et Tailscale | petite à moyenne |
 | 15g | Éditeur de topologie, finitions, guide utilisateur | moyenne |
 
@@ -79,6 +80,6 @@ Chaque étape : tests unitaires de `fv-net`, essais réels sur VM jetables (jama
 
 ## 6. Risques
 
-- vmnet en root peut être refusé par macOS 27 : repli BPF (Ethernet filaire seulement ; le pont Wi-Fi resterait impossible).
+- vmnet en root : **fonctionne** sans entitlement (sonde du 2026-12-17) ; repli BPF conservé en option (Ethernet filaire seulement). Le pont Wi-Fi reste à confirmer.
 - Débit par un démon intermédiaire : viser ≥ 1 Gbit/s, mesuré dès 15a.
 - Exposition publique (ports 0.0.0.0, tunnels) : désactivée par défaut, avertissements explicites.
