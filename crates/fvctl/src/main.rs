@@ -166,11 +166,17 @@ enum Command {
     /// Pare-feu d'une carte réseau (VM arrêtée ou en marche, appliqué à chaud)
     Firewall {
         vm: String,
-        /// Numéro de la carte (défaut 0)
-        #[arg(long, default_value_t = 0)]
+        /// Numéro de la carte, à partir de 1 comme dans l'app (défaut 1 ; 0 est accepté comme
+        /// synonyme de 1 pour les scripts écrits avant la numérotation à partir de 1)
+        #[arg(long, default_value_t = 1)]
         nic: usize,
         #[command(subcommand)]
         command: FirewallCommand,
+    },
+    /// Capture de trafic façon Wireshark (fv-netd) : `capture start|list|stop|remove|show|export|live`
+    Capture {
+        #[command(subcommand)]
+        command: CaptureCommand,
     },
     /// Cartes réseau d'une VM arrêtée : `fvctl vm-nic <vm> list|add <réseau>|remove <n>|set <n> <réseau>`
     VmNic {
@@ -278,8 +284,16 @@ enum NetworkCommand {
     Delete { name: String },
     /// Détail d'un réseau : adressage, réservations, baux, cartes connectées
     Show { network: String },
-    /// Baux DHCP d'un réseau
-    Leases { network: String },
+    /// Baux DHCP d'un réseau (ceux des cartes qui existent ; voir --all)
+    Leases {
+        network: String,
+        /// Inclut les baux orphelins (VM supprimée, carte retirée ou déplacée)
+        #[arg(long)]
+        all: bool,
+        /// Libère les baux orphelins
+        #[arg(long)]
+        purge: bool,
+    },
     /// Réserve une adresse pour une carte (adresse MAC) : `network reserve partage 52:54:00:… 10.0.2.50`
     Reserve {
         network: String,
@@ -303,13 +317,15 @@ enum NetworkCommand {
     /// Coupure réseau : débranche le câble de la carte (Windows voit « câble débranché »), à chaud
     Cut {
         vm: String,
-        #[arg(long, default_value_t = 0)]
+        /// Numéro de la carte, à partir de 1 (défaut 1 ; 0 accepté comme synonyme de 1)
+        #[arg(long, default_value_t = 1)]
         nic: usize,
     },
     /// Rebranche le câble de la carte
     Reconnect {
         vm: String,
-        #[arg(long, default_value_t = 0)]
+        /// Numéro de la carte, à partir de 1 (défaut 1 ; 0 accepté comme synonyme de 1)
+        #[arg(long, default_value_t = 1)]
         nic: usize,
     },
     /// Statistiques en direct d'une VM ou d'un réseau : débits, compteurs, pertes, flux
@@ -402,14 +418,106 @@ enum FirewallCommand {
 }
 
 #[derive(Subcommand)]
+enum CaptureCommand {
+    /// Démarre une capture sur une VM (ou une de ses cartes) ou sur un réseau entier. Le tampon
+    /// (en mémoire, circulaire) se lit avec `capture show` ; `--file` écrit en plus un pcapng en continu.
+    /// Filtre : host, net, port, tcp, udp, icmp, arp, dns, dhcp, src/dst, and/or/not, parenthèses
+    /// (docs/phase-15c.md).
+    Start {
+        /// Nom de VM ou de réseau (`vm:nom` / `net:nom` en cas d'ambiguïté)
+        target: String,
+        /// Carte de la VM, à partir de 1 (défaut : toutes les cartes)
+        #[arg(long)]
+        nic: Option<usize>,
+        /// Filtre à la capture, ex. `port 53` ou `host 10.0.2.15 and tcp`
+        #[arg(long)]
+        filter: Option<String>,
+        /// Fichier pcapng écrit en continu (lisible par Wireshark et tcpdump)
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// Remplace le fichier s'il existe
+        #[arg(long)]
+        overwrite: bool,
+        /// Octets conservés par paquet
+        #[arg(long, default_value_t = 262_144)]
+        snaplen: u32,
+        /// Taille du tampon circulaire en mémoire, en Mio
+        #[arg(long, default_value_t = 32)]
+        buffer_mb: u64,
+    },
+    /// Captures connues du démon (en cours, ou arrêtées dont le tampon est encore lisible)
+    List,
+    /// Arrête une capture (son tampon reste lisible ; `--remove` le libère)
+    Stop {
+        id: u32,
+        #[arg(long)]
+        remove: bool,
+    },
+    /// Libère une capture et son tampon
+    Remove { id: u32 },
+    /// Liste les paquets d'une capture, ou détaille l'un d'eux (`--packet`), ou suit son flux TCP (`--follow`)
+    Show {
+        id: u32,
+        /// Nombre de lignes (les dernières par défaut ; avec --from : les premières à partir de là)
+        #[arg(long, default_value_t = 50)]
+        count: usize,
+        /// Premier numéro de paquet à lister
+        #[arg(long)]
+        from: Option<u64>,
+        /// Filtre d'affichage (même langage que le filtre de capture)
+        #[arg(long)]
+        filter: Option<String>,
+        /// Détails du paquet n (arbre de protocoles et vidage hexadécimal)
+        #[arg(long)]
+        packet: Option<u64>,
+        /// Suit le flux TCP du paquet n (deux sens reconstitués)
+        #[arg(long)]
+        follow: Option<u64>,
+        /// Avec --follow : affichage hexadécimal au lieu du texte
+        #[arg(long)]
+        hex: bool,
+    },
+    /// Écrit le tampon d'une capture dans un fichier pcapng
+    Export {
+        id: u32,
+        file: PathBuf,
+        /// Filtre d'affichage : n'exporte que les paquets retenus
+        #[arg(long)]
+        filter: Option<String>,
+        #[arg(long)]
+        overwrite: bool,
+    },
+    /// Affichage en direct façon tcpdump (Ctrl-C pour quitter) ; la capture est supprimée à la fin
+    Live {
+        target: String,
+        #[arg(long)]
+        nic: Option<usize>,
+        /// Filtre à la capture
+        #[arg(long)]
+        filter: Option<String>,
+        #[arg(long, default_value_t = 262_144)]
+        snaplen: u32,
+        /// Écrit aussi un pcapng
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// S'arrête après n paquets affichés
+        #[arg(long)]
+        count: Option<usize>,
+        /// S'arrête après n secondes
+        #[arg(long)]
+        seconds: Option<u64>,
+    },
+}
+
+#[derive(Subcommand)]
 enum NicCommand {
     /// Liste les cartes (réseau, adresse MAC, adresse IP si la VM tourne)
     List,
     /// Ajoute une carte sur un réseau
     Add { network: String },
-    /// Retire la carte n
+    /// Retire la carte n (numérotées à partir de 1, comme dans l'app)
     Remove { n: usize },
-    /// Branche la carte n sur un autre réseau
+    /// Branche la carte n (à partir de 1) sur un autre réseau
     Set { n: usize, network: String },
 }
 
@@ -921,14 +1029,30 @@ fn nics_json(nics: &[fv_core::network::NicInfo]) -> serde_json::Value {
     json!(nics
         .iter()
         .map(|n| json!({
-            "index": n.index, "network": n.network, "mac": n.mac, "ip": n.ip.map(|i| i.to_string()),
+            "index": n.index, "number": n.index + 1, "network": n.network, "mac": n.mac, "ip": n.ip.map(|i| i.to_string()),
             "link": if n.link_down { "down" } else { "up" },
             "firewall": n.firewall_template, "firewall_rules": n.firewall_rules,
         }))
         .collect::<Vec<_>>())
 }
 
-fn print_nics(nics: &[fv_core::network::NicInfo]) {
+/// Numéro de carte saisi (à partir de 1) -> index interne (à partir de 0). Choix : l'app affiche
+/// « Carte 1 » pour la première carte, fvctl faisait « Carte 0 » ; on uniformise sur 1. Un 0 saisi
+/// (anciens scripts, `--nic 0` était le défaut) reste accepté et désigne la première carte.
+fn nic_index(n: usize) -> usize {
+    n.saturating_sub(1)
+}
+
+/// IP d'une carte : l'adresse, « en attente d'adresse… » si la VM tourne sans bail encore, sinon « - ».
+fn ip_text(n: &fv_core::network::NicInfo, running: bool) -> String {
+    match (n.ip, running) {
+        (Some(i), _) => i.to_string(),
+        (None, true) => "en attente d'adresse…".to_string(),
+        (None, false) => "-".to_string(),
+    }
+}
+
+fn print_nics(nics: &[fv_core::network::NicInfo], running: bool) {
     if nics.is_empty() {
         println!("Réseau : mode « user » historique (NAT du moteur, 10.0.2.15)");
         return;
@@ -936,10 +1060,10 @@ fn print_nics(nics: &[fv_core::network::NicInfo]) {
     for n in nics {
         println!(
             "Carte {} : réseau {}, MAC {}, IP {}, câble {}, pare-feu : {}",
-            n.index,
+            n.index + 1,
             n.network,
             n.mac,
-            n.ip.map_or_else(|| "-".to_string(), |i| i.to_string()),
+            ip_text(n, running),
             if n.link_down {
                 "DÉBRANCHÉ"
             } else {
@@ -976,7 +1100,14 @@ fn print_leases(s: &fv_core::network::ShowInfo) {
                 .map(|h| format!("{h}.ferrovisor"))
                 .unwrap_or_default(),
             l.vm.as_deref().unwrap_or("-"),
-            fmt_expiry(l.expires, l.active)
+            if l.orphan {
+                format!(
+                    "{} (orphelin : la carte n'existe plus)",
+                    fmt_expiry(l.expires, l.active)
+                )
+            } else {
+                fmt_expiry(l.expires, l.active)
+            }
         );
     }
 }
@@ -1097,7 +1228,7 @@ fn print_card_stats(c: &fv_core::network::CardStats) {
     println!(
         "VM {} carte {} ({}) réseau {}  IP {}  câble {}",
         c.vm,
-        c.nic,
+        c.nic + 1,
         c.mac,
         c.network,
         c.ip.map_or_else(|| "-".into(), |i| i.to_string()),
@@ -1139,6 +1270,325 @@ fn print_card_stats(c: &fv_core::network::CardStats) {
             fw_label(c.firewall.template.as_deref(), c.firewall.rules.len())
         );
     }
+}
+
+static STOP_LIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+extern "C" fn on_sigint(_: libc::c_int) {
+    STOP_LIVE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn dir_text(d: fv_core::capture::CaptureDir) -> &'static str {
+    match d {
+        fv_core::capture::CaptureDir::FromVm => "VM→",
+        fv_core::capture::CaptureDir::ToVm => "→VM",
+        fv_core::capture::CaptureDir::FromGateway => "GW→",
+    }
+}
+
+/// Une ligne de paquet : `   12  12:34:56.123456  VM→  app3d carte 1  10.0.2.15:5000 → 10.0.2.3:53  DNS  70  Requête…`.
+fn packet_line(r: &fv_core::capture::PacketRow, with_iface: bool) -> String {
+    let mark = match r.verdict {
+        fv_core::capture::CaptureVerdict::Pass => String::new(),
+        v => format!("  [{}]", v.label().to_uppercase()),
+    };
+    format!(
+        "{:>6}  {}  {:<3} {}{} → {}  {:<6} {:>5}  {}{}",
+        r.seq,
+        fv_core::capture::clock_text(r.ts_ns),
+        dir_text(r.dir),
+        if with_iface {
+            format!("{}  ", r.iface)
+        } else {
+            String::new()
+        },
+        r.src,
+        r.dst,
+        r.proto,
+        r.len,
+        r.info,
+        mark
+    )
+}
+
+fn print_tree(nodes: &[fv_core::capture::TreeNode], depth: usize) {
+    for n in nodes {
+        println!("{}{}", "  ".repeat(depth), n.label);
+        print_tree(&n.children, depth + 1);
+    }
+}
+
+fn capture_line(c: &fv_core::capture::CaptureInfo) -> String {
+    format!(
+        "Capture {} : {} — {} — filtre : {} — {} vus, {} retenus ({} bloqués), tampon {} paquets / {} (écartés {}){}{}",
+        c.id,
+        c.target_text,
+        if c.running { "en cours" } else { "arrêtée" },
+        if c.filter.is_empty() { "aucun" } else { &c.filter },
+        c.seen,
+        c.matched,
+        c.blocked,
+        c.stored,
+        fmt_bytes(c.stored_bytes),
+        c.overwritten,
+        c.file
+            .as_ref()
+            .map(|f| format!(", fichier {f} ({} paquets)", c.file_packets))
+            .unwrap_or_default(),
+        c.file_error.as_ref().map(|e| format!(" [ERREUR fichier : {e}]")).unwrap_or_default()
+    )
+}
+
+fn run_capture(
+    manager: &Manager,
+    command: CaptureCommand,
+    json_out: bool,
+) -> Result<ExitCode, CoreError> {
+    use fv_core::capture::{CaptureSpec, Filter};
+    let net_err = |s: String| CoreError::Network(s);
+    let filter_of = |f: &Option<String>| -> Result<Filter, CoreError> {
+        let t = f.as_deref().unwrap_or("");
+        Filter::parse(t).map_err(|e| net_err(e.explain(t)))
+    };
+    let spec_of = |target: &str,
+                   nic: Option<usize>,
+                   filter: Option<String>,
+                   file: Option<PathBuf>,
+                   overwrite: bool,
+                   snaplen: u32,
+                   buffer_mb: u64|
+     -> Result<CaptureSpec, CoreError> {
+        filter_of(&filter)?;
+        let mut s =
+            CaptureSpec::new(manager.capture_target(target, nic.map(|n| nic_index(n) as u32))?);
+        s.filter = filter.unwrap_or_default();
+        s.file = file.map(|f| f.to_string_lossy().into_owned());
+        s.overwrite = overwrite;
+        s.snaplen = snaplen;
+        s.buffer_bytes = buffer_mb.saturating_mul(1 << 20);
+        Ok(s)
+    };
+    match command {
+        CaptureCommand::Start {
+            target,
+            nic,
+            filter,
+            file,
+            overwrite,
+            snaplen,
+            buffer_mb,
+        } => {
+            let spec = spec_of(&target, nic, filter, file, overwrite, snaplen, buffer_mb)?;
+            let c = manager.capture_start(spec)?;
+            if json_out {
+                print_json(&serde_json::to_value(&c).unwrap_or_default());
+            } else {
+                println!("{}", capture_line(&c));
+                println!(
+                    "Lire : fvctl capture show {0} (--packet N, --follow N) ; arrêter : fvctl capture stop {0}",
+                    c.id
+                );
+            }
+        }
+        CaptureCommand::List => {
+            let l = manager.capture_list()?;
+            if json_out {
+                print_json(&serde_json::to_value(&l).unwrap_or_default());
+            } else if l.is_empty() {
+                println!("Aucune capture.");
+            }
+            if !json_out {
+                for c in &l {
+                    println!("{}", capture_line(c));
+                }
+            }
+        }
+        CaptureCommand::Stop { id, remove } => {
+            let c = manager.capture_stop(id)?;
+            if remove {
+                manager.capture_remove(id)?;
+            }
+            if json_out {
+                print_json(&serde_json::to_value(&c).unwrap_or_default());
+            } else {
+                println!("{}", capture_line(&c));
+                println!(
+                    "{}",
+                    if remove {
+                        "Capture arrêtée et libérée."
+                    } else {
+                        "Capture arrêtée ; le tampon reste lisible (fvctl capture show/export), `fvctl capture remove` le libère."
+                    }
+                );
+            }
+        }
+        CaptureCommand::Remove { id } => {
+            manager.capture_remove(id)?;
+            if !json_out {
+                println!("Capture {id} libérée.");
+            }
+        }
+        CaptureCommand::Show {
+            id,
+            count,
+            from,
+            filter,
+            packet,
+            follow,
+            hex,
+        } => {
+            if let Some(seq) = follow {
+                let s = manager.capture_follow(id, seq)?;
+                if json_out {
+                    print_json(&serde_json::to_value(&s).unwrap_or_default());
+                } else {
+                    print!("{}", fv_core::capture::render_stream(&s, hex));
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
+            if let Some(seq) = packet {
+                let d = manager.capture_packet(id, seq)?;
+                if json_out {
+                    print_json(&serde_json::to_value(&d).unwrap_or_default());
+                } else {
+                    println!("{}", packet_line(&d.row, true));
+                    println!(
+                        "Longueur {} octets (conservés : {}){}",
+                        d.row.len,
+                        d.row.caplen,
+                        match d.row.verdict {
+                            fv_core::capture::CaptureVerdict::Pass => String::new(),
+                            v => format!(" — {}", v.label().to_uppercase()),
+                        }
+                    );
+                    print_tree(&d.tree, 0);
+                    println!();
+                    print!(
+                        "{}",
+                        fv_core::capture::hexdump(
+                            &fv_core::capture::hex_decode(&d.hex).unwrap_or_default()
+                        )
+                    );
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
+            let f = filter.unwrap_or_default();
+            let page = match from {
+                Some(n) => manager.capture_read(id, n, count as u32, &f)?,
+                None => {
+                    // Les dernières lignes : on lit tout (par pages), on garde la fin.
+                    let mut all = vec![];
+                    let mut after = 1;
+                    let mut last = manager.capture_read(id, 1, 1, &f)?;
+                    loop {
+                        let p = manager.capture_read(id, after, 2000, &f)?;
+                        let done = p.rows.is_empty() || p.next > p.last;
+                        after = p.next;
+                        all.extend(p.rows);
+                        if done {
+                            last.next = p.next;
+                            last.first = p.first;
+                            last.last = p.last;
+                            last.running = p.running;
+                            break;
+                        }
+                    }
+                    let skip = all.len().saturating_sub(count);
+                    last.rows = all.split_off(skip);
+                    last
+                }
+            };
+            if json_out {
+                print_json(&serde_json::to_value(&page).unwrap_or_default());
+            } else {
+                for r in &page.rows {
+                    println!("{}", packet_line(r, true));
+                }
+                println!(
+                    "({} ligne(s) ; paquets {}–{} dans le tampon ; capture {})",
+                    page.rows.len(),
+                    page.first,
+                    page.last,
+                    if page.running {
+                        "en cours"
+                    } else {
+                        "arrêtée"
+                    }
+                );
+            }
+        }
+        CaptureCommand::Export {
+            id,
+            file,
+            filter,
+            overwrite,
+        } => {
+            let f = filter.unwrap_or_default();
+            filter_of(&Some(f.clone()))?;
+            let n = manager.capture_export(id, &file, &f, overwrite)?;
+            if json_out {
+                print_json(&json!({ "packets": n, "file": file }));
+            } else {
+                println!(
+                    "{n} paquet(s) écrit(s) dans {} (pcapng).",
+                    fv_core::capture::absolute(&file)?.display()
+                );
+            }
+        }
+        CaptureCommand::Live {
+            target,
+            nic,
+            filter,
+            snaplen,
+            file,
+            count,
+            seconds,
+        } => {
+            let spec = spec_of(&target, nic, filter, file, false, snaplen, 8)?;
+            let c = manager.capture_start(spec)?;
+            // SAFETY: gestionnaire minimal (drapeau atomique).
+            unsafe {
+                libc::signal(libc::SIGINT, on_sigint as *const () as usize);
+            }
+            if !json_out {
+                eprintln!("{} — Ctrl-C pour arrêter.", c.target_text);
+            }
+            let start = std::time::Instant::now();
+            let (mut after, mut shown) = (1u64, 0usize);
+            while !STOP_LIVE.load(std::sync::atomic::Ordering::Relaxed) {
+                let p = manager.capture_read(c.id, after, 500, "")?;
+                after = p.next;
+                for r in &p.rows {
+                    if json_out {
+                        print_json(&serde_json::to_value(r).unwrap_or_default());
+                    } else {
+                        println!("{}", packet_line(r, false));
+                    }
+                    shown += 1;
+                    if count.is_some_and(|n| shown >= n) {
+                        STOP_LIVE.store(true, std::sync::atomic::Ordering::Relaxed);
+                        break;
+                    }
+                }
+                if seconds.is_some_and(|s| start.elapsed() >= Duration::from_secs(s)) {
+                    break;
+                }
+                if p.rows.is_empty() {
+                    std::thread::sleep(Duration::from_millis(80));
+                }
+            }
+            let end = manager.capture_stop(c.id);
+            let _ = manager.capture_remove(c.id);
+            if !json_out {
+                if let Ok(e) = end {
+                    eprintln!(
+                        "{shown} paquet(s) affiché(s) ; {} retenus, {} bloqués.",
+                        e.matched, e.blocked
+                    );
+                }
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn run_stats(
@@ -1354,7 +1804,10 @@ fn run_firewall(
     if json_out {
         print_json(&serde_json::to_value(&cfg).unwrap_or_default());
     } else {
-        println!("Pare-feu de « {vm} » carte {nic} (appliqué à chaud si la VM tourne) :");
+        println!(
+            "Pare-feu de « {vm} » carte {} (appliqué à chaud si la VM tourne) :",
+            nic + 1
+        );
         print_firewall(&cfg, None);
     }
     Ok(ExitCode::SUCCESS)
@@ -1465,7 +1918,7 @@ fn run_network(
                 for c in &s.cards {
                     println!(
                         "  VM {} carte {}  {}  IP {}  reçu {} trames / {} o, émis {} trames / {} o, perdues {}",
-                        c.vm, c.nic, c.mac, c.ip.map_or_else(|| "-".into(), |i| i.to_string()),
+                        c.vm, c.nic + 1, c.mac, c.ip.map_or_else(|| "-".into(), |i| i.to_string()),
                         c.rx_frames, c.rx_bytes, c.tx_frames, c.tx_bytes, c.dropped
                     );
                 }
@@ -1477,8 +1930,18 @@ fn run_network(
                 }
             }
         }
-        NetworkCommand::Leases { network } => {
-            let s = manager.network_show(&network)?;
+        NetworkCommand::Leases {
+            network,
+            all,
+            purge,
+        } => {
+            if purge {
+                let n = manager.network_purge_orphans(&network)?;
+                if !json_out {
+                    println!("{n} bail(s) orphelin(s) libéré(s) sur « {network} ».");
+                }
+            }
+            let s = manager.network_show_all(&network, all && !purge)?;
             if json_out {
                 print_json(&serde_json::to_value(&s.leases).unwrap_or_default());
             } else {
@@ -1519,19 +1982,21 @@ fn run_network(
         }
         NetworkCommand::Forward { command } => return run_forward(manager, command, json_out),
         NetworkCommand::Cut { vm, nic } => {
+            let nic = nic_index(nic);
             let n = manager.nic_set_link(&vm, nic, false)?;
             if json_out {
                 print_json(&nics_json(&[n]));
             } else {
-                println!("« {vm} » carte {nic} : câble DÉBRANCHÉ (Windows voit « câble réseau débranché »).");
+                println!("« {vm} » carte {} : câble DÉBRANCHÉ (Windows voit « câble réseau débranché »).", nic + 1);
             }
         }
         NetworkCommand::Reconnect { vm, nic } => {
+            let nic = nic_index(nic);
             let n = manager.nic_set_link(&vm, nic, true)?;
             if json_out {
                 print_json(&nics_json(&[n]));
             } else {
-                println!("« {vm} » carte {nic} : câble rebranché.");
+                println!("« {vm} » carte {} : câble rebranché.", nic + 1);
             }
         }
         NetworkCommand::Stats { target, watch } => {
@@ -4114,12 +4579,19 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             } else {
                 print_vm(&info);
                 print_secure_boot_line(&sb, info.config.backend == fv_config::BackendKind::Native);
-                print_nics(&nics);
+                print_nics(
+                    &nics,
+                    matches!(
+                        info.state,
+                        fv_backend::VmState::Running | fv_backend::VmState::Starting
+                    ),
+                );
             }
         }
         Command::Network { command } => return run_network(&manager, command, json_out),
+        Command::Capture { command } => return run_capture(&manager, command, json_out),
         Command::Firewall { vm, nic, command } => {
-            return run_firewall(&manager, &vm, nic, command, json_out)
+            return run_firewall(&manager, &vm, nic_index(nic), command, json_out)
         }
         Command::VmNic { vm, command } => {
             match command {
@@ -4129,20 +4601,25 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                     if !json_out {
                         println!(
                             "Carte {} ajoutée à « {vm} » : réseau {}, MAC {}.",
-                            n.index, n.network, n.mac
+                            n.index + 1,
+                            n.network,
+                            n.mac
                         );
                     }
                 }
                 NicCommand::Remove { n } => {
-                    manager.vm_nic_remove(&vm, n)?;
+                    manager.vm_nic_remove(&vm, nic_index(n))?;
                     if !json_out {
-                        println!("Carte {n} retirée de « {vm} ».");
+                        println!("Carte {} retirée de « {vm} ».", nic_index(n) + 1);
                     }
                 }
                 NicCommand::Set { n, network } => {
-                    manager.vm_nic_set(&vm, n, &network)?;
+                    manager.vm_nic_set(&vm, nic_index(n), &network)?;
                     if !json_out {
-                        println!("Carte {n} de « {vm} » branchée sur « {network} ».");
+                        println!(
+                            "Carte {} de « {vm} » branchée sur « {network} ».",
+                            nic_index(n) + 1
+                        );
                     }
                 }
             }
@@ -4150,7 +4627,13 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             if json_out {
                 print_json(&nics_json(&nics));
             } else {
-                print_nics(&nics);
+                let running = manager.get(&vm).is_ok_and(|i| {
+                    matches!(
+                        i.state,
+                        fv_backend::VmState::Running | fv_backend::VmState::Starting
+                    )
+                });
+                print_nics(&nics, running);
             }
         }
         Command::Firmware { vm, command } => {
@@ -4479,5 +4962,39 @@ mod tests_usb_helper {
         assert_eq!(parse_hex_vid_pid("21c4"), None);
         assert_eq!(parse_hex_vid_pid("zzzz:0809"), None);
         assert_eq!(parse_hex_vid_pid("10000:1"), None);
+    }
+}
+
+#[cfg(test)]
+mod tests_numerotation_cartes {
+    use super::{ip_text, nic_index};
+    use fv_core::network::NicInfo;
+
+    fn nic(ip: Option<&str>) -> NicInfo {
+        NicInfo {
+            index: 0,
+            network: "partage".into(),
+            mac: "52:54:00:00:00:01".into(),
+            ip: ip.map(|i| i.parse().unwrap()),
+            link_down: false,
+            firewall_template: None,
+            firewall_rules: 0,
+        }
+    }
+
+    #[test]
+    fn numerotation_a_partir_de_un_avec_zero_toleree() {
+        // Les arguments se comptent à partir de 1 comme l'affichage ; 0 (ancien défaut) reste
+        // accepté et désigne la première carte.
+        assert_eq!(nic_index(1), 0);
+        assert_eq!(nic_index(2), 1);
+        assert_eq!(nic_index(0), 0);
+    }
+
+    #[test]
+    fn adresse_en_attente() {
+        assert_eq!(ip_text(&nic(Some("10.0.2.5")), true), "10.0.2.5");
+        assert_eq!(ip_text(&nic(None), true), "en attente d'adresse…");
+        assert_eq!(ip_text(&nic(None), false), "-");
     }
 }

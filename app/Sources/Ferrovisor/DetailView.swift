@@ -364,7 +364,8 @@ struct DetailView: View {
                     .labelsHidden()
                     .frame(width: 160)
                     .disabled(!editable)
-                    Text(nic.ip ?? "—").monospaced().foregroundStyle(.secondary)
+                    Text(NetworkLogic.ipText(ip: nic.ip, vmActive: isRunning || vm.state == .starting))
+                        .monospaced().foregroundStyle(.secondary)
                     Spacer()
                     Button {
                         Task { await model.removeNic(vm.name, index: nic.index) }
@@ -392,6 +393,14 @@ struct DetailView: View {
                 } label: {
                     Label("Réseaux…", systemImage: "point.3.connected.trianglepath.dotted")
                 }
+                if !nics.isEmpty {
+                    Button {
+                        openWindow(id: "capture", value: CaptureWindowTarget(vm: vm.name))
+                    } label: {
+                        Label("Capture…", systemImage: "waveform.path.ecg")
+                    }
+                    .help("Ouvre l'analyseur de trafic (type Wireshark) sur les cartes de cette VM")
+                }
             }
             if let block, !nics.isEmpty { Text(block).font(.callout).foregroundStyle(.secondary) }
         }
@@ -400,13 +409,20 @@ struct DetailView: View {
             await model.loadNics(vm.name)
         }
         // Statistiques en direct : une fois par seconde tant que la VM tourne et que la fiche est affichée.
-        .task(id: "stats-\(vm.name)-\(isRunning)") {
-            guard isRunning else {
+        .task(id: "stats-\(vm.name)-\(vm.state)") {
+            guard isRunning || vm.state == .starting else {
                 model.networkUI.stats[vm.name] = nil
                 return
             }
+            var tick = 0
             while !Task.isCancelled {
                 await model.refreshStats(vm.name)
+                // L'adresse arrive quelques secondes après le démarrage : relecture chaque seconde
+                // tant qu'une carte n'en a pas, toutes les 5 s ensuite (bail renouvelé, changé).
+                if NetworkLogic.shouldReloadNics(tick: tick, nics: model.networkUI.nics[vm.name] ?? [], vmActive: true) {
+                    await model.loadNics(vm.name)
+                }
+                tick += 1
                 try? await Task.sleep(for: .seconds(1))
             }
         }

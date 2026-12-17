@@ -147,6 +147,10 @@ impl Gateway {
             d.import(l, now);
         }
     }
+    /// Libère les baux de ces cartes (VM supprimée, carte retirée).
+    pub fn release_leases(&mut self, macs: &[Mac]) -> usize {
+        self.dhcp.as_mut().map_or(0, |d| d.release(macs))
+    }
     pub fn leases(&self) -> Vec<Lease> {
         self.dhcp.as_ref().map(|d| d.export()).unwrap_or_default()
     }

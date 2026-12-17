@@ -4,6 +4,7 @@ import SwiftUI
 /// Fenêtre « Réseaux » : liste, création, baux et cartes connectées.
 struct NetworksWindow: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
     @State private var confirmingDelete = false
 
     var body: some View {
@@ -32,9 +33,9 @@ struct NetworksWindow: View {
             .frame(minWidth: 230, idealWidth: 260, maxWidth: 320)
 
             detailPane
-                .frame(minWidth: 420)
+                .frame(minWidth: 560)
         }
-        .frame(minWidth: 720, minHeight: 440)
+        .frame(minWidth: 820, minHeight: 440)
         .task { await model.loadNetworks() }
         .onChange(of: ui.selected) { _, _ in Task { await model.loadNetworkDetail() } }
         .sheet(isPresented: $ui.showCreate) { CreateNetworkSheet().environment(model) }
@@ -64,16 +65,25 @@ struct NetworksWindow: View {
                     .font(.callout)
                     Text("Les VM se résolvent par « nom-de-la-vm.ferrovisor ».").font(.callout).foregroundStyle(.secondary)
 
-                    Text("Baux DHCP").font(.headline)
+                    HStack {
+                        Text("Baux DHCP").font(.headline)
+                        Spacer()
+                        Button {
+                            openWindow(id: "capture", value: CaptureWindowTarget(network: d.summary.name))
+                        } label: { Label("Capturer ce réseau…", systemImage: "waveform.path.ecg") }
+                    }
                     if d.leases.isEmpty {
                         Text("Aucun bail.").foregroundStyle(.secondary)
                     }
                     ForEach(d.leases, id: \.mac) { l in
                         HStack {
-                            Text(l.ip).monospaced().frame(width: 100, alignment: .leading)
-                            Text(l.vm ?? l.hostname ?? "—").frame(width: 120, alignment: .leading)
+                            Text(l.ip).monospaced().lineLimit(1).frame(width: 110, alignment: .leading)
+                            Text(NetworkLogic.leaseOwner(vm: l.vm, hostname: l.hostname)).lineLimit(1)
+                                .frame(width: 130, alignment: .leading)
+                            // Adresse MAC : chasse fixe, jamais coupée en deux lignes.
                             Text(l.mac).monospaced().foregroundStyle(.secondary)
-                            Spacer()
+                                .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                            Spacer(minLength: 8)
                             Text(NetworkLogic.expiryText(expires: l.expires, now: UInt64(Date().timeIntervalSince1970)))
                                 .foregroundStyle(.secondary)
                         }
@@ -103,9 +113,16 @@ struct NetworksWindow: View {
                     if !d.cards.isEmpty {
                         Text("Cartes connectées").font(.headline)
                         ForEach(d.cards, id: \.mac) { c in
-                            Text(
-                                "\(c.vm) (carte \(c.nic + 1)) · \(c.ip ?? "sans adresse") · reçu \(NetworkLogic.bytesText(c.rxBytes)), émis \(NetworkLogic.bytesText(c.txBytes))"
-                            )
+                            HStack {
+                                Text(
+                                    "\(c.vm) (carte \(c.nic + 1)) · \(c.ip ?? "sans adresse") · reçu \(NetworkLogic.bytesText(c.rxBytes)), émis \(NetworkLogic.bytesText(c.txBytes))"
+                                )
+                                Spacer()
+                                Button {
+                                    openWindow(id: "capture", value: CaptureWindowTarget(vm: c.vm))
+                                } label: { Label("Capturer", systemImage: "waveform.path.ecg") }
+                                .buttonStyle(.borderless)
+                            }
                             .font(.callout)
                         }
                     }

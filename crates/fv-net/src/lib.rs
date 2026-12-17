@@ -1,4 +1,7 @@
 //! Réseau virtuel de Ferrovisor (étape 15a) : bibliothèque pure, testable sans VM.
+pub mod analyze;
+pub mod capfilter;
+pub mod capture;
 pub mod client;
 pub mod daemon;
 pub mod def;
@@ -7,6 +10,7 @@ pub mod dns;
 pub mod firewall;
 pub mod gateway;
 pub mod nat;
+pub mod pcapng;
 pub mod pkt;
 pub mod portfwd;
 pub mod proto;

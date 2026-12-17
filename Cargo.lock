@@ -616,6 +616,7 @@ dependencies = [
  "fv-net",
  "fv-secureboot",
  "fv-usb-proto",
+ "libc",
  "serde_json",
  "sha2",
  "tracing-subscriber",

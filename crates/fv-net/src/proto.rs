@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::capture::CaptureSpec;
 use crate::def::NetworkDef;
 use crate::firewall::{FirewallConfig, FirewallStats};
 use crate::portfwd::FwdStatus;
@@ -116,7 +117,56 @@ pub enum Request {
         #[serde(default)]
         vm: Option<String>,
     },
+    /// Libère les baux DHCP de ces adresses MAC (VM supprimée, carte retirée ou changée de réseau),
+    /// sur tous les réseaux, y compris dans les baux enregistrés sur disque.
+    ReleaseLeases {
+        macs: Vec<String>,
+        /// Un seul réseau (absent : tous).
+        #[serde(default)]
+        network: Option<String>,
+    },
+    /// Démarre une capture de trafic (étape 15c).
+    CaptureStart(CaptureSpec),
+    CaptureList,
+    /// Arrête la capture ; son tampon reste lisible jusqu'à `CaptureRemove`.
+    CaptureStop {
+        id: u32,
+    },
+    CaptureRemove {
+        id: u32,
+    },
+    /// Paquets numérotés à partir de `after` (inclus), au plus `max` lignes retenues par `filter`
+    /// (filtre d'affichage). La réponse donne `next` pour continuer en direct.
+    CaptureRead {
+        id: u32,
+        #[serde(default)]
+        after: u64,
+        #[serde(default = "default_page")]
+        max: u32,
+        #[serde(default)]
+        filter: String,
+    },
+    CapturePacket {
+        id: u32,
+        seq: u64,
+    },
+    CaptureFollow {
+        id: u32,
+        seq: u64,
+    },
+    CaptureExport {
+        id: u32,
+        path: String,
+        #[serde(default)]
+        filter: String,
+        #[serde(default)]
+        overwrite: bool,
+    },
     Shutdown,
+}
+
+fn default_page() -> u32 {
+    500
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -238,6 +288,10 @@ pub struct LeaseInfo {
     pub vm: Option<String>,
     pub expires: u64,
     pub active: bool,
+    /// Bail d'une carte qui n'existe plus (VM supprimée, carte retirée ou déplacée). Le démon ne
+    /// connaît pas les VM : c'est le cœur qui renseigne ce champ.
+    #[serde(default)]
+    pub orphan: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

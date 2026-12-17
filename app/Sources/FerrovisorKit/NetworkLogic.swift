@@ -98,3 +98,25 @@ public enum NetworkLogic {
     public static let legacyNotice =
         "Cette VM utilise le réseau historique (« user ») : rien n'a changé pour elle. Ajoutez une carte pour la passer sur les réseaux Ferrovisor (son adresse IP changera)."
 }
+
+// MARK: Adresse IP et rafraîchissement des cartes
+
+extension NetworkLogic {
+    /// Adresse affichée d'une carte : l'adresse du bail, « en attente d'adresse… » tant que la VM
+    /// tourne sans bail, « — » VM arrêtée.
+    public static func ipText(ip: String?, vmActive: Bool) -> String {
+        if let ip, !ip.isEmpty { return ip }
+        return vmActive ? "en attente d'adresse…" : "—"
+    }
+
+    /// Faut-il relire les cartes à ce tick (1 par seconde) ? Chaque seconde tant qu'une carte n'a pas
+    /// d'adresse (le bail arrive quelques secondes après le démarrage), toutes les 5 s sinon.
+    public static func shouldReloadNics(tick: Int, nics: [VmNic], vmActive: Bool) -> Bool {
+        guard vmActive else { return false }
+        if nics.contains(where: { $0.ip == nil || $0.ip!.isEmpty }) { return true }
+        return tick % 5 == 0
+    }
+
+    /// Texte d'une ligne de bail : la VM propriétaire, sinon le nom annoncé, sinon « — ».
+    public static func leaseOwner(vm: String?, hostname: String?) -> String { vm ?? hostname ?? "—" }
+}

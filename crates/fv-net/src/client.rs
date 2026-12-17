@@ -128,3 +128,31 @@ pub fn reload(home: &Path) {
         let _ = request::<serde_json::Value>(home, Request::Reload);
     }
 }
+
+/// Libère les baux DHCP de ces cartes (VM supprimée, carte retirée ou déplacée) : par le démon
+/// s'il tourne, sinon directement dans le fichier des baux. Renvoie le nombre de baux retirés.
+pub fn release_leases(home: &Path, macs: &[String], network: Option<&str>) -> usize {
+    if macs.is_empty() {
+        return 0;
+    }
+    if is_running(home) {
+        #[derive(serde::Deserialize)]
+        struct R {
+            released: usize,
+        }
+        if let Ok(r) = request::<R>(
+            home,
+            Request::ReleaseLeases {
+                macs: macs.to_vec(),
+                network: network.map(String::from),
+            },
+        ) {
+            return r.released;
+        }
+    }
+    let parsed: Vec<crate::pkt::Mac> = macs
+        .iter()
+        .filter_map(|m| crate::pkt::parse_mac(m))
+        .collect();
+    crate::daemon::remove_persisted_leases(home, &parsed, network)
+}

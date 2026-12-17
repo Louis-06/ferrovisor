@@ -1,6 +1,7 @@
 //! Réseaux virtuels et cartes des VM (étape 15a) : définitions (`networks.json`), baux, cartes.
 //! Les opérations sur les cartes d'une VM exigent qu'elle soit arrêtée.
 
+use std::collections::HashSet;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 
@@ -23,6 +24,12 @@ use crate::{CoreError, Manager};
 
 fn e(s: impl Into<String>) -> CoreError {
     CoreError::Network(s.into())
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// Une carte d'une VM, avec son adresse si la VM tourne.
@@ -80,28 +87,94 @@ impl Manager {
         fv_net::client::is_running(&self.data_home())
     }
 
+    /// Cartes qui existent : (réseau, MAC en minuscules) de toutes les VM.
+    fn existing_cards(&self) -> Result<HashSet<(String, String)>, CoreError> {
+        Ok(self
+            .list()?
+            .iter()
+            .flat_map(|v| {
+                v.config
+                    .network
+                    .adapters
+                    .iter()
+                    .map(|a| (a.network.clone(), a.mac.to_ascii_lowercase()))
+            })
+            .collect())
+    }
+
+    /// Libère les baux DHCP de ces cartes (VM supprimée, carte retirée ou déplacée de réseau).
+    pub(crate) fn release_leases(&self, macs: &[String], network: Option<&str>) {
+        fv_net::client::release_leases(&self.data_home(), macs, network);
+    }
+
+    /// Libère les baux orphelins d'un réseau (cartes qui n'existent plus) ; renvoie leur nombre.
+    pub fn network_purge_orphans(&self, name: &str) -> Result<usize, CoreError> {
+        let macs: Vec<String> = self
+            .network_show_all(name, true)?
+            .leases
+            .into_iter()
+            .filter(|l| l.orphan)
+            .map(|l| l.mac)
+            .collect();
+        self.release_leases(&macs, Some(name));
+        Ok(macs.len())
+    }
+
     pub fn network_list(&self) -> Result<Vec<NetworkInfo>, CoreError> {
         let home = self.data_home();
-        match fv_net::client::request::<Vec<NetworkInfo>>(&home, Request::List) {
-            Ok(v) => Ok(v),
-            Err(_) => Ok(self
+        let mut v = match fv_net::client::request::<Vec<NetworkInfo>>(&home, Request::List) {
+            Ok(v) => v,
+            Err(_) => self
                 .store()?
                 .networks
                 .into_iter()
-                .map(|def| {
-                    let leases = fv_net::daemon::persisted_leases(&home, &def.name).len();
-                    NetworkInfo {
-                        def,
-                        cards: 0,
-                        leases,
-                    }
+                .map(|def| NetworkInfo {
+                    def,
+                    cards: 0,
+                    leases: 0,
                 })
-                .collect()),
+                .collect(),
+        };
+        // Compte des baux actifs de cartes qui existent (les orphelins ne comptent pas).
+        let live = self.existing_cards()?;
+        let now = unix_now();
+        for n in &mut v {
+            n.leases = fv_net::daemon::persisted_leases(&home, &n.def.name)
+                .iter()
+                .filter(|l| {
+                    l.expires > now
+                        && live.contains(&(n.def.name.clone(), l.mac.to_ascii_lowercase()))
+                })
+                .count();
         }
+        Ok(v)
     }
 
-    /// Détail d'un réseau : baux et cartes (démon arrêté : baux persistés, aucune carte).
+    /// Détail d'un réseau : baux **des cartes qui existent** et cartes connectées (démon arrêté :
+    /// baux persistés, aucune carte). Les baux orphelins (VM supprimée, carte retirée) sont masqués :
+    /// voir `network_show_all`.
     pub fn network_show(&self, name: &str) -> Result<ShowInfo, CoreError> {
+        self.network_show_all(name, false)
+    }
+
+    /// Comme `network_show`, avec les baux orphelins (marqués `orphan`) si `include_orphans`.
+    pub fn network_show_all(
+        &self,
+        name: &str,
+        include_orphans: bool,
+    ) -> Result<ShowInfo, CoreError> {
+        let mut s = self.network_show_raw(name)?;
+        let live = self.existing_cards()?;
+        for l in &mut s.leases {
+            l.orphan = !live.contains(&(name.to_string(), l.mac.to_ascii_lowercase()));
+        }
+        if !include_orphans {
+            s.leases.retain(|l| !l.orphan);
+        }
+        Ok(s)
+    }
+
+    fn network_show_raw(&self, name: &str) -> Result<ShowInfo, CoreError> {
         let home = self.data_home();
         if let Ok(s) = fv_net::client::request::<ShowInfo>(
             &home,
@@ -129,6 +202,7 @@ impl Manager {
                 vm: None,
                 expires: l.expires,
                 active: l.expires > now,
+                orphan: false,
             })
             .collect();
         Ok(ShowInfo {
@@ -242,8 +316,24 @@ impl Manager {
         }
         let mut config = b.load()?;
         let store = self.store()?;
+        let before: Vec<(String, String)> = config
+            .network
+            .adapters
+            .iter()
+            .map(|a| (a.network.clone(), a.mac.clone()))
+            .collect();
         f(&mut config.network.adapters, &store)?;
         b.save(&config)?;
+        // Une carte retirée, ou déplacée sur un autre réseau, ne garde pas son bail.
+        let after: Vec<(String, String)> = config
+            .network
+            .adapters
+            .iter()
+            .map(|a| (a.network.clone(), a.mac.clone()))
+            .collect();
+        for (net, mac) in before.iter().filter(|c| !after.contains(c)) {
+            self.release_leases(std::slice::from_ref(mac), Some(net));
+        }
         Ok(())
     }
 
@@ -643,6 +733,7 @@ impl Manager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::capture::{CaptureSpec, CaptureTarget};
     use crate::testutil::{manager, req};
 
     fn noop(_: fv_backend::Progress) {}
@@ -670,6 +761,154 @@ mod tests {
         assert!(m.network_delete("lab").is_err());
         m.network_use("a", "partage").unwrap();
         m.network_delete("lab").unwrap();
+    }
+
+    fn write_leases(m: &Manager, net: &str, macs: &[(&str, &str)]) {
+        let leases: Vec<serde_json::Value> = macs
+            .iter()
+            .map(|(mac, ip)| {
+                serde_json::json!({ "mac": mac, "ip": ip, "hostname": null, "expires": unix_now() + 3600 })
+            })
+            .collect();
+        let mut all: serde_json::Map<String, serde_json::Value> =
+            std::fs::read_to_string(fv_net::proto::leases_file(&m.data_home()))
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or_default();
+        all.insert(net.into(), leases.into());
+        std::fs::write(
+            fv_net::proto::leases_file(&m.data_home()),
+            serde_json::to_vec(&all).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn lease_macs(m: &Manager, net: &str) -> Vec<String> {
+        fv_net::daemon::persisted_leases(&m.data_home(), net)
+            .into_iter()
+            .map(|l| l.mac)
+            .collect()
+    }
+
+    #[test]
+    fn baux_liberes_a_la_suppression_au_retrait_et_orphelins_masques() {
+        let d = tempfile::tempdir().unwrap();
+        let (m, _) = manager(d.path());
+        m.create(req("a")).unwrap();
+        m.create(req("b")).unwrap();
+        m.network_create("lab", NetKind::Internal, None, None)
+            .unwrap();
+        let ma = m.vm_nics("a").unwrap()[0].mac.clone();
+        let mb = m.vm_nics("b").unwrap()[0].mac.clone();
+        let ghost = "52:54:00:99:99:99";
+        write_leases(
+            &m,
+            "partage",
+            &[(&ma, "10.0.2.20"), (&mb, "10.0.2.21"), (ghost, "10.0.2.22")],
+        );
+        // Par défaut : seulement les baux de cartes qui existent ; --all montre l'orphelin, marqué.
+        let s = m.network_show("partage").unwrap();
+        assert_eq!(s.leases.len(), 2);
+        assert!(s.leases.iter().all(|l| !l.orphan));
+        let all = m.network_show_all("partage", true).unwrap();
+        assert_eq!(all.leases.len(), 3);
+        assert_eq!(all.leases.iter().filter(|l| l.orphan).count(), 1);
+        assert_eq!(
+            m.network_list().unwrap()[0].leases,
+            2,
+            "les orphelins ne comptent pas"
+        );
+        // Suppression d'une VM : son bail est libéré (fichier des baux, démon absent).
+        m.delete("a").unwrap();
+        assert!(!lease_macs(&m, "partage").contains(&ma));
+        assert!(lease_macs(&m, "partage").contains(&mb));
+        // Carte déplacée sur un autre réseau : bail de l'ancien réseau libéré.
+        m.vm_nic_set("b", 0, "lab").unwrap();
+        assert_eq!(lease_macs(&m, "partage"), vec![ghost.to_string()]);
+        // Purge des orphelins restants.
+        assert_eq!(m.network_purge_orphans("partage").unwrap(), 1);
+        assert!(lease_macs(&m, "partage").is_empty());
+        // Carte retirée (VM à deux cartes) : son bail part aussi.
+        m.vm_nic_add("b", "partage").unwrap();
+        let mb2 = m.vm_nics("b").unwrap()[1].mac.clone();
+        write_leases(&m, "partage", &[(&mb2, "10.0.2.30")]);
+        m.vm_nic_remove("b", 1).unwrap();
+        assert!(lease_macs(&m, "partage").is_empty());
+        // Même carte, même réseau : le bail est conservé (adresse stable).
+        let mb = m.vm_nics("b").unwrap()[0].mac.clone();
+        write_leases(&m, "lab", &[(&mb, "10.0.3.9")]);
+        m.vm_nic_set("b", 0, "lab").unwrap();
+        assert_eq!(lease_macs(&m, "lab"), vec![mb]);
+    }
+
+    #[test]
+    fn cible_de_capture_vm_ou_reseau() {
+        let d = tempfile::tempdir().unwrap();
+        let (m, _) = manager(d.path());
+        m.create(req("a")).unwrap();
+        m.create(req("old")).unwrap();
+        m.network_use_legacy("old").unwrap();
+        assert_eq!(
+            m.capture_target("a", None).unwrap(),
+            CaptureTarget::Vm {
+                vm: "a".into(),
+                nic: None
+            }
+        );
+        assert_eq!(
+            m.capture_target("a", Some(0)).unwrap(),
+            CaptureTarget::Vm {
+                vm: "a".into(),
+                nic: Some(0)
+            }
+        );
+        assert_eq!(
+            m.capture_target("partage", None).unwrap(),
+            CaptureTarget::Network {
+                network: "partage".into()
+            }
+        );
+        assert!(m
+            .capture_target("a", Some(1))
+            .unwrap_err()
+            .to_string()
+            .contains("1 carte"));
+        assert!(m.capture_target("partage", Some(0)).is_err());
+        assert!(m
+            .capture_target("old", None)
+            .unwrap_err()
+            .to_string()
+            .contains("historique"));
+        assert!(m
+            .capture_target("nope", None)
+            .unwrap_err()
+            .to_string()
+            .contains("ni une VM ni un réseau"));
+        // Ambiguïté : une VM et un réseau portent le même nom.
+        m.network_create("a", NetKind::Internal, None, None)
+            .unwrap();
+        assert!(m
+            .capture_target("a", None)
+            .unwrap_err()
+            .to_string()
+            .contains("vm:a"));
+        assert!(matches!(
+            m.capture_target("net:a", None).unwrap(),
+            CaptureTarget::Network { .. }
+        ));
+        assert!(matches!(
+            m.capture_target("vm:a", None).unwrap(),
+            CaptureTarget::Vm { .. }
+        ));
+        // Démon arrêté : pas de capture, message clair.
+        let err = m.capture_start(CaptureSpec::new(CaptureTarget::Network {
+            network: "partage".into(),
+        }));
+        assert!(err
+            .unwrap_err()
+            .to_string()
+            .contains("démon réseau ne tourne pas"));
+        assert!(m.capture_list().unwrap().is_empty());
     }
 
     #[test]

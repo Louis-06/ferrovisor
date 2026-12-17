@@ -234,6 +234,52 @@ public final class VmService: Sendable {
         try await Task.detached { [manager] in try manager.nicStats(name: name) }.value
     }
 
+    // MARK: Capture de trafic (étape 15c)
+
+    /// `vm` vide : capture du réseau `network`. `nic` : carte à partir de 0 (nil : toutes).
+    public func startCapture(
+        vm: String, nic: UInt32?, network: String, filter: String, file: String?, snaplen: UInt32 = 0,
+        bufferMb: UInt32 = 0
+    ) async throws -> CaptureStatus {
+        try await Task.detached { [manager] in
+            try manager.startCapture(
+                vm: vm, nic: nic, network: network, filter: filter, file: file, snaplen: snaplen, bufferMb: bufferMb)
+        }.value
+    }
+
+    public func listCaptures() async throws -> [CaptureStatus] {
+        try await Task.detached { [manager] in try manager.listCaptures() }.value
+    }
+
+    public func stopCapture(_ id: UInt32) async throws -> CaptureStatus {
+        try await Task.detached { [manager] in try manager.stopCapture(id: id) }.value
+    }
+
+    public func removeCapture(_ id: UInt32) async throws {
+        try await Task.detached { [manager] in try manager.removeCapture(id: id) }.value
+    }
+
+    public func readCapture(_ id: UInt32, after: UInt64, max: UInt32, filter: String) async throws -> CapturePageInfo {
+        try await Task.detached { [manager] in
+            try manager.readCapture(id: id, after: after, max: max, filter: filter)
+        }.value
+    }
+
+    public func capturePacket(_ id: UInt32, seq: UInt64) async throws -> CaptureDetail {
+        try await Task.detached { [manager] in try manager.capturePacket(id: id, seq: seq) }.value
+    }
+
+    public func followCapture(_ id: UInt32, seq: UInt64) async throws -> CaptureStreamInfo {
+        try await Task.detached { [manager] in try manager.followCapture(id: id, seq: seq) }.value
+    }
+
+    @discardableResult
+    public func exportCapture(_ id: UInt32, path: String, filter: String, overwrite: Bool) async throws -> UInt64 {
+        try await Task.detached { [manager] in
+            try manager.exportCapture(id: id, path: path, filter: filter, overwrite: overwrite)
+        }.value
+    }
+
     // MARK: USB (phase 9)
 
     /// Appareils USB du Mac avec leur verdict ; `vm` annote ceux connectés à cette VM.

@@ -41,6 +41,13 @@ struct FerrovisorApp: App {
         }
         .defaultSize(width: 680, height: 460)
 
+        WindowGroup("Capture", id: "capture", for: CaptureWindowTarget.self) { target in
+            if let t = target.wrappedValue {
+                CaptureWindow(target: t).environment(model)
+            }
+        }
+        .defaultSize(width: 1100, height: 700)
+
         WindowGroup("Réseaux", id: "networks") {
             NetworksWindow().environment(model)
         }

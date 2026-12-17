@@ -133,6 +133,7 @@ struct FirewallSheet: View {
             Text("Pare-feu · \(target?.vm ?? "") · carte \((target?.index ?? 0) + 1)").font(.title3).bold()
             Text("Les règles sont évaluées dans l'ordre ; la première qui correspond l'emporte. Sortant : depuis la VM, entrant : vers la VM. Le réseau et les ports sont ceux de l'adresse distante et du port de destination.")
                 .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
 
             Text("Modèle").font(.headline)
             HStack(spacing: 8) {
@@ -149,8 +150,10 @@ struct FirewallSheet: View {
                     + (fw.blockOther ? " · IPv6 et autres protocoles bloqués" : "")
                     + (fw.blockedTotal > 0 ? " · \(fw.blockedTotal) paquet(s) bloqué(s)" : ""))
                     .font(.callout)
-                if fw.rules.isEmpty { Text("Aucune règle.").foregroundStyle(.secondary) }
+                    .lineLimit(2, reservesSpace: true)
+                    .fixedSize(horizontal: false, vertical: true)
                 ScrollView {
+                    if fw.rules.isEmpty { Text("Aucune règle.").foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading) }
                     VStack(alignment: .leading, spacing: 4) {
                         ForEach(Array(fw.rules.enumerated()), id: \.offset) { i, r in
                             HStack {
@@ -171,7 +174,10 @@ struct FirewallSheet: View {
                         }
                     }
                 }
-                .frame(minHeight: 60, maxHeight: 220)
+                // Hauteur fixe : la liste défile, la feuille ne change jamais de taille (les boutons
+                // ne bougent pas sous la souris quand on change de modèle ou qu'on ajoute une règle).
+                .frame(height: 170)
+                .background(Color.secondary.opacity(0.05), in: RoundedRectangle(cornerRadius: 4))
             }
 
             Text("Ajouter une règle").font(.headline)
@@ -190,18 +196,20 @@ struct FirewallSheet: View {
                     Text("UDP").tag("udp")
                     Text("ICMP").tag("icmp")
                 }.labelsHidden().frame(width: 80)
-                TextField("Réseau (10.0.0.0/8)", text: $ui.ruleNet).frame(width: 150)
+                TextField("Réseau (10.0.0.0/8)", text: $ui.ruleNet).frame(minWidth: 120)
                 TextField("Ports (80,443)", text: $ui.rulePorts).frame(width: 110)
                 Button("Ajouter") { Task { await model.addRule() } }
             }
-            if let e = ui.firewallError { Text(e).foregroundStyle(.red).font(.callout) }
+            Text(ui.firewallError ?? " ").foregroundStyle(.red).font(.callout)
+                .lineLimit(2, reservesSpace: true).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
             HStack {
                 Spacer()
                 Button("Fermer") { ui.firewallTarget = nil }.keyboardShortcut(.defaultAction)
             }
         }
         .padding(20)
-        .frame(width: 640)
+        .frame(width: 720, height: 620)
     }
 }
 

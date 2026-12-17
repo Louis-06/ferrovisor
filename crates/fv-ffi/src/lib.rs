@@ -11,6 +11,7 @@ use fv_config::{
 use fv_core::{CoreError, CreateRequest, Manager, VmInfo as CoreInfo};
 
 mod agent;
+mod capture;
 mod convert;
 mod display;
 mod network;

@@ -1,6 +1,7 @@
 //! Façade haut niveau : créer, lister, démarrer, arrêter, supprimer des VM.
 
 pub mod agent;
+pub mod capture;
 mod clone;
 mod convert;
 mod fsutil;
@@ -909,10 +910,24 @@ impl Manager {
         if self.backend.status(&bundle) != VmState::Stopped {
             return Err(CoreError::Running(name.to_string()));
         }
+        // Cartes de la VM, pour libérer leurs baux DHCP une fois la VM supprimée.
+        let cards: Vec<(String, String)> = bundle
+            .load()
+            .map(|c| {
+                c.network
+                    .adapters
+                    .iter()
+                    .map(|a| (a.network.clone(), a.mac.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
         fs::remove_dir_all(bundle.root()).map_err(|e| CoreError::Io {
             context: format!("suppression de {}", bundle.root().display()),
             source: e,
         })?;
+        for (net, mac) in &cards {
+            self.release_leases(std::slice::from_ref(mac), Some(net));
+        }
         info!(name, "VM supprimée");
         Ok(())
     }

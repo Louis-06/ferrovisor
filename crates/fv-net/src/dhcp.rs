@@ -123,6 +123,19 @@ impl DhcpServer {
         self.leases.values().cloned().collect()
     }
 
+    /// Libère les baux et offres de ces cartes ; renvoie le nombre de baux retirés.
+    pub fn release(&mut self, macs: &[Mac]) -> usize {
+        let mut n = 0;
+        for m in macs {
+            n += usize::from(self.leases.remove(m).is_some());
+            self.offers.remove(m);
+        }
+        if n > 0 {
+            self.dirty = true;
+        }
+        n
+    }
+
     pub fn take_dirty(&mut self) -> bool {
         std::mem::take(&mut self.dirty)
     }

@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::capfilter::Filter;
+use crate::capture::{CaptureHub, Dir as CapDir, Ev, Verdict};
 use crate::def::{NetworkDef, NetworkStore};
 use crate::dhcp::Lease;
 use crate::firewall::{Direction, Firewall, FirewallConfig};
@@ -186,33 +188,63 @@ pub struct Netd {
     idle_since: Mutex<Option<Instant>>,
     seq: AtomicU64,
     last_fwd_sync: Mutex<Instant>,
+    /// Captures de trafic (étape 15c) ; coût nul tant qu'aucune n'est active.
+    hub: Arc<CaptureHub>,
 }
 
-/// Remet une trame à une carte, après son état de lien et son pare-feu entrant.
-fn deliver(st: &mut NetState, port: PortId, frame: &[u8]) {
+/// Remet une trame à une carte, après son état de lien et son pare-feu entrant. Une capture voit
+/// aussi les trames perdues ici (pare-feu, câble), marquées comme telles.
+fn deliver(st: &mut NetState, hub: &CaptureHub, net: &str, port: PortId, frame: &[u8]) {
     if let Some(c) = st.cards.get_mut(&port) {
-        if !c.link_up {
+        let verdict = if !c.link_up {
             c.drops_link += 1;
-            return;
+            Verdict::Cable
+        } else if c.fw.is_active() && !c.fw.check(Direction::In, frame) {
+            Verdict::Firewall
+        } else {
+            Verdict::Pass
+        };
+        if hub.is_active() {
+            let ev = Ev {
+                network: net,
+                vm: Some(&c.req.vm),
+                nic: c.req.nic,
+                dir: CapDir::ToVm,
+            };
+            hub.record(&ev, verdict, frame);
         }
-        if c.fw.is_active() && !c.fw.check(Direction::In, frame) {
-            return;
+        if verdict == Verdict::Pass {
+            c.send(frame);
         }
-        c.send(frame);
     }
 }
 
-fn deliver_gateway_out(st: &mut NetState, now: u64) {
+fn deliver_gateway_out(st: &mut NetState, hub: &CaptureHub, net: &str, now: u64) {
     for f in st.gateway.take_out() {
+        if hub.is_active() {
+            let ev = Ev {
+                network: net,
+                vm: None,
+                nic: 0,
+                dir: CapDir::FromGateway,
+            };
+            hub.record(&ev, Verdict::Pass, &f);
+        }
         for n in st.switch.forward(Node::Gateway, &f, now) {
             if let Node::Port(p) = n {
-                deliver(st, p, &f);
+                deliver(st, hub, net, p, &f);
             }
         }
     }
 }
 
-fn data_loop(rt: Arc<NetRt>, wake_r: UnixStream, home: PathBuf, name: String) {
+fn data_loop(
+    rt: Arc<NetRt>,
+    wake_r: UnixStream,
+    home: PathBuf,
+    name: String,
+    hub: Arc<CaptureHub>,
+) {
     let _ = wake_r.set_nonblocking(true);
     let mut buf = vec![0u8; 4096];
     let mut last_save = Instant::now();
@@ -284,28 +316,41 @@ fn data_loop(rt: Arc<NetRt>, wake_r: UnixStream, home: PathBuf, name: String) {
                 card.rx_bytes += n as u64;
                 let frame = &buf[..n];
                 // Câble débranché, puis pare-feu sortant de la carte.
-                if !card.link_up {
+                let verdict = if !card.link_up {
                     card.drops_link += 1;
-                    continue;
+                    Verdict::Cable
+                } else if card.fw.is_active() && !card.fw.check(Direction::Out, frame) {
+                    Verdict::Firewall
+                } else {
+                    Verdict::Pass
+                };
+                if hub.is_active() {
+                    let ev = Ev {
+                        network: &name,
+                        vm: Some(&card.req.vm),
+                        nic: card.req.nic,
+                        dir: CapDir::FromVm,
+                    };
+                    hub.record(&ev, verdict, frame);
                 }
-                if card.fw.is_active() && !card.fw.check(Direction::Out, frame) {
+                if verdict != Verdict::Pass {
                     continue;
                 }
                 let dests = st.switch.forward(Node::Port(*id), frame, now);
                 for d in dests {
                     match d {
-                        Node::Port(q) => deliver(&mut st, q, frame),
+                        Node::Port(q) => deliver(&mut st, &hub, &name, q, frame),
                         Node::Gateway => st.gateway.handle_frame(frame, now),
                     }
                 }
-                deliver_gateway_out(&mut st, now);
+                deliver_gateway_out(&mut st, &hub, &name, now);
             }
         }
         // 3. NAT (sockets de l'hôte), minuteries ; contre-pression selon les files des cartes.
         let backlog: usize = st.cards.values().map(|c| c.pending.len()).sum();
         st.gateway.set_backlog(backlog);
         st.gateway.handle_events(&fds[base..], tags);
-        deliver_gateway_out(&mut st, now);
+        deliver_gateway_out(&mut st, &hub, &name, now);
         // 4. Baux.
         if st.gateway.leases_dirty() || last_save.elapsed() > Duration::from_secs(30) {
             let leases = st.gateway.leases();
@@ -346,6 +391,31 @@ fn save_leases(home: &Path, name: &str, leases: &[Lease]) {
     }
 }
 
+/// Retire ces cartes de tous les baux enregistrés sur disque ; renvoie le nombre de baux retirés.
+pub fn remove_persisted_leases(home: &Path, macs: &[Mac], network: Option<&str>) -> usize {
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _g = LOCK.lock().unwrap();
+    let mut all = load_leases(home);
+    let mut n = 0;
+    for (name, v) in all.iter_mut() {
+        if network.is_some_and(|n| n != name) {
+            continue;
+        }
+        let before = v.len();
+        v.retain(|l| !parse_mac(&l.mac).is_some_and(|m| macs.contains(&m)));
+        n += before - v.len();
+    }
+    if n > 0 {
+        let tmp = home.join("leases.json.tmp");
+        if let Ok(b) = serde_json::to_vec_pretty(&all) {
+            if std::fs::write(&tmp, b).is_ok() {
+                let _ = std::fs::rename(&tmp, leases_file(home));
+            }
+        }
+    }
+    n
+}
+
 /// Baux persistés d'un réseau (lecture sur disque, démon arrêté).
 pub fn persisted_leases(home: &Path, network: &str) -> Vec<Lease> {
     load_leases(home).remove(network).unwrap_or_default()
@@ -373,6 +443,7 @@ impl Netd {
             idle_since: Mutex::new(Some(Instant::now())),
             seq: AtomicU64::new(1),
             last_fwd_sync: Mutex::new(Instant::now()),
+            hub: Arc::new(CaptureHub::new()),
         }))
     }
 
@@ -405,10 +476,15 @@ impl Netd {
             wake: wake_w,
             stop: AtomicBool::new(false),
         });
-        let (r2, home, n2) = (rt.clone(), self.home.clone(), name.to_string());
+        let (r2, home, n2, hub) = (
+            rt.clone(),
+            self.home.clone(),
+            name.to_string(),
+            self.hub.clone(),
+        );
         std::thread::Builder::new()
             .name(format!("net-{name}"))
-            .spawn(move || data_loop(r2, wake_r, home, n2))
+            .spawn(move || data_loop(r2, wake_r, home, n2, hub))
             .map_err(|e| e.to_string())?;
         nets.insert(name.to_string(), rt.clone());
         Ok(rt)
@@ -717,6 +793,28 @@ impl Netd {
         Ok(())
     }
 
+    /// Libère les baux de ces cartes (réseaux actifs et fichier des baux).
+    pub fn release_leases(&self, macs: &[String], network: Option<&str>) -> usize {
+        let macs: Vec<Mac> = macs.iter().filter_map(|m| parse_mac(m)).collect();
+        let mut n = 0;
+        let nets: Vec<(String, Arc<NetRt>)> = self
+            .nets
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        for (name, rt) in nets {
+            if network.is_some_and(|x| x != name) {
+                continue;
+            }
+            n += rt.state.lock().unwrap().gateway.release_leases(&macs);
+            rt.wake();
+        }
+        // Les réseaux sans fil de données (jamais démarrés dans ce démon) vivent dans le fichier.
+        n.max(remove_persisted_leases(&self.home, &macs, network))
+    }
+
     pub fn set_link(&self, vm: &str, nic: u32, up: bool) -> Result<(), String> {
         self.with_card(vm, nic, |c| {
             c.link_up = up;
@@ -904,6 +1002,45 @@ impl Netd {
             Request::Stats { network, vm } => {
                 Ok(serde_json::to_value(self.stats(network.as_deref(), vm.as_deref())).unwrap())
             }
+            Request::ReleaseLeases { macs, network } => Ok(
+                serde_json::json!({ "released": self.release_leases(&macs, network.as_deref()) }),
+            ),
+            Request::CaptureStart(spec) => {
+                self.check_capture_target(&spec.target)?;
+                Ok(serde_json::to_value(self.hub.start(spec)?).unwrap())
+            }
+            Request::CaptureList => Ok(serde_json::to_value(self.hub.list()).unwrap()),
+            Request::CaptureStop { id } => Ok(serde_json::to_value(self.hub.stop(id)?).unwrap()),
+            Request::CaptureRemove { id } => self.hub.remove(id).map(|_| serde_json::Value::Null),
+            Request::CaptureRead {
+                id,
+                after,
+                max,
+                filter,
+            } => {
+                let f = Filter::parse(&filter).map_err(|e| e.explain(&filter))?;
+                let page = self
+                    .hub
+                    .get(id)?
+                    .read(after, (max as usize).clamp(1, 5000), &f);
+                Ok(serde_json::to_value(page).unwrap())
+            }
+            Request::CapturePacket { id, seq } => {
+                Ok(serde_json::to_value(self.hub.get(id)?.detail(seq)?).unwrap())
+            }
+            Request::CaptureFollow { id, seq } => {
+                Ok(serde_json::to_value(self.hub.get(id)?.follow(seq)?).unwrap())
+            }
+            Request::CaptureExport {
+                id,
+                path,
+                filter,
+                overwrite,
+            } => {
+                let f = Filter::parse(&filter).map_err(|e| e.explain(&filter))?;
+                let n = self.hub.get(id)?.export(&path, &f, overwrite)?;
+                Ok(serde_json::json!({ "packets": n }))
+            }
             Request::Shutdown => {
                 self.stop.store(true, Ordering::Relaxed);
                 Ok(serde_json::Value::Null)
@@ -913,6 +1050,34 @@ impl Netd {
             Ok(d) => Response::ok(d),
             Err(e) => Response::err(e),
         }
+    }
+
+    /// La cible d'une capture existe-t-elle (réseau défini, ou VM ayant une carte connectée) ?
+    fn check_capture_target(&self, t: &crate::capture::CaptureTarget) -> Result<(), String> {
+        use crate::capture::CaptureTarget;
+        match t {
+            CaptureTarget::Network { network } => {
+                if self.store.lock().unwrap().get(network).is_none() {
+                    return Err(format!("réseau « {network} » inconnu"));
+                }
+            }
+            CaptureTarget::Vm { vm, nic } => {
+                let cards = self.all_cards();
+                if !cards
+                    .iter()
+                    .any(|c| &c.vm == vm && (nic.is_none() || *nic == Some(c.nic)))
+                {
+                    return Err(match nic {
+                        Some(n) => format!(
+                            "la carte {} de la VM « {vm} » n'est pas connectée (VM arrêtée, ou en mode « user » historique)",
+                            n + 1
+                        ),
+                        None => format!("aucune carte de la VM « {vm} » n'est connectée (VM arrêtée, ou en mode « user » historique)"),
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Cartes connectées (tests).
@@ -933,6 +1098,7 @@ impl Netd {
 
     /// Arrête les fils de données.
     pub fn shutdown(&self) {
+        self.hub.stop_all();
         for rt in self.nets.lock().unwrap().values() {
             rt.stop.store(true, Ordering::Relaxed);
             rt.wake();
@@ -976,6 +1142,7 @@ fn lease_infos(l: &[Lease], names: &HashMap<Mac, String>, now: u64) -> Vec<Lease
                 vm: m.and_then(|m| names.get(&m).cloned()),
                 expires: l.expires,
                 active: l.expires > now,
+                orphan: false,
             }
         })
         .collect();
@@ -1086,4 +1253,198 @@ pub fn run(home: &Path) -> Result<bool, String> {
 /// Pour les tests : une trame prête à envoyer sur une carte (aide de `mac_to_string`).
 pub fn mac_str(m: &Mac) -> String {
     mac_to_string(m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::analyze::tests::sample_frames;
+    use crate::capture::{CaptureSpec, CaptureTarget, PacketPage};
+    use crate::firewall::Action;
+
+    fn page(d: &Netd, id: u32, after: u64, filter: &str) -> PacketPage {
+        let r = d.handle(Request::CaptureRead {
+            id,
+            after,
+            max: 100,
+            filter: filter.into(),
+        });
+        assert!(r.ok, "{:?}", r.error);
+        serde_json::from_value(r.data).unwrap()
+    }
+
+    fn wait(mut f: impl FnMut() -> bool) {
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(5) {
+            if f() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("condition non atteinte");
+    }
+
+    #[test]
+    fn capture_dans_le_demon_pare_feu_cable_et_cout_nul() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = Netd::new(dir.path()).unwrap();
+        let (dp, cp) = (dir.path().join("a.d"), dir.path().join("a.c"));
+        let client = UnixDatagram::bind(&cp).unwrap();
+        let req = AttachReq {
+            network: "partage".into(),
+            vm: "t".into(),
+            nic: 0,
+            mac: "52:54:00:00:00:01".into(),
+            daemon_path: dp.to_string_lossy().into(),
+            client_path: cp.to_string_lossy().into(),
+            pidfile: None,
+            guestfwd: vec![],
+            firewall: FirewallConfig::default(),
+            link_up: true,
+        };
+        d.attach(req).unwrap();
+        client.connect(&dp).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        assert!(!d.hub.is_active(), "aucune capture : chemin rapide");
+        let arp = &sample_frames()[0]; // qui a 10.0.2.2 ? (la passerelle répond)
+                                       // Cible inexistante refusée.
+        let r = d.handle(Request::CaptureStart(CaptureSpec::new(CaptureTarget::Vm {
+            vm: "x".into(),
+            nic: None,
+        })));
+        assert!(
+            !r.ok
+                && r.error
+                    .as_deref()
+                    .unwrap()
+                    .contains("aucune carte de la VM « x »")
+        );
+        let r = d.handle(Request::CaptureStart(CaptureSpec::new(
+            CaptureTarget::Network {
+                network: "nope".into(),
+            },
+        )));
+        assert!(!r.ok);
+        let r = d.handle(Request::CaptureStart(CaptureSpec::new(CaptureTarget::Vm {
+            vm: "t".into(),
+            nic: Some(0),
+        })));
+        let id = serde_json::from_value::<crate::capture::CaptureInfo>(r.data)
+            .unwrap()
+            .id;
+        let rn = d.handle(Request::CaptureStart(CaptureSpec::new(
+            CaptureTarget::Network {
+                network: "partage".into(),
+            },
+        )));
+        let nid = serde_json::from_value::<crate::capture::CaptureInfo>(rn.data)
+            .unwrap()
+            .id;
+        assert!(d.hub.is_active());
+
+        // 1. Trame normale : vue sortante, puis la réponse ARP de la passerelle, entrante.
+        client.send(arp).unwrap();
+        let mut buf = [0u8; 2048];
+        client.recv(&mut buf).unwrap();
+        wait(|| page(&d, id, 1, "").rows.len() >= 2);
+        let p = page(&d, id, 1, "");
+        assert_eq!(
+            (p.rows[0].dir, p.rows[0].verdict),
+            (CapDir::FromVm, Verdict::Pass)
+        );
+        assert_eq!(
+            (p.rows[1].dir, p.rows[1].proto.as_str()),
+            (CapDir::ToVm, "ARP")
+        );
+        assert!(p.rows[1].info.contains("est à"), "{}", p.rows[1].info);
+        // Réseau : la requête de la VM et la réponse de la passerelle.
+        let pn = page(&d, nid, 1, "arp");
+        assert_eq!(pn.rows.len(), 2);
+        assert_eq!(pn.rows[1].dir, CapDir::FromGateway);
+        assert_eq!(pn.rows[1].iface, "passerelle");
+
+        // 2. Pare-feu sortant bloquant (l'ARP passe toujours : on envoie du DNS) : la trame est perdue
+        // mais visible, marquée « bloqué ».
+        let fw = FirewallConfig {
+            default_out: Action::Block,
+            ..FirewallConfig::default()
+        };
+        d.set_firewall("t", 0, fw).unwrap();
+        let before = page(&d, id, 1, "").last;
+        client.send(&sample_frames()[3]).unwrap();
+        wait(|| page(&d, id, before + 1, "").rows.len() == 1);
+        let blocked = page(&d, id, before + 1, "blocked");
+        assert_eq!(blocked.rows.len(), 1);
+        assert_eq!(
+            (blocked.rows[0].verdict, blocked.rows[0].dir),
+            (Verdict::Firewall, CapDir::FromVm)
+        );
+        client
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        assert!(
+            client.recv(&mut buf).is_err(),
+            "pas de réponse : la trame n'est pas passée"
+        );
+
+        // 3. Câble débranché.
+        d.set_link("t", 0, false).unwrap();
+        let before = page(&d, id, 1, "").last;
+        client.send(arp).unwrap();
+        wait(|| !page(&d, id, before + 1, "cable").rows.is_empty());
+        assert_eq!(page(&d, nid, 1, "cable").rows[0].verdict, Verdict::Cable);
+
+        // Arrêt : plus d'enregistrement, tampon lisible, chemin rapide retrouvé.
+        d.handle(Request::CaptureStop { id });
+        d.handle(Request::CaptureStop { id: nid });
+        assert!(!d.hub.is_active());
+        let n = page(&d, id, 1, "").rows.len();
+        d.set_link("t", 0, true).unwrap();
+        client.send(arp).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(page(&d, id, 1, "").rows.len(), n);
+        d.shutdown();
+    }
+
+    #[test]
+    fn liberation_des_baux() {
+        let dir = tempfile::tempdir().unwrap();
+        let mac = "52:54:00:00:00:09";
+        let lease = |m: &str, ip: &str| Lease {
+            mac: m.into(),
+            ip: ip.parse().unwrap(),
+            hostname: None,
+            expires: unix_now() + 1000,
+        };
+        save_leases(
+            dir.path(),
+            "partage",
+            &[
+                lease(mac, "10.0.2.20"),
+                lease("52:54:00:00:00:0a", "10.0.2.21"),
+            ],
+        );
+        save_leases(dir.path(), "lab", &[lease(mac, "10.0.3.20")]);
+        let d = Netd::new(dir.path()).unwrap();
+        // Un seul réseau : l'autre bail de la même carte reste.
+        let r = d.handle(Request::ReleaseLeases {
+            macs: vec![mac.into()],
+            network: Some("lab".into()),
+        });
+        assert!(r.ok);
+        assert_eq!(persisted_leases(dir.path(), "partage").len(), 2);
+        assert!(persisted_leases(dir.path(), "lab").is_empty());
+        let r = d.handle(Request::ReleaseLeases {
+            macs: vec![mac.into(), "pas-une-mac".into()],
+            network: None,
+        });
+        assert!(r.ok);
+        assert_eq!(persisted_leases(dir.path(), "partage").len(), 1);
+        assert_eq!(
+            persisted_leases(dir.path(), "partage")[0].mac,
+            "52:54:00:00:00:0a"
+        );
+    }
 }
