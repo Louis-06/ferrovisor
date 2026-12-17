@@ -520,10 +520,16 @@ mod tests {
         let mut c = r.b.load().unwrap();
         c.tools_media = false;
         r.b.save(&c).unwrap();
+        r.fake.clear_log();
         r.m.start("w").unwrap();
         assert!(
             r.b.load().unwrap().tools_media,
             "sans outils, pas d'agent : boucle"
+        );
+        assert!(
+            r.fake.log().iter().any(|l| l == "prepare_tools_media"),
+            "le média des outils est préparé au démarrage de l'installation : {:?}",
+            r.fake.log()
         );
     }
 

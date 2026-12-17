@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use crate::def::{NetworkDef, NetworkStore};
 use crate::dhcp::Lease;
+use crate::firewall::{Direction, Firewall, FirewallConfig};
 use crate::gateway::Gateway;
 use crate::nat::{host_resolver, GuestFwd};
 use crate::pkt::{mac_to_string, parse_mac, Mac};
@@ -66,7 +67,18 @@ struct Card {
     rx_bytes: u64,
     tx_bytes: u64,
     dropped: u64,
+    fw: Firewall,
+    link_up: bool,
+    drops_link: u64,
+    /// Débits : dernier échantillon (instant, octets reçus de la VM, octets envoyés à la VM).
+    sample: (Instant, u64, u64),
+    out_bps: u64,
+    in_bps: u64,
+    history: std::collections::VecDeque<RatePoint>,
 }
+
+/// Points de la courbe de débit conservés (une seconde chacun).
+const HISTORY: usize = 60;
 
 /// Tampon du destinataire plein : `EAGAIN`, ou `ENOBUFS` sur macOS quand le moteur (QEMU, dont on
 /// ne règle pas le tampon de réception) n'a pas encore lu. On réessaie au tour suivant.
@@ -173,15 +185,28 @@ pub struct Netd {
     pub stop: AtomicBool,
     idle_since: Mutex<Option<Instant>>,
     seq: AtomicU64,
+    last_fwd_sync: Mutex<Instant>,
+}
+
+/// Remet une trame à une carte, après son état de lien et son pare-feu entrant.
+fn deliver(st: &mut NetState, port: PortId, frame: &[u8]) {
+    if let Some(c) = st.cards.get_mut(&port) {
+        if !c.link_up {
+            c.drops_link += 1;
+            return;
+        }
+        if c.fw.is_active() && !c.fw.check(Direction::In, frame) {
+            return;
+        }
+        c.send(frame);
+    }
 }
 
 fn deliver_gateway_out(st: &mut NetState, now: u64) {
     for f in st.gateway.take_out() {
         for n in st.switch.forward(Node::Gateway, &f, now) {
             if let Node::Port(p) = n {
-                if let Some(c) = st.cards.get_mut(&p) {
-                    c.send(&f);
-                }
+                deliver(st, p, &f);
             }
         }
     }
@@ -258,14 +283,18 @@ fn data_loop(rt: Arc<NetRt>, wake_r: UnixStream, home: PathBuf, name: String) {
                 card.rx_frames += 1;
                 card.rx_bytes += n as u64;
                 let frame = &buf[..n];
+                // Câble débranché, puis pare-feu sortant de la carte.
+                if !card.link_up {
+                    card.drops_link += 1;
+                    continue;
+                }
+                if card.fw.is_active() && !card.fw.check(Direction::Out, frame) {
+                    continue;
+                }
                 let dests = st.switch.forward(Node::Port(*id), frame, now);
                 for d in dests {
                     match d {
-                        Node::Port(q) => {
-                            if let Some(c) = st.cards.get_mut(&q) {
-                                c.send(frame);
-                            }
-                        }
+                        Node::Port(q) => deliver(&mut st, q, frame),
                         Node::Gateway => st.gateway.handle_frame(frame, now),
                     }
                 }
@@ -343,6 +372,7 @@ impl Netd {
             stop: AtomicBool::new(false),
             idle_since: Mutex::new(Some(Instant::now())),
             seq: AtomicU64::new(1),
+            last_fwd_sync: Mutex::new(Instant::now()),
         }))
     }
 
@@ -360,6 +390,7 @@ impl Netd {
             .ok_or_else(|| format!("réseau « {name} » inconnu"))?;
         let mut gateway = Gateway::new(&def, host_resolver())?;
         gateway.import_leases(&persisted_leases(&self.home, name), unix_now());
+        gateway.sync_forwards(&def.forwards);
         let switch = Switch::new(Some(gateway.mac()));
         let (wake_r, wake_w) = UnixStream::pair().map_err(|e| e.to_string())?;
         let _ = wake_w.set_nonblocking(true);
@@ -407,6 +438,8 @@ impl Netd {
                     rx_bytes: c.rx_bytes,
                     tx_bytes: c.tx_bytes,
                     dropped: c.dropped,
+                    fw_blocked: c.fw.stats().blocked_total,
+                    link_up: c.link_up,
                 });
             }
         }
@@ -443,6 +476,7 @@ impl Netd {
         {
             return Err(format!("l'adresse MAC {} est déjà connectée", req.mac));
         }
+        let fw = Firewall::new(req.firewall.clone()).map_err(|e| format!("pare-feu : {e}"))?;
         let rt = self.runtime(&req.network)?;
         let _ = std::fs::remove_file(&req.daemon_path);
         let sock = UnixDatagram::bind(&req.daemon_path)
@@ -480,8 +514,17 @@ impl Netd {
                     rx_bytes: 0,
                     tx_bytes: 0,
                     dropped: 0,
+                    fw,
+                    link_up: req.link_up,
+                    drops_link: 0,
+                    sample: (Instant::now(), 0, 0),
+                    out_bps: 0,
+                    in_bps: 0,
+                    history: std::collections::VecDeque::new(),
                 },
             );
+            let fwds = st.def.forwards.clone();
+            st.gateway.sync_forwards(&fwds);
         }
         rt.wake();
         *self.idle_since.lock().unwrap() = None;
@@ -514,6 +557,8 @@ impl Netd {
                     found = true;
                 }
             }
+            let fwds = st.def.forwards.clone();
+            st.gateway.sync_forwards(&fwds);
             drop(st);
             rt.wake();
         }
@@ -570,6 +615,19 @@ impl Netd {
 
     /// Surveillance : cartes dont le moteur a disparu, arrêt à vide. `true` : le démon doit quitter.
     pub fn housekeeping(&self) -> bool {
+        self.sample_rates();
+        // Redirections : retente les ports pris au moment de l'activation, suit les baux.
+        if self.last_fwd_sync.lock().unwrap().elapsed() > Duration::from_secs(3) {
+            *self.last_fwd_sync.lock().unwrap() = Instant::now();
+            let nets: Vec<Arc<NetRt>> = self.nets.lock().unwrap().values().cloned().collect();
+            for rt in nets {
+                let mut st = rt.state.lock().unwrap();
+                if !st.def.forwards.is_empty() {
+                    let f = st.def.forwards.clone();
+                    st.gateway.sync_forwards(&f);
+                }
+            }
+        }
         let mut dead = Vec::new();
         for rt in self.nets.lock().unwrap().values() {
             for c in rt.state.lock().unwrap().cards.values() {
@@ -607,6 +665,10 @@ impl Netd {
                 Some(d) => {
                     st.gateway.update_def(d);
                     st.def = d.clone();
+                    let fwds = d.forwards.clone();
+                    st.gateway.sync_forwards(&fwds);
+                    drop(st);
+                    rt.wake();
                 }
                 None if st.cards.is_empty() => {
                     rt.stop.store(true, Ordering::Relaxed);
@@ -623,6 +685,135 @@ impl Netd {
         Ok(())
     }
 
+    /// Applique `f` à la carte (VM, numéro) du réseau où elle se trouve.
+    fn with_card<R>(
+        &self,
+        vm: &str,
+        nic: u32,
+        f: impl FnOnce(&mut Card) -> Result<R, String>,
+    ) -> Result<R, String> {
+        let nets: Vec<Arc<NetRt>> = self.nets.lock().unwrap().values().cloned().collect();
+        for rt in nets {
+            let mut st = rt.state.lock().unwrap();
+            if let Some(c) = st
+                .cards
+                .values_mut()
+                .find(|c| c.req.vm == vm && c.req.nic == nic)
+            {
+                return f(c);
+            }
+        }
+        Err(format!("aucune carte {nic} connectée pour la VM {vm}"))
+    }
+
+    pub fn set_firewall(&self, vm: &str, nic: u32, cfg: FirewallConfig) -> Result<(), String> {
+        let fw = Firewall::new(cfg.clone()).map_err(|e| format!("pare-feu : {e}"))?;
+        self.with_card(vm, nic, |c| {
+            c.fw = fw;
+            c.req.firewall = cfg;
+            Ok(())
+        })?;
+        self.save_cards();
+        Ok(())
+    }
+
+    pub fn set_link(&self, vm: &str, nic: u32, up: bool) -> Result<(), String> {
+        self.with_card(vm, nic, |c| {
+            c.link_up = up;
+            c.req.link_up = up;
+            Ok(())
+        })?;
+        self.save_cards();
+        Ok(())
+    }
+
+    /// Échantillonne les débits (appelé toutes les 500 ms ; un point par seconde).
+    pub fn sample_rates(&self) {
+        let nets: Vec<Arc<NetRt>> = self.nets.lock().unwrap().values().cloned().collect();
+        for rt in nets {
+            let mut st = rt.state.lock().unwrap();
+            for c in st.cards.values_mut() {
+                let dt = c.sample.0.elapsed().as_secs_f64();
+                if dt < 1.0 {
+                    continue;
+                }
+                c.out_bps = (((c.rx_bytes - c.sample.1) as f64) * 8.0 / dt) as u64;
+                c.in_bps = (((c.tx_bytes - c.sample.2) as f64) * 8.0 / dt) as u64;
+                c.sample = (Instant::now(), c.rx_bytes, c.tx_bytes);
+                if c.history.len() >= HISTORY {
+                    c.history.pop_front();
+                }
+                c.history.push_back(RatePoint {
+                    out_bps: c.out_bps,
+                    in_bps: c.in_bps,
+                });
+            }
+        }
+    }
+
+    pub fn stats(&self, network: Option<&str>, vm: Option<&str>) -> Vec<CardStats> {
+        let nets: Vec<(String, Arc<NetRt>)> = self
+            .nets
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(k, _)| network.is_none() || network == Some(k.as_str()))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let now = unix_now();
+        let mut v = Vec::new();
+        for (name, rt) in nets {
+            let st = rt.state.lock().unwrap();
+            let flows = st.gateway.flows();
+            for c in st.cards.values() {
+                if vm.is_some_and(|x| x != c.req.vm) {
+                    continue;
+                }
+                let ip = st.gateway.lease_ip(&c.mac, now);
+                let mine: Vec<&crate::nat::FlowInfo> =
+                    flows.iter().filter(|f| f.owner == c.mac).collect();
+                let mut top: Vec<FlowStat> = mine
+                    .iter()
+                    .map(|f| FlowStat {
+                        tcp: f.tcp,
+                        guest_port: f.guest_port,
+                        dst: f.dst,
+                        dst_port: f.dst_port,
+                        out_bytes: f.up,
+                        in_bytes: f.down,
+                        age_secs: f.age_secs,
+                    })
+                    .collect();
+                top.sort_by_key(|f| std::cmp::Reverse(f.out_bytes + f.in_bytes));
+                top.truncate(20);
+                let fw = c.fw.stats();
+                v.push(CardStats {
+                    network: name.clone(),
+                    vm: c.req.vm.clone(),
+                    nic: c.req.nic,
+                    mac: c.req.mac.clone(),
+                    ip,
+                    link_up: c.link_up,
+                    out_frames: c.rx_frames,
+                    out_bytes: c.rx_bytes,
+                    in_frames: c.tx_frames,
+                    in_bytes: c.tx_bytes,
+                    drops_queue: c.dropped,
+                    drops_link: c.drops_link,
+                    drops_firewall: fw.blocked_total,
+                    out_bps: c.out_bps,
+                    in_bps: c.in_bps,
+                    history: c.history.iter().copied().collect(),
+                    connections: mine.len() as u32,
+                    flows: top,
+                    firewall: fw,
+                });
+            }
+        }
+        v.sort_by(|a, b| (&a.network, &a.vm, a.nic).cmp(&(&b.network, &b.vm, b.nic)));
+        v
+    }
+
     fn show(&self, name: &str) -> Result<ShowInfo, String> {
         let def = self
             .store
@@ -634,8 +825,10 @@ impl Netd {
         let a = def.addressing()?;
         let now = unix_now();
         let rt = self.nets.lock().unwrap().get(name).cloned();
+        let forwards;
         let (leases, cards) = match rt {
             Some(rt) => {
+                forwards = rt.state.lock().unwrap().gateway.forward_status();
                 let cards: Vec<CardInfo> = self
                     .all_cards()
                     .into_iter()
@@ -650,12 +843,16 @@ impl Netd {
                 let l = st.gateway.leases();
                 (lease_infos(&l, &names, now), cards)
             }
-            None => (
-                lease_infos(&persisted_leases(&self.home, name), &HashMap::new(), now),
-                vec![],
-            ),
+            None => {
+                forwards = idle_forward_status(&def);
+                (
+                    lease_infos(&persisted_leases(&self.home, name), &HashMap::new(), now),
+                    vec![],
+                )
+            }
         };
         Ok(ShowInfo {
+            forwards,
             gateway: a.gateway(),
             dns: a.dns(),
             def,
@@ -698,6 +895,15 @@ impl Netd {
             Request::Attach(a) => self.attach(a).map(|p| serde_json::json!({ "socket": p })),
             Request::Detach { vm, nic } => self.detach(&vm, nic).map(|_| serde_json::Value::Null),
             Request::Reload => self.reload().map(|_| serde_json::Value::Null),
+            Request::SetFirewall { vm, nic, config } => self
+                .set_firewall(&vm, nic, config)
+                .map(|_| serde_json::Value::Null),
+            Request::SetLink { vm, nic, up } => {
+                self.set_link(&vm, nic, up).map(|_| serde_json::Value::Null)
+            }
+            Request::Stats { network, vm } => {
+                Ok(serde_json::to_value(self.stats(network.as_deref(), vm.as_deref())).unwrap())
+            }
             Request::Shutdown => {
                 self.stop.store(true, Ordering::Relaxed);
                 Ok(serde_json::Value::Null)
@@ -707,6 +913,11 @@ impl Netd {
             Ok(d) => Response::ok(d),
             Err(e) => Response::err(e),
         }
+    }
+
+    /// Cartes connectées (tests).
+    pub fn all_cards_for_test(&self) -> Vec<CardInfo> {
+        self.all_cards()
     }
 
     /// MAC de la passerelle d'un réseau (tests et diagnostic).
@@ -730,6 +941,27 @@ impl Netd {
             }
         }
     }
+}
+
+/// État des redirections d'un réseau sans carte connectée (démon sans activité sur ce réseau).
+fn idle_forward_status(def: &NetworkDef) -> Vec<crate::portfwd::FwdStatus> {
+    def.forwards
+        .iter()
+        .map(|f| crate::portfwd::FwdStatus {
+            forward: f.clone(),
+            active: false,
+            target_ip: f.target_ip(),
+            message: if f.target_ip().is_some() {
+                "inactive : aucune VM connectée à ce réseau".to_string()
+            } else {
+                format!("inactive : la VM « {} » n'est pas démarrée", f.target)
+            },
+            accepted: 0,
+            active_conns: 0,
+            bytes_in: 0,
+            bytes_out: 0,
+        })
+        .collect()
 }
 
 fn lease_infos(l: &[Lease], names: &HashMap<Mac, String>, now: u64) -> Vec<LeaseInfo> {

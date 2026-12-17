@@ -98,6 +98,8 @@ struct NetworksWindow: View {
                     }
                     reserveForm
 
+                    ForwardsSection(network: d.summary)
+
                     if !d.cards.isEmpty {
                         Text("Cartes connectées").font(.headline)
                         ForEach(d.cards, id: \.mac) { c in

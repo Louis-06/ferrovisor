@@ -250,6 +250,19 @@ fn execute(cmd: &str, args: &Value, ctl: &dyn Control, console: &dyn Console) ->
                 Err(e) => Outcome::err("GenericError", e),
             }
         }
+        // Câble d'une carte réseau (même commande que QEMU) : `name` = identifiant `netN`.
+        "set_link" => {
+            let (Some(name), Some(up)) = (
+                args.get("name").and_then(Value::as_str),
+                args.get("up").and_then(Value::as_bool),
+            ) else {
+                return Outcome::err("GenericError", "paramètres « name » et « up » requis");
+            };
+            match crate::dev::virtio_net::set_link(name, up) {
+                Ok(()) => Outcome::ret(json!({})),
+                Err(e) => Outcome::err("DeviceNotFound", e),
+            }
+        }
         "screendump" => screendump(console, args),
         "send-key" => send_key(console, args),
         other => Outcome::err(

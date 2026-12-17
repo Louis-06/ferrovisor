@@ -349,6 +349,7 @@ struct DetailView: View {
                 .disabled(!editable)
             }
             ForEach(nics, id: \.index) { nic in
+              VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     Text("Carte \(nic.index + 1)").frame(width: 60, alignment: .leading)
                     Picker(
@@ -374,6 +375,8 @@ struct DetailView: View {
                     .help("Retirer cette carte")
                     .disabled(!editable || nics.count < 2)
                 }
+                NicLiveRow(vm: vm.name, nic: nic, running: isRunning, busy: !idle)
+              }
             }
             HStack(spacing: 12) {
                 if !nics.isEmpty {
@@ -395,6 +398,23 @@ struct DetailView: View {
         .task(id: "\(vm.name)-\(vm.state)") {
             await model.loadNetworks()
             await model.loadNics(vm.name)
+        }
+        // Statistiques en direct : une fois par seconde tant que la VM tourne et que la fiche est affichée.
+        .task(id: "stats-\(vm.name)-\(isRunning)") {
+            guard isRunning else {
+                model.networkUI.stats[vm.name] = nil
+                return
+            }
+            while !Task.isCancelled {
+                await model.refreshStats(vm.name)
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+        .sheet(item: Binding(
+            get: { model.networkUI.firewallTarget?.vm == vm.name ? model.networkUI.firewallTarget : nil },
+            set: { model.networkUI.firewallTarget = $0 }
+        )) { _ in
+            FirewallSheet().environment(model)
         }
     }
 

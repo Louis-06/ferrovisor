@@ -1080,6 +1080,8 @@ impl Backend for QemuBackend {
                 stderr: log,
             });
         }
+        // Coupure réseau persistante : les cartes débranchées le restent au redémarrage.
+        crate::netcards::apply_initial_links(bundle, &config);
         info!(qemu_pid, ?swtpm_pid, "VM démarrée");
         Ok(RunningVm {
             qemu_pid,
@@ -2116,10 +2118,14 @@ mod tests {
             fv_config::NetAdapter {
                 network: "partage".into(),
                 mac: "52:54:00:aa:00:01".into(),
+                link_down: false,
+                firewall: Default::default(),
             },
             fv_config::NetAdapter {
                 network: "lab".into(),
                 mac: "52:54:00:aa:00:02".into(),
+                link_down: false,
+                firewall: Default::default(),
             },
         ];
         let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"), None);

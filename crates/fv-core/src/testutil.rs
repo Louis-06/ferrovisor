@@ -181,6 +181,16 @@ impl Backend for FakeBackend {
             swtpm_pid: None,
         })
     }
+    /// Média des outils factice : ni téléchargement de virtio-win (~880 Mo) ni construction d'ISO,
+    /// pour que les tests ne dépendent ni du réseau ni du disque ; l'appel est consigné.
+    fn prepare_tools_media(
+        &self,
+        data_root: &Path,
+        _virtio_from: Option<&Path>,
+    ) -> Result<PathBuf, BackendError> {
+        self.push("prepare_tools_media");
+        Ok(data_root.join("tools").join("fake-tools.iso"))
+    }
     fn stop(&self, _: &VmBundle, _: bool) -> Result<(), BackendError> {
         self.push("stop");
         let mut st = self.st();

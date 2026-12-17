@@ -456,6 +456,12 @@ impl VirtioCore {
         if cfg {
             self.config_generation = self.config_generation.wrapping_add(1);
             let v = self.msix_config;
+            if trace_irq() {
+                eprintln!(
+                    "[fv-vmm] virtio : changement de configuration (vecteur {v:#x}, MSI-X {})",
+                    self.msix.as_ref().is_some_and(|m| m.is_enabled())
+                );
+            }
             let sent = v != NO_VECTOR
                 && self
                     .msix
@@ -555,8 +561,22 @@ impl VirtioCore {
                 }
                 _ => {}
             },
-            (0x10, 2 | 4) => self.msix_config = self.valid_vector(val as u16),
+            (0x10, 2 | 4) => {
+                if trace_irq() {
+                    eprintln!(
+                        "[fv-vmm] virtio : vecteur de configuration demandé {:#x}",
+                        val as u16
+                    );
+                }
+                self.msix_config = self.valid_vector(val as u16)
+            }
             (0x1a, 2) => {
+                if trace_irq() {
+                    eprintln!(
+                        "[fv-vmm] virtio : file {sel} vecteur demandé {:#x}",
+                        val as u16
+                    );
+                }
                 let v = self.valid_vector(val as u16);
                 if let Some(q) = self.queues.get_mut(sel) {
                     q.msix_vector = v;

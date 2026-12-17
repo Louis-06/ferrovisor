@@ -31,6 +31,8 @@ fn attach(d: &Arc<Netd>, home: &Path, net: &str, vm: &str, n: u8, fwd: Vec<FwdSp
         client_path: cp.to_string_lossy().into(),
         pidfile: None,
         guestfwd: fwd,
+        firewall: Default::default(),
+        link_up: true,
     };
     d.attach(r).unwrap();
     let _ = std::fs::remove_file(&cp);
@@ -386,6 +388,8 @@ fn reservation_et_carte_unique_par_mac() {
         client_path: cp.to_string_lossy().into(),
         pidfile: None,
         guestfwd: vec![],
+        firewall: Default::default(),
+        link_up: true,
     });
     assert!(r.unwrap_err().contains("déjà connectée"));
     // Retrait : le démon voit 0 carte et le réseau reste.
@@ -432,5 +436,242 @@ fn samba_par_carte_guestfwd() {
         .expect("SYN-ACK");
     let (_, ack, flags, _) = fv_net::testkit::tcp_of(&r);
     assert_eq!((flags & 0x12, ack), (0x12, 78));
+    d.shutdown();
+}
+
+#[test]
+fn pare_feu_par_carte_modeles_et_compteurs() {
+    use fv_net::firewall::*;
+    let (dir, d) = setup(&[]);
+    let mut a = attach(&d, dir.path(), "partage", "a", 1, vec![]);
+    let mut b = attach(&d, dir.path(), "partage", "b", 2, vec![]);
+    a.dhcp(None);
+    b.dhcp(None);
+    let gw = d.attach_gateway_mac_for_test("partage");
+    // Sans pare-feu : a joint b et la passerelle.
+    assert!(a.ping(gw, Ipv4Addr::new(10, 0, 2, 2), 1));
+    let b2 = Nic {
+        mac: b.mac,
+        sock: b.sock.try_clone().unwrap(),
+        ip: b.ip,
+    };
+    // « Internet seulement » sur a : le ping de la passerelle reste permis, pas celui de b.
+    let addr = NetworkDef::new("t", NetKind::Shared, "10.0.2.0/24", true)
+        .addressing()
+        .unwrap();
+    d.set_firewall(
+        "a",
+        0,
+        FirewallConfig::from_template("internet_only", &addr).unwrap(),
+    )
+    .unwrap();
+    assert!(a.ping(gw, Ipv4Addr::new(10, 0, 2, 2), 2));
+    // Le ping vers b part avec sa MAC (apprise) : le pare-feu sortant de a l'abandonne.
+    let sent_before = d.stats(None, Some("b"))[0].out_frames;
+    assert!(!a.ping(b2.mac, b2.ip, 3));
+    let st = &d.stats(None, Some("a"))[0];
+    assert!(st.drops_firewall >= 1, "{:?}", st.firewall);
+    assert!(st
+        .firewall
+        .rules
+        .iter()
+        .any(|r| r.rule.action == Action::Block && r.hits >= 1));
+    assert_eq!(d.stats(None, Some("b"))[0].out_frames, sent_before);
+    // Pare-feu entrant de b : a (non filtrée) ne peut plus le joindre non plus.
+    d.set_firewall("a", 0, FirewallConfig::default()).unwrap();
+    d.set_firewall(
+        "b",
+        0,
+        FirewallConfig::from_template("internet_only", &addr).unwrap(),
+    )
+    .unwrap();
+    assert!(!a.ping(b2.mac, b2.ip, 4));
+    // « Coupé » : plus rien, même la passerelle.
+    d.set_firewall("a", 0, FirewallConfig::from_template("cut", &addr).unwrap())
+        .unwrap();
+    assert!(!a.ping(gw, Ipv4Addr::new(10, 0, 2, 2), 5));
+    // Règle personnalisée invalide refusée ; retour à « tout autoriser ».
+    let mut bad = FirewallConfig::default();
+    bad.rules
+        .push(Rule::new(Direction::In, Action::Block).net("pas-une-adresse"));
+    assert!(d.set_firewall("a", 0, bad).is_err());
+    d.set_firewall("a", 0, FirewallConfig::default()).unwrap();
+    assert!(a.ping(gw, Ipv4Addr::new(10, 0, 2, 2), 6));
+    assert!(d.set_firewall("zzz", 0, FirewallConfig::default()).is_err());
+    d.shutdown();
+}
+
+#[test]
+fn lien_debranche_statistiques_et_debits() {
+    let (dir, d) = setup(&[]);
+    let mut a = attach(&d, dir.path(), "partage", "a", 1, vec![]);
+    a.dhcp(None);
+    let gw = d.attach_gateway_mac_for_test("partage");
+    assert!(a.ping(gw, Ipv4Addr::new(10, 0, 2, 2), 1));
+    let s = &d.stats(Some("partage"), Some("a"))[0];
+    assert!(s.link_up && s.out_frames >= 3 && s.in_frames >= 3 && s.ip == Some(a.ip));
+    assert!(s.out_bytes > 0 && s.in_bytes > 0);
+    // Câble débranché : plus de réponse, les trames sont comptées comme perdues.
+    d.set_link("a", 0, false).unwrap();
+    assert!(!a.ping(gw, Ipv4Addr::new(10, 0, 2, 2), 2));
+    let s = &d.stats(None, None)[0];
+    assert!(!s.link_up && s.drops_link >= 1);
+    assert!(!d.all_cards_for_test()[0].link_up);
+    d.set_link("a", 0, true).unwrap();
+    assert!(a.ping(gw, Ipv4Addr::new(10, 0, 2, 2), 3));
+    // Débit : un échantillon à la seconde.
+    std::thread::sleep(Duration::from_millis(1100));
+    d.sample_rates();
+    let s = &d.stats(None, None)[0];
+    assert_eq!(s.history.len(), 1);
+    assert!(s.out_bps > 0, "{s:?}");
+    assert!(d.set_link("inconnue", 0, true).is_err());
+    d.shutdown();
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+#[test]
+fn redirection_de_ports_reseau_interne_tcp_et_udp() {
+    use fv_net::def::{FwdProto, PortForward};
+    use std::io::{Read, Write};
+    let (dir, d) = setup(&[NetworkDef::new(
+        "lab",
+        NetKind::Internal,
+        "10.0.7.0/24",
+        true,
+    )]);
+    let (tp, up) = (free_port(), free_port());
+    let mut store = NetworkStore::load(dir.path()).unwrap();
+    store
+        .add_forward("lab", PortForward::new(FwdProto::Tcp, tp, "web", 8080))
+        .unwrap();
+    store
+        .add_forward("lab", PortForward::new(FwdProto::Udp, up, "web", 9000))
+        .unwrap();
+    // Doublon et mauvaise adresse d'écoute refusés.
+    assert!(store
+        .add_forward("lab", PortForward::new(FwdProto::Tcp, tp, "autre", 1))
+        .is_err());
+    let mut bad = PortForward::new(FwdProto::Tcp, 1, "web", 1);
+    bad.listen = Ipv4Addr::new(192, 168, 1, 1);
+    assert!(store.add_forward("lab", bad).is_err());
+    store.save(dir.path()).unwrap();
+    d.reload().unwrap();
+    let show = |d: &Arc<Netd>| match d.handle(Request::Show {
+        network: "lab".into(),
+    }) {
+        r if r.ok => serde_json::from_value::<ShowInfo>(r.data).unwrap(),
+        r => panic!("{:?}", r.error),
+    };
+    // VM pas encore connectée : redirections inactives, port du Mac libre.
+    let s = show(&d);
+    assert!(s.forwards.iter().all(|f| !f.active));
+    assert!(s.forwards[0].message.contains("n'est pas démarrée"));
+    assert!(std::net::TcpListener::bind(("127.0.0.1", tp)).is_ok());
+    // La VM « web » démarre : les ports s'ouvrent, mais elle n'a pas d'adresse.
+    let mut web = attach(&d, dir.path(), "lab", "web", 7, vec![]);
+    let s = show(&d);
+    assert!(s.forwards.iter().all(|f| f.active), "{:?}", s.forwards);
+    assert!(s.forwards[0].message.contains("pas encore d'adresse"));
+    assert!(std::net::TcpListener::bind(("127.0.0.1", tp)).is_err());
+    let ip = web.dhcp(None);
+    // TCP : le Mac se connecte, la VM voit un SYN de la passerelle et répond.
+    let mut mac_side = std::net::TcpStream::connect(("127.0.0.1", tp)).unwrap();
+    mac_side
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let gw = d.attach_gateway_mac_for_test("lab");
+    let gip = Ipv4Addr::new(10, 0, 7, 2);
+    // La VM répond aux ARP (la passerelle demande sa MAC si elle ne la connaît pas).
+    let syn = {
+        web.recv_until(|f| {
+            if f.len() >= 42 && be16(f, 12) == ETH_ARP && f[20..22] == [0, 1] {
+                web.send(&build_arp_reply(
+                    web.mac,
+                    web.ip,
+                    f[22..28].try_into().unwrap(),
+                    f[28..32].try_into().unwrap(),
+                ));
+                return false;
+            }
+            parse_ip(f).is_some_and(|i| i.proto == PROTO_TCP)
+        })
+        .expect("SYN de la passerelle")
+    };
+    let ipk = parse_ip(&syn).unwrap();
+    assert_eq!((ipk.src, ipk.dst), (gip, ip));
+    assert_eq!(be16(ipk.payload, 2), 8080);
+    let (iseq, _, fl, _) = fv_net::testkit::tcp_of(&syn);
+    assert_eq!(fl, fv_net::nat::F_SYN);
+    let eph = be16(ipk.payload, 0);
+    let synack = fv_net::testkit::tcp_seg(
+        8080,
+        eph,
+        9000,
+        iseq + 1,
+        fv_net::nat::F_SYN | fv_net::nat::F_ACK,
+        &[],
+    );
+    web.send(&build_ip_frame(gw, web.mac, 7, ip, gip, PROTO_TCP, &synack));
+    mac_side.write_all(b"GET / HTTP").unwrap();
+    let mut got = Vec::new();
+    web.recv_until(|f| {
+        if parse_ip(f).is_some_and(|i| i.proto == PROTO_TCP) {
+            got.extend(fv_net::testkit::tcp_of(f).3);
+        }
+        got.len() >= 10
+    })
+    .expect("données");
+    assert_eq!(got, b"GET / HTTP");
+    let reply = fv_net::testkit::tcp_seg(
+        8080,
+        eph,
+        9001,
+        iseq + 11,
+        fv_net::nat::F_ACK | fv_net::nat::F_PSH,
+        b"HTTP/1.0 200",
+    );
+    web.send(&build_ip_frame(gw, web.mac, 8, ip, gip, PROTO_TCP, &reply));
+    let mut b = [0u8; 32];
+    let n = mac_side.read(&mut b).unwrap();
+    assert_eq!(&b[..n], b"HTTP/1.0 200");
+    // UDP.
+    let c = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    c.send_to(b"coucou", ("127.0.0.1", up)).unwrap();
+    let f = web
+        .recv_until(|f| {
+            parse_ip(f)
+                .and_then(|i| parse_udp(&i).map(|u| u.1))
+                .is_some_and(|p| p == 9000)
+        })
+        .expect("UDP vers la VM");
+    let ipu = parse_ip(&f).unwrap();
+    let (sport, _, data) = parse_udp(&ipu).unwrap();
+    assert_eq!(data, b"coucou");
+    web.send(&build_ip_frame(
+        gw,
+        web.mac,
+        9,
+        ip,
+        gip,
+        PROTO_UDP,
+        &build_udp(ip, gip, 9000, sport, b"echo"),
+    ));
+    let (n, _) = c.recv_from(&mut b).unwrap();
+    assert_eq!(&b[..n], b"echo");
+    let s = show(&d);
+    assert_eq!(s.forwards[0].bytes_in, 10);
+    assert!(s.forwards[1].bytes_in == 6 && s.forwards[1].bytes_out == 4);
+    // La VM s'arrête : les ports du Mac sont libérés.
+    d.detach("web", 0).unwrap();
+    assert!(std::net::TcpListener::bind(("127.0.0.1", tp)).is_ok());
     d.shutdown();
 }

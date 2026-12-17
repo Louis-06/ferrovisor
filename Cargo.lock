@@ -494,6 +494,7 @@ name = "fv-config"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "fv-net",
  "libc",
  "serde",
  "serde_json",

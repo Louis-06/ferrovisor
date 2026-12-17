@@ -10,6 +10,7 @@ use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -23,6 +24,11 @@ use crate::slirp::{self, FrameQueue, Slirp, GUEST_MAC};
 pub const DEVICE_TYPE_NET: u16 = 1;
 const F_MAC: u64 = 1 << 5;
 const F_STATUS: u64 = 1 << 16;
+/// File de contrôle (commandes de filtrage de réception, acquittées sans effet : le commutateur
+/// livre déjà toutes les trames). Le pilote réseau de Windows ne programme un vecteur de
+/// configuration (donc ne voit pas le câble) que lorsqu'elle existe, comme avec QEMU.
+const F_CTRL_VQ: u64 = 1 << 17;
+const CTRL_OK: u8 = 0;
 const STATUS_LINK_UP: u16 = 1;
 /// `virtio_net_hdr_v1` : flags, gso_type, hdr_len, gso_size, csum_start, csum_offset, num_buffers.
 const HDR_LEN: usize = 12;
@@ -40,6 +46,68 @@ pub struct VirtioNet {
     rx: FrameQueue,
     tx: Tx,
     mac: [u8; 6],
+    /// Câble branché (champ `status` de la configuration, bit LINK_UP).
+    link: Arc<AtomicBool>,
+}
+
+/// Cartes du processus par identifiant (`net0`, …) : l'état du câble survit au redémarrage de la
+/// machine virtuelle (la VM est recréée à chaque `reset`) et se pilote à chaud (`set_link`).
+struct LinkEntry {
+    up: Arc<AtomicBool>,
+    handle: Option<VirtioHandle>,
+}
+
+static LINKS: Mutex<Vec<(String, LinkEntry)>> = Mutex::new(Vec::new());
+
+/// État de câble partagé de la carte `id` : créé à `up` la première fois, ensuite il garde sa
+/// valeur courante (même après le redémarrage de la VM).
+fn link_state(id: &str, up: bool) -> Arc<AtomicBool> {
+    let mut l = LINKS.lock().unwrap();
+    if let Some((_, e)) = l.iter().find(|(k, _)| k == id) {
+        return e.up.clone();
+    }
+    let a = Arc::new(AtomicBool::new(up));
+    l.push((
+        id.to_string(),
+        LinkEntry {
+            up: a.clone(),
+            handle: None,
+        },
+    ));
+    a
+}
+
+fn bind_link_handle(id: &str, handle: VirtioHandle) {
+    if let Some((_, e)) = LINKS.lock().unwrap().iter_mut().find(|(k, _)| k == id) {
+        e.handle = Some(handle);
+    }
+}
+
+/// Branche ou débranche le câble de la carte `id` (`QMP set_link`) : bascule le bit LINK_UP de
+/// `status` et lève l'interruption de changement de configuration.
+pub fn set_link(id: &str, up: bool) -> Result<(), String> {
+    let l = LINKS.lock().unwrap();
+    let (_, e) = l
+        .iter()
+        .find(|(k, _)| k == id)
+        .ok_or_else(|| format!("carte réseau « {id} » inconnue"))?;
+    let changed = e.up.swap(up, std::sync::atomic::Ordering::SeqCst) != up;
+    if changed {
+        if let Some(h) = &e.handle {
+            h.config_changed();
+        }
+    }
+    Ok(())
+}
+
+/// État du câble d'une carte.
+pub fn link_is_up(id: &str) -> Option<bool> {
+    LINKS
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(k, _)| k == id)
+        .map(|(_, e)| e.up.load(std::sync::atomic::Ordering::SeqCst))
 }
 
 impl VirtioNet {
@@ -90,17 +158,22 @@ impl VirtioNet {
 
 impl VirtioBackend for VirtioNet {
     fn features(&self) -> u64 {
-        F_MAC | F_STATUS
+        F_MAC | F_STATUS | F_CTRL_VQ
     }
     fn num_queues(&self) -> usize {
-        2
+        3
     }
 
     fn config_read(&self, off: u64, size: usize) -> u64 {
         // mac[6], status u16.
         let mut c = [0u8; 8];
         c[..6].copy_from_slice(&self.mac);
-        c[6..8].copy_from_slice(&STATUS_LINK_UP.to_le_bytes());
+        let st = if self.link.load(std::sync::atomic::Ordering::SeqCst) {
+            STATUS_LINK_UP
+        } else {
+            0
+        };
+        c[6..8].copy_from_slice(&st.to_le_bytes());
         let mut out = [0u8; 8];
         for (k, b) in out.iter_mut().enumerate().take(size.min(8)) {
             *b = c.get(off as usize + k).copied().unwrap_or(0);
@@ -112,6 +185,13 @@ impl VirtioBackend for VirtioNet {
         match q {
             0 => self.deliver(io),
             1 => self.drain_tx(io),
+            2 => {
+                // Commande de contrôle : toujours acquittée (octet d'état final à 0).
+                while let Some(chain) = io.pop(2) {
+                    let n = io.write_chain(&chain, &[CTRL_OK]);
+                    io.complete(2, &chain, n as u32);
+                }
+            }
             _ => {}
         }
     }
@@ -141,6 +221,7 @@ pub fn new_net(
         rx: rx.clone(),
         tx: Tx::Nat(tx, Mutex::new(wake_a.try_clone().expect("socketpair"))),
         mac: GUEST_MAC,
+        link: Arc::new(AtomicBool::new(true)),
     };
     // Classe PCI « contrôleur réseau Ethernet » (0x0200).
     let (pci, core) = VirtioPci::new(
@@ -165,12 +246,18 @@ pub struct SocketNet {
     pub socket: PathBuf,
     pub local: PathBuf,
     pub mac: [u8; 6],
+    /// Identifiant de la carte pour `set_link` (`net0`, …).
+    pub id: String,
+    /// Câble branché au premier démarrage du processus.
+    pub link_up: bool,
 }
 
 impl SocketNet {
-    /// Analyse `socket=CHEMIN,mac=aa:bb:cc:dd:ee:ff[,local=CHEMIN]` (option `--net`).
+    /// Analyse `socket=CHEMIN,mac=aa:bb:cc:dd:ee:ff[,local=CHEMIN][,id=net0][,link=up|down]`
+    /// (option `--net`).
     pub fn parse(spec: &str) -> Result<Self, String> {
         let (mut socket, mut local, mut mac) = (None, None, None);
+        let (mut id, mut link_up) = (None, true);
         for kv in spec.split(',') {
             let (k, v) = kv
                 .split_once('=')
@@ -178,6 +265,14 @@ impl SocketNet {
             match k {
                 "socket" => socket = Some(PathBuf::from(v)),
                 "local" => local = Some(PathBuf::from(v)),
+                "id" => id = Some(v.to_string()),
+                "link" => {
+                    link_up = match v {
+                        "up" => true,
+                        "down" => false,
+                        _ => return Err(format!("--net : link=up ou link=down (reçu {v})")),
+                    }
+                }
                 "mac" => {
                     let parts: Vec<&str> = v.split([':', '-']).collect();
                     if parts.len() != 6 {
@@ -199,6 +294,8 @@ impl SocketNet {
         Ok(Self {
             local: local.unwrap_or_else(|| PathBuf::from(l)),
             mac: mac.ok_or("--net socket=CHEMIN,mac=… : mac manquante")?,
+            id: id.unwrap_or_else(|| format!("net-{}", socket.display())),
+            link_up,
             socket,
         })
     }
@@ -253,16 +350,19 @@ pub fn new_net_socket(
     }
     sock.set_nonblocking(true).map_err(|e| e.to_string())?;
     let rx: FrameQueue = Arc::new(Mutex::new(VecDeque::new()));
+    let link = link_state(&cfg.id, cfg.link_up);
     let backend = VirtioNet {
         rx: rx.clone(),
         tx: Tx::Socket(sock.try_clone().map_err(|e| e.to_string())?),
         mac: cfg.mac,
+        link: link.clone(),
     };
     let (pci, core) = VirtioPci::new(
         DEVICE_TYPE_NET,
         0x02_0000,
         VirtioCore::new(mem, irq, Box::new(backend)).with_msix(msi),
     );
+    bind_link_handle(&cfg.id, core.clone());
     // Réception : un fil bloque sur le socket (poll 100 ms pour voir l'arrêt) et réveille la carte.
     let reader = sock.try_clone().map_err(|e| e.to_string())?;
     let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
@@ -370,6 +470,70 @@ mod tests {
     }
 
     #[test]
+    fn option_net_id_et_lien() {
+        let n = SocketNet::parse("socket=/r/a.d,mac=52:54:00:aa:bb:cc,id=net1,link=down").unwrap();
+        assert_eq!((n.id.as_str(), n.link_up), ("net1", false));
+        let n = SocketNet::parse("socket=/r/a.d,mac=52:54:00:aa:bb:cc").unwrap();
+        assert!(n.link_up && n.id.starts_with("net-"));
+        assert!(SocketNet::parse("socket=/a,mac=52:54:00:aa:bb:cc,link=zz").is_err());
+    }
+
+    #[test]
+    fn coupure_du_cable_bascule_status_et_leve_l_interruption() {
+        let rx: FrameQueue = Arc::new(Mutex::new(VecDeque::new()));
+        let (tx, _tx_rx) = channel();
+        let (a, _b) = UnixStream::pair().unwrap();
+        let link = link_state("test-lien", true);
+        let backend = VirtioNet {
+            rx,
+            tx: Tx::Nat(tx, Mutex::new(a)),
+            mac: GUEST_MAC,
+            link,
+        };
+        let r = Rig::new(Box::new(backend));
+        bind_link_handle("test-lien", VirtioHandle(r.core.clone()));
+        assert_eq!(r.dev_read(6, 2), 1, "câble branché au départ");
+        // Débrancher : `status` passe à 0 et l'interruption de configuration est levée.
+        set_link("test-lien", false).unwrap();
+        assert_eq!(r.dev_read(6, 2), 0);
+        assert_eq!(r.isr(), 2);
+        assert_eq!(link_is_up("test-lien"), Some(false));
+        // Sans changement d'état, pas de nouvelle interruption.
+        set_link("test-lien", false).unwrap();
+        assert_eq!(r.isr(), 0);
+        set_link("test-lien", true).unwrap();
+        assert_eq!((r.dev_read(6, 2), r.isr()), (1, 2));
+        // Un redémarrage de la VM retrouve l'état courant, pas celui de la ligne de commande.
+        set_link("test-lien", false).unwrap();
+        assert!(!link_state("test-lien", true).load(std::sync::atomic::Ordering::SeqCst));
+        assert!(set_link("inconnue", true).is_err());
+    }
+
+    #[test]
+    fn file_de_controle_acquitte_les_commandes() {
+        let rx: FrameQueue = Arc::new(Mutex::new(VecDeque::new()));
+        let (tx, _tx_rx) = channel();
+        let (a, _b) = UnixStream::pair().unwrap();
+        let backend = VirtioNet {
+            rx,
+            tx: Tx::Nat(tx, Mutex::new(a)),
+            mac: GUEST_MAC,
+            link: Arc::new(AtomicBool::new(true)),
+        };
+        let mut r = Rig::new(Box::new(backend));
+        assert_ne!(r.device_features() & F_CTRL_VQ, 0);
+        // Commande RX (classe 0, promiscuité) puis octet d'état, initialisé à une valeur non nulle.
+        r.mem.write(q_data(2), &[0, 0, 1]);
+        r.mem.write(q_data(2) + 16, &[0xff]);
+        r.post(2, &[(q_data(2), 3, false), (q_data(2) + 16, 1, true)], 0);
+        r.kick(2);
+        assert_eq!(r.take_used(2), vec![(0, 1)]);
+        let mut ack = [0xffu8];
+        r.mem.read(q_data(2) + 16, &mut ack);
+        assert_eq!(ack[0], CTRL_OK);
+    }
+
+    #[test]
     fn configuration_emission_et_reception() {
         let rx: FrameQueue = Arc::new(Mutex::new(VecDeque::new()));
         let (tx, tx_rx) = channel();
@@ -379,6 +543,7 @@ mod tests {
             rx: rx.clone(),
             tx: Tx::Nat(tx, Mutex::new(a)),
             mac: GUEST_MAC,
+            link: Arc::new(AtomicBool::new(true)),
         };
         let mut r = Rig::new(Box::new(backend));
         assert_eq!(r.device_features() & (F_MAC | F_STATUS), F_MAC | F_STATUS);

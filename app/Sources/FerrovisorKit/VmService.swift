@@ -178,6 +178,62 @@ public final class VmService: Sendable {
         }.value
     }
 
+    // MARK: Réseau avancé (étape 15b)
+
+    public func portForwards(network: String? = nil) async throws -> [PortForwardInfo] {
+        try await Task.detached { [manager] in try manager.listPortForwards(network: network) }.value
+    }
+
+    public func addPortForward(
+        network: String, proto: String, port: UInt16, target: String, targetPort: UInt16,
+        exposeLan: Bool, confirmExpose: Bool
+    ) async throws {
+        try await Task.detached { [manager] in
+            try manager.addPortForward(
+                network: network, proto: proto, port: port, target: target, targetPort: targetPort,
+                exposeLan: exposeLan, confirmExpose: confirmExpose)
+        }.value
+    }
+
+    public func removePortForward(proto: String, port: UInt16) async throws {
+        try await Task.detached { [manager] in try manager.removePortForward(proto: proto, port: port) }.value
+    }
+
+    public func nicFirewall(_ name: String, index: UInt32) async throws -> FirewallInfo {
+        try await Task.detached { [manager] in try manager.nicFirewall(name: name, index: index) }.value
+    }
+
+    public func applyFirewallTemplate(_ name: String, index: UInt32, template: String) async throws -> FirewallInfo {
+        try await Task.detached { [manager] in
+            try manager.applyFirewallTemplate(name: name, index: index, template: template)
+        }.value
+    }
+
+    public func addFirewallRule(
+        _ name: String, index: UInt32, direction: String, action: String, proto: String, net: String?,
+        ports: String?
+    ) async throws -> FirewallInfo {
+        try await Task.detached { [manager] in
+            try manager.addFirewallRule(
+                name: name, index: index, direction: direction, action: action, proto: proto, net: net,
+                ports: ports, position: nil)
+        }.value
+    }
+
+    public func removeFirewallRule(_ name: String, index: UInt32, rule: UInt32) async throws -> FirewallInfo {
+        try await Task.detached { [manager] in
+            try manager.removeFirewallRule(name: name, index: index, rule: rule)
+        }.value
+    }
+
+    public func setNicLink(_ name: String, index: UInt32, up: Bool) async throws -> VmNic {
+        try await Task.detached { [manager] in try manager.setNicLink(name: name, index: index, up: up) }.value
+    }
+
+    public func nicStats(_ name: String) async throws -> [NicStats] {
+        try await Task.detached { [manager] in try manager.nicStats(name: name) }.value
+    }
+
     // MARK: USB (phase 9)
 
     /// Appareils USB du Mac avec leur verdict ; `vm` annote ceux connectés à cette VM.

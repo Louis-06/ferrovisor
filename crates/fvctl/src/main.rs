@@ -163,6 +163,15 @@ enum Command {
         #[command(subcommand)]
         command: NetworkCommand,
     },
+    /// Pare-feu d'une carte réseau (VM arrêtée ou en marche, appliqué à chaud)
+    Firewall {
+        vm: String,
+        /// Numéro de la carte (défaut 0)
+        #[arg(long, default_value_t = 0)]
+        nic: usize,
+        #[command(subcommand)]
+        command: FirewallCommand,
+    },
     /// Cartes réseau d'une VM arrêtée : `fvctl vm-nic <vm> list|add <réseau>|remove <n>|set <n> <réseau>`
     VmNic {
         vm: String,
@@ -286,6 +295,110 @@ enum NetworkCommand {
     Legacy { vm: String },
     /// Démon fv-netd : `status`, `start` ou `stop`
     Daemon { action: String },
+    /// Redirections de ports du Mac vers les VM (réseaux Partagé et Interne)
+    Forward {
+        #[command(subcommand)]
+        command: ForwardCommand,
+    },
+    /// Coupure réseau : débranche le câble de la carte (Windows voit « câble débranché »), à chaud
+    Cut {
+        vm: String,
+        #[arg(long, default_value_t = 0)]
+        nic: usize,
+    },
+    /// Rebranche le câble de la carte
+    Reconnect {
+        vm: String,
+        #[arg(long, default_value_t = 0)]
+        nic: usize,
+    },
+    /// Statistiques en direct d'une VM ou d'un réseau : débits, compteurs, pertes, flux
+    Stats {
+        /// Nom de VM ou de réseau
+        target: String,
+        /// Rafraîchit chaque seconde (Ctrl-C pour quitter)
+        #[arg(long)]
+        watch: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ForwardCommand {
+    /// Liste les redirections (tous les réseaux, ou un seul) et leur état
+    List { network: Option<String> },
+    /// Ajoute une redirection : `forward add partage 8080 web 80` (port du Mac 8080 -> VM « web »
+    /// port 80, 127.0.0.1 seulement). La cible est un nom de VM (résolu par son bail) ou une IP.
+    Add {
+        network: String,
+        /// Port sur le Mac
+        port: u16,
+        /// Nom de VM ou adresse IPv4
+        target: String,
+        /// Port dans la VM
+        target_port: u16,
+        /// `tcp` (défaut), `udp` ou `both`
+        #[arg(long, default_value = "tcp")]
+        proto: String,
+        /// Adresse d'écoute : 127.0.0.1 (défaut) ou 0.0.0.0 (réseau local du Mac : exige
+        /// --confirm-exposure)
+        #[arg(long)]
+        listen: Option<String>,
+        /// Confirme qu'écouter sur 0.0.0.0 expose le port à tout le réseau local
+        #[arg(long)]
+        confirm_exposure: bool,
+    },
+    /// Supprime la redirection du port du Mac
+    Remove {
+        port: u16,
+        #[arg(long, default_value = "tcp")]
+        proto: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum FirewallCommand {
+    /// Affiche la politique, les règles numérotées et les compteurs de paquets bloqués
+    Show,
+    /// Liste les modèles
+    Templates,
+    /// Applique un modèle : allow_all (« Tout autoriser »), internet_only (« Internet
+    /// seulement »), local_blocked (« Réseau local bloqué »), cut (« Coupé »)
+    Template { name: String },
+    /// Ajoute une règle (évaluées dans l'ordre, la première qui correspond l'emporte)
+    Add {
+        /// `in` (vers la VM) ou `out` (depuis la VM)
+        #[arg(long)]
+        dir: String,
+        /// `allow` ou `block`
+        #[arg(long)]
+        action: String,
+        /// tcp, udp, icmp ou any (défaut)
+        #[arg(long, default_value = "any")]
+        proto: String,
+        /// Réseau distant en CIDR (destination si `out`, source si `in`)
+        #[arg(long)]
+        net: Option<String>,
+        /// Ports de destination : 80, 80,443, 1000-2000
+        #[arg(long)]
+        ports: Option<String>,
+        #[arg(long)]
+        comment: Option<String>,
+        /// Position (1 = en premier) ; défaut : à la fin
+        #[arg(long)]
+        at: Option<usize>,
+    },
+    /// Retire la règle numéro N (voir `show`)
+    Remove { n: usize },
+    /// Politique par défaut quand aucune règle ne correspond
+    Default {
+        #[arg(long = "in")]
+        inbound: Option<String>,
+        #[arg(long)]
+        out: Option<String>,
+        /// Bloque aussi IPv6 et autres protocoles (true/false)
+        #[arg(long)]
+        block_other: Option<bool>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -807,7 +920,11 @@ fn watch_gpu3d(manager: &Manager, name: &str, json_out: bool) -> Result<(), Core
 fn nics_json(nics: &[fv_core::network::NicInfo]) -> serde_json::Value {
     json!(nics
         .iter()
-        .map(|n| json!({ "index": n.index, "network": n.network, "mac": n.mac, "ip": n.ip.map(|i| i.to_string()) }))
+        .map(|n| json!({
+            "index": n.index, "network": n.network, "mac": n.mac, "ip": n.ip.map(|i| i.to_string()),
+            "link": if n.link_down { "down" } else { "up" },
+            "firewall": n.firewall_template, "firewall_rules": n.firewall_rules,
+        }))
         .collect::<Vec<_>>())
 }
 
@@ -818,11 +935,17 @@ fn print_nics(nics: &[fv_core::network::NicInfo]) {
     }
     for n in nics {
         println!(
-            "Carte {} : réseau {}, MAC {}, IP {}",
+            "Carte {} : réseau {}, MAC {}, IP {}, câble {}, pare-feu : {}",
             n.index,
             n.network,
             n.mac,
-            n.ip.map_or_else(|| "-".to_string(), |i| i.to_string())
+            n.ip.map_or_else(|| "-".to_string(), |i| i.to_string()),
+            if n.link_down {
+                "DÉBRANCHÉ"
+            } else {
+                "branché"
+            },
+            fw_label(n.firewall_template.as_deref(), n.firewall_rules)
         );
     }
 }
@@ -856,6 +979,385 @@ fn print_leases(s: &fv_core::network::ShowInfo) {
             fmt_expiry(l.expires, l.active)
         );
     }
+}
+
+fn fw_label(template: Option<&str>, rules: usize) -> String {
+    match template {
+        Some(t) => fv_core::network::template_label(t).unwrap_or(t).to_string(),
+        None => format!("personnalisé ({rules} règle(s))"),
+    }
+}
+
+fn fmt_bytes(n: u64) -> String {
+    const U: [&str; 5] = ["o", "Kio", "Mio", "Gio", "Tio"];
+    let (mut v, mut i) = (n as f64, 0);
+    while v >= 1024.0 && i < U.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{n} o")
+    } else {
+        format!("{v:.1} {}", U[i])
+    }
+}
+
+fn fmt_bps(bps: u64) -> String {
+    let v = bps as f64;
+    if v >= 1e9 {
+        format!("{:.2} Gbit/s", v / 1e9)
+    } else if v >= 1e6 {
+        format!("{:.1} Mbit/s", v / 1e6)
+    } else if v >= 1e3 {
+        format!("{:.1} kbit/s", v / 1e3)
+    } else {
+        format!("{bps} bit/s")
+    }
+}
+
+fn print_forward_status(network: &str, st: &fv_core::network::FwdStatus) {
+    let f = &st.forward;
+    println!(
+        "{:<10} {:<4} {}:{} -> {}:{}  {}{}",
+        network,
+        f.proto.label(),
+        f.listen,
+        f.port,
+        f.target,
+        f.target_port,
+        st.target_ip.map_or(String::new(), |i| format!("[{i}] ")),
+        st.message
+    );
+    if st.accepted > 0 || st.active_conns > 0 {
+        println!(
+            "           {} connexion(s) acceptée(s), {} en cours, {} vers la VM, {} depuis la VM",
+            st.accepted,
+            st.active_conns,
+            fmt_bytes(st.bytes_in),
+            fmt_bytes(st.bytes_out)
+        );
+    }
+}
+
+fn print_firewall(
+    c: &fv_core::network::FirewallConfig,
+    stats: Option<&fv_core::network::FirewallStats>,
+) {
+    use fv_core::network::FwAction;
+    println!(
+        "Modèle : {}   par défaut : entrant {}, sortant {}   autres protocoles (IPv6…) : {}",
+        fw_label(
+            c.template.as_deref().or(if c.is_allow_all() {
+                Some("allow_all")
+            } else {
+                None
+            }),
+            c.rules.len()
+        ),
+        c.default_in.label(),
+        c.default_out.label(),
+        if c.block_other {
+            "bloqués"
+        } else {
+            "autorisés"
+        }
+    );
+    if c.rules.is_empty() {
+        println!("(aucune règle)");
+    }
+    for (i, r) in c.rules.iter().enumerate() {
+        let hits = stats
+            .and_then(|s| s.rules.get(i))
+            .map_or(String::new(), |x| {
+                if r.action == FwAction::Block {
+                    format!("  [{} bloqué(s)]", x.hits)
+                } else {
+                    format!("  [{} autorisé(s)]", x.hits)
+                }
+            });
+        println!(
+            "{:>3}. {}{}{}",
+            i + 1,
+            r.describe(),
+            r.comment
+                .as_deref()
+                .map_or(String::new(), |c| format!("   # {c}")),
+            hits
+        );
+    }
+    if let Some(s) = stats {
+        println!(
+            "Bloqués par la politique par défaut : {} entrant, {} sortant ; autres protocoles : {} ; total bloqué : {}",
+            s.default_in_blocked, s.default_out_blocked, s.other_blocked, s.blocked_total
+        );
+    }
+}
+
+fn print_card_stats(c: &fv_core::network::CardStats) {
+    println!(
+        "VM {} carte {} ({}) réseau {}  IP {}  câble {}",
+        c.vm,
+        c.nic,
+        c.mac,
+        c.network,
+        c.ip.map_or_else(|| "-".into(), |i| i.to_string()),
+        if c.link_up { "branché" } else { "DÉBRANCHÉ" }
+    );
+    println!(
+        "  sortant (VM -> réseau) : {:>12}   {} trames, {}",
+        fmt_bps(c.out_bps),
+        c.out_frames,
+        fmt_bytes(c.out_bytes)
+    );
+    println!(
+        "  entrant (réseau -> VM) : {:>12}   {} trames, {}",
+        fmt_bps(c.in_bps),
+        c.in_frames,
+        fmt_bytes(c.in_bytes)
+    );
+    println!(
+        "  pertes : file pleine {}, câble débranché {}, pare-feu {}   connexions NAT actives : {}",
+        c.drops_queue, c.drops_link, c.drops_firewall, c.connections
+    );
+    if !c.flows.is_empty() {
+        println!("  principaux flux :");
+        for f in c.flows.iter().take(8) {
+            println!(
+                "    {} {:<21} sortant {:>10}  entrant {:>10}  ({} s)",
+                if f.tcp { "tcp" } else { "udp" },
+                format!("{}:{}", f.dst, f.dst_port),
+                fmt_bytes(f.out_bytes),
+                fmt_bytes(f.in_bytes),
+                f.age_secs
+            );
+        }
+    }
+    if c.firewall.blocked_total > 0 || !c.firewall.rules.is_empty() {
+        println!(
+            "  pare-feu : {} paquet(s) bloqué(s) ({})",
+            c.firewall.blocked_total,
+            fw_label(c.firewall.template.as_deref(), c.firewall.rules.len())
+        );
+    }
+}
+
+fn run_stats(
+    manager: &Manager,
+    target: &str,
+    watch: bool,
+    json_out: bool,
+) -> Result<ExitCode, CoreError> {
+    let is_net = manager.network_list()?.iter().any(|n| n.def.name == target);
+    loop {
+        let st = if is_net {
+            manager.network_stats(Some(target), None)?
+        } else {
+            manager.get(target)?; // VM inconnue : erreur claire
+            manager.network_stats(None, Some(target))?
+        };
+        if json_out {
+            print_json(&serde_json::to_value(&st).unwrap_or_default());
+        } else {
+            if watch {
+                print!("\x1b[2J\x1b[H");
+            }
+            if st.is_empty() {
+                println!(
+                    "Aucune carte connectée pour « {target} » (VM arrêtée, ou VM en mode « user » historique)."
+                );
+            }
+            for c in &st {
+                print_card_stats(c);
+            }
+        }
+        if !watch {
+            return Ok(ExitCode::SUCCESS);
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+}
+
+fn run_forward(
+    manager: &Manager,
+    command: ForwardCommand,
+    json_out: bool,
+) -> Result<ExitCode, CoreError> {
+    use fv_core::network::FwdProto;
+    let net_err = |s: String| CoreError::Network(s);
+    let protos = |p: &str| -> Result<Vec<FwdProto>, CoreError> {
+        match p {
+            "both" | "tcp+udp" => Ok(vec![FwdProto::Tcp, FwdProto::Udp]),
+            o => FwdProto::parse(o)
+                .map(|x| vec![x])
+                .ok_or_else(|| net_err(format!("protocole « {o} » inconnu (tcp, udp, both)"))),
+        }
+    };
+    match command {
+        ForwardCommand::List { network } => {
+            let l = manager.forward_list(network.as_deref())?;
+            if json_out {
+                print_json(
+                    &serde_json::to_value(
+                        l.iter()
+                            .map(|(n, s)| json!({"network": n, "status": s}))
+                            .collect::<Vec<_>>(),
+                    )
+                    .unwrap_or_default(),
+                );
+            } else if l.is_empty() {
+                println!("Aucune redirection de port.");
+            } else {
+                for (n, s) in &l {
+                    print_forward_status(n, s);
+                }
+            }
+        }
+        ForwardCommand::Add {
+            network,
+            port,
+            target,
+            target_port,
+            proto,
+            listen,
+            confirm_exposure,
+        } => {
+            let listen = match listen.as_deref() {
+                None => None,
+                Some(l) => Some(
+                    l.parse::<std::net::Ipv4Addr>()
+                        .map_err(|_| net_err(format!("adresse d'écoute invalide : {l}")))?,
+                ),
+            };
+            let mut added = Vec::new();
+            for p in protos(&proto)? {
+                added.push(manager.forward_add(
+                    &network,
+                    p,
+                    port,
+                    &target,
+                    target_port,
+                    listen,
+                    confirm_exposure,
+                )?);
+            }
+            if json_out {
+                print_json(&serde_json::to_value(&added).unwrap_or_default());
+            } else {
+                for f in &added {
+                    println!("Redirection ajoutée : {}", f.describe());
+                    if f.listen.is_unspecified() {
+                        println!("  ATTENTION : le port {} est joignable depuis tout le réseau local du Mac.", f.port);
+                    }
+                }
+                println!("(active tant que fv-netd tourne et que la VM visée est démarrée ; la VM doit avoir une adresse. Une VM en mode « user » historique n'est pas concernée.)");
+            }
+        }
+        ForwardCommand::Remove { port, proto } => {
+            for p in protos(&proto)? {
+                match manager.forward_remove(p, port) {
+                    Ok(f) => {
+                        if !json_out {
+                            println!("Redirection supprimée : {}", f.describe());
+                        }
+                    }
+                    // « both » : une seule des deux peut exister.
+                    Err(_) if proto == "both" => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_firewall(
+    manager: &Manager,
+    vm: &str,
+    nic: usize,
+    command: FirewallCommand,
+    json_out: bool,
+) -> Result<ExitCode, CoreError> {
+    use fv_core::network::{FwAction, FwDirection, FwProto, FwRule};
+    let net_err = |s: String| CoreError::Network(s);
+    let cfg = match command {
+        FirewallCommand::Templates => {
+            for (id, label) in fv_core::network::FW_TEMPLATES {
+                println!("{id:<14} {label}");
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+        FirewallCommand::Show => {
+            let c = manager.nic_firewall(vm, nic)?;
+            let stats = manager
+                .network_stats(None, Some(vm))
+                .ok()
+                .and_then(|v| v.into_iter().find(|s| s.nic as usize == nic))
+                .map(|s| s.firewall);
+            if json_out {
+                print_json(&json!({ "config": c, "stats": stats }));
+            } else {
+                print_firewall(&c, stats.as_ref());
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+        FirewallCommand::Template { name } => manager.nic_firewall_template(vm, nic, &name)?,
+        FirewallCommand::Add {
+            dir,
+            action,
+            proto,
+            net,
+            ports,
+            comment,
+            at,
+        } => {
+            let mut r = FwRule::new(
+                FwDirection::parse(&dir)
+                    .ok_or_else(|| net_err(format!("sens « {dir} » inconnu (in, out)")))?,
+                FwAction::parse(&action).ok_or_else(|| {
+                    net_err(format!("action « {action} » inconnue (allow, block)"))
+                })?,
+            )
+            .proto(FwProto::parse(&proto).ok_or_else(|| {
+                net_err(format!(
+                    "protocole « {proto} » inconnu (tcp, udp, icmp, any)"
+                ))
+            })?);
+            r.net = net;
+            r.ports = ports;
+            r.comment = comment;
+            if at == Some(0) {
+                return Err(net_err("--at : les positions commencent à 1".into()));
+            }
+            manager.nic_firewall_add_rule(vm, nic, r, at.map(|a| a - 1))?
+        }
+        FirewallCommand::Remove { n } => {
+            if n == 0 {
+                return Err(net_err("les règles sont numérotées à partir de 1".into()));
+            }
+            manager.nic_firewall_remove_rule(vm, nic, n - 1)?
+        }
+        FirewallCommand::Default {
+            inbound,
+            out,
+            block_other,
+        } => {
+            let p = |s: Option<String>| -> Result<Option<FwAction>, CoreError> {
+                s.map(|x| {
+                    FwAction::parse(&x)
+                        .ok_or_else(|| net_err(format!("« {x} » : allow ou block attendu")))
+                })
+                .transpose()
+            };
+            manager.nic_firewall_defaults(vm, nic, p(inbound)?, p(out)?, block_other)?
+        }
+    };
+    if json_out {
+        print_json(&serde_json::to_value(&cfg).unwrap_or_default());
+    } else {
+        println!("Pare-feu de « {vm} » carte {nic} (appliqué à chaud si la VM tourne) :");
+        print_firewall(&cfg, None);
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn run_network(
@@ -967,6 +1469,12 @@ fn run_network(
                         c.rx_frames, c.rx_bytes, c.tx_frames, c.tx_bytes, c.dropped
                     );
                 }
+                if !s.forwards.is_empty() {
+                    println!("Redirections de ports :");
+                    for f in &s.forwards {
+                        print_forward_status(&s.def.name, f);
+                    }
+                }
             }
         }
         NetworkCommand::Leases { network } => {
@@ -1008,6 +1516,26 @@ fn run_network(
             if !json_out {
                 println!("« {vm} » : retour au mode « user » historique.");
             }
+        }
+        NetworkCommand::Forward { command } => return run_forward(manager, command, json_out),
+        NetworkCommand::Cut { vm, nic } => {
+            let n = manager.nic_set_link(&vm, nic, false)?;
+            if json_out {
+                print_json(&nics_json(&[n]));
+            } else {
+                println!("« {vm} » carte {nic} : câble DÉBRANCHÉ (Windows voit « câble réseau débranché »).");
+            }
+        }
+        NetworkCommand::Reconnect { vm, nic } => {
+            let n = manager.nic_set_link(&vm, nic, true)?;
+            if json_out {
+                print_json(&nics_json(&[n]));
+            } else {
+                println!("« {vm} » carte {nic} : câble rebranché.");
+            }
+        }
+        NetworkCommand::Stats { target, watch } => {
+            return run_stats(manager, &target, watch, json_out)
         }
         NetworkCommand::Daemon { action } => match action.as_str() {
             "status" => {
@@ -3590,6 +4118,9 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             }
         }
         Command::Network { command } => return run_network(&manager, command, json_out),
+        Command::Firewall { vm, nic, command } => {
+            return run_firewall(&manager, &vm, nic, command, json_out)
+        }
         Command::VmNic { vm, command } => {
             match command {
                 NicCommand::List => {}

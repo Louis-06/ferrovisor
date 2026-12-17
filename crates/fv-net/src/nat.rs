@@ -41,6 +41,12 @@ impl NatTags {
     pub fn empty() -> Self {
         Self(Vec::new())
     }
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
 }
 
 /// Réponse DHCP (charge BOOTP) à une requête BOOTP, ou `None`.
@@ -156,6 +162,11 @@ struct Tcp {
     fin_sent: bool,
     fin_acked: bool,
     host_shut_wr: bool,
+    /// Octets de l'invité écrits vers l'hôte, et de l'hôte remis à l'invité (statistiques).
+    up: u64,
+    down: u64,
+    /// Carte (MAC) qui a ouvert le flux.
+    owner: Mac,
 }
 
 impl Tcp {
@@ -235,6 +246,25 @@ struct Udp {
     key: UdpKey,
     sock: UdpSocket,
     last_active: Instant,
+    created: Instant,
+    up: u64,
+    down: u64,
+    owner: Mac,
+}
+
+/// Un flux suivi par le NAT (statistiques par carte).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlowInfo {
+    pub tcp: bool,
+    pub guest: Ipv4Addr,
+    pub guest_port: u16,
+    pub dst: Ipv4Addr,
+    pub dst_port: u16,
+    /// Octets de l'invité vers l'extérieur et de l'extérieur vers l'invité.
+    pub up: u64,
+    pub down: u64,
+    pub age_secs: u64,
+    pub owner: Mac,
 }
 
 /// Une réponse d'écho reçue par un fil de ping.
@@ -389,6 +419,34 @@ impl Nat {
             ping_tx,
             ping_rx,
         }
+    }
+
+    /// Flux TCP et UDP en cours (statistiques par carte).
+    pub fn flows(&self) -> Vec<FlowInfo> {
+        let now = Instant::now();
+        let t = self.tcp.iter().map(|(k, f)| FlowInfo {
+            tcp: true,
+            guest: k.gip,
+            guest_port: k.sport,
+            dst: k.dst,
+            dst_port: k.dport,
+            up: f.up,
+            down: f.down,
+            age_secs: now.duration_since(f.created).as_secs(),
+            owner: f.owner,
+        });
+        let u = self.udp.values().map(|f| FlowInfo {
+            tcp: false,
+            guest: f.key.0,
+            guest_port: f.key.1,
+            dst: f.key.2,
+            dst_port: f.key.3,
+            up: f.up,
+            down: f.down,
+            age_secs: now.duration_since(f.created).as_secs(),
+            owner: f.owner,
+        });
+        t.chain(u).collect()
     }
 
     /// Ajoute une redirection invité → commande de l'hôte.
@@ -604,11 +662,16 @@ impl Nat {
                     key,
                     sock,
                     last_active: Instant::now(),
+                    created: Instant::now(),
+                    up: 0,
+                    down: 0,
+                    owner: self.cur_mac,
                 },
             );
         }
         if let Some(f) = self.udp.get_mut(&key) {
             f.last_active = Instant::now();
+            f.up += data.len() as u64;
             let _ = f.sock.send(data);
         }
     }
@@ -782,6 +845,9 @@ impl Nat {
                             fin_sent: false,
                             fin_acked: false,
                             host_shut_wr: false,
+                            up: 0,
+                            down: 0,
+                            owner: src_mac,
                         },
                     );
                 }
@@ -829,6 +895,7 @@ impl Nat {
             if s == f.rcv_nxt {
                 let room = f.free();
                 let take = data.len().min(room);
+                f.up += take as u64;
                 f.host_wbuf.extend(&data[..take]);
                 f.rcv_nxt = f.rcv_nxt.wrapping_add(take as u32);
                 if take == data.len() && flags & F_FIN != 0 && !f.guest_fin {
@@ -963,6 +1030,7 @@ impl Nat {
             match u.sock.recv(&mut buf) {
                 Ok(n) => {
                     u.last_active = Instant::now();
+                    u.down += n as u64;
                     let (gip, sport, dst, dport) = u.key;
                     // Les datagrammes trop gros pour la MTU de l'invité sont abandonnés.
                     if n <= 1472 {
@@ -1047,6 +1115,7 @@ impl Nat {
                     }
                     Ok(n) => {
                         f.last_active = Instant::now();
+                        f.down += n as u64;
                         let seq = f.snd_nxt;
                         f.snd_nxt = f.snd_nxt.wrapping_add(n as u32);
                         f.unacked.extend(&buf[..n]);

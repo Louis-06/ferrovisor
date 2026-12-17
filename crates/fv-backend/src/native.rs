@@ -281,10 +281,12 @@ pub fn build_vmm_args_with_media(
             args.extend([
                 "--net".into(),
                 format!(
-                    "socket={},mac={},local={}",
+                    "socket={},mac={},local={},id={}{}",
                     s(&n.daemon_path),
                     n.mac,
-                    s(&n.client_path)
+                    s(&n.client_path),
+                    crate::netcards::engine_name(n.index),
+                    if n.link_down { ",link=down" } else { "" }
                 ),
             ]);
         }
@@ -1396,10 +1398,14 @@ mod tests {
             fv_config::NetAdapter {
                 network: "partage".into(),
                 mac: "52:54:00:bb:00:01".into(),
+                link_down: false,
+                firewall: Default::default(),
             },
             fv_config::NetAdapter {
                 network: "lab".into(),
                 mac: "52:54:00:bb:00:02".into(),
+                link_down: true,
+                firewall: Default::default(),
             },
         ];
         let share = ShareLaunch {
@@ -1422,6 +1428,8 @@ mod tests {
         assert!(
             nets[0].starts_with("socket=") && nets[0].contains(",mac=52:54:00:bb:00:01,local=")
         );
+        assert!(nets[0].ends_with(",id=net0"));
+        assert!(nets[1].ends_with(",id=net1,link=down"), "{}", nets[1]);
         assert!(!args.contains(&"user".to_string()));
         assert!(!args.contains(&"--guestfwd".to_string()));
         // Sans cartes : `--net user` et guestfwd, comme avant.

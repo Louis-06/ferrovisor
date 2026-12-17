@@ -52,6 +52,108 @@ pub struct NetworkDef {
     /// Réservations DHCP : MAC (`aa:bb:..`) -> adresse.
     #[serde(default)]
     pub reservations: BTreeMap<String, Ipv4Addr>,
+    /// Redirections de ports du Mac vers des VM du réseau (étape 15b).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forwards: Vec<PortForward>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FwdProto {
+    Tcp,
+    Udp,
+}
+
+impl FwdProto {
+    pub fn label(self) -> &'static str {
+        match self {
+            FwdProto::Tcp => "tcp",
+            FwdProto::Udp => "udp",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "tcp" => Some(FwdProto::Tcp),
+            "udp" => Some(FwdProto::Udp),
+            _ => None,
+        }
+    }
+}
+
+fn loopback() -> Ipv4Addr {
+    Ipv4Addr::LOCALHOST
+}
+
+/// Redirection : `listen:port` du Mac vers `target:target_port` dans le réseau. Persistée dans la
+/// définition du **réseau** (et non dans la VM) : le démon, qui n'a pas accès aux VM, la lit
+/// directement ; l'unicité des ports du Mac se vérifie en un seul endroit ; elle suit le nom de
+/// la VM ou une adresse, même si la VM change de carte.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PortForward {
+    pub proto: FwdProto,
+    /// 127.0.0.1 (défaut) ou 0.0.0.0 (exposé au réseau local du Mac, explicite).
+    #[serde(default = "loopback")]
+    pub listen: Ipv4Addr,
+    /// Port sur le Mac.
+    pub port: u16,
+    /// Nom de VM (résolu par le bail, le DNS local du réseau) ou adresse IPv4.
+    pub target: String,
+    /// Port dans la VM.
+    pub target_port: u16,
+}
+
+impl PortForward {
+    pub fn new(proto: FwdProto, port: u16, target: &str, target_port: u16) -> Self {
+        Self {
+            proto,
+            listen: Ipv4Addr::LOCALHOST,
+            port,
+            target: target.into(),
+            target_port,
+        }
+    }
+
+    /// Adresse IP si la cible en est une.
+    pub fn target_ip(&self) -> Option<Ipv4Addr> {
+        self.target.parse().ok()
+    }
+
+    /// Deux redirections se disputent-elles le même port du Mac ?
+    pub fn conflicts_with(&self, o: &PortForward) -> bool {
+        self.proto == o.proto
+            && self.port == o.port
+            && (self.listen == o.listen
+                || self.listen.is_unspecified()
+                || o.listen.is_unspecified())
+    }
+
+    /// Texte `127.0.0.1:8080 -> win:80 (tcp)`.
+    pub fn describe(&self) -> String {
+        format!(
+            "{}:{} -> {}:{} ({})",
+            self.listen,
+            self.port,
+            self.target,
+            self.target_port,
+            self.proto.label()
+        )
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.port == 0 || self.target_port == 0 {
+            return Err("les ports vont de 1 à 65535".into());
+        }
+        if self.listen != Ipv4Addr::LOCALHOST && !self.listen.is_unspecified() {
+            return Err(format!(
+                "adresse d'écoute {} refusée : 127.0.0.1 ou 0.0.0.0 seulement",
+                self.listen
+            ));
+        }
+        if self.target.trim().is_empty() || self.target.len() > 64 {
+            return Err("cible : nom de VM ou adresse IPv4 attendu".into());
+        }
+        Ok(())
+    }
 }
 
 /// Adressage dérivé d'un `/24` : passerelle .2, DNS .3, Samba .4, pool .100-.199.
@@ -95,6 +197,7 @@ impl NetworkDef {
             subnet: subnet.into(),
             dhcp,
             reservations: BTreeMap::new(),
+            forwards: Vec::new(),
         }
     }
 
@@ -131,6 +234,23 @@ impl NetworkDef {
         for ip in self.reservations.values() {
             if !seen.insert(*ip) {
                 return Err(format!("adresse {ip} réservée deux fois"));
+            }
+        }
+        if !self.forwards.is_empty() && !matches!(self.kind, NetKind::Shared | NetKind::Internal) {
+            return Err(
+                "les redirections de ports ne servent que sur les réseaux Partagé et Interne"
+                    .into(),
+            );
+        }
+        for (i, f) in self.forwards.iter().enumerate() {
+            f.validate()?;
+            if let Some(ip) = f.target_ip() {
+                if !a.contains(ip) {
+                    return Err(format!("cible {ip} hors du sous-réseau {}", self.subnet));
+                }
+            }
+            if self.forwards[..i].iter().any(|o| o.conflicts_with(f)) {
+                return Err(format!("redirection en double : {}", f.describe()));
             }
         }
         Ok(())
@@ -270,6 +390,49 @@ impl NetworkStore {
         d.validate()?;
         self.networks[idx] = d;
         Ok(())
+    }
+
+    /// Ajoute une redirection ; refuse un port du Mac déjà redirigé (par n'importe quel réseau).
+    pub fn add_forward(&mut self, name: &str, f: PortForward) -> Result<(), String> {
+        f.validate()?;
+        for d in &self.networks {
+            if let Some(o) = d.forwards.iter().find(|o| o.conflicts_with(&f)) {
+                return Err(format!(
+                    "le port {} ({}) du Mac est déjà redirigé : {} (réseau « {} »)",
+                    f.port,
+                    f.proto.label(),
+                    o.describe(),
+                    d.name
+                ));
+            }
+        }
+        let idx = self
+            .networks
+            .iter()
+            .position(|d| d.name == name)
+            .ok_or_else(|| format!("réseau « {name} » inconnu"))?;
+        let mut d = self.networks[idx].clone();
+        d.forwards.push(f);
+        d.validate()?;
+        self.networks[idx] = d;
+        Ok(())
+    }
+
+    /// Retire la redirection du port `port` du Mac (`proto`) ; renvoie celle qui a été retirée.
+    pub fn remove_forward(&mut self, proto: FwdProto, port: u16) -> Result<PortForward, String> {
+        for d in &mut self.networks {
+            if let Some(i) = d
+                .forwards
+                .iter()
+                .position(|f| f.proto == proto && f.port == port)
+            {
+                return Ok(d.forwards.remove(i));
+            }
+        }
+        Err(format!(
+            "aucune redirection du port {port} ({})",
+            proto.label()
+        ))
     }
 
     pub fn unreserve(&mut self, name: &str, mac: &Mac) -> Result<(), String> {

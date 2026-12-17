@@ -221,6 +221,16 @@ pub struct NetAdapter {
     pub network: String,
     /// Adresse MAC stable (`52:54:00:xx:xx:xx`), générée à la création de la carte.
     pub mac: String,
+    /// Câble débranché (coupure réseau en un clic, étape 15b) : la VM démarre débranchée.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub link_down: bool,
+    /// Pare-feu de la carte (absent : tout autoriser).
+    #[serde(default, skip_serializing_if = "firewall_is_default")]
+    pub firewall: fv_net::firewall::FirewallConfig,
+}
+
+fn firewall_is_default(f: &fv_net::firewall::FirewallConfig) -> bool {
+    *f == fv_net::firewall::FirewallConfig::default()
 }
 
 /// Nom du réseau par défaut des nouvelles VM.
@@ -234,6 +244,8 @@ impl NetAdapter {
         Self {
             network: network.into(),
             mac: format!("52:54:00:{:02x}:{:02x}:{:02x}", b[0], b[1], b[2]),
+            link_down: false,
+            firewall: Default::default(),
         }
     }
 }

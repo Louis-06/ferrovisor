@@ -51,7 +51,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
   --guestfwd A:P=CMD    connexions de l'invité vers A:P (réseau user) -> commande CMD (flux sur son
                         entrée/sortie, ex. smbd), répétable
   --net user            carte virtio-net sur un réseau utilisateur 10.0.2.0/24 (DHCP, DNS, NAT)
-  --net socket=CHEMIN,mac=MAC[,local=CHEMIN]
+  --net socket=CHEMIN,mac=MAC[,local=CHEMIN][,id=net0][,link=down]
                         carte virtio-net reliée au démon fv-netd (socket datagramme du démon ; `local`
                         : notre socket, défaut CHEMIN.vm), répétable pour plusieurs cartes
   --agent-port NOM      nom du port (défaut io.github.ferrovisor.agent.0)

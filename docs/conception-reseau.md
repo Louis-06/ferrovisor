@@ -68,7 +68,7 @@ fvctl / app  ── socket de contrôle (JSON) ──┘                       c
 | Étape | Contenu | Taille |
 |---|---|---|
 | 15a (fait, voir `phase-15a.md`) | `fv-net` + `fv-netd`, backend socket des deux moteurs, réseaux Partagé/Interne/Isolé, plusieurs cartes, DHCP avec réservations, DNS local, Samba conservé, `fvctl network`, choix du réseau dans l'app | grande |
-| 15b | Redirections de ports, pare-feu, coupure en un clic, statistiques en direct | moyenne |
+| 15b (fait, voir `phase-15b.md`) | Redirections de ports, pare-feu par carte, coupure en un clic, statistiques en direct | moyenne |
 | 15c | Capture et analyseur intégré | moyenne à grande |
 | 15d | Liens dégradés, sortie par VPN/interface/proxy | moyenne |
 | 15e | Assistant privilégié : test vmnet en root (lancé par l'utilisateur), pont, Ethernet USB, hôte seul | moyenne, risque macOS |

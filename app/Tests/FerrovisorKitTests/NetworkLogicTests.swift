@@ -51,8 +51,8 @@ import Testing
     }
 
     @Test func cartes() {
-        let a = VmNic(index: 0, network: "partage", mac: "52:54:00:00:00:01", ip: "10.0.2.101")
-        let b = VmNic(index: 1, network: "lab", mac: "52:54:00:00:00:02", ip: nil)
+        let a = VmNic(index: 0, network: "partage", mac: "52:54:00:00:00:01", ip: "10.0.2.101", linkDown: false, firewallTemplate: nil, firewallRules: 0)
+        let b = VmNic(index: 1, network: "lab", mac: "52:54:00:00:00:02", ip: nil, linkDown: false, firewallTemplate: nil, firewallRules: 0)
         #expect(NetworkLogic.nicText(a) == "Carte 1 · partage · 10.0.2.101")
         #expect(NetworkLogic.nicText(b) == "Carte 2 · lab · adresse inconnue")
         #expect(NetworkLogic.nicEditBlock(running: false, stopped: true) == nil)

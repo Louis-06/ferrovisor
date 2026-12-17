@@ -1,0 +1,280 @@
+import FerrovisorKit
+import SwiftUI
+
+/// Sous la ligne d'une carte : câble (coupure en un clic), pare-feu, statistiques en direct.
+struct NicLiveRow: View {
+    @Environment(AppModel.self) private var model
+    let vm: String
+    let nic: VmNic
+    let running: Bool
+    let busy: Bool
+
+    var body: some View {
+        let stats = NetworkLogic.stats(for: nic.index, in: model.networkUI.stats[vm] ?? [])
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Label(
+                    NetworkLogic.linkText(down: nic.linkDown),
+                    systemImage: nic.linkDown ? "cable.connector.slash" : "cable.connector"
+                )
+                .font(.callout)
+                .foregroundStyle(nic.linkDown ? .orange : .secondary)
+                Button(NetworkLogic.cutButtonTitle(down: nic.linkDown)) {
+                    Task { await model.setLink(vm, index: nic.index, up: nic.linkDown) }
+                }
+                .help(NetworkLogic.cutHelp)
+                .disabled(busy)
+                Divider().frame(height: 14)
+                Button {
+                    Task { await model.openFirewall(vm, index: nic.index) }
+                } label: {
+                    Label(
+                        "Pare-feu : \(NetworkLogic.firewallTitle(template: nic.firewallTemplate, rules: nic.firewallRules))",
+                        systemImage: "flame"
+                    )
+                }
+                .buttonStyle(.borderless)
+                Spacer()
+            }
+            .padding(.leading, 68)
+            if running, let stats {
+                NicStatsView(stats: stats).padding(.leading, 68)
+            }
+        }
+    }
+}
+
+/// Débit en direct (courbes des soixante dernières secondes), compteurs, pertes, flux NAT.
+struct NicStatsView: View {
+    let stats: NicStats
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 18) {
+                rateBlock("↑ Sortant", NetworkLogic.rateText(stats.outBps), stats.historyOut, .blue)
+                rateBlock("↓ Entrant", NetworkLogic.rateText(stats.inBps), stats.historyIn, .green)
+            }
+            Text(
+                "Envoyé \(NetworkLogic.bytesText(stats.outBytes)) (\(stats.outFrames) paquets) · "
+                    + "reçu \(NetworkLogic.bytesText(stats.inBytes)) (\(stats.inFrames) paquets) · "
+                    + "pertes \(NetworkLogic.dropsText(stats)) · connexions NAT \(stats.connections)"
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            if !stats.flows.isEmpty {
+                DisclosureGroup("Flux principaux") {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(stats.flows.prefix(8).enumerated()), id: \.offset) { _, f in
+                            Text(NetworkLogic.flowText(f)).font(.caption).monospaced()
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .font(.caption)
+            }
+        }
+    }
+
+    private func rateBlock(_ title: String, _ value: String, _ history: [UInt64], _ color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Text(title).font(.caption).foregroundStyle(.secondary)
+                Text(value).font(.callout).monospacedDigit()
+            }
+            Sparkline(values: NetworkLogic.sparkline(history), color: color)
+                .frame(width: 150, height: 26)
+        }
+    }
+}
+
+/// Petite courbe pleine (valeurs entre 0 et 1, de gauche à droite).
+struct Sparkline: View {
+    let values: [Double]
+    let color: Color
+
+    var body: some View {
+        GeometryReader { geo in
+            let n = max(values.count - 1, 1)
+            let pt = { (i: Int, v: Double) -> CGPoint in
+                CGPoint(x: geo.size.width * CGFloat(i) / CGFloat(n), y: geo.size.height * (1 - CGFloat(v)))
+            }
+            ZStack {
+                Path { p in
+                    guard let first = values.first else { return }
+                    p.move(to: CGPoint(x: 0, y: geo.size.height))
+                    p.addLine(to: pt(0, first))
+                    for (i, v) in values.enumerated() { p.addLine(to: pt(i, v)) }
+                    p.addLine(to: CGPoint(x: geo.size.width, y: geo.size.height))
+                    p.closeSubpath()
+                }
+                .fill(color.opacity(0.18))
+                Path { p in
+                    for (i, v) in values.enumerated() {
+                        i == 0 ? p.move(to: pt(i, v)) : p.addLine(to: pt(i, v))
+                    }
+                }
+                .stroke(color, lineWidth: 1.2)
+            }
+        }
+        .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 3))
+    }
+}
+
+/// Feuille « Pare-feu » d'une carte : modèles, règles ordonnées avec compteurs, ajout de règle.
+struct FirewallSheet: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var ui = model.networkUI
+        let target = ui.firewallTarget
+        let live = target.flatMap { t in model.networkUI.stats[t.vm]?.first { $0.nic == t.index }?.firewall }
+        let fw = live ?? ui.firewall
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Pare-feu · \(target?.vm ?? "") · carte \((target?.index ?? 0) + 1)").font(.title3).bold()
+            Text("Les règles sont évaluées dans l'ordre ; la première qui correspond l'emporte. Sortant : depuis la VM, entrant : vers la VM. Le réseau et les ports sont ceux de l'adresse distante et du port de destination.")
+                .font(.callout).foregroundStyle(.secondary)
+
+            Text("Modèle").font(.headline)
+            HStack(spacing: 8) {
+                ForEach(NetworkLogic.firewallTemplates, id: \.id) { t in
+                    Button(t.title) { Task { await model.applyTemplate(t.id) } }
+                        .help(t.detail)
+                        .buttonStyle(.bordered)
+                        .tint(fw?.template == t.id ? .accentColor : nil)
+                }
+            }
+            if let fw {
+                Text("Actuel : \(NetworkLogic.firewallTitle(template: fw.template, rules: UInt32(fw.rules.count)))"
+                    + " · par défaut entrant \(NetworkLogic.actionTitle(fw.defaultIn).lowercased()), sortant \(NetworkLogic.actionTitle(fw.defaultOut).lowercased())"
+                    + (fw.blockOther ? " · IPv6 et autres protocoles bloqués" : "")
+                    + (fw.blockedTotal > 0 ? " · \(fw.blockedTotal) paquet(s) bloqué(s)" : ""))
+                    .font(.callout)
+                if fw.rules.isEmpty { Text("Aucune règle.").foregroundStyle(.secondary) }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(fw.rules.enumerated()), id: \.offset) { i, r in
+                            HStack {
+                                Text("\(i + 1).").frame(width: 28, alignment: .trailing).foregroundStyle(.secondary)
+                                Text(NetworkLogic.ruleText(r))
+                                if let c = r.comment, !c.isEmpty {
+                                    Text("# \(c)").foregroundStyle(.secondary).lineLimit(1)
+                                }
+                                Spacer()
+                                Text(NetworkLogic.ruleHitsText(r)).foregroundStyle(.secondary).monospacedDigit()
+                                Button {
+                                    Task { await model.removeRule(UInt32(i)) }
+                                } label: { Image(systemName: "minus.circle") }
+                                    .buttonStyle(.borderless)
+                                    .help("Retirer cette règle")
+                            }
+                            .font(.callout)
+                        }
+                    }
+                }
+                .frame(minHeight: 60, maxHeight: 220)
+            }
+
+            Text("Ajouter une règle").font(.headline)
+            HStack {
+                Picker("", selection: $ui.ruleDirection) {
+                    Text("Sortant").tag("out")
+                    Text("Entrant").tag("in")
+                }.labelsHidden().frame(width: 100)
+                Picker("", selection: $ui.ruleAction) {
+                    Text("Bloquer").tag("block")
+                    Text("Autoriser").tag("allow")
+                }.labelsHidden().frame(width: 100)
+                Picker("", selection: $ui.ruleProto) {
+                    Text("Tous").tag("any")
+                    Text("TCP").tag("tcp")
+                    Text("UDP").tag("udp")
+                    Text("ICMP").tag("icmp")
+                }.labelsHidden().frame(width: 80)
+                TextField("Réseau (10.0.0.0/8)", text: $ui.ruleNet).frame(width: 150)
+                TextField("Ports (80,443)", text: $ui.rulePorts).frame(width: 110)
+                Button("Ajouter") { Task { await model.addRule() } }
+            }
+            if let e = ui.firewallError { Text(e).foregroundStyle(.red).font(.callout) }
+            HStack {
+                Spacer()
+                Button("Fermer") { ui.firewallTarget = nil }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 640)
+    }
+}
+
+/// Redirections de ports d'un réseau Partagé ou Interne (fenêtre « Réseaux »).
+struct ForwardsSection: View {
+    @Environment(AppModel.self) private var model
+    let network: NetworkSummary
+
+    var body: some View {
+        @Bindable var ui = model.networkUI
+        let mine = ui.forwards.filter { $0.network == network.name }
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Redirections de ports").font(.headline)
+            if !NetworkLogic.supportsForwards(network.kind) {
+                Text("Pas de redirection sur un réseau isolé (le Mac n'y a pas d'accès).")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else {
+                Text("Un port du Mac vers une VM, par son nom ou son adresse. À l'écoute sur 127.0.0.1 seulement (ce Mac), tant que la VM tourne.")
+                    .font(.callout).foregroundStyle(.secondary)
+                if mine.isEmpty { Text("Aucune redirection.").foregroundStyle(.secondary) }
+                ForEach(mine, id: \.port) { f in
+                    HStack(alignment: .top) {
+                        Circle().fill(color(NetworkLogic.forwardHealth(f))).frame(width: 9, height: 9).padding(.top, 5)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(NetworkLogic.forwardTitle(f)).monospaced()
+                            Text(f.message).font(.caption).foregroundStyle(.secondary)
+                            if f.active { Text(NetworkLogic.forwardUsage(f)).font(.caption).foregroundStyle(.secondary) }
+                            if f.listen == "0.0.0.0" {
+                                Label("Joignable depuis tout le réseau local du Mac", systemImage: "exclamationmark.triangle")
+                                    .font(.caption).foregroundStyle(.orange)
+                            }
+                        }
+                        Spacer()
+                        Button("Supprimer") { Task { await model.removeForward(f) } }
+                    }
+                    .font(.callout)
+                }
+                HStack {
+                    Picker("", selection: $ui.fwdProto) {
+                        Text("TCP").tag("tcp")
+                        Text("UDP").tag("udp")
+                    }.labelsHidden().frame(width: 70)
+                    TextField("Port du Mac", text: $ui.fwdPort).frame(width: 90)
+                    Text("→")
+                    TextField("VM ou adresse IP", text: $ui.fwdTarget).frame(width: 150)
+                    TextField("Port VM", text: $ui.fwdTargetPort).frame(width: 80)
+                    Button("Ajouter") { Task { await model.addForward(network: network.name) } }
+                }
+                Toggle("Écouter sur 0.0.0.0 (tout le réseau local)", isOn: $ui.fwdExpose)
+                if ui.fwdExpose {
+                    Text(NetworkLogic.exposeWarning).font(.caption).foregroundStyle(.orange)
+                    Toggle("Je comprends : ce port sera exposé", isOn: $ui.fwdConfirmExpose)
+                }
+                if let e = ui.forwardError { Text(e).foregroundStyle(.red).font(.callout) }
+                Text(NetworkLogic.legacyForwardsNotice).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .task(id: network.name) {
+            await model.loadForwards()
+            // Rafraîchit l'état (connexions, adresse de la VM) tant que la fenêtre est ouverte.
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                await model.loadForwards()
+            }
+        }
+    }
+
+    private func color(_ h: NetworkLogic.ForwardHealth) -> Color {
+        switch h {
+        case .active: return .green
+        case .waiting: return .orange
+        case .off: return .gray
+        case .problem: return .red
+        }
+    }
+}

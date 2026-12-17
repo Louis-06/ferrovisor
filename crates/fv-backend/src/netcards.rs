@@ -19,6 +19,9 @@ pub struct NicLaunch {
     pub daemon_path: PathBuf,
     /// Socket du moteur.
     pub client_path: PathBuf,
+    /// Câble débranché au démarrage (coupure réseau persistante).
+    pub link_down: bool,
+    pub firewall: fv_net::firewall::FirewallConfig,
 }
 
 /// Dossier de données qui contient ce bundle (`<données>/VMs/<nom>.fvm`).
@@ -46,6 +49,8 @@ pub fn nics(config: &VmConfig, bundle: &VmBundle) -> Vec<NicLaunch> {
                 mac: a.mac.clone(),
                 daemon_path: d,
                 client_path: c,
+                link_down: a.link_down,
+                firewall: a.firewall.clone(),
             }
         })
         .collect()
@@ -86,6 +91,8 @@ pub fn attach_all(
             client_path: n.client_path.to_string_lossy().into_owned(),
             pidfile: Some(pidfile.to_string_lossy().into_owned()),
             guestfwd,
+            firewall: n.firewall.clone(),
+            link_up: !n.link_down,
         };
         fv_net::client::attach(&home, req)
             .map_err(|e| BackendError::Share(format!("réseau « {} » : {e}", n.network)))?;
@@ -132,6 +139,38 @@ pub fn open_engine_sockets(
     Ok(out)
 }
 
+/// Nom de la carte `index` pour le moteur (identifiant du `-netdev` de QEMU, et de fv-vmm).
+pub fn engine_name(index: u32) -> String {
+    format!("net{index}")
+}
+
+/// Branche ou débranche le câble de la carte `index` d'une VM en marche : commande QMP `set_link`
+/// (QEMU, et fv-vmm qui parle le même protocole). Le démon est prévenu séparément par le cœur.
+pub fn set_link_live(bundle: &VmBundle, index: u32, up: bool) -> Result<(), BackendError> {
+    let s = std::os::unix::net::UnixStream::connect(bundle.qmp_socket())
+        .map_err(|e| BackendError::io("connexion QMP", e))?;
+    s.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .map_err(|e| BackendError::io("délai QMP", e))?;
+    crate::qmp::qmp_execute_with(
+        s,
+        "set_link",
+        Some(&serde_json::json!({ "name": engine_name(index), "up": up })),
+    )
+    .map(|_| ())
+}
+
+/// Applique l'état de câble de la configuration à un moteur qui vient de démarrer (QEMU n'a pas
+/// d'option de démarrage « débranché » : `set_link` aussitôt après le lancement).
+pub fn apply_initial_links(bundle: &VmBundle, config: &VmConfig) {
+    for (i, a) in config.network.adapters.iter().enumerate() {
+        if a.link_down {
+            if let Err(e) = set_link_live(bundle, i as u32, false) {
+                tracing::warn!("câble de la carte {i} non débranché : {e}");
+            }
+        }
+    }
+}
+
 /// Déconnecte les cartes d'une VM (meilleur effort).
 pub fn detach_all(bundle: &VmBundle) {
     let Ok(config) = bundle.load() else { return };
@@ -154,11 +193,14 @@ mod tests {
             "mode user : aucune carte"
         );
         c.network.adapters = vec![NetAdapter::new("partage"), NetAdapter::new("lab")];
+        c.network.adapters[1].link_down = true;
         let n = nics(&c, &VmBundle::at("/h/VMs/x.fvm"));
         assert_eq!(n.len(), 2);
         assert_eq!(n[0].daemon_path.parent().unwrap(), Path::new("/h/run"));
         assert_ne!(n[0].daemon_path, n[1].daemon_path);
         assert_eq!(n[1].network, "lab");
+        assert!(n[1].link_down && !n[0].link_down);
+        assert_eq!(engine_name(1), "net1");
         assert_eq!(n, nics(&c, &VmBundle::at("/h/VMs/x.fvm")));
         assert!(n[0].daemon_path.to_string_lossy().len() < 60);
     }

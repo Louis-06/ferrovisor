@@ -5,11 +5,12 @@ use std::collections::{HashMap, VecDeque};
 use std::net::Ipv4Addr;
 use std::sync::{Arc, Mutex};
 
-use crate::def::{dns_label, Addressing, NetworkDef};
+use crate::def::{dns_label, Addressing, NetworkDef, PortForward};
 use crate::dhcp::{DhcpServer, Lease};
 use crate::dns::{self, Answer, Names};
-use crate::nat::{FrameQueue, GuestFwd, Nat, NatConfig, NatTags};
+use crate::nat::{FlowInfo, FrameQueue, GuestFwd, Nat, NatConfig, NatTags};
 use crate::pkt::*;
+use crate::portfwd::{FTag, Forwarder, FwdStatus};
 
 pub struct Gateway {
     addr: Addressing,
@@ -21,6 +22,21 @@ pub struct Gateway {
     cards: HashMap<Mac, String>,
     now: u64,
     ip_id: u16,
+    /// Redirections de ports du Mac vers les VM.
+    fwd: Forwarder,
+    forwards: Vec<PortForward>,
+}
+
+/// Étiquettes des descripteurs de la passerelle : NAT puis redirections.
+pub struct GwTags {
+    nat: NatTags,
+    fwd: Vec<FTag>,
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// Vue des noms pour le DNS (emprunte la passerelle).
@@ -90,6 +106,8 @@ impl Gateway {
             cards: HashMap::new(),
             now: 0,
             ip_id: 1,
+            fwd: Forwarder::new(addr.gateway(), addr.gateway_mac()),
+            forwards: Vec::new(),
         })
     }
 
@@ -164,18 +182,28 @@ impl Gateway {
 
     /// Trames à remettre au commutateur (adressées par leur MAC de destination).
     pub fn take_out(&mut self) -> Vec<Vec<u8>> {
-        self.out.lock().unwrap().drain(..).collect()
+        let mut v: Vec<Vec<u8>> = self.out.lock().unwrap().drain(..).collect();
+        v.extend(self.fwd.take_out());
+        v
     }
 
-    pub fn poll_fds(&self, fds: &mut Vec<libc::pollfd>) -> NatTags {
-        match &self.nat {
+    pub fn poll_fds(&self, fds: &mut Vec<libc::pollfd>) -> GwTags {
+        let nat = match &self.nat {
             Some(n) => n.poll_fds(fds),
             None => NatTags::empty(),
+        };
+        GwTags {
+            nat,
+            fwd: self.fwd.poll_fds(fds),
         }
     }
-    pub fn handle_events(&mut self, fds: &[libc::pollfd], tags: NatTags) {
+    pub fn handle_events(&mut self, fds: &[libc::pollfd], tags: GwTags) {
+        let k = tags.nat.len();
         if let Some(n) = &mut self.nat {
-            n.handle_events(fds, tags);
+            n.handle_events(&fds[..k], tags.nat);
+        }
+        if !tags.fwd.is_empty() || !self.fwd.is_idle() {
+            self.fwd_call(|f, r| f.handle_events(&fds[k..], tags.fwd, r));
         }
     }
     /// Contre-pression : trames en attente dans les cartes.
@@ -183,6 +211,75 @@ impl Gateway {
         if let Some(n) = &mut self.nat {
             n.set_backlog(frames);
         }
+        self.fwd.set_backlog(frames);
+    }
+
+    /// Flux suivis par le NAT (vide sans NAT).
+    pub fn flows(&self) -> Vec<FlowInfo> {
+        self.nat.as_ref().map(|n| n.flows()).unwrap_or_default()
+    }
+
+    // -- Redirections de ports ---------------------------------------------------------------
+
+    /// Adresse (et MAC si connue) de la cible d'une redirection : nom de VM par le bail et le DNS
+    /// local, ou adresse IP fixe.
+    fn resolve_target(&self, f: &PortForward) -> Option<(Ipv4Addr, Option<Mac>)> {
+        let ip = match f.target_ip() {
+            Some(ip) => ip,
+            None => *View { gw: self }.lookup(&dns_label(&f.target)).first()?,
+        };
+        let mac = self
+            .dhcp
+            .as_ref()?
+            .active(self.now)
+            .into_iter()
+            .find(|l| l.ip == ip)
+            .and_then(|l| parse_mac(&l.mac));
+        Some((ip, mac))
+    }
+
+    /// La cible est-elle connectée au réseau (VM démarrée) ?
+    fn target_connected(&self, f: &PortForward) -> bool {
+        match f.target_ip() {
+            Some(_) => !self.cards.is_empty(),
+            None => self.cards.values().any(|l| *l == dns_label(&f.target)),
+        }
+    }
+
+    fn fwd_call<R>(&mut self, f: impl FnOnce(&mut Forwarder, crate::portfwd::Resolver) -> R) -> R {
+        let mut fwd = std::mem::take(&mut self.fwd);
+        self.now = unix_now();
+        let r = {
+            let me: &Gateway = self;
+            let mut res = |p: &PortForward| me.resolve_target(p);
+            f(&mut fwd, &mut res)
+        };
+        self.fwd = fwd;
+        r
+    }
+
+    /// Aligne les écoutes sur les redirections du réseau (ouvre celles dont la VM est connectée).
+    pub fn sync_forwards(&mut self, specs: &[PortForward]) {
+        self.forwards = specs.to_vec();
+        let mut fwd = std::mem::take(&mut self.fwd);
+        {
+            let me: &Gateway = self;
+            fwd.sync(specs, &|p| me.target_connected(p));
+        }
+        self.fwd = fwd;
+    }
+
+    pub fn forward_status(&mut self) -> Vec<FwdStatus> {
+        let specs = self.forwards.clone();
+        let mut fwd = std::mem::take(&mut self.fwd);
+        self.now = unix_now();
+        let r = {
+            let me: &Gateway = self;
+            let mut res = |p: &PortForward| me.resolve_target(p);
+            fwd.status(&specs, &mut res, &|p| me.target_connected(p))
+        };
+        self.fwd = fwd;
+        r
     }
 
     pub fn tick(&mut self) {
@@ -216,12 +313,23 @@ impl Gateway {
             return;
         }
         let ethertype = be16(frame, 12);
+        if ethertype == ETH_ARP && frame.len() >= 42 {
+            // Adresses apprises pour les redirections (réponses ARP, demandes de l'invité).
+            self.fwd
+                .learn(ip4(frame, 28), frame[22..28].try_into().unwrap_or(src_mac));
+            if be16(frame, 20) == 2 {
+                return;
+            }
+        }
         if ethertype == ETH_ARP && self.nat.is_none() {
             self.arp_no_nat(frame);
             return;
         }
         if ethertype == ETH_IP {
             if let Some(ip) = parse_ip(frame) {
+                if self.fwd.handle_guest_ip(src_mac, &ip) {
+                    return;
+                }
                 if ip.proto == PROTO_UDP {
                     if let Some((sport, dport, data)) = parse_udp(&ip) {
                         if dport == 67 {
