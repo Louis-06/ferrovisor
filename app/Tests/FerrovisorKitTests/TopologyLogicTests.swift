@@ -69,6 +69,8 @@ enum TopoFixtures {
             F.iface("en7", "ethernet", label: "Ethernet USB (en7)", up: false),
             F.iface("utun6", "warp", label: "Cloudflare WARP (utun6)"),
             F.iface("utun4", "tailscale", label: "Tailscale (utun4)"),
+            F.iface("bridge100", "bridge", label: "Pont (bridge100)"),
+            F.iface("bridge0", "bridge", label: "Thunderbolt Bridge (bridge0)"),
         ]
     }
 
@@ -90,6 +92,9 @@ enum TopoFixtures {
         // Interfaces : Wi-Fi, WARP, Tailscale (avec lien) ; l'Ethernet USB sans lien et non référencé est omis.
         #expect(ids.contains("if:en0") && ids.contains("if:utun6") && ids.contains("if:utun4"))
         #expect(!ids.contains("if:en7"))
+        // Pont vmnet de l'hôte seul : représenté par le lien réseau → « Ce Mac », pas en interface.
+        #expect(!ids.contains("if:bridge100"))
+        #expect(ids.contains("if:bridge0"))
         #expect(Set(g.nodes.map(\.id)).count == g.nodes.count, "identifiants uniques")
         #expect(g.node("net:partage")?.tone == .blue)
         #expect(g.node("net:lab")?.tone == .teal)

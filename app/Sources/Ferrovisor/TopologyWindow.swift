@@ -147,6 +147,13 @@ struct TopologyWindow: View {
                 Label("100 %", systemImage: "1.magnifyingglass")
             }
             .keyboardShortcut("0", modifiers: .command)
+            Button {
+                model.fitTopology()
+            } label: {
+                Label("Ajuster", systemImage: "arrow.up.left.and.down.right.magnifyingglass")
+            }
+            .keyboardShortcut("9", modifiers: .command)
+            .help("Ajuste le zoom pour voir tout le réseau")
             Divider()
             Button {
                 model.resetTopologyLayout()
@@ -223,6 +230,7 @@ struct TopologyWindow: View {
             .coordinateSpace(name: "topo")
         }
         .background(Color(nsColor: .underPageBackgroundColor))
+        .onGeometryChange(for: CGSize.self, of: { $0.size }) { model.topologyViewportChanged($0) }
         .onTapGesture { ui.selection = nil }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Schéma du réseau")

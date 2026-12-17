@@ -226,6 +226,12 @@ public enum TopologyLogic {
         }
     }
 
+    /// `bridgeNNN` avec NNN ≥ 100 : pont créé par vmnet (le `bridge0` de Thunderbolt reste affiché).
+    static func isVmnetBridge(_ name: String) -> Bool {
+        guard name.hasPrefix("bridge"), let n = Int(name.dropFirst("bridge".count)) else { return false }
+        return n >= 100
+    }
+
     static func interfaceTone(_ kind: String) -> TopoTone {
         switch kind {
         case "wifi": return .blue
@@ -271,7 +277,11 @@ public enum TopologyLogic {
         let defaultIface = input.interfaces.first { $0.isDefault }?.name
         var ifaceNames = Set<String>()
         for i in input.interfaces {
-            let keep = i.up && (i.isDefault || i.kind != "other") || referenced.contains(i.name)
+            // Ponts créés par vmnet (`bridge100`, `bridge101`…) : déjà représentés par le réseau Hôte
+            // seul (lien vers « Ce Mac ») ou appartenant à une autre app de virtualisation.
+            let vmnetBridge = isVmnetBridge(i.name)
+            let keep =
+                i.up && !vmnetBridge && (i.isDefault || i.kind != "other") || referenced.contains(i.name)
             guard keep, ifaceNames.insert(i.name).inserted else { continue }
             let unusable = !i.up
             var badges: [String] = []

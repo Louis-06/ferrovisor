@@ -24,6 +24,11 @@ final class TopologyUI {
     /// Nœud en cours de déplacement (les positions suivent le pointeur).
     var movingNode: String?
     @ObservationIgnored var loadedStore = false
+    /// Taille visible du canevas (pour « Ajuster »).
+    @ObservationIgnored var viewport = CGSize.zero
+    /// Zoom automatique (« Ajuster », ou aucune disposition mémorisée) : suit la taille de la fenêtre
+    /// jusqu'à ce que l'utilisateur zoome lui-même.
+    @ObservationIgnored var autoFit = false
 
     struct Notice: Equatable, Identifiable {
         var id = UUID()
@@ -71,6 +76,8 @@ extension AppModel {
             t.loadedStore = true
             t.store = TopologyStore.load(from: t.storeDir)
             t.zoom = t.store.zoom
+            t.autoFit = !FileManager.default.fileExists(
+                atPath: t.storeDir.appendingPathComponent(TopologyStore.fileName).path)
         }
         let g = TopologyLogic.build(topologyInput())
         if g != t.graph { t.graph = g }
@@ -81,6 +88,10 @@ extension AppModel {
         if let id = t.movingNode, let p = t.positions[id] { moved[id] = p }
         let merged = TopologyLayout.merged(auto: auto, moved: moved)
         if merged != t.positions { t.positions = merged }
+        if t.autoFit, t.movingNode == nil, t.viewport.width > 200, t.viewport.height > 200, !t.positions.isEmpty {
+            let z = fittedTopologyZoom()
+            if abs(z - t.zoom) > 0.01 { t.zoom = z }
+        }
         if let sel = t.selection, !ids.contains(sel), !g.edges.contains(where: { $0.id == sel }) { t.selection = nil }
     }
 
@@ -108,7 +119,27 @@ extension AppModel {
         t.store.save(to: t.storeDir)
     }
 
+    /// Zoom qui fait tenir tout le graphe dans la partie visible (jamais au-delà de 100 %).
+    func fittedTopologyZoom() -> Double {
+        let t = topology
+        return TopologyLayout.fitZoom(
+            canvas: TopologyLayout.canvasSize(t.positions),
+            viewport: (width: Double(t.viewport.width), height: Double(t.viewport.height)))
+    }
+
+    func topologyViewportChanged(_ size: CGSize) {
+        topology.viewport = size
+        if topology.autoFit { rebuildTopology() }
+    }
+
+    /// « Ajuster » : tout montrer, puis suivre la taille de la fenêtre.
+    func fitTopology() {
+        topology.autoFit = true
+        rebuildTopology()
+    }
+
     func setTopologyZoom(_ z: Double) {
+        topology.autoFit = false
         topology.zoom = TopologyLayout.clampZoom(z)
         saveTopologyStore()
     }
