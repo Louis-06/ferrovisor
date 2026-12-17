@@ -80,19 +80,6 @@ fn localized_command() -> clap::Command {
                 a.help("Affiche l'aide (résumé)")
                     .long_help("Affiche l'aide complète")
             });
-        let ids: Vec<String> = cmd
-            .get_arguments()
-            .filter(|a| {
-                a.get_help()
-                    .map_or(true, |h| h.to_string().trim().is_empty())
-            })
-            .map(|a| a.get_id().as_str().to_string())
-            .collect();
-        for id in ids {
-            if let Some(h) = default_help(&id) {
-                cmd = cmd.mut_arg(id, |a| a.help(h));
-            }
-        }
         if root {
             cmd = cmd.mut_arg("version", |a| a.help("Affiche la version"));
         }
@@ -111,7 +98,29 @@ fn localized_command() -> clap::Command {
         }
         cmd
     }
-    let mut cmd = Cli::command();
+    /// Textes par défaut des arguments restés sans description. Avec `mut_args` (sur place) et non
+    /// `mut_arg`, qui retire l'argument et le remet en fin de liste : l'ordre des positionnels en
+    /// était changé (`fvctl status vm` prenait `vm` pour la valeur de `--json`).
+    fn fill_defaults(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd.mut_args(|a| {
+            let empty = a
+                .get_help()
+                .map_or(true, |h| h.to_string().trim().is_empty());
+            match default_help(a.get_id().as_str()) {
+                Some(h) if empty => a.help(h),
+                _ => a,
+            }
+        });
+        let names: Vec<String> = cmd
+            .get_subcommands()
+            .map(|s| s.get_name().to_string())
+            .collect();
+        for n in names {
+            cmd = cmd.mut_subcommand(n, fill_defaults);
+        }
+        cmd
+    }
+    let mut cmd = fill_defaults(Cli::command());
     cmd.build();
     walk(cmd, true)
 }
@@ -6216,6 +6225,53 @@ mod aide_tests {
         }
         for s in cmd.get_subcommands().filter(|s| s.get_name() != "help") {
             walk(s, &name, out);
+        }
+    }
+
+    /// La traduction de l'aide ne doit pas changer l'analyse des arguments (régression : les
+    /// positionnels modifiés après `build()` étaient décalés).
+    #[test]
+    fn traduction_sans_effet_sur_l_analyse() {
+        let parse = |args: &[&str]| {
+            let m = localized_command()
+                .try_get_matches_from(std::iter::once("fvctl").chain(args.iter().copied()))
+                .unwrap_or_else(|e| panic!("{args:?} : {e}"));
+            Cli::from_arg_matches(&m).unwrap_or_else(|e| panic!("{args:?} : {e}"))
+        };
+        assert!(
+            matches!(parse(&["status", "vm1"]).command, Command::Status { name } if name == "vm1")
+        );
+        let c = parse(&["--json", "status", "vm1"]);
+        assert!(c.json);
+        assert!(parse(&["status", "vm1", "--json"]).json);
+        assert!(matches!(
+            parse(&["clone", "a", "b", "--keep-snapshots"]).command,
+            Command::Clone { vm, new_name, keep_snapshots: true, .. } if vm == "a" && new_name == "b"
+        ));
+        assert!(matches!(
+            parse(&["clone", "a", "b"]).command,
+            Command::Clone {
+                keep_snapshots: false,
+                ..
+            }
+        ));
+        for args in [
+            &["network", "list"][..],
+            &["vm-nic", "vm1", "list"],
+            &["vm-nic", "vm1", "add", "partage"],
+            &["tunnel", "list"],
+            &["capture", "list"],
+            &["firewall", "vm1", "show"],
+            &["stop", "vm1"],
+            &["delete", "vm1", "--yes"],
+        ] {
+            let m = localized_command()
+                .try_get_matches_from(std::iter::once("fvctl").chain(args.iter().copied()));
+            if let Err(e) = m {
+                // Seules les erreurs d'usage propres à la commande sont tolérées, jamais un
+                // positionnel pris pour la valeur d'une option.
+                assert!(!e.to_string().contains("values required"), "{args:?} : {e}");
+            }
         }
     }
 
