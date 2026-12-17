@@ -23,12 +23,26 @@ struct TunnelsSection: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
             ForEach(ui.tools, id: \.name) { tool in
+                HStack(spacing: 8) {
+                    Text("\(tool.name) : \(tool.path ?? "—") (\(TunnelLogic.toolSourceText(tool)))")
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        .textSelection(.enabled)
+                    Spacer()
+                    Button(TunnelLogic.toolChooseTitle(tool)) { Task { await model.chooseTunnelTool(tool.name) } }
+                        .controlSize(.small)
+                    if tool.configured {
+                        Button("Détection automatique") { Task { await model.setTunnelToolPath(tool.name, path: nil) } }
+                            .controlSize(.small)
+                    }
+                }
                 if let m = TunnelLogic.toolMissingText(tool) {
                     Label(m, systemImage: "exclamationmark.triangle")
                         .font(.caption).foregroundStyle(tool.path == nil ? .orange : .secondary)
                         .lineLimit(3).textSelection(.enabled)
                 }
             }
+            if let e = ui.toolError { Text(e).font(.caption).foregroundStyle(.red).textSelection(.enabled) }
+            Text(TunnelLogic.toolPathNote).font(.caption).foregroundStyle(.secondary)
             ForEach(list, id: \.id) { t in
                 TunnelRow(t: t, multipleNics: (model.networkUI.nics[vm]?.count ?? 0) > 1)
             }

@@ -865,6 +865,8 @@ impl Manager {
         network: Option<&str>,
         vm: Option<&str>,
     ) -> Result<Vec<CardStats>, CoreError> {
+        // Après un redémarrage du démon, rend les secrets (mot de passe de proxy) qu'il n'a plus.
+        fv_net::client::resume_secrets(&self.data_home());
         fv_net::client::request(
             &self.data_home(),
             Request::Stats {

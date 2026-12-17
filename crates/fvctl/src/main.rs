@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use fv_core::{CoreError, CreateRequest, DisplayFrontend, Manager, StartOptions, VmInfo};
 use serde_json::json;
 
@@ -21,6 +21,99 @@ struct Cli {
     json: bool,
     #[command(subcommand)]
     command: Command,
+}
+
+/// Ligne de commande avec une aide entièrement en français (clap n'a que des textes anglais pour
+/// `-h`, `--version`, la sous-commande `help` et les titres « Usage » et « Commands »).
+fn localized_command() -> clap::Command {
+    /// Description par défaut d'un argument resté sans texte, d'après son nom (mêmes mots partout).
+    fn default_help(id: &str) -> Option<&'static str> {
+        Some(match id {
+            "vm" => "Nom de la VM",
+            "name" => "Nom de la VM",
+            "new_name" => "Nom de la nouvelle VM",
+            "id" => "Identifiant (voir la commande `list`)",
+            "network" => "Nom du réseau",
+            "n" => "Numéro de la carte, à partir de 1 (comme dans l'app)",
+            "nic" => "Numéro de la carte, à partir de 1 (comme dans l'app)",
+            "mac" => "Adresse MAC de la carte (52:54:00:…)",
+            "ip" => "Adresse IPv4",
+            "proto" => "Protocole : `tcp` ou `udp`",
+            "port" => "Port",
+            "mode" => "Mode",
+            "action" => "Action : `status`, `start` ou `stop`",
+            "target" => "Cible : nom de VM, ou réseau (voir l'aide de la commande)",
+            "snapshot" => "Nom de l'instantané",
+            "description" => "Description libre",
+            "file" => "Fichier de destination",
+            "files" => "Fichiers",
+            "folder" => "Dossier du Mac",
+            "keys" => "Touches (qcodes QEMU, ex. : shift f10)",
+            "text" => "Texte",
+            "yes" => "Ne demande pas de confirmation",
+            "overwrite" => "Remplace le fichier s'il existe",
+            "remove" => "Supprime aussi le tampon",
+            "copy" => "Copie le résultat dans le presse-papiers du Mac",
+            "token_stdin" => "Lit le jeton sur l'entrée standard (jamais en argument)",
+            "lines" => "Nombre de lignes à afficher",
+            "snaplen" => "Octets conservés par paquet",
+            "seq" => "Numéro du paquet",
+            "comment" => "Commentaire de la règle",
+            "inbound" => "Politique pour le trafic entrant : `allow` ou `block`",
+            "out" => "Politique pour le trafic sortant : `allow` ou `block`",
+            "width" => "Largeur en pixels",
+            "height" => "Hauteur en pixels",
+            "size" => "Taille",
+            "percent" => "Pourcentage",
+            "x" => "Coordonnée horizontale",
+            "y" => "Coordonnée verticale",
+            "args" => "Arguments de la commande (voir son aide)",
+            _ => return None,
+        })
+    }
+    fn walk(cmd: clap::Command, root: bool) -> clap::Command {
+        let mut cmd = cmd
+            .help_template("{about-with-newline}\nUtilisation : {usage}\n\n{all-args}{after-help}")
+            .subcommand_help_heading("Commandes")
+            .subcommand_value_name("COMMANDE")
+            .mut_arg("help", |a| {
+                a.help("Affiche l'aide (résumé)")
+                    .long_help("Affiche l'aide complète")
+            });
+        let ids: Vec<String> = cmd
+            .get_arguments()
+            .filter(|a| {
+                a.get_help()
+                    .map_or(true, |h| h.to_string().trim().is_empty())
+            })
+            .map(|a| a.get_id().as_str().to_string())
+            .collect();
+        for id in ids {
+            if let Some(h) = default_help(&id) {
+                cmd = cmd.mut_arg(id, |a| a.help(h));
+            }
+        }
+        if root {
+            cmd = cmd.mut_arg("version", |a| a.help("Affiche la version"));
+        }
+        let names: Vec<String> = cmd
+            .get_subcommands()
+            .map(|s| s.get_name().to_string())
+            .collect();
+        for n in names {
+            cmd = if n == "help" {
+                cmd.mut_subcommand(n, |s| {
+                    s.about("Affiche cette aide ou celle d'une sous-commande")
+                })
+            } else {
+                cmd.mut_subcommand(n, |s| walk(s, false))
+            };
+        }
+        cmd
+    }
+    let mut cmd = Cli::command();
+    cmd.build();
+    walk(cmd, true)
 }
 
 #[derive(Subcommand)]
@@ -158,7 +251,12 @@ enum Command {
     },
     /// Affiche l'état d'une VM
     Status { name: String },
-    /// Réseaux virtuels (fv-netd) : liste, création, baux, réservations DHCP
+    /// Réseaux virtuels : types, baux DHCP, redirections, câble, qualité du lien, sortie imposée, statistiques
+    ///
+    /// Types : Partagé (Internet par le Mac), Interne, Isolé, Pont et Hôte seul (ces deux derniers
+    /// exigent l'assistant réseau). Voir aussi : `fvctl vm-nic` (cartes d'une VM), `fvctl firewall`
+    /// (pare-feu d'une carte), `fvctl capture` (analyseur de trafic), `fvctl net-helper` (assistant
+    /// privilégié) et `fvctl tunnel` (Cloudflare, Tailscale).
     Network {
         #[command(subcommand)]
         command: NetworkCommand,
@@ -443,9 +541,7 @@ enum NetworkCommand {
 #[derive(Subcommand)]
 enum TunnelCommand {
     /// Liste les tunnels (d'une VM, ou de toutes) avec leur état et leur URL
-    List {
-        vm: Option<String>,
-    },
+    List { vm: Option<String> },
     /// Détecte `cloudflared` et `tailscale` (jamais installés ni téléchargés par Ferrovisor)
     Tools {
         /// Choisit le chemin d'un outil : `cloudflared=/chemin` ou `tailscale=/chemin`
@@ -496,9 +592,7 @@ enum TunnelCommand {
         confirm_public: bool,
     },
     /// Supprime un tunnel (arrêt, redirection créée pour lui, jeton du Trousseau)
-    Remove {
-        id: String,
-    },
+    Remove { id: String },
     /// Lance un tunnel (la VM doit tourner) et attend son URL
     Start {
         id: String,
@@ -509,9 +603,8 @@ enum TunnelCommand {
         #[arg(long)]
         copy: bool,
     },
-    Stop {
-        id: String,
-    },
+    /// Arrête un tunnel (il reste défini : `start` le relance)
+    Stop { id: String },
     /// Affiche l'URL d'un tunnel connecté
     Url {
         id: String,
@@ -531,10 +624,7 @@ enum TunnelCommand {
         token_stdin: bool,
     },
     /// `always` (lancé avec la VM) ou `on-demand`
-    Mode {
-        id: String,
-        mode: String,
-    },
+    Mode { id: String, mode: String },
 }
 
 #[derive(Subcommand)]
@@ -6024,7 +6114,13 @@ fn main() -> ExitCode {
         )
         .with_writer(std::io::stderr)
         .init();
-    let cli = Cli::parse();
+    let cli = match localized_command()
+        .try_get_matches()
+        .and_then(|m| Cli::from_arg_matches(&m))
+    {
+        Ok(c) => c,
+        Err(e) => e.exit(),
+    };
     let json_out = cli.json;
     match run(cli) {
         Ok(code) => code,
@@ -6086,5 +6182,69 @@ mod tests_numerotation_cartes {
         assert_eq!(ip_text(&nic(Some("10.0.2.5")), true), "10.0.2.5");
         assert_eq!(ip_text(&nic(None), true), "en attente d'adresse…");
         assert_eq!(ip_text(&nic(None), false), "-");
+    }
+}
+
+#[cfg(test)]
+mod aide_tests {
+    use super::*;
+
+    /// Visite toutes les commandes : aide non vide, aucun reste d'anglais de clap.
+    fn walk(cmd: &clap::Command, path: &str, out: &mut Vec<String>) {
+        let name = format!("{path} {}", cmd.get_name());
+        if name.trim() != "fvctl"
+            && cmd
+                .get_about()
+                .map_or(true, |a| a.to_string().trim().is_empty())
+        {
+            out.push(format!("{name} : commande sans description"));
+        }
+        for a in cmd.get_arguments() {
+            let id = a.get_id().as_str();
+            if a.get_help()
+                .map_or(true, |h| h.to_string().trim().is_empty())
+            {
+                out.push(format!("{name} : argument « {id} » sans description"));
+            }
+        }
+        let mut c = cmd.clone();
+        let text = c.render_long_help().to_string();
+        for bad in ["Print ", "Usage:", "Commands:", "Options: ", "Arguments: "] {
+            if text.contains(bad) {
+                out.push(format!("{name} : texte anglais « {bad} »"));
+            }
+        }
+        for s in cmd.get_subcommands().filter(|s| s.get_name() != "help") {
+            walk(s, &name, out);
+        }
+    }
+
+    #[test]
+    fn aide_entierement_en_francais_et_complete() {
+        let cmd = localized_command();
+        let mut problems = Vec::new();
+        walk(&cmd, "", &mut problems);
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
+    #[test]
+    fn network_help_cite_toutes_les_fonctions() {
+        let mut cmd = localized_command();
+        let net = cmd.find_subcommand_mut("network").unwrap();
+        let text = net.render_long_help().to_string();
+        for w in [
+            "forward",
+            "shape",
+            "egress",
+            "stats",
+            "cut",
+            "interfaces",
+            "Commandes",
+        ] {
+            assert!(
+                text.contains(w),
+                "« {w} » absent de `network --help` : {text}"
+            );
+        }
     }
 }

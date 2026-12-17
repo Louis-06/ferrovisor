@@ -52,6 +52,11 @@ struct FerrovisorApp: App {
             NetworksWindow().environment(model)
         }
         .defaultSize(width: 820, height: 520)
+
+        WindowGroup("Topologie du réseau", id: "topology") {
+            TopologyWindow().environment(model)
+        }
+        .defaultSize(width: 1180, height: 700)
     }
 }
 
@@ -106,6 +111,8 @@ struct MachineCommands: Commands {
             .disabled(targetVM == nil)
             Divider()
             Button("Réseaux…") { openWindow(id: "networks") }
+            Button("Topologie du réseau…") { openWindow(id: "topology") }
+                .keyboardShortcut("t", modifiers: [.option, .command])
         }
     }
 }

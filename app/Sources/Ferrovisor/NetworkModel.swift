@@ -36,6 +36,8 @@ final class NetworkUI {
 
     // Feuille « Nouveau réseau ».
     var showCreate = false
+    /// Fenêtre qui présente les feuilles partagées (voir `SheetOrigin`).
+    var sheetOrigin: SheetOrigin = .standard
     var newName = ""
     var newKind: NetworkKind = .internal
     var newDhcp = true

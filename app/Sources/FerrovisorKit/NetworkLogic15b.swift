@@ -77,7 +77,7 @@ extension NetworkLogic {
     // MARK: Coupure réseau
 
     public static func linkText(down: Bool) -> String { down ? "Câble débranché" : "Câble branché" }
-    public static func cutButtonTitle(down: Bool) -> String { down ? "Rebrancher" : "Couper le réseau" }
+    public static func cutButtonTitle(down: Bool) -> String { down ? "Rebrancher le câble" : "Couper le câble" }
     public static let cutHelp =
         "Débranche le câble virtuel : Windows voit « câble réseau débranché ». Fonctionne VM en marche et reste en place au redémarrage."
 

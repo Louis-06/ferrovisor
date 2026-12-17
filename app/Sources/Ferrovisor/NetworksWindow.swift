@@ -28,6 +28,12 @@ struct NetworksWindow: View {
                     } label: {
                         Label("Nouveau réseau…", systemImage: "plus")
                     }
+                    Button {
+                        openWindow(id: "topology")
+                    } label: {
+                        Label("Topologie…", systemImage: "point.3.connected.trianglepath.dotted")
+                    }
+                    .help("Schéma graphique des réseaux, des machines et des liens")
                     Spacer()
                 }
                 .padding([.horizontal, .bottom], 8)
@@ -43,7 +49,10 @@ struct NetworksWindow: View {
             await model.loadNetHelper()
         }
         .onChange(of: ui.selected) { _, _ in Task { await model.loadNetworkDetail() } }
-        .sheet(isPresented: $ui.showCreate) { CreateNetworkSheet().environment(model) }
+        .sheet(
+            isPresented: Binding(
+                get: { ui.showCreate && ui.sheetOrigin == .standard }, set: { ui.showCreate = $0 })
+        ) { CreateNetworkSheet().environment(model) }
         .confirmationDialog(
             "Supprimer le réseau « \(ui.selected ?? "") » ?", isPresented: $confirmingDelete,
             titleVisibility: .visible

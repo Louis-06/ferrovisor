@@ -186,3 +186,85 @@ pub fn tunnels_vm_up(home: &Path, vm: &str) {
         },
     );
 }
+
+/// Renvoie au démon les secrets qu'il n'a plus après un redémarrage (jamais écrits sur disque, et
+/// jamais relus par lui : le Trousseau n'autorise que le programme créateur, et le démon n'ouvre
+/// aucune fenêtre) : mot de passe d'un proxy, jeton d'un tunnel nommé. Lus ici, dans le processus
+/// client (app, `fvctl`), avec un délai ([`crate::secret::get_timeout`]) : jamais bloquant.
+///
+/// Appelé à chaque lecture des statistiques et des tunnels ; ne fait rien (une requête locale, au
+/// plus toutes les 3 s) quand tout va bien. Un secret introuvable ou illisible n'est pas réessayé
+/// avant 60 s. Renvoie le nombre de secrets rendus au démon.
+pub fn resume_secrets(home: &Path) -> usize {
+    resume_secrets_with(home, false)
+}
+
+/// Comme [`resume_secrets`], sans le délai de 3 s ni la mémoire des échecs (commande explicite, essais).
+pub fn resume_secrets_with(home: &Path, force: bool) -> usize {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static LAST_ASK: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    static BACKOFF: Mutex<Option<HashMap<String, std::time::Instant>>> = Mutex::new(None);
+    {
+        let mut last = LAST_ASK.lock().unwrap();
+        if !force && last.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
+            return 0;
+        }
+        *last = Some(std::time::Instant::now());
+    }
+    if !is_running(home) {
+        return 0;
+    }
+    let Ok(p) = request::<crate::proto::PendingSecrets>(home, Request::PendingSecrets) else {
+        return 0; // démon plus ancien : rien à faire
+    };
+    let mut resumed = 0;
+    let may_try = |key: &str| -> bool {
+        let mut b = BACKOFF.lock().unwrap();
+        let m = b.get_or_insert_with(HashMap::new);
+        match m.get(key) {
+            Some(t) if !force && t.elapsed() < Duration::from_secs(60) => false,
+            _ => {
+                m.insert(key.to_string(), std::time::Instant::now());
+                true
+            }
+        }
+    };
+    let timeout = Duration::from_secs(4);
+    for c in p.cards {
+        if !may_try(&format!("card:{}#{}", c.vm, c.nic)) {
+            continue;
+        }
+        if let Ok(Some(pw)) =
+            crate::secret::get_timeout(&crate::secret::proxy_account(&c.mac), timeout)
+        {
+            let r = request::<serde_json::Value>(
+                home,
+                Request::SetEgress {
+                    vm: c.vm,
+                    nic: c.nic,
+                    config: c.config,
+                    password: Some(crate::egress::Secret(pw)),
+                },
+            );
+            resumed += usize::from(r.is_ok());
+        }
+    }
+    for id in p.tunnels {
+        if !may_try(&format!("tunnel:{id}")) {
+            continue;
+        }
+        if let Ok(Some(t)) = crate::secret::get_timeout(&crate::tunnel::token_account(&id), timeout)
+        {
+            let r = request::<serde_json::Value>(
+                home,
+                Request::TunnelStart {
+                    id,
+                    token: Some(crate::egress::Secret(t)),
+                },
+            );
+            resumed += usize::from(r.is_ok());
+        }
+    }
+    resumed
+}

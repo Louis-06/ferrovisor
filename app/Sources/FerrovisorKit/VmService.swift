@@ -299,6 +299,12 @@ public final class VmService: Sendable {
         try await Task.detached { [manager] in try manager.tunnelTools() }.value
     }
 
+    /// Chemin de l'outil choisi par l'utilisateur (`nil` : détection automatique). Refusé si le fichier
+    /// n'est pas un exécutable utilisable.
+    public func setTunnelToolPath(_ tool: String, path: String?) async throws {
+        try await Task.detached { [manager] in try manager.setTunnelToolPath(tool: tool, path: path) }.value
+    }
+
     public func tunnels(vm: String?) async throws -> [TunnelItem] {
         try await Task.detached { [manager] in try manager.listTunnels(vm: vm) }.value
     }

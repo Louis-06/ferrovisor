@@ -12,7 +12,9 @@ Fonctionne déjà techniquement ; retrait des garde-fous qui renvoyaient Secure 
 Aujourd'hui expérimentale : pilote viogpu3d signé par un certificat de test, mode test de Windows,
 incompatible avec Secure Boot. Chercher une solution utilisable au quotidien.
 
-## 3. Réseau avancé (façon VMware Workstation Pro)
+## 3. Réseau avancé (façon VMware Workstation Pro) : terminé (étapes 15a à 15g)
+
+À valider par l'utilisateur : pont sur un adaptateur Ethernet USB avec câble ; tunnels avec les vrais `cloudflared` et `tailscale`. Guide : `docs/guide-reseau.md`.
 
 Demandé :
 - serveur DHCP intégré ;

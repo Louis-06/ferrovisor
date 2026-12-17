@@ -719,8 +719,7 @@ impl Netd {
         CardView::Present { ip: c.ip, passive }
     }
 
-    /// Tunnels : relance ceux des VM dont les cartes ont été restaurées (sans jeton : voir
-    /// `docs/phase-15f.md`), après avoir retiré les restes d'un démon précédent.
+    /// Tunnels : relance ceux des VM dont les cartes ont été restaurées (sans jeton : un client le renvoie, voir `client::resume_secrets`), après avoir retiré les restes d'un démon précédent.
     pub fn restore_tunnels(self: &Arc<Self>) {
         self.tunnels.reap_stale();
         let mut vms: Vec<String> = self.all_cards().into_iter().map(|c| c.vm).collect();
@@ -728,6 +727,28 @@ impl Netd {
         vms.dedup();
         for vm in vms {
             self.tunnels.vm_up(&vm, &HashMap::new());
+        }
+    }
+
+    /// Secrets absents : mots de passe de proxy et jetons de tunnels nommés (après un redémarrage).
+    pub fn pending_secrets(&self) -> PendingSecrets {
+        let mut cards = Vec::new();
+        for rt in self.nets.lock().unwrap().values() {
+            for c in rt.state.lock().unwrap().cards.values() {
+                if c.req.egress.user().is_some() && c.req.egress_password.is_none() {
+                    cards.push(PendingCard {
+                        vm: c.req.vm.clone(),
+                        nic: c.req.nic,
+                        mac: c.req.mac.clone(),
+                        config: c.req.egress.clone(),
+                    });
+                }
+            }
+        }
+        cards.sort_by(|a, b| (&a.vm, a.nic).cmp(&(&b.vm, b.nic)));
+        PendingSecrets {
+            cards,
+            tunnels: self.tunnels.pending_token_ids(),
         }
     }
 
@@ -1543,6 +1564,7 @@ impl Netd {
                 .map(|_| serde_json::Value::Null),
             Request::TunnelStop { id } => self.tunnels.stop(&id).map(|_| serde_json::Value::Null),
             Request::TunnelStatuses => Ok(serde_json::to_value(self.tunnels.statuses()).unwrap()),
+            Request::PendingSecrets => Ok(serde_json::to_value(self.pending_secrets()).unwrap()),
             Request::TunnelsSync => {
                 self.tunnels.sync();
                 Ok(serde_json::Value::Null)
@@ -1718,6 +1740,8 @@ pub fn run(home: &Path) -> Result<bool, String> {
     let listener = UnixListener::bind(&sock).map_err(|e| format!("{}: {e}", sock.display()))?;
     let _ = std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600));
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    // Le démon ne montre jamais de fenêtre du Trousseau : un secret illisible est une erreur journalisée.
+    crate::secret::forbid_interaction();
     let d = Netd::new(home)?;
     d.restore();
     d.restore_tunnels();

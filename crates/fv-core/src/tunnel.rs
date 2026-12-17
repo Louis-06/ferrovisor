@@ -167,6 +167,8 @@ impl Manager {
         if !self.netd_running() {
             return vec![];
         }
+        // Après un redémarrage du démon, rend les jetons des tunnels nommés qu'il n'a plus.
+        fv_net::client::resume_secrets(&self.data_home());
         fv_net::client::request(&self.data_home(), fv_net::proto::Request::TunnelStatuses)
             .unwrap_or_default()
     }

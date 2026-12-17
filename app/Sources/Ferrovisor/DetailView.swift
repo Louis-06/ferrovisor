@@ -427,19 +427,19 @@ struct DetailView: View {
             }
         }
         .sheet(item: Binding(
-            get: { model.networkUI.firewallTarget?.vm == vm.name ? model.networkUI.firewallTarget : nil },
+            get: { model.networkUI.firewallTarget?.vm == vm.name && model.networkUI.sheetOrigin == .standard ? model.networkUI.firewallTarget : nil },
             set: { model.networkUI.firewallTarget = $0 }
         )) { _ in
             FirewallSheet().environment(model)
         }
         .sheet(item: Binding(
-            get: { model.networkUI.shapeTarget?.vm == vm.name ? model.networkUI.shapeTarget : nil },
+            get: { model.networkUI.shapeTarget?.vm == vm.name && model.networkUI.sheetOrigin == .standard ? model.networkUI.shapeTarget : nil },
             set: { model.networkUI.shapeTarget = $0 }
         )) { _ in
             ShapeSheet().environment(model)
         }
         .sheet(item: Binding(
-            get: { model.networkUI.egressTarget?.vm == vm.name ? model.networkUI.egressTarget : nil },
+            get: { model.networkUI.egressTarget?.vm == vm.name && model.networkUI.sheetOrigin == .standard ? model.networkUI.egressTarget : nil },
             set: { model.networkUI.egressTarget = $0 }
         )) { _ in
             ProxySheet().environment(model)

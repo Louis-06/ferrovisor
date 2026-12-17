@@ -209,6 +209,9 @@ pub enum Request {
     TunnelStatuses,
     /// Relit `tunnels.json` : arrête les tunnels supprimés.
     TunnelsSync,
+    /// Secrets que le démon n'a pas (il a redémarré : jamais écrits sur disque, jamais relus au
+    /// Trousseau par lui) ; un client les renvoie, voir `client::resume_secrets`.
+    PendingSecrets,
     Shutdown,
 }
 
@@ -250,6 +253,23 @@ impl Response {
             data: serde_json::Value::Null,
         }
     }
+}
+
+/// Carte dont la sortie par proxy attend son mot de passe.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PendingCard {
+    pub vm: String,
+    pub nic: u32,
+    pub mac: String,
+    pub config: crate::egress::EgressConfig,
+}
+
+/// Réponse à `PendingSecrets`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PendingSecrets {
+    pub cards: Vec<PendingCard>,
+    /// Tunnels nommés « toujours » qui attendent leur jeton.
+    pub tunnels: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

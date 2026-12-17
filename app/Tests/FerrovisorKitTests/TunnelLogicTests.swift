@@ -113,4 +113,19 @@ import Testing
         #expect(NetworkLogic.interfaceIcon(warp) != NetworkLogic.interfaceIcon(ts))
         #expect(NetworkLogic.interfaceIcon(warp) == "cloud")
     }
+
+    @Test func cheminDesOutils() {
+        let found = TunnelTool(name: "cloudflared", path: "/opt/homebrew/bin/cloudflared", version: "2025.1", configured: false, problem: nil, backendState: nil, dnsName: nil)
+        let chosen = TunnelTool(name: "cloudflared", path: "/x/cloudflared", version: nil, configured: true, problem: nil, backendState: nil, dnsName: nil)
+        let missing = tool("tailscale", path: nil, problem: "introuvable")
+        #expect(TunnelLogic.toolSourceText(found) == "détecté automatiquement")
+        #expect(TunnelLogic.toolSourceText(chosen) == "chemin choisi")
+        #expect(TunnelLogic.toolSourceText(missing) == "introuvable")
+        #expect(TunnelLogic.toolChooseTitle(found) == "Changer…")
+        #expect(TunnelLogic.toolChooseTitle(missing) == "Choisir tailscale…")
+        #expect(TunnelLogic.toolPathProblem(tool: "cloudflared", path: "/opt/homebrew/bin/cloudflared") == nil)
+        #expect(TunnelLogic.toolPathProblem(tool: "tailscale", path: "/Applications/Tailscale.app/Contents/MacOS/Tailscale") == nil)
+        #expect(TunnelLogic.toolPathProblem(tool: "cloudflared", path: "cloudflared") != nil)
+        #expect(TunnelLogic.toolPathProblem(tool: "cloudflared", path: "/bin/ls")?.contains("ne ressemble pas") == true)
+    }
 }

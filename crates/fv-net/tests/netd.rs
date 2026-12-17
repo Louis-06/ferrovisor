@@ -1019,10 +1019,11 @@ fn sortie_imposee_proxy_dns_coupure_et_interface() {
     let before = accepted.load(std::sync::atomic::Ordering::Relaxed);
     drop(proxy);
     let t = Instant::now();
+    // La sortie passe d'abord « injoignable », puis le flux en cours est coupé : attendre les deux.
     while d.stats(None, Some("a"))[0]
         .egress
         .as_ref()
-        .is_some_and(|e| e.ok)
+        .is_some_and(|e| e.ok || e.cut == 0)
         && t.elapsed() < Duration::from_secs(8)
     {
         std::thread::sleep(Duration::from_millis(100));
@@ -1108,6 +1109,76 @@ fn mot_de_passe_du_proxy_jamais_sur_disque() {
         "le mot de passe ne doit pas être écrit : {cards}"
     );
     d.shutdown();
+}
+
+#[test]
+fn proxy_avec_mot_de_passe_renvoye_par_le_client_apres_redemarrage_du_demon() {
+    use fv_net::egress::{EgressConfig, Secret};
+    use fv_net::testproxy::{ProxyOpts, TestProxy};
+    std::env::set_var("FV_SECRET_BACKEND", "memory");
+    let proxy = TestProxy::start(ProxyOpts {
+        auth: Some(("louis".into(), "s3cret".into())),
+        ..Default::default()
+    })
+    .unwrap();
+    let (dir, d) = setup(&[]);
+    // Le « moteur » de la VM : un fichier pid vers ce processus (vivant).
+    let pidfile = dir.path().join("vm.pid");
+    std::fs::write(&pidfile, std::process::id().to_string()).unwrap();
+    let mac = [0x52, 0x54, 0, 0, 0, 0x77];
+    let (dp, cp) = card_paths(dir.path(), "r77000000000", 0);
+    let req = AttachReq {
+        network: "partage".into(),
+        vm: "r".into(),
+        nic: 0,
+        mac: mac_to_string(&mac),
+        daemon_path: dp.to_string_lossy().into(),
+        client_path: cp.to_string_lossy().into(),
+        pidfile: Some(pidfile.to_string_lossy().into()),
+        guestfwd: vec![],
+        firewall: Default::default(),
+        link_up: true,
+        shaping: Default::default(),
+        egress: EgressConfig::Socks5 {
+            host: "127.0.0.1".into(),
+            port: proxy.port(),
+            user: Some("louis".into()),
+            dns: None,
+        },
+        egress_password: Some(Secret("s3cret".into())),
+    };
+    d.attach(req.clone()).unwrap();
+    assert!(d.stats(None, Some("r"))[0].egress.clone().unwrap().ok);
+    let cards = std::fs::read_to_string(run_dir(dir.path()).join("netd-cards.json")).unwrap();
+    assert!(!cards.contains("s3cret"));
+    d.shutdown();
+
+    // Redémarrage du démon : il ne relit jamais le Trousseau (jamais de fenêtre) ; la sortie reste
+    // coupée (aucune fuite) et il annonce le secret manquant ; un client le renvoie.
+    let d2 = Netd::new(dir.path()).unwrap();
+    d2.restore();
+    let st = d2.stats(None, Some("r"))[0].egress.clone().unwrap();
+    assert!(
+        !st.ok,
+        "sortie coupée tant que le mot de passe manque : {st:?}"
+    );
+    let p = d2.pending_secrets();
+    assert_eq!(p.cards.len(), 1, "{p:?}");
+    assert_eq!((p.cards[0].vm.as_str(), p.cards[0].nic), ("r", 0));
+    assert_eq!(p.cards[0].mac, req.mac);
+    assert!(p.tunnels.is_empty());
+    // Le client lit le mot de passe au Trousseau et le renvoie (même requête que `resume_secrets`).
+    fv_net::secret::set(&fv_net::secret::proxy_account(&p.cards[0].mac), "s3cret").unwrap();
+    let pw = fv_net::secret::get(&fv_net::secret::proxy_account(&p.cards[0].mac))
+        .unwrap()
+        .unwrap();
+    d2.set_egress("r", 0, p.cards[0].config.clone(), Some(Secret(pw)))
+        .unwrap();
+    assert!(d2.pending_secrets().cards.is_empty());
+    let st = d2.stats(None, Some("r"))[0].egress.clone().unwrap();
+    assert!(st.ok, "la sortie par proxy reprend : {st:?}");
+    d2.shutdown();
+    let _ = fv_net::secret::delete(&fv_net::secret::proxy_account(&req.mac));
 }
 
 // ---- Étape 15e : ponts et hôte seul (interface réelle fournie par un faux assistant) -----------

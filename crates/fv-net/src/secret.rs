@@ -90,6 +90,15 @@ pub fn set(account: &str, password: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Interdit toute fenêtre du Trousseau dans ce processus (démon : il ne doit jamais bloquer sur une
+/// demande d'autorisation que personne ne verra). Une lecture qui exigerait une autorisation échoue
+/// aussitôt. À appeler une fois au démarrage de `fv-netd`. Les secrets sont relus par les clients
+/// (app, `fvctl`), qui ont créé les entrées : voir `client::resume_secrets`.
+pub fn forbid_interaction() {
+    #[cfg(target_os = "macos")]
+    mac::forbid_interaction();
+}
+
 /// Supprime l'entrée (sans erreur si elle n'existe pas).
 pub fn delete(account: &str) -> Result<(), String> {
     if memory_backend() {
@@ -144,6 +153,7 @@ mod mac {
         static kSecMatchLimitOne: CFTypeRef;
         static kSecUseAuthenticationUI: CFTypeRef;
         static kSecUseAuthenticationUIFail: CFTypeRef;
+        fn SecKeychainSetUserInteractionAllowed(allowed: u8) -> i32;
         fn SecItemAdd(attrs: CFTypeRef, result: *mut CFTypeRef) -> i32;
         fn SecItemCopyMatching(query: CFTypeRef, result: *mut CFTypeRef) -> i32;
         fn SecItemUpdate(query: CFTypeRef, update: CFTypeRef) -> i32;
@@ -210,6 +220,13 @@ mod mac {
             CFDictionarySetValue(q.0, kSecAttrAccount, a.0);
         }
         Ok((q, vec![s, a]))
+    }
+
+    pub fn forbid_interaction() {
+        // SAFETY: simple réglage de la session du processus (API dépréciée mais fonctionnelle).
+        unsafe {
+            SecKeychainSetUserInteractionAllowed(0);
+        }
     }
 
     pub fn get(service: &str, account: &str) -> Result<Option<String>, String> {

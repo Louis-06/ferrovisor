@@ -117,6 +117,29 @@ public enum TunnelLogic {
         return s
     }
 
+    /// Origine du chemin affiché : « chemin choisi » ou « détecté automatiquement ».
+    public static func toolSourceText(_ tool: TunnelTool) -> String {
+        guard tool.path != nil else { return "introuvable" }
+        return tool.configured ? "chemin choisi" : "détecté automatiquement"
+    }
+
+    /// Titre du bouton de choix d'un chemin.
+    public static func toolChooseTitle(_ tool: TunnelTool) -> String {
+        tool.path == nil ? "Choisir \(tool.name)…" : "Changer…"
+    }
+
+    /// Vérification légère d'un chemin choisi dans le sélecteur de fichiers (le cœur revérifie :
+    /// fichier exécutable, nom attendu, `--version`). Renvoie la raison du refus.
+    public static func toolPathProblem(tool: String, path: String) -> String? {
+        guard path.hasPrefix("/") else { return "Choisissez un fichier (chemin complet attendu)." }
+        let name = (path as NSString).lastPathComponent
+        let ok = name.lowercased().contains(tool.lowercased())
+        return ok ? nil : "Le fichier « \(name) » ne ressemble pas à \(tool) : choisissez l'exécutable \(tool)."
+    }
+
+    public static let toolPathNote =
+        "Ferrovisor ne télécharge ni n'installe rien : si l'outil est installé ailleurs que dans les dossiers habituels, indiquez son chemin."
+
     /// Outil nécessaire à un type de tunnel.
     public static func toolName(_ k: TunnelForm.Kind) -> String {
         k == .tailscaleServe ? "tailscale" : "cloudflared"

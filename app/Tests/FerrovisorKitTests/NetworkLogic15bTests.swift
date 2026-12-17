@@ -54,8 +54,8 @@ import Testing
     }
 
     @Test func coupure() {
-        #expect(NetworkLogic.cutButtonTitle(down: false) == "Couper le réseau")
-        #expect(NetworkLogic.cutButtonTitle(down: true) == "Rebrancher")
+        #expect(NetworkLogic.cutButtonTitle(down: false) == "Couper le câble")
+        #expect(NetworkLogic.cutButtonTitle(down: true) == "Rebrancher le câble")
         #expect(NetworkLogic.linkText(down: true) == "Câble débranché")
         #expect(NetworkLogic.linkText(down: false) == "Câble branché")
     }

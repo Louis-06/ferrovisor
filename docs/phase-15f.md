@@ -181,11 +181,10 @@ sont repris dans l'état du tunnel), le retrait propre à l'arrêt de la VM, le 
 - Les noms des messages de `cloudflared` (cadre de l'URL, « Registered tunnel connection ») et la syntaxe de `tailscale serve` sont
   ceux des versions récentes, **non vérifiés contre les vrais outils** (voir section 7).
 - Un tunnel rapide a une **nouvelle URL à chaque (re)lancement**, y compris après une relance automatique.
-- Après un redémarrage de `fv-netd` (mort), un tunnel nommé ne reprend pas seul : le jeton n'est pas relu (comme le mot de passe du
-  proxy en 15d) ; `fvctl tunnel start <id>` ou le redémarrage de la VM le relance. Les tunnels rapides et Tailscale reprennent.
+- Après un redémarrage de `fv-netd` (mort), un tunnel nommé reprend dès qu'un client (app, `fvctl`) rend le jeton (corrigé en 15g).
 - Tunnel nommé : le nom d'hôte est celui du tableau de bord Cloudflare ; Ferrovisor ne le crée pas (pas de compte, pas d'API).
 - Pas de suivi permanent de `tailscale serve` côté Tailscale (une publication retirée à la main n'est pas détectée ; l'état « connecté »
   vérifie seulement que Tailscale est `Running`).
 - Un tunnel sur un réseau Pont suppose que le Mac joint la VM par l'interface pontée (vérifié en Wi-Fi, `en0`).
-- L'app ne propose pas encore de choisir le chemin d'un outil (réglable par `fvctl tunnel tools --set`).
+- Le chemin d'un outil se choisit dans l'app depuis la 15g.
 - Le presse-papiers est écrasé par `fvctl tunnel start --copy` / `url --copy` (voulu).

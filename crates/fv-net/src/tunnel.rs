@@ -9,7 +9,7 @@
 //! - Un tunnel vise `127.0.0.1:<redirection auto>` (réseaux Partagé et Interne) ou directement
 //!   l'adresse IPv4 de la VM (Pont, Hôte seul), apprise par le démon.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Ipv4Addr;
 use std::os::unix::process::CommandExt;
@@ -937,6 +937,8 @@ pub struct TunnelHub {
     runners: Mutex<HashMap<String, Arc<Runner>>>,
     lookup: Mutex<Option<CardLookup>>,
     timing: Timing,
+    /// Tunnels nommés « toujours » dont le jeton manque (démon redémarré) : un client le renvoie.
+    pending_tokens: Mutex<HashSet<String>>,
 }
 
 impl TunnelHub {
@@ -950,6 +952,7 @@ impl TunnelHub {
             runners: Mutex::new(HashMap::new()),
             lookup: Mutex::new(None),
             timing,
+            pending_tokens: Mutex::new(HashSet::new()),
         })
     }
 
@@ -1020,14 +1023,30 @@ impl TunnelHub {
         };
         for def in store.of_vm(vm).filter(|d| d.autostart) {
             let tok = tokens.get(&def.id).cloned();
-            if let Err(e) = self.start_def(&store, def.clone(), tok) {
-                crate::daemon::log_msg(&format!("tunnel {} : {e}", def.id));
+            let named = matches!(def.kind, TunnelKind::CloudflareNamed { .. });
+            let missing = named && tok.is_none();
+            match self.start_def(&store, def.clone(), tok) {
+                Ok(()) => {
+                    self.pending_tokens.lock().unwrap().remove(&def.id);
+                }
+                Err(e) => {
+                    if missing {
+                        self.pending_tokens.lock().unwrap().insert(def.id.clone());
+                    }
+                    crate::daemon::log_msg(&format!("tunnel {} : {e}", def.id));
+                }
             }
         }
     }
 
     /// La VM s'est arrêtée : arrête tous ses tunnels.
     pub fn vm_down(&self, vm: &str) {
+        if let Ok(store) = TunnelStore::load(&self.home) {
+            let mut p = self.pending_tokens.lock().unwrap();
+            for d in store.of_vm(vm) {
+                p.remove(&d.id);
+            }
+        }
         let list: Vec<Arc<Runner>> = self
             .runners
             .lock()
@@ -1056,7 +1075,28 @@ impl TunnelHub {
                 def.vm
             ));
         }
-        self.start_def(&store, def, token)
+        let id = def.id.clone();
+        let r = self.start_def(&store, def, token);
+        if r.is_ok() {
+            self.pending_tokens.lock().unwrap().remove(&id);
+        }
+        r
+    }
+
+    /// Tunnels nommés qui attendent leur jeton (VM en marche, tunnel défini et non lancé).
+    pub fn pending_token_ids(&self) -> Vec<String> {
+        let running: HashSet<String> = self.runners.lock().unwrap().keys().cloned().collect();
+        let store = TunnelStore::load(&self.home).unwrap_or_default();
+        let mut pending = self.pending_tokens.lock().unwrap();
+        // Un tunnel supprimé de `tunnels.json` n'attend plus rien.
+        pending.retain(|id| store.get(id).is_some());
+        let mut v: Vec<String> = pending
+            .iter()
+            .filter(|id| !running.contains(*id))
+            .cloned()
+            .collect();
+        v.sort();
+        v
     }
 
     fn start_def(
@@ -1130,6 +1170,7 @@ impl TunnelHub {
     }
 
     pub fn stop(&self, id: &str) -> Result<(), String> {
+        self.pending_tokens.lock().unwrap().remove(id);
         let r = self.runners.lock().unwrap().get(id).cloned();
         match r {
             Some(r) => {

@@ -80,7 +80,7 @@ fvctl / app  ── socket de contrôle (JSON) ──┘                       c
 | 15d (fait, voir `phase-15d.md`) | Liens dégradés par carte (latence, gigue, perte, débit, duplication, réordonnancement ; profils 3G, 4G, Wi-Fi médiocre, Satellite…), sortie imposée par interface (Wi-Fi, VPN, Tailscale) ou proxy SOCKS5 / HTTP CONNECT avec coupure de sécurité, mots de passe au Trousseau, DNS suivant la même sortie | moyenne |
 | 15e (code fait, installation et essais réels à faire, voir `phase-15e.md`) | Assistant privilégié `fv-net-helper` (vmnet, repli BPF), réseaux Pont (dont Ethernet USB dédié) et Hôte seul, `fvctl net-helper`, installation depuis l'app ; faisabilité prouvée par la sonde du 2026-12-17 (vmnet en root sans entitlement ; pont Wi-Fi non concluant) | moyenne, risque macOS |
 | 15f (fait, essais réels avec de faux outils, voir `phase-15f.md`) | Tunnels Cloudflare (rapide, nommé à jeton) et Tailscale (`serve`, Funnel explicite) pilotés par `fv-netd` à partir d'outils installés par l'utilisateur, redirection locale automatique ou adresse de la VM (pont, hôte seul), adresse IP des VM sans bail apprise des trames, détection Tailscale / Cloudflare WARP ; **à valider avec les vrais `cloudflared` et `tailscale`** | petite à moyenne |
-| 15g | Éditeur de topologie, finitions, guide utilisateur | moyenne |
+| 15g (fait, voir `phase-15g.md`) | Éditeur graphique de la topologie (fenêtre « Topologie du réseau »), reprise des secrets (mot de passe de proxy, jeton de tunnel nommé) après un redémarrage du démon, choix du chemin des outils de tunnel dans l'app, compteur « retardés » exact, aide `fvctl` entièrement en français, guide utilisateur `guide-reseau.md` | moyenne |
 
 Chaque étape : tests unitaires de `fv-net`, essais réels sur VM jetables (jamais `win11`/`win11-test`), deux moteurs.
 
@@ -89,3 +89,13 @@ Chaque étape : tests unitaires de `fv-net`, essais réels sur VM jetables (jama
 - vmnet en root : **fonctionne** sans entitlement (sonde du 2026-12-17) ; repli BPF conservé en option (Ethernet filaire seulement). Le pont Wi-Fi reste à confirmer.
 - Débit par un démon intermédiaire : viser ≥ 1 Gbit/s, mesuré dès 15a.
 - Exposition publique (ports 0.0.0.0, tunnels) : désactivée par défaut, avertissements explicites.
+
+## 7. Bilan de l'étape 3 (réseau avancé)
+
+Étapes 15a à 15g faites : réseaux nommés (Partagé, Interne, Isolé, Pont, Hôte seul), plusieurs cartes, DHCP et réservations,
+DNS local, redirections, pare-feu, câble, statistiques, capture et analyseur, liens dégradés, sortie par VPN/proxy, assistant
+privilégié, tunnels Cloudflare/Tailscale, éditeur de topologie, guide (`guide-reseau.md`).
+Reste à valider par l'utilisateur sur son matériel : pont sur un adaptateur Ethernet USB avec câble branché ; tunnels avec les
+vrais `cloudflared` et `tailscale` (essais faits seulement avec de faux outils).
+Règle apprise : le démon `fv-netd` ne lit jamais le Trousseau (une lecture par un autre binaire que le créateur ouvre une
+fenêtre bloquante) ; un client (app, `fvctl`) qui a créé les secrets les lui rend (`PendingSecrets`, `client::resume_secrets`).

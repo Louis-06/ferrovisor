@@ -255,7 +255,7 @@ pub enum Lane {
 /// Compteurs d'un sens.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaneStats {
-    /// Trames retardées volontairement (passées par la file).
+    /// Trames réellement retardées : sorties de la file après leur échéance (ni perdues, ni vidées, ni copies).
     pub delayed: u64,
     /// Trames perdues volontairement (perte simulée).
     pub lost: u64,
@@ -280,6 +280,8 @@ struct Item {
     due: Instant,
     seq: u64,
     frame: Vec<u8>,
+    /// Trame d'origine (pas une copie « dupliquée ») : comptée comme retardée quand elle sort.
+    original: bool,
 }
 impl PartialEq for Item {
     fn eq(&self, o: &Self) -> bool {
@@ -455,18 +457,19 @@ impl Shaper {
                 due: due.max(now),
                 seq,
                 frame: frame.to_vec(),
+                original: false,
             });
         }
         if due <= now {
             return Fate::Pass;
         }
-        ln.stats.delayed += 1;
         ln.seq += 1;
         let seq = ln.seq;
         ln.heap.push(Item {
             due,
             seq,
             frame: frame.to_vec(),
+            original: true,
         });
         Fate::Queued
     }
@@ -475,7 +478,12 @@ impl Shaper {
     pub fn pop_due(&mut self, l: Lane, now: Instant) -> Option<Vec<u8>> {
         let ln = self.lane(l);
         if ln.heap.peek().is_some_and(|i| i.due <= now) {
-            return ln.heap.pop().map(|i| i.frame);
+            let item = ln.heap.pop()?;
+            // « Retardée » : sortie réellement différée de la file (pas perdue ni vidée avant).
+            if item.original {
+                ln.stats.delayed += 1;
+            }
+            return Some(item.frame);
         }
         None
     }
@@ -533,6 +541,28 @@ mod tests {
             assert_eq!(s.submit(Lane::Out, &[0; 100], t0), Fate::Pass);
         }
         assert_eq!(s.next_due(), None);
+    }
+
+    #[test]
+    fn retardee_seulement_a_la_sortie_de_la_file() {
+        let t0 = Instant::now();
+        let mut s = Shaper::with_seed(
+            cfg(DirShape {
+                latency_ms: 100,
+                duplicate_pct: 100.0,
+                ..Default::default()
+            }),
+            t0,
+            3,
+        );
+        assert_eq!(s.submit(Lane::Out, b"a", t0), Fate::Queued);
+        // En file, pas encore sortie : pas comptée.
+        assert_eq!(s.stats().out.delayed, 0);
+        // L'original et sa copie sortent ; seul l'original compte comme « retardé ».
+        assert!(s.pop_due(Lane::Out, t0 + ms(100)).is_some());
+        assert!(s.pop_due(Lane::Out, t0 + ms(100)).is_some());
+        assert_eq!(s.stats().out.delayed, 1);
+        assert_eq!(s.stats().out.duplicated, 1);
     }
 
     #[test]

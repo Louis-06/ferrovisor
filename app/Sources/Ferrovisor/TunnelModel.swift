@@ -14,6 +14,8 @@ final class TunnelUI {
     var addTarget: String?
     var form = TunnelForm()
     var formError: String?
+    /// Erreur du choix d'un chemin d'outil.
+    var toolError: String?
     var adding = false
     /// Tunnel dont le journal est affiché, et son texte.
     var logTarget: TunnelItem?
@@ -43,6 +45,34 @@ extension AppModel {
 
     func loadTunnelTools() async {
         tunnelUI.tools = (try? await service.tunnelTools()) ?? []
+    }
+
+    /// Mémorise (ou oublie : `path == nil`) le chemin d'un outil, puis relit la détection.
+    func setTunnelToolPath(_ tool: String, path: String?) async {
+        let ui = tunnelUI
+        if let path, let p = TunnelLogic.toolPathProblem(tool: tool, path: path) {
+            ui.toolError = p
+            return
+        }
+        do {
+            try await service.setTunnelToolPath(tool, path: path)
+            ui.toolError = nil
+        } catch { ui.toolError = message(for: error) }
+        await loadTunnelTools()
+    }
+
+    /// Ouvre le sélecteur de fichiers pour choisir l'exécutable d'un outil.
+    func chooseTunnelTool(_ tool: String) async {
+        let panel = NSOpenPanel()
+        panel.title = "Choisir l'exécutable \(tool)"
+        panel.message = "Sélectionnez le programme \(tool) installé sur ce Mac."
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.treatsFilePackagesAsDirectories = true
+        panel.directoryURL = URL(fileURLWithPath: "/opt/homebrew/bin")
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        await setTunnelToolPath(tool, path: url.path)
     }
 
     func addTunnel(vm: String) async {
