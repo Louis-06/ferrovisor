@@ -227,6 +227,21 @@ pub struct NetAdapter {
     /// Pare-feu de la carte (absent : tout autoriser).
     #[serde(default, skip_serializing_if = "firewall_is_default")]
     pub firewall: fv_net::firewall::FirewallConfig,
+    /// Qualité du lien (latence, perte, débit…, étape 15d ; absent : aucune dégradation).
+    #[serde(default, skip_serializing_if = "shaping_is_default")]
+    pub shaping: fv_net::shaping::ShapeConfig,
+    /// Sortie imposée (interface, proxy ; étape 15d). Le mot de passe d'un proxy n'est jamais
+    /// ici : il vit dans le Trousseau macOS.
+    #[serde(default, skip_serializing_if = "egress_is_default")]
+    pub egress: fv_net::egress::EgressConfig,
+}
+
+fn shaping_is_default(s: &fv_net::shaping::ShapeConfig) -> bool {
+    s.is_none() && s.profile.is_none()
+}
+
+fn egress_is_default(e: &fv_net::egress::EgressConfig) -> bool {
+    e.is_default()
 }
 
 fn firewall_is_default(f: &fv_net::firewall::FirewallConfig) -> bool {
@@ -246,6 +261,8 @@ impl NetAdapter {
             mac: format!("52:54:00:{:02x}:{:02x}:{:02x}", b[0], b[1], b[2]),
             link_down: false,
             firewall: Default::default(),
+            shaping: Default::default(),
+            egress: Default::default(),
         }
     }
 }
@@ -800,5 +817,33 @@ mod tests_reseau {
         let back: NetworkConfig = serde_json::from_str(&s).unwrap();
         assert_eq!(back, c);
         assert!(back.uses_netd());
+    }
+
+    #[test]
+    fn lien_degrade_et_sortie_absents_par_defaut_et_sans_mot_de_passe() {
+        use fv_net::egress::EgressConfig;
+        use fv_net::shaping::profile;
+        let mut a = NetAdapter::new("partage");
+        let j = serde_json::to_string(&a).unwrap();
+        assert!(!j.contains("shaping") && !j.contains("egress"), "{j}");
+        a.shaping = profile("3g").unwrap();
+        a.egress = EgressConfig::Socks5 {
+            host: "127.0.0.1".into(),
+            port: 1080,
+            user: Some("louis".into()),
+            dns: None,
+        };
+        let j = serde_json::to_string(&a).unwrap();
+        assert!(
+            j.contains("\"shaping\"") && j.contains("socks5") && j.contains("louis"),
+            "{j}"
+        );
+        assert!(!j.contains("password") && !j.contains("pass"), "{j}");
+        let back: NetAdapter = serde_json::from_str(&j).unwrap();
+        assert_eq!(back, a);
+        // Ancienne configuration : sans ces champs.
+        let old: NetAdapter =
+            serde_json::from_str(r#"{"network":"partage","mac":"52:54:00:00:00:01"}"#).unwrap();
+        assert!(old.shaping.is_none() && old.egress.is_default());
     }
 }

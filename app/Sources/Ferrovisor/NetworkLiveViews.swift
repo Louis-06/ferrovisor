@@ -37,10 +37,222 @@ struct NicLiveRow: View {
                 Spacer()
             }
             .padding(.leading, 68)
+            shapeRow(stats: stats)
+            if sharedNetwork { egressRow(stats: stats) }
             if running, let stats {
                 NicStatsView(stats: stats).padding(.leading, 68)
             }
         }
+    }
+
+    /// La sortie imposée n'existe que sur les réseaux Partagés.
+    private var sharedNetwork: Bool {
+        model.networkUI.networks.first { $0.name == nic.network }?.kind == .shared
+    }
+
+    /// Menu « Qualité du lien » : profils prêts et réglages personnalisés.
+    private func shapeRow(stats: NicStats?) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 10) {
+                Menu {
+                    ForEach(NetworkLogic.shapeProfileOrder, id: \.self) { id in
+                        Button {
+                            Task { await model.setShapeProfile(vm, index: nic.index, profile: id) }
+                        } label: {
+                            if nic.shaping.profile == id {
+                                Label(NetworkLogic.shapeProfileTitle(id), systemImage: "checkmark")
+                            } else {
+                                Text(NetworkLogic.shapeProfileTitle(id))
+                            }
+                        }
+                    }
+                    Divider()
+                    Button("Personnalisé…") { model.openShapeSheet(vm, index: nic.index) }
+                } label: {
+                    Label(
+                        NetworkLogic.shapeMenuTitle(nic.shaping),
+                        systemImage: NetworkLogic.isShapeNone(nic.shaping) ? "speedometer" : "gauge.with.dots.needle.33percent")
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("Dégrade volontairement le lien de la carte (latence, gigue, perte, débit), à chaud, dans les deux sens et aussi entre VM.")
+                Text(NetworkLogic.isShapeNone(nic.shaping) ? "" : NetworkLogic.shapeSummary(nic.shaping))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                Spacer()
+            }
+            if running, let t = NetworkLogic.shapeLiveText(stats?.shaping) {
+                Text(t).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.leading, 68)
+    }
+
+    /// Menu « Sortie » : interfaces détectées, proxys, indicateur d'état et de coupure de sécurité.
+    private func egressRow(stats: NicStats?) -> some View {
+        let live = stats?.egress
+        let health = NetworkLogic.egressHealth(nic.egress, live: live, running: running)
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 10) {
+                Menu {
+                    Button {
+                        Task { await model.setEgressInterface(vm, index: nic.index, name: nil) }
+                    } label: {
+                        if nic.egress.mode == "default" {
+                            Label("Sortie normale (Mac)", systemImage: "checkmark")
+                        } else {
+                            Text("Sortie normale (Mac)")
+                        }
+                    }
+                    Divider()
+                    ForEach(model.networkUI.interfaces, id: \.name) { i in
+                        Button {
+                            Task { await model.setEgressInterface(vm, index: nic.index, name: i.name) }
+                        } label: {
+                            Label(
+                                NetworkLogic.interfaceMenuTitle(i),
+                                systemImage: nic.egress.mode == "interface" && nic.egress.host == i.name
+                                    ? "checkmark" : NetworkLogic.interfaceIcon(i))
+                        }
+                    }
+                    Divider()
+                    Button("Proxy SOCKS5…") { Task { await model.openProxySheet(vm, index: nic.index, mode: "socks5") } }
+                    Button("Proxy HTTP CONNECT…") { Task { await model.openProxySheet(vm, index: nic.index, mode: "http") } }
+                } label: {
+                    Label(
+                        NetworkLogic.egressMenuTitle(nic.egress, interfaces: model.networkUI.interfaces),
+                        systemImage: "arrow.triangle.branch")
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help(NetworkLogic.egressNotice)
+                if health != .normal {
+                    HStack(spacing: 5) {
+                        Circle().fill(egressColor(health)).frame(width: 9, height: 9)
+                        Text(NetworkLogic.egressStatusText(nic.egress, live: live, running: running))
+                            .font(.caption)
+                            .foregroundStyle(health == .blocked ? Color.red : Color.secondary)
+                            .lineLimit(2)
+                    }
+                }
+                Spacer()
+            }
+            if running, let t = NetworkLogic.egressLiveText(live), health != .normal {
+                Text(t).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.leading, 68)
+        .task { await model.loadInterfaces() }
+    }
+
+    private func egressColor(_ h: NetworkLogic.EgressHealth) -> Color {
+        switch h {
+        case .active: return .green
+        case .blocked: return .red
+        case .unknown: return .gray
+        case .normal: return .clear
+        }
+    }
+}
+
+/// Feuille « Qualité du lien » : réglages libres, par sens.
+struct ShapeSheet: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var ui = model.networkUI
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Qualité du lien · \(ui.shapeTarget?.vm ?? "") · carte \((ui.shapeTarget?.index ?? 0) + 1)")
+                .font(.title3).bold()
+            Text("Retarde, perd ou limite volontairement les paquets de la carte (aussi entre VM). Appliqué tout de suite si la VM tourne. Sortant : de la VM vers le réseau ; entrant : vers la VM. Champ vide : pas de dégradation.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Toggle("Mêmes réglages dans les deux sens", isOn: $ui.shapeSameBoth)
+            HStack(alignment: .top, spacing: 24) {
+                form(ui.shapeSameBoth ? "Les deux sens" : "Sortant (VM → réseau)", $ui.shapeOutForm)
+                if !ui.shapeSameBoth { form("Entrant (réseau → VM)", $ui.shapeInForm) }
+            }
+            Text(ui.shapeError ?? " ").foregroundStyle(.red).font(.callout)
+                .lineLimit(2, reservesSpace: true).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("Annuler") { ui.shapeTarget = nil }.keyboardShortcut(.cancelAction)
+                Button("Appliquer") { Task { await model.applyCustomShape() } }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: ui.shapeSameBoth ? 430 : 720)
+    }
+
+    private func form(_ title: String, _ f: Binding<NetworkLogic.ShapeForm>) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.headline)
+            Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
+                row("Latence (ms)", f.latency)
+                row("Gigue (± ms)", f.jitter)
+                row("Perte (%)", f.loss)
+                row("Débit max (kbit/s)", f.rateKbit)
+                row("Duplication (%)", f.duplicate)
+                row("Réordonnancement (%)", f.reorder)
+            }
+        }
+    }
+
+    private func row(_ label: String, _ v: Binding<String>) -> some View {
+        GridRow {
+            Text(label).foregroundStyle(.secondary)
+            TextField("", text: v).frame(width: 90).multilineTextAlignment(.trailing)
+        }
+    }
+}
+
+/// Feuille « Proxy » : SOCKS5 ou HTTP CONNECT, utilisateur, mot de passe (Trousseau), résolveur DNS.
+struct ProxySheet: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var ui = model.networkUI
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Sortie par un proxy · \(ui.egressTarget?.vm ?? "") · carte \((ui.egressTarget?.index ?? 0) + 1)")
+                .font(.title3).bold()
+            Text(NetworkLogic.egressNotice).font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Picker("Type", selection: $ui.egressMode) {
+                Text("SOCKS5 (TCP, UDP, DNS)").tag("socks5")
+                Text("HTTP CONNECT (TCP seulement)").tag("http")
+            }
+            .pickerStyle(.segmented)
+            Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
+                GridRow {
+                    Text("Hôte").foregroundStyle(.secondary)
+                    TextField("127.0.0.1", text: $ui.egressHost)
+                }
+                GridRow {
+                    Text("Port").foregroundStyle(.secondary)
+                    TextField("1080", text: $ui.egressPort).frame(width: 90)
+                }
+                GridRow {
+                    Text("Utilisateur").foregroundStyle(.secondary)
+                    TextField("facultatif", text: $ui.egressUser)
+                }
+                GridRow {
+                    Text("Mot de passe").foregroundStyle(.secondary)
+                    SecureField(ui.egressHasStoredPassword ? "enregistré dans le Trousseau" : "facultatif", text: $ui.egressPassword)
+                }
+                GridRow {
+                    Text("Résolveur DNS").foregroundStyle(.secondary)
+                    TextField("1.1.1.1 (par défaut)", text: $ui.egressDns)
+                }
+            }
+            Text(NetworkLogic.keychainNote).font(.caption).foregroundStyle(.secondary)
+            Text(ui.egressError ?? " ").foregroundStyle(.red).font(.callout)
+                .lineLimit(2, reservesSpace: true).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("Annuler") { ui.egressTarget = nil }.keyboardShortcut(.cancelAction)
+                Button("Appliquer") { Task { await model.applyProxy() } }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 520)
     }
 }
 

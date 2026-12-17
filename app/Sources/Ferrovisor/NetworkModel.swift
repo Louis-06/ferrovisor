@@ -46,6 +46,26 @@ final class NetworkUI {
     var reserveMac = ""
     var reserveIp = ""
 
+    // Étape 15d : qualité du lien et sortie imposée.
+    /// Interfaces du Mac proposées comme sortie (relues à l'ouverture du menu).
+    var interfaces: [NetInterface] = []
+    var shapeTarget: FirewallTarget?
+    var shapeOutForm = NetworkLogic.ShapeForm()
+    var shapeInForm = NetworkLogic.ShapeForm()
+    /// Mêmes réglages dans les deux sens (sinon un formulaire par sens).
+    var shapeSameBoth = true
+    var shapeError: String?
+    var egressTarget: FirewallTarget?
+    /// `socks5` ou `http`.
+    var egressMode = "socks5"
+    var egressHost = "127.0.0.1"
+    var egressPort = "1080"
+    var egressUser = ""
+    var egressPassword = ""
+    var egressDns = ""
+    var egressHasStoredPassword = false
+    var egressError: String?
+
     struct FirewallTarget: Equatable, Identifiable {
         var vm: String
         var index: UInt32
@@ -285,5 +305,107 @@ extension AppModel {
             try await service.removePortForward(proto: f.proto, port: f.port)
             await loadForwards()
         } catch { errorMessage = message(for: error) }
+    }
+}
+
+
+// MARK: Étape 15d : qualité du lien et sortie imposée
+
+extension AppModel {
+    func loadInterfaces() async {
+        networkUI.interfaces = await service.networkInterfaces()
+    }
+
+    /// Profil prêt (Aucun, 3G…), appliqué à chaud si la VM tourne.
+    func setShapeProfile(_ vm: String, index: UInt32, profile: String) async {
+        do {
+            _ = try await service.setNicShapingProfile(vm, index: index, profile: profile)
+            await loadNics(vm)
+        } catch { errorMessage = message(for: error) }
+    }
+
+    func openShapeSheet(_ vm: String, index: UInt32) {
+        let ui = networkUI
+        let nic = ui.nics[vm]?.first { $0.index == index }
+        ui.shapeOutForm = nic.map { .init($0.shaping.out) } ?? .init()
+        ui.shapeInForm = nic.map { .init($0.shaping.inn) } ?? .init()
+        ui.shapeSameBoth = nic.map { $0.shaping.out == $0.shaping.inn } ?? true
+        ui.shapeError = nil
+        ui.shapeTarget = .init(vm: vm, index: index)
+    }
+
+    func applyCustomShape() async {
+        let ui = networkUI
+        guard let t = ui.shapeTarget else { return }
+        let outR = NetworkLogic.parseShapeForm(ui.shapeOutForm)
+        let inR = ui.shapeSameBoth ? outR : NetworkLogic.parseShapeForm(ui.shapeInForm)
+        switch (outR, inR) {
+        case (.failure(let e), _), (_, .failure(let e)):
+            ui.shapeError = e.message
+        case (.success(let o), .success(let i)):
+            do {
+                _ = try await service.setNicShaping(t.vm, index: t.index, out: o, inn: i)
+                ui.shapeTarget = nil
+                await loadNics(t.vm)
+            } catch { ui.shapeError = message(for: error) }
+        }
+    }
+
+    /// Sortie par une interface du Mac (ou retour à la sortie normale avec `default`).
+    func setEgressInterface(_ vm: String, index: UInt32, name: String?) async {
+        do {
+            _ = try await service.setNicEgress(
+                vm, index: index, mode: name == nil ? "default" : "interface", host: name ?? "", port: 0,
+                user: nil, password: nil, dns: nil)
+            await loadNics(vm)
+            await refreshStats(vm)
+        } catch { errorMessage = message(for: error) }
+    }
+
+    func openProxySheet(_ vm: String, index: UInt32, mode: String) async {
+        let ui = networkUI
+        let cur = try? await service.nicEgress(vm, index: index)
+        ui.egressMode = mode
+        if let cur, cur.mode == mode {
+            ui.egressHost = cur.host
+            ui.egressPort = String(cur.port)
+            ui.egressUser = cur.user ?? ""
+            ui.egressDns = cur.dns ?? ""
+            ui.egressHasStoredPassword = cur.hasPassword
+        } else {
+            ui.egressHost = "127.0.0.1"
+            ui.egressPort = mode == "http" ? "8080" : "1080"
+            ui.egressUser = ""
+            ui.egressDns = ""
+            ui.egressHasStoredPassword = cur?.hasPassword ?? false
+        }
+        ui.egressPassword = ""
+        ui.egressError = nil
+        ui.egressTarget = .init(vm: vm, index: index)
+    }
+
+    func applyProxy() async {
+        let ui = networkUI
+        guard let t = ui.egressTarget else { return }
+        if let p = NetworkLogic.proxyProblem(
+            host: ui.egressHost, port: ui.egressPort, user: ui.egressUser, password: ui.egressPassword,
+            hasStoredPassword: ui.egressHasStoredPassword) ?? NetworkLogic.dnsProblem(ui.egressDns)
+        {
+            ui.egressError = p
+            return
+        }
+        let user = ui.egressUser.trimmingCharacters(in: .whitespaces)
+        do {
+            _ = try await service.setNicEgress(
+                t.vm, index: t.index, mode: ui.egressMode,
+                host: ui.egressHost.trimmingCharacters(in: .whitespaces),
+                port: UInt16(ui.egressPort.trimmingCharacters(in: .whitespaces)) ?? 0,
+                user: user.isEmpty ? nil : user, password: ui.egressPassword.isEmpty ? nil : ui.egressPassword,
+                dns: ui.egressDns.isEmpty ? nil : ui.egressDns)
+            ui.egressPassword = ""
+            ui.egressTarget = nil
+            await loadNics(t.vm)
+            await refreshStats(t.vm)
+        } catch { ui.egressError = message(for: error) }
     }
 }

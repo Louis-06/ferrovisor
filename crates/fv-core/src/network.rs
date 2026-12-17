@@ -9,6 +9,7 @@ use fv_config::NetAdapter;
 use fv_net::def::NetworkStore;
 pub use fv_net::def::{FwdProto, PortForward};
 pub use fv_net::def::{NetKind, NetworkDef};
+pub use fv_net::egress::{EgressConfig, EgressStatus, IfaceInfo};
 pub use fv_net::firewall::{
     parse_template, template_label, Action as FwAction, Direction as FwDirection, FirewallConfig,
     FirewallStats, Proto as FwProto, Rule as FwRule, TEMPLATES as FW_TEMPLATES,
@@ -18,6 +19,11 @@ pub use fv_net::portfwd::FwdStatus;
 use fv_net::proto::Request;
 pub use fv_net::proto::{
     CardInfo, CardStats, FlowStat, LeaseInfo, NetworkInfo, RatePoint, ShowInfo,
+};
+pub use fv_net::shaping::{
+    parse_profile as parse_shape_profile, profile as shape_profile,
+    profile_label as shape_profile_label, DirShape, LaneStats, ShapeConfig, ShapeStats,
+    PROFILES as SHAPE_PROFILES,
 };
 
 use crate::{CoreError, Manager};
@@ -44,6 +50,9 @@ pub struct NicInfo {
     /// Modèle de pare-feu appliqué (`None` : règles personnalisées), et nombre de règles.
     pub firewall_template: Option<String>,
     pub firewall_rules: usize,
+    /// Qualité du lien (étape 15d) et sortie imposée.
+    pub shaping: ShapeConfig,
+    pub egress: EgressConfig,
 }
 
 impl NicInfo {
@@ -60,6 +69,8 @@ impl NicInfo {
                 a.firewall.template.clone()
             },
             firewall_rules: a.firewall.rules.len(),
+            shaping: a.shaping.clone(),
+            egress: a.egress.clone(),
         }
     }
 }
@@ -334,6 +345,9 @@ impl Manager {
         for (net, mac) in before.iter().filter(|c| !after.contains(c)) {
             self.release_leases(std::slice::from_ref(mac), Some(net));
         }
+        for (_, mac) in before.iter().filter(|c| !after.iter().any(|x| x.1 == c.1)) {
+            let _ = fv_net::secret::delete(&fv_net::secret::proxy_account(mac));
+        }
         Ok(())
     }
 
@@ -387,6 +401,10 @@ impl Manager {
                 .get_mut(n)
                 .ok_or_else(|| e(format!("la carte {n} n'existe pas")))?;
             a.network = network.to_string();
+            // La sortie imposée n'existe que sur les réseaux Partagés (avec NAT).
+            if !s.get(network).is_some_and(|d| d.has_nat()) {
+                a.egress = EgressConfig::Default;
+            }
             Ok(())
         })
     }
@@ -721,6 +739,164 @@ impl Manager {
         .map_err(e)
     }
 
+    // -- Lien dégradé et sortie imposée (étape 15d) ---------------------------------------------
+
+    /// Qualité du lien enregistrée de la carte `n`.
+    pub fn nic_shaping(&self, vm: &str, n: usize) -> Result<ShapeConfig, CoreError> {
+        let b = self.existing_bundle(vm)?;
+        let config = b.load()?;
+        config
+            .network
+            .adapters
+            .get(n)
+            .map(|a| a.shaping.clone())
+            .ok_or_else(|| {
+                e(format!(
+                    "la carte {n} n'existe pas (ou VM en mode `user` historique)"
+                ))
+            })
+    }
+
+    /// Remplace la qualité du lien (validée), appliquée à chaud si la VM tourne. Sans profil
+    /// nommé, un réglage non vide devient « personnalisé ».
+    pub fn nic_shaping_set(
+        &self,
+        vm: &str,
+        n: usize,
+        mut cfg: ShapeConfig,
+    ) -> Result<ShapeConfig, CoreError> {
+        cfg.validate().map_err(e)?;
+        if cfg.is_none() || cfg.profile.as_deref() == Some("none") {
+            cfg.profile = None;
+        }
+        let (a, running) = self.edit_nic(vm, n, |a, _| {
+            a.shaping = cfg;
+            Ok(())
+        })?;
+        if running {
+            fv_net::client::request::<serde_json::Value>(
+                &self.data_home(),
+                Request::SetShaping {
+                    vm: vm.to_string(),
+                    nic: n as u32,
+                    config: a.shaping.clone(),
+                },
+            )
+            .map_err(e)?;
+        }
+        Ok(a.shaping)
+    }
+
+    /// Applique un profil prêt (`none`, `3g`, `4g`, `wifi_poor`, `satellite`, `lossy10`, ou son
+    /// libellé).
+    pub fn nic_shaping_profile(
+        &self,
+        vm: &str,
+        n: usize,
+        profile: &str,
+    ) -> Result<ShapeConfig, CoreError> {
+        let id = parse_shape_profile(profile).ok_or_else(|| {
+            e(format!(
+                "profil « {profile} » inconnu (none, 3g, 4g, wifi_poor, satellite, lossy10)"
+            ))
+        })?;
+        let cfg = shape_profile(id).ok_or_else(|| {
+            e("« personnalisé » n'est pas un profil : donnez les réglages (latence, gigue, perte, débit)")
+        })?;
+        self.nic_shaping_set(vm, n, cfg)
+    }
+
+    /// Interfaces du Mac utilisables comme sortie (lecture seule).
+    pub fn network_interfaces(&self) -> Vec<IfaceInfo> {
+        fv_net::egress::list_interfaces()
+    }
+
+    /// Sortie imposée enregistrée de la carte `n`.
+    pub fn nic_egress(&self, vm: &str, n: usize) -> Result<EgressConfig, CoreError> {
+        let b = self.existing_bundle(vm)?;
+        let config = b.load()?;
+        config
+            .network
+            .adapters
+            .get(n)
+            .map(|a| a.egress.clone())
+            .ok_or_else(|| {
+                e(format!(
+                    "la carte {n} n'existe pas (ou VM en mode `user` historique)"
+                ))
+            })
+    }
+
+    /// Impose une sortie à la carte `n` (réseaux Partagés), à chaud si la VM tourne : les flux en
+    /// cours sont coupés. `password` : mot de passe du proxy, rangé dans le Trousseau macOS (jamais
+    /// dans la configuration) ; `None` pour garder celui qui y est déjà.
+    pub fn nic_egress_set(
+        &self,
+        vm: &str,
+        n: usize,
+        cfg: EgressConfig,
+        password: Option<&str>,
+    ) -> Result<EgressConfig, CoreError> {
+        cfg.validate().map_err(e)?;
+        let mut mac = String::new();
+        let (a, running) = self.edit_nic(vm, n, |a, store| {
+            if !cfg.is_default() && !store.get(&a.network).is_some_and(|d| d.has_nat()) {
+                return Err(e(format!(
+                    "la sortie par interface ou proxy n'existe que sur les réseaux Partagés (la carte est sur « {} »)",
+                    a.network
+                )));
+            }
+            mac = a.mac.clone();
+            a.egress = cfg.clone();
+            Ok(())
+        })?;
+        let account = fv_net::secret::proxy_account(&mac);
+        match (cfg.user().is_some(), password) {
+            (true, Some(p)) => {
+                fv_net::secret::set(&account, p).map_err(|x| e(format!("Trousseau : {x}")))?
+            }
+            (false, _) => {
+                let _ = fv_net::secret::delete(&account);
+            }
+            (true, None) => {}
+        }
+        if running {
+            let pw = if cfg.user().is_some() {
+                fv_net::secret::get(&account)
+                    .ok()
+                    .flatten()
+                    .map(fv_net::egress::Secret)
+            } else {
+                None
+            };
+            fv_net::client::request::<serde_json::Value>(
+                &self.data_home(),
+                Request::SetEgress {
+                    vm: vm.to_string(),
+                    nic: n as u32,
+                    config: a.egress.clone(),
+                    password: pw,
+                },
+            )
+            .map_err(e)?;
+        }
+        Ok(a.egress)
+    }
+
+    /// Un mot de passe de proxy est-il enregistré dans le Trousseau pour cette carte ?
+    pub fn nic_egress_has_password(&self, vm: &str, n: usize) -> Result<bool, CoreError> {
+        let b = self.existing_bundle(vm)?;
+        let config = b.load()?;
+        let a = config
+            .network
+            .adapters
+            .get(n)
+            .ok_or_else(|| e(format!("la carte {n} n'existe pas")))?;
+        Ok(fv_net::secret::get(&fv_net::secret::proxy_account(&a.mac))
+            .map_err(|x| e(format!("Trousseau : {x}")))?
+            .is_some())
+    }
+
     /// Retour explicite au mode `user` historique (VM arrêtée).
     pub fn network_use_legacy(&self, vm: &str) -> Result<(), CoreError> {
         self.edit_nics(vm, |ad, _| {
@@ -839,6 +1015,164 @@ mod tests {
         write_leases(&m, "lab", &[(&mb, "10.0.3.9")]);
         m.vm_nic_set("b", 0, "lab").unwrap();
         assert_eq!(lease_macs(&m, "lab"), vec![mb]);
+    }
+
+    #[test]
+    fn lien_degrade_profils_validation_et_persistance() {
+        let d = tempfile::tempdir().unwrap();
+        let (m, _) = manager(d.path());
+        m.create(req("a")).unwrap();
+        m.create(req("old")).unwrap();
+        m.network_use_legacy("old").unwrap();
+        assert!(m.nic_shaping("a", 0).unwrap().is_none());
+        let c = m.nic_shaping_profile("a", 0, "Satellite").unwrap();
+        assert_eq!(c.profile.as_deref(), Some("satellite"));
+        assert_eq!(c.out.latency_ms, 300);
+        assert_eq!(m.nic_shaping("a", 0).unwrap(), c, "persistant");
+        assert_eq!(m.vm_nics("a").unwrap()[0].shaping.profile_id(), "satellite");
+        let custom = ShapeConfig {
+            profile: None,
+            out: DirShape {
+                latency_ms: 50,
+                loss_pct: 2.5,
+                ..Default::default()
+            },
+            inn: DirShape {
+                rate_kbit: 5000,
+                ..Default::default()
+            },
+        };
+        m.nic_shaping_set("a", 0, custom.clone()).unwrap();
+        assert_eq!(m.nic_shaping("a", 0).unwrap().profile_id(), "custom");
+        assert!(m
+            .nic_shaping_set(
+                "a",
+                0,
+                ShapeConfig {
+                    profile: None,
+                    out: DirShape {
+                        loss_pct: 120.0,
+                        ..Default::default()
+                    },
+                    inn: DirShape::default()
+                }
+            )
+            .is_err());
+        assert_eq!(
+            m.nic_shaping("a", 0).unwrap(),
+            custom,
+            "un réglage invalide ne change rien"
+        );
+        assert!(m.nic_shaping_profile("a", 0, "inconnu").is_err());
+        assert!(m.nic_shaping_profile("a", 0, "custom").is_err());
+        m.nic_shaping_profile("a", 0, "none").unwrap();
+        assert!(m.nic_shaping("a", 0).unwrap().is_none());
+        // VM en mode `user` historique : refus explicite.
+        assert!(m.nic_shaping_profile("old", 0, "3g").is_err());
+        assert!(m
+            .nic_egress_set("old", 0, EgressConfig::Default, None)
+            .is_err());
+    }
+
+    #[test]
+    fn sortie_imposee_partage_seulement_et_mot_de_passe_au_trousseau() {
+        std::env::set_var("FV_SECRET_BACKEND", "memory");
+        let d = tempfile::tempdir().unwrap();
+        let (m, _) = manager(d.path());
+        m.create(req("a")).unwrap();
+        let mac = m.vm_nics("a").unwrap()[0].mac.clone();
+        let cfg = EgressConfig::Socks5 {
+            host: "127.0.0.1".into(),
+            port: 1080,
+            user: Some("louis".into()),
+            dns: None,
+        };
+        m.nic_egress_set("a", 0, cfg.clone(), Some("mot-de-passe-secret-42"))
+            .unwrap();
+        assert_eq!(m.nic_egress("a", 0).unwrap(), cfg);
+        assert!(m.nic_egress_has_password("a", 0).unwrap());
+        // Le mot de passe est dans le Trousseau, jamais dans les fichiers de la VM.
+        let acc = fv_net::secret::proxy_account(&mac);
+        assert_eq!(
+            fv_net::secret::get(&acc).unwrap().as_deref(),
+            Some("mot-de-passe-secret-42")
+        );
+        fn scan(dir: &std::path::Path, needle: &str, hits: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    scan(&p, needle, hits);
+                } else if std::fs::read(&p)
+                    .is_ok_and(|b| b.windows(needle.len()).any(|w| w == needle.as_bytes()))
+                {
+                    hits.push(p.display().to_string());
+                }
+            }
+        }
+        let mut hits = vec![];
+        scan(d.path(), "mot-de-passe-secret-42", &mut hits);
+        assert!(hits.is_empty(), "mot de passe en clair dans : {hits:?}");
+        // Garder le mot de passe quand on ne le redonne pas ; le retirer avec la sortie normale.
+        m.nic_egress_set(
+            "a",
+            0,
+            EgressConfig::Socks5 {
+                host: "h".into(),
+                port: 9,
+                user: Some("louis".into()),
+                dns: None,
+            },
+            None,
+        )
+        .unwrap();
+        assert!(m.nic_egress_has_password("a", 0).unwrap());
+        m.nic_egress_set(
+            "a",
+            0,
+            EgressConfig::Interface {
+                name: "en0".into(),
+                dns: None,
+            },
+            None,
+        )
+        .unwrap();
+        assert!(
+            !m.nic_egress_has_password("a", 0).unwrap(),
+            "plus d'utilisateur : mot de passe supprimé"
+        );
+        assert!(m
+            .nic_egress_set(
+                "a",
+                0,
+                EgressConfig::Interface {
+                    name: "a b".into(),
+                    dns: None
+                },
+                None
+            )
+            .is_err());
+        // Réseau Interne : refusé ; et changer la carte de réseau remet la sortie normale.
+        m.network_create("lab", NetKind::Internal, None, None)
+            .unwrap();
+        m.vm_nic_set("a", 0, "lab").unwrap();
+        assert!(m.nic_egress("a", 0).unwrap().is_default());
+        assert!(m
+            .nic_egress_set(
+                "a",
+                0,
+                EgressConfig::Interface {
+                    name: "en0".into(),
+                    dns: None
+                },
+                None
+            )
+            .is_err());
+        // Suppression de la VM : mot de passe supprimé.
+        m.vm_nic_set("a", 0, "partage").unwrap();
+        m.nic_egress_set("a", 0, cfg, Some("x")).unwrap();
+        assert!(fv_net::secret::get(&acc).unwrap().is_some());
+        m.delete("a").unwrap();
+        assert_eq!(fv_net::secret::get(&acc).unwrap(), None);
     }
 
     #[test]

@@ -70,7 +70,7 @@ fvctl / app  ── socket de contrôle (JSON) ──┘                       c
 | 15a (fait, voir `phase-15a.md`) | `fv-net` + `fv-netd`, backend socket des deux moteurs, réseaux Partagé/Interne/Isolé, plusieurs cartes, DHCP avec réservations, DNS local, Samba conservé, `fvctl network`, choix du réseau dans l'app | grande |
 | 15b (fait, voir `phase-15b.md`) | Redirections de ports, pare-feu par carte, coupure en un clic, statistiques en direct | moyenne |
 | 15c (fait, voir `phase-15c.md`) | Capture et analyseur intégré : tampon borné et pcapng continu par `fv-netd`, langage de filtre, analyseur Rust (DNS, DHCP, TLS/SNI, HTTP, SMB2, QUIC…), trafic bloqué marqué, suivi de flux TCP, `fvctl capture`, fenêtre « Capture » | moyenne à grande |
-| 15d | Liens dégradés, sortie par VPN/interface/proxy | moyenne |
+| 15d (fait, voir `phase-15d.md`) | Liens dégradés par carte (latence, gigue, perte, débit, duplication, réordonnancement ; profils 3G, 4G, Wi-Fi médiocre, Satellite…), sortie imposée par interface (Wi-Fi, VPN, Tailscale) ou proxy SOCKS5 / HTTP CONNECT avec coupure de sécurité, mots de passe au Trousseau, DNS suivant la même sortie | moyenne |
 | 15e | Assistant privilégié : test vmnet en root (lancé par l'utilisateur), pont, Ethernet USB, hôte seul | moyenne, risque macOS |
 | 15f | Tunnels Cloudflare et Tailscale | petite à moyenne |
 | 15g | Éditeur de topologie, finitions, guide utilisateur | moyenne |

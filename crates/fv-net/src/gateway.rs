@@ -142,6 +142,29 @@ impl Gateway {
         }
     }
 
+    /// Sortie imposée d'une carte (étape 15d) ; sans NAT (réseaux Interne et Isolé) : refusé.
+    pub fn set_egress(
+        &mut self,
+        mac: Mac,
+        e: Option<std::sync::Arc<crate::egress::Egress>>,
+    ) -> Result<(), String> {
+        match &mut self.nat {
+            Some(n) => {
+                n.set_egress(mac, e);
+                Ok(())
+            }
+            None if e.is_none() => Ok(()),
+            None => Err(
+                "la sortie par interface ou proxy n'existe que sur les réseaux Partagés (avec NAT)"
+                    .into(),
+            ),
+        }
+    }
+
+    pub fn has_nat(&self) -> bool {
+        self.nat.is_some()
+    }
+
     pub fn import_leases(&mut self, l: &[Lease], now: u64) {
         if let Some(d) = &mut self.dhcp {
             d.import(l, now);

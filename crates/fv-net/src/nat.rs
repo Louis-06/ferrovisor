@@ -27,6 +27,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::egress::Egress;
 use crate::pkt::*;
 
 enum Tag {
@@ -167,6 +168,9 @@ struct Tcp {
     down: u64,
     /// Carte (MAC) qui a ouvert le flux.
     owner: Mac,
+    /// Établissement par un proxy (étape 15d) : le fil auxiliaire écrit `K` (réussi) ou `F` dans le
+    /// socket, au lieu du `POLLOUT` d'une connexion directe.
+    proxied: bool,
 }
 
 impl Tcp {
@@ -250,6 +254,8 @@ struct Udp {
     up: u64,
     down: u64,
     owner: Mac,
+    /// Socket fourni par une sortie imposée : une erreur d'envoi retire le flux.
+    via_egress: bool,
 }
 
 /// Un flux suivi par le NAT (statistiques par carte).
@@ -398,6 +404,9 @@ pub struct Nat {
     isn: u32,
     ping_tx: std::sync::mpsc::Sender<PingReply>,
     ping_rx: Receiver<PingReply>,
+    /// Sorties imposées par carte (MAC), étape 15d. Vide : comportement inchangé.
+    egress: HashMap<Mac, Arc<Egress>>,
+    last_egress_check: Instant,
 }
 
 impl Nat {
@@ -418,7 +427,89 @@ impl Nat {
             isn: 0x1000_0000,
             ping_tx,
             ping_rx,
+            egress: HashMap::new(),
+            last_egress_check: Instant::now(),
         }
+    }
+
+    /// Impose (ou retire) la sortie d'une carte. Les flux en cours de la carte sont coupés : aucun
+    /// ne doit continuer par l'ancien chemin.
+    pub fn set_egress(&mut self, mac: Mac, e: Option<Arc<Egress>>) {
+        match e {
+            Some(e) => {
+                self.egress.insert(mac, e);
+            }
+            None => {
+                self.egress.remove(&mac);
+            }
+        }
+        self.cut_flows(|m| *m == mac, None);
+    }
+
+    pub fn egress_of(&self, mac: &Mac) -> Option<&Arc<Egress>> {
+        self.egress.get(mac)
+    }
+
+    /// Coupe les flux des cartes retenues par `pick` ; compte les coupures sur leur sortie.
+    fn cut_flows(
+        &mut self,
+        pick: impl Fn(&Mac) -> bool,
+        count: Option<&HashMap<Mac, Arc<Egress>>>,
+    ) {
+        let tk: Vec<TcpKey> = self
+            .tcp
+            .iter()
+            .filter(|(_, f)| pick(&f.owner))
+            .map(|(k, _)| *k)
+            .collect();
+        let mut per: HashMap<Mac, u64> = HashMap::new();
+        for k in tk {
+            if let Some(o) = self.tcp.get(&k).map(|f| f.owner) {
+                *per.entry(o).or_default() += 1;
+            }
+            self.reset_flow(&k);
+        }
+        let before: Vec<Mac> = self
+            .udp
+            .values()
+            .filter(|u| pick(&u.owner))
+            .map(|u| u.owner)
+            .collect();
+        for o in before {
+            *per.entry(o).or_default() += 1;
+        }
+        self.udp.retain(|_, u| !pick(&u.owner));
+        if let Some(eg) = count {
+            for (m, n) in per {
+                if let Some(e) = eg.get(&m) {
+                    e.note_cut(n);
+                }
+            }
+        }
+    }
+
+    /// Destination réelle d'un flux de l'invité et sortie à utiliser. `None` : le flux n'a pas de
+    /// sens avec une sortie imposée (refusé). Le Mac lui-même (passerelle) reste direct.
+    fn route(
+        &self,
+        eg: &Option<Arc<Egress>>,
+        dst: Ipv4Addr,
+        dport: u16,
+    ) -> Option<(Ipv4Addr, Option<Arc<Egress>>)> {
+        let Some(e) = eg else {
+            return Some((self.map_dst(dst), None));
+        };
+        let dns = dport == 53 && (dst == self.cfg.dns_ip || dst == self.cfg.gateway_ip);
+        if dns {
+            return Some((e.dns_server(), Some(e.clone())));
+        }
+        if dst == self.cfg.gateway_ip {
+            return Some((Ipv4Addr::LOCALHOST, None)); // le Mac lui-même : pas de la sortie Internet
+        }
+        if dst == self.cfg.dns_ip {
+            return None;
+        }
+        Some((dst, Some(e.clone())))
     }
 
     /// Flux TCP et UDP en cours (statistiques par carte).
@@ -577,6 +668,7 @@ impl Nat {
         if self.cfg.in_subnet(ip.dst) {
             return; // adresse locale sans propriétaire ici : ni relais ni réponse
         }
+        let eg = self.egress.get(&self.cur_mac).cloned();
         let (gip, dst, tx, src, data) = (
             ip.src,
             self.map_dst(ip.dst),
@@ -584,11 +676,22 @@ impl Nat {
             ip.dst,
             p[8..].to_vec(),
         );
+        if let Some(e) = &eg {
+            if e.blocked().is_some() {
+                e.note_refused();
+                return;
+            }
+        }
         // Un fil par ping : le noyau (socket ICMP « datagramme ») fait le travail.
         let _ = std::thread::Builder::new()
             .name("slirp-ping".into())
             .spawn(move || {
-                if let Some(d) = host_ping(dst, id, seq, &data) {
+                let reply = match &eg {
+                    // Sortie imposée : par l'interface liée ; par un proxy : pas d'ICMP.
+                    Some(e) => e.ping(dst, id, seq, &data),
+                    None => host_ping(dst, id, seq, &data),
+                };
+                if let Some(d) = reply {
                     let _ = tx.send(PingReply {
                         gip,
                         guest_src: src,
@@ -648,14 +751,31 @@ impl Nat {
         }
         let key = (ip.src, sport, ip.dst, dport);
         if !self.udp.contains_key(&key) {
-            let real = self.map_dst(ip.dst);
-            let Ok(sock) = UdpSocket::bind("0.0.0.0:0") else {
+            let eg0 = self.egress.get(&self.cur_mac).cloned();
+            let Some((real, eg)) = self.route(&eg0, ip.dst, dport) else {
                 return;
             };
-            if sock.connect(SocketAddrV4::new(real, dport)).is_err() {
-                return;
-            }
-            let _ = sock.set_nonblocking(true);
+            let dns = dport == 53 && (ip.dst == self.cfg.dns_ip || ip.dst == self.cfg.gateway_ip);
+            let (sock, via_egress) = match &eg {
+                Some(e) => match e.udp_flow(SocketAddrV4::new(real, dport), dns) {
+                    Ok(Some(s)) => (s, true),
+                    Ok(None) => return, // UDP impossible par cette sortie
+                    Err(_) => {
+                        e.note_refused();
+                        return;
+                    }
+                },
+                None => {
+                    let Ok(sock) = UdpSocket::bind("0.0.0.0:0") else {
+                        return;
+                    };
+                    if sock.connect(SocketAddrV4::new(real, dport)).is_err() {
+                        return;
+                    }
+                    let _ = sock.set_nonblocking(true);
+                    (sock, false)
+                }
+            };
             self.udp.insert(
                 key,
                 Udp {
@@ -666,13 +786,19 @@ impl Nat {
                     up: 0,
                     down: 0,
                     owner: self.cur_mac,
+                    via_egress,
                 },
             );
         }
         if let Some(f) = self.udp.get_mut(&key) {
             f.last_active = Instant::now();
             f.up += data.len() as u64;
-            let _ = f.sock.send(data);
+            if let Err(e) = f.sock.send(data) {
+                // Fil auxiliaire parti (proxy sans UDP, association close) : le flux est retiré.
+                if f.via_egress && e.kind() != std::io::ErrorKind::WouldBlock {
+                    self.udp.remove(&key);
+                }
+            }
         }
     }
 
@@ -798,8 +924,21 @@ impl Nat {
                     }
                 }
             }
-            let real = SocketAddrV4::new(self.map_dst(ip.dst), key.dport);
             let src_mac = self.cur_mac;
+            let eg0 = self.egress.get(&src_mac).cloned();
+            let guestfwd_hit = self.guestfwd.iter().any(|g| {
+                g.ip == ip.dst && g.port == key.dport && g.owner.map_or(true, |o| o == src_mac)
+            });
+            let routed = if guestfwd_hit {
+                Some((self.map_dst(ip.dst), None))
+            } else {
+                self.route(&eg0, ip.dst, key.dport)
+            };
+            let Some((real_ip, eg)) = routed else {
+                self.send_rst_for(&key, seq, ack, flags, payload.len());
+                return;
+            };
+            let real = SocketAddrV4::new(real_ip, key.dport);
             let fwd = self
                 .guestfwd
                 .iter()
@@ -812,8 +951,20 @@ impl Nat {
                 self.send_rst_for(&key, seq, ack, flags, payload.len());
                 return;
             }
-            match fwd.unwrap_or_else(|| connect_nonblocking(real)) {
-                Ok(sock) => {
+            let conn = match fwd {
+                Some(r) => r.map(|s| (s, false)),
+                None => match &eg {
+                    Some(e) => {
+                        if e.blocked().is_some() {
+                            e.note_refused();
+                        }
+                        e.tcp_connect(real)
+                    }
+                    None => connect_nonblocking(real).map(|s| (s, false)),
+                },
+            };
+            match conn {
+                Ok((sock, proxied)) => {
                     self.isn = self.isn.wrapping_add(0x0001_0007);
                     let now = Instant::now();
                     self.tcp.insert(
@@ -848,6 +999,7 @@ impl Nat {
                             up: 0,
                             down: 0,
                             owner: src_mac,
+                            proxied,
                         },
                     );
                 }
@@ -934,7 +1086,13 @@ impl Nat {
         for (k, f) in &self.tcp {
             let mut ev = 0;
             match f.state {
-                TcpState::Connecting => ev |= libc::POLLOUT,
+                TcpState::Connecting => {
+                    ev |= if f.proxied {
+                        libc::POLLIN
+                    } else {
+                        libc::POLLOUT
+                    }
+                }
                 TcpState::Established => {
                     let in_flight = seq_diff(f.snd_nxt, f.snd_una).max(0) as u32;
                     if room_out && !f.host_eof && in_flight < f.guest_wnd {
@@ -1049,8 +1207,25 @@ impl Nat {
             return;
         };
         if f.state == TcpState::Connecting {
-            if revents & (libc::POLLOUT | libc::POLLERR | libc::POLLHUP) != 0 {
-                if so_error(&f.sock) == 0 {
+            // Connexion directe : `POLLOUT` puis `SO_ERROR`. Par un proxy : octet `K` ou `F`.
+            let done = if f.proxied {
+                if revents & (libc::POLLIN | libc::POLLERR | libc::POLLHUP) != 0 {
+                    let mut b = [0u8; 1];
+                    match f.sock.read(&mut b) {
+                        Ok(1) => Some(b[0] == b'K'),
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => None,
+                        _ => Some(false),
+                    }
+                } else {
+                    None
+                }
+            } else if revents & (libc::POLLOUT | libc::POLLERR | libc::POLLHUP) != 0 {
+                Some(so_error(&f.sock) == 0)
+            } else {
+                None
+            };
+            if let Some(connected) = done {
+                if connected {
                     f.state = TcpState::Established;
                     f.snd_nxt = f.iss.wrapping_add(1);
                     f.snd_una = f.snd_nxt;
@@ -1145,6 +1320,22 @@ impl Nat {
 
     fn timers(&mut self) {
         let now = Instant::now();
+        // Coupure de sécurité (étape 15d) : les flux des cartes dont la sortie est coupée tombent.
+        if !self.egress.is_empty()
+            && now.duration_since(self.last_egress_check) >= Duration::from_millis(250)
+        {
+            self.last_egress_check = now;
+            let blocked: Vec<Mac> = self
+                .egress
+                .iter()
+                .filter(|(_, e)| e.blocked().is_some())
+                .map(|(m, _)| *m)
+                .collect();
+            if !blocked.is_empty() {
+                let eg = self.egress.clone();
+                self.cut_flows(|m| blocked.contains(m), Some(&eg));
+            }
+        }
         let keys: Vec<TcpKey> = self.tcp.keys().copied().collect();
         for k in keys {
             let Some(f) = self.tcp.get_mut(&k) else {
@@ -1230,11 +1421,28 @@ impl Nat {
 /// Ping sortant par socket ICMP « datagramme » (sans privilège sur macOS) ; renvoie les données
 /// de la réponse, ou `None` (délai de 2 s, ou socket indisponible).
 fn host_ping(dst: Ipv4Addr, id: u16, seq: u16, data: &[u8]) -> Option<Vec<u8>> {
+    host_ping_bound(dst, id, seq, data, None)
+}
+
+/// Comme [`host_ping`], mais lié à l'interface d'index `bound` (sortie imposée, étape 15d).
+pub fn host_ping_bound(
+    dst: Ipv4Addr,
+    id: u16,
+    seq: u16,
+    data: &[u8],
+    bound: Option<u32>,
+) -> Option<Vec<u8>> {
     // SAFETY: socket créé et refermé ici ; tampons locaux.
     unsafe {
         let fd = libc::socket(libc::AF_INET, libc::SOCK_DGRAM, libc::IPPROTO_ICMP);
         if fd < 0 {
             return None;
+        }
+        if let Some(i) = bound {
+            if crate::egress::bind_to_interface(fd, i, false).is_err() {
+                libc::close(fd);
+                return None;
+            }
         }
         let tv = libc::timeval {
             tv_sec: 2,

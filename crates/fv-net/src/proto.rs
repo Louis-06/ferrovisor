@@ -8,8 +8,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::capture::CaptureSpec;
 use crate::def::NetworkDef;
+use crate::egress::{EgressConfig, EgressStatus, Secret};
 use crate::firewall::{FirewallConfig, FirewallStats};
 use crate::portfwd::FwdStatus;
+use crate::shaping::{ShapeConfig, ShapeStats};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
@@ -54,7 +56,7 @@ pub struct FwdSpec {
     pub command: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AttachReq {
     pub network: String,
     pub vm: String,
@@ -75,14 +77,25 @@ pub struct AttachReq {
     /// Câble branché (faux : la carte reste débranchée, ses trames sont abandonnées).
     #[serde(default = "yes")]
     pub link_up: bool,
+    /// Qualité du lien de la carte (étape 15d ; absent : aucune dégradation).
+    #[serde(default)]
+    pub shaping: ShapeConfig,
+    /// Sortie imposée (étape 15d ; réseaux Partagés).
+    #[serde(default)]
+    pub egress: EgressConfig,
+    /// Mot de passe du proxy, lu dans le Trousseau par le cœur. Gardé en mémoire par le démon,
+    /// jamais écrit dans `netd-cards.json` ni dans un journal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress_password: Option<Secret>,
 }
 
 fn yes() -> bool {
     true
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)] // requête de contrôle rare : pas de boîte pour garder le JSON simple
 pub enum Request {
     Ping,
     List,
@@ -109,6 +122,20 @@ pub enum Request {
         vm: String,
         nic: u32,
         up: bool,
+    },
+    /// Remplace la qualité du lien d'une carte connectée, à chaud (étape 15d).
+    SetShaping {
+        vm: String,
+        nic: u32,
+        config: ShapeConfig,
+    },
+    /// Remplace la sortie imposée d'une carte connectée, à chaud ; les flux en cours sont coupés.
+    SetEgress {
+        vm: String,
+        nic: u32,
+        config: EgressConfig,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<Secret>,
     },
     /// Statistiques en direct des cartes connectées (filtrables par réseau et par VM).
     Stats {
@@ -278,6 +305,12 @@ pub struct CardStats {
     pub connections: u32,
     pub flows: Vec<FlowStat>,
     pub firewall: FirewallStats,
+    /// Lien dégradé (absent : aucune dégradation).
+    #[serde(default)]
+    pub shaping: Option<ShapeStats>,
+    /// Sortie imposée et état de la coupure de sécurité (absent : sortie normale).
+    #[serde(default)]
+    pub egress: Option<EgressStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

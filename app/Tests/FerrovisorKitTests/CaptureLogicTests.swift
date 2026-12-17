@@ -179,7 +179,7 @@ import Testing
 
 @Suite struct NetworkLogic15cTests {
     private func nic(_ ip: String?) -> VmNic {
-        VmNic(index: 0, network: "partage", mac: "52:54:00:00:00:01", ip: ip, linkDown: false, firewallTemplate: "allow_all", firewallRules: 0)
+        VmNic(index: 0, network: "partage", mac: "52:54:00:00:00:01", ip: ip, linkDown: false, firewallTemplate: "allow_all", firewallRules: 0, shaping: ShapeInfo(profile: "none", label: "Aucun", out: ShapeDirInfo(latencyMs: 0, jitterMs: 0, lossPct: 0, rateKbit: 0, duplicatePct: 0, reorderPct: 0), inn: ShapeDirInfo(latencyMs: 0, jitterMs: 0, lossPct: 0, rateKbit: 0, duplicatePct: 0, reorderPct: 0)), egress: EgressInfo(mode: "default", host: "", port: 0, user: nil, dns: nil, label: "", hasPassword: false))
     }
 
     @Test func adresseEnAttente() {

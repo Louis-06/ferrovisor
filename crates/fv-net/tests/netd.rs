@@ -33,6 +33,9 @@ fn attach(d: &Arc<Netd>, home: &Path, net: &str, vm: &str, n: u8, fwd: Vec<FwdSp
         guestfwd: fwd,
         firewall: Default::default(),
         link_up: true,
+        shaping: Default::default(),
+        egress: Default::default(),
+        egress_password: None,
     };
     d.attach(r).unwrap();
     let _ = std::fs::remove_file(&cp);
@@ -390,6 +393,9 @@ fn reservation_et_carte_unique_par_mac() {
         guestfwd: vec![],
         firewall: Default::default(),
         link_up: true,
+        shaping: Default::default(),
+        egress: Default::default(),
+        egress_password: None,
     });
     assert!(r.unwrap_err().contains("déjà connectée"));
     // Retrait : le démon voit 0 carte et le réseau reste.
@@ -673,5 +679,433 @@ fn redirection_de_ports_reseau_interne_tcp_et_udp() {
     // La VM s'arrête : les ports du Mac sont libérés.
     d.detach("web", 0).unwrap();
     assert!(std::net::TcpListener::bind(("127.0.0.1", tp)).is_ok());
+    d.shutdown();
+}
+
+// ---- Étape 15d : liens dégradés et sortie imposée ------------------------------------------
+
+fn ping_gw_rtt(a: &Nic, gw: Mac, seq: u16) -> Option<Duration> {
+    let t = Instant::now();
+    a.ping(gw, Ipv4Addr::new(10, 0, 2, 2), seq)
+        .then(|| t.elapsed())
+}
+
+#[test]
+fn lien_degrade_latence_perte_debit_capture_et_cout_nul() {
+    use fv_net::capture::{CaptureSpec, CaptureTarget, PacketPage, Verdict};
+    use fv_net::shaping::{profile, DirShape, ShapeConfig};
+    let (dir, d) = setup(&[]);
+    let mut a = attach(&d, dir.path(), "partage", "a", 1, vec![]);
+    a.dhcp(None);
+    let gw = d.attach_gateway_mac_for_test("partage");
+    // Sans réglage : pas de dégradeur, aucune statistique de lien dégradé (coût nul).
+    let base = ping_gw_rtt(&a, gw, 1).expect("ping");
+    assert!(base < Duration::from_millis(100), "{base:?}");
+    assert!(d.stats(None, Some("a"))[0].shaping.is_none());
+
+    // Latence de 200 ms dans le sens sortant seulement : aller-retour d'environ 200 ms.
+    let cfg = ShapeConfig {
+        profile: None,
+        out: DirShape {
+            latency_ms: 200,
+            ..Default::default()
+        },
+        inn: DirShape::default(),
+    };
+    d.set_shaping("a", 0, cfg).unwrap();
+    let rtt = ping_gw_rtt(&a, gw, 2).expect("ping retardé");
+    assert!(
+        (Duration::from_millis(195)..Duration::from_millis(330)).contains(&rtt),
+        "{rtt:?}"
+    );
+    let st = d.stats(None, Some("a"))[0].shaping.clone().unwrap();
+    assert_eq!(st.profile, "custom");
+    assert!(st.out.delayed >= 1 && st.inn.delayed == 0, "{st:?}");
+
+    // Perte à 100 % dans le sens entrant, avec une capture : les paquets perdus sont marqués.
+    d.set_shaping(
+        "a",
+        0,
+        ShapeConfig {
+            profile: None,
+            out: DirShape::default(),
+            inn: DirShape {
+                loss_pct: 100.0,
+                ..Default::default()
+            },
+        },
+    )
+    .unwrap();
+    let cap: u32 = serde_json::from_value(
+        d.handle(Request::CaptureStart(CaptureSpec::new(CaptureTarget::Vm {
+            vm: "a".into(),
+            nic: None,
+        })))
+        .data
+        .get("id")
+        .cloned()
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(ping_gw_rtt(&a, gw, 3).is_none(), "réponse perdue");
+    let page: PacketPage = serde_json::from_value(
+        d.handle(Request::CaptureRead {
+            id: cap,
+            after: 0,
+            max: 100,
+            filter: "lost".into(),
+        })
+        .data,
+    )
+    .unwrap();
+    assert!(
+        !page.rows.is_empty(),
+        "paquets perdus visibles dans la capture"
+    );
+    assert!(page.rows.iter().all(|r| r.verdict == Verdict::Loss));
+    assert!(page.rows[0].proto.contains("ICMP"), "{:?}", page.rows[0]);
+    let st = d.stats(None, Some("a"))[0].shaping.clone().unwrap();
+    assert!(st.inn.lost >= 1, "{st:?}");
+
+    // Débit maximal sortant de 800 kbit/s : 30 pings de 1000 octets mettent au moins 300 ms.
+    d.set_shaping("a", 0, ShapeConfig::default()).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    let cfg = ShapeConfig {
+        profile: None,
+        out: DirShape {
+            rate_kbit: 800,
+            ..Default::default()
+        },
+        inn: DirShape::default(),
+    };
+    d.set_shaping("a", 0, cfg).unwrap();
+    let t0 = Instant::now();
+    for seq in 0..30u16 {
+        let mut icmp = vec![8u8, 0, 0, 0, 0xab, 0xcd, 0, seq as u8];
+        icmp.extend_from_slice(&[7u8; 960]);
+        let c = checksum(&icmp);
+        icmp[2..4].copy_from_slice(&c.to_be_bytes());
+        a.send(&build_ip_frame(
+            gw,
+            a.mac,
+            9,
+            a.ip,
+            Ipv4Addr::new(10, 0, 2, 2),
+            PROTO_ICMP,
+            &icmp,
+        ));
+    }
+    let mut got = 0;
+    let mut buf = vec![0u8; 4096];
+    while got < 30 && t0.elapsed() < Duration::from_secs(4) {
+        if let Ok(n) = a.sock.recv(&mut buf) {
+            if parse_ip(&buf[..n]).is_some_and(|i| i.proto == PROTO_ICMP && i.payload[0] == 0) {
+                got += 1;
+            }
+        }
+    }
+    let el = t0.elapsed();
+    assert_eq!(got, 30);
+    assert!(
+        el >= Duration::from_millis(290) && el < Duration::from_millis(900),
+        "{el:?}"
+    );
+
+    // Profil prêt, puis retour à « Aucun » : plus de dégradeur une fois les files vides.
+    d.set_shaping("a", 0, profile("3g").unwrap()).unwrap();
+    assert_eq!(
+        d.stats(None, Some("a"))[0].shaping.clone().unwrap().profile,
+        "3g"
+    );
+    d.set_shaping("a", 0, ShapeConfig::default()).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(d.stats(None, Some("a"))[0].shaping.is_none());
+    let back = ping_gw_rtt(&a, gw, 9).expect("ping normal");
+    assert!(back < Duration::from_millis(100), "{back:?}");
+    // Réglage invalide refusé.
+    let bad = ShapeConfig {
+        profile: None,
+        out: DirShape {
+            loss_pct: 150.0,
+            ..Default::default()
+        },
+        inn: DirShape::default(),
+    };
+    assert!(d.set_shaping("a", 0, bad).is_err());
+    assert!(d.set_shaping("zzz", 0, ShapeConfig::default()).is_err());
+    d.shutdown();
+}
+
+#[test]
+fn lien_degrade_entre_deux_vm() {
+    use fv_net::shaping::{DirShape, ShapeConfig};
+    let (dir, d) = setup(&[]);
+    let mut a = attach(&d, dir.path(), "partage", "a", 1, vec![]);
+    let mut b = attach(&d, dir.path(), "partage", "b", 2, vec![]);
+    a.dhcp(None);
+    b.dhcp(None);
+    // Latence entrante de 150 ms sur b : une trame de a vers b arrive avec ce retard.
+    d.set_shaping(
+        "b",
+        0,
+        ShapeConfig {
+            profile: None,
+            out: DirShape::default(),
+            inn: DirShape {
+                latency_ms: 150,
+                ..Default::default()
+            },
+        },
+    )
+    .unwrap();
+    let t0 = Instant::now();
+    let mut f = Vec::new();
+    f.extend_from_slice(&b.mac);
+    f.extend_from_slice(&a.mac);
+    f.extend_from_slice(&[0x88, 0xb5, 1, 2, 3, 4]);
+    a.send(&f);
+    let got = b
+        .recv_until(|x| x.len() == f.len() && x[12..14] == [0x88, 0xb5])
+        .expect("trame");
+    assert_eq!(got, f);
+    let el = t0.elapsed();
+    assert!(
+        el >= Duration::from_millis(145) && el < Duration::from_millis(400),
+        "{el:?}"
+    );
+    d.shutdown();
+}
+
+#[test]
+fn sortie_imposee_proxy_dns_coupure_et_interface() {
+    use fv_net::egress::{EgressConfig, Secret};
+    use fv_net::testproxy::{ProxyOpts, TestProxy};
+    let (dir, d) = setup(&[]);
+    // Serveur d'écho local : joint par la VM « à travers » le NAT, donc par le proxy.
+    let echo = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let eport = echo.local_addr().unwrap().port();
+    let accepted = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let acc = accepted.clone();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for c in echo.incoming().flatten() {
+            acc.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            std::thread::spawn(move || {
+                let mut c = c;
+                let mut b = [0u8; 1024];
+                while let Ok(n) = c.read(&mut b) {
+                    if n == 0 || c.write_all(&b[..n]).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    let proxy = TestProxy::start(ProxyOpts {
+        auth: Some(("louis".into(), "s3cret".into())),
+        ..Default::default()
+    })
+    .unwrap();
+    let mut a = attach(&d, dir.path(), "partage", "a", 1, vec![]);
+    let ia = a.dhcp(None);
+    let gw = d.attach_gateway_mac_for_test("partage");
+    let cfg = EgressConfig::Socks5 {
+        host: "127.0.0.1".into(),
+        port: proxy.port(),
+        user: Some("louis".into()),
+        dns: None,
+    };
+    d.set_egress("a", 0, cfg.clone(), Some(Secret("s3cret".into())))
+        .unwrap();
+    let st = d.stats(None, Some("a"))[0].egress.clone().unwrap();
+    assert!(st.ok, "{st:?}");
+
+    let handshake = |sport: u16| -> Option<(u32, u32)> {
+        let syn = fv_net::testkit::tcp_seg(sport, eport, 1000, 0, fv_net::nat::F_SYN, &[]);
+        a.send(&build_ip_frame(
+            gw,
+            a.mac,
+            4,
+            ia,
+            Ipv4Addr::LOCALHOST,
+            PROTO_TCP,
+            &syn,
+        ));
+        let r = a.recv_until(|f| {
+            parse_ip(f).is_some_and(|i| {
+                i.proto == PROTO_TCP
+                    && i.payload.len() >= 14
+                    && be16(i.payload, 0) == eport
+                    && be16(i.payload, 2) == sport
+            })
+        })?;
+        let (seq, ack, flags, _) = fv_net::testkit::tcp_of(&r);
+        if flags & 0x12 == 0x12 && ack == 1001 {
+            Some((seq, ack))
+        } else {
+            None // RST
+        }
+    };
+    // 1. Par le proxy : poignée de main, écho, journal du proxy.
+    let (iss, _) = handshake(6001).expect("SYN-ACK par le proxy");
+    let ack = fv_net::testkit::tcp_seg(
+        6001,
+        eport,
+        1001,
+        iss + 1,
+        fv_net::nat::F_ACK | fv_net::nat::F_PSH,
+        b"salut",
+    );
+    a.send(&build_ip_frame(
+        gw,
+        a.mac,
+        5,
+        ia,
+        Ipv4Addr::LOCALHOST,
+        PROTO_TCP,
+        &ack,
+    ));
+    let r = a
+        .recv_until(|f| {
+            parse_ip(f)
+                .is_some_and(|i| i.proto == PROTO_TCP && fv_net::testkit::tcp_of(f).3 == b"salut")
+        })
+        .expect("écho");
+    assert_eq!(fv_net::testkit::tcp_of(&r).3, b"salut");
+    assert!(
+        proxy
+            .log()
+            .iter()
+            .any(|l| l.contains("CONNECT 127.0.0.1") && l.contains("user=louis")),
+        "{:?}",
+        proxy.log()
+    );
+    assert!(proxy.log().iter().all(|l| !l.contains("s3cret")));
+    assert!(accepted.load(std::sync::atomic::Ordering::Relaxed) >= 1);
+
+    // 2. DNS de la VM : relayé en TCP par le proxy vers 1.1.1.1:53 (jamais le résolveur du Mac).
+    let dnsq = |id: u16| {
+        let mut q = vec![(id >> 8) as u8, id as u8, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        for l in "example.com".split('.') {
+            q.push(l.len() as u8);
+            q.extend_from_slice(l.as_bytes());
+        }
+        q.extend_from_slice(&[0, 0, 1, 0, 1]);
+        let udp = build_udp(ia, Ipv4Addr::new(10, 0, 2, 3), 5555, 53, &q);
+        a.send(&build_ip_frame(
+            gw,
+            a.mac,
+            6,
+            ia,
+            Ipv4Addr::new(10, 0, 2, 3),
+            PROTO_UDP,
+            &udp,
+        ));
+    };
+    dnsq(0x1111);
+    let t = Instant::now();
+    while !proxy.log().iter().any(|l| l.contains("CONNECT 1.1.1.1:53"))
+        && t.elapsed() < Duration::from_secs(5)
+    {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        proxy.log().iter().any(|l| l.contains("CONNECT 1.1.1.1:53")),
+        "DNS par le proxy : {:?}",
+        proxy.log()
+    );
+
+    // 3. Proxy arrêté : coupure de sécurité, flux refusé (RST), rien n'atteint le serveur.
+    let before = accepted.load(std::sync::atomic::Ordering::Relaxed);
+    drop(proxy);
+    let t = Instant::now();
+    while d.stats(None, Some("a"))[0]
+        .egress
+        .as_ref()
+        .is_some_and(|e| e.ok)
+        && t.elapsed() < Duration::from_secs(8)
+    {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let st = d.stats(None, Some("a"))[0].egress.clone().unwrap();
+    assert!(!st.ok && st.reason.contains("proxy"), "{st:?}");
+    assert!(st.cut >= 1, "le flux en cours a été coupé : {st:?}");
+    assert!(handshake(6002).is_none(), "aucun SYN-ACK : trafic bloqué");
+    assert_eq!(
+        accepted.load(std::sync::atomic::Ordering::Relaxed),
+        before,
+        "rien n'est passé par la sortie normale"
+    );
+    let st = d.stats(None, Some("a"))[0].egress.clone().unwrap();
+    assert!(st.refused >= 1, "{st:?}");
+
+    // 4. Interface inexistante : même blocage ; retour à la sortie normale : le trafic reprend.
+    d.set_egress(
+        "a",
+        0,
+        EgressConfig::Interface {
+            name: "zz99".into(),
+            dns: None,
+        },
+        None,
+    )
+    .unwrap();
+    let st = d.stats(None, Some("a"))[0].egress.clone().unwrap();
+    assert!(!st.ok && st.reason.contains("zz99"), "{st:?}");
+    assert!(handshake(6003).is_none());
+    assert_eq!(accepted.load(std::sync::atomic::Ordering::Relaxed), before);
+    d.set_egress("a", 0, EgressConfig::Default, None).unwrap();
+    assert!(d.stats(None, Some("a"))[0].egress.is_none());
+    assert!(handshake(6004).is_some(), "sortie normale rétablie");
+    d.shutdown();
+}
+
+#[test]
+fn sortie_imposee_refusee_sans_nat() {
+    use fv_net::egress::EgressConfig;
+    let (dir, d) = setup(&[NetworkDef::new(
+        "lab",
+        NetKind::Isolated,
+        "10.0.3.0/24",
+        true,
+    )]);
+    let _a = attach(&d, dir.path(), "lab", "a", 1, vec![]);
+    let cfg = EgressConfig::Socks5 {
+        host: "127.0.0.1".into(),
+        port: 1,
+        user: None,
+        dns: None,
+    };
+    let e = d.set_egress("a", 0, cfg, None).unwrap_err();
+    assert!(e.contains("Partagés"), "{e}");
+    assert!(d.set_egress("a", 0, EgressConfig::Default, None).is_ok());
+    d.shutdown();
+}
+
+#[test]
+fn mot_de_passe_du_proxy_jamais_sur_disque() {
+    use fv_net::egress::{EgressConfig, Secret};
+    let (dir, d) = setup(&[]);
+    let mut a = attach(&d, dir.path(), "partage", "a", 1, vec![]);
+    a.dhcp(None);
+    // Proxy injoignable : l'attache réussit (sortie coupée), le mot de passe reste en mémoire.
+    d.set_egress(
+        "a",
+        0,
+        EgressConfig::Socks5 {
+            host: "127.0.0.1".into(),
+            port: 9,
+            user: Some("u".into()),
+            dns: None,
+        },
+        Some(Secret("tres-secret-12345".into())),
+    )
+    .unwrap();
+    let cards = std::fs::read_to_string(run_dir(dir.path()).join("netd-cards.json")).unwrap();
+    assert!(cards.contains("socks5"), "{cards}");
+    assert!(
+        !cards.contains("tres-secret-12345"),
+        "le mot de passe ne doit pas être écrit : {cards}"
+    );
     d.shutdown();
 }

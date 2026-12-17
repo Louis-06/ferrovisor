@@ -230,6 +230,45 @@ public final class VmService: Sendable {
         try await Task.detached { [manager] in try manager.setNicLink(name: name, index: index, up: up) }.value
     }
 
+    // MARK: Liens dégradés et sortie imposée (étape 15d)
+
+    public func shapeProfiles() async -> [ShapeProfileInfo] {
+        await Task.detached { [manager] in manager.listShapeProfiles() }.value
+    }
+
+    public func setNicShapingProfile(_ name: String, index: UInt32, profile: String) async throws -> ShapeInfo {
+        try await Task.detached { [manager] in
+            try manager.setNicShapingProfile(name: name, index: index, profile: profile)
+        }.value
+    }
+
+    public func setNicShaping(
+        _ name: String, index: UInt32, out: ShapeDirInfo, inn: ShapeDirInfo
+    ) async throws -> ShapeInfo {
+        try await Task.detached { [manager] in
+            try manager.setNicShaping(name: name, index: index, out: out, inn: inn)
+        }.value
+    }
+
+    public func networkInterfaces() async -> [NetInterface] {
+        await Task.detached { [manager] in manager.listNetworkInterfaces() }.value
+    }
+
+    public func nicEgress(_ name: String, index: UInt32) async throws -> EgressInfo {
+        try await Task.detached { [manager] in try manager.nicEgress(name: name, index: index) }.value
+    }
+
+    public func setNicEgress(
+        _ name: String, index: UInt32, mode: String, host: String, port: UInt16, user: String?,
+        password: String?, dns: String?
+    ) async throws -> EgressInfo {
+        try await Task.detached { [manager] in
+            try manager.setNicEgress(
+                name: name, index: index, mode: mode, host: host, port: port, user: user,
+                password: password, dns: dns)
+        }.value
+    }
+
     public func nicStats(_ name: String) async throws -> [NicStats] {
         try await Task.detached { [manager] in try manager.nicStats(name: name) }.value
     }

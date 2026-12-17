@@ -27,6 +27,8 @@ pub enum Verdict {
     Firewall,
     /// Abandonnée : câble débranché.
     Cable,
+    /// Perdue volontairement par le lien dégradé de la carte (perte simulée, étape 15d).
+    Loss,
 }
 
 impl Verdict {
@@ -35,6 +37,7 @@ impl Verdict {
             Verdict::Pass => "",
             Verdict::Firewall => "bloqué",
             Verdict::Cable => "câble débranché",
+            Verdict::Loss => "perte simulée",
         }
     }
 }
@@ -318,6 +321,7 @@ fn comment_of(v: Verdict, d: Dir) -> Option<String> {
         Verdict::Pass => None,
         Verdict::Firewall => Some(format!("BLOQUÉ par le pare-feu ({sens})")),
         Verdict::Cable => Some(format!("ABANDONNÉ : câble débranché ({sens})")),
+        Verdict::Loss => Some(format!("PERDU : perte simulée du lien dégradé ({sens})")),
     }
 }
 

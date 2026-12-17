@@ -1,8 +1,9 @@
 //! Réseaux et cartes réseau des VM exposés à Swift (étape 15a).
 
 use fv_core::network::{
-    CardInfo, CardStats, FirewallConfig, FirewallStats, FwAction, FwDirection, FwProto, FwRule,
-    FwdProto, FwdStatus, LeaseInfo, NetKind, NetworkInfo, NicInfo, ShowInfo,
+    CardInfo, CardStats, DirShape, EgressConfig, EgressStatus, FirewallConfig, FirewallStats,
+    FwAction, FwDirection, FwProto, FwRule, FwdProto, FwdStatus, IfaceInfo, LaneStats, LeaseInfo,
+    NetKind, NetworkInfo, NicInfo, ShapeConfig, ShapeStats, ShowInfo,
 };
 
 use crate::{FvError, FvManager};
@@ -160,8 +161,215 @@ impl From<ShowInfo> for NetworkDetail {
     }
 }
 
-/// Une carte réseau d'une VM.
+/// Dégradation d'un sens (étape 15d).
+#[derive(Debug, Clone, Copy, PartialEq, Default, uniffi::Record)]
+pub struct ShapeDirInfo {
+    pub latency_ms: u32,
+    pub jitter_ms: u32,
+    pub loss_pct: f32,
+    /// kbit/s ; 0 = illimité.
+    pub rate_kbit: u32,
+    pub duplicate_pct: f32,
+    pub reorder_pct: f32,
+}
+
+impl From<DirShape> for ShapeDirInfo {
+    fn from(d: DirShape) -> Self {
+        Self {
+            latency_ms: d.latency_ms,
+            jitter_ms: d.jitter_ms,
+            loss_pct: d.loss_pct,
+            rate_kbit: d.rate_kbit,
+            duplicate_pct: d.duplicate_pct,
+            reorder_pct: d.reorder_pct,
+        }
+    }
+}
+
+impl From<ShapeDirInfo> for DirShape {
+    fn from(d: ShapeDirInfo) -> Self {
+        Self {
+            latency_ms: d.latency_ms,
+            jitter_ms: d.jitter_ms,
+            loss_pct: d.loss_pct,
+            rate_kbit: d.rate_kbit,
+            duplicate_pct: d.duplicate_pct,
+            reorder_pct: d.reorder_pct,
+        }
+    }
+}
+
+/// Qualité du lien d'une carte : profil (`none`, `3g`, `4g`, `wifi_poor`, `satellite`, `lossy10`,
+/// `custom`) et réglages par sens (`out` = VM vers réseau, `inn` = réseau vers VM).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ShapeInfo {
+    pub profile: String,
+    pub label: String,
+    pub out: ShapeDirInfo,
+    pub inn: ShapeDirInfo,
+}
+
+impl From<&ShapeConfig> for ShapeInfo {
+    fn from(c: &ShapeConfig) -> Self {
+        let profile = c.profile_id();
+        Self {
+            label: fv_core::network::shape_profile_label(&profile).to_string(),
+            profile,
+            out: c.out.into(),
+            inn: c.inn.into(),
+        }
+    }
+}
+
+/// Un profil prêt.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ShapeProfileInfo {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+}
+
+/// Compteurs d'un sens du lien dégradé.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct ShapeLaneInfo {
+    /// Paquets retardés volontairement.
+    pub delayed: u64,
+    /// Paquets perdus volontairement (perte simulée).
+    pub lost: u64,
+    /// Paquets perdus parce que la file du débit maximal était pleine.
+    pub lost_rate: u64,
+    pub duplicated: u64,
+    pub reordered: u64,
+    pub queued: u32,
+}
+
+impl From<LaneStats> for ShapeLaneInfo {
+    fn from(l: LaneStats) -> Self {
+        Self {
+            delayed: l.delayed,
+            lost: l.lost,
+            lost_rate: l.lost_rate,
+            duplicated: l.duplicated,
+            reordered: l.reordered,
+            queued: l.queued,
+        }
+    }
+}
+
+/// Lien dégradé en direct : réglage appliqué et compteurs.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ShapeLive {
+    pub config: ShapeInfo,
+    pub out: ShapeLaneInfo,
+    pub inn: ShapeLaneInfo,
+}
+
+impl From<ShapeStats> for ShapeLive {
+    fn from(s: ShapeStats) -> Self {
+        Self {
+            config: (&s.config).into(),
+            out: s.out.into(),
+            inn: s.inn.into(),
+        }
+    }
+}
+
+/// Sortie imposée d'une carte : `mode` = `default`, `interface`, `socks5` ou `http`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EgressInfo {
+    pub mode: String,
+    /// Nom de l'interface (mode `interface`) ou hôte du proxy.
+    pub host: String,
+    pub port: u16,
+    pub user: Option<String>,
+    /// Résolveur imposé (défaut 1.1.1.1).
+    pub dns: Option<String>,
+    /// « Sortie normale », « Interface en0 », « SOCKS5 127.0.0.1:1080 »…
+    pub label: String,
+    /// Un mot de passe de proxy est dans le Trousseau.
+    pub has_password: bool,
+}
+
+impl EgressInfo {
+    fn of(c: &EgressConfig, has_password: bool) -> Self {
+        let (mode, host, port, dns) = match c {
+            EgressConfig::Default => ("default", String::new(), 0, None),
+            EgressConfig::Interface { name, dns } => ("interface", name.clone(), 0, *dns),
+            EgressConfig::Socks5 {
+                host, port, dns, ..
+            } => ("socks5", host.clone(), *port, *dns),
+            EgressConfig::Http {
+                host, port, dns, ..
+            } => ("http", host.clone(), *port, *dns),
+        };
+        Self {
+            mode: mode.into(),
+            host,
+            port,
+            user: c.user().map(String::from),
+            dns: dns.map(|d| d.to_string()),
+            label: c.label(),
+            has_password,
+        }
+    }
+}
+
+/// Sortie imposée en direct (VM en marche) : état de la coupure de sécurité et compteurs.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EgressLive {
+    pub label: String,
+    /// `false` : coupure de sécurité active, le trafic de la carte est bloqué.
+    pub ok: bool,
+    pub reason: String,
+    pub opened: u64,
+    pub refused: u64,
+    pub cut: u64,
+    /// UDP par le proxy : `Some(true)` / `Some(false)` / inconnu.
+    pub udp: Option<bool>,
+}
+
+impl From<EgressStatus> for EgressLive {
+    fn from(e: EgressStatus) -> Self {
+        Self {
+            label: e.label,
+            ok: e.ok,
+            reason: e.reason,
+            opened: e.opened,
+            refused: e.refused,
+            cut: e.cut,
+            udp: e.udp,
+        }
+    }
+}
+
+/// Une interface du Mac utilisable comme sortie.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NetInterface {
+    pub name: String,
+    /// `wifi`, `ethernet`, `vpn`, `tailscale`, `bridge`, `other`.
+    pub kind: String,
+    pub label: String,
+    pub up: bool,
+    pub addresses: Vec<String>,
+    /// Porte la route par défaut du Mac.
+    pub is_default: bool,
+}
+
+impl From<IfaceInfo> for NetInterface {
+    fn from(i: IfaceInfo) -> Self {
+        Self {
+            name: i.name,
+            kind: i.kind,
+            label: i.label,
+            up: i.up,
+            addresses: i.addrs.iter().map(|a| a.to_string()).collect(),
+            is_default: i.is_default,
+        }
+    }
+}
+
+/// Une carte réseau d'une VM.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct VmNic {
     pub index: u32,
     pub network: String,
@@ -174,6 +382,9 @@ pub struct VmNic {
     /// règles personnalisées.
     pub firewall_template: Option<String>,
     pub firewall_rules: u32,
+    /// Qualité du lien et sortie imposée (étape 15d).
+    pub shaping: ShapeInfo,
+    pub egress: EgressInfo,
 }
 
 impl From<NicInfo> for VmNic {
@@ -186,6 +397,8 @@ impl From<NicInfo> for VmNic {
             link_down: n.link_down,
             firewall_template: n.firewall_template,
             firewall_rules: n.firewall_rules as u32,
+            shaping: (&n.shaping).into(),
+            egress: EgressInfo::of(&n.egress, false),
         }
     }
 }
@@ -320,7 +533,7 @@ pub struct NicFlow {
 }
 
 /// Statistiques en direct d'une carte (sens : sortant = de la VM vers le réseau).
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct NicStats {
     pub network: String,
     pub vm: String,
@@ -344,6 +557,10 @@ pub struct NicStats {
     pub connections: u32,
     pub flows: Vec<NicFlow>,
     pub firewall: FirewallInfo,
+    /// Lien dégradé actif (absent : aucune dégradation).
+    pub shaping: Option<ShapeLive>,
+    /// Sortie imposée et coupure de sécurité (absent : sortie normale).
+    pub egress: Option<EgressLive>,
 }
 
 impl From<CardStats> for NicStats {
@@ -357,6 +574,8 @@ impl From<CardStats> for NicStats {
         };
         Self {
             firewall: firewall_info(&fw, Some(&c.firewall)),
+            shaping: c.shaping.map(Into::into),
+            egress: c.egress.map(Into::into),
             network: c.network,
             vm: c.vm,
             nic: c.nic,
@@ -594,6 +813,126 @@ impl FvManager {
     /// Coupure réseau en un clic : `up = false` débranche le câble (VM arrêtée ou en marche).
     pub fn set_nic_link(&self, name: String, index: u32, up: bool) -> Result<VmNic, FvError> {
         Ok(self.manager.nic_set_link(&name, index as usize, up)?.into())
+    }
+
+    /// Profils de qualité du lien prêts (Aucun, 3G, 4G, Wi-Fi médiocre, Satellite, Ligne perdue
+    /// à 10 %, Personnalisé).
+    pub fn list_shape_profiles(&self) -> Vec<ShapeProfileInfo> {
+        fv_core::network::SHAPE_PROFILES
+            .iter()
+            .map(|(id, label, d)| ShapeProfileInfo {
+                id: (*id).into(),
+                label: (*label).into(),
+                description: (*d).into(),
+            })
+            .collect()
+    }
+
+    /// Qualité du lien enregistrée de la carte `index`.
+    pub fn nic_shaping(&self, name: String, index: u32) -> Result<ShapeInfo, FvError> {
+        Ok((&self.manager.nic_shaping(&name, index as usize)?).into())
+    }
+
+    /// Applique un profil prêt (`none` pour revenir à la normale), à chaud si la VM tourne.
+    pub fn set_nic_shaping_profile(
+        &self,
+        name: String,
+        index: u32,
+        profile: String,
+    ) -> Result<ShapeInfo, FvError> {
+        Ok((&self
+            .manager
+            .nic_shaping_profile(&name, index as usize, &profile)?)
+            .into())
+    }
+
+    /// Réglages personnalisés par sens, à chaud si la VM tourne.
+    pub fn set_nic_shaping(
+        &self,
+        name: String,
+        index: u32,
+        out: ShapeDirInfo,
+        inn: ShapeDirInfo,
+    ) -> Result<ShapeInfo, FvError> {
+        let cfg = ShapeConfig {
+            profile: Some("custom".into()),
+            out: out.into(),
+            inn: inn.into(),
+        };
+        Ok((&self.manager.nic_shaping_set(&name, index as usize, cfg)?).into())
+    }
+
+    /// Interfaces du Mac utilisables comme sortie (lecture seule).
+    pub fn list_network_interfaces(&self) -> Vec<NetInterface> {
+        self.manager
+            .network_interfaces()
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }
+
+    /// Sortie imposée de la carte `index`.
+    pub fn nic_egress(&self, name: String, index: u32) -> Result<EgressInfo, FvError> {
+        let c = self.manager.nic_egress(&name, index as usize)?;
+        let has = self
+            .manager
+            .nic_egress_has_password(&name, index as usize)
+            .unwrap_or(false);
+        Ok(EgressInfo::of(&c, has))
+    }
+
+    /// Impose une sortie : `mode` = `default`, `interface` (`host` = nom de l'interface), `socks5`
+    /// ou `http`. `password` va dans le Trousseau macOS, jamais dans la configuration ; `None`
+    /// garde celui qui y est. À chaud si la VM tourne (les flux en cours sont coupés).
+    #[allow(clippy::too_many_arguments)] // champs du formulaire
+    pub fn set_nic_egress(
+        &self,
+        name: String,
+        index: u32,
+        mode: String,
+        host: String,
+        port: u16,
+        user: Option<String>,
+        password: Option<String>,
+        dns: Option<String>,
+    ) -> Result<EgressInfo, FvError> {
+        let dns = match dns.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+            Some(d) => Some(
+                d.parse::<std::net::Ipv4Addr>()
+                    .map_err(|_| bad(format!("résolveur DNS invalide : « {d} »")))?,
+            ),
+            None => None,
+        };
+        let user = user.map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
+        let cfg = match mode.as_str() {
+            "default" => EgressConfig::Default,
+            "interface" => EgressConfig::Interface {
+                name: host.trim().to_string(),
+                dns,
+            },
+            "socks5" => EgressConfig::Socks5 {
+                host: host.trim().to_string(),
+                port,
+                user,
+                dns,
+            },
+            "http" => EgressConfig::Http {
+                host: host.trim().to_string(),
+                port,
+                user,
+                dns,
+            },
+            o => return Err(bad(format!("mode de sortie inconnu : « {o} »"))),
+        };
+        let pw = password.filter(|p| !p.is_empty());
+        let c = self
+            .manager
+            .nic_egress_set(&name, index as usize, cfg, pw.as_deref())?;
+        let has = self
+            .manager
+            .nic_egress_has_password(&name, index as usize)
+            .unwrap_or(false);
+        Ok(EgressInfo::of(&c, has))
     }
 
     /// Statistiques en direct des cartes d'une VM (vide si elle n'est pas connectée au démon).

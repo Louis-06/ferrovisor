@@ -328,6 +328,68 @@ enum NetworkCommand {
         #[arg(long, default_value_t = 1)]
         nic: usize,
     },
+    /// Qualité du lien d'une carte (liens dégradés) : profil prêt ou latence, gigue, perte, débit,
+    /// par sens, à chaud. Sans option : affiche le réglage. `network shape app --profile 4g`,
+    /// `network shape app --latency 200 --loss 10 --out`, `network shape app --rate 5000 --in`
+    Shape {
+        vm: String,
+        /// Numéro de la carte, à partir de 1 (défaut 1)
+        #[arg(long, default_value_t = 1)]
+        nic: usize,
+        /// Profil : none (Aucun), 3g, 4g, wifi_poor, satellite, lossy10 (ou le libellé)
+        #[arg(long)]
+        profile: Option<String>,
+        /// Latence ajoutée (ms)
+        #[arg(long)]
+        latency: Option<u32>,
+        /// Gigue : ± ms autour de la latence
+        #[arg(long)]
+        jitter: Option<u32>,
+        /// Perte (%)
+        #[arg(long)]
+        loss: Option<f32>,
+        /// Débit maximal (kbit/s ; 0 = illimité)
+        #[arg(long)]
+        rate: Option<u32>,
+        /// Duplication (%)
+        #[arg(long)]
+        duplicate: Option<f32>,
+        /// Réordonnancement (%) : exige une latence
+        #[arg(long)]
+        reorder: Option<f32>,
+        /// Applique aux paquets entrants (réseau -> VM) seulement
+        #[arg(long = "in")]
+        inbound: bool,
+        /// Applique aux paquets sortants (VM -> réseau) seulement
+        #[arg(long)]
+        out: bool,
+        /// Liste les profils prêts
+        #[arg(long)]
+        profiles: bool,
+    },
+    /// Sortie d'une carte (réseaux Partagés) : `default`, `interface <nom>`, `socks5 <hôte:port>`
+    /// ou `http <hôte:port>` (--user, mot de passe dans le Trousseau). Sans argument : état.
+    /// Coupure de sécurité : si l'interface ou le proxy disparaît, le trafic est bloqué.
+    Egress {
+        vm: String,
+        /// Numéro de la carte, à partir de 1 (défaut 1)
+        #[arg(long, default_value_t = 1)]
+        nic: usize,
+        /// `default`, `interface NOM`, `socks5 HÔTE:PORT`, `http HÔTE:PORT`
+        mode: Vec<String>,
+        /// Nom d'utilisateur du proxy
+        #[arg(long)]
+        user: Option<String>,
+        /// Lit le mot de passe du proxy sur l'entrée standard (puis le range dans le Trousseau ;
+        /// sinon variable FV_PROXY_PASSWORD, sinon celui déjà enregistré)
+        #[arg(long)]
+        password_stdin: bool,
+        /// Résolveur DNS joint par la sortie (défaut 1.1.1.1 ; jamais celui du Mac)
+        #[arg(long)]
+        dns: Option<String>,
+    },
+    /// Interfaces du Mac utilisables comme sortie (Wi-Fi, Ethernet, VPN, Tailscale…), lecture seule
+    Interfaces,
     /// Statistiques en direct d'une VM ou d'un réseau : débits, compteurs, pertes, flux
     Stats {
         /// Nom de VM ou de réseau
@@ -1032,6 +1094,8 @@ fn nics_json(nics: &[fv_core::network::NicInfo]) -> serde_json::Value {
             "index": n.index, "number": n.index + 1, "network": n.network, "mac": n.mac, "ip": n.ip.map(|i| i.to_string()),
             "link": if n.link_down { "down" } else { "up" },
             "firewall": n.firewall_template, "firewall_rules": n.firewall_rules,
+            "shaping": n.shaping.profile_id(), "shaping_config": n.shaping,
+            "egress": n.egress,
         }))
         .collect::<Vec<_>>())
 }
@@ -1039,6 +1103,10 @@ fn nics_json(nics: &[fv_core::network::NicInfo]) -> serde_json::Value {
 /// Numéro de carte saisi (à partir de 1) -> index interne (à partir de 0). Choix : l'app affiche
 /// « Carte 1 » pour la première carte, fvctl faisait « Carte 0 » ; on uniformise sur 1. Un 0 saisi
 /// (anciens scripts, `--nic 0` était le défaut) reste accepté et désigne la première carte.
+fn net_err(s: impl Into<String>) -> CoreError {
+    CoreError::Network(s.into())
+}
+
 fn nic_index(n: usize) -> usize {
     n.saturating_sub(1)
 }
@@ -1071,6 +1139,12 @@ fn print_nics(nics: &[fv_core::network::NicInfo], running: bool) {
             },
             fw_label(n.firewall_template.as_deref(), n.firewall_rules)
         );
+        if !n.shaping.is_none() {
+            println!("         lien dégradé : {}", shape_text(&n.shaping));
+        }
+        if !n.egress.is_default() {
+            println!("         sortie : {}", egress_text(&n.egress));
+        }
     }
 }
 
@@ -1224,6 +1298,104 @@ fn print_firewall(
     }
 }
 
+fn print_interfaces(l: &[fv_core::network::IfaceInfo]) {
+    if l.is_empty() {
+        println!("Aucune interface réseau utilisable.");
+        return;
+    }
+    println!(
+        "{:<8} {:<26} {:<10} {:<10} Adresses",
+        "Nom", "Type", "État", "Défaut"
+    );
+    for i in l {
+        println!(
+            "{:<8} {:<26} {:<10} {:<10} {}",
+            i.name,
+            i.label,
+            if i.up { "actif" } else { "sans lien" },
+            if i.is_default {
+                "route par défaut"
+            } else {
+                ""
+            },
+            i.addrs
+                .iter()
+                .map(|a| a.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+}
+
+fn dir_shape_text(d: &fv_core::network::DirShape) -> String {
+    if d.is_none() {
+        return "aucune dégradation".into();
+    }
+    let mut v = Vec::new();
+    if d.latency_ms > 0 || d.jitter_ms > 0 {
+        v.push(format!("latence {} ms ± {} ms", d.latency_ms, d.jitter_ms));
+    }
+    if d.loss_pct > 0.0 {
+        v.push(format!("perte {} %", d.loss_pct));
+    }
+    if d.rate_kbit > 0 {
+        v.push(format!("débit {} kbit/s", d.rate_kbit));
+    }
+    if d.duplicate_pct > 0.0 {
+        v.push(format!("duplication {} %", d.duplicate_pct));
+    }
+    if d.reorder_pct > 0.0 {
+        v.push(format!("réordonnancement {} %", d.reorder_pct));
+    }
+    v.join(", ")
+}
+
+fn shape_text(c: &fv_core::network::ShapeConfig) -> String {
+    if c.is_none() {
+        return "Aucun".into();
+    }
+    format!(
+        "{} — sortant (VM -> réseau) : {} ; entrant (réseau -> VM) : {}",
+        fv_core::network::shape_profile_label(&c.profile_id()),
+        dir_shape_text(&c.out),
+        dir_shape_text(&c.inn)
+    )
+}
+
+fn egress_text(e: &fv_core::network::EgressConfig) -> String {
+    e.label()
+}
+
+fn print_egress_status(s: &fv_core::network::EgressStatus) {
+    println!(
+        "  sortie : {} — {}   flux ouverts {}, refusés {}, coupés {}{}",
+        s.label,
+        if s.ok {
+            "active".to_string()
+        } else {
+            format!("COUPÉE (coupure de sécurité : {})", s.reason)
+        },
+        s.opened,
+        s.refused,
+        s.cut,
+        match s.udp {
+            Some(true) => ", UDP par le proxy".to_string(),
+            Some(false) => ", UDP bloqué (proxy sans UDP ASSOCIATE)".to_string(),
+            None => String::new(),
+        }
+    );
+}
+
+fn print_shape_stats(s: &fv_core::network::ShapeStats) {
+    println!("  lien dégradé : {}", shape_text(&s.config));
+    for (n, l) in [("sortant", &s.out), ("entrant", &s.inn)] {
+        println!(
+            "    {n} : {} retardés, {} perdus volontairement, {} perdus (file du débit pleine), {} dupliqués, {} réordonnés, {} en file",
+            l.delayed, l.lost, l.lost_rate, l.duplicated, l.reordered, l.queued
+        );
+    }
+}
+
 fn print_card_stats(c: &fv_core::network::CardStats) {
     println!(
         "VM {} carte {} ({}) réseau {}  IP {}  câble {}",
@@ -1270,6 +1442,242 @@ fn print_card_stats(c: &fv_core::network::CardStats) {
             fw_label(c.firewall.template.as_deref(), c.firewall.rules.len())
         );
     }
+    if let Some(s) = &c.shaping {
+        print_shape_stats(s);
+    }
+    if let Some(e) = &c.egress {
+        print_egress_status(e);
+    }
+}
+
+struct ShapeArgs {
+    profile: Option<String>,
+    latency: Option<u32>,
+    jitter: Option<u32>,
+    loss: Option<f32>,
+    rate: Option<u32>,
+    duplicate: Option<f32>,
+    reorder: Option<f32>,
+    inbound: bool,
+    out: bool,
+    profiles: bool,
+}
+
+/// Réglages personnalisés fusionnés dans la configuration actuelle, pour les sens choisis.
+fn merged_shape(
+    cur: &fv_core::network::ShapeConfig,
+    a: &ShapeArgs,
+) -> fv_core::network::ShapeConfig {
+    let mut c = cur.clone();
+    let (do_out, do_in) = match (a.out, a.inbound) {
+        (true, false) => (true, false),
+        (false, true) => (false, true),
+        _ => (true, true),
+    };
+    let apply = |d: &mut fv_core::network::DirShape| {
+        if let Some(v) = a.latency {
+            d.latency_ms = v;
+        }
+        if let Some(v) = a.jitter {
+            d.jitter_ms = v;
+        }
+        if let Some(v) = a.loss {
+            d.loss_pct = v;
+        }
+        if let Some(v) = a.rate {
+            d.rate_kbit = v;
+        }
+        if let Some(v) = a.duplicate {
+            d.duplicate_pct = v;
+        }
+        if let Some(v) = a.reorder {
+            d.reorder_pct = v;
+        }
+    };
+    if do_out {
+        apply(&mut c.out);
+    }
+    if do_in {
+        apply(&mut c.inn);
+    }
+    c.profile = Some("custom".into());
+    c
+}
+
+fn run_shape(
+    manager: &Manager,
+    vm: &str,
+    nic: usize,
+    a: ShapeArgs,
+    json_out: bool,
+) -> Result<ExitCode, CoreError> {
+    if a.profiles {
+        if json_out {
+            print_json(&json!(fv_core::network::SHAPE_PROFILES
+                .iter()
+                .map(|(id, label, d)| json!({ "id": id, "label": label, "description": d }))
+                .collect::<Vec<_>>()));
+        } else {
+            for (id, label, d) in fv_core::network::SHAPE_PROFILES {
+                println!("{id:<10} {label:<22} {d}");
+            }
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    let custom = a.latency.is_some()
+        || a.jitter.is_some()
+        || a.loss.is_some()
+        || a.rate.is_some()
+        || a.duplicate.is_some()
+        || a.reorder.is_some();
+    if a.profile.is_some() && custom {
+        return Err(net_err(
+            "donnez soit --profile, soit des réglages (--latency, --jitter, --loss, --rate…), pas les deux",
+        ));
+    }
+    let cfg = if let Some(p) = &a.profile {
+        manager.nic_shaping_profile(vm, nic, p)?
+    } else if custom {
+        let cur = manager.nic_shaping(vm, nic)?;
+        manager.nic_shaping_set(vm, nic, merged_shape(&cur, &a))?
+    } else {
+        manager.nic_shaping(vm, nic)?
+    };
+    let live = manager
+        .network_stats(None, Some(vm))
+        .ok()
+        .and_then(|v| v.into_iter().find(|c| c.nic as usize == nic))
+        .and_then(|c| c.shaping);
+    if json_out {
+        print_json(
+            &json!({ "vm": vm, "nic": nic + 1, "profile": cfg.profile_id(), "config": cfg, "live": live }),
+        );
+    } else {
+        println!(
+            "« {vm} » carte {} : qualité du lien : {}",
+            nic + 1,
+            shape_text(&cfg)
+        );
+        if let Some(s) = live {
+            print_shape_stats(&s);
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+#[allow(clippy::too_many_arguments)] // arguments de la ligne de commande
+fn run_egress(
+    manager: &Manager,
+    vm: &str,
+    nic: usize,
+    mode: Vec<String>,
+    user: Option<String>,
+    password_stdin: bool,
+    dns: Option<String>,
+    json_out: bool,
+) -> Result<ExitCode, CoreError> {
+    use fv_core::network::EgressConfig;
+    let dns = match dns {
+        Some(d) => Some(
+            d.parse::<std::net::Ipv4Addr>()
+                .map_err(|_| net_err(format!("--dns : adresse IPv4 invalide « {d} »")))?,
+        ),
+        None => None,
+    };
+    let hp = |s: Option<&String>| -> Result<(String, u16), CoreError> {
+        let s = s.ok_or_else(|| net_err("attendu : hôte:port"))?;
+        fv_net::egress::parse_host_port(s).map_err(net_err)
+    };
+    let new_cfg = match mode.first().map(String::as_str) {
+        None => None,
+        Some("default" | "normal" | "none") => Some(EgressConfig::Default),
+        Some("interface") => Some(EgressConfig::Interface {
+            name: mode
+                .get(1)
+                .cloned()
+                .ok_or_else(|| net_err("attendu : interface NOM (voir `network interfaces`)"))?,
+            dns,
+        }),
+        Some("socks5") => {
+            let (host, port) = hp(mode.get(1))?;
+            Some(EgressConfig::Socks5 {
+                host,
+                port,
+                user: user.clone(),
+                dns,
+            })
+        }
+        Some("http") => {
+            let (host, port) = hp(mode.get(1))?;
+            Some(EgressConfig::Http {
+                host,
+                port,
+                user: user.clone(),
+                dns,
+            })
+        }
+        Some(o) => {
+            return Err(net_err(format!(
+                "mode « {o} » inconnu (default, interface NOM, socks5 HÔTE:PORT, http HÔTE:PORT)"
+            )))
+        }
+    };
+    let cfg = match new_cfg {
+        Some(c) => {
+            let password = if c.user().is_some() {
+                if password_stdin {
+                    let mut l = String::new();
+                    std::io::stdin()
+                        .read_line(&mut l)
+                        .map_err(|e| net_err(e.to_string()))?;
+                    Some(l.trim_end_matches(['\r', '\n']).to_string())
+                } else {
+                    std::env::var("FV_PROXY_PASSWORD")
+                        .ok()
+                        .filter(|p| !p.is_empty())
+                }
+            } else {
+                None
+            };
+            manager.nic_egress_set(vm, nic, c, password.as_deref())?
+        }
+        None => manager.nic_egress(vm, nic)?,
+    };
+    let live = manager
+        .network_stats(None, Some(vm))
+        .ok()
+        .and_then(|v| v.into_iter().find(|c| c.nic as usize == nic))
+        .and_then(|c| c.egress);
+    if json_out {
+        print_json(&json!({
+            "vm": vm, "nic": nic + 1, "config": cfg, "label": cfg.label(),
+            "password_in_keychain": manager.nic_egress_has_password(vm, nic).unwrap_or(false),
+            "live": live,
+        }));
+    } else {
+        println!(
+            "« {vm} » carte {} : sortie : {}",
+            nic + 1,
+            egress_text(&cfg)
+        );
+        if cfg.user().is_some() {
+            println!(
+                "  utilisateur {} ; mot de passe {} dans le Trousseau",
+                cfg.user().unwrap_or(""),
+                if manager.nic_egress_has_password(vm, nic).unwrap_or(false) {
+                    "présent"
+                } else {
+                    "ABSENT"
+                }
+            );
+        }
+        if let Some(s) = live {
+            print_egress_status(&s);
+        } else if !cfg.is_default() {
+            println!("  (VM arrêtée : l'état de la sortie s'affichera au démarrage)");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 static STOP_LIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1997,6 +2405,66 @@ fn run_network(
                 print_json(&nics_json(&[n]));
             } else {
                 println!("« {vm} » carte {} : câble rebranché.", nic + 1);
+            }
+        }
+        NetworkCommand::Shape {
+            vm,
+            nic,
+            profile,
+            latency,
+            jitter,
+            loss,
+            rate,
+            duplicate,
+            reorder,
+            inbound,
+            out,
+            profiles,
+        } => {
+            return run_shape(
+                manager,
+                &vm,
+                nic_index(nic),
+                ShapeArgs {
+                    profile,
+                    latency,
+                    jitter,
+                    loss,
+                    rate,
+                    duplicate,
+                    reorder,
+                    inbound,
+                    out,
+                    profiles,
+                },
+                json_out,
+            )
+        }
+        NetworkCommand::Egress {
+            vm,
+            nic,
+            mode,
+            user,
+            password_stdin,
+            dns,
+        } => {
+            return run_egress(
+                manager,
+                &vm,
+                nic_index(nic),
+                mode,
+                user,
+                password_stdin,
+                dns,
+                json_out,
+            )
+        }
+        NetworkCommand::Interfaces => {
+            let l = manager.network_interfaces();
+            if json_out {
+                print_json(&serde_json::to_value(&l).unwrap_or_default());
+            } else {
+                print_interfaces(&l);
             }
         }
         NetworkCommand::Stats { target, watch } => {
@@ -4979,6 +5447,8 @@ mod tests_numerotation_cartes {
             link_down: false,
             firewall_template: None,
             firewall_rules: 0,
+            shaping: Default::default(),
+            egress: Default::default(),
         }
     }
 

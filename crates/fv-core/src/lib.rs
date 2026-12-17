@@ -927,6 +927,8 @@ impl Manager {
         })?;
         for (net, mac) in &cards {
             self.release_leases(std::slice::from_ref(mac), Some(net));
+            // Mot de passe de proxy éventuel (étape 15d) : il ne survit pas à la carte.
+            let _ = fv_net::secret::delete(&fv_net::secret::proxy_account(mac));
         }
         info!(name, "VM supprimée");
         Ok(())

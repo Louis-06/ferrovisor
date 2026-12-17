@@ -105,7 +105,8 @@ import Testing
                 historyOut: [], historyIn: [], connections: 0, flows: [],
                 firewall: FirewallInfo(
                     template: nil, defaultIn: "allow", defaultOut: "allow", blockOther: false, rules: [],
-                    blockedTotal: 0, defaultInBlocked: 0, defaultOutBlocked: 0, otherBlocked: 0))
+                    blockedTotal: 0, defaultInBlocked: 0, defaultOutBlocked: 0, otherBlocked: 0),
+                shaping: nil, egress: nil)
         }
         #expect(NetworkLogic.dropsText(st(q: 0, l: 0, f: 0)) == "0")
         #expect(NetworkLogic.dropsText(st(q: 1, l: 2, f: 3)) == "6 (pare-feu 3, câble 2, file pleine 1)")

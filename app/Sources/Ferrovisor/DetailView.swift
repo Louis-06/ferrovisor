@@ -432,6 +432,18 @@ struct DetailView: View {
         )) { _ in
             FirewallSheet().environment(model)
         }
+        .sheet(item: Binding(
+            get: { model.networkUI.shapeTarget?.vm == vm.name ? model.networkUI.shapeTarget : nil },
+            set: { model.networkUI.shapeTarget = $0 }
+        )) { _ in
+            ShapeSheet().environment(model)
+        }
+        .sheet(item: Binding(
+            get: { model.networkUI.egressTarget?.vm == vm.name ? model.networkUI.egressTarget : nil },
+            set: { model.networkUI.egressTarget = $0 }
+        )) { _ in
+            ProxySheet().environment(model)
+        }
     }
 
     /// Section « Moteur » : conversion explicite QEMU ↔ natif, validation ou annulation.

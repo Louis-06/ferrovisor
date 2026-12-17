@@ -2120,12 +2120,16 @@ mod tests {
                 mac: "52:54:00:aa:00:01".into(),
                 link_down: false,
                 firewall: Default::default(),
+                shaping: Default::default(),
+                egress: Default::default(),
             },
             fv_config::NetAdapter {
                 network: "lab".into(),
                 mac: "52:54:00:aa:00:02".into(),
                 link_down: false,
                 firewall: Default::default(),
+                shaping: Default::default(),
+                egress: Default::default(),
             },
         ];
         let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"), None);

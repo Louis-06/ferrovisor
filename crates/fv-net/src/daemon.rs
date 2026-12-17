@@ -17,11 +17,15 @@ use crate::capfilter::Filter;
 use crate::capture::{CaptureHub, Dir as CapDir, Ev, Verdict};
 use crate::def::{NetworkDef, NetworkStore};
 use crate::dhcp::Lease;
+use crate::egress::Egress;
+use crate::egress::{EgressConfig, Secret};
 use crate::firewall::{Direction, Firewall, FirewallConfig};
 use crate::gateway::Gateway;
 use crate::nat::{host_resolver, GuestFwd};
 use crate::pkt::{mac_to_string, parse_mac, Mac};
 use crate::proto::*;
+use crate::shaping::ShapeConfig;
+use crate::shaping::{Fate, Lane, Shaper};
 use crate::switch::{Node, PortId, Switch};
 
 /// Délai sans carte avant l'arrêt du démon.
@@ -77,6 +81,10 @@ struct Card {
     out_bps: u64,
     in_bps: u64,
     history: std::collections::VecDeque<RatePoint>,
+    /// Lien dégradé (étape 15d) : `None` quand rien n'est réglé (coût nul).
+    shaper: Option<Box<Shaper>>,
+    /// Sortie imposée (étape 15d), partagée avec le NAT du réseau.
+    egress: Option<Arc<Egress>>,
 }
 
 /// Points de la courbe de débit conservés (une seconde chacun).
@@ -196,7 +204,7 @@ pub struct Netd {
 /// aussi les trames perdues ici (pare-feu, câble), marquées comme telles.
 fn deliver(st: &mut NetState, hub: &CaptureHub, net: &str, port: PortId, frame: &[u8]) {
     if let Some(c) = st.cards.get_mut(&port) {
-        let verdict = if !c.link_up {
+        let mut verdict = if !c.link_up {
             c.drops_link += 1;
             Verdict::Cable
         } else if c.fw.is_active() && !c.fw.check(Direction::In, frame) {
@@ -204,6 +212,17 @@ fn deliver(st: &mut NetState, hub: &CaptureHub, net: &str, port: PortId, frame: 
         } else {
             Verdict::Pass
         };
+        // Lien dégradé, sens entrant : retard (file) ou perte simulée.
+        let mut queued = false;
+        if verdict == Verdict::Pass {
+            if let Some(sh) = c.shaper.as_mut() {
+                match sh.submit(Lane::In, frame, Instant::now()) {
+                    Fate::Pass => {}
+                    Fate::Queued => queued = true,
+                    Fate::Lost => verdict = Verdict::Loss,
+                }
+            }
+        }
         if hub.is_active() {
             let ev = Ev {
                 network: net,
@@ -213,10 +232,61 @@ fn deliver(st: &mut NetState, hub: &CaptureHub, net: &str, port: PortId, frame: 
             };
             hub.record(&ev, verdict, frame);
         }
-        if verdict == Verdict::Pass {
+        if verdict == Verdict::Pass && !queued {
             c.send(frame);
         }
     }
+}
+
+/// Fait suivre une trame émise par le port `id` : commutateur, cartes destinataires, passerelle.
+fn route_from_port(
+    st: &mut NetState,
+    hub: &CaptureHub,
+    name: &str,
+    id: PortId,
+    frame: &[u8],
+    now: u64,
+) {
+    let dests = st.switch.forward(Node::Port(id), frame, now);
+    for d in dests {
+        match d {
+            Node::Port(q) => deliver(st, hub, name, q, frame),
+            Node::Gateway => st.gateway.handle_frame(frame, now),
+        }
+    }
+    deliver_gateway_out(st, hub, name, now);
+}
+
+/// Remet les trames retardées dont l'heure est venue (les deux sens de chaque carte) et retire
+/// les dégradeurs devenus inutiles. Renvoie la prochaine échéance.
+fn run_shapers(st: &mut NetState, hub: &CaptureHub, name: &str, now: u64) -> Option<Instant> {
+    let t = Instant::now();
+    let mut out_frames: Vec<(PortId, Vec<u8>)> = Vec::new();
+    for (id, c) in st.cards.iter_mut() {
+        let Some(sh) = c.shaper.as_mut() else {
+            continue;
+        };
+        while let Some(f) = sh.pop_due(Lane::Out, t) {
+            out_frames.push((*id, f));
+        }
+        let mut to_send = Vec::new();
+        while let Some(f) = sh.pop_due(Lane::In, t) {
+            to_send.push(f);
+        }
+        if sh.is_idle() {
+            c.shaper = None;
+        }
+        for f in to_send {
+            c.send(&f);
+        }
+    }
+    for (id, f) in out_frames {
+        route_from_port(st, hub, name, id, &f, now);
+    }
+    st.cards
+        .values()
+        .filter_map(|c| c.shaper.as_ref()?.next_due())
+        .min()
 }
 
 fn deliver_gateway_out(st: &mut NetState, hub: &CaptureHub, net: &str, now: u64) {
@@ -250,7 +320,7 @@ fn data_loop(
     let mut last_save = Instant::now();
     loop {
         // 1. Descripteurs à surveiller.
-        let (mut fds, ids, tags, base, waiting) = {
+        let (mut fds, ids, tags, base, waiting, wait_ms) = {
             let st = rt.state.lock().unwrap();
             let mut fds = vec![libc::pollfd {
                 fd: wake_r.as_raw_fd(),
@@ -269,7 +339,17 @@ fn data_loop(
             let base = fds.len();
             let tags = st.gateway.poll_fds(&mut fds);
             let waiting = st.cards.values().any(|c| !c.pending.is_empty());
-            (fds, ids, tags, base, waiting)
+            // Prochaine trame retardée : le `poll` ne dort pas au-delà.
+            let wait_ms = st
+                .cards
+                .values()
+                .filter_map(|c| c.shaper.as_ref()?.next_due())
+                .min()
+                .map_or(20, |d| {
+                    (d.saturating_duration_since(Instant::now()).as_micros() as i32 / 1000 + 1)
+                        .clamp(0, 20)
+                });
+            (fds, ids, tags, base, waiting, wait_ms)
         };
         // SAFETY: tableau valide ; les sockets restent ouverts tant que les cartes existent
         // (un retrait concurrent ferme le descripteur : poll renvoie alors POLLNVAL, sans danger).
@@ -279,7 +359,7 @@ fn data_loop(
             libc::poll(
                 fds.as_mut_ptr(),
                 fds.len() as libc::nfds_t,
-                if waiting { 0 } else { 20 },
+                if waiting { 0 } else { wait_ms },
             );
             if waiting {
                 std::thread::sleep(Duration::from_micros(40));
@@ -315,8 +395,8 @@ fn data_loop(
                 card.rx_frames += 1;
                 card.rx_bytes += n as u64;
                 let frame = &buf[..n];
-                // Câble débranché, puis pare-feu sortant de la carte.
-                let verdict = if !card.link_up {
+                // Câble débranché, puis pare-feu sortant de la carte, puis lien dégradé.
+                let mut verdict = if !card.link_up {
                     card.drops_link += 1;
                     Verdict::Cable
                 } else if card.fw.is_active() && !card.fw.check(Direction::Out, frame) {
@@ -324,6 +404,16 @@ fn data_loop(
                 } else {
                     Verdict::Pass
                 };
+                let mut queued = false;
+                if verdict == Verdict::Pass {
+                    if let Some(sh) = card.shaper.as_mut() {
+                        match sh.submit(Lane::Out, frame, Instant::now()) {
+                            Fate::Pass => {}
+                            Fate::Queued => queued = true,
+                            Fate::Lost => verdict = Verdict::Loss,
+                        }
+                    }
+                }
                 if hub.is_active() {
                     let ev = Ev {
                         network: &name,
@@ -333,21 +423,20 @@ fn data_loop(
                     };
                     hub.record(&ev, verdict, frame);
                 }
-                if verdict != Verdict::Pass {
+                if verdict != Verdict::Pass || queued {
                     continue;
                 }
-                let dests = st.switch.forward(Node::Port(*id), frame, now);
-                for d in dests {
-                    match d {
-                        Node::Port(q) => deliver(&mut st, &hub, &name, q, frame),
-                        Node::Gateway => st.gateway.handle_frame(frame, now),
-                    }
-                }
-                deliver_gateway_out(&mut st, &hub, &name, now);
+                route_from_port(&mut st, &hub, &name, *id, frame, now);
             }
         }
+        // 2b. Trames retardées échues (lien dégradé).
+        run_shapers(&mut st, &hub, &name, now);
         // 3. NAT (sockets de l'hôte), minuteries ; contre-pression selon les files des cartes.
-        let backlog: usize = st.cards.values().map(|c| c.pending.len()).sum();
+        let backlog: usize = st
+            .cards
+            .values()
+            .map(|c| c.pending.len() + c.shaper.as_ref().map_or(0, |s| s.backlog_in()))
+            .sum();
         st.gateway.set_backlog(backlog);
         st.gateway.handle_events(&fds[base..], tags);
         deliver_gateway_out(&mut st, &hub, &name, now);
@@ -553,7 +642,23 @@ impl Netd {
             return Err(format!("l'adresse MAC {} est déjà connectée", req.mac));
         }
         let fw = Firewall::new(req.firewall.clone()).map_err(|e| format!("pare-feu : {e}"))?;
+        req.shaping
+            .validate()
+            .map_err(|e| format!("lien dégradé : {e}"))?;
         let rt = self.runtime(&req.network)?;
+        let egress = if req.egress.is_default() {
+            None
+        } else {
+            if !rt.state.lock().unwrap().gateway.has_nat() {
+                return Err(
+                    "la sortie par interface ou proxy n'existe que sur les réseaux Partagés".into(),
+                );
+            }
+            Some(Egress::new(
+                req.egress.clone(),
+                req.egress_password.clone(),
+            )?)
+        };
         let _ = std::fs::remove_file(&req.daemon_path);
         let sock = UnixDatagram::bind(&req.daemon_path)
             .map_err(|e| format!("socket {} : {e}", req.daemon_path))?;
@@ -576,6 +681,7 @@ impl Netd {
             st.next_port += 1;
             st.switch.add_port(id, Some(mac));
             st.gateway.add_card(mac, &req.vm, fwd);
+            st.gateway.set_egress(mac, egress.clone())?;
             st.cards.insert(
                 id,
                 Card {
@@ -597,6 +703,9 @@ impl Netd {
                     out_bps: 0,
                     in_bps: 0,
                     history: std::collections::VecDeque::new(),
+                    shaper: (!req.shaping.is_none())
+                        .then(|| Box::new(Shaper::new(req.shaping.clone(), Instant::now()))),
+                    egress,
                 },
             );
             let fwds = st.def.forwards.clone();
@@ -662,7 +771,12 @@ impl Netd {
                         .unwrap()
                         .cards
                         .values()
-                        .map(|c| c.req.clone())
+                        .map(|c| {
+                            // Le mot de passe du proxy ne va jamais sur le disque.
+                            let mut r = c.req.clone();
+                            r.egress_password = None;
+                            r
+                        })
                         .collect::<Vec<_>>()
                 })
                 .collect()
@@ -793,6 +907,64 @@ impl Netd {
         Ok(())
     }
 
+    /// Change à chaud la qualité du lien d'une carte (les trames déjà en file gardent leur heure).
+    pub fn set_shaping(&self, vm: &str, nic: u32, cfg: ShapeConfig) -> Result<(), String> {
+        cfg.validate()?;
+        self.with_card(vm, nic, |c| {
+            match c.shaper.as_mut() {
+                Some(s) => s.set_config(cfg.clone()),
+                None if !cfg.is_none() => {
+                    c.shaper = Some(Box::new(Shaper::new(cfg.clone(), Instant::now())));
+                }
+                None => {}
+            }
+            c.req.shaping = cfg;
+            Ok(())
+        })?;
+        self.save_cards();
+        Ok(())
+    }
+
+    /// Change à chaud la sortie imposée d'une carte ; ses flux en cours sont coupés.
+    pub fn set_egress(
+        &self,
+        vm: &str,
+        nic: u32,
+        cfg: EgressConfig,
+        password: Option<Secret>,
+    ) -> Result<(), String> {
+        cfg.validate()?;
+        // La vérification du proxy peut durer quelques secondes : hors verrou.
+        let eg = if cfg.is_default() {
+            None
+        } else {
+            Some(Egress::new(cfg.clone(), password.clone())?)
+        };
+        let nets: Vec<Arc<NetRt>> = self.nets.lock().unwrap().values().cloned().collect();
+        for rt in nets {
+            let mut st = rt.state.lock().unwrap();
+            let Some((id, mac)) = st
+                .cards
+                .iter()
+                .find(|(_, c)| c.req.vm == vm && c.req.nic == nic)
+                .map(|(i, c)| (*i, c.mac))
+            else {
+                continue;
+            };
+            st.gateway.set_egress(mac, eg.clone())?;
+            if let Some(c) = st.cards.get_mut(&id) {
+                c.egress = eg;
+                c.req.egress = cfg;
+                c.req.egress_password = password;
+            }
+            drop(st);
+            rt.wake();
+            self.save_cards();
+            return Ok(());
+        }
+        Err(format!("aucune carte {nic} connectée pour la VM {vm}"))
+    }
+
     /// Libère les baux de ces cartes (réseaux actifs et fichier des baux).
     pub fn release_leases(&self, macs: &[String], network: Option<&str>) -> usize {
         let macs: Vec<Mac> = macs.iter().filter_map(|m| parse_mac(m)).collect();
@@ -905,6 +1077,8 @@ impl Netd {
                     connections: mine.len() as u32,
                     flows: top,
                     firewall: fw,
+                    shaping: c.shaper.as_ref().map(|s| s.stats()),
+                    egress: c.egress.as_ref().map(|e| e.status()),
                 });
             }
         }
@@ -995,6 +1169,17 @@ impl Netd {
             Request::Reload => self.reload().map(|_| serde_json::Value::Null),
             Request::SetFirewall { vm, nic, config } => self
                 .set_firewall(&vm, nic, config)
+                .map(|_| serde_json::Value::Null),
+            Request::SetShaping { vm, nic, config } => self
+                .set_shaping(&vm, nic, config)
+                .map(|_| serde_json::Value::Null),
+            Request::SetEgress {
+                vm,
+                nic,
+                config,
+                password,
+            } => self
+                .set_egress(&vm, nic, config, password)
                 .map(|_| serde_json::Value::Null),
             Request::SetLink { vm, nic, up } => {
                 self.set_link(&vm, nic, up).map(|_| serde_json::Value::Null)
@@ -1301,6 +1486,9 @@ mod tests {
             guestfwd: vec![],
             firewall: FirewallConfig::default(),
             link_up: true,
+            shaping: Default::default(),
+            egress: Default::default(),
+            egress_password: None,
         };
         d.attach(req).unwrap();
         client.connect(&dp).unwrap();

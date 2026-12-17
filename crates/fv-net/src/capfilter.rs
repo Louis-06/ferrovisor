@@ -13,7 +13,7 @@
 //!          | dns | dhcp | http | quic     (par numéros de port usuels)
 //!          | broadcast | multicast        (adresse Ethernet de destination)
 //!          | less <n> | greater <n>       (longueur de la trame ≤ n, ≥ n)
-//!          | blocked | cable              (trafic bloqué par le pare-feu / câble débranché)
+//!          | blocked | cable | lost      (bloqué par le pare-feu / câble débranché / perte simulée)
 //! ```
 //! Les mots-clés ne sont pas sensibles à la casse. Un filtre vide laisse tout passer.
 
@@ -79,6 +79,7 @@ enum Atom {
     Greater(usize),
     Blocked,
     Cable,
+    Lost,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -305,6 +306,7 @@ impl Parser {
             "multicast" => Ok(Atom::Multicast),
             "blocked" => Ok(Atom::Blocked),
             "cable" => Ok(Atom::Cable),
+            "lost" | "loss" => Ok(Atom::Lost),
             "less" | "greater" => {
                 let (n, c) = self.word("longueur attendue", &lw)?;
                 let v: usize = n.parse().map_err(|_| FilterError {
@@ -316,7 +318,7 @@ impl Parser {
             _ => Err(FilterError {
                 col: start,
                 msg: format!(
-                    "mot inconnu « {w} » (attendu : host, net, port, mac, tcp, udp, icmp, icmp6, arp, ip, ip6, dns, dhcp, http, quic, broadcast, multicast, less, greater, blocked, cable, src, dst)"
+                    "mot inconnu « {w} » (attendu : host, net, port, mac, tcp, udp, icmp, icmp6, arp, ip, ip6, dns, dhcp, http, quic, broadcast, multicast, less, greater, blocked, cable, lost, src, dst)"
                 ),
             }),
         }
@@ -486,8 +488,9 @@ fn atom(a: &Atom, frame: &[u8], k: Option<&FlowKey>, v: Verdict) -> bool {
     match a {
         Atom::Less(n) => return frame.len() <= *n,
         Atom::Greater(n) => return frame.len() >= *n,
-        Atom::Blocked => return v != Verdict::Pass,
+        Atom::Blocked => return matches!(v, Verdict::Firewall | Verdict::Cable),
         Atom::Cable => return v == Verdict::Cable,
+        Atom::Lost => return v == Verdict::Loss,
         _ => {}
     }
     let Some(k) = k else { return false };
@@ -548,7 +551,9 @@ fn atom(a: &Atom, frame: &[u8], k: Option<&FlowKey>, v: Verdict) -> bool {
         Atom::Quic => ports_match(k, Side::Any, 443, 443, &[17]),
         Atom::Broadcast => k.eth_dst == [0xff; 6],
         Atom::Multicast => k.eth_dst[0] & 1 != 0 && k.eth_dst != [0xff; 6],
-        Atom::Less(_) | Atom::Greater(_) | Atom::Blocked | Atom::Cable => unreachable!(),
+        Atom::Less(_) | Atom::Greater(_) | Atom::Blocked | Atom::Cable | Atom::Lost => {
+            unreachable!()
+        }
     }
 }
 

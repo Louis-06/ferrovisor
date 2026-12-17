@@ -13,13 +13,14 @@ public enum CaptureLogic {
 
     /// Famille de couleur d'une ligne ; la vue en tire une teinte discrète.
     public enum Tone: Equatable, Sendable {
-        case plain, dns, web, secure, local, icmp, windows, blocked, cable
+        case plain, dns, web, secure, local, icmp, windows, blocked, cable, lost
     }
 
     public static func tone(_ row: CaptureRow) -> Tone {
         switch row.verdict {
         case "firewall": return .blocked
         case "cable": return .cable
+        case "loss": return .lost
         default: break
         }
         switch row.proto {
@@ -56,6 +57,7 @@ public enum CaptureLogic {
         switch row.verdict {
         case "firewall": return "bloqué"
         case "cable": return "câble débranché"
+        case "loss": return "perte simulée"
         default: return nil
         }
     }
@@ -64,6 +66,7 @@ public enum CaptureLogic {
         switch row.verdict {
         case "firewall": return "Ce paquet a été bloqué par le pare-feu de la carte : il n'a pas atteint sa destination."
         case "cable": return "Ce paquet a été perdu parce que le câble virtuel de la carte est débranché."
+        case "loss": return "Ce paquet a été perdu volontairement par le lien dégradé de la carte (perte simulée, réglage « Qualité du lien »)."
         default: return nil
         }
     }

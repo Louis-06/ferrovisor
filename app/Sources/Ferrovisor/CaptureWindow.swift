@@ -146,6 +146,7 @@ private func toneColor(_ tone: CaptureLogic.Tone) -> Color {
     case .windows: return Color.teal.opacity(0.10)
     case .blocked: return Color.red.opacity(0.20)
     case .cable: return Color.orange.opacity(0.22)
+    case .lost: return Color.purple.opacity(0.22)
     }
 }
 
@@ -202,7 +203,7 @@ private struct PacketRowView: View {
             HStack(spacing: 4) {
                 if let v = CaptureLogic.verdictText(row) {
                     Text(v.uppercased()).font(.system(size: 9, weight: .bold)).padding(.horizontal, 4)
-                        .background(row.verdict == "firewall" ? Color.red : Color.orange, in: Capsule())
+                        .background(row.verdict == "firewall" ? Color.red : (row.verdict == "loss" ? Color.purple : Color.orange), in: Capsule())
                         .foregroundStyle(.white)
                 }
                 Text(row.info).lineLimit(1)

@@ -22,6 +22,8 @@ pub struct NicLaunch {
     /// Câble débranché au démarrage (coupure réseau persistante).
     pub link_down: bool,
     pub firewall: fv_net::firewall::FirewallConfig,
+    pub shaping: fv_net::shaping::ShapeConfig,
+    pub egress: fv_net::egress::EgressConfig,
 }
 
 /// Dossier de données qui contient ce bundle (`<données>/VMs/<nom>.fvm`).
@@ -51,9 +53,21 @@ pub fn nics(config: &VmConfig, bundle: &VmBundle) -> Vec<NicLaunch> {
                 client_path: c,
                 link_down: a.link_down,
                 firewall: a.firewall.clone(),
+                shaping: a.shaping.clone(),
+                egress: a.egress.clone(),
             }
         })
         .collect()
+}
+
+/// Mot de passe du proxy de la carte, lu dans le Trousseau (jamais dans la configuration). Absent
+/// ou illisible : `None` ; le démon coupe alors la sortie (coupure de sécurité) avec la raison.
+fn egress_password(n: &NicLaunch) -> Option<fv_net::egress::Secret> {
+    n.egress.user()?;
+    fv_net::secret::get(&fv_net::secret::proxy_account(&n.mac))
+        .ok()
+        .flatten()
+        .map(fv_net::egress::Secret)
 }
 
 /// Connecte les cartes au démon (lancé au besoin) ; `pidfile` : pid du moteur (le démon libère la
@@ -93,6 +107,9 @@ pub fn attach_all(
             guestfwd,
             firewall: n.firewall.clone(),
             link_up: !n.link_down,
+            shaping: n.shaping.clone(),
+            egress_password: egress_password(&n),
+            egress: n.egress.clone(),
         };
         fv_net::client::attach(&home, req)
             .map_err(|e| BackendError::Share(format!("réseau « {} » : {e}", n.network)))?;

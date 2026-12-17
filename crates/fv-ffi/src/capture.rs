@@ -98,6 +98,7 @@ fn verdict_key(v: CaptureVerdict) -> &'static str {
         CaptureVerdict::Pass => "pass",
         CaptureVerdict::Firewall => "firewall",
         CaptureVerdict::Cable => "cable",
+        CaptureVerdict::Loss => "loss",
     }
 }
 
