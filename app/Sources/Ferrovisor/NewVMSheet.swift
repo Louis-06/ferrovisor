@@ -36,24 +36,30 @@ struct NewVMSheet: View {
                     Picker("Source", selection: $draft.linuxSource) {
                         ForEach(LinuxCreation.Source.allCases, id: \.self) { Text($0.title).tag($0) }
                     }
-                    Picker("Distribution", selection: $draft.linuxDistro) {
-                        ForEach(LinuxCreation.distros, id: \.id) { Text($0.name).tag($0.id) }
+                    if draft.linuxSource == .catalog {
+                        catalogSection(draft)
+                    } else {
+                        Picker("Distribution", selection: $draft.linuxDistro) {
+                            ForEach(LinuxCreation.distros, id: \.id) { Text($0.name).tag($0.id) }
+                        }
                     }
                 }
 
-                LabeledContent(
-                    draft.isLinux && draft.linuxSource == .cloudImage ? "Image disque" : "Image ISO"
-                ) {
-                    HStack {
-                        Text(draft.isoURL?.lastPathComponent ?? "Aucune")
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Button("Choisir…") { draft.importing = true }
+                if !(draft.isLinux && draft.linuxSource == .catalog) {
+                    LabeledContent(
+                        draft.isLinux && draft.linuxSource == .cloudImage ? "Image disque" : "Image ISO"
+                    ) {
+                        HStack {
+                            Text(draft.isoURL?.lastPathComponent ?? "Aucune")
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Button("Choisir…") { draft.importing = true }
+                        }
                     }
                 }
 
-                if draft.isLinux && draft.linuxSource == .cloudImage {
+                if draft.isLinux && draft.linuxSource != .iso {
                     TextField("Compte", text: $draft.linuxUser)
                     SecureField("Mot de passe", text: $draft.linuxPassword)
                     Text(
@@ -92,7 +98,7 @@ struct NewVMSheet: View {
                 }
 
                 Picker("Disque", selection: $draft.diskGiB) {
-                    ForEach([64, 128, 256], id: \.self) { Text("\($0) Gio").tag($0) }
+                    ForEach(diskChoices(draft), id: \.self) { Text("\($0) Gio").tag($0) }
                 }
                 .pickerStyle(.segmented)
 
@@ -108,16 +114,24 @@ struct NewVMSheet: View {
 
             if let error = draft.error {
                 Text(error).foregroundStyle(.red).textSelection(.enabled)
-            } else if draft.isLinux, let hint = linuxProblem(draft), draft.isoURL != nil {
+            } else if draft.isLinux, let hint = linuxProblem(draft),
+                draft.linuxSource == .catalog || draft.isoURL != nil
+            {
                 Text(hint).font(.caption).foregroundStyle(.secondary)
             }
 
             HStack {
-                if draft.creating { ProgressView().controlSize(.small) }
+                if draft.creating, draft.download == nil { ProgressView().controlSize(.small) }
                 Spacer()
-                Button("Annuler", role: .cancel) { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Button("Créer") { create() }
+                if draft.downloadToken != nil {
+                    Button("Annuler le téléchargement") { draft.downloadToken?.cancel() }
+                }
+                Button("Annuler", role: .cancel) {
+                    draft.downloadToken?.cancel()
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+                Button(createTitle(draft)) { create() }
                     .keyboardShortcut(.defaultAction)
                     .buttonStyle(.borderedProminent)
                     .disabled(
@@ -127,6 +141,11 @@ struct NewVMSheet: View {
         }
         .padding(20)
         .frame(width: 480)
+        .task { await model.loadImageCatalog() }
+        .onChange(of: draft.catalogId) { _, _ in
+            draft.diskGiB = ImageCatalogLogic.clampedDisk(
+                draft.diskGiB, for: ImageCatalogLogic.image(id: draft.catalogId, in: draft.catalog))
+        }
         .fileImporter(isPresented: $draft.importing, allowedContentTypes: isoTypes) { result in
             if case .success(let url) = result {
                 draft.isoURL = url
@@ -137,10 +156,61 @@ struct NewVMSheet: View {
         }
     }
 
+    private func selectedImage(_ draft: NewVMDraft) -> CatalogImage? {
+        ImageCatalogLogic.image(id: draft.catalogId, in: draft.catalog)
+    }
+
+    private func diskChoices(_ draft: NewVMDraft) -> [Int] {
+        ImageCatalogLogic.diskChoices(
+            for: draft.isLinux && draft.linuxSource == .catalog ? selectedImage(draft) : nil)
+    }
+
+    private func createTitle(_ draft: NewVMDraft) -> String {
+        if draft.isLinux, draft.linuxSource == .catalog, let image = selectedImage(draft),
+            ImageCatalogLogic.needsDownload(image)
+        {
+            return "Télécharger et créer"
+        }
+        return "Créer"
+    }
+
+    @ViewBuilder
+    private func catalogSection(_ draft: NewVMDraft) -> some View {
+        @Bindable var draft = draft
+        Picker("Image", selection: $draft.catalogId) {
+            ForEach(draft.catalog, id: \.id) { image in
+                Label(image.name, systemImage: ImageCatalogLogic.symbol(forDistro: image.distro))
+                    .tag(Optional(image.id))
+            }
+        }
+        .disabled(draft.creating)
+        if let image = selectedImage(draft) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(ImageCatalogLogic.statusLine(image)).font(.caption)
+                ForEach(ImageCatalogLogic.notes(for: image), id: \.self) { note in
+                    Text(note).font(.caption).foregroundStyle(.secondary)
+                }
+                if image.state != .absent, !draft.creating {
+                    Button("Retirer du cache", role: .destructive) {
+                        Task { await model.removeCachedImage(image.id) }
+                    }
+                    .controlSize(.small)
+                }
+            }
+        }
+        if let d = draft.download {
+            VStack(alignment: .leading, spacing: 4) {
+                if let f = d.fraction { ProgressView(value: f) } else { ProgressView() }
+                Text(d.line).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
     private func linuxProblem(_ draft: NewVMDraft) -> String? {
         LinuxCreation.problem(
             source: draft.linuxSource, filePath: draft.isoURL?.path, username: draft.linuxUser,
-            password: draft.linuxPassword)
+            password: draft.linuxPassword,
+            catalogImage: draft.linuxSource == .catalog ? selectedImage(draft) : nil)
     }
 
     private func makeRequest(_ draft: NewVMDraft) -> CreateVmRequest {
@@ -150,7 +220,8 @@ struct NewVMSheet: View {
                 filePath: draft.isoURL?.path, username: draft.linuxUser,
                 password: draft.linuxPassword, cpus: UInt32(draft.cpus),
                 memoryMib: UInt64(draft.memoryGiB) * 1024, diskGib: UInt64(draft.diskGiB),
-                engine: draft.engine)
+                engine: draft.engine,
+                catalogImage: draft.linuxSource == .catalog ? selectedImage(draft) : nil)
         {
             return linux
         }
@@ -166,7 +237,9 @@ struct NewVMSheet: View {
             engine: draft.engine,
             unattended: !draft.isLinux && draft.isoURL != nil && draft.unattended,
             linux: draft.isLinux
-                ? LinuxCreateRequest(distro: draft.linuxDistro, imagePath: nil, username: nil, password: nil)
+                ? LinuxCreateRequest(
+                    distro: draft.linuxDistro, imagePath: nil, catalogId: nil, username: nil,
+                    password: nil)
                 : nil
         )
     }
@@ -178,10 +251,20 @@ struct NewVMSheet: View {
         let request = makeRequest(draft)
         Task {
             do {
+                // Image du catalogue : téléchargée et vérifiée d'abord (annulable, reprenable).
+                if draft.isLinux, draft.linuxSource == .catalog, let image = selectedImage(draft),
+                    ImageCatalogLogic.needsDownload(image)
+                {
+                    try await model.downloadImage(image.id)
+                }
                 try await model.create(request)
                 dismiss()
+            } catch FvError.Cancelled {
+                draft.error = "Téléchargement annulé : il reprendra où il s'est arrêté."
+                await model.loadImageCatalog()
             } catch {
                 draft.error = message(for: error)
+                await model.loadImageCatalog()
             }
             draft.creating = false
         }

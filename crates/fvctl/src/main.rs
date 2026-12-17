@@ -9,6 +9,8 @@ use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use fv_core::{CoreError, CreateRequest, DisplayFrontend, Manager, StartOptions, VmInfo};
 use serde_json::json;
 
+mod images;
+
 #[derive(Parser)]
 #[command(
     name = "fvctl",
@@ -169,6 +171,14 @@ enum Command {
         /// démarrage (média `cidata` généré par Ferrovisor)
         #[arg(long, conflicts_with = "iso")]
         image: Option<PathBuf>,
+        /// Linux : image cloud officielle du catalogue pour --distro (ubuntu, debian, fedora, kali) :
+        /// téléchargée si elle n'est pas dans le cache (`fvctl images list`), somme vérifiée, puis
+        /// comme --image. Exige --user et un mot de passe.
+        #[arg(long, conflicts_with_all = ["iso", "image"])]
+        cloud: bool,
+        /// Linux (--cloud) : version du catalogue (défaut : la plus récente de la distribution)
+        #[arg(long = "version", requires = "cloud")]
+        distro_version: Option<String>,
         /// Linux : distribution (ubuntu, debian, fedora, kali, alpine, other)
         #[arg(long, default_value = "other")]
         distro: String,
@@ -182,6 +192,12 @@ enum Command {
         /// Linux (image cloud) : lit le mot de passe dans un fichier (première ligne)
         #[arg(long, conflicts_with = "password_stdin")]
         password_file: Option<PathBuf>,
+    },
+    /// Images cloud Linux du catalogue : liste, téléchargement vérifié, suppression du cache
+    #[command(alias = "image")]
+    Images {
+        #[command(subcommand)]
+        command: ImagesCommand,
     },
     /// Affiche la fin du journal de la console série d'une VM (logs/serial.log), pour les tests
     /// et le diagnostic d'un invité sans écran utilisable (Linux)
@@ -577,6 +593,28 @@ enum NetworkCommand {
         /// Rafraîchit chaque seconde (Ctrl-C pour quitter)
         #[arg(long)]
         watch: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ImagesCommand {
+    /// Liste le catalogue (Ubuntu, Debian, Fedora, Kali) avec l'état du cache (`<données>/images`)
+    List,
+    /// Télécharge une image (reprend un téléchargement interrompu ; Ctrl-C l'interrompt) et en
+    /// vérifie la somme épinglée : une image dont la somme diffère est refusée
+    Pull {
+        /// Identifiant du catalogue (`ubuntu-26.04`) ou distribution (`kali`)
+        image: String,
+    },
+    /// Relit une image du cache et vérifie sa somme
+    Verify {
+        /// Identifiant du catalogue (`ubuntu-26.04`) ou distribution (`kali`)
+        image: String,
+    },
+    /// Retire une image (et son téléchargement partiel) du cache
+    Remove {
+        /// Identifiant du catalogue (`ubuntu-26.04`) ou distribution (`kali`)
+        image: String,
     },
 }
 
@@ -5639,6 +5677,8 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             unattended,
             os,
             image,
+            cloud,
+            distro_version,
             distro,
             user,
             password_stdin,
@@ -5647,6 +5687,7 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             let linux = match os.as_str() {
                 "windows" | "win" => {
                     if image.is_some()
+                        || cloud
                         || user.is_some()
                         || password_stdin
                         || password_file.is_some()
@@ -5682,8 +5723,21 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                     } else {
                         None
                     };
+                    let catalog = if cloud {
+                        Some(images::prepare_cloud(
+                            &manager,
+                            distro,
+                            distro_version.as_deref(),
+                            user.as_deref(),
+                            password.as_deref(),
+                            json_out,
+                        )?)
+                    } else {
+                        None
+                    };
                     Some(fv_core::LinuxCreate {
                         distro,
+                        catalog,
                         image,
                         username: user,
                         password: password.map(fv_core::Secret::new),
@@ -5864,6 +5918,7 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 );
             }
         }
+        Command::Images { command } => return images::run(&manager, command, json_out),
         Command::Serial { name, lines, plain } => {
             let info = manager.get(&name)?;
             let raw = std::fs::read(info.path.join("logs/serial.log")).unwrap_or_default();

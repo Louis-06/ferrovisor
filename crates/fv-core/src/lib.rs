@@ -134,6 +134,9 @@ pub enum CoreError {
         #[source]
         source: std::io::Error,
     },
+    /// Catalogue d'images cloud : téléchargement, somme, extraction.
+    #[error(transparent)]
+    Image(#[from] fv_catalog::CatalogError),
     #[error(transparent)]
     Config(#[from] ConfigError),
     #[error(transparent)]
@@ -166,7 +169,11 @@ pub struct LinuxCreate {
     /// Image disque cloud (qcow2 ou brut) : convertie en disque brut dans le bundle, configurée
     /// au premier démarrage par un média cloud-init `cidata`. Sans image : installation par ISO.
     pub image: Option<PathBuf>,
-    /// Compte créé par cloud-init (obligatoire avec `image`).
+    /// Image du catalogue (`ubuntu-26.04`, voir `fv_catalog`), déjà dans le cache (`fetch_image`) :
+    /// sa somme est vérifiée avant usage ; la distribution, le groupe administrateur et la
+    /// taille minimale du disque viennent du catalogue. Exclusif avec `image`.
+    pub catalog: Option<String>,
+    /// Compte créé par cloud-init (obligatoire avec `image` ou `catalog`).
     pub username: Option<String>,
     /// Mot de passe du compte (obligatoire avec `image`) : seul son hachage est écrit, dans le
     /// média `cidata` du bundle ; jamais dans `config.json`.
@@ -355,6 +362,8 @@ fn create_sparse_raw_disk(path: &Path, gib: u64) -> Result<(), CoreError> {
 struct CloudSetup {
     image: PathBuf,
     cidata: Vec<u8>,
+    /// Image dans une archive `tar.xz` (Kali) : nom du membre à extraire.
+    archive_member: Option<&'static str>,
 }
 
 fn image_err(e: fv_image::ImageError) -> CoreError {
@@ -370,6 +379,7 @@ fn prepare_cloud_image(
     password: Option<&Secret>,
     distro: fv_config::LinuxDistro,
     config: &VmConfig,
+    entry: Option<&fv_catalog::Entry>,
 ) -> Result<CloudSetup, CoreError> {
     let abs = fs::canonicalize(image).map_err(|e| CoreError::InvalidIso {
         path: image.to_path_buf(),
@@ -390,9 +400,22 @@ fn prepare_cloud_image(
     fv_image::cloudinit::validate_username(username).map_err(image_err)?;
     fv_image::cloudinit::validate_password(password.expose()).map_err(image_err)?;
     let hash = fv_image::crypt::hash_password(password.expose());
-    let groups: &[&str] = match distro {
-        fv_config::LinuxDistro::Fedora => &["wheel"],
-        _ => &["sudo", "adm"],
+    if let Some(e) = entry {
+        if username == e.default_user {
+            return Err(CoreError::InvalidIso {
+                path: image.to_path_buf(),
+                reason: format!(
+                    "le compte « {username} » est celui que l'image {} crée elle-même : choisissez \
+                     un autre nom",
+                    e.name
+                ),
+            });
+        }
+    }
+    let groups: &[&str] = match (entry, distro) {
+        (Some(e), _) => e.admin_groups,
+        (None, fv_config::LinuxDistro::Fedora) => &["wheel"],
+        (None, _) => &["sudo", "adm"],
     };
     let hostname = fv_image::cloudinit::sanitize_hostname(&config.name);
     let instance = fv_image::cloudinit::new_instance_id();
@@ -404,13 +427,39 @@ fn prepare_cloud_image(
         groups,
     })
     .map_err(image_err)?;
-    Ok(CloudSetup { image: abs, cidata })
+    let archive_member = match entry.map(|e| e.format) {
+        Some(fv_catalog::Format::TarXzRaw { member }) => Some(member),
+        _ => None,
+    };
+    Ok(CloudSetup {
+        image: abs,
+        cidata,
+        archive_member,
+    })
 }
 
 fn install_cloud_disk(bundle: &VmBundle, c: &CloudSetup, disk_gib: u64) -> Result<(), CoreError> {
     let want = disk_gib * 1024 * 1024 * 1024;
     let dst = bundle.raw_disk_path();
-    if fv_image::qcow2::is_qcow2(&c.image) {
+    if let Some(member) = c.archive_member {
+        // Archive tar.xz (Kali) : image brute extraite en Rust, restée creuse.
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        fv_catalog::tarxz::extract_member(&c.image, member, &dst, &cancel, &mut |_, _| {})?;
+        let f = fs::OpenOptions::new()
+            .write(true)
+            .open(&dst)
+            .map_err(|e| CoreError::Io {
+                context: "ouverture du disque".into(),
+                source: e,
+            })?;
+        let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+        if len < want {
+            f.set_len(want).map_err(|e| CoreError::Io {
+                context: "agrandissement du disque".into(),
+                source: e,
+            })?;
+        }
+    } else if fv_image::qcow2::is_qcow2(&c.image) {
         fv_image::qcow2::convert_to_raw(&c.image, &dst, want).map_err(image_err)?;
     } else {
         // Image brute : copie (clone APFS quand c'est possible), puis agrandissement.
@@ -451,6 +500,8 @@ pub struct Manager {
     host: HostInfo,
     sb: SbEnv,
     convert_env: ConvertEnv,
+    /// Cache des images cloud du catalogue (`<données>/images`).
+    images: fv_catalog::Cache,
 }
 
 impl Manager {
@@ -467,7 +518,104 @@ impl Manager {
             host: HostInfo::detect(),
             sb: SbEnv::default(),
             convert_env: ConvertEnv::default(),
+            images: fv_catalog::Cache::default_location(),
         }
+    }
+
+    /// Remplace le cache des images cloud (tests).
+    pub fn with_image_cache(mut self, cache: fv_catalog::Cache) -> Self {
+        self.images = cache;
+        self
+    }
+
+    /// Cache des images cloud du catalogue.
+    pub fn image_cache(&self) -> &fv_catalog::Cache {
+        &self.images
+    }
+
+    /// Le catalogue avec l'état de chaque image dans le cache.
+    pub fn images(&self) -> Vec<(&'static fv_catalog::Entry, fv_catalog::CacheState)> {
+        fv_catalog::entries()
+            .iter()
+            .map(|e| (e, self.images.state(e)))
+            .collect()
+    }
+
+    fn catalog_entry(id: &str) -> Result<&'static fv_catalog::Entry, CoreError> {
+        fv_catalog::find(id).ok_or_else(|| fv_catalog::CatalogError::Unknown(id.into()).into())
+    }
+
+    /// Télécharge (ou reprend) l'image `id` dans le cache, vérifiée. Long : hors du fil principal.
+    pub fn fetch_image(
+        &self,
+        id: &str,
+        opts: &fv_catalog::FetchOptions<'_>,
+    ) -> Result<PathBuf, CoreError> {
+        Ok(fv_catalog::fetch(
+            Self::catalog_entry(id)?,
+            &self.images,
+            opts,
+        )?)
+    }
+
+    /// Relit l'image du cache et compare sa somme à celle du catalogue.
+    pub fn verify_image(
+        &self,
+        id: &str,
+        cancel: &std::sync::atomic::AtomicBool,
+        progress: &dyn Fn(&fv_catalog::Progress),
+    ) -> Result<(), CoreError> {
+        Ok(self
+            .images
+            .verify(Self::catalog_entry(id)?, cancel, progress)?)
+    }
+
+    /// Retire l'image du cache ; renvoie la place libérée.
+    pub fn remove_image(&self, id: &str) -> Result<u64, CoreError> {
+        Ok(self.images.remove(Self::catalog_entry(id)?)?)
+    }
+
+    /// Image du catalogue demandée par `req.linux.catalog` : présente dans le cache, somme
+    /// vérifiée ; renseigne `image` et la distribution.
+    fn resolve_catalog_image(
+        &self,
+        req: &mut CreateRequest,
+    ) -> Result<Option<&'static fv_catalog::Entry>, CoreError> {
+        let Some(l) = req.linux.as_mut() else {
+            return Ok(None);
+        };
+        let Some(id) = l.catalog.clone() else {
+            return Ok(None);
+        };
+        let bad = |reason: String| CoreError::InvalidIso {
+            path: PathBuf::new(),
+            reason,
+        };
+        if l.image.is_some() || req.iso.is_some() {
+            return Err(bad("une image du catalogue exclut --image et --iso".into()));
+        }
+        let e = Self::catalog_entry(&id)?;
+        match self.images.state(e) {
+            fv_catalog::CacheState::Present { .. } => {}
+            fv_catalog::CacheState::Absent | fv_catalog::CacheState::Partial { .. } => {
+                return Err(bad(format!(
+                    "l'image {} n'est pas dans le cache : téléchargez-la d'abord (fvctl images pull {})",
+                    e.name, e.id
+                )));
+            }
+            fv_catalog::CacheState::WrongSize { bytes } => {
+                return Err(bad(format!(
+                    "l'image {} du cache a une taille inattendue ({bytes} octets) : supprimez-la \
+                     (fvctl images remove {})",
+                    e.name, e.id
+                )));
+            }
+        }
+        self.images
+            .verify(e, &std::sync::atomic::AtomicBool::new(false), &|_| {})?;
+        l.image = Some(self.images.path_of(e));
+        l.distro = e.distro;
+        Ok(Some(e))
     }
 
     /// Remplace l'environnement Secure Boot (clés, firmware, certificats Microsoft) : tests.
@@ -546,7 +694,9 @@ impl Manager {
     }
 
     /// Crée une VM (bundle, configuration, disque, variables UEFI).
-    pub fn create(&self, req: CreateRequest) -> Result<VmInfo, CoreError> {
+    pub fn create(&self, mut req: CreateRequest) -> Result<VmInfo, CoreError> {
+        // Image du catalogue : retrouvée dans le cache et vérifiée avant tout effet de bord.
+        let catalog_entry = self.resolve_catalog_image(&mut req)?;
         // Moteur choisi avant tout effet de bord (refus d'une combinaison impossible).
         let plan = plan_backend(&req)?;
         if plan.kind == fv_config::BackendKind::Qemu
@@ -626,6 +776,17 @@ impl Manager {
             config.unattended = true;
         }
         config.validate_with(&self.host)?;
+        if let Some(e) = catalog_entry {
+            if config.disk_gib < e.min_disk_gib {
+                return Err(CoreError::InvalidIso {
+                    path: PathBuf::new(),
+                    reason: format!(
+                        "l'image {} exige un disque d'au moins {} Gio (demandé : {} Gio)",
+                        e.name, e.min_disk_gib, config.disk_gib
+                    ),
+                });
+            }
+        }
         // Image cloud : compte et mot de passe vérifiés avant tout effet de bord ; le hachage est
         // calculé ici (le mot de passe ne va pas plus loin).
         let cloud = match &req.linux {
@@ -634,12 +795,14 @@ impl Manager {
                 username,
                 password,
                 distro,
+                ..
             }) => Some(prepare_cloud_image(
                 image,
                 username.as_deref(),
                 password.as_ref(),
                 *distro,
                 &config,
+                catalog_entry,
             )?),
             _ => None,
         };
@@ -663,7 +826,7 @@ impl Manager {
                 if matches!(
                     l.distro,
                     fv_config::LinuxDistro::Alpine | fv_config::LinuxDistro::Other
-                ) =>
+                ) || catalog_entry.is_some_and(|e| !e.secure_boot) =>
             {
                 SecureBootChoice::Off
             }

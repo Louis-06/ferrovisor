@@ -537,8 +537,13 @@ final class NewVMDraft {
     var unattended = true
     /// Système invité : Windows (défaut) ou Linux (étape 16a).
     var isLinux = false
-    var linuxSource: LinuxCreation.Source = .cloudImage
+    var linuxSource: LinuxCreation.Source = .catalog
     var linuxDistro = "ubuntu"
+    /// Catalogue d'images cloud (étape 16b) : liste lue au Rust, image choisie, téléchargement.
+    var catalog: [CatalogImage] = []
+    var catalogId: String? = "ubuntu-26.04"
+    var download: DownloadProgress?
+    var downloadToken: CancelToken?
     var linuxUser = LinuxCreation.suggestedUsername(from: NSUserName())
     var linuxPassword = ""
     var importing = false
@@ -548,8 +553,11 @@ final class NewVMDraft {
     func reset(limits: HostLimits) {
         name = "Windows 11"
         isLinux = false
-        linuxSource = .cloudImage
+        linuxSource = .catalog
         linuxDistro = "ubuntu"
+        catalogId = "ubuntu-26.04"
+        download = nil
+        downloadToken = nil
         linuxUser = LinuxCreation.suggestedUsername(from: NSUserName())
         linuxPassword = ""
         isoURL = nil

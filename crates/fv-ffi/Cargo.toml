@@ -15,6 +15,7 @@ fv-backend.workspace = true
 fv-usb-proto.workspace = true
 fv-config.workspace = true
 fv-core.workspace = true
+fv-catalog.workspace = true
 fv-display.workspace = true
 thiserror.workspace = true
 uniffi.workspace = true

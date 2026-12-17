@@ -1167,9 +1167,21 @@ mod tests {
         let st = f.status(std::slice::from_ref(&spec), &mut res, &|_| true);
         assert!(!st[0].active && st[0].message.contains("déjà utilisé"));
         drop(l);
-        // Libéré : la synchronisation suivante réussit.
-        f.sync(std::slice::from_ref(&spec), &|_| true);
-        assert!(f.status(std::slice::from_ref(&spec), &mut res, &|_| true)[0].active);
+        // Libéré : la synchronisation suivante réussit. Un autre processus de test lancé en
+        // parallèle peut reprendre ce port éphémère entre-temps : seul ce cas est toléré.
+        let mut ok = false;
+        for _ in 0..20 {
+            f.sync(std::slice::from_ref(&spec), &|_| true);
+            if f.status(std::slice::from_ref(&spec), &mut res, &|_| true)[0].active {
+                ok = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(
+            ok || test_bind(&spec).is_err(),
+            "port libre mais redirection inactive"
+        );
     }
 
     #[test]

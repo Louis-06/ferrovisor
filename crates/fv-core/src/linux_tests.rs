@@ -20,6 +20,7 @@ fn cloud(distro: LinuxDistro, image: &std::path::Path) -> LinuxCreate {
     LinuxCreate {
         distro,
         image: Some(image.to_path_buf()),
+        catalog: None,
         username: Some("louis".into()),
         password: Some(Secret::new("Tr3s-Secret!")),
     }
@@ -159,4 +160,127 @@ fn image_cloud_refus_sans_effet_de_bord() {
     r.iso = Some(img.clone());
     r.unattended = true;
     assert!(m.create(r).is_err());
+}
+
+// --- Étape 16b : images du catalogue ---------------------------------------------------------
+
+fn catalog_req(name: &str, id: &str, user: &str) -> CreateRequest {
+    linux_req(
+        name,
+        LinuxCreate {
+            catalog: Some(id.into()),
+            username: Some(user.into()),
+            password: Some(Secret::new("Tr3s-Secret!")),
+            ..Default::default()
+        },
+    )
+}
+
+#[test]
+fn catalogue_image_absente_ou_inutilisable_refusee_sans_effet_de_bord() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = d.path().join("images");
+    fs::create_dir_all(&cache).unwrap();
+    let (m, _) = manager(d.path());
+    let m = m.with_image_cache(fv_catalog::Cache::new(&cache));
+    // Identifiant inconnu.
+    let e = m.create(catalog_req("a", "nope", "louis")).unwrap_err();
+    assert!(
+        matches!(e, CoreError::Image(fv_catalog::CatalogError::Unknown(_))),
+        "{e}"
+    );
+    // Absente : message qui indique la commande de téléchargement.
+    let e = m
+        .create(catalog_req("b", "debian-13", "louis"))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("fvctl images pull debian-13"), "{e}");
+    // Téléchargement partiel : même refus.
+    let entry = fv_catalog::find("debian-13").unwrap();
+    fs::write(m.image_cache().part_path_of(entry), vec![0u8; 100]).unwrap();
+    assert!(m.create(catalog_req("c", "debian-13", "louis")).is_err());
+    // Mauvaise taille.
+    fs::write(m.image_cache().path_of(entry), vec![0u8; 100]).unwrap();
+    let e = m
+        .create(catalog_req("d", "debian-13", "louis"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("taille inattendue") && e.contains("images remove"),
+        "{e}"
+    );
+    // Bonne taille, mauvais contenu : somme refusée (fichier creux de zéros).
+    let f = fs::File::create(m.image_cache().path_of(entry)).unwrap();
+    f.set_len(entry.size).unwrap();
+    let e = m
+        .create(catalog_req("e", "debian-13", "louis"))
+        .unwrap_err();
+    assert!(
+        matches!(
+            e,
+            CoreError::Image(fv_catalog::CatalogError::Checksum { .. })
+        ),
+        "{e}"
+    );
+    assert!(e.to_string().contains("refusé"));
+    // --image / --iso exclus.
+    let mut r = catalog_req("f", "debian-13", "louis");
+    r.iso = Some(d.path().join("x.iso"));
+    assert!(m.create(r).is_err());
+    for n in "abcdef".chars() {
+        assert!(!m.root().join(format!("{n}.fvm")).exists(), "{n}");
+    }
+    // Le fichier du cache n'est jamais supprimé par un refus.
+    assert!(m.image_cache().path_of(entry).exists());
+    // Inventaire : l'état du cache est lu sans le contenu.
+    let states = m.images();
+    assert_eq!(states.len(), 4);
+    assert!(matches!(
+        states.iter().find(|(e, _)| e.id == "debian-13").unwrap().1,
+        fv_catalog::CacheState::Present { .. }
+    ));
+}
+
+/// Dossier des images de l'utilisateur pour les essais réels (facultatif : sans lui, le test
+/// passe sans rien vérifier).
+fn real_images_dir() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    let p = std::path::Path::new(&home).join("Library/Application Support/Ferrovisor-tests/images");
+    p.join("debian-13-genericcloud-arm64.qcow2")
+        .is_file()
+        .then_some(p)
+}
+
+#[test]
+fn creation_depuis_le_catalogue_avec_les_vraies_images_si_presentes() {
+    let (Some(images), true) = (real_images_dir(), crate::native_firmware_reads_cdrom()) else {
+        return;
+    };
+    let d = tempfile::tempdir().unwrap();
+    let (m, _) = manager(d.path());
+    let m = m.with_image_cache(fv_catalog::Cache::new(&images));
+    // Compte réservé par l'image : refusé avant tout effet de bord.
+    let mut r = catalog_req("deb", "debian-13", "debian");
+    r.disk_gib = Some(4);
+    let e = m.create(r).unwrap_err().to_string();
+    assert!(e.contains("crée elle-même"), "{e}");
+    // Disque plus petit que l'image : refusé.
+    let mut r = catalog_req("deb", "debian-13", "louis");
+    r.disk_gib = Some(1);
+    assert!(m.create(r).is_err());
+    assert!(!m.root().join("deb.fvm").exists());
+    // Création réelle (Debian : qcow2 de 3 Gio -> brut).
+    let mut r = catalog_req("deb", "debian-13", "louis");
+    r.disk_gib = Some(4);
+    let info = m.create(r).unwrap();
+    let l = info.config.linux.as_ref().unwrap();
+    assert_eq!(
+        (l.distro, l.source),
+        (LinuxDistro::Debian, LinuxSource::CloudImage)
+    );
+    let b = m.existing_bundle("deb").unwrap();
+    assert_eq!(fs::metadata(b.raw_disk_path()).unwrap().len(), 4 << 30);
+    let ci = String::from_utf8_lossy(&fs::read(b.cidata_iso()).unwrap()).into_owned();
+    assert!(ci.contains("groups: [sudo, adm]") && ci.contains("name: louis"));
+    assert!(!ci.contains("Tr3s-Secret"));
 }

@@ -5,6 +5,7 @@ members = [
     "crates/fv-agent-relay",
     "crates/fv-config",
     "crates/fv-backend",
+    "crates/fv-catalog",
     "crates/fv-core",
     "crates/fv-helper-common",
     "crates/fv-image",
@@ -45,6 +46,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 fv-agent-proto = { path = "crates/fv-agent-proto" }
 fv-config = { path = "crates/fv-config" }
 fv-backend = { path = "crates/fv-backend" }
+fv-catalog = { path = "crates/fv-catalog" }
 fv-core = { path = "crates/fv-core" }
 fv-display = { path = "crates/fv-display" }
 fv-helper-common = { path = "crates/fv-helper-common" }
@@ -63,4 +65,8 @@ opt-level = 3
 
 # Conversion qcow2 (décompression de ~1 Gio) et SHA-512 crypt : rapides même en débogage.
 [profile.dev.package.miniz_oxide]
+opt-level = 3
+
+# Décompression xz de l'image Kali (1,1 Gio) : rapide même en débogage.
+[profile.dev.package.lzma-rust2]
 opt-level = 3

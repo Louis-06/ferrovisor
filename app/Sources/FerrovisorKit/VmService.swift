@@ -512,6 +512,29 @@ public final class VmService: Sendable {
     // MARK: Moteur (phase 11)
 
     /// Moteur qui serait retenu pour cette demande de création (calcul pur, instantané).
+    // MARK: Catalogue d'images cloud (étape 16b)
+
+    /// Le catalogue avec l'état du cache de chaque image.
+    public func imageCatalog() async -> [CatalogImage] {
+        await Task.detached { [manager] in manager.imageCatalog() }.value
+    }
+
+    /// Télécharge (ou reprend) l'image, vérifie sa somme ; lève `FvError.Cancelled` si `cancel`
+    /// a été appelé (le fichier partiel est gardé pour une reprise). Renvoie le chemin du cache.
+    public func fetchImage(
+        _ id: String, cancel: CancelToken, progress: @escaping @Sendable (DownloadProgress) -> Void
+    ) async throws -> String {
+        let bridge = ImageBridge(progress)
+        return try await Task.detached { [manager] in
+            try manager.fetchImage(id: id, listener: bridge, cancel: cancel)
+        }.value
+    }
+
+    /// Retire l'image du cache ; renvoie les octets libérés.
+    public func removeImage(_ id: String) async throws -> UInt64 {
+        try await Task.detached { [manager] in try manager.removeImage(id: id) }.value
+    }
+
     public func planNewVMEngine(_ request: CreateVmRequest) -> EnginePlan {
         manager.planNewVmEngine(req: request)
     }
@@ -572,6 +595,20 @@ private final class ProgressBridge: ProgressListener, @unchecked Sendable {
     func onProgress(phase: String, fraction: Double?) { handler(phase, fraction) }
 }
 
+/// Relaie la progression d'un téléchargement (fil d'arrière-plan) vers une fermeture.
+private final class ImageBridge: ImageListener, @unchecked Sendable {
+    let handler: @Sendable (DownloadProgress) -> Void
+    init(_ handler: @escaping @Sendable (DownloadProgress) -> Void) { self.handler = handler }
+    func onImageProgress(
+        phase: ImagePhase, doneBytes: UInt64, totalBytes: UInt64, bytesPerSecond: Double, source: String
+    ) {
+        handler(
+            DownloadProgress(
+                phase: phase, done: doneBytes, total: totalBytes, bytesPerSecond: bytesPerSecond,
+                source: source))
+    }
+}
+
 /// Message d'erreur lisible (en français) pour l'interface.
 public func message(for error: Error) -> String {
     if let e = error as? FvError {
@@ -588,6 +625,8 @@ public func message(for error: Error) -> String {
             return "La VM est déjà en cours d'exécution."
         case .NotRunning:
             return "La VM n'est pas en cours d'exécution."
+        case .Cancelled:
+            return "Opération annulée."
         }
     }
     return error.localizedDescription

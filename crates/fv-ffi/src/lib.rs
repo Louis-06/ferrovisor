@@ -14,6 +14,7 @@ mod agent;
 mod capture;
 mod convert;
 mod display;
+mod images;
 mod network;
 mod snapshot;
 mod tunnel;
@@ -23,6 +24,7 @@ pub use convert::{
     ConversionBackupInfo, ConversionInfo, ConvertPlanInfo, EngineChoice, EnginePlan,
 };
 pub use display::{clamp_display_size, DisplaySession, DisplaySize, FrameSize, GuestLayoutKind};
+pub use images::{CancelToken, CatalogImage, ImageCacheState, ImageListener, ImagePhase};
 pub use snapshot::{ProgressListener, RestoreResult, SnapshotInfo};
 pub use usb::{UsbDeviceInfo, UsbHelperInfo, UsbHelperKind, UsbStatusInfo, UsbVerdict};
 
@@ -333,6 +335,9 @@ pub struct LinuxCreateRequest {
     pub distro: String,
     /// Image disque cloud (qcow2 ou brut) ; sans image, l'ISO de `CreateVmRequest.iso_path`.
     pub image_path: Option<String>,
+    /// Image du catalogue (`ubuntu-26.04`, voir `image_catalog`), déjà téléchargée dans le cache
+    /// (`fetch_image`) : exclusif avec `image_path`. La distribution vient du catalogue.
+    pub catalog_id: Option<String>,
     /// Compte créé au premier démarrage (image cloud).
     pub username: Option<String>,
     /// Mot de passe du compte (image cloud) : seul son hachage est écrit, dans le média
@@ -345,6 +350,7 @@ impl std::fmt::Debug for LinuxCreateRequest {
         f.debug_struct("LinuxCreateRequest")
             .field("distro", &self.distro)
             .field("image_path", &self.image_path)
+            .field("catalog_id", &self.catalog_id)
             .field("username", &self.username)
             .field("password", &self.password.as_ref().map(|_| "***"))
             .finish()
@@ -371,6 +377,7 @@ impl From<CreateVmRequest> for CreateRequest {
         let linux = r.linux.map(|l| fv_core::LinuxCreate {
             distro: fv_config::LinuxDistro::parse(&l.distro).unwrap_or_default(),
             image: l.image_path.map(PathBuf::from),
+            catalog: l.catalog_id,
             username: l.username,
             password: l.password.map(fv_core::Secret::new),
         });
@@ -440,6 +447,9 @@ pub enum FvError {
     /// Une autre opération d'instantané ou de clone est en cours sur cette VM.
     #[error("{message}")]
     Busy { message: String },
+    /// Opération annulée par l'utilisateur (téléchargement d'image).
+    #[error("annulé")]
+    Cancelled,
 }
 
 impl From<CoreError> for FvError {
@@ -468,6 +478,9 @@ impl From<CoreError> for FvError {
             CoreError::Busy(_) => Self::Busy { message },
             CoreError::InvalidIso { .. } => Self::InvalidConfig { message },
             CoreError::Io { .. } => Self::Io { message },
+            CoreError::Image(fv_catalog::CatalogError::Cancelled) => Self::Cancelled,
+            CoreError::Image(fv_catalog::CatalogError::Io { .. }) => Self::Io { message },
+            CoreError::Image(_) => Self::Backend { message },
             CoreError::Config(c) => config_error(c, message),
             CoreError::Backend(BackendError::AlreadyRunning) => Self::AlreadyRunning,
             CoreError::Backend(BackendError::NotRunning) => Self::NotRunning,
@@ -889,6 +902,7 @@ mod tests {
             linux: Some(LinuxCreateRequest {
                 distro: "kali".into(),
                 image_path: Some("/c.img".into()),
+                catalog_id: None,
                 username: Some("louis".into()),
                 password: Some("secret-x".into()),
             }),
@@ -905,6 +919,7 @@ mod tests {
             LinuxCreateRequest {
                 distro: "x".into(),
                 image_path: None,
+                catalog_id: None,
                 username: None,
                 password: Some("secret-x".into())
             }

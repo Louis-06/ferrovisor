@@ -508,15 +508,35 @@ Ordre des étapes revu (le moteur natif est l'unique moteur visé, QEMU ne sert 
 | Étape | Contenu | État |
 |---|---|---|
 | **16a** | fondations natives : configuration, création ISO et image cloud, virtio-rng, cloud-init en Rust, essais Alpine et Ubuntu | **faite** |
-| **16b** | catalogue épinglé et téléchargement vérifié (Ubuntu, Debian, Fedora, **Kali**), essais Debian/Fedora/Kali en image cloud, ISO Kali (installateur) | à faire |
+| **16b** | catalogue épinglé et téléchargement vérifié (Ubuntu, Debian, Fedora, **Kali**), essais Debian/Fedora/Kali en image cloud | **faite** (`docs/phase-16b.md`) ; l'ISO Kali (installateur) passe à 16f |
 | **16c** | agent Linux en Rust (musl), média FVTOOLS-LINUX, arrêt/diagnostic, mise à jour | à faire |
 | **16d** | bureau : résolution dynamique par EDID, Retina, presse-papiers (X11 d'abord : **Kali Xfce**, puis GNOME Wayland), dispositions clavier XKB | à faire |
 | **16e** | dossier partagé Samba, glisser-déposer par copie | à faire |
 | **16f** | installation automatique depuis ISO (Ubuntu autoinstall, Fedora kickstart, Debian preseed, **Kali preseed**) | à faire |
 | **16g** | 3D (Venus ; virgl dans `fv-vmm` ou Zink), mesures | à faire |
-| **16h** | clones et instantanés Linux (machine-id, clés SSH, nouvel `instance-id`), instantanés à chaud sous le natif ; plus de conversion de moteur : la suppression de QEMU migre `convert-backend` vers `fv-image` | à faire |
+| **16h** | clones et instantanés Linux (nom d'hôte du clone, instantanés à chaud sous le natif) ; plus de conversion de moteur : la suppression de QEMU migre `convert-backend` vers `fv-image` | en partie faite en 16b (nouvel `instance-id` et régénération du machine-id des clones d'images cloud) |
 | **16i** | virtio-fs natif, audio, ballon mémoire, noyau direct | plus tard |
 
 **Kali Linux** : mêmes chemins que Debian (arm64, UEFI, shim signé) ; images « prêtes à l'emploi » ou installateur
 ISO. Xfce par défaut, donc X11 : le presse-papiers et la résolution (xrandr) y seront plus simples que sous GNOME
 Wayland ; Kali sert donc de premier bureau pour 16d. `fvctl create --os linux --distro kali` est déjà disponible.
+
+## Révision après l'étape 16b (catalogue d'images cloud)
+
+Résultats de `docs/phase-16b.md` qui complètent ou corrigent ce document :
+
+- **Catalogue épinglé en Rust** (`crates/fv-catalog`) : sommes SHA-256/512 dans le catalogue, téléchargement HTTPS
+  `ureq` + `rustls` avec reprise, progression, annulation et vérification avant usage ; plus de `curl` pour les images.
+  Pas de vérification GPG à l'exécution (la somme épinglée est la racine de confiance) : voir §3 de `phase-16b.md`.
+- **Image Kali** : archive `tar.xz` contenant `disk.raw`, **image brute de 25 Gio en tar creux GNU** (et non un qcow2) ;
+  l'extraction (xz et tar creux en Rust) se fait directement dans le bundle en moins de 9 s, sans conversion.
+- **Kali et Secure Boot** : le chargeur de l'image n'est pas accepté par notre `db` (« Access Denied ») ; Kali démarre sans
+  Secure Boot. Sa console série ouvre un shell root sans mot de passe. Sa carte s'appelle `eth0` : le `network-config`
+  cloud-init de 16a (`en*`) devient `e*`.
+- **Clones** : le clone d'une VM cloud reçoit un nouvel `instance-id` (média `cidata` réécrit sur place) et un
+  `runcmd` par instance régénère `/etc/machine-id` ; les clés SSH de l'hôte sont régénérées par cloud-init. Mesuré sur
+  Debian (machine-id, instance-id, clé SSH, MAC tous différents). Reste : nom d'hôte du clone, VM créées avant 16b.
+- **Mesures** (création / invite de connexion / arrêt ACPI) : Debian 2,3 / 5,5 / 3,9 s ; Fedora 2,6 / 11,3 / 3,5 s ;
+  Ubuntu 6,4 / 8,8 / 5,0 s ; Kali 8,5 / 9,9 / 4,0 s.
+- Le §4.2 (« images cloud : `qemu-img`, `hdiutil` ») ne vaut plus ; le §7 (« ressources à télécharger ») est remplacé par
+  le catalogue (`fvctl images list`).

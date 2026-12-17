@@ -5,6 +5,9 @@ import Foundation
 public enum LinuxCreation {
     /// D'où vient le système de la VM.
     public enum Source: String, CaseIterable, Sendable {
+        /// Image officielle du catalogue (Ubuntu, Debian, Fedora, Kali) : téléchargée et vérifiée
+        /// par Ferrovisor, compte créé au premier démarrage (étape 16b).
+        case catalog
         /// Image disque cloud préinstallée : compte créé au premier démarrage (rapide).
         case cloudImage
         /// Installateur d'une ISO (la distribution se pilote soi-même).
@@ -12,7 +15,8 @@ public enum LinuxCreation {
 
         public var title: String {
             switch self {
-            case .cloudImage: "Image disque cloud"
+            case .catalog: "Image officielle (téléchargée)"
+            case .cloudImage: "Image disque cloud (fichier)"
             case .iso: "Image ISO (installateur)"
             }
         }
@@ -64,9 +68,21 @@ public enum LinuxCreation {
 
     /// Ce qui empêche de créer la VM (`nil` : tout est prêt).
     public static func problem(
-        source: Source, filePath: String?, username: String, password: String
+        source: Source, filePath: String?, username: String, password: String,
+        catalogImage: CatalogImage? = nil
     ) -> String? {
         switch source {
+        case .catalog:
+            guard let image = catalogImage else { return "Choisissez une image du catalogue." }
+            if ImageCatalogLogic.needsRemoval(image) {
+                return "Le fichier de « \(image.name) » dans le cache est inutilisable : supprimez-le puis retéléchargez-le."
+            }
+            if !isValidUsername(username) {
+                return "Nom de compte invalide : minuscules, chiffres, « - » et « _ », sans « root »."
+            }
+            if let p = ImageCatalogLogic.accountProblem(user: username, image: image) { return p }
+            if !isValidPassword(password) { return "Choisissez un mot de passe." }
+            return nil
         case .iso:
             return filePath == nil ? "Choisissez une image ISO." : nil
         case .cloudImage:
@@ -82,10 +98,29 @@ public enum LinuxCreation {
     /// Requête de création Linux (`nil` : `problem` n'est pas vide).
     public static func request(
         name: String, source: Source, distro: String, filePath: String?, username: String,
-        password: String, cpus: UInt32, memoryMib: UInt64, diskGib: UInt64, engine: EngineChoice
+        password: String, cpus: UInt32, memoryMib: UInt64, diskGib: UInt64, engine: EngineChoice,
+        catalogImage: CatalogImage? = nil
     ) -> CreateVmRequest? {
-        guard problem(source: source, filePath: filePath, username: username, password: password) == nil
+        guard
+            problem(
+                source: source, filePath: filePath, username: username, password: password,
+                catalogImage: catalogImage) == nil
         else { return nil }
+        if source == .catalog, let image = catalogImage {
+            return CreateVmRequest(
+                name: name,
+                isoPath: nil,
+                cpus: cpus,
+                memoryMib: memoryMib,
+                diskGib: max(diskGib, image.minDiskGib),
+                secureBoot: true,
+                engine: engine,
+                unattended: false,
+                linux: LinuxCreateRequest(
+                    distro: image.distro, imagePath: nil, catalogId: image.id, username: username,
+                    password: password)
+            )
+        }
         let cloud = source == .cloudImage
         return CreateVmRequest(
             name: name,
@@ -99,6 +134,7 @@ public enum LinuxCreation {
             linux: LinuxCreateRequest(
                 distro: distro,
                 imagePath: cloud ? filePath : nil,
+                catalogId: nil,
                 username: cloud ? username : nil,
                 password: cloud ? password : nil
             )

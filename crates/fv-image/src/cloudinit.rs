@@ -72,6 +72,13 @@ pub fn validate_password(p: &str) -> Result<(), ImageError> {
     Ok(())
 }
 
+/// Exécuté par cloud-init à chaque NOUVELLE instance (un clone reçoit un nouvel `instance-id`,
+/// voir [`renew_instance_id`]) : au tout premier démarrage il ne fait que poser un témoin ;
+/// ensuite il régénère `/etc/machine-id`, sinon le clone garde l'identité de la VM d'origine.
+const MACHINE_ID_RESET: &str = "if [ -e /var/lib/ferrovisor-seen ]; then rm -f /etc/machine-id \
+/var/lib/dbus/machine-id; systemd-machine-id-setup; if [ -d /var/lib/dbus ]; then ln -sf \
+/etc/machine-id /var/lib/dbus/machine-id; fi; else touch /var/lib/ferrovisor-seen; fi";
+
 /// Texte entre apostrophes YAML.
 fn yaml_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
@@ -91,7 +98,10 @@ pub fn user_data(c: &CloudInit<'_>) -> String {
          \x20   shell: /bin/bash\n\
          \x20   sudo: ALL=(ALL) NOPASSWD:ALL\n\
          \x20   lock_passwd: false\n\
-         \x20   passwd: {hash}\n",
+         \x20   passwd: {hash}\n\
+         runcmd:\n\
+         \x20 - [sh, -c, {reset}]\n",
+        reset = yaml_quote(MACHINE_ID_RESET),
         host = c.hostname,
         user = c.username,
         groups = groups,
@@ -106,10 +116,11 @@ pub fn meta_data(c: &CloudInit<'_>) -> String {
     )
 }
 
-/// DHCP sur toute carte `en*`, sans lier la configuration à une adresse MAC (un clone reçoit une
-/// nouvelle MAC et doit garder son réseau).
+/// DHCP sur toute carte Ethernet (`en*` : noms prévisibles de systemd ; `eth*` : Kali garde les
+/// anciens noms), sans lier la configuration à une adresse MAC (un clone reçoit une nouvelle MAC
+/// et doit garder son réseau).
 pub fn network_config() -> &'static str {
-    "version: 2\nethernets:\n  nics:\n    match:\n      name: \"en*\"\n    dhcp4: true\n    dhcp-identifier: mac\n"
+    "version: 2\nethernets:\n  nics:\n    match:\n      name: \"e*\"\n    dhcp4: true\n    dhcp-identifier: mac\n"
 }
 
 /// Image ISO `cidata` complète.
@@ -150,6 +161,32 @@ pub fn new_instance_id() -> String {
         "iid-{}",
         raw.iter().map(|b| format!("{b:02x}")).collect::<String>()
     )
+}
+
+const IID_PREFIX: &[u8] = b"instance-id: iid-";
+
+/// Donne un nouvel `instance-id` à un média `cidata` produit par [`build_iso`], en remplaçant sur
+/// place les 16 hexadécimaux (même longueur : la disposition de l'ISO ne change pas). Renvoie le
+/// nombre de remplacements (0 : média inconnu, laissé tel quel). Sert aux clones : cloud-init
+/// rejoue alors les étapes « par instance » (clés SSH de l'hôte, nouvelle identité machine).
+pub fn renew_instance_id(iso: &mut [u8]) -> usize {
+    let fresh = new_instance_id();
+    let hex = &fresh.as_bytes()[4..];
+    let mut n = 0;
+    let mut i = 0;
+    while i + IID_PREFIX.len() + 16 <= iso.len() {
+        if &iso[i..i + IID_PREFIX.len()] == IID_PREFIX {
+            let at = i + IID_PREFIX.len();
+            if iso[at..at + 16].iter().all(|b| b.is_ascii_hexdigit()) {
+                iso[at..at + 16].copy_from_slice(hex);
+                n += 1;
+            }
+            i = at + 16;
+        } else {
+            i += 1;
+        }
+    }
+    n
 }
 
 #[cfg(test)]
@@ -202,7 +239,39 @@ mod tests {
         assert!(
             text.contains("instance-id: iid-1") && text.contains("local-hostname: ubuntu-test")
         );
-        assert!(text.contains("name: \"en*\"") && !text.contains("macaddress"));
+        assert!(text.contains("name: \"e*\"") && !text.contains("macaddress"));
+    }
+
+    #[test]
+    fn nouvel_instance_id_sur_place_pour_un_clone() {
+        let hash = crypt::hash_password("pw");
+        let mut c = sample(&hash);
+        let id = new_instance_id();
+        c.instance_id = &id;
+        let orig = build_iso(&c).unwrap();
+        let mut clone = orig.clone();
+        let n = renew_instance_id(&mut clone);
+        assert!(n >= 1, "au moins une copie du meta-data");
+        assert_eq!(clone.len(), orig.len());
+        assert_ne!(clone, orig);
+        let text = String::from_utf8_lossy(&clone);
+        assert!(!text.contains(&id), "l'ancien identifiant a disparu");
+        // Le reste (compte, hachage, réseau) est intact.
+        assert!(text.contains(&format!("passwd: '{hash}'")) && text.contains("name: \"e*\""));
+        // Média inconnu : rien n'est touché.
+        let mut other = b"rien d'utile ici".to_vec();
+        assert_eq!(renew_instance_id(&mut other), 0);
+        assert_eq!(other, b"rien d'utile ici");
+    }
+
+    #[test]
+    fn user_data_regenere_l_identite_machine_des_clones() {
+        let ud = user_data(&sample("$6$s$h"));
+        assert!(ud.contains("runcmd:") && ud.contains("systemd-machine-id-setup"));
+        assert!(ud.contains("/var/lib/ferrovisor-seen"));
+        // YAML : la commande est entre apostrophes, sans apostrophe interne.
+        let line = ud.lines().find(|l| l.contains("[sh, -c,")).unwrap();
+        assert_eq!(line.matches('\'').count(), 2, "{line}");
     }
 
     #[test]

@@ -14,6 +14,7 @@ fv-backend.workspace = true
 fv-usb-proto.workspace = true
 fv-secureboot.workspace = true
 fv-image.workspace = true
+fv-catalog.workspace = true
 chrono.workspace = true
 libc.workspace = true
 serde.workspace = true

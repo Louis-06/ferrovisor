@@ -96,6 +96,25 @@ impl Manager {
                     self.backend.delete_disk_snapshot(&b, &s.tag)?;
                 }
             }
+            // VM Linux créée depuis une image cloud : nouvel `instance-id` dans le média `cidata`,
+            // pour que cloud-init rejoue les étapes « par instance » (clés SSH de l'hôte,
+            // régénération de `/etc/machine-id`) : sinon deux VM auraient la même identité.
+            let cidata = b.cidata_iso();
+            if cidata.is_file() {
+                let mut iso = fs::read(&cidata)
+                    .map_err(|e| io_err(format!("lecture de {}", cidata.display()), e))?;
+                if fv_image::cloudinit::renew_instance_id(&mut iso) > 0 {
+                    // `clonefile` partage les blocs : on remplace le fichier au lieu de l'écrire
+                    // en place, pour ne jamais toucher à celui de la VM d'origine.
+                    remove_any(&cidata).map_err(|e| io_err("remplacement de cidata.iso", e))?;
+                    fs::write(&cidata, iso)
+                        .map_err(|e| io_err(format!("écriture de {}", cidata.display()), e))?;
+                    info!(
+                        clone = new_name,
+                        "nouvel instance-id cloud-init pour le clone"
+                    );
+                }
+            }
             config.id = Uuid::new_v4();
             // Nouvelles adresses MAC : deux cartes de même MAC ne peuvent pas être sur un réseau.
             for a in &mut config.network.adapters {
@@ -180,6 +199,46 @@ mod tests {
         fake.set_state(&cb, "autre");
         assert_eq!(fs::read_to_string(sb.disk_path()).unwrap(), "v1");
         assert_eq!(m.list().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn le_clone_d_une_vm_cloud_recoit_un_nouvel_instance_id() {
+        let d = tempfile::tempdir().unwrap();
+        let (m, fake) = manager(d.path());
+        let info = m.create(req("src")).unwrap();
+        let sb = VmBundle::at(&info.path);
+        fake.set_state(&sb, "v1");
+        let hash = fv_image::crypt::hash_password("pw");
+        let id = fv_image::cloudinit::new_instance_id();
+        let iso = fv_image::cloudinit::build_iso(&fv_image::cloudinit::CloudInit {
+            instance_id: &id,
+            hostname: "src",
+            username: "louis",
+            password_hash: &hash,
+            groups: &["sudo"],
+        })
+        .unwrap();
+        fs::write(sb.cidata_iso(), &iso).unwrap();
+        let c = m
+            .clone_vm("src", "copie", CloneOptions::default(), &noop)
+            .unwrap();
+        let cb = VmBundle::at(&c.path);
+        let (orig, cloned) = (
+            fs::read(sb.cidata_iso()).unwrap(),
+            fs::read(cb.cidata_iso()).unwrap(),
+        );
+        assert_eq!(orig, iso, "l'original n'est pas modifié");
+        assert_eq!(cloned.len(), orig.len());
+        assert!(!String::from_utf8_lossy(&cloned).contains(&id));
+        assert!(String::from_utf8_lossy(&cloned).contains(&format!("passwd: '{hash}'")));
+        // Un clone du clone change encore.
+        let c2 = m
+            .clone_vm("copie", "copie2", CloneOptions::default(), &noop)
+            .unwrap();
+        assert_ne!(
+            fs::read(VmBundle::at(&c2.path).cidata_iso()).unwrap(),
+            cloned
+        );
     }
 
     #[test]
