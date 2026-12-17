@@ -39,6 +39,16 @@ Conception : `docs/conception-reseau.md`.
 
 ## 4. VM Linux
 
+Conception : `docs/conception-linux.md`. Distributions : Ubuntu, Fedora, Debian et **Kali Linux**.
+
+## Décisions de l'utilisateur (2026-12-17)
+
+- **Version finale sans QEMU** : un seul moteur, notre hyperviseur Rust `fv-vmm`. QEMU ne reste qu'un
+  moteur de transition et de comparaison ; chaque nouvelle fonction vise d'abord le moteur natif, et ce
+  qui n'existe que sous QEMU (3D virgl, TPM, etc.) devra être porté avant la v1.
+- **Le maximum en Rust** : la logique, les services et les outils invités en Rust ; Swift limité à
+  l'interface macOS.
+
 ## 5. Version pour Mac Intel (plus tard, si possible)
 
 ## Versions futures (après la v1)

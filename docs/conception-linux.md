@@ -469,3 +469,21 @@ binaire musl : `rustup target add aarch64-unknown-linux-musl` (installation de c
   analyse tierce <https://tnk4on.github.io/libkrun-rosetta/>
 - Dans ce dépôt : `docs/phase-3b.md` (service + assistant), `phase-4a.md`/`4b.md` (transfert), `phase-10.md` (VMM),
   `phase-12.md` (AHCI/CD), `phase-14.md` (3D, étude OpenGL), `conception-reseau.md`.
+
+
+## Décisions de l'utilisateur (2026-12-17)
+
+- **Moteur natif d'abord** : la version finale n'aura plus QEMU. Les étapes Linux visent donc `fv-vmm`
+  dès 16a (IORT/MSI, virtio-rng, PL031 en UTC, etc.) ; QEMU ne sert qu'à comparer quand un comportement
+  est douteux. L'ordre du §4 est revu en conséquence (l'ancienne 16h « moteur natif » est absorbée).
+- **Kali Linux** fait partie des distributions prises en charge (images arm64 officielles : installeur
+  ISO et images prêtes à l'emploi de kali.org ; bureau Xfce par défaut, donc X11 : presse-papiers plus
+  simple que sous GNOME Wayland).
+- **Le maximum en Rust** : agent invité Rust (musl statique), outils de création (cloud-init NoCloud,
+  ISO `cidata`) en Rust plutôt qu'en scripts.
+- Choix par défaut retenus : Ubuntu 26.04, Fedora 45, Debian 13, Kali ; création depuis une image cloud
+  par défaut, ISO en mode avancé ; mot de passe choisi à la création ; Samba en v1 ; glisser-déposer par
+  copie dans un dossier de l'invité ; Secure Boot actif ; pas de son, de Cohérence Linux ni de Rosetta en v1.
+- Images de test téléchargées et vérifiées (SHA-256 + signature GPG des clés officielles) dans
+  `~/Library/Application Support/Ferrovisor-tests/images/` : `alpine-virt-3.25.1-aarch64.iso`,
+  `ubuntu-26.04-server-cloudimg-arm64.img`.
