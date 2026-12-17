@@ -124,6 +124,10 @@ pub struct PortForward {
     pub target: String,
     /// Port dans la VM.
     pub target_port: u16,
+    /// Propriétaire quand la redirection est créée par Ferrovisor pour un tunnel (`tunnel:<id>`,
+    /// étape 15f) : elle disparaît avec le tunnel et n'est pas retirée à la main.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 impl PortForward {
@@ -134,6 +138,7 @@ impl PortForward {
             port,
             target: target.into(),
             target_port,
+            label: None,
         }
     }
 

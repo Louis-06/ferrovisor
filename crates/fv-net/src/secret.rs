@@ -45,6 +45,36 @@ pub fn get(account: &str) -> Result<Option<String>, String> {
     Ok(None)
 }
 
+/// L'entrée existe-t-elle ? Sans lire la valeur : aucune fenêtre d'autorisation du Trousseau,
+/// même pour un binaire reconstruit (à utiliser pour les affichages).
+pub fn exists(account: &str) -> Result<bool, String> {
+    if memory_backend() {
+        return Ok(MEMORY
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|m| m.contains_key(&(service(), account.to_string()))));
+    }
+    #[cfg(target_os = "macos")]
+    return mac::exists(&service(), account);
+    #[allow(unreachable_code)]
+    Ok(false)
+}
+
+/// Comme [`get`], mais abandonne après `timeout` : sur un Trousseau classique, macOS peut attendre
+/// une réponse à la fenêtre « Accès au trousseau » (binaire reconstruit) sans jamais rendre la
+/// main. Le fil de lecture reste bloqué jusqu'à la réponse de l'utilisateur.
+pub fn get_timeout(account: &str, timeout: std::time::Duration) -> Result<Option<String>, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let acc = account.to_string();
+    std::thread::spawn(move || {
+        let _ = tx.send(get(&acc));
+    });
+    rx.recv_timeout(timeout).unwrap_or_else(|_| {
+        Err("le Trousseau attend une autorisation : répondez à la fenêtre « Accès au trousseau » (Toujours autoriser) puis réessayez".into())
+    })
+}
+
 pub fn set(account: &str, password: &str) -> Result<(), String> {
     if memory_backend() {
         MEMORY
@@ -109,6 +139,7 @@ mod mac {
         static kSecAttrAccount: CFTypeRef;
         static kSecValueData: CFTypeRef;
         static kSecReturnData: CFTypeRef;
+        static kSecReturnAttributes: CFTypeRef;
         static kSecMatchLimit: CFTypeRef;
         static kSecMatchLimitOne: CFTypeRef;
         static kSecUseAuthenticationUI: CFTypeRef;
@@ -204,6 +235,25 @@ mod mac {
                 Ok(Some(String::from_utf8_lossy(bytes).into_owned()))
             }
             NOT_FOUND => Ok(None),
+            s => Err(describe(s)),
+        }
+    }
+
+    pub fn exists(service: &str, account: &str) -> Result<bool, String> {
+        let (q, _keep) = base_query(service, account)?;
+        let mut out: CFTypeRef = std::ptr::null();
+        // SAFETY: requête valide ; attributs seulement (la valeur n'est pas déchiffrée : pas
+        // d'invite d'autorisation).
+        let st = unsafe {
+            CFDictionarySetValue(q.0, kSecReturnAttributes, kCFBooleanTrue);
+            CFDictionarySetValue(q.0, kSecMatchLimit, kSecMatchLimitOne);
+            CFDictionarySetValue(q.0, kSecUseAuthenticationUI, kSecUseAuthenticationUIFail);
+            SecItemCopyMatching(q.0, &mut out)
+        };
+        let _out = Cf(out);
+        match st {
+            0 => Ok(true),
+            NOT_FOUND => Ok(false),
             s => Err(describe(s)),
         }
     }

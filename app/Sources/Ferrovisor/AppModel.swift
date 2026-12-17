@@ -28,6 +28,8 @@ final class AppModel {
     let convertUI = ConvertUI()
     /// Fenêtre « Réseaux » et cartes réseau des VM (étape 15a).
     let networkUI = NetworkUI()
+    /// Section « Tunnels » de la fiche d'une VM (étape 15f).
+    let tunnelUI = TunnelUI()
     /// Sauvegarde laissée par une conversion de moteur, par VM (nil : aucune).
     var conversionBackups: [String: ConversionBackupInfo?] = [:]
     /// VM de la fenêtre Écran clé (observable : les menus se mettent à jour) ; voir `MenuTarget`.

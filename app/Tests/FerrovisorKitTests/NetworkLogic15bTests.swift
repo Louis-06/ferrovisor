@@ -16,7 +16,7 @@ import Testing
         port: UInt16 = 8080, active: Bool = true, ip: String? = "10.0.2.101", message: String = "active"
     ) -> PortForwardInfo {
         PortForwardInfo(
-            network: "partage", proto: "tcp", listen: "127.0.0.1", port: port, target: "web", targetPort: 80,
+            network: "partage", proto: "tcp", listen: "127.0.0.1", port: port, target: "web", targetPort: 80, owner: nil,
             active: active, targetIp: ip, message: message, accepted: 0, activeConns: 0, bytesIn: 0, bytesOut: 0)
     }
 

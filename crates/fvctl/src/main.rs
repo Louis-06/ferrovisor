@@ -163,6 +163,12 @@ enum Command {
         #[command(subcommand)]
         command: NetworkCommand,
     },
+    /// Tunnels Cloudflare et Tailscale vers un service d'une VM (outils installés par vous :
+    /// `cloudflared`, `tailscale`). Cloudflare rend le service PUBLIC sur Internet (HTTP/HTTPS).
+    Tunnel {
+        #[command(subcommand)]
+        command: TunnelCommand,
+    },
     /// Assistant réseau privilégié (ponts, hôte seul) : `status`, `install-command`,
     /// `uninstall-command`, `interfaces`. N'exécute jamais sudo : affiche les commandes à lancer.
     NetHelper {
@@ -431,6 +437,103 @@ enum NetworkCommand {
         /// Rafraîchit chaque seconde (Ctrl-C pour quitter)
         #[arg(long)]
         watch: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum TunnelCommand {
+    /// Liste les tunnels (d'une VM, ou de toutes) avec leur état et leur URL
+    List {
+        vm: Option<String>,
+    },
+    /// Détecte `cloudflared` et `tailscale` (jamais installés ni téléchargés par Ferrovisor)
+    Tools {
+        /// Choisit le chemin d'un outil : `cloudflared=/chemin` ou `tailscale=/chemin`
+        #[arg(long)]
+        set: Option<String>,
+        /// Revient à la détection automatique de cet outil (`cloudflared` ou `tailscale`)
+        #[arg(long)]
+        clear: Option<String>,
+    },
+    /// Crée un tunnel : `add web cloudflare-quick --port 80 --confirm-public`,
+    /// `add web cloudflare-named --hostname app.exemple.fr --port 80 --token-stdin --confirm-public`,
+    /// `add web tailscale-serve --port 5432` (TCP sur le tailnet) ou `--mode https --funnel
+    /// --confirm-public` (web PUBLIC)
+    Add {
+        vm: String,
+        /// `cloudflare-quick`, `cloudflare-named` ou `tailscale-serve`
+        kind: String,
+        /// Port TCP du service dans la VM
+        #[arg(long)]
+        port: u16,
+        /// Tunnel nommé : nom d'hôte public configuré dans Cloudflare Zero Trust
+        #[arg(long)]
+        hostname: Option<String>,
+        /// Tunnel nommé : lit le jeton sur l'entrée standard (rangé au Trousseau ; sinon variable
+        /// FV_TUNNEL_TOKEN). Jamais en argument.
+        #[arg(long)]
+        token_stdin: bool,
+        /// Tailscale : `tcp` (défaut), `https` ou `http`
+        #[arg(long)]
+        mode: Option<String>,
+        /// Tailscale : port côté tailnet (défaut : port de la VM en tcp, 443 en https, 80 en http)
+        #[arg(long)]
+        listen_port: Option<u16>,
+        /// Tailscale Funnel : service PUBLIC sur Internet (https seulement ; exige --confirm-public)
+        #[arg(long)]
+        funnel: bool,
+        /// Le service de la VM parle HTTPS (certificat non vérifié, liaison locale)
+        #[arg(long)]
+        https: bool,
+        /// Carte de la VM, à partir de 1 (défaut 1)
+        #[arg(long, default_value_t = 1)]
+        nic: usize,
+        /// Lancé seulement à la demande (`tunnel start`), pas avec la VM
+        #[arg(long)]
+        on_demand: bool,
+        /// Confirme que le service devient accessible depuis Internet
+        #[arg(long)]
+        confirm_public: bool,
+    },
+    /// Supprime un tunnel (arrêt, redirection créée pour lui, jeton du Trousseau)
+    Remove {
+        id: String,
+    },
+    /// Lance un tunnel (la VM doit tourner) et attend son URL
+    Start {
+        id: String,
+        /// N'attend pas la connexion
+        #[arg(long)]
+        no_wait: bool,
+        /// Copie l'URL dans le presse-papiers (pbcopy)
+        #[arg(long)]
+        copy: bool,
+    },
+    Stop {
+        id: String,
+    },
+    /// Affiche l'URL d'un tunnel connecté
+    Url {
+        id: String,
+        #[arg(long)]
+        copy: bool,
+    },
+    /// Dernières lignes du journal d'un tunnel
+    Logs {
+        id: String,
+        #[arg(short = 'n', long, default_value_t = 50)]
+        lines: usize,
+    },
+    /// Remplace le jeton d'un tunnel nommé (entrée standard ou FV_TUNNEL_TOKEN)
+    SetToken {
+        id: String,
+        #[arg(long)]
+        token_stdin: bool,
+    },
+    /// `always` (lancé avec la VM) ou `on-demand`
+    Mode {
+        id: String,
+        mode: String,
     },
 }
 
@@ -1267,6 +1370,9 @@ fn print_forward_status(network: &str, st: &fv_core::network::FwdStatus) {
         st.target_ip.map_or(String::new(), |i| format!("[{i}] ")),
         st.message
     );
+    if let Some(l) = &f.label {
+        println!("           (créée pour {l} ; se supprime avec le tunnel)");
+    }
     if st.accepted > 0 || st.active_conns > 0 {
         println!(
             "           {} connexion(s) acceptée(s), {} en cours, {} vers la VM, {} depuis la VM",
@@ -2276,6 +2382,312 @@ fn net_helper_dirs() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
         dir = dir.parent()?.to_path_buf();
     }
     None
+}
+
+fn tunnel_line(t: &fv_core::tunnel::TunnelInfo) -> String {
+    use fv_core::tunnel::TunnelKind;
+    let what = match &t.def.kind {
+        TunnelKind::CloudflareQuick => "Cloudflare rapide".to_string(),
+        TunnelKind::CloudflareNamed { hostname } => format!("Cloudflare nommé ({hostname})"),
+        TunnelKind::TailscaleServe { mode, funnel, .. } => format!(
+            "Tailscale {} {}",
+            if *funnel { "Funnel (PUBLIC)" } else { "serve" },
+            mode.label()
+        ),
+    };
+    let state = match t.state.as_str() {
+        "connected" => "connecté",
+        "starting" => "démarrage",
+        "waiting" => "attente",
+        "error" => "ERREUR",
+        _ => "arrêté",
+    };
+    let mut l = format!(
+        "{}  {} carte {} port {}  {}  [{}] {}",
+        t.def.id,
+        t.def.vm,
+        t.def.nic + 1,
+        t.def.port,
+        what,
+        state,
+        if t.def.autostart {
+            "toujours"
+        } else {
+            "à la demande"
+        },
+    );
+    if let Some(u) = &t.url {
+        l.push_str(&format!("  {u}"));
+    }
+    if !t.detail.is_empty() {
+        l.push_str(&format!("\n      {}", t.detail));
+    }
+    if !t.tool_ok {
+        l.push_str(&format!(
+            "\n      outil manquant : {}",
+            t.tool_problem.as_deref().unwrap_or("?")
+        ));
+    }
+    l
+}
+
+fn copy_to_clipboard(text: &str) -> Result<(), CoreError> {
+    use std::io::Write;
+    let mut c = std::process::Command::new("/usr/bin/pbcopy")
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| net_err(format!("pbcopy : {e}")))?;
+    if let Some(mut i) = c.stdin.take() {
+        let _ = i.write_all(text.as_bytes());
+    }
+    let _ = c.wait();
+    Ok(())
+}
+
+/// Attend qu'un tunnel soit connecté (ou en erreur), jusqu'à 30 s.
+fn wait_tunnel(manager: &Manager, id: &str) -> Result<fv_core::tunnel::TunnelInfo, CoreError> {
+    let t0 = std::time::Instant::now();
+    loop {
+        let t = manager.tunnel_get(id)?;
+        if matches!(t.state.as_str(), "connected" | "error")
+            || t0.elapsed() > std::time::Duration::from_secs(30)
+        {
+            return Ok(t);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+}
+
+fn read_token(token_stdin: bool) -> Result<Option<String>, CoreError> {
+    if token_stdin {
+        let mut l = String::new();
+        std::io::stdin()
+            .read_line(&mut l)
+            .map_err(|e| net_err(e.to_string()))?;
+        return Ok(Some(l.trim().to_string()).filter(|t| !t.is_empty()));
+    }
+    Ok(std::env::var("FV_TUNNEL_TOKEN")
+        .ok()
+        .filter(|t| !t.is_empty()))
+}
+
+fn run_tunnel(
+    manager: &Manager,
+    command: TunnelCommand,
+    json_out: bool,
+) -> Result<ExitCode, CoreError> {
+    use fv_core::tunnel::{TsMode, TunnelKind, TunnelSpec};
+    match command {
+        TunnelCommand::List { vm } => {
+            let l = manager.tunnel_list(vm.as_deref())?;
+            if json_out {
+                print_json(&serde_json::to_value(&l).unwrap_or_default());
+            } else if l.is_empty() {
+                println!("Aucun tunnel. Ajout : fvctl tunnel add <vm> cloudflare-quick --port 80 --confirm-public");
+            } else {
+                for t in &l {
+                    println!("{}", tunnel_line(t));
+                }
+            }
+        }
+        TunnelCommand::Tools { set, clear } => {
+            if let Some(s) = set {
+                let (tool, path) = s
+                    .split_once('=')
+                    .ok_or_else(|| net_err("--set attend outil=chemin (cloudflared=/chemin)"))?;
+                manager.tunnel_set_tool_path(tool, Some(path))?;
+            }
+            if let Some(c) = clear {
+                manager.tunnel_set_tool_path(&c, None)?;
+            }
+            let tools = manager.tunnel_tools()?;
+            if json_out {
+                print_json(&serde_json::to_value(&tools).unwrap_or_default());
+            } else {
+                for t in &tools {
+                    match &t.path {
+                        Some(p) => {
+                            println!(
+                                "{} : {}{}{}",
+                                t.name,
+                                p,
+                                t.version
+                                    .as_ref()
+                                    .map_or(String::new(), |v| format!(" ({v})")),
+                                if t.configured { " [chemin choisi]" } else { "" }
+                            );
+                            if let Some(pb) = &t.problem {
+                                println!("  attention : {pb}");
+                            }
+                            if let Some(ts) = &t.tailscale {
+                                println!(
+                                    "  état : {}, nom {}, adresses {}",
+                                    ts.backend,
+                                    ts.dns_name,
+                                    ts.ips.join(", ")
+                                );
+                            }
+                        }
+                        None => println!(
+                            "{} : introuvable. {}",
+                            t.name,
+                            t.problem.as_deref().unwrap_or("")
+                        ),
+                    }
+                }
+            }
+        }
+        TunnelCommand::Add {
+            vm,
+            kind,
+            port,
+            hostname,
+            token_stdin,
+            mode,
+            listen_port,
+            funnel,
+            https,
+            nic,
+            on_demand,
+            confirm_public,
+        } => {
+            let kind = match kind.as_str() {
+                "cloudflare-quick" | "quick" => TunnelKind::CloudflareQuick,
+                "cloudflare-named" | "named" => TunnelKind::CloudflareNamed {
+                    hostname: hostname
+                        .clone()
+                        .ok_or_else(|| net_err("cloudflare-named exige --hostname"))?,
+                },
+                "tailscale-serve" | "tailscale" => TunnelKind::TailscaleServe {
+                    mode: match mode.as_deref() {
+                        None if funnel => TsMode::Https,
+                        None => TsMode::Tcp,
+                        Some(m) => TsMode::parse(m)
+                            .ok_or_else(|| net_err("--mode : tcp, https ou http"))?,
+                    },
+                    listen_port,
+                    funnel,
+                },
+                o => {
+                    return Err(net_err(format!(
+                        "type « {o} » inconnu (cloudflare-quick, cloudflare-named, tailscale-serve)"
+                    )))
+                }
+            };
+            let token = if matches!(kind, TunnelKind::CloudflareNamed { .. }) {
+                read_token(token_stdin)?
+            } else {
+                None
+            };
+            let t = manager.tunnel_add(
+                &vm,
+                TunnelSpec {
+                    kind,
+                    port,
+                    nic: nic_index(nic) as u32,
+                    https_backend: https,
+                    autostart: !on_demand,
+                },
+                token.as_deref(),
+                confirm_public,
+            )?;
+            if json_out {
+                print_json(&serde_json::to_value(&t).unwrap_or_default());
+            } else {
+                println!("Tunnel {} créé.", t.def.id);
+                if let Some(w) = &t.warning {
+                    println!("{w}");
+                }
+                if let Some(h) = &t.service_hint {
+                    println!(
+                        "Cloudflare : dans le tableau de bord Zero Trust, le nom d'hôte public doit pointer vers le service {h} (HTTP)."
+                    );
+                }
+                if t.vm_running && t.def.autostart {
+                    let t = wait_tunnel(manager, &t.def.id)?;
+                    println!("{}", tunnel_line(&t));
+                } else if t.def.autostart {
+                    println!("Il sera lancé au prochain démarrage de la VM.");
+                } else {
+                    println!("À la demande : fvctl tunnel start {}", t.def.id);
+                }
+            }
+        }
+        TunnelCommand::Remove { id } => {
+            manager.tunnel_remove(&id)?;
+            if !json_out {
+                println!("Tunnel {id} supprimé.");
+            }
+        }
+        TunnelCommand::Start { id, no_wait, copy } => {
+            manager.tunnel_start(&id)?;
+            let t = if no_wait {
+                manager.tunnel_get(&id)?
+            } else {
+                wait_tunnel(manager, &id)?
+            };
+            if json_out {
+                print_json(&serde_json::to_value(&t).unwrap_or_default());
+            } else {
+                println!("{}", tunnel_line(&t));
+            }
+            if copy {
+                if let Some(u) = &t.url {
+                    copy_to_clipboard(u)?;
+                }
+            }
+            if t.state == "error" {
+                return Ok(ExitCode::from(1));
+            }
+        }
+        TunnelCommand::Stop { id } => {
+            manager.tunnel_stop(&id)?;
+            if !json_out {
+                println!("Tunnel {id} arrêté.");
+            }
+        }
+        TunnelCommand::Url { id, copy } => {
+            let t = manager.tunnel_get(&id)?;
+            let Some(u) = t.url.clone() else {
+                return Err(net_err(format!(
+                    "le tunnel {id} n'a pas d'URL (état : {})",
+                    t.state
+                )));
+            };
+            println!("{u}");
+            if copy {
+                copy_to_clipboard(&u)?;
+            }
+        }
+        TunnelCommand::Logs { id, lines } => {
+            for l in manager.tunnel_logs(&id, lines)? {
+                println!("{l}");
+            }
+        }
+        TunnelCommand::SetToken { id, token_stdin } => {
+            let t = read_token(token_stdin)?
+                .ok_or_else(|| net_err("jeton absent (--token-stdin ou FV_TUNNEL_TOKEN)"))?;
+            manager.tunnel_set_token(&id, &t)?;
+            if !json_out {
+                println!("Jeton du tunnel {id} enregistré au Trousseau.");
+            }
+        }
+        TunnelCommand::Mode { id, mode } => {
+            let always = match mode.as_str() {
+                "always" | "toujours" => true,
+                "on-demand" | "demande" | "à-la-demande" => false,
+                o => return Err(net_err(format!("mode « {o} » inconnu (always, on-demand)"))),
+            };
+            manager.tunnel_set_autostart(&id, always)?;
+            if !json_out {
+                println!(
+                    "Tunnel {id} : {}.",
+                    if always { "toujours" } else { "à la demande" }
+                );
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn run_net_helper(command: NetHelperCommand, json_out: bool) -> Result<ExitCode, CoreError> {
@@ -5264,6 +5676,7 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
         }
         Command::Network { command } => return run_network(&manager, command, json_out),
         Command::NetHelper { command } => return run_net_helper(command, json_out),
+        Command::Tunnel { command } => return run_tunnel(&manager, command, json_out),
         Command::Capture { command } => return run_capture(&manager, command, json_out),
         Command::Firewall { vm, nic, command } => {
             return run_firewall(&manager, &vm, nic_index(nic), command, json_out)

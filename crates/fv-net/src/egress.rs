@@ -2,7 +2,7 @@
 //! (étape 15d). Réseaux Partagés seulement : ne concerne que les sockets sortants du NAT.
 //!
 //! - **Interface** : les sockets du NAT sont liés à l'interface (`IP_BOUND_IF` / `IPV6_BOUND_IF`),
-//!   quelle que soit la table de routage (utun d'un VPN ou de Tailscale, Ethernet USB, `en0`…).
+//!   quelle que soit la table de routage (utun d'un VPN, de Tailscale ou de Cloudflare WARP, Ethernet USB, `en0`…).
 //! - **Proxy** : chaque connexion TCP de la VM passe par un fil auxiliaire qui négocie avec le
 //!   proxy (SOCKS5, avec mot de passe facultatif ; ou HTTP CONNECT) puis relaie les octets vers
 //!   le NAT par une paire de sockets locale. UDP : SOCKS5 `UDP ASSOCIATE` si le proxy le permet,
@@ -25,6 +25,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use crate::tunnel;
 use serde::{Deserialize, Serialize};
 
 /// Résolveur utilisé par défaut quand une sortie est imposée.
@@ -170,7 +171,7 @@ pub fn parse_host_port(s: &str) -> Result<(String, u16), String> {
 pub struct IfaceInfo {
     /// Nom BSD (`en0`, `utun4`…).
     pub name: String,
-    /// `wifi`, `ethernet`, `vpn`, `tailscale`, `bridge`, `other`.
+    /// `wifi`, `ethernet`, `vpn`, `tailscale`, `warp`, `bridge`, `other`.
     pub kind: String,
     /// Nom lisible (« Wi-Fi (en0) », « Tailscale (utun3) »…).
     pub label: String,
@@ -180,11 +181,6 @@ pub struct IfaceInfo {
     /// Porte la route par défaut du Mac.
     pub is_default: bool,
     pub index: u32,
-}
-
-fn in_cgnat(ip: Ipv4Addr) -> bool {
-    let o = ip.octets();
-    o[0] == 100 && (64..128).contains(&o[1])
 }
 
 /// Noms matériels (`networksetup -listallhardwareports`, lecture seule) : `en0` → « Wi-Fi ».
@@ -227,10 +223,24 @@ pub fn default_route_interface() -> Option<String> {
     })
 }
 
-/// Classe et nomme une interface.
-pub fn classify(name: &str, addrs: &[Ipv4Addr], hw: &[(String, String)]) -> (String, String) {
+/// Classe et nomme une interface. `ts_ips` : adresses IPv4 que `tailscale ip -4` donne à ce Mac
+/// (vide si Tailscale est absent). Le CGNAT 100.64.0.0/10 est partagé : Cloudflare WARP prend
+/// 100.96.0.0/12, Tailscale le reste ; une adresse de la plage de WARP n'est Tailscale que si
+/// `tailscale` la confirme.
+pub fn classify(
+    name: &str,
+    addrs: &[Ipv4Addr],
+    hw: &[(String, String)],
+    ts_ips: &[Ipv4Addr],
+) -> (String, String) {
     if name.starts_with("utun") || name.starts_with("ppp") || name.starts_with("ipsec") {
-        if addrs.iter().any(|a| in_cgnat(*a)) {
+        if addrs.iter().any(|a| ts_ips.contains(a)) {
+            return ("tailscale".into(), format!("Tailscale ({name})"));
+        }
+        if addrs.iter().any(|a| tunnel::in_warp_range(*a)) {
+            return ("warp".into(), format!("Cloudflare WARP ({name})"));
+        }
+        if addrs.iter().any(|a| tunnel::in_cgnat(*a)) {
             return ("tailscale".into(), format!("Tailscale ({name})"));
         }
         return ("vpn".into(), format!("VPN ({name})"));
@@ -322,12 +332,22 @@ fn ifindex(name: &str) -> u32 {
 pub fn list_interfaces() -> Vec<IfaceInfo> {
     let hw = hardware_ports();
     let def = default_route_interface();
-    let mut v: Vec<IfaceInfo> = raw_interfaces()
+    let raw = raw_interfaces();
+    // `tailscale ip -4` n'est interrogé que si une interface de tunnel porte une adresse du CGNAT.
+    let ts_ips = if raw
+        .iter()
+        .any(|r| r.name.starts_with("utun") && r.addrs.iter().any(|a| tunnel::in_cgnat(*a)))
+    {
+        tunnel::tailscale_ips()
+    } else {
+        vec![]
+    };
+    let mut v: Vec<IfaceInfo> = raw
         .into_iter()
         .filter(|r| !r.loopback)
         .filter(|r| !r.addrs.is_empty() || hw.iter().any(|(d, _)| *d == r.name))
         .map(|r| {
-            let (kind, label) = classify(&r.name, &r.addrs, &hw);
+            let (kind, label) = classify(&r.name, &r.addrs, &hw, &ts_ips);
             IfaceInfo {
                 index: ifindex(&r.name),
                 is_default: def.as_deref() == Some(r.name.as_str()),
@@ -1355,24 +1375,35 @@ mod tests {
         );
         assert_eq!(hw[0], ("en0".into(), "Wi-Fi".into()));
         assert_eq!(
-            classify("en0", &[], &hw),
+            classify("en0", &[], &hw, &[]),
             ("wifi".into(), "Wi-Fi (en0)".into())
         );
-        assert_eq!(classify("en5", &[], &hw).0, "ethernet");
+        assert_eq!(classify("en5", &[], &hw, &[]).0, "ethernet");
         assert_eq!(
-            classify("utun3", &["100.101.2.3".parse().unwrap()], &hw),
+            classify("utun3", &["100.77.2.3".parse().unwrap()], &hw, &[]),
             ("tailscale".into(), "Tailscale (utun3)".into())
         );
+        // WARP : 100.96.0.0/12, sauf confirmation par `tailscale ip -4`.
+        let warp: Ipv4Addr = "100.96.0.1".parse().unwrap();
         assert_eq!(
-            classify("utun4", &["10.8.0.2".parse().unwrap()], &hw).0,
+            classify("utun6", &[warp], &hw, &[]),
+            ("warp".into(), "Cloudflare WARP (utun6)".into())
+        );
+        assert_eq!(classify("utun6", &[warp], &hw, &[warp]).0, "tailscale");
+        assert_eq!(
+            classify("utun3", &["100.77.2.3".parse().unwrap()], &hw, &[warp]).0,
+            "tailscale"
+        );
+        assert_eq!(
+            classify("utun4", &["10.8.0.2".parse().unwrap()], &hw, &[]).0,
             "vpn"
         );
         assert_eq!(
-            classify("utun4", &["100.200.0.2".parse().unwrap()], &hw).0,
+            classify("utun4", &["100.200.0.2".parse().unwrap()], &hw, &[]).0,
             "vpn",
             "100.128+ n'est pas Tailscale"
         );
-        assert_eq!(classify("awdl0", &[], &hw).0, "other");
+        assert_eq!(classify("awdl0", &[], &hw, &[]).0, "other");
     }
 
     #[test]

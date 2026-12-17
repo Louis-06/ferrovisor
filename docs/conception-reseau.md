@@ -16,6 +16,7 @@ Rédigée le 2026-12-16. À valider avant tout code.
 VM (QEMU -netdev dgram unix)  ─┐                ┌─ NAT (sockets du Mac, par VPN/interface/proxy)
 VM (fv-vmm, backend « socket ») ┼─► fv-netd ─────┼─ DHCP, DNS local, pare-feu, liens dégradés, capture, stats
                                 │  (utilisateur) └─ fv-net-helper (root, optionnel) : pont, Ethernet USB, hôte seul
+                                └─ supervise cloudflared / tailscale (tunnels, 15f)
 fvctl / app  ── socket de contrôle (JSON) ──┘                       cloudflared / tailscale (installés par l'utilisateur)
 ```
 
@@ -55,8 +56,13 @@ fvctl / app  ── socket de contrôle (JSON) ──┘                       c
 - **Sortie par VPN, interface ou proxy** : sockets du NAT liés à une interface (`IP_BOUND_IF`, ex. utun de Tailscale ou
   du VPN) ou via SOCKS5/HTTP CONNECT ; coupure de sécurité si l'interface tombe (aucune fuite).
 - **Tunnels** (outils gratuits installés par l'utilisateur, Ferrovisor ne fait que les piloter) :
-  - Cloudflare : tunnel rapide sans compte (URL aléatoire) ou tunnel nommé avec jeton, vers un port de la VM ;
-  - Tailscale : sortie par un nœud de sortie (via l'interface utun) et `tailscale serve` vers un port de la VM.
+  - Cloudflare : tunnel rapide sans compte (URL aléatoire) ou tunnel nommé avec jeton (Trousseau, variable `TUNNEL_TOKEN`),
+    vers un port de la VM, HTTP/HTTPS seulement, **public sur Internet** (confirmation explicite) ;
+  - Tailscale : sortie par un nœud de sortie (via l'interface utun) et `tailscale serve` (tailnet) ou `funnel` (public,
+    explicite) vers un port de la VM ;
+  - supervision dans `fv-netd` (jamais dans l'assistant root) : lancés et arrêtés avec la VM (« toujours ») ou à la demande,
+    relancés s'ils meurent (limite), journal dans `FV_HOME/logs/tunnels/` ; cible : redirection 127.0.0.1 créée automatiquement
+    (Partagé, Interne) ou adresse de la VM (Pont, Hôte seul).
 - **Éditeur de topologie** : canevas SwiftUI (Mac, Internet, réseaux, VM, ponts, tunnels), glisser une carte sur un
   réseau, états et débits en direct.
 - **Assistant privilégié `fv-net-helper`** (étape 15e, `docs/phase-15e.md`) : même modèle que l'assistant USB (launchd root,
@@ -73,7 +79,7 @@ fvctl / app  ── socket de contrôle (JSON) ──┘                       c
 | 15c (fait, voir `phase-15c.md`) | Capture et analyseur intégré : tampon borné et pcapng continu par `fv-netd`, langage de filtre, analyseur Rust (DNS, DHCP, TLS/SNI, HTTP, SMB2, QUIC…), trafic bloqué marqué, suivi de flux TCP, `fvctl capture`, fenêtre « Capture » | moyenne à grande |
 | 15d (fait, voir `phase-15d.md`) | Liens dégradés par carte (latence, gigue, perte, débit, duplication, réordonnancement ; profils 3G, 4G, Wi-Fi médiocre, Satellite…), sortie imposée par interface (Wi-Fi, VPN, Tailscale) ou proxy SOCKS5 / HTTP CONNECT avec coupure de sécurité, mots de passe au Trousseau, DNS suivant la même sortie | moyenne |
 | 15e (code fait, installation et essais réels à faire, voir `phase-15e.md`) | Assistant privilégié `fv-net-helper` (vmnet, repli BPF), réseaux Pont (dont Ethernet USB dédié) et Hôte seul, `fvctl net-helper`, installation depuis l'app ; faisabilité prouvée par la sonde du 2026-12-17 (vmnet en root sans entitlement ; pont Wi-Fi non concluant) | moyenne, risque macOS |
-| 15f | Tunnels Cloudflare et Tailscale | petite à moyenne |
+| 15f (fait, essais réels avec de faux outils, voir `phase-15f.md`) | Tunnels Cloudflare (rapide, nommé à jeton) et Tailscale (`serve`, Funnel explicite) pilotés par `fv-netd` à partir d'outils installés par l'utilisateur, redirection locale automatique ou adresse de la VM (pont, hôte seul), adresse IP des VM sans bail apprise des trames, détection Tailscale / Cloudflare WARP ; **à valider avec les vrais `cloudflared` et `tailscale`** | petite à moyenne |
 | 15g | Éditeur de topologie, finitions, guide utilisateur | moyenne |
 
 Chaque étape : tests unitaires de `fv-net`, essais réels sur VM jetables (jamais `win11`/`win11-test`), deux moteurs.

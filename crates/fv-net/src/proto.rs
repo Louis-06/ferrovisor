@@ -190,6 +190,25 @@ pub enum Request {
         #[serde(default)]
         overwrite: bool,
     },
+    /// La VM vient de démarrer : lance ses tunnels « toujours » (étape 15f). `tokens` : jetons des
+    /// tunnels nommés (id, jeton), lus au Trousseau par le cœur ; jamais écrits sur le disque.
+    TunnelsVmUp {
+        vm: String,
+        #[serde(default)]
+        tokens: Vec<(String, Secret)>,
+    },
+    TunnelStart {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<Secret>,
+    },
+    TunnelStop {
+        id: String,
+    },
+    /// État d'exécution des tunnels lancés.
+    TunnelStatuses,
+    /// Relit `tunnels.json` : arrête les tunnels supprimés.
+    TunnelsSync,
     Shutdown,
 }
 

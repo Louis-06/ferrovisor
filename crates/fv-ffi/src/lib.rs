@@ -16,6 +16,7 @@ mod convert;
 mod display;
 mod network;
 mod snapshot;
+mod tunnel;
 mod usb;
 pub use agent::{AgentInfo, AgentListener, AgentSession, DropTicket, FileEntry};
 pub use convert::{

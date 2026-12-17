@@ -430,7 +430,7 @@ impl From<EgressStatus> for EgressLive {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct NetInterface {
     pub name: String,
-    /// `wifi`, `ethernet`, `vpn`, `tailscale`, `bridge`, `other`.
+    /// `wifi`, `ethernet`, `vpn`, `tailscale`, `warp`, `bridge`, `other`.
     pub kind: String,
     pub label: String,
     pub up: bool,
@@ -499,6 +499,8 @@ pub struct PortForwardInfo {
     /// Nom de VM ou adresse IPv4.
     pub target: String,
     pub target_port: u16,
+    /// Redirection créée pour un tunnel (`tunnel:<id>`) : se supprime avec lui.
+    pub owner: Option<String>,
     pub active: bool,
     pub target_ip: Option<String>,
     /// État lisible (« active », « la VM … n'a pas encore d'adresse », port pris, etc.).
@@ -517,6 +519,7 @@ fn forward_info(network: String, st: FwdStatus) -> PortForwardInfo {
         port: st.forward.port,
         target: st.forward.target,
         target_port: st.forward.target_port,
+        owner: st.forward.label,
         active: st.active,
         target_ip: st.target_ip.map(|i| i.to_string()),
         message: st.message,

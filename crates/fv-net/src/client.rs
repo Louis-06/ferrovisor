@@ -156,3 +156,33 @@ pub fn release_leases(home: &Path, macs: &[String], network: Option<&str>) -> us
         .collect();
     crate::daemon::remove_persisted_leases(home, &parsed, network)
 }
+
+/// La VM `vm` vient de démarrer (ses cartes sont connectées) : le démon lance ses tunnels
+/// « toujours ». Les jetons des tunnels nommés viennent du Trousseau. Sans tunnel défini pour
+/// cette VM, rien n'est envoyé. Meilleur effort : un échec n'empêche pas la VM de démarrer.
+pub fn tunnels_vm_up(home: &Path, vm: &str) {
+    let Ok(store) = crate::tunnel::TunnelStore::load(home) else {
+        return;
+    };
+    let defs: Vec<_> = store.of_vm(vm).collect();
+    if defs.is_empty() {
+        return;
+    }
+    let tokens: Vec<(String, crate::egress::Secret)> = defs
+        .iter()
+        .filter(|d| matches!(d.kind, crate::tunnel::TunnelKind::CloudflareNamed { .. }))
+        .filter_map(|d| {
+            crate::secret::get_timeout(&crate::tunnel::token_account(&d.id), Duration::from_secs(4))
+                .ok()
+                .flatten()
+                .map(|t| (d.id.clone(), crate::egress::Secret(t)))
+        })
+        .collect();
+    let _ = request::<serde_json::Value>(
+        home,
+        Request::TunnelsVmUp {
+            vm: vm.into(),
+            tokens,
+        },
+    );
+}

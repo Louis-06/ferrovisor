@@ -114,6 +114,8 @@ pub fn attach_all(
         fv_net::client::attach(&home, req)
             .map_err(|e| BackendError::Share(format!("réseau « {} » : {e}", n.network)))?;
     }
+    // Tunnels de la VM (étape 15f) : lancés par le démon, qui les arrête avec la dernière carte.
+    fv_net::client::tunnels_vm_up(&home, &config.name);
     Ok(())
 }
 

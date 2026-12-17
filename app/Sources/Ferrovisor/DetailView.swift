@@ -660,6 +660,9 @@ struct DetailView: View {
 
             engineSection(idle: idle)
             networkSection(idle: idle)
+            TunnelsSection(
+                vm: vm.name, running: isRunning,
+                hasNics: !(model.networkUI.nics[vm.name] ?? []).isEmpty)
             secureBootSection(idle: idle)
             gpu3d(idle: idle)
             sharing(idle: idle)

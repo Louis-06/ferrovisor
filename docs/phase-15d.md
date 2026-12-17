@@ -5,7 +5,7 @@ Quatrième lot de l'étape 15 (`docs/conception-reseau.md`). Deux fonctions, tou
 1. **Lien dégradé** : latence, gigue, perte, débit maximal (par sens), duplication et réordonnancement, pour tester une
    application sous 3G, Wi-Fi médiocre ou satellite.
 2. **Sortie imposée** (réseaux Partagés seulement) : le trafic NAT d'une carte sort par une interface précise du Mac (Wi-Fi,
-   Ethernet, VPN, Tailscale) ou par un proxy SOCKS5 / HTTP CONNECT, avec une **coupure de sécurité** : jamais de repli
+   Ethernet, VPN, Tailscale, Cloudflare WARP) ou par un proxy SOCKS5 / HTTP CONNECT, avec une **coupure de sécurité** : jamais de repli
    silencieux sur la sortie normale.
 
 ## 1. Liens dégradés (`fv-net/src/shaping.rs`)
@@ -36,7 +36,7 @@ Quatrième lot de l'étape 15 (`docs/conception-reseau.md`). Deux fonctions, tou
 
 - **Interface** : sockets du NAT liés par `IP_BOUND_IF` (`if_nametoindex`), quelle que soit la table de routage. La liste des
   interfaces vient de `getifaddrs`, de `networksetup -listallhardwareports` et de `route -n get default` (lecture seule) :
-  Wi-Fi, Ethernet, Thunderbolt, VPN (`utun`), Tailscale (adresse dans 100.64.0.0/10), pont.
+  Wi-Fi, Ethernet, Thunderbolt, VPN (`utun`), Tailscale, Cloudflare WARP, pont (distinction Tailscale / WARP corrigée en 15f : voir `phase-15f.md`).
 - **Proxy SOCKS5** (utilisateur et mot de passe facultatifs, RFC 1929) : TCP par CONNECT ; UDP par `UDP ASSOCIATE` ; si le proxy
   refuse l'UDP, l'UDP est bloqué (sauf le DNS, voir plus bas). **HTTP CONNECT** (authentification Basic) : TCP seulement, UDP
   bloqué. Chaque flux passe par un fil auxiliaire relié au NAT par une paire de sockets locale.
@@ -85,8 +85,8 @@ Pilotage par `fvctl agent … exec`.
 | Capture sur la VM pendant ce test | paquets marqués « PERTE SIMULÉE » |
 | Débit 5 Mbit/s entrant, 5 Mo | 601 ko/s soit 4,8 Mbit/s (20 Mo sans limite : 0,03 s) ; avec limite dans les deux sens, 3,1 Mbit/s (trafic de fond de Windows sur la même voie) |
 | Retour à « Aucun » | débit normal |
-| Sortie `interface en0` | rien ne passe, comme `curl --interface en0` sur le Mac lui-même : sur ce Mac la route vers Internet passe par `utun6` (Tailscale) |
-| Sortie `interface utun6` (Tailscale, lecture seule) | HTTPS, DNS et ping OK (ping 20 ms) |
+| Sortie `interface en0` | rien ne passe, comme `curl --interface en0` sur le Mac lui-même : sur ce Mac la route vers Internet passe par `utun6`, qui est **Cloudflare WARP** (100.96.0.1, plage 100.96.0.0/12), et non Tailscale (correction du 2026-12-17) |
+| Sortie `interface utun6` (Cloudflare WARP, lecture seule) | HTTPS, DNS et ping OK (ping 20 ms) |
 | Interface inexistante (`en9`) / sans adresse (`en1`) | COUPÉE : curl, DNS et ping échouent, 71 flux refusés, 0 ouvert ; aucune fuite en capture |
 | Retour à `utun6` puis à la normale | reprise automatique |
 | Proxy SOCKS5 de test sur 127.0.0.1 (`fv-testproxy`) | HTTPS OK ; journal du proxy : les connexions de la VM et le DNS (`CONNECT 1.1.1.1:53`) |
@@ -106,4 +106,4 @@ Pilotage par `fvctl agent … exec`.
 - Réordonnancement : exige une latence ; les trames retardées sont enregistrées en capture à leur arrivée.
 - NAT IPv4 seulement : pas d'IPv6 dans la VM sur un réseau Partagé.
 - Fils de relais proxy : ils peuvent subsister un court moment après la fermeture côté VM jusqu'à la fermeture côté serveur.
-- Pas de test avec un VPN autre que Tailscale (`utun6`).
+- Seul VPN testé : Cloudflare WARP (`utun6`). Tailscale n'est pas installé sur ce Mac : la sortie par une interface Tailscale reste à valider (voir `phase-15f.md`, section « À valider »).

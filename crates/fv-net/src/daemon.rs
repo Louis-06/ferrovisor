@@ -28,6 +28,7 @@ use crate::proto::*;
 use crate::shaping::ShapeConfig;
 use crate::shaping::{Fate, Lane, Shaper};
 use crate::switch::{Node, PortId, Switch};
+use crate::tunnel::{CardView, TunnelHub};
 use crate::uplink::{HelperUplinks, Uplink, UplinkProvider, UplinkSpec, UplinkStatus};
 
 /// Délai sans carte avant l'arrêt du démon.
@@ -44,6 +45,11 @@ fn unix_now() -> u64 {
 
 fn log(msg: &str) {
     eprintln!("[fv-netd {}] {msg}", unix_now());
+}
+
+/// Journal du démon, pour les autres modules (supervision des tunnels).
+pub fn log_msg(msg: &str) {
+    log(msg);
 }
 
 fn set_buf(fd: i32) {
@@ -87,6 +93,9 @@ struct Card {
     shaper: Option<Box<Shaper>>,
     /// Sortie imposée (étape 15d), partagée avec le NAT du réseau.
     egress: Option<Arc<Egress>>,
+    /// Dernière adresse IPv4 vue en source des trames ARP/IPv4 de la carte (réseaux sans bail :
+    /// pont, hôte seul ; secours ailleurs).
+    learned_ip: Option<Ipv4Addr>,
 }
 
 /// Points de la courbe de débit conservés (une seconde chacun).
@@ -287,6 +296,8 @@ pub struct Netd {
     hub: Arc<CaptureHub>,
     /// Fournisseur des interfaces privilégiées (pont, hôte seul) : l'assistant `fv-net-helper`.
     uplinks: Arc<dyn UplinkProvider>,
+    /// Tunnels Cloudflare et Tailscale des VM (étape 15f), processus utilisateur.
+    tunnels: Arc<TunnelHub>,
 }
 
 /// Remet une trame à une carte, après son état de lien et son pare-feu entrant. Une capture voit
@@ -494,6 +505,11 @@ fn data_loop(
                 card.rx_frames += 1;
                 card.rx_bytes += n as u64;
                 let frame = &buf[..n];
+                if let Some(ip) = crate::pkt::learn_source_ip(frame, &card.mac) {
+                    if card.learned_ip != Some(ip) {
+                        card.learned_ip = Some(ip);
+                    }
+                }
                 // Câble débranché, puis pare-feu sortant de la carte, puis lien dégradé.
                 let mut verdict = if !card.link_up {
                     card.drops_link += 1;
@@ -663,7 +679,8 @@ impl Netd {
         uplinks: Arc<dyn UplinkProvider>,
     ) -> Result<Arc<Self>, String> {
         let store = NetworkStore::load(home)?;
-        Ok(Arc::new(Self {
+        let d = Arc::new(Self {
+            tunnels: TunnelHub::new(home),
             uplinks,
             home: home.to_path_buf(),
             nets: Mutex::new(HashMap::new()),
@@ -673,7 +690,45 @@ impl Netd {
             seq: AtomicU64::new(1),
             last_fwd_sync: Mutex::new(Instant::now()),
             hub: Arc::new(CaptureHub::new()),
-        }))
+        });
+        // Le gestionnaire de tunnels interroge le démon (carte présente, adresse de la VM) sans
+        // le posséder : référence faible.
+        let w = Arc::downgrade(&d);
+        d.tunnels.set_lookup(Arc::new(move |vm, nic| {
+            w.upgrade()
+                .map_or(CardView::Absent, |d| d.card_view(vm, nic))
+        }));
+        Ok(d)
+    }
+
+    /// Carte `nic` de la VM `vm`, vue par le gestionnaire de tunnels.
+    fn card_view(&self, vm: &str, nic: u32) -> CardView {
+        let Some(c) = self
+            .all_cards()
+            .into_iter()
+            .find(|c| c.vm == vm && c.nic == nic)
+        else {
+            return CardView::Absent;
+        };
+        let passive = self
+            .store
+            .lock()
+            .unwrap()
+            .get(&c.network)
+            .is_some_and(|d| d.kind.is_passive());
+        CardView::Present { ip: c.ip, passive }
+    }
+
+    /// Tunnels : relance ceux des VM dont les cartes ont été restaurées (sans jeton : voir
+    /// `docs/phase-15f.md`), après avoir retiré les restes d'un démon précédent.
+    pub fn restore_tunnels(self: &Arc<Self>) {
+        self.tunnels.reap_stale();
+        let mut vms: Vec<String> = self.all_cards().into_iter().map(|c| c.vm).collect();
+        vms.sort();
+        vms.dedup();
+        for vm in vms {
+            self.tunnels.vm_up(&vm, &HashMap::new());
+        }
     }
 
     fn runtime(&self, name: &str) -> Result<Arc<NetRt>, String> {
@@ -747,7 +802,7 @@ impl Netd {
                     vm: c.req.vm.clone(),
                     nic: c.req.nic,
                     mac: c.req.mac.clone(),
-                    ip: st.gateway.lease_ip(&c.mac, now),
+                    ip: st.gateway.lease_ip(&c.mac, now).or(c.learned_ip),
                     rx_frames: c.rx_frames,
                     tx_frames: c.tx_frames,
                     rx_bytes: c.rx_bytes,
@@ -859,6 +914,7 @@ impl Netd {
                     shaper: (!req.shaping.is_none())
                         .then(|| Box::new(Shaper::new(req.shaping.clone(), Instant::now()))),
                     egress,
+                    learned_ip: None,
                 },
             );
             let fwds = st.def.forwards.clone();
@@ -982,6 +1038,10 @@ impl Netd {
                 .lock()
                 .unwrap()
                 .get_or_insert_with(Instant::now);
+        }
+        // Plus aucune carte pour cette VM : ses tunnels s'arrêtent avec elle.
+        if found && !self.all_cards().iter().any(|c| c.vm == vm) {
+            self.tunnels.vm_down(vm);
         }
         if found {
             Ok(())
@@ -1269,7 +1329,7 @@ impl Netd {
                 if vm.is_some_and(|x| x != c.req.vm) {
                     continue;
                 }
-                let ip = st.gateway.lease_ip(&c.mac, now);
+                let ip = st.gateway.lease_ip(&c.mac, now).or(c.learned_ip);
                 let mine: Vec<&crate::nat::FlowInfo> =
                     flows.iter().filter(|f| f.owner == c.mac).collect();
                 let mut top: Vec<FlowStat> = mine
@@ -1471,6 +1531,22 @@ impl Netd {
                 let n = self.hub.get(id)?.export(&path, &f, overwrite)?;
                 Ok(serde_json::json!({ "packets": n }))
             }
+            Request::TunnelsVmUp { vm, tokens } => {
+                let t: HashMap<String, String> =
+                    tokens.into_iter().map(|(k, v)| (k, v.0)).collect();
+                self.tunnels.vm_up(&vm, &t);
+                Ok(serde_json::Value::Null)
+            }
+            Request::TunnelStart { id, token } => self
+                .tunnels
+                .start(&id, token.map(|t| t.0))
+                .map(|_| serde_json::Value::Null),
+            Request::TunnelStop { id } => self.tunnels.stop(&id).map(|_| serde_json::Value::Null),
+            Request::TunnelStatuses => Ok(serde_json::to_value(self.tunnels.statuses()).unwrap()),
+            Request::TunnelsSync => {
+                self.tunnels.sync();
+                Ok(serde_json::Value::Null)
+            }
             Request::Shutdown => {
                 self.stop.store(true, Ordering::Relaxed);
                 Ok(serde_json::Value::Null)
@@ -1528,6 +1604,7 @@ impl Netd {
 
     /// Arrête les fils de données.
     pub fn shutdown(&self) {
+        self.tunnels.shutdown();
         self.hub.stop_all();
         for rt in self.nets.lock().unwrap().values() {
             rt.stop.store(true, Ordering::Relaxed);
@@ -1643,6 +1720,7 @@ pub fn run(home: &Path) -> Result<bool, String> {
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let d = Netd::new(home)?;
     d.restore();
+    d.restore_tunnels();
     log(&format!(
         "démarré (pid {}, {})",
         std::process::id(),

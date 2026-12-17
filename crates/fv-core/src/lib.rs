@@ -12,6 +12,7 @@ mod secureboot;
 mod snapshot;
 #[cfg(test)]
 mod testutil;
+pub mod tunnel;
 mod usb;
 
 pub use clone::CloneOptions;
@@ -930,6 +931,8 @@ impl Manager {
             // Mot de passe de proxy éventuel (étape 15d) : il ne survit pas à la carte.
             let _ = fv_net::secret::delete(&fv_net::secret::proxy_account(mac));
         }
+        // Tunnels de la VM (étape 15f) : arrêtés, redirections et jetons retirés.
+        self.tunnels_purge_vm(name);
         info!(name, "VM supprimée");
         Ok(())
     }

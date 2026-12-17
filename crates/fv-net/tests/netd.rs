@@ -1390,6 +1390,177 @@ fn pont_les_vm_sont_sur_le_reseau_reel() {
 }
 
 #[test]
+fn pont_adresse_de_la_vm_apprise_des_trames() {
+    use uplinks::*;
+    let up = Arc::new(FakeUplinks::default());
+    let (dir, d) = setup_with(&[NetworkDef::bridge("br", "en7")], up.clone());
+    let a = attach(&d, dir.path(), "br", "a", 1, vec![]);
+    let ip = |d: &Arc<Netd>| d.all_cards_for_test()[0].ip;
+    let wait_ip = |d: &Arc<Netd>, want: Option<Ipv4Addr>| {
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(3) {
+            if ip(d) == want {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    };
+    assert_eq!(ip(&d), None, "aucune trame vue : adresse inconnue");
+    let arp_from = |mac: Mac, sender_mac: Mac, spa: Ipv4Addr| {
+        let mut f = Vec::new();
+        f.extend_from_slice(&BROADCAST_MAC);
+        f.extend_from_slice(&mac);
+        f.extend_from_slice(&ETH_ARP.to_be_bytes());
+        f.extend_from_slice(&[0, 1, 8, 0, 6, 4, 0, 1]);
+        f.extend_from_slice(&sender_mac);
+        f.extend_from_slice(&spa.octets());
+        f.extend_from_slice(&[0; 6]);
+        f.extend_from_slice(&Ipv4Addr::new(192, 168, 1, 1).octets());
+        f
+    };
+    // Sonde ARP (0.0.0.0), adresse lien-local de Windows sans DHCP : ignorées.
+    a.send(&arp_from(a.mac, a.mac, Ipv4Addr::UNSPECIFIED));
+    a.send(&arp_from(a.mac, a.mac, Ipv4Addr::new(169, 254, 7, 7)));
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(ip(&d), None);
+    // Une trame qui ne vient pas de la MAC de la carte n'apprend rien (MAC d'expéditeur ARP forgée).
+    a.send(&arp_from(
+        a.mac,
+        [2, 2, 2, 2, 2, 2],
+        Ipv4Addr::new(192, 168, 1, 99),
+    ));
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(ip(&d), None);
+    // ARP normal : adresse apprise.
+    a.send(&arp_from(a.mac, a.mac, Ipv4Addr::new(192, 168, 1, 77)));
+    assert!(wait_ip(&d, Some(Ipv4Addr::new(192, 168, 1, 77))));
+    // Un paquet IPv4 de la carte avec une autre source met l'adresse à jour (bail renouvelé ailleurs).
+    let udp = build_udp(
+        Ipv4Addr::new(192, 168, 1, 78),
+        Ipv4Addr::new(192, 168, 1, 1),
+        5000,
+        53,
+        b"x",
+    );
+    a.send(&build_ip_frame(
+        [0x3c, 0x22, 0xfb, 1, 2, 3],
+        a.mac,
+        1,
+        Ipv4Addr::new(192, 168, 1, 78),
+        Ipv4Addr::new(192, 168, 1, 1),
+        PROTO_UDP,
+        &udp,
+    ));
+    assert!(wait_ip(&d, Some(Ipv4Addr::new(192, 168, 1, 78))));
+    // Le statut du réseau l'affiche aussi (fvctl network show, app).
+    let r = d.handle(Request::Show {
+        network: "br".into(),
+    });
+    let st: ShowInfo = serde_json::from_value(r.data).unwrap();
+    assert_eq!(st.cards[0].ip, Some(Ipv4Addr::new(192, 168, 1, 78)));
+}
+
+#[test]
+fn tunnels_suivent_la_vie_de_la_carte_de_la_vm() {
+    use fv_net::tunnel::{RunState, TunnelDef, TunnelKind, TunnelRuntime, TunnelStore};
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, d) = setup(&[NetworkDef::new(
+        "int",
+        NetKind::Internal,
+        "10.9.0.0/24",
+        true,
+    )]);
+    let bin = dir.path().join("cloudflared");
+    std::fs::write(
+        &bin,
+        "#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/args.log\"\n\
+         echo 'INF |  https://fake-words-one.trycloudflare.com  |' >&2\n\
+         echo 'INF Registered tunnel connection connIndex=0' >&2\n\
+         exec sleep 60\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut ts = TunnelStore::default();
+    ts.tools.cloudflared = Some(bin.to_string_lossy().into());
+    for (id, auto, port) in [("aaaaaa", true, 80u16), ("bbbbbb", false, 81)] {
+        ts.add(TunnelDef {
+            id: id.into(),
+            vm: "web".into(),
+            nic: 0,
+            kind: TunnelKind::CloudflareQuick,
+            port,
+            https_backend: false,
+            autostart: auto,
+            local_port: Some(40000 + port),
+        })
+        .unwrap();
+    }
+    ts.save(dir.path()).unwrap();
+    let statuses = |d: &Arc<Netd>| -> Vec<TunnelRuntime> {
+        serde_json::from_value(d.handle(Request::TunnelStatuses).data).unwrap()
+    };
+    let wait = |f: &dyn Fn() -> bool| {
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(8) {
+            if f() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        false
+    };
+    // Sans carte : pas de tunnel.
+    let r = d.handle(Request::TunnelStart {
+        id: "aaaaaa".into(),
+        token: None,
+    });
+    assert!(!r.ok && r.error.unwrap().contains("pas démarrée"));
+    let _web = attach(&d, dir.path(), "int", "web", 1, vec![]);
+    d.handle(Request::TunnelsVmUp {
+        vm: "web".into(),
+        tokens: vec![],
+    });
+    assert!(wait(&|| {
+        let s = statuses(&d);
+        s.len() == 1 && s[0].state == RunState::Connected
+    }));
+    let s = statuses(&d);
+    assert_eq!(s[0].id, "aaaaaa", "seul le tunnel « toujours » démarre");
+    assert_eq!(
+        s[0].url.as_deref(),
+        Some("https://fake-words-one.trycloudflare.com")
+    );
+    assert_eq!(s[0].target.as_deref(), Some("127.0.0.1:40080"));
+    // À la demande.
+    assert!(
+        d.handle(Request::TunnelStart {
+            id: "bbbbbb".into(),
+            token: None
+        })
+        .ok
+    );
+    assert!(wait(&|| statuses(&d).len() == 2));
+    let args = std::fs::read_to_string(dir.path().join("args.log")).unwrap();
+    assert!(
+        args.contains("tunnel --no-autoupdate --url http://127.0.0.1:40080"),
+        "{args}"
+    );
+    // Arrêt individuel.
+    assert!(
+        d.handle(Request::TunnelStop {
+            id: "bbbbbb".into()
+        })
+        .ok
+    );
+    assert_eq!(statuses(&d).len(), 1);
+    // La carte disparaît : le tunnel s'arrête avec elle.
+    d.detach("web", 0).unwrap();
+    assert!(statuses(&d).is_empty());
+    d.shutdown();
+}
+
+#[test]
 fn hote_seul_sous_reseau_et_pas_de_passerelle() {
     use uplinks::*;
     let up = Arc::new(FakeUplinks::default());

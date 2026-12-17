@@ -105,6 +105,35 @@ pub fn parse_ip(frame: &[u8]) -> Option<Ip<'_>> {
 }
 
 /// Trame Ethernet + IPv4.
+/// Adresse IPv4 de l'expéditeur d'une trame (ARP ou IPv4) émise par la carte `mac`, si elle est
+/// utilisable : pas 0.0.0.0 (DHCP, sonde ARP), ni diffusion, multicast, loopback ou lien-local
+/// (169.254/16, adresse que Windows s'attribue faute de DHCP). Sert à connaître l'adresse d'une VM
+/// sur un réseau sans bail (pont, hôte seul).
+pub fn learn_source_ip(frame: &[u8], mac: &Mac) -> Option<Ipv4Addr> {
+    if frame.len() < 34 || eth_src(frame)? != *mac {
+        return None;
+    }
+    let ip = match be16(frame, 12) {
+        // ARP Ethernet/IPv4 : adresse du « sender » seulement si c'est bien la MAC de la carte.
+        ETH_ARP if frame.len() >= 42 && be16(frame, 14) == 1 && be16(frame, 16) == ETH_IP => {
+            if frame[22..28] != mac[..] {
+                return None;
+            }
+            ip4(frame, 28)
+        }
+        ETH_IP => parse_ip(frame)?.src,
+        _ => return None,
+    };
+    let o = ip.octets();
+    let unusable = ip.is_unspecified()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || ip.is_loopback()
+        || (o[0] == 169 && o[1] == 254)
+        || o[0] >= 240;
+    (!unusable).then_some(ip)
+}
+
 pub fn build_ip_frame(
     dst_mac: Mac,
     src_mac: Mac,

@@ -381,6 +381,14 @@ impl Manager {
             .map(|a| (a.network.clone(), a.mac.clone()))
             .collect();
         f(&mut config.network.adapters, &store)?;
+        // Les tunnels sont liés à un réseau de carte : pas de changement tant qu'ils existent.
+        let now: Vec<(String, String)> = config
+            .network
+            .adapters
+            .iter()
+            .map(|a| (a.network.clone(), a.mac.clone()))
+            .collect();
+        self.tunnels_block_nic_change(&config.name, &before, &now)?;
         b.save(&config)?;
         // Une carte retirée, ou déplacée sur un autre réseau, ne garde pas son bail.
         let after: Vec<(String, String)> = config
@@ -491,7 +499,53 @@ impl Manager {
         listen: Option<Ipv4Addr>,
         confirm_expose: bool,
     ) -> Result<PortForward, CoreError> {
+        self.forward_add_inner(
+            network,
+            proto,
+            port,
+            target,
+            target_port,
+            listen,
+            confirm_expose,
+            None,
+        )
+    }
+
+    /// Redirection TCP 127.0.0.1 créée pour un tunnel (étape 15f), marquée par `label`.
+    pub(crate) fn forward_add_labeled(
+        &self,
+        network: &str,
+        port: u16,
+        target: &str,
+        target_port: u16,
+        label: Option<String>,
+    ) -> Result<PortForward, CoreError> {
+        self.forward_add_inner(
+            network,
+            FwdProto::Tcp,
+            port,
+            target,
+            target_port,
+            None,
+            false,
+            label,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn forward_add_inner(
+        &self,
+        network: &str,
+        proto: FwdProto,
+        port: u16,
+        target: &str,
+        target_port: u16,
+        listen: Option<Ipv4Addr>,
+        confirm_expose: bool,
+        label: Option<String>,
+    ) -> Result<PortForward, CoreError> {
         let mut f = PortForward::new(proto, port, target, target_port);
+        f.label = label;
         if let Some(l) = listen {
             f.listen = l;
         }
@@ -551,6 +605,29 @@ impl Manager {
 
     /// Supprime la redirection du port `port` du Mac.
     pub fn forward_remove(&self, proto: FwdProto, port: u16) -> Result<PortForward, CoreError> {
+        // Une redirection créée pour un tunnel disparaît avec lui.
+        if let Some(l) = self
+            .store()?
+            .networks
+            .iter()
+            .flat_map(|d| d.forwards.iter())
+            .find(|f| f.proto == proto && f.port == port)
+            .and_then(|f| f.label.clone())
+        {
+            return Err(e(format!(
+                "la redirection du port {port} appartient à un tunnel ({l}) : supprimez le tunnel \
+                 (fvctl tunnel remove {})",
+                l.trim_start_matches("tunnel:")
+            )));
+        }
+        self.forward_remove_internal(proto, port)
+    }
+
+    pub(crate) fn forward_remove_internal(
+        &self,
+        proto: FwdProto,
+        port: u16,
+    ) -> Result<PortForward, CoreError> {
         let mut s = self.store()?;
         let f = s.remove_forward(proto, port).map_err(e)?;
         self.save_store(&s)?;

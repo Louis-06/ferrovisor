@@ -199,6 +199,7 @@ extension NetworkLogic {
         case "ethernet": return "cable.connector.horizontal"
         case "vpn": return "lock.shield"
         case "tailscale": return "network.badge.shield.half.filled"
+        case "warp": return "cloud"
         default: return "network"
         }
     }

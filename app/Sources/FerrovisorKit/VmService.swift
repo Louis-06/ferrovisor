@@ -293,6 +293,49 @@ public final class VmService: Sendable {
         }.value
     }
 
+    // MARK: Tunnels (étape 15f)
+
+    public func tunnelTools() async throws -> [TunnelTool] {
+        try await Task.detached { [manager] in try manager.tunnelTools() }.value
+    }
+
+    public func tunnels(vm: String?) async throws -> [TunnelItem] {
+        try await Task.detached { [manager] in try manager.listTunnels(vm: vm) }.value
+    }
+
+    public func addTunnel(_ f: TunnelForm, vm: String) async throws -> TunnelItem {
+        try await Task.detached { [manager] in
+            try manager.addTunnel(
+                vm: vm, kind: f.kind.rawValue, port: UInt16(f.port.trimmingCharacters(in: .whitespaces)) ?? 0,
+                nic: f.nic, hostname: f.kind == .cloudflareNamed ? f.hostname.trimmingCharacters(in: .whitespaces) : nil,
+                token: f.kind == .cloudflareNamed ? f.token.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+                mode: f.kind == .tailscaleServe ? f.mode.rawValue : nil,
+                listenPort: UInt16(f.listenPort.trimmingCharacters(in: .whitespaces)),
+                funnel: f.kind == .tailscaleServe && f.funnel, httpsBackend: f.httpsBackend,
+                autostart: f.autostart, confirmPublic: f.confirmPublic)
+        }.value
+    }
+
+    public func removeTunnel(_ id: String) async throws {
+        try await Task.detached { [manager] in try manager.removeTunnel(id: id) }.value
+    }
+
+    public func startTunnel(_ id: String) async throws {
+        try await Task.detached { [manager] in try manager.startTunnel(id: id) }.value
+    }
+
+    public func stopTunnel(_ id: String) async throws {
+        try await Task.detached { [manager] in try manager.stopTunnel(id: id) }.value
+    }
+
+    public func setTunnelAutostart(_ id: String, _ on: Bool) async throws {
+        try await Task.detached { [manager] in try manager.setTunnelAutostart(id: id, autostart: on) }.value
+    }
+
+    public func tunnelLogs(_ id: String, lines: UInt32) async throws -> [String] {
+        try await Task.detached { [manager] in try manager.tunnelLogs(id: id, lines: lines) }.value
+    }
+
     public func nicStats(_ name: String) async throws -> [NicStats] {
         try await Task.detached { [manager] in try manager.nicStats(name: name) }.value
     }
