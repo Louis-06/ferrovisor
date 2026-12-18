@@ -959,7 +959,7 @@ impl Backend for NativeBackend {
         // Simulation : n'écrit rien (pas de smb.conf ni de compte Samba).
         let config = bundle.load()?;
         let share = match crate::sharing::SambaTools::locate() {
-            Some(t) if config.is_windows() => Some(ShareLaunch {
+            Some(t) if config.is_windows() || config.is_linux() => Some(ShareLaunch {
                 smbd_command: crate::sharing::smbd_command(
                     &t,
                     &crate::sharing::ShareLayout::new(bundle),

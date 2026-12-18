@@ -280,6 +280,9 @@ fn kind(msg: &HostMessage) -> &'static str {
         HostMessage::GpuDriver { .. } => "gpu_driver",
         HostMessage::Info => "info",
         HostMessage::ClipboardSharing { .. } => "clipboard_sharing",
+        HostMessage::MountFolder { .. } => "mount_folder",
+        HostMessage::UnmountFolder { .. } => "unmount_folder",
+        HostMessage::FetchFiles { .. } => "fetch_files",
     }
 }
 

@@ -106,6 +106,20 @@ public enum LinuxDesktopLogic {
         guard let s = session else {
             return [Line(label: "Assistant de session", text: "non signalé par cet agent (mise à jour de l'agent nécessaire)", tone: .info)]
         }
+        switch s.provision {
+        case "running":
+            out.append(Line(label: "Première configuration", text: s.provisionDetail.isEmpty ? "en cours" : s.provisionDetail, tone: .info))
+        case "failed":
+            out.append(
+                Line(
+                    label: "Première configuration",
+                    text: "échec : \(s.provisionDetail) (le média cidata est conservé)", tone: .warning))
+        case "done":
+            let note = s.provisionDetail.isEmpty ? "" : " (\(s.provisionDetail))"
+            out.append(Line(label: "Première configuration", text: "terminée\(note)", tone: .ok))
+        default:
+            break
+        }
         switch s.installState {
         case "pending", "installing":
             let d = s.installDetail.isEmpty ? "en cours" : s.installDetail

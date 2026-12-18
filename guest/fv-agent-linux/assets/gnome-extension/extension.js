@@ -32,6 +32,7 @@ const IFACE = `<node>
   <interface name="${IFACE_NAME}">
     <method name="Subscribe"/>
     <method name="SetText"><arg type="s" direction="in" name="text"/></method>
+    <method name="SetFiles"><arg type="as" direction="in" name="uris"/></method>
     <signal name="Changed"><arg type="s" name="text"/></signal>
     <property name="Version" type="u" access="read"/>
   </interface>
@@ -105,7 +106,7 @@ export default class FerrovisorClipboard extends Extension {
     }
 
     get Version() {
-        return 2;
+        return 3;
     }
 
     SubscribeAsync(_params, invocation) {
@@ -127,6 +128,28 @@ export default class FerrovisorClipboard extends Extension {
         const [text] = params;
         if (utf8Length(text) <= MAX_BYTES)
             this._clipboard.set_text(St.ClipboardType.CLIPBOARD, text);
+        invocation.return_value(null);
+    }
+
+    // Fichiers copiés (URI file://) : même contenu qu'une copie dans Fichiers (Nautilus), lu
+    // aussi par les autres gestionnaires. Seul l'abonné peut l'appeler ; seules les URI file://
+    // sont acceptées, en nombre limité.
+    SetFilesAsync(params, invocation) {
+        const sender = invocation.get_sender();
+        if (!sender || sender !== this._subscriber) {
+            this._deny(invocation);
+            return;
+        }
+        const [uris] = params;
+        const ok = uris.length > 0 && uris.length <= 1000 && uris.every(u => u.startsWith('file:///'));
+        if (!ok) {
+            invocation.return_dbus_error('org.freedesktop.DBus.Error.InvalidArgs',
+                'URI file:// attendues');
+            return;
+        }
+        const enc = new TextEncoder();
+        this._clipboard.set_content(St.ClipboardType.CLIPBOARD, 'x-special/gnome-copied-files',
+            new GLib.Bytes(enc.encode(`copy\n${uris.join('\n')}`)));
         invocation.return_value(null);
     }
 }

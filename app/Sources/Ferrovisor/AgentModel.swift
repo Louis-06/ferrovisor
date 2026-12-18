@@ -328,6 +328,36 @@ final class AgentModel {
         }
     }
 
+    /// Linux vers Mac : copie `paths` (chemins absolus dans l'invité) puis les livre dans `folder`
+    /// (jamais d'écrasement : « nom (1).ext »). Renvoie un message lisible (réussite ou échec).
+    func fetchFromGuest(paths: [String], into folder: URL) async -> String {
+        guard isConnected, let client else { return "L'agent n'est pas connecté." }
+        let registry = exports
+        return await Task.detached { () -> String in
+            do {
+                let id = try client.fetchFiles(paths: paths)
+                let job = ExportJob(id: id)
+                registry.register(job)
+                defer { registry.remove(id: id) }
+                guard let outcome = job.wait(timeout: FileTransferFlow.exportTimeout, pumpRunLoop: false)
+                else {
+                    try? client.exportCancel(id: id)
+                    client.discardExport(id: id)
+                    return "Délai dépassé."
+                }
+                guard outcome.ok else {
+                    client.discardExport(id: id)
+                    return "Échec : \(outcome.message)"
+                }
+                let made = try client.deliverExport(id: id, names: outcome.items, into: folder)
+                client.discardExport(id: id)
+                return made.count == 1 ? "1 élément copié dans \(folder.lastPathComponent)." : "\(made.count) éléments copiés dans \(folder.lastPathComponent)."
+            } catch {
+                return "Échec : \(error.localizedDescription)"
+            }
+        }.value
+    }
+
     /// Démonte le lecteur du dossier partagé (partage retiré).
     func unmountShare(letter: String) {
         guard isConnected, let client else { return }

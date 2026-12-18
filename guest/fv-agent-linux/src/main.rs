@@ -18,9 +18,12 @@ mod exec;
 mod install;
 mod log;
 mod port;
+mod provision;
+mod regional;
 mod seat;
 mod service;
 mod session;
+mod share;
 mod sysinfo;
 mod update;
 
@@ -37,6 +40,7 @@ fn main() {
         Some("secure-console") => console::cmd_secure_console(&args[1..]),
         Some("session") => assistant::run(&args[1..]),
         Some("desktop") => desktop::cmd(&args[1..]),
+        Some("regional") => regional::cmd(&args[1..]),
         Some("version") | Some("--version") => {
             println!("{}", install::version_line());
             0

@@ -319,7 +319,7 @@ fn log_line(f: &mut Option<fs::File>, s: &str) {
 }
 
 /// Lance `sh -c commande`, avec progression apt ; renvoie le code de sortie.
-fn run_apt(cmd: &str, total: u32, kind: &str, step: &str) -> Result<(), String> {
+pub(crate) fn run_apt(cmd: &str, total: u32, kind: &str, step: &str) -> Result<(), String> {
     let mut logf = fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -352,7 +352,13 @@ fn run_apt(cmd: &str, total: u32, kind: &str, step: &str) -> Result<(), String> 
         tail.push(line.clone());
         if prog.feed(&line) && last.elapsed() > Duration::from_millis(800) {
             last = Instant::now();
-            set("installing", &format!("{step} : {}", prog.detail()), kind);
+            let detail = format!("{step} : {}", prog.detail());
+            if kind == crate::regional::KIND {
+                // Paquets de langue : leur avancement n'est pas celui du bureau.
+                crate::regional::progress(&detail);
+            } else {
+                set("installing", &detail, kind);
+            }
         }
     }
     let status = child.wait().map_err(|e| e.to_string())?;
@@ -370,7 +376,7 @@ fn run_apt(cmd: &str, total: u32, kind: &str, step: &str) -> Result<(), String> 
     }
 }
 
-fn run_quiet(prog: &str, args: &[&str]) -> bool {
+pub(crate) fn run_quiet(prog: &str, args: &[&str]) -> bool {
     Command::new(prog)
         .args(args)
         .stdin(Stdio::null())
@@ -381,7 +387,7 @@ fn run_quiet(prog: &str, args: &[&str]) -> bool {
         .unwrap_or(false)
 }
 
-fn output(prog: &str, args: &[&str]) -> String {
+pub(crate) fn output(prog: &str, args: &[&str]) -> String {
     Command::new(prog)
         .args(args)
         .stdin(Stdio::null())

@@ -39,6 +39,48 @@ pub struct Screen {
     pub scale_percent: u32,
 }
 
+/// URI `file://` d'un chemin absolu : tout octet hors `[A-Za-z0-9-._~/]` est encodé en `%XX`
+/// (RFC 3986), ce qui couvre les accents, espaces, `#`, `?` et `%`.
+pub fn file_uri(path: &std::path::Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut s = String::from("file://");
+    for &b in path.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/') {
+            s.push(b as char);
+        } else {
+            s.push_str(&format!("%{b:02X}"));
+        }
+    }
+    s
+}
+
+/// Contenu `text/uri-list` (RFC 2483 : lignes terminées par CRLF).
+pub fn uri_list(uris: &[String]) -> String {
+    uris.iter().map(|u| format!("{u}\r\n")).collect()
+}
+
+/// Contenu `x-special/gnome-copied-files` (Nautilus, Thunar, Nemo, PCManFM) : `copy` puis une URI
+/// par ligne, sans saut de ligne final.
+pub fn gnome_copied_files(uris: &[String]) -> String {
+    format!("copy\n{}", uris.join("\n"))
+}
+
+/// Chemins reçus de l'agent de service : absolus, sans `..`, existants, sous le dossier personnel
+/// de l'utilisateur de la session (jamais un chemin que l'hôte aurait choisi hors de chez lui).
+pub fn valid_clip_paths(paths: &[String], home: &std::path::Path) -> Vec<std::path::PathBuf> {
+    use std::path::Component;
+    paths
+        .iter()
+        .map(std::path::PathBuf::from)
+        .filter(|p| {
+            p.is_absolute()
+                && p.starts_with(home)
+                && !p.components().any(|c| matches!(c, Component::ParentDir))
+                && p.symlink_metadata().is_ok()
+        })
+        .collect()
+}
+
 /// Événement venu d'un bureau.
 #[derive(Debug)]
 pub enum Event {
@@ -60,6 +102,11 @@ pub trait Backend: Send {
     /// Le presse-papiers est utilisable maintenant ; sinon la raison.
     fn clipboard_ready(&self) -> Result<(), String>;
     fn set_clipboard(&mut self, text: &str) -> Result<(), String>;
+    /// Place des fichiers locaux (chemins absolus) dans le presse-papiers, comme une copie dans le
+    /// gestionnaire de fichiers (`text/uri-list` et `x-special/gnome-copied-files`).
+    fn set_clipboard_files(&mut self, _paths: &[std::path::PathBuf]) -> Result<(), String> {
+        Err("copie de fichiers non disponible sur ce bureau".into())
+    }
     /// Résolution et échelle courantes, si lisibles.
     fn screen(&mut self) -> Option<Screen>;
     /// Change la résolution (repli) ; renvoie la résolution obtenue.
@@ -396,6 +443,23 @@ impl App {
                     None => vec![warn("presse-papiers : aucun accès au bureau")],
                 }
             }
+            HostMessage::ClipboardPutFiles { paths, .. } => {
+                let home = std::env::var("HOME").unwrap_or_default();
+                let ok = valid_clip_paths(paths, std::path::Path::new(&home));
+                if ok.is_empty() {
+                    return vec![warn("copie de fichiers : aucun chemin valide")];
+                }
+                match backend {
+                    Some(b) => match b.set_clipboard_files(&ok) {
+                        Ok(()) => {
+                            log("DEBUG", &format!("{} fichier(s) dans le presse-papiers", ok.len()));
+                            Vec::new()
+                        }
+                        Err(e) => vec![warn(&format!("copie de fichiers : {e}"))],
+                    },
+                    None => vec![warn("copie de fichiers : aucun accès au bureau")],
+                }
+            }
             HostMessage::SetResolution { width, height } => match backend {
                 Some(b) => match b.set_resolution(*width, *height) {
                     Ok((w, h)) => vec![GuestMessage::ResolutionResult {
@@ -579,5 +643,52 @@ mod tests {
         );
         assert!(matches!(&r[0], GuestMessage::ScaleResult { ok: false, .. }));
         assert_eq!(app.desired_scale, Some(200));
+    }
+}
+
+#[cfg(test)]
+mod fichiers_tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn uri_encodee() {
+        assert_eq!(
+            file_uri(Path::new("/home/louis/Ferrovisor/Projet é #1 %.txt")),
+            "file:///home/louis/Ferrovisor/Projet%20%C3%A9%20%231%20%25.txt"
+        );
+        assert_eq!(file_uri(Path::new("/a/b-c_d.e~f")), "file:///a/b-c_d.e~f");
+    }
+
+    #[test]
+    fn formats_du_presse_papiers() {
+        let u = vec!["file:///a".to_string(), "file:///b".to_string()];
+        assert_eq!(uri_list(&u), "file:///a\r\nfile:///b\r\n");
+        assert_eq!(gnome_copied_files(&u), "copy\nfile:///a\nfile:///b");
+    }
+
+    #[test]
+    fn chemins_confines_au_dossier_personnel() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        std::fs::create_dir_all(home.join("Ferrovisor")).unwrap();
+        std::fs::write(home.join("Ferrovisor/a.txt"), "x").unwrap();
+        let s = |p: &Path| p.display().to_string();
+        let ok = s(&home.join("Ferrovisor/a.txt"));
+        let hors = s(d.path());
+        let remonte = format!("{}/Ferrovisor/../../x", home.display());
+        let absent = s(&home.join("nexiste-pas"));
+        let v = valid_clip_paths(
+            &[
+                ok.clone(),
+                hors,
+                remonte,
+                absent,
+                "relatif/a".into(),
+                "/etc/passwd".into(),
+            ],
+            &home,
+        );
+        assert_eq!(v, vec![home.join("Ferrovisor/a.txt")]);
     }
 }

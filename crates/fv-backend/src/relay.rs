@@ -51,6 +51,9 @@ pub struct RelayConfig {
     /// Fichier créé à la première annonce (`hello`) de l'agent invité (voir
     /// `VmBundle::agent_seen_marker`).
     pub hello_marker: Option<PathBuf>,
+    /// Fichier créé quand l'agent annonce une première configuration terminée
+    /// (`VmBundle::provisioned_marker`).
+    pub provisioned_marker: Option<PathBuf>,
     /// Délai laissé à QEMU pour écrire son pid avant de conclure qu'il ne viendra pas.
     pub startup_grace: Duration,
 }
@@ -63,6 +66,7 @@ impl RelayConfig {
             pid_file: Some(bundle.agent_relay_pid_file()),
             qemu_pid_file: Some(bundle.qemu_pid_file()),
             hello_marker: Some(bundle.agent_seen_marker()),
+            provisioned_marker: Some(bundle.provisioned_marker()),
             startup_grace: Duration::from_secs(60),
         }
     }
@@ -109,6 +113,7 @@ enum Side {
 
 struct Shared {
     hello_marker: Option<PathBuf>,
+    provisioned_marker: Option<PathBuf>,
     hub: Mutex<Hub>,
     next_id: AtomicU64,
 }
@@ -125,10 +130,19 @@ fn is_hello(line: &str) -> bool {
             .is_some_and(|v| v["type"] == "hello")
 }
 
+/// La ligne est-elle un état de session annonçant la première configuration terminée ?
+fn is_provisioned(line: &str) -> bool {
+    line.contains("\"provision\"")
+        && serde_json::from_str::<serde_json::Value>(line)
+            .ok()
+            .is_some_and(|v| v["type"] == "session" && v["provision"] == "done")
+}
+
 impl Shared {
-    fn new(hello_marker: Option<PathBuf>) -> Arc<Self> {
+    fn new(hello_marker: Option<PathBuf>, provisioned_marker: Option<PathBuf>) -> Arc<Self> {
         Arc::new(Self {
             hello_marker,
+            provisioned_marker,
             hub: Mutex::new(Hub::default()),
             next_id: AtomicU64::new(1),
         })
@@ -199,6 +213,11 @@ impl Shared {
                     hub.last_hello = Some(msg.clone());
                     if let Some(m) = &self.hello_marker {
                         // Preuve durable que l'agent s'est annoncé (voir `agent_seen_marker`).
+                        let _ = fs::write(m, "");
+                    }
+                }
+                if let Some(m) = &self.provisioned_marker {
+                    if is_provisioned(line) {
                         let _ = fs::write(m, "");
                     }
                 }
@@ -355,7 +374,7 @@ fn run_inner(cfg: &RelayConfig, stop: &AtomicBool) -> std::io::Result<()> {
     }
     info!(qemu = %cfg.qemu_socket.display(), clients = %cfg.client_socket.display(), "relais prêt");
 
-    let shared = Shared::new(cfg.hello_marker.clone());
+    let shared = Shared::new(cfg.hello_marker.clone(), cfg.provisioned_marker.clone());
     let local_stop = Arc::new(AtomicBool::new(false));
     let mut threads = Vec::new();
     for (l, side) in [(qemu_listener, Side::Qemu), (client_listener, Side::Client)] {
@@ -419,6 +438,7 @@ mod tests {
                 pid_file: Some(dir.path().join("agent-relay.pid")),
                 qemu_pid_file,
                 hello_marker: Some(dir.path().join("agent-seen")),
+                provisioned_marker: Some(dir.path().join("provisioned")),
                 startup_grace: Duration::from_secs(60),
             };
             let stop = Arc::new(AtomicBool::new(false));
@@ -536,6 +556,25 @@ mod tests {
         qemu.say(HELLO);
         settle();
         assert!(marker.exists(), "le hello pose le marqueur");
+    }
+
+    #[test]
+    fn la_fin_de_la_premiere_configuration_pose_son_marqueur() {
+        let rig = Rig::start(None);
+        let marker = rig.cfg.provisioned_marker.clone().unwrap();
+        let mut qemu = rig.qemu();
+        settle();
+        for etat in ["none", "running", "failed", ""] {
+            qemu.say(&format!(
+                r#"{{"v":1,"type":"session","assistant":false,"provision":"{etat}"}}"#
+            ));
+        }
+        qemu.say(r#"{"v":1,"type":"pong","id":"provision done"}"#);
+        settle();
+        assert!(!marker.exists(), "seul `done` pose le marqueur");
+        qemu.say(r#"{"v":1,"type":"session","provision":"done"}"#);
+        settle();
+        assert!(marker.exists());
     }
 
     #[test]
@@ -711,6 +750,7 @@ mod tests {
             pid_file: None,
             qemu_pid_file: Some(pidf.clone()),
             hello_marker: None,
+            provisioned_marker: None,
             startup_grace: Duration::from_millis(50),
         };
         let mut seen = false;

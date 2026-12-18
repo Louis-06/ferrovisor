@@ -64,6 +64,9 @@ pub struct GuestSession {
     /// `none`, `pending`, `installing`, `done` ou `failed`.
     pub install_state: String,
     pub install_detail: String,
+    /// Première configuration : `none`, `running`, `done` ou `failed`.
+    pub provision: String,
+    pub provision_detail: String,
     pub note: String,
 }
 
@@ -83,6 +86,8 @@ impl From<fv_agent_proto::SessionInfo> for GuestSession {
             scale_percent: s.scale_percent,
             install_state: s.install_state,
             install_detail: s.install_detail,
+            provision: s.provision,
+            provision_detail: s.provision_detail,
             note: s.note,
         }
     }
@@ -535,6 +540,13 @@ impl AgentSession {
         self.link
             .export_files(fv_core::agent::ExportSource::Drag(seq))
             .map_err(agent_err)
+    }
+
+    /// Linux vers Mac : copie dans la boîte d'envoi les fichiers ou dossiers `paths` (chemins
+    /// absolus dans l'invité, lus avec les droits de l'utilisateur principal). Renvoie
+    /// l'identifiant de l'export ; fin : `on_export_result`.
+    pub fn fetch_files(&self, paths: Vec<String>) -> Result<String, FvError> {
+        self.link.fetch_files(&paths).map_err(agent_err)
     }
 
     pub fn export_cancel(&self, id: String) -> Result<(), FvError> {

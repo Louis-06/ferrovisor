@@ -54,6 +54,22 @@ pub fn session_unavailable(msg: &HostMessage, absent: &str) -> Option<Vec<GuestM
                 message: absent.into(),
             }]
         }
+        HostMessage::MountFolder { name, .. } => vec![GuestMessage::MountResult {
+            ok: false,
+            letter: name.clone(),
+            message: absent.into(),
+        }],
+        HostMessage::UnmountFolder { name } => vec![GuestMessage::MountResult {
+            ok: false,
+            letter: name.clone(),
+            message: absent.into(),
+        }],
+        HostMessage::FetchFiles { id, .. } => vec![GuestMessage::ExportResult {
+            id: id.clone(),
+            ok: false,
+            message: absent.into(),
+            items: Vec::new(),
+        }],
         HostMessage::MountTransfer { .. } => vec![GuestMessage::TransferResult {
             ok: false,
             message: absent.into(),

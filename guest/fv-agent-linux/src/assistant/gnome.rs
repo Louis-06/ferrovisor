@@ -465,6 +465,15 @@ impl Backend for Gnome {
             .map_err(|e| format!("extension : {e}"))
     }
 
+    fn set_clipboard_files(&mut self, paths: &[std::path::PathBuf]) -> Result<(), String> {
+        self.clipboard_ready()?;
+        let uris: Vec<String> = paths.iter().map(|p| super::file_uri(p)).collect();
+        let p = Proxy::new(&self.conn, EXT_BUS, EXT_PATH, EXT_BUS).map_err(|e| e.to_string())?;
+        p.call::<_, _, ()>("SetFiles", &(uris,)).map_err(|e| {
+            format!("extension (mise à jour de l'extension, puis nouvelle session ?) : {e}")
+        })
+    }
+
     fn screen(&mut self) -> Option<Screen> {
         self.snapshot().ok()?.screen()
     }

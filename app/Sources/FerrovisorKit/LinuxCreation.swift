@@ -110,11 +110,13 @@ public enum LinuxCreation {
             distro: distro ?? "other", diskGib: diskGib, memoryMib: memoryMib)
     }
 
-    /// Requête de création Linux (`nil` : `problem` n'est pas vide).
+    /// Requête de création Linux (`nil` : `problem` n'est pas vide). `macRegional` : langue, fuseau
+    /// horaire et clavier du Mac (image cloud ou catalogue) ; sinon ceux de l'image.
     public static func request(
         name: String, source: Source, distro: String, filePath: String?, username: String,
         password: String, cpus: UInt32, memoryMib: UInt64, diskGib: UInt64, engine: EngineChoice,
-        catalogImage: CatalogImage? = nil, desktop: Bool = false, autologin: Bool = true
+        catalogImage: CatalogImage? = nil, desktop: Bool = false, autologin: Bool = true,
+        macRegional: Bool = true
     ) -> CreateVmRequest? {
         guard
             problem(
@@ -137,7 +139,8 @@ public enum LinuxCreation {
                 unattended: false,
                 linux: LinuxCreateRequest(
                     distro: image.distro, imagePath: nil, catalogId: image.id, username: username,
-                    password: password, desktop: desktopValue, noAutologin: !autologin)
+                    password: password, desktop: desktopValue, noAutologin: !autologin,
+                    locale: nil, timezone: nil, keyboard: nil, noRegional: !macRegional)
             )
         }
         let cloud = source == .cloudImage
@@ -157,7 +160,8 @@ public enum LinuxCreation {
                 username: cloud ? username : nil,
                 password: cloud ? password : nil,
                 desktop: desktopValue,
-                noAutologin: !autologin
+                noAutologin: !autologin,
+                locale: nil, timezone: nil, keyboard: nil, noRegional: !(cloud && macRegional)
             )
         )
     }

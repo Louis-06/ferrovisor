@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod regional;
+
 /// Version du protocole.
 pub const PROTOCOL_VERSION: u32 = 1;
 /// Longueur maximale d'une ligne (octets, hors saut de ligne) : 8 Mio.
@@ -75,6 +77,31 @@ pub enum HostMessage {
         password: Secret,
         letter: String,
         label: String,
+    },
+    /// Linux (étape 16e) : monte le dossier partagé en CIFS sous `/media/ferrovisor-<name>`
+    /// (`unc` = `\\10.0.2.4\<partage>`). `read_only` : monté en lecture seule. Le mot de passe est
+    /// gardé par l'agent (fichier root 0600) pour remonter le dossier après un redémarrage, sans
+    /// attendre l'hôte. Réponse : `MountResult` (`letter` = nom, `message` = point de montage).
+    MountFolder {
+        unc: String,
+        user: String,
+        password: Secret,
+        name: String,
+        #[serde(default)]
+        read_only: bool,
+    },
+    /// Linux : démonte `name` et l'oublie (`name` vide : tout dossier monté par Ferrovisor).
+    /// Réponse : `MountResult`.
+    UnmountFolder {
+        #[serde(default)]
+        name: String,
+    },
+    /// Linux : copie les chemins `paths` de l'invité (absolus) dans la boîte d'envoi de l'hôte
+    /// (`\\10.0.2.4\FerrovisorOutbox\<id>\`), avec les droits de l'utilisateur principal de
+    /// l'invité. Réponses : `ExportProgress` puis `ExportResult` (comme `ExportFiles`).
+    FetchFiles {
+        id: String,
+        paths: Vec<String>,
     },
     /// Démonte le lecteur `letter` (partage retiré). Réponse : `MountResult`.
     UnmountShare {
@@ -685,6 +712,12 @@ pub struct SessionInfo {
     /// Détail lisible de l'installation (étape en cours, raison de l'échec).
     #[serde(default)]
     pub install_detail: String,
+    /// Première configuration (étape 16e) : `none` (cloud-init n'a pas tourné), `running`, `done`
+    /// ou `failed`. Seul `done` autorise l'hôte à détacher le média `cidata`.
+    #[serde(default)]
+    pub provision: String,
+    #[serde(default)]
+    pub provision_detail: String,
     /// Remarque lisible (raison d'une capacité absente).
     #[serde(default)]
     pub note: String,
@@ -946,6 +979,20 @@ mod tests {
             label: "Mac".into(),
         });
         aller_retour(HostMessage::UnmountShare { letter: "Z".into() });
+        aller_retour(HostMessage::MountFolder {
+            unc: r"\\10.0.2.4\Mac".into(),
+            user: "louis".into(),
+            password: Secret::new("Ab3"),
+            name: "Mac".into(),
+            read_only: true,
+        });
+        aller_retour(HostMessage::UnmountFolder {
+            name: String::new(),
+        });
+        aller_retour(HostMessage::FetchFiles {
+            id: "x".into(),
+            paths: vec!["/home/u/é.txt".into()],
+        });
         aller_retour(HostMessage::MountTransfer {
             unc: r"\\10.0.2.4\FerrovisorTransfer".into(),
             user: "louis".into(),
@@ -1329,6 +1376,8 @@ mod tests {
                 scale_percent: 200,
                 install_state: "done".into(),
                 install_detail: String::new(),
+                provision: "done".into(),
+                provision_detail: String::new(),
                 note: String::new(),
             })),
         }));

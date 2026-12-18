@@ -33,6 +33,43 @@ fn io_err(context: impl Into<String>, source: std::io::Error) -> CoreError {
     }
 }
 
+/// Média `cidata` d'un clone dont l'original n'a plus le sien : nouvel `instance-id`, nom d'hôte
+/// du clone, compte existant, **aucun mot de passe**. `None` : pas une VM créée depuis une image
+/// cloud.
+fn fresh_clone_cidata(config: &VmConfig, new_name: &str) -> Result<Option<Vec<u8>>, CoreError> {
+    let Some(l) = config
+        .linux
+        .as_ref()
+        .filter(|l| l.source == fv_config::LinuxSource::CloudImage)
+    else {
+        return Ok(None);
+    };
+    let Some(user) = l.username.as_deref() else {
+        return Ok(None);
+    };
+    let groups: &[&str] = match l.distro {
+        fv_config::LinuxDistro::Fedora => &["wheel"],
+        _ => &["sudo", "adm"],
+    };
+    let id = fv_image::cloudinit::new_instance_id();
+    let host = fv_image::cloudinit::sanitize_hostname(new_name);
+    fv_image::cloudinit::build_iso(&fv_image::cloudinit::CloudInit {
+        instance_id: &id,
+        hostname: &host,
+        username: user,
+        password_hash: "",
+        groups,
+        agent: None,
+        desktop: None,
+        regional: None,
+    })
+    .map(Some)
+    .map_err(|e| CoreError::InvalidIso {
+        path: std::path::PathBuf::new(),
+        reason: e.to_string(),
+    })
+}
+
 impl Manager {
     /// Clone une VM arrêtée sous un nouveau nom : nouvel identifiant, `run/`, `logs/` et
     /// `shares/` (donc nouveau mot de passe Samba, régénéré au démarrage) vides.
@@ -99,6 +136,10 @@ impl Manager {
             // VM Linux créée depuis une image cloud : nouvel `instance-id` dans le média `cidata`,
             // pour que cloud-init rejoue les étapes « par instance » (clés SSH de l'hôte,
             // régénération de `/etc/machine-id`) : sinon deux VM auraient la même identité.
+            // - média encore présent (premier démarrage de l'original pas terminé) : copié avec un
+            //   nouvel identifiant (le clone aura le même compte et le même mot de passe) ;
+            // - média déjà détaché (étape 16e) : un média neuf **sans mot de passe** (le compte et son
+            //   mot de passe sont dans l'image clonée), avec le nom d'hôte du clone.
             let cidata = b.cidata_iso();
             if cidata.is_file() {
                 let mut iso = fs::read(&cidata)
@@ -114,6 +155,13 @@ impl Manager {
                         "nouvel instance-id cloud-init pour le clone"
                     );
                 }
+            } else if let Some(iso) = fresh_clone_cidata(&config, new_name)? {
+                fs::write(&cidata, iso)
+                    .map_err(|e| io_err(format!("écriture de {}", cidata.display()), e))?;
+                info!(
+                    clone = new_name,
+                    "média cidata neuf (sans mot de passe) pour le clone"
+                );
             }
             config.id = Uuid::new_v4();
             // Nouvelles adresses MAC : deux cartes de même MAC ne peuvent pas être sur un réseau.
@@ -218,6 +266,7 @@ mod tests {
             groups: &["sudo"],
             agent: None,
             desktop: None,
+            regional: None,
         })
         .unwrap();
         fs::write(sb.cidata_iso(), &iso).unwrap();

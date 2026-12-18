@@ -5,13 +5,13 @@ import Testing
 @Suite struct LinuxDesktopTests {
     private func session(
         assistant: Bool = true, clipboardOk: Bool = true, install: String = "none", detail: String = "",
-        note: String = ""
+        provision: String = "none", note: String = ""
     ) -> GuestSession {
         GuestSession(
             assistant: assistant, user: "louis", desktop: "ubuntu:GNOME", server: "wayland",
             clipboard: "gnome-extension", clipboardOk: clipboardOk, resize: true, scale: true,
             width: 2880, height: 1800, scalePercent: 200, installState: install,
-            installDetail: detail, note: note)
+            installDetail: detail, provision: provision, provisionDetail: "", note: note)
     }
 
     @Test func bureauParDefautSelonLaDistribution() {
@@ -85,6 +85,22 @@ import Testing
         #expect(!LinuxDesktopLogic.installInProgress(bad))
         let f = LinuxDesktopLogic.lines(session: bad, clipboardSharing: true, desktopRequested: "gnome")
         #expect(f[0].tone == .warning && f[0].text.contains("réseau inaccessible") && f[0].text.contains("ferrovisor-desktop.log"))
+    }
+
+    @Test func premiereConfigurationEtMediaCidata() {
+        let run = LinuxDesktopLogic.lines(
+            session: session(provision: "running"), clipboardSharing: true, desktopRequested: nil)
+        #expect(run.first?.label == "Première configuration" && run.first?.tone == .info)
+        let ok = LinuxDesktopLogic.lines(
+            session: session(provision: "done"), clipboardSharing: true, desktopRequested: nil)
+        #expect(ok.first?.text == "terminée" && ok.first?.tone == .ok)
+        let bad = LinuxDesktopLogic.lines(
+            session: session(provision: "failed"), clipboardSharing: true, desktopRequested: nil)
+        #expect(bad.first?.tone == .warning && bad.first?.text.contains("cidata") == true)
+        // Agent sans cet état (ou cloud-init absent) : aucune ligne.
+        let none = LinuxDesktopLogic.lines(
+            session: session(), clipboardSharing: true, desktopRequested: nil)
+        #expect(!none.contains { $0.label == "Première configuration" })
     }
 
     @Test func sansSessionOuvertePuisAgentAncien() {

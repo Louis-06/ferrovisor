@@ -267,7 +267,8 @@ struct NewVMSheet: View {
             linux: draft.isLinux
                 ? LinuxCreateRequest(
                     distro: draft.linuxDistro, imagePath: nil, catalogId: nil, username: nil,
-                    password: nil, desktop: "none", noAutologin: false)
+                    password: nil, desktop: "none", noAutologin: false,
+                    locale: nil, timezone: nil, keyboard: nil, noRegional: true)
                 : nil
         )
     }

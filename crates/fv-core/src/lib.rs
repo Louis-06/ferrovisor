@@ -10,6 +10,7 @@ pub mod install;
 #[cfg(test)]
 mod linux_tests;
 pub mod network;
+pub mod regional;
 mod secureboot;
 mod snapshot;
 #[cfg(test)]
@@ -57,6 +58,16 @@ pub use fv_backend::StartOptions;
 pub use fv_config::{
     vms_root, DisplayFrontend, GpuMode, GuestLayout, GuestOs, KeyboardMode, ResizeMode,
 };
+
+/// État du média `cidata` (`Manager::cidata_status`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CidataStatus {
+    /// `cidata.iso` existe (branché au prochain démarrage).
+    pub attached: bool,
+    /// L'invité a annoncé sa première configuration terminée sans erreur.
+    pub finished: bool,
+    pub running: bool,
+}
 
 /// Méthode d'un arrêt propre (voir [`Manager::stop_via_agent`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,6 +203,9 @@ pub struct LinuxCreate {
     /// Pas d'ouverture de session automatique du compte (défaut : ouverture automatique, pour que
     /// la VM affiche son bureau dès le démarrage).
     pub no_autologin: bool,
+    /// Langue, fuseau horaire et clavier de l'invité (étape 16e) : `None` = ceux de l'image ;
+    /// `fvctl` et l'app y mettent par défaut ceux du Mac ([`regional::detect_host`]).
+    pub regional: Option<fv_agent_proto::regional::Regional>,
 }
 
 /// Disposition de clavier des bureaux installés à la création (clavier français du Mac).
@@ -397,7 +411,11 @@ fn prepare_cloud_image(
     distro: fv_config::LinuxDistro,
     config: &VmConfig,
     entry: Option<&fv_catalog::Entry>,
-    (desktop, autologin): (fv_config::LinuxDesktop, bool),
+    (desktop, autologin, regional): (
+        fv_config::LinuxDesktop,
+        bool,
+        Option<fv_agent_proto::regional::Regional>,
+    ),
 ) -> Result<CloudSetup, CoreError> {
     let abs = fs::canonicalize(image).map_err(|e| CoreError::InvalidIso {
         path: image.to_path_buf(),
@@ -471,6 +489,7 @@ fn prepare_cloud_image(
             keyboard: DESKTOP_KEYBOARD,
             autologin,
         }),
+        regional: regional.as_ref(),
     })
     .map_err(image_err)?;
     let archive_member = match entry.map(|e| e.format) {
@@ -878,6 +897,7 @@ impl Manager {
                 distro,
                 desktop,
                 no_autologin,
+                regional,
                 ..
             }) => Some(prepare_cloud_image(
                 image,
@@ -886,7 +906,7 @@ impl Manager {
                 *distro,
                 &config,
                 catalog_entry,
-                (*desktop, !*no_autologin),
+                (*desktop, !*no_autologin, regional.clone()),
             )?),
             _ => None,
         };
@@ -968,6 +988,9 @@ impl Manager {
     /// Démarre une VM avec des options propres à ce lancement.
     pub fn start_with(&self, name: &str, opts: &StartOptions) -> Result<RunningVm, CoreError> {
         let bundle = self.existing_bundle(name)?;
+        // Première configuration terminée à la séance précédente : le média `cidata` est retiré
+        // avant ce démarrage (jamais pendant la séance : le lecteur est branché à chaud).
+        self.finish_cidata_quiet(&bundle);
         // Rattrapage : l'installation automatique s'est terminée sans que personne ne finisse le
         // travail (app et fvctl fermés) : on éjecte d'abord, la VM démarre dans sa configuration
         // normale. Un arrêt forcé n'est jamais « terminé » (voir `install`).
@@ -1024,7 +1047,72 @@ impl Manager {
 
     /// Arrête une VM (`graceful` : extinction ACPI ; sinon arrêt immédiat).
     pub fn stop(&self, name: &str, graceful: bool) -> Result<(), CoreError> {
-        Ok(self.backend.stop(&self.existing_bundle(name)?, graceful)?)
+        let bundle = self.existing_bundle(name)?;
+        self.backend.stop(&bundle, graceful)?;
+        // Extinction immédiate : le média de première configuration peut partir tout de suite.
+        if self.backend.status(&bundle) == VmState::Stopped {
+            self.finish_cidata_quiet(&bundle);
+        }
+        Ok(())
+    }
+
+    /// État du média de première configuration (`cidata`) d'une VM Linux.
+    pub fn cidata_status(&self, name: &str) -> Result<CidataStatus, CoreError> {
+        let b = self.existing_bundle(name)?;
+        Ok(CidataStatus {
+            attached: b.cidata_iso().is_file(),
+            finished: b.provisioned_marker().exists(),
+            running: self.backend.status(&b) != VmState::Stopped,
+        })
+    }
+
+    /// Détache le média `cidata` (et avec lui le hachage du mot de passe) d'une VM **arrêtée**
+    /// dont la première configuration est terminée (marqueur posé par le relais d'agent quand
+    /// l'invité l'annonce : cloud-init, bureau et redémarrage compris). `force` : sans cette
+    /// preuve (VM créée avant l'étape 16e, agent ancien). Renvoie `true` si le média a été retiré.
+    pub fn finish_cidata(&self, name: &str, force: bool) -> Result<bool, CoreError> {
+        let b = self.existing_bundle(name)?;
+        if self.backend.status(&b) != VmState::Stopped {
+            return Err(CoreError::Running(name.to_string()));
+        }
+        Ok(self.detach_cidata(&b, force))
+    }
+
+    fn detach_cidata(&self, b: &VmBundle, force: bool) -> bool {
+        let iso = b.cidata_iso();
+        if !iso.is_file() || !(force || b.provisioned_marker().exists()) {
+            return false;
+        }
+        // Le fichier contient un hachage salé : on l'écrase avant de le supprimer (au mieux : APFS
+        // peut garder d'anciens blocs ; le hachage `$6$` n'est de toute façon pas un mot de passe).
+        if let Ok(len) = iso.metadata().map(|m| m.len()) {
+            if let Ok(f) = fs::OpenOptions::new().write(true).open(&iso) {
+                use std::io::Write;
+                let mut w = std::io::BufWriter::new(f);
+                let zeros = [0u8; 65536];
+                let mut left = len;
+                while left > 0 {
+                    let n = left.min(zeros.len() as u64) as usize;
+                    if w.write_all(&zeros[..n]).is_err() {
+                        break;
+                    }
+                    left -= n as u64;
+                }
+                let _ = w.flush();
+            }
+        }
+        if fs::remove_file(&iso).is_err() {
+            return false;
+        }
+        let _ = fs::remove_file(b.provisioned_marker());
+        info!(vm = %b.root().display(), "média cidata détaché (première configuration terminée)");
+        true
+    }
+
+    fn finish_cidata_quiet(&self, b: &VmBundle) {
+        if b.cidata_iso().is_file() && b.provisioned_marker().exists() {
+            self.detach_cidata(b, false);
+        }
     }
 
     /// Arrêt propre d'une VM en marche : par l'agent invité s'il répond (le système s'éteint
@@ -1049,6 +1137,7 @@ impl Manager {
                 while Instant::now() < end {
                     if self.backend.status(&bundle) != VmState::Running {
                         link.close();
+                        self.finish_cidata_quiet(&bundle);
                         return Ok(StopMethod::Agent);
                     }
                     std::thread::sleep(Duration::from_millis(200));
@@ -1419,6 +1508,7 @@ impl Manager {
                     .collect()
             })
             .unwrap_or_default();
+        fv_backend::sharing::remove_sock_dirs(&bundle);
         fs::remove_dir_all(bundle.root()).map_err(|e| CoreError::Io {
             context: format!("suppression de {}", bundle.root().display()),
             source: e,
@@ -1679,6 +1769,8 @@ mod tests {
         let ch = m.clear_share("s").unwrap();
         assert!(ch.info.config.sharing.folders.is_empty() && !ch.restart_needed);
         assert_eq!(m.share_state("s").unwrap().drive_letter, 'Z');
+        // Dossiers d'exécution courts de Samba (chemin de test long) : retirés avec la VM.
+        fv_backend::sharing::remove_sock_dirs(&m.existing_bundle("s").unwrap());
     }
 
     #[test]

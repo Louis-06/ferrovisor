@@ -547,7 +547,9 @@ struct DetailView: View {
                         }
                     })
             )
-            .help("Monte un dossier du Mac comme lecteur \(vm.shareDriveLetter): dans Windows (Samba, nécessite l'agent)")
+            .help(vm.isLinux
+                ? "Monte un dossier du Mac dans /media/ferrovisor-Mac (visible dans le gestionnaire de fichiers ; Samba, nécessite l'agent)"
+                : "Monte un dossier du Mac comme lecteur \(vm.shareDriveLetter): dans Windows (Samba, nécessite l'agent)")
             .disabled(!idle)
 
             if let folder = vm.shareFolder {
@@ -576,13 +578,64 @@ struct DetailView: View {
         }
     }
 
+    /// Linux : récupérer des fichiers de la VM vers le Mac (la copie par glisser-déposer
+    /// Linux → Mac n'existe pas : le chemin est saisi, le dossier d'arrivée choisi).
+    @State private var fetchResult: String?
+
+    private var guestFiles: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Fichiers de la VM").font(.headline)
+            Text("Glisser des fichiers du Mac sur l'écran de la VM les copie dans ~/Ferrovisor.")
+                .foregroundStyle(.secondary)
+            Button {
+                fetchFromGuest()
+            } label: {
+                Label("Récupérer un fichier de la VM…", systemImage: "arrow.down.doc")
+            }
+            .disabled(!isRunning || model.agents[vm.name]?.isConnected != true)
+            .help("Copie un fichier ou dossier de la VM Linux (chemin absolu) dans un dossier du Mac")
+            if let fetchResult { Text(fetchResult).foregroundStyle(.secondary) }
+        }
+    }
+
+    private func fetchFromGuest() {
+        let alert = NSAlert()
+        alert.messageText = "Chemin du fichier ou du dossier dans la VM"
+        alert.informativeText = "Chemin absolu, par exemple /home/utilisateur/Documents/rapport.pdf. Il est lu avec les droits de l'utilisateur de la VM."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 360, height: 24))
+        field.placeholderString = "/home/…"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Choisir le dossier d'arrivée…")
+        alert.addButton(withTitle: "Annuler")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let path = field.stringValue.trimmingCharacters(in: .whitespaces)
+        guard path.hasPrefix("/") else {
+            fetchResult = "Le chemin doit être absolu (commencer par /)."
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.prompt = "Copier ici"
+        guard panel.runModal() == .OK, let folder = panel.url, let agent = model.agents[vm.name] else {
+            return
+        }
+        fetchResult = "Copie en cours…"
+        Task { fetchResult = await agent.fetchFromGuest(paths: [path], into: folder) }
+    }
+
     /// « Monté sur Z: », échec signalé par l'agent, ou ce qui se passera au prochain démarrage.
     private var shareStatusText: String {
-        guard isRunning else { return "Sera monté sur \(vm.shareDriveLetter): au prochain démarrage de Windows." }
+        let target = vm.isLinux ? "/media/ferrovisor-Mac" : "\(vm.shareDriveLetter):"
+        guard isRunning else {
+            return "Sera monté sur \(target) au prochain démarrage de \(vm.isLinux ? "la VM" : "Windows")."
+        }
         guard let agent = model.agents[vm.name], agent.isConnected else {
             return "Agent non connecté : montage en attente."
         }
         guard let m = agent.mount else { return "Montage en attente de l'agent…" }
+        if vm.isLinux { return m.ok ? "Monté sur \(m.message)" : "Échec du montage : \(m.message)" }
         return m.ok ? "Monté sur \(m.letter): (\(m.message))" : "Échec du montage : \(m.message)"
     }
 
@@ -706,8 +759,9 @@ struct DetailView: View {
             secureBootSection(idle: idle)
             if !vm.isLinux {
                 gpu3d(idle: idle)
-                sharing(idle: idle)
             }
+            sharing(idle: idle)
+            if vm.isLinux { guestFiles }
 
             if vm.toolsAttached || model.toolsHint[vm.name] != nil {
                 Label(AppModel.toolsHintText, systemImage: "info.circle")

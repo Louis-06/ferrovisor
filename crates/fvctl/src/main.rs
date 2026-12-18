@@ -192,6 +192,19 @@ enum Command {
         /// Linux (--desktop) : pas d'ouverture de session automatique du compte
         #[arg(long)]
         no_autologin: bool,
+        /// Linux (image cloud) : langue de l'invité (`fr_FR`, `en_GB`…). Défaut : celle du Mac
+        #[arg(long)]
+        locale: Option<String>,
+        /// Linux (image cloud) : fuseau horaire IANA de l'invité (`Europe/Paris`). Défaut : celui du Mac
+        #[arg(long)]
+        timezone: Option<String>,
+        /// Linux (image cloud) : disposition de clavier XKB de l'invité (`fr`, `us`, `de`…). Défaut :
+        /// celle du Mac
+        #[arg(long)]
+        keyboard: Option<String>,
+        /// Linux (image cloud) : ne règle ni langue, ni fuseau, ni clavier (ceux de l'image)
+        #[arg(long)]
+        no_regional: bool,
         /// Linux (image cloud) : nom du compte créé au premier démarrage
         #[arg(long)]
         user: Option<String>,
@@ -374,7 +387,14 @@ enum Command {
         #[command(subcommand)]
         command: ToolsCommand,
     },
-    /// Dossier du Mac partagé avec Windows (lecteur Z:, via Samba)
+    /// Média de première configuration (`cidata`, contient le hachage du mot de passe) d'une VM
+    /// Linux : `status` ou `detach`
+    Cidata {
+        vm: String,
+        #[command(subcommand)]
+        command: CidataCommand,
+    },
+    /// Dossier du Mac partagé avec la VM (Windows : lecteur Z: ; Linux : /media/ferrovisor-Mac), via Samba
     Share {
         vm: String,
         #[command(subcommand)]
@@ -973,6 +993,22 @@ enum ShareCommand {
     Clear,
     /// Affiche Samba, le dossier partagé et le montage signalé par l'agent
     Status,
+    /// Linux : (re)monte maintenant le dossier partagé dans l'invité et attend le résultat
+    Mount,
+    /// Linux : démonte le dossier dans l'invité (le réglage de la VM est conservé)
+    Unmount,
+}
+
+#[derive(Subcommand)]
+enum CidataCommand {
+    /// Média présent ? première configuration terminée ?
+    Status,
+    /// Détache et supprime le média (VM arrêtée)
+    Detach {
+        /// Sans la preuve de fin de configuration (VM créée avant l'étape 16e)
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1039,6 +1075,18 @@ enum AgentCommand {
         #[arg(long)]
         drag: bool,
         /// Test : demande l'annulation de l'export au bout de ce nombre de millisecondes
+        #[arg(long, value_name = "MS")]
+        cancel_after: Option<u64>,
+    },
+    /// Linux → Mac : copie des fichiers ou dossiers de l'invité (chemins absolus, lus avec les droits
+    /// de l'utilisateur principal) dans la boîte d'envoi, puis les livre dans un dossier du Mac
+    Fetch {
+        /// Dossier du Mac où livrer les fichiers
+        dest: PathBuf,
+        /// Chemins absolus dans l'invité
+        #[arg(required = true)]
+        paths: Vec<String>,
+        /// Test : demande l'annulation au bout de ce nombre de millisecondes
         #[arg(long, value_name = "MS")]
         cancel_after: Option<u64>,
     },
@@ -1113,6 +1161,22 @@ enum AgentCommand {
         #[arg(long, default_value_t = 120)]
         timeout: u64,
     },
+    /// Linux : applique langue, fuseau horaire et clavier à une VM existante (paquets de langue
+    /// compris, réseau nécessaire). Sans option : ceux du Mac. L'horloge matérielle reste en UTC.
+    Regional {
+        /// Langue (`fr_FR`…)
+        #[arg(long)]
+        locale: Option<String>,
+        /// Fuseau horaire IANA (`Europe/Paris`)
+        #[arg(long)]
+        timezone: Option<String>,
+        /// Disposition de clavier XKB (`fr`, `us`…)
+        #[arg(long)]
+        keyboard: Option<String>,
+        /// Bureau installé (`gnome`, `xfce`) : ajoute les paquets de langue du bureau
+        #[arg(long, default_value = "none")]
+        desktop: String,
+    },
     /// Pilote 3D (viogpu3d, expérimental) dans Windows : `status`, `install` ou `uninstall`.
     /// `install` envoie le paquet (target/guest/viogpu3d-arm64 ou Resources de l'app), installe le
     /// certificat de test, active le mode test de Windows (`--testsigning`, nécessaire la première
@@ -1147,6 +1211,10 @@ enum AgentCommand {
         x: i32,
         #[arg(allow_hyphen_values = true)]
         y: i32,
+        /// Test : demande l'annulation du transfert au bout de ce nombre de millisecondes
+        /// (agent Linux)
+        #[arg(long, value_name = "MS")]
+        cancel_after: Option<u64>,
         /// Fichiers ou dossiers du Mac (chemins ou URL file://)
         #[arg(required = true)]
         files: Vec<String>,
@@ -3377,9 +3445,13 @@ fn print_vm(v: &VmInfo) {
     }
     if let Some(f) = c.sharing.folder() {
         println!(
-            "Partage  : {} → {}:{}",
+            "Partage  : {} → {}{}",
             f.path.display(),
-            c.sharing.drive_letter,
+            if c.is_linux() {
+                "/media/ferrovisor-Mac".to_string()
+            } else {
+                format!("{}:", c.sharing.drive_letter)
+            },
             if f.read_only { " (lecture seule)" } else { "" }
         );
     }
@@ -3497,6 +3569,22 @@ fn session_text(s: &fv_agent_proto::SessionInfo) -> String {
     if !s.note.is_empty() {
         t.push_str(&format!("Remarque : {}\n", s.note));
     }
+    if !s.provision.is_empty() && s.provision != "none" {
+        t.push_str(&format!(
+            "Première configuration : {}{}\n",
+            match s.provision.as_str() {
+                "running" => "en cours",
+                "done" => "terminée",
+                "failed" => "ÉCHEC (média cidata conservé)",
+                other => other,
+            },
+            if s.provision_detail.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", s.provision_detail)
+            }
+        ));
+    }
     if s.install_state != "none" && !s.install_state.is_empty() {
         t.push_str(&format!(
             "Installation du bureau : {}{}\n",
@@ -3545,6 +3633,45 @@ fn run_agent(
 ) -> Result<ExitCode, CoreError> {
     use fv_core::agent::AgentEvent;
     use std::sync::{Arc, Mutex};
+    // `regional` : même chemin que `exec`, avec une ligne de commande construite ici à partir de
+    // valeurs validées (jamais de texte libre dans le shell de l'invité).
+    let command = match command {
+        AgentCommand::Regional {
+            locale,
+            timezone,
+            keyboard,
+            desktop,
+        } => {
+            let r = fv_core::regional::choose(
+                locale.as_deref(),
+                timezone.as_deref(),
+                keyboard.as_deref(),
+            )
+            .map_err(CoreError::BackendChoice)?;
+            if !matches!(desktop.as_str(), "none" | "gnome" | "xfce") {
+                return Err(CoreError::BackendChoice(format!(
+                    "bureau inconnu : « {desktop} » (none, gnome ou xfce)"
+                )));
+            }
+            let variant = if r.variant.is_empty() {
+                String::new()
+            } else {
+                format!(" --variant {}", r.variant)
+            };
+            AgentCommand::Exec {
+                command: format!(
+                    "{}/{} regional apply --locale {} --timezone {} --keyboard {}{variant} --desktop {desktop}",
+                    "/usr/local/sbin",
+                    "fv-agent",
+                    r.locale,
+                    r.timezone,
+                    r.keyboard
+                ),
+                timeout: 900,
+            }
+        }
+        other => other,
+    };
     let events: Arc<Mutex<Vec<AgentEvent>>> = Arc::default();
     let watching = matches!(command, AgentCommand::Watch);
     let sink = events.clone();
@@ -3685,6 +3812,7 @@ fn run_agent(
         | AgentCommand::Scale { .. }
         | AgentCommand::Drop { .. }
         | AgentCommand::Export { .. }
+        | AgentCommand::Fetch { .. }
         | AgentCommand::DragProbe { .. }
         | AgentCommand::DragTest { .. }
         | AgentCommand::ClipboardPut { .. }
@@ -3766,7 +3894,8 @@ fn run_agent(
                                 "scale": s.scale, "width": s.width, "height": s.height,
                                 "scale_percent": s.scale_percent,
                                 "install_state": s.install_state,
-                                "install_detail": s.install_detail, "note": s.note,
+                                "install_detail": s.install_detail, "provision": s.provision,
+                                "provision_detail": s.provision_detail, "note": s.note,
                             })),
                         }),
                         text.trim_end().to_string(),
@@ -3987,7 +4116,12 @@ fn run_agent(
                 ),
             }
         }
-        AgentCommand::Drop { x, y, files } => {
+        AgentCommand::Drop {
+            x,
+            y,
+            files,
+            cancel_after,
+        } => {
             let inputs = absolute_inputs(&files);
             let ticket = match link.prepare_drop(&inputs) {
                 Ok(t) => t,
@@ -3997,15 +4131,29 @@ fn run_agent(
                 return report(false, json!({ "error": e.to_string() }), e.to_string());
             }
             let id = ticket.id.clone();
-            let got = wait_event(&events, AGENT_DROP_WAIT, |e| match e {
-                AgentEvent::DropResult {
-                    id: got,
-                    ok,
-                    effect,
-                    message,
-                } if *got == id => Some((*ok, *effect, message.clone())),
-                _ => None,
-            });
+            let t0 = std::time::Instant::now();
+            let mut cancelled = false;
+            let got = loop {
+                let r = wait_event(&events, Duration::from_millis(100), |e| match e {
+                    AgentEvent::DropResult {
+                        id: got,
+                        ok,
+                        effect,
+                        message,
+                    } if *got == id => Some((*ok, *effect, message.clone())),
+                    _ => None,
+                });
+                if r.is_some() || t0.elapsed() >= AGENT_DROP_WAIT {
+                    break r;
+                }
+                if let (Some(ms), false) = (cancel_after, cancelled) {
+                    if t0.elapsed() >= Duration::from_millis(ms) {
+                        cancelled = true;
+                        eprintln!("  annulation demandée");
+                        let _ = link.export_cancel(&id);
+                    }
+                }
+            };
             match got {
                 Some((ok, effect, message)) => report(
                     ok,
@@ -4304,6 +4452,7 @@ fn run_agent(
                 ),
             }
         }
+        AgentCommand::Regional { .. } => unreachable!("réécrit en exec plus haut"),
         AgentCommand::Exec { command, timeout } => {
             let timeout = timeout.min(1800);
             let wait = Duration::from_secs(timeout + 15);
@@ -4435,7 +4584,21 @@ fn run_agent(
             } else {
                 fv_core::agent::ExportSource::Clipboard(seq)
             };
-            match export_to(&link, &events, source, &dest, json_out) {
+            match export_to(&link, &events, ExportStart::Source(source), &dest, json_out) {
+                Ok(done) => report(true, done.json(), done.text()),
+                Err(e) => report(false, json!({ "ok": false, "error": e }), e),
+            }
+        }
+        AgentCommand::Fetch {
+            dest,
+            paths,
+            cancel_after,
+        } => {
+            CANCEL_AFTER_MS.store(
+                cancel_after.unwrap_or(0),
+                std::sync::atomic::Ordering::SeqCst,
+            );
+            match export_to(&link, &events, ExportStart::Paths(paths), &dest, json_out) {
                 Ok(done) => report(true, done.json(), done.text()),
                 Err(e) => report(false, json!({ "ok": false, "error": e }), e),
             }
@@ -4592,16 +4755,27 @@ fn hash_tree(base: &std::path::Path, path: &std::path::Path, out: &mut Vec<(Stri
 
 /// Exporte `source` (boîte d'envoi), attend la fin (progression sur stderr), livre dans `dest`
 /// puis supprime l'export.
+/// Ce qui déclenche un export : un contenu annoncé par l'agent Windows, ou des chemins de l'invité
+/// (Linux).
+enum ExportStart {
+    Source(fv_core::agent::ExportSource),
+    Paths(Vec<String>),
+}
+
 fn export_to(
     link: &fv_core::agent::AgentLink,
     events: &std::sync::Mutex<Vec<fv_core::agent::AgentEvent>>,
-    source: fv_core::agent::ExportSource,
+    source: ExportStart,
     dest: &std::path::Path,
     quiet: bool,
 ) -> Result<Delivered, String> {
     use fv_core::agent::AgentEvent;
     let started = std::time::Instant::now();
-    let id = link.export_files(source).map_err(|e| e.to_string())?;
+    let id = match source {
+        ExportStart::Source(s) => link.export_files(s),
+        ExportStart::Paths(p) => link.fetch_files(&p),
+    }
+    .map_err(|e| e.to_string())?;
     let end = started + AGENT_EXPORT_WAIT;
     let mut last_progress = std::time::Instant::now();
     let mut cancelled = false;
@@ -4740,7 +4914,7 @@ fn drag_test(
     match export_to(
         link,
         events,
-        fv_core::agent::ExportSource::Drag(seq),
+        ExportStart::Source(fv_core::agent::ExportSource::Drag(seq)),
         dest,
         json_out,
     ) {
@@ -4751,6 +4925,67 @@ fn drag_test(
 
 /// Montage signalé par l'agent : ouvre un lien temporaire sur le relais (le `Hello` rejoué
 /// déclenche une demande de montage idempotente).
+fn is_linux_vm(manager: &Manager, vm: &str) -> bool {
+    manager.get(vm).is_ok_and(|i| i.config.is_linux())
+}
+
+/// Linux : applique le réglage de dossier partagé à l'invité en marche (montage ou démontage à
+/// chaud par l'agent) et affiche le résultat. `true` : réussi.
+fn guest_share_sync(manager: &Manager, vm: &str, mount: bool) -> bool {
+    let Ok(link) = manager.open_agent(vm, |_| {}) else {
+        println!("Agent indisponible : le dossier sera monté à la prochaine connexion de l'agent.");
+        return false;
+    };
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    while std::time::Instant::now() < end && link.agent_info().is_none() {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if link.agent_info().is_none() {
+        println!("Agent non connecté : le dossier sera monté à la prochaine connexion de l'agent.");
+        return false;
+    }
+    // Le résultat d'un Hello précédent ne compte pas : seul celui de cette demande.
+    let before = link.mount_state();
+    let sent = if mount {
+        link.mount_share().inspect(|sent| {
+            if !sent {
+                println!(
+                    "Aucun dossier à monter (réglage absent ou VM démarrée sans le partage SMB)."
+                );
+            }
+        })
+    } else {
+        link.unmount_share('Z').map(|()| true)
+    };
+    match sent {
+        Ok(true) => {}
+        Ok(false) => return false,
+        Err(e) => {
+            println!("{e}");
+            return false;
+        }
+    }
+    let started = std::time::Instant::now();
+    let end = started + Duration::from_secs(45);
+    while std::time::Instant::now() < end {
+        let now = link.mount_state();
+        let unchanged_ok = now == before && started.elapsed() > Duration::from_secs(4);
+        let changed = now != before || before.is_none() || !mount || unchanged_ok;
+        if let Some(m) = now.filter(|_| changed) {
+            let name = if m.ok { "réussi" } else { "échec" };
+            println!(
+                "{} dans l'invité : {name} ({})",
+                if mount { "Montage" } else { "Démontage" },
+                m.message
+            );
+            return m.ok;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    println!("Pas de résultat de l'agent à temps (le montage continue en tâche de fond).");
+    false
+}
+
 fn reported_mount(manager: &Manager, vm: &str) -> Option<fv_core::agent::MountState> {
     let link = manager.open_agent(vm, |_| {}).ok()?;
     let deadline = std::time::Instant::now() + Duration::from_secs(8);
@@ -5136,6 +5371,9 @@ fn run_share(
                 if ch.samba_missing {
                     println!("{}", fv_core::SAMBA_MISSING);
                 }
+                if is_linux_vm(manager, vm) && ch.info.state == fv_backend::VmState::Running {
+                    guest_share_sync(manager, vm, true);
+                }
                 if ch.restart_needed {
                     println!(
                         "La VM tourne sans la redirection SMB : le partage sera actif après \
@@ -5154,13 +5392,26 @@ fn run_share(
                 print_json(&serde_json::to_value(&ch).unwrap_or_default());
             } else {
                 println!("Dossier partagé retiré de « {vm} ».");
-                if ch.info.state == fv_backend::VmState::Running {
+                if is_linux_vm(manager, vm) && ch.info.state == fv_backend::VmState::Running {
+                    guest_share_sync(manager, vm, false);
+                } else if ch.info.state == fv_backend::VmState::Running {
                     println!(
                         "Le lecteur reste monté dans Windows jusqu'au prochain démarrage de la \
                          VM (ou son démontage par l'app)."
                     );
                 }
             }
+        }
+        ShareCommand::Mount | ShareCommand::Unmount => {
+            if !is_linux_vm(manager, vm) {
+                eprintln!(
+                    "mount/unmount : réservé aux VM Linux (Windows : lecteur Z: géré par l'app)"
+                );
+                return Ok(ExitCode::from(1));
+            }
+            let mount = matches!(command, ShareCommand::Mount);
+            let ok = guest_share_sync(manager, vm, mount);
+            return Ok(ExitCode::from(u8::from(!ok)));
         }
         ShareCommand::Status => {
             let st = manager.share_state(vm)?;
@@ -5199,11 +5450,15 @@ fn run_share(
                 match &st.folder {
                     None => println!("Dossier partagé : aucun"),
                     Some(f) => {
+                        let target = if is_linux_vm(manager, vm) {
+                            "/media/ferrovisor-Mac".to_string()
+                        } else {
+                            format!("{}:", st.drive_letter)
+                        };
                         println!(
-                            "Dossier partagé : {}{} → {}:",
+                            "Dossier partagé : {}{} → {target}",
                             f.path.display(),
                             if f.read_only { " (lecture seule)" } else { "" },
-                            st.drive_letter
                         );
                         if st.running {
                             println!("Redirection SMB dans {engine} : {}", yn(st.forwarded));
@@ -5897,6 +6152,10 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             distro,
             desktop,
             no_autologin,
+            locale,
+            timezone,
+            keyboard,
+            no_regional,
             user,
             password_stdin,
             password_file,
@@ -5974,6 +6233,18 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                         password: password.map(fv_core::Secret::new),
                         desktop,
                         no_autologin,
+                        regional: if no_regional {
+                            None
+                        } else {
+                            Some(
+                                fv_core::regional::choose(
+                                    locale.as_deref(),
+                                    timezone.as_deref(),
+                                    keyboard.as_deref(),
+                                )
+                                .map_err(CoreError::BackendChoice)?,
+                            )
+                        },
                     })
                 }
                 other => {
@@ -6478,11 +6749,19 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             } else {
                 println!("VM « {vm} » clonée sous « {new_name} ».");
                 if info.config.is_linux() {
-                    println!(
-                        "Le clone garde le nom de machine et l'identifiant machine de l'original \
-                         (cloud-init ne rejoue pas) : changez-les si les deux VM se côtoient sur \
-                         un même réseau."
-                    );
+                    if fv_config::VmBundle::at(&info.path).cidata_iso().is_file() {
+                        println!(
+                            "Au premier démarrage, le clone reçoit un nouvel identifiant machine, \
+                             des clés SSH neuves et (média cidata neuf, sans mot de passe) le nom \
+                             d'hôte « {new_name} » ; le compte et son mot de passe sont ceux de \
+                             l'original."
+                        );
+                    } else {
+                        println!(
+                            "Le clone garde le nom de machine et l'identifiant machine de \
+                             l'original : changez-les si les deux VM se côtoient sur un même réseau."
+                        );
+                    }
                 } else {
                     println!(
                         "Windows est en double (même nom de machine et même SID) : à éviter si les \
@@ -6496,6 +6775,35 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                     );
                 }
             }
+        }
+        Command::Cidata { vm, command } => {
+            let st = manager.cidata_status(&vm)?;
+            match command {
+                CidataCommand::Status => {
+                    if json_out {
+                        print_json(
+                            &json!({"attached": st.attached, "finished": st.finished, "running": st.running}),
+                        );
+                    } else if !st.attached {
+                        println!("Aucun média cidata : première configuration terminée et média détaché.");
+                    } else if st.finished {
+                        println!("Média cidata présent ; première configuration terminée : il sera détaché à l'arrêt ou au prochain démarrage.");
+                    } else {
+                        println!("Média cidata présent ; première configuration non terminée (ou non signalée par l'agent) : il est conservé.");
+                    }
+                }
+                CidataCommand::Detach { force } => {
+                    if manager.finish_cidata(&vm, force)? {
+                        println!("Média cidata détaché et supprimé.");
+                    } else if !st.attached {
+                        println!("Rien à faire : pas de média cidata.");
+                    } else {
+                        eprintln!("Média conservé : la première configuration n'est pas signalée comme terminée (--force pour passer outre, après vérification).");
+                        return Ok(ExitCode::from(1));
+                    }
+                }
+            }
+            return Ok(ExitCode::SUCCESS);
         }
         Command::Share { vm, command } => return run_share(&manager, &vm, command, json_out),
         Command::Usb {

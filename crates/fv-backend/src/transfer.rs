@@ -401,7 +401,42 @@ pub fn export_item(outbox_root: &Path, id: &str, name: &str) -> Result<PathBuf, 
     if meta.file_type().is_symlink() {
         return Err(err(format!("« {name} » est un lien symbolique : refusé")));
     }
+    if let Some(bad) = find_symlink(&path, 0) {
+        return Err(err(format!(
+            "« {name} » contient un lien symbolique ou un élément incontrôlable ({}) : refusé",
+            bad.display()
+        )));
+    }
     Ok(path)
+}
+
+/// Premier lien symbolique d'un arbre (l'invité n'est pas digne de confiance : un lien posé dans
+/// un export pointerait vers un fichier du Mac une fois livré). Un élément impossible à contrôler
+/// (illisible, trop imbriqué) est signalé aussi : dans le doute, l'export est refusé.
+pub fn find_symlink(path: &Path, depth: usize) -> Option<PathBuf> {
+    let suspect = || Some(path.to_path_buf());
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return suspect();
+    };
+    if meta.file_type().is_symlink() {
+        return suspect();
+    }
+    if !meta.is_dir() {
+        return None;
+    }
+    if depth >= 128 {
+        return suspect();
+    }
+    let Ok(entries) = fs::read_dir(path) else {
+        return suspect();
+    };
+    for e in entries {
+        let Ok(e) = e else { return suspect() };
+        if let Some(p) = find_symlink(&e.path(), depth + 1) {
+            return Some(p);
+        }
+    }
+    None
 }
 
 /// Taille totale (octets) d'un élément exporté (fichier ou dossier, liens non suivis).
@@ -891,6 +926,20 @@ mod tests {
         fs::write(e.join("Dossier/b.bin"), [7u8; 100]).unwrap();
         symlink("/etc/hosts", e.join("lien")).unwrap();
         (d, root)
+    }
+
+    #[test]
+    fn lien_cache_dans_un_dossier_exporte_refuse() {
+        let (_d, root) = outbox_with_export();
+        let e = root.join(XID);
+        assert!(export_item(&root, XID, "Dossier").is_ok());
+        symlink("/etc/hosts", e.join("Dossier/piege")).unwrap();
+        let err = export_item(&root, XID, "Dossier").unwrap_err().to_string();
+        assert!(err.contains("lien symbolique"), "{err}");
+        assert!(find_symlink(&e.join("a.txt"), 0).is_none());
+        // Dans le doute (absent, trop imbriqué) : signalé.
+        assert!(find_symlink(&e.join("absent"), 0).is_some());
+        assert!(find_symlink(&e, 128).is_some());
     }
 
     #[test]

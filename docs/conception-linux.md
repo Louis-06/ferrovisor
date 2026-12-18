@@ -578,3 +578,32 @@ Résultats de `docs/phase-16c.md` qui complètent ou corrigent ce document :
   messages de session ; réglage « presse-papiers désactivé » appliqué aussi côté service.
 - **Protocole** : `ClipboardSharing`, `Session`/`SessionInfo`, `GuestInfo.session`. L'agent Windows les ignore (il ne
   compilait plus sans ce cas : corrigé en 16d).
+
+## Révision après l'étape 16e
+
+Voir `docs/phase-16e.md` pour les mesures. Décisions qui complètent ou corrigent ce qui précède :
+
+- **Dossier partagé Linux** : Samba (Homebrew) sur le Mac, joint par la redirection `10.0.2.4:445`
+  du NAT de `fv-vmm`, monté par l'agent avec l'appel système `mount(2)` (CIFS, sans
+  `cifs-utils`), sous `/media/ferrovisor-<nom>`. Un seul niveau sous `/media` : GLib ne montre en
+  volume que `/media/<x>` (vérifié avec `gio mount -l` et par capture), donc `/media/ferrovisor/Mac`
+  a été écarté. Propriétaire = utilisateur principal, `0700/0600` (`0500/0400` en lecture seule),
+  `nosuid,nodev`. Le mot de passe SMB (aléatoire, par VM) n'est jamais en argument ; il est
+  mémorisé dans `/etc/ferrovisor/share.conf` (root, 0600) pour un remontage au démarrage sans
+  attendre l'hôte, en tâche de fond (démarrage et arrêt jamais bloqués).
+- **Pour se passer de Samba** : serveur SMB en Rust sur la même redirection, ou virtio-fs (démon
+  FUSE en Rust côté hôte, `mount -t virtiofs`, sans réseau ni secret). Non implémenté.
+- **Transfert** : dossiers `FerrovisorTransfer` (lecture seule, Mac vers invité) et
+  `FerrovisorOutbox` (invité vers Mac), montés le temps d'un transfert ; la copie se fait avec les
+  droits de l'utilisateur (`setfsuid`), sans écrasement ni lien symbolique, avec annulation et
+  retour arrière. Côté hôte, un dossier exporté contenant un lien symbolique est refusé.
+- **Sockets Samba** : `sun_path` de macOS limité à 103 octets ; au-delà d'un chemin de bundle de 62
+  octets, les répertoires de travail de Samba vont dans `~/.ferrovisor/sock/<hash>/`.
+- **Langue, fuseau, clavier** : valeurs du Mac validées strictement (`fv_agent_proto::regional`).
+  Avec l'agent, cloud-init ne pose que le fuseau (ses modules `locale` et `keyboard` échouent sur
+  Debian 13) ; l'agent installe les paquets de langue quand le réseau est là et règle le reste.
+- **Média `cidata`** : conservé tant que la première configuration n'est pas finie ; l'agent
+  publie `provision` (`none`, `running`, `done`, `failed`) dans l'état de session, le relais pose un
+  marqueur, le gestionnaire détache (écrase puis supprime) le média à l'arrêt ou au démarrage
+  suivant. Un clone d'une VM déjà détachée reçoit un média neuf sans mot de passe (nouvel
+  `instance-id`, nom d'hôte du clone).

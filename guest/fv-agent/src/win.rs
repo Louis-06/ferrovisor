@@ -813,6 +813,12 @@ fn handle_line(line: &str) {
         Ok(HostMessage::Info) => {}
         // Réglage de l'assistant Linux : sans objet sous Windows (l'hôte applique le sien).
         Ok(HostMessage::ClipboardSharing { .. }) => {}
+        // Messages propres à l'agent Linux (16e) : sans objet sous Windows.
+        Ok(
+            HostMessage::MountFolder { .. }
+            | HostMessage::UnmountFolder { .. }
+            | HostMessage::FetchFiles { .. },
+        ) => {}
         Ok(HostMessage::GpuDriverFile { .. } | HostMessage::GpuDriver { .. }) => log(
             "WARN",
             "pilote 3D reçu par l'assistant : traité par le service",

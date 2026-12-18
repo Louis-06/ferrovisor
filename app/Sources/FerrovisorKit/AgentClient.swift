@@ -250,6 +250,16 @@ public final class AgentClient: Sendable {
 
     public func exportCancel(id: String) throws { try session.exportCancel(id: id) }
 
+    /// Linux vers Mac : copie des fichiers ou dossiers `paths` (chemins absolus dans l'invité) dans
+    /// la boîte d'envoi ; renvoie l'identifiant de l'export (fin : `exportResult`).
+    public func fetchFiles(paths: [String]) throws -> String { try session.fetchFiles(paths: paths) }
+
+    /// Livre les éléments `names` d'un export terminé dans `folder` (noms uniques, jamais
+    /// d'écrasement) ; renvoie les chemins créés. Bloquant : hors du fil principal.
+    public func deliverExport(id: String, names: [String], into folder: URL) throws -> [String] {
+        try session.deliverExport(id: id, names: names, destDir: folder.path)
+    }
+
     /// URL (sur le Mac) d'un élément d'un export terminé.
     public func exportItemURL(id: String, name: String) throws -> URL {
         URL(fileURLWithPath: try session.exportItemPath(id: id, name: name))

@@ -12,7 +12,9 @@ pub struct CloudInit<'a> {
     pub instance_id: &'a str,
     pub hostname: &'a str,
     pub username: &'a str,
-    /// Hachage `$6$…` (voir [`crate::crypt::hash_password`]).
+    /// Hachage `$6$…` (voir [`crate::crypt::hash_password`]). Vide : média **sans mot de passe**
+    /// (clone, étape 16e) : le compte existe déjà dans l'image clonée, son mot de passe ne change pas
+    /// et rien de secret ne figure dans le média.
     pub password_hash: &'a str,
     /// Groupes du compte (Ubuntu/Debian/Kali : `sudo` ; Fedora : `wheel`).
     pub groups: &'a [&'a str],
@@ -21,6 +23,9 @@ pub struct CloudInit<'a> {
     pub agent: Option<&'a [u8]>,
     /// Bureau graphique à installer au premier démarrage (exige l'agent : c'est lui qui installe).
     pub desktop: Option<DesktopSeed<'a>>,
+    /// Langue, fuseau horaire et clavier de l'invité (étape 16e) : clés `locale`, `timezone` et
+    /// `keyboard` de cloud-init, puis paquets de langue installés par l'agent quand le réseau est là.
+    pub regional: Option<&'a fv_agent_proto::regional::Regional>,
 }
 
 /// Bureau graphique demandé à la création (étape 16d).
@@ -140,19 +145,70 @@ pub fn agent_command(c: &CloudInit<'_>) -> String {
         ),
         _ => String::new(),
     };
+    let regional = match (&c.regional, c.agent.is_some()) {
+        (Some(r), true) => {
+            let kind = match &c.desktop {
+                Some(d) if d.valid() => d.kind,
+                _ => "none",
+            };
+            format!(
+                " $d/fv-agent regional setup --locale {} --keyboard {}{} --desktop {kind};",
+                r.locale,
+                r.keyboard,
+                if r.variant.is_empty() {
+                    String::new()
+                } else {
+                    format!(" --variant {}", r.variant)
+                }
+            )
+        }
+        _ => String::new(),
+    };
     AGENT_INSTALL.replace(
         "$d/fv-agent secure-console;",
-        &format!("$d/fv-agent secure-console;{desktop}"),
+        &format!("$d/fv-agent secure-console;{desktop}{regional}"),
     )
+}
+
+/// Clés cloud-init de la langue, du fuseau et du clavier (valeurs déjà validées par
+/// [`fv_agent_proto::regional`] : jamais de texte libre).
+///
+/// Avec l'agent, cloud-init ne règle que le **fuseau** : ses modules `locale` et `keyboard`
+/// échouent sur Debian 13 (locale non générée, `console-setup` absent), et une erreur de
+/// cloud-init ferait conserver le média `cidata` pour toujours. L'agent fait le reste
+/// (`fv-agent regional setup`). Sans agent, personne d'autre ne le ferait : tout est demandé à
+/// cloud-init.
+fn regional_keys(r: &fv_agent_proto::regional::Regional, with_agent: bool) -> String {
+    let mut s = format!("timezone: {}\n", r.timezone);
+    if !with_agent {
+        s.push_str(&format!(
+            "locale: {}\nkeyboard:\n  layout: {}\n",
+            r.locale, r.keyboard
+        ));
+        if !r.variant.is_empty() {
+            s.push_str(&format!("  variant: {}\n", r.variant));
+        }
+    }
+    s
 }
 
 pub fn user_data(c: &CloudInit<'_>) -> String {
     let groups = c.groups.join(", ");
+    let passwd = if c.password_hash.is_empty() {
+        String::new()
+    } else {
+        format!("    passwd: {}\n", yaml_quote(c.password_hash))
+    };
+    let regional = c
+        .regional
+        .map(|r| regional_keys(r, c.agent.is_some()))
+        .unwrap_or_default();
     format!(
         "#cloud-config\n\
          hostname: {host}\n\
          manage_etc_hosts: true\n\
          ssh_pwauth: true\n\
+         {regional}\
          users:\n\
          \x20 - name: {user}\n\
          \x20   gecos: {user}\n\
@@ -160,7 +216,7 @@ pub fn user_data(c: &CloudInit<'_>) -> String {
          \x20   shell: /bin/bash\n\
          \x20   sudo: ALL=(ALL) NOPASSWD:ALL\n\
          \x20   lock_passwd: false\n\
-         \x20   passwd: {hash}\n\
+         {passwd}\
          runcmd:\n\
          \x20 - [sh, -c, {reset}]\n{agent}",
         reset = yaml_quote(MACHINE_ID_RESET),
@@ -172,7 +228,6 @@ pub fn user_data(c: &CloudInit<'_>) -> String {
         host = c.hostname,
         user = c.username,
         groups = groups,
-        hash = yaml_quote(c.password_hash),
     )
 }
 
@@ -193,7 +248,9 @@ pub fn network_config() -> &'static str {
 /// Image ISO `cidata` complète.
 pub fn build_iso(c: &CloudInit<'_>) -> Result<Vec<u8>, ImageError> {
     validate_username(c.username)?;
-    if !c.password_hash.starts_with("$6$") || c.password_hash.contains(['\n', '\'']) {
+    let hash_ok = c.password_hash.is_empty()
+        || (c.password_hash.starts_with("$6$") && !c.password_hash.contains(['\n', '\'']));
+    if !hash_ok {
         return Err(ImageError::Invalid(
             "hachage de mot de passe invalide".into(),
         ));
@@ -274,7 +331,58 @@ mod tests {
             groups: &["sudo", "adm"],
             agent: None,
             desktop: None,
+            regional: None,
         }
+    }
+
+    #[test]
+    fn langue_fuseau_clavier_dans_le_user_data() {
+        use fv_agent_proto::regional::Regional;
+        let hash = crypt::hash_password("x");
+        let r = Regional::new("fr_FR", "Europe/Paris", "fr", "").unwrap();
+        let binaire = [0x7f, b'E', b'L', b'F'];
+        let mut c = sample(&hash);
+        assert!(!user_data(&c).contains("timezone:"));
+        c.regional = Some(&r);
+        let ud = user_data(&c);
+        assert!(ud.contains(
+            "timezone: Europe/Paris
+locale: fr_FR.UTF-8
+keyboard:
+  layout: fr
+"
+        ));
+        assert!(
+            !ud.contains("regional setup"),
+            "sans agent, pas de paquets de langue"
+        );
+        c.agent = Some(&binaire);
+        let ud = user_data(&c);
+        assert!(ud.contains("timezone: Europe/Paris") && !ud.contains("keyboard:"));
+        assert!(ud.contains(
+            "$d/fv-agent regional setup --locale fr_FR.UTF-8 --keyboard fr --desktop none;"
+        ));
+        c.desktop = Some(DesktopSeed {
+            kind: "gnome",
+            keyboard: "fr",
+            autologin: true,
+        });
+        assert!(user_data(&c).contains("--desktop gnome;"));
+        let v = Regional::new("fr_CH", "Europe/Zurich", "ch", "fr").unwrap();
+        c.regional = Some(&v);
+        assert!(user_data(&c).contains("--keyboard ch --variant fr --desktop"));
+    }
+
+    #[test]
+    fn media_sans_mot_de_passe_pour_un_clone() {
+        let mut c = sample("");
+        c.hostname = "clone-1";
+        let ud = user_data(&c);
+        assert!(!ud.contains("\n    passwd:") && !ud.contains("$6$"), "{ud}");
+        assert!(ud.contains("lock_passwd: false") && ud.contains("hostname: clone-1"));
+        let iso = build_iso(&c).unwrap();
+        assert!(!iso.windows(3).any(|w| w == b"$6$"));
+        assert!(build_iso(&sample("pas-un-hash")).is_err());
     }
 
     #[test]

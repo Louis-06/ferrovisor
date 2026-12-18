@@ -63,6 +63,20 @@ impl SambaTools {
     }
 }
 
+/// Longueur maximale de la racine des sockets de Samba (voir [`ShareLayout::sock_root`]).
+pub const SOCK_ROOT_MAX: usize = 62;
+
+fn home_dir() -> PathBuf {
+    // Les tests n'écrivent jamais dans le dossier personnel.
+    #[cfg(test)]
+    return PathBuf::from("/private/tmp/fv-sock-tests");
+    #[cfg(not(test))]
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+}
+
 /// Disposition des fichiers Samba d'une VM (`<bundle>/shares/`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShareLayout {
@@ -109,6 +123,29 @@ impl ShareLayout {
     /// Racine de la boîte d'envoi : un sous-dossier `<id>` par export (Windows → Mac).
     pub fn outbox_dir(&self) -> PathBuf {
         self.root.join("outbox")
+    }
+    /// Racine des dossiers qui reçoivent des sockets Unix de Samba (`lock`, `ncalrpc`, `state`,
+    /// `cache`) : une socket Unix ne peut pas avoir un chemin de plus de 103 octets sous macOS
+    /// (« File name too long » : `messaging_dgm_ref failed`), ce qui arrive dès que le dossier de
+    /// données ou le nom de la VM sont un peu longs. Au-delà de [`SOCK_ROOT_MAX`], un lien court
+    /// `~/.ferrovisor/sock/<empreinte>/` accueille ces dossiers (créés par [`write_conf`]).
+    pub fn sock_root(&self) -> PathBuf {
+        if self.root.as_os_str().len() <= SOCK_ROOT_MAX {
+            return self.root.clone();
+        }
+        // FNV-1a 64 bits du chemin : stable, sans dépendance.
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in self.root.as_os_str().as_encoded_bytes() {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        home_dir()
+            .join(".ferrovisor/sock")
+            .join(format!("{h:016x}"))
+    }
+    /// Dossier `<sock_root>/<nom>`.
+    pub fn sock_dir(&self, name: &str) -> PathBuf {
+        self.sock_root().join(name)
     }
     /// Lien symbolique vers le dossier partagé (quand son chemin contient `%`).
     pub fn folder_link(&self) -> PathBuf {
@@ -188,11 +225,14 @@ pub fn smb_conf(
     user: &str,
 ) -> Result<String, BackendError> {
     validate_user(user)?;
+    // Les comptes (passdb.tdb) restent dans le bundle ; le dossier « private » de Samba, où il pose
+    // ses sockets de messagerie, suit la racine courte (voir `sock_root`).
     let private = conf_value(&layout.private())?;
-    let state = conf_value(&layout.state())?;
-    let cache = conf_value(&layout.cache())?;
-    let lock = conf_value(&layout.lock())?;
-    let ncalrpc = conf_value(&layout.ncalrpc())?;
+    let private_dir = conf_value(&layout.sock_dir("private"))?;
+    let state = conf_value(&layout.sock_dir("state"))?;
+    let cache = conf_value(&layout.sock_dir("cache"))?;
+    let lock = conf_value(&layout.sock_dir("lock"))?;
+    let ncalrpc = conf_value(&layout.sock_dir("ncalrpc"))?;
     let logs = conf_value(&layout.logs())?;
     let transfer = conf_value(&layout.transfer_dir())?;
     let outbox = conf_value(&layout.outbox_dir())?;
@@ -225,7 +265,7 @@ server signing = mandatory\n\
 map to guest = Never\n\
 security = user\n\
 passdb backend = tdbsam:{private}/passdb.tdb\n\
-private dir = {private}\n\
+private dir = {private_dir}\n\
 pid directory = {state}\n\
 state directory = {state}\n\
 cache directory = {cache}\n\
@@ -433,6 +473,7 @@ pub fn write_conf(
         mkdir_private(&d, 0o700)?;
     }
     mkdir_private(&layout.private(), 0o700)?;
+    ensure_sock_dirs(&layout)?;
     let sp = folder.map(|f| share_path(&layout, &f.path)).transpose()?;
     let conf = smb_conf(&layout, folder.zip(sp.as_deref()), user)?;
     let path = layout.conf();
@@ -440,6 +481,36 @@ pub fn write_conf(
         .map_err(|e| BackendError::io(format!("écriture de {}", path.display()), e))?;
     let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
     Ok(layout)
+}
+
+/// Quand [`ShareLayout::sock_root`] n'est pas le dossier du bundle : y crée les dossiers
+/// d'exécution de Samba (verrous, sockets, pid, cache), de vrais dossiers et non un lien (Samba
+/// résout les liens et retomberait sur le chemin long). Ils ne contiennent que de l'état transitoire.
+fn ensure_sock_dirs(layout: &ShareLayout) -> Result<(), BackendError> {
+    let root = layout.sock_root();
+    if root == layout.root() {
+        return Ok(());
+    }
+    if fs::symlink_metadata(&root).is_ok_and(|m| m.file_type().is_symlink()) {
+        let _ = fs::remove_file(&root);
+    }
+    if let Some(parent) = root.parent() {
+        mkdir_private(parent, 0o700)?;
+    }
+    mkdir_private(&root, 0o700)?;
+    for d in ["lock", "ncalrpc", "state", "cache", "private"] {
+        mkdir_private(&root.join(d), 0o700)?;
+    }
+    Ok(())
+}
+
+/// Retire les dossiers d'exécution courts d'une VM supprimée (voir [`ensure_sock_dirs`]).
+pub fn remove_sock_dirs(bundle: &VmBundle) {
+    let layout = ShareLayout::new(bundle);
+    let root = layout.sock_root();
+    if root != layout.root() && root.starts_with(home_dir().join(".ferrovisor/sock")) {
+        let _ = fs::remove_dir_all(root);
+    }
 }
 
 fn run_pdbedit(
@@ -522,9 +593,6 @@ pub fn prepare(
 /// Toute indisponibilité (Samba absent, dossier disparu…) est journalisée et la VM démarre
 /// sans partage ; un dossier partagé invalide ne prive pas du transfert.
 pub fn prepare_for_vm(bundle: &VmBundle, config: &VmConfig) -> Option<ShareLaunch> {
-    if config.os != fv_config::GuestOs::Windows11Arm {
-        return None;
-    }
     let Some(tools) = SambaTools::locate() else {
         tracing::warn!("{}", SAMBA_MISSING);
         return None;
@@ -557,6 +625,8 @@ pub struct MountRequest {
     pub password: String,
     pub letter: char,
     pub label: String,
+    /// Dossier en lecture seule (utilisé par l'agent Linux : monté `ro`).
+    pub read_only: bool,
 }
 
 impl std::fmt::Debug for MountRequest {
@@ -567,6 +637,7 @@ impl std::fmt::Debug for MountRequest {
             .field("password", &"***")
             .field("letter", &self.letter)
             .field("label", &self.label)
+            .field("read_only", &self.read_only)
             .finish()
     }
 }
@@ -592,6 +663,7 @@ pub fn mount_request(bundle: &VmBundle, config: &VmConfig) -> Option<MountReques
         password: password.trim().to_string(),
         letter: config.sharing.drive_letter,
         label: folder.name.clone(),
+        read_only: folder.read_only,
     })
 }
 
@@ -692,6 +764,26 @@ mod tests {
             path: PathBuf::from(p),
             read_only: ro,
         }
+    }
+
+    #[test]
+    fn racine_des_sockets_courte_si_le_chemin_est_long() {
+        // Chemin court : inchangé.
+        let l = ShareLayout::new(&bundle());
+        assert_eq!(l.sock_root(), l.root());
+        // Chemin long (nom de VM long, dossier « Application Support ») : lien court stable.
+        let long = VmBundle::at(
+            "/Users/louis/Library/Application Support/Ferrovisor-tests/VMs/t16e-ubuntu-long.fvm",
+        );
+        let l = ShareLayout::new(&long);
+        let r = l.sock_root();
+        assert_ne!(r, l.root());
+        assert_eq!(r, ShareLayout::new(&long).sock_root());
+        // La plus longue socket de Samba (`lock/msg.sock/<pid>`) tient dans sun_path (103 octets).
+        let sock = r.join("private/msg.sock/1234567");
+        assert!(sock.as_os_str().len() < 104, "{}", sock.display());
+        let c = smb_conf(&l, None, "louis").unwrap();
+        assert!(c.contains(&format!("lock directory = {}", r.join("lock").display())));
     }
 
     #[test]
@@ -946,6 +1038,7 @@ mod tests {
             password: "TopSecret123".into(),
             letter: 'Z',
             label: "Mac".into(),
+            read_only: false,
         };
         assert_eq!(m.unc, r"\\10.0.2.4\Mac");
         let c = Credentials {

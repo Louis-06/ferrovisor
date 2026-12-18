@@ -64,4 +64,25 @@ import Testing
                 name: "K", source: .cloudImage, distro: "kali", filePath: nil, username: "louis",
                 password: "x", cpus: 1, memoryMib: 1024, diskGib: 8, engine: .auto) == nil)
     }
+
+    @Test func langueFuseauClavierDuMacParDefaut() throws {
+        let cloud = try #require(
+            LinuxCreation.request(
+                name: "U", source: .cloudImage, distro: "ubuntu", filePath: "/c.img",
+                username: "louis", password: "mdp", cpus: 2, memoryMib: 4096, diskGib: 64,
+                engine: .auto))
+        #expect(cloud.linux?.noRegional == false, "réglages du Mac repris par défaut")
+        let off = try #require(
+            LinuxCreation.request(
+                name: "U", source: .cloudImage, distro: "ubuntu", filePath: "/c.img",
+                username: "louis", password: "mdp", cpus: 2, memoryMib: 4096, diskGib: 64,
+                engine: .auto, macRegional: false))
+        #expect(off.linux?.noRegional == true)
+        // Une ISO n'a pas de cloud-init : rien à régler.
+        let iso = try #require(
+            LinuxCreation.request(
+                name: "K", source: .iso, distro: "kali", filePath: "/k.iso", username: "x",
+                password: "y", cpus: 2, memoryMib: 4096, diskGib: 64, engine: .native))
+        #expect(iso.linux?.noRegional == true)
+    }
 }

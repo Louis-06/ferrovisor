@@ -41,6 +41,8 @@ struct Atoms {
     incr: Atom,
     prop: Atom,
     atom: Atom,
+    uri_list: Atom,
+    gnome_files: Atom,
 }
 
 fn intern(conn: &RustConnection, name: &str) -> Result<Atom, String> {
@@ -63,6 +65,8 @@ impl Atoms {
             incr: intern(conn, "INCR")?,
             prop: intern(conn, "FV_CLIPBOARD")?,
             atom: AtomEnum::ATOM.into(),
+            uri_list: intern(conn, "text/uri-list")?,
+            gnome_files: intern(conn, "x-special/gnome-copied-files")?,
         })
     }
 }
@@ -72,6 +76,9 @@ impl Atoms {
 struct Shared {
     /// Texte dont nous sommes propriétaires (`None` : nous ne le sommes pas).
     owned: Option<Vec<u8>>,
+    /// Fichiers copiés (`text/uri-list`, `x-special/gnome-copied-files`) dont nous sommes
+    /// propriétaires ; exclusif avec `owned`.
+    files: Option<(Vec<u8>, Vec<u8>)>,
 }
 
 pub struct X11 {
@@ -251,7 +258,39 @@ impl Backend for X11 {
             }
             data.truncate(cut);
         }
-        self.shared.lock().map_err(|e| e.to_string())?.owned = Some(data);
+        {
+            let mut sh = self.shared.lock().map_err(|e| e.to_string())?;
+            sh.owned = Some(data);
+            sh.files = None;
+        }
+        self.conn
+            .set_selection_owner(self.win, self.atoms.clipboard, CURRENT_TIME)
+            .map_err(|e| e.to_string())?;
+        self.conn.flush().map_err(|e| e.to_string())?;
+        let owner = self
+            .conn
+            .get_selection_owner(self.atoms.clipboard)
+            .map_err(|e| e.to_string())?
+            .reply()
+            .map_err(|e| e.to_string())?
+            .owner;
+        if owner == self.win {
+            Ok(())
+        } else {
+            Err("la propriété du presse-papiers n'a pas été obtenue".into())
+        }
+    }
+
+    fn set_clipboard_files(&mut self, paths: &[std::path::PathBuf]) -> Result<(), String> {
+        let uris: Vec<String> = paths.iter().map(|p| super::file_uri(p)).collect();
+        {
+            let mut sh = self.shared.lock().map_err(|e| e.to_string())?;
+            sh.files = Some((
+                super::uri_list(&uris).into_bytes(),
+                super::gnome_copied_files(&uris).into_bytes(),
+            ));
+            sh.owned = None;
+        }
         self.conn
             .set_selection_owner(self.win, self.atoms.clipboard, CURRENT_TIME)
             .map_err(|e| e.to_string())?;
@@ -611,6 +650,7 @@ fn event_loop(
             XEvent::SelectionClear(e) if e.selection == a.clipboard => {
                 if let Ok(mut s) = shared.lock() {
                     s.owned = None;
+                    s.files = None;
                 }
             }
             XEvent::RandrScreenChangeNotify(_) | XEvent::RandrNotify(_)
@@ -645,9 +685,35 @@ fn answer_request(
     } else {
         e.property
     };
-    let data = shared.lock().ok().and_then(|s| s.owned.clone());
+    let (data, files) = shared
+        .lock()
+        .ok()
+        .map(|s| (s.owned.clone(), s.files.clone()))
+        .unwrap_or_default();
     let mut reply_property = NONE;
-    if e.selection == a.clipboard {
+    if let (true, Some((list, gnome))) = (e.selection == a.clipboard, &files) {
+        if e.target == a.targets {
+            let t = [a.targets, a.uri_list, a.gnome_files];
+            if conn
+                .change_property32(PropMode::REPLACE, e.requestor, property, a.atom, &t)
+                .is_ok()
+            {
+                reply_property = property;
+            }
+        } else if e.target == a.uri_list || e.target == a.gnome_files {
+            let (bytes, ty) = if e.target == a.uri_list {
+                (list, a.uri_list)
+            } else {
+                (gnome, a.gnome_files)
+            };
+            if conn
+                .change_property8(PropMode::REPLACE, e.requestor, property, ty, bytes)
+                .is_ok()
+            {
+                reply_property = property;
+            }
+        }
+    } else if e.selection == a.clipboard {
         if let Some(data) = &data {
             if e.target == a.targets {
                 let list = [

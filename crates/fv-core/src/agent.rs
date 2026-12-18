@@ -556,9 +556,34 @@ impl AgentLink {
 
     /// Demande à l'agent de démonter le lecteur `letter` (partage retiré).
     pub fn unmount_share(&self, letter: char) -> Result<(), AgentError> {
+        if self.is_linux_guest() {
+            return self.send(&HostMessage::UnmountFolder {
+                name: String::new(),
+            });
+        }
         self.send(&HostMessage::UnmountShare {
             letter: letter.to_string(),
         })
+    }
+
+    /// L'invité annoncé par l'agent est-il un Linux ?
+    pub fn is_linux_guest(&self) -> bool {
+        self.inner.is_linux()
+    }
+
+    /// Linux (étape 16e) : demande à l'agent de copier des chemins de l'invité dans la boîte
+    /// d'envoi. Renvoie l'identifiant de l'export (`ExportProgress` puis `ExportResult`) ; les
+    /// éléments se livrent ensuite comme ceux d'un export Windows.
+    pub fn fetch_files(&self, paths: &[String]) -> Result<String, AgentError> {
+        self.inner
+            .export_availability()
+            .map_err(AgentError::Transfer)?;
+        let id = fv_backend::transfer::new_id().map_err(|e| AgentError::Transfer(e.to_string()))?;
+        self.send(&HostMessage::FetchFiles {
+            id: id.clone(),
+            paths: paths.to_vec(),
+        })?;
+        Ok(id)
     }
 
     /// Dernier résultat de montage signalé par l'agent depuis la connexion.
@@ -976,9 +1001,26 @@ impl Inner {
             return Ok(false);
         };
         let Some(req) = fv_backend::sharing::mount_request(bundle, &config) else {
+            // Linux : plus de dossier configuré, l'agent démonte et oublie celui qu'il garde.
+            if self.is_linux() && config.sharing.folder().is_none() {
+                self.send(&HostMessage::UnmountFolder {
+                    name: String::new(),
+                })?;
+            }
             return Ok(false);
         };
         // Le mot de passe n'est jamais journalisé : `MountShare` le masque dans `Debug`.
+        if self.is_linux() {
+            return self
+                .send(&HostMessage::MountFolder {
+                    unc: req.unc,
+                    user: req.user,
+                    password: Secret::new(req.password),
+                    name: req.label,
+                    read_only: req.read_only,
+                })
+                .map(|()| true);
+        }
         self.send(&HostMessage::MountShare {
             unc: req.unc,
             user: req.user,
@@ -1006,13 +1048,17 @@ impl Inner {
         Ok(true)
     }
 
+    fn is_linux(&self) -> bool {
+        lock(&self.info).as_ref().is_some_and(AgentInfo::is_linux)
+    }
+
     fn drop_availability(&self) -> Result<(), String> {
         let bundle = self
             .bundle
             .as_ref()
             .ok_or_else(|| "lien sans bundle de VM".to_string())?;
         if lock(&self.info).is_none() {
-            return Err("l'agent Windows n'est pas connecté".into());
+            return Err("l'agent invité n'est pas connecté".into());
         }
         fv_backend::sharing::transfer_request(bundle).map(|_| ())
     }
@@ -1153,16 +1199,10 @@ impl Inner {
                     agent_build,
                     os: if os.is_empty() { "windows".into() } else { os },
                 };
-                let linux = info.is_linux();
                 // Un Hello répété (réponse à notre Hello) ne ré-annonce pas un agent identique.
                 let changed = lock(&self.info).replace(info.clone()).as_ref() != Some(&info);
                 if changed {
                     self.emit(AgentEvent::Connected(info));
-                }
-                // Dossier partagé et transfert : par lettre de lecteur SMB, propres à l'agent
-                // Windows (Linux : étape 16e).
-                if linux {
-                    return;
                 }
                 // À chaque Hello (même répété : l'agent a pu redémarrer) : monter le dossier
                 // partagé. Idempotent côté agent.

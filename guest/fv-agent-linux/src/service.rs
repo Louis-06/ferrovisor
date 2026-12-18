@@ -62,6 +62,8 @@ pub fn run() -> i32 {
         log("WARN", &format!("fichiers de session : {e}"));
     }
     session::start();
+    crate::share::start();
+    crate::provision::start();
     let mut waiting_logged = false;
     loop {
         let Some(path) = port::find() else {
@@ -212,6 +214,7 @@ pub fn dispatch(msg: &HostMessage, tx: &SyncSender<GuestMessage>) {
         HostMessage::UpdateAgentChunk { .. } | HostMessage::UpdateAgentCommit { .. } => {
             update::handle(msg, tx)
         }
+        m if crate::share::handle(m, tx) => {}
         HostMessage::GpuDriverFile { .. } => send(tx, gpu_unsupported(0)),
         HostMessage::GpuDriver { id, .. } => send(tx, gpu_unsupported(*id)),
         other => {

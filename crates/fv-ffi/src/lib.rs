@@ -356,6 +356,13 @@ pub struct LinuxCreateRequest {
     pub desktop: String,
     /// Sans ouverture de session automatique du compte (avec un bureau).
     pub no_autologin: bool,
+    /// Langue (`fr_FR`), fuseau (`Europe/Paris`) et clavier (`fr`) de l'invité : `None` = ceux du
+    /// Mac. Valeurs validées strictement à la création.
+    pub locale: Option<String>,
+    pub timezone: Option<String>,
+    pub keyboard: Option<String>,
+    /// Ne règle ni langue, ni fuseau, ni clavier (ceux de l'image).
+    pub no_regional: bool,
 }
 
 impl std::fmt::Debug for LinuxCreateRequest {
@@ -399,6 +406,18 @@ impl From<CreateVmRequest> for CreateRequest {
                     _ => fv_config::LinuxDesktop::None,
                 },
                 no_autologin: l.no_autologin,
+                regional: if l.no_regional {
+                    None
+                } else {
+                    // Une valeur refusée par la validation fait retomber sur le Mac : `create`
+                    // revalide, et l'app valide à la saisie.
+                    fv_core::regional::choose(
+                        l.locale.as_deref(),
+                        l.timezone.as_deref(),
+                        l.keyboard.as_deref(),
+                    )
+                    .ok()
+                },
                 image: l.image_path.map(PathBuf::from),
                 catalog: l.catalog_id,
                 username: l.username,
@@ -938,6 +957,10 @@ mod tests {
                 password: Some("secret-x".into()),
                 desktop: "default".into(),
                 no_autologin: false,
+                locale: None,
+                timezone: None,
+                keyboard: None,
+                no_regional: true,
             }),
         }
         .into();
@@ -962,6 +985,10 @@ mod tests {
                 password: Some("secret-x".into()),
                 desktop: String::new(),
                 no_autologin: false,
+                locale: None,
+                timezone: None,
+                keyboard: None,
+                no_regional: true,
             }
         );
         assert!(!d.contains("secret-x"));

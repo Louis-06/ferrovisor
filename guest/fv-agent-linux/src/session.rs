@@ -77,6 +77,9 @@ pub fn current_info() -> SessionInfo {
     let d = crate::desktop::read_state();
     info.install_state = d.state;
     info.install_detail = d.detail;
+    let (p, pd) = crate::provision::current();
+    info.provision = p.to_string();
+    info.provision_detail = pd;
     if info.desktop.is_empty() {
         info.desktop = d.kind;
     }
@@ -141,6 +144,28 @@ pub fn handle(msg: &HostMessage, tx: &SyncSender<GuestMessage>) -> bool {
         }
     }
     true
+}
+
+/// Place les fichiers `paths` (déjà copiés chez l'utilisateur) dans le presse-papiers de sa
+/// session graphique, sous forme d'URI. `false` : aucune session reliée ou presse-papiers désactivé.
+pub fn put_file_uris(id: &str, paths: &[std::path::PathBuf]) -> bool {
+    let s = lock();
+    if s.sharing == Some(false) {
+        return false;
+    }
+    let Some(l) = s.link.as_ref() else {
+        return false;
+    };
+    if seat::active_user_uid() != Some(l.uid) {
+        return false;
+    }
+    let msg = HostMessage::ClipboardPutFiles {
+        id: id.to_string(),
+        paths: paths.iter().map(|p| p.display().to_string()).collect(),
+    };
+    encode(&msg)
+        .ok()
+        .is_some_and(|line| l.out.try_send(line).is_ok())
 }
 
 /// Lance l'écoute de la socket (un fil ; ne rend pas la main).

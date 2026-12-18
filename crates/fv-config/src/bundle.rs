@@ -135,6 +135,13 @@ impl VmBundle {
     pub fn agent_seen_marker(&self) -> PathBuf {
         self.run_dir().join("agent-seen")
     }
+    /// Marqueur posé par le relais d'agent quand l'invité annonce que sa première configuration est
+    /// terminée sans erreur (cloud-init, bureau, redémarrage compris ; étape 16e) : le média
+    /// `cidata` peut alors être détaché. Jamais retiré au démarrage ni à l'arrêt : c'est une
+    /// preuve durable, consommée par `Manager::finish_cidata`.
+    pub fn provisioned_marker(&self) -> PathBuf {
+        self.run_dir().join("provisioned")
+    }
     /// Marqueur posé par l'hôte avant tout arrêt qu'il demande (`fvctl stop`, app, fermeture) :
     /// un arrêt venu de l'hôte n'est jamais la fin d'une installation automatique. Retiré au
     /// démarrage de la VM, jamais à son arrêt.
