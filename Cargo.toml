@@ -21,6 +21,8 @@ members = [
     "crates/fvctl",
     "crates/uniffi-bindgen",
     "guest/fv-agent",
+    "guest/fv-agent-core",
+    "guest/fv-agent-linux",
 ]
 
 [workspace.package]
@@ -43,6 +45,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uniffi = "0.33"
 uuid = { version = "1", features = ["v4", "serde"] }
 
+fv-agent-core = { path = "guest/fv-agent-core" }
 fv-agent-proto = { path = "crates/fv-agent-proto" }
 fv-config = { path = "crates/fv-config" }
 fv-backend = { path = "crates/fv-backend" }

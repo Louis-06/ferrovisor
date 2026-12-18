@@ -216,6 +216,7 @@ mod tests {
             username: "louis",
             password_hash: &hash,
             groups: &["sudo"],
+            agent: None,
         })
         .unwrap();
         fs::write(sb.cidata_iso(), &iso).unwrap();

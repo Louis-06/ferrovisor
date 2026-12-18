@@ -543,7 +543,14 @@ impl FvManager {
     }
 
     pub fn stop_vm(&self, name: String, force: bool) -> Result<(), FvError> {
-        Ok(self.manager.stop(&name, !force)?)
+        if force {
+            Ok(self.manager.stop(&name, false)?)
+        } else {
+            // Par l'agent invité s'il répond (arrêt du système), sinon extinction ACPI.
+            self.manager
+                .stop_via_agent(&name, std::time::Duration::from_secs(60))?;
+            Ok(())
+        }
     }
 
     /// Termine l'installation automatique d'une VM éteinte par Windows : éjecte l'ISO, le média

@@ -58,6 +58,15 @@ pub use fv_config::{
     vms_root, DisplayFrontend, GpuMode, GuestLayout, GuestOs, KeyboardMode, ResizeMode,
 };
 
+/// Méthode d'un arrêt propre (voir [`Manager::stop_via_agent`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopMethod {
+    /// L'agent invité a éteint le système.
+    Agent,
+    /// Bouton d'alimentation ACPI.
+    Acpi,
+}
+
 /// Erreurs de la façade.
 #[derive(Debug, thiserror::Error)]
 pub enum CoreError {
@@ -419,12 +428,27 @@ fn prepare_cloud_image(
     };
     let hostname = fv_image::cloudinit::sanitize_hostname(&config.name);
     let instance = fv_image::cloudinit::new_instance_id();
+    // Agent Linux embarqué dans le média `cidata` : installé hors ligne au premier démarrage.
+    let agent = fv_backend::tools_media::find_linux_agent().and_then(|p| match fs::read(&p) {
+        Ok(b) => Some(b),
+        Err(e) => {
+            tracing::warn!(path = %p.display(), "agent Linux illisible : {e}");
+            None
+        }
+    });
+    if agent.is_none() {
+        tracing::warn!(
+            "agent Linux introuvable (FV_AGENT_LINUX, Resources, guest ; scripts/build-guest-linux.sh) : \
+             la VM sera créée sans agent"
+        );
+    }
     let cidata = fv_image::cloudinit::build_iso(&fv_image::cloudinit::CloudInit {
         instance_id: &instance,
         hostname: &hostname,
         username,
         password_hash: &hash,
         groups,
+        agent: agent.as_deref(),
     })
     .map_err(image_err)?;
     let archive_member = match entry.map(|e| e.format) {
@@ -943,6 +967,40 @@ impl Manager {
         Ok(self.backend.stop(&self.existing_bundle(name)?, graceful)?)
     }
 
+    /// Arrêt propre d'une VM en marche : par l'agent invité s'il répond (le système s'éteint
+    /// lui-même, `systemctl poweroff` sous Linux), sinon (agent absent, muet, ou VM encore en
+    /// marche après `agent_timeout`) par l'extinction ACPI de [`Manager::stop`]. Renvoie la
+    /// méthode qui a abouti.
+    pub fn stop_via_agent(
+        &self,
+        name: &str,
+        agent_timeout: Duration,
+    ) -> Result<StopMethod, CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        if self.backend.status(&bundle) == VmState::Running && bundle.agent_socket().exists() {
+            let link = agent::AgentLink::connect(&bundle, |_| {});
+            // Le relais rejoue le dernier `Hello` à tout nouveau lien : l'agent est là ou non.
+            let end = Instant::now() + Duration::from_millis(2500);
+            while link.agent_info().is_none() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            if link.agent_info().is_some() && link.shutdown(false).is_ok() {
+                let end = Instant::now() + agent_timeout;
+                while Instant::now() < end {
+                    if self.backend.status(&bundle) != VmState::Running {
+                        link.close();
+                        return Ok(StopMethod::Agent);
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                tracing::warn!(vm = name, "arrêt par l'agent sans effet : repli ACPI");
+            }
+            link.close();
+        }
+        self.stop(name, true)?;
+        Ok(StopMethod::Acpi)
+    }
+
     /// Faut-il appuyer automatiquement sur une touche au démarrage de l'installateur ?
     /// Vrai si un ISO d'installation est attaché et que le disque est quasi vierge (< 1 Gio), ou
     /// si l'installation est automatique : tant que l'ISO est là, l'installation n'est pas finie,
@@ -1039,9 +1097,25 @@ impl Manager {
     ) -> Result<VmInfo, CoreError> {
         let bundle = self.existing_bundle(name)?;
         let mut config = bundle.load()?;
+        if config.is_linux() {
+            // Média FVTOOLS-LINUX (agent, unité systemd, mode d'emploi), écrit en Rust. Pas de
+            // branchement à chaud sous le moteur natif : lecteur ajouté au prochain démarrage.
+            let agent = tools_media::find_linux_agent().ok_or_else(|| {
+                BackendError::MissingTools(
+                    "agent Linux introuvable (FV_AGENT_LINUX, ou scripts/build-guest-linux.sh)"
+                        .into(),
+                )
+            })?;
+            tools_media::build_linux_tools_iso(&self.data_root().join("tools"), &agent)?;
+            if !config.tools_media {
+                config.tools_media = true;
+                bundle.save(&config)?;
+            }
+            return self.info(bundle);
+        }
         if !config.is_windows() {
             return Err(BackendError::Unsupported(
-                "le média des outils ne concerne que Windows 11 ARM".into(),
+                "le média des outils ne concerne que Windows 11 ARM et Linux".into(),
             )
             .into());
         }
@@ -1062,7 +1136,8 @@ impl Manager {
     pub fn detach_tools(&self, name: &str) -> Result<VmInfo, CoreError> {
         let bundle = self.existing_bundle(name)?;
         let mut config = bundle.load()?;
-        if self.backend.status(&bundle) == VmState::Running {
+        // Linux : le lecteur est ajouté au démarrage seulement (rien à débrancher à chaud).
+        if self.backend.status(&bundle) == VmState::Running && !config.is_linux() {
             self.backend.hotunplug_tools_media(&bundle)?;
         }
         if config.tools_media {
@@ -1723,7 +1798,7 @@ mod tests {
     }
 
     #[test]
-    fn outils_refuses_hors_windows() {
+    fn outils_linux_sans_agent_embarque_refuses_clairement() {
         let d = tempfile::tempdir().unwrap();
         let m = manager(d.path());
         let info = m.create(req("l")).unwrap();
@@ -1731,10 +1806,14 @@ mod tests {
         let mut c = b.load().unwrap();
         c.os = GuestOs::Linux;
         b.save(&c).unwrap();
-        assert!(matches!(
-            m.attach_tools("l", None),
-            Err(CoreError::Backend(BackendError::Unsupported(_)))
-        ));
+        // Média FVTOOLS-LINUX : exige l'agent Linux (absent des dossiers de test).
+        if tools_media::find_linux_agent().is_none() {
+            assert!(matches!(
+                m.attach_tools("l", None),
+                Err(CoreError::Backend(BackendError::MissingTools(_)))
+            ));
+            assert!(!b.load().unwrap().tools_media);
+        }
     }
 
     #[test]

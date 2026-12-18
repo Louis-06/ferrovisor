@@ -188,15 +188,19 @@ pub enum HostMessage {
     LaunchApp {
         target: String,
     },
-    /// Test (phase 7a, `fvctl agent … exec`) : exécute `command` par `cmd.exe /C` dans le **service**
-    /// (LocalSystem, session 0, sans bureau), sortie standard et erreur réunies, au plus
-    /// `timeout_ms` ms. Réponse : `ExecResult`. Équivalent, pour l'hôte, de la mise à jour de
-    /// l'agent (qui remplace déjà un exécutable exécuté en LocalSystem) : réservé au débogage.
+    /// Test (phase 7a, `fvctl agent … exec`) : exécute `command` dans le **service** (Windows :
+    /// `cmd.exe /C` en LocalSystem, session 0, sans bureau ; Linux : `sh -c` en root), sortie
+    /// standard et erreur réunies, au plus `timeout_ms` ms. Réponse : `ExecResult`. Équivalent,
+    /// pour l'hôte, de la mise à jour de l'agent (qui remplace déjà un exécutable exécuté avec
+    /// les droits maximaux) : réservé au débogage.
     Exec {
         id: u64,
         command: String,
         timeout_ms: u64,
     },
+    /// Demande les informations de l'invité (réponse : `GuestMessage::Info`). Étape 16c : traité
+    /// par l'agent Linux ; l'agent Windows l'ignore (l'hôte se rabat sur le `Hello`).
+    Info,
     /// Pilote 3D (traité par le **service**) : un morceau du fichier `name` du paquet viogpu3d, à
     /// `offset` octets du début (le morceau d'offset 0 repart de zéro ; un offset qui ne suit pas
     /// le précédent, ou un nom hors de la liste autorisée, fait échouer avec `GpuDriverResult`).
@@ -461,6 +465,10 @@ pub enum GuestMessage {
         /// il ne sait alors pas se mettre à jour.
         #[serde(default)]
         agent_build: String,
+        /// Famille du système de l'invité : `windows` ou `linux` (vide chez un agent antérieur à
+        /// l'étape 16c : Windows).
+        #[serde(default)]
+        os: String,
     },
     Pong {
         id: u64,
@@ -596,6 +604,8 @@ pub enum GuestMessage {
         timed_out: bool,
         output: String,
     },
+    /// Réponse à `Info` : identité détaillée de l'invité.
+    Info(GuestInfo),
     /// Réponse à `GpuDriver` (ou échec d'un `GpuDriverFile`, `id` = 0). `step` : étape en cause
     /// en cas d'échec (`fichiers`, `certificat`, `testsigning`, `secureboot`, `pnputil`…).
     /// `reboot_required` : Windows doit redémarrer pour que le changement prenne effet.
@@ -607,6 +617,48 @@ pub enum GuestMessage {
         reboot_required: bool,
         status: GpuDriverStatus,
     },
+}
+
+/// Une carte réseau de l'invité (`GuestMessage::Info`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetInterface {
+    pub name: String,
+    /// Adresse MAC `aa:bb:cc:dd:ee:ff` (vide : inconnue).
+    #[serde(default)]
+    pub mac: String,
+    /// La carte est active (`UP`).
+    #[serde(default)]
+    pub up: bool,
+    #[serde(default)]
+    pub ipv4: Vec<String>,
+    #[serde(default)]
+    pub ipv6: Vec<String>,
+}
+
+/// Informations de l'invité : réponse à `HostMessage::Info`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuestInfo {
+    /// `linux` ou `windows`.
+    pub os: String,
+    /// Distribution lisible (« Debian GNU/Linux 13 (trixie) ») ; vide sous Windows.
+    #[serde(default)]
+    pub distro: String,
+    /// Identifiant court de la distribution (`debian`, `ubuntu`, `fedora`, `kali`…).
+    #[serde(default)]
+    pub distro_id: String,
+    #[serde(default)]
+    pub kernel: String,
+    #[serde(default)]
+    pub arch: String,
+    pub hostname: String,
+    #[serde(default)]
+    pub uptime_s: u64,
+    /// Mémoire résidente de l'agent en Kio (0 : inconnue).
+    #[serde(default)]
+    pub agent_rss_kib: u64,
+    /// Cartes réseau (hors bouclage).
+    #[serde(default)]
+    pub interfaces: Vec<NetInterface>,
 }
 
 /// Erreur d'encodage ou de décodage d'une ligne.
@@ -1186,7 +1238,26 @@ mod tests {
             hostname: "PC".into(),
             user: "louis".into(),
             agent_build: "cd".repeat(32),
+            os: "windows".into(),
         });
+        aller_retour(HostMessage::Info);
+        aller_retour(GuestMessage::Info(GuestInfo {
+            os: "linux".into(),
+            distro: "Debian GNU/Linux 13 (trixie)".into(),
+            distro_id: "debian".into(),
+            kernel: "6.12.74".into(),
+            arch: "aarch64".into(),
+            hostname: "debian".into(),
+            uptime_s: 12,
+            agent_rss_kib: 1500,
+            interfaces: vec![NetInterface {
+                name: "enp0s5".into(),
+                mac: "52:54:00:12:34:56".into(),
+                up: true,
+                ipv4: vec!["10.0.2.100".into()],
+                ipv6: vec!["fe80::1".into()],
+            }],
+        }));
         aller_retour(GuestMessage::UpdateResult {
             ok: true,
             message: "en place".into(),
@@ -1280,7 +1351,19 @@ mod tests {
             r#"{"v":1,"type":"hello","agent_version":"0.1.0","os_version":"10","hostname":"PC","user":"u"}"#,
         )
         .unwrap();
-        assert!(matches!(h, GuestMessage::Hello { agent_build, .. } if agent_build.is_empty()));
+        assert!(matches!(&h, GuestMessage::Hello { agent_build, .. } if agent_build.is_empty()));
+        // Sans `os` (agent antérieur à 16c) : champ vide, lu comme Windows par l'hôte.
+        assert!(matches!(&h, GuestMessage::Hello { os, .. } if os.is_empty()));
+    }
+
+    #[test]
+    fn info_tolere_les_champs_absents() {
+        let m: GuestMessage =
+            decode(r#"{"v":1,"type":"info","os":"linux","hostname":"h"}"#).unwrap();
+        let GuestMessage::Info(i) = m else {
+            panic!("pas un Info")
+        };
+        assert!(i.interfaces.is_empty() && i.kernel.is_empty() && i.uptime_s == 0);
     }
 
     #[test]

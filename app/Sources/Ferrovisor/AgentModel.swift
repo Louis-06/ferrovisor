@@ -15,6 +15,8 @@ final class AgentModel {
     let name: String
     /// Identité de l'agent s'il est connecté.
     var info: AgentInfo?
+    /// Détails de l'invité Linux (distribution, noyau, cartes réseau), lus à la connexion.
+    private(set) var details: GuestDetails?
     var errorMessage: String?
     /// Nombre de refus de l'agent à une demande de résolution (lu par le contrôleur d'affichage).
     private(set) var resolutionFailures = 0
@@ -64,7 +66,7 @@ final class AgentModel {
 
     var statusText: String {
         guard let i = info else { return "non connecté" }
-        let base = "connecté (version \(i.agentVersion), Windows \(i.osVersion))"
+        let base = "connecté (version \(i.agentVersion), \(i.os == "linux" ? "Linux" : "Windows") \(i.osVersion))"
         guard let note = updateNote else { return base }
         return "\(base) — \(note)"
     }
@@ -84,6 +86,7 @@ final class AgentModel {
                         self?.sentScale = nil
                         self?.sendScaleIfNeeded()
                         self?.checkAgentUpdate()
+                        self?.loadDetails(for: i)
                     }
                 },
                 onClipboard: { [weak self] text in
@@ -92,10 +95,11 @@ final class AgentModel {
                 onDisconnected: { [weak self] in
                     Task { @MainActor in
                         self?.info = nil
+                        self?.details = nil
                         self?.sentScale = nil
                         self?.mount = nil
-                        self?.failPendingDrops("l'agent Windows s'est déconnecté")
-                        self?.exports.failAll("l'agent Windows s'est déconnecté")
+                        self?.failPendingDrops("l'agent s'est déconnecté")
+                        self?.exports.failAll("l'agent s'est déconnecté")
                     }
                 },
                 onResolution: { [weak self] ok, _, _, _ in
@@ -234,6 +238,14 @@ final class AgentModel {
     /// Compare l'empreinte de l'agent à l'exécutable embarqué et le met à jour s'il diffère
     /// (une tentative par exécutable et par connexion, côté Rust). Trace sur stderr et dans
     /// `updateNote`.
+    private func loadDetails(for i: AgentInfo) {
+        guard i.os == "linux", let client else { return }
+        Task { [weak self] in
+            let d = await Task.detached { try? client.guestDetails() }.value
+            self?.details = d ?? nil
+        }
+    }
+
     private func checkAgentUpdate() {
         guard let client else { return }
         let vm = name
@@ -315,7 +327,7 @@ final class AgentModel {
     /// (pixels du framebuffer) : clonage dans le partage de transfert hors du fil principal, puis
     /// attente de l'accusé de l'agent (90 s au plus).
     func dropFiles(urls: [URL], x: Int, y: Int) async -> DropOutcome {
-        guard isConnected, let client else { return .failed("l'agent Windows n'est pas connecté") }
+        guard isConnected, let client else { return .failed("l'agent n'est pas connecté") }
         let ticket: DropTicket
         do {
             ticket = try await Task.detached { try client.prepareDrop(urls: urls) }.value
@@ -395,8 +407,8 @@ final class AgentModel {
         client?.close()
         client = nil
         info = nil
-        failPendingDrops("l'agent Windows est arrêté")
-        exports.failAll("l'agent Windows est arrêté")
+        failPendingDrops("l'agent est arrêté")
+        exports.failAll("l'agent est arrêté")
         clipboardExport?.cancelAndDiscard()
     }
 }

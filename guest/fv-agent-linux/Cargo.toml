@@ -1,0 +1,20 @@
+[package]
+name = "fv-agent-linux"
+description = "Agent Ferrovisor pour Linux ARM64 (service systemd root, binaire statique musl)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "fv-agent-linux"
+path = "src/main.rs"
+
+[dependencies]
+fv-agent-core.workspace = true
+fv-agent-proto.workspace = true
+libc.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

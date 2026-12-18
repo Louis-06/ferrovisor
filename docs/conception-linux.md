@@ -509,7 +509,7 @@ Ordre des étapes revu (le moteur natif est l'unique moteur visé, QEMU ne sert 
 |---|---|---|
 | **16a** | fondations natives : configuration, création ISO et image cloud, virtio-rng, cloud-init en Rust, essais Alpine et Ubuntu | **faite** |
 | **16b** | catalogue épinglé et téléchargement vérifié (Ubuntu, Debian, Fedora, **Kali**), essais Debian/Fedora/Kali en image cloud | **faite** (`docs/phase-16b.md`) ; l'ISO Kali (installateur) passe à 16f |
-| **16c** | agent Linux en Rust (musl), média FVTOOLS-LINUX, arrêt/diagnostic, mise à jour | à faire |
+| **16c** | agent Linux en Rust (musl), média FVTOOLS-LINUX, arrêt/diagnostic, mise à jour | **faite** (`docs/phase-16c.md`) |
 | **16d** | bureau : résolution dynamique par EDID, Retina, presse-papiers (X11 d'abord : **Kali Xfce**, puis GNOME Wayland), dispositions clavier XKB | à faire |
 | **16e** | dossier partagé Samba, glisser-déposer par copie | à faire |
 | **16f** | installation automatique depuis ISO (Ubuntu autoinstall, Fedora kickstart, Debian preseed, **Kali preseed**) | à faire |
@@ -540,3 +540,28 @@ Résultats de `docs/phase-16b.md` qui complètent ou corrigent ce document :
   Ubuntu 6,4 / 8,8 / 5,0 s ; Kali 8,5 / 9,9 / 4,0 s.
 - Le §4.2 (« images cloud : `qemu-img`, `hdiutil` ») ne vaut plus ; le §7 (« ressources à télécharger ») est remplacé par
   le catalogue (`fvctl images list`).
+
+## Révision après l'étape 16c (agent invité Linux)
+
+Résultats de `docs/phase-16c.md` qui complètent ou corrigent ce document :
+
+- **Un seul agent Rust, deux invités.** La logique indépendante du système (assemblage de la mise à jour, exécution
+  de commande avec délai et limite de sortie, réponses « session absente ») est dans `guest/fv-agent-core` ; l'agent
+  Linux (`guest/fv-agent-linux`) est un binaire statique `aarch64-unknown-linux-musl` d'environ 0,9 Mo (rust-lld,
+  `+crt-static`), sans dépendance système. Il n'y a ni `fv-agentd` ni script `install.sh` : l'installation est
+  intégrée au binaire (`fv-agent install|uninstall|status|secure-console`).
+- **Protocole** : `HostMessage::Info` et `GuestMessage::Info` (distribution, noyau, nom d'hôte, cartes avec IP),
+  champ `os` du `Hello` (vide = Windows, ancien agent). Pas de synchronisation d'horloge (le protocole n'en a pas ;
+  l'horloge reste celle du RTC du moteur) ni de transfert de fichiers (étape 16e). L'emplacement de l'assistant de
+  session (16d) est réservé : `/run/ferrovisor/agent.sock`, les messages de session reçoivent la réponse « absent ».
+- **Installation sans Internet** : l'agent voyage dans le média `cidata` (une seule unité de plus à attacher, il suit
+  les clones) et une commande `runcmd` le monte et lance `fv-agent install` ; le média FVTOOLS-LINUX (ISO écrite par
+  `fv-image`) sert aux VM existantes ou installées depuis une ISO.
+- **SELinux (Fedora)** : binaire dans `/usr/local/sbin` (type `bin_t` hérité), unité dans `/etc/systemd/system`,
+  `restorecon` ; le service tourne en `unconfined_service_t`, `getenforce` reste `Enforcing`, aucun refus AVC.
+- **Arrêt** : `fvctl stop` et l'app passent par l'agent s'il répond (repli ACPI), pour Linux comme pour Windows.
+- **Kali** : l'image ouvre un shell root sans mot de passe sur la console série et tty1 par deux surcharges systemd
+  (`agetty --autologin root`). `fv-agent secure-console` les renomme en `.ferrovisor-off` au premier démarrage ; la
+  console demande ensuite le compte créé.
+- **À faire plus tard** : transfert de fichiers et partage (16e), assistant de session (16d), synchronisation
+  d'horloge si le besoin se confirme, signature des mises à jour (aujourd'hui SHA-256 et architecture, canal hôte-invité de confiance).

@@ -7,6 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+fv-agent-core.workspace = true
 fv-agent-proto.workspace = true
 sha2.workspace = true
 

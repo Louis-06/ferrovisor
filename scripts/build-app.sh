@@ -12,6 +12,9 @@ trap 'rm -rf "$GEN"' EXIT
 echo "==> Agent invité Windows"
 "$ROOT/scripts/build-guest.sh"
 
+echo "==> Agent invité Linux (aarch64-unknown-linux-musl)"
+"$ROOT/scripts/build-guest-linux.sh"
+
 echo "==> Compilation du cœur Rust"
 cargo build --release -p fv-ffi -p uniffi-bindgen -p fv-agent-relay -p fv-net -p fv-net-helper
 
@@ -48,6 +51,8 @@ cp target/release/fv-netd "$APP/Contents/MacOS/fv-netd"
 # généré à l'exécution (~/Library/Application Support/Ferrovisor/AppProxies).
 cp "$(swift build -c release --package-path app --show-bin-path)/FerrovisorAppProxy" "$APP/Contents/Helpers/FerrovisorAppProxy"
 cp target/guest/fv-agent.exe "$APP/Contents/Resources/fv-agent.exe"
+# Agent Linux (étape 16c) : installé dans les VM Linux par cloud-init et par le média FVTOOLS-LINUX.
+cp target/guest/fv-agent-linux "$APP/Contents/Resources/fv-agent-linux"
 # Paquet du pilote 3D (phase 7a, sans les .pdb) : installé dans Windows par l'agent.
 if [ -d target/guest/viogpu3d-arm64 ]; then
   mkdir -p "$APP/Contents/Resources/viogpu3d-arm64"

@@ -153,7 +153,7 @@ pub fn missing_for_native(config: &VmConfig) -> Vec<String> {
     if tools.swtpm.is_none() && config.is_windows() {
         v.push("swtpm (brew install swtpm)".to_string());
     }
-    if crate::qemu::relay_binary().is_none() && config.is_windows() {
+    if crate::qemu::relay_binary().is_none() {
         v.push("fv-agent-relay".to_string());
     }
     if config.display.gpu == fv_config::GpuMode::Virgl && tools.qemu_3d.is_none() {
@@ -189,7 +189,8 @@ pub fn cdrom_images(
     if config.is_linux() && bundle.cidata_iso().is_file() {
         v.push(bundle.cidata_iso());
     }
-    if let (true, Some(t), true) = (config.tools_media, tools_iso, config.is_windows()) {
+    // Média des outils : « Outils Ferrovisor » (Windows) ou FVTOOLS-LINUX (agent Linux).
+    if let (true, Some(t)) = (config.tools_media, tools_iso) {
         v.push(t.to_path_buf());
     }
     v
@@ -277,18 +278,18 @@ pub fn build_vmm_args_with_media(
             "--rng".into(),
         ]);
     }
-    // Canal de l'agent invité : port virtio-série nommé comme sous QEMU, relié en client au socket
-    // que le relais `fv-agent-relay` écoute (même fichier `run/agent-qemu.sock`).
+    // Canal de l'agent invité (Windows et Linux) : port virtio-série nommé comme sous QEMU, relié
+    // en client au socket que le relais `fv-agent-relay` écoute (même fichier
+    // `run/agent-qemu.sock`).
+    args.extend([
+        "--agent-socket".into(),
+        s(&bundle.agent_qemu_socket()),
+        "--agent-port".into(),
+        crate::qemu::AGENT_PORT_NAME.into(),
+    ]);
     if config.is_windows() {
-        args.extend([
-            "--agent-socket".into(),
-            s(&bundle.agent_qemu_socket()),
-            "--agent-port".into(),
-            crate::qemu::AGENT_PORT_NAME.into(),
-            // TPM 2.0 : interface CRB relayée vers le swtpm de la VM (même état `tpm/` que QEMU).
-            "--tpm".into(),
-            s(&bundle.tpm_socket()),
-        ]);
+        // TPM 2.0 : interface CRB relayée vers le swtpm de la VM (même état `tpm/` que QEMU).
+        args.extend(["--tpm".into(), s(&bundle.tpm_socket())]);
     }
     {
         // Réseau (tous les invités) : avec des cartes `network.adapters` (étape 15a), un socket vers `fv-netd` par
@@ -331,9 +332,14 @@ pub fn build_vmm_args_with_media(
 
 /// ISO « Outils Ferrovisor » du dossier de données qui contient ce bundle
 /// (`<données>/VMs/<nom>.fvm` : `<données>/tools/`).
-fn tools_iso_for(bundle: &VmBundle) -> Option<PathBuf> {
+fn tools_iso_for(bundle: &VmBundle, config: &VmConfig) -> Option<PathBuf> {
     let data = bundle.root().parent()?.parent()?;
-    Some(crate::tools_media::tools_iso_path(&data.join("tools")))
+    let tools = data.join("tools");
+    Some(if config.is_linux() {
+        crate::tools_media::linux_tools_iso_path(&tools)
+    } else {
+        crate::tools_media::tools_iso_path(&tools)
+    })
 }
 
 /// Backend du VMM natif.
@@ -548,8 +554,8 @@ impl NativeBackend {
     ) -> Result<(PathBuf, Vec<String>), BackendError> {
         let config = bundle.load()?;
         let (code, _) = self.firmware(Self::wants_production_firmware(bundle, &config))?;
-        let tools_iso = tools_iso_for(bundle).filter(|p| p.is_file());
-        if config.tools_media && config.is_windows() && tools_iso.is_none() {
+        let tools_iso = tools_iso_for(bundle, &config).filter(|p| p.is_file());
+        if config.tools_media && tools_iso.is_none() {
             return Err(BackendError::MissingTools(
                 "le média des outils est activé mais son ISO est introuvable : \
                  fvctl tools attach <vm> la reconstruit"
@@ -723,8 +729,8 @@ impl Backend for NativeBackend {
         }
         if bundle.load()?.is_windows() {
             Self::start_swtpm(bundle).inspect_err(|_| Self::clean_run_dir(bundle))?;
-            Self::start_relay(bundle).inspect_err(|_| Self::clean_run_dir(bundle))?;
         }
+        Self::start_relay(bundle).inspect_err(|_| Self::clean_run_dir(bundle))?;
         rotate_log(&bundle.vmm_log(), VMM_LOG_ROTATE_BYTES);
         crate::crash::begin_log_session(&bundle.vmm_log());
         let mut cmd = Command::new(&vmm);
@@ -1241,8 +1247,8 @@ mod tests {
         let args = build_vmm_args(&cfg, &bundle, code, vars, None);
         assert_eq!(get(&args, "--gpu"), "virtio");
         assert!(!args.contains(&"--cdrom".to_string()));
-        // Linux (étape 16a) : virtio-gpu même avec une ISO, virtio-rng, réseau, mais ni agent ni
-        // TPM (pas d'agent Linux avant 16c ; TPM facultatif).
+        // Linux : virtio-gpu même avec une ISO, virtio-rng, réseau, canal d'agent (16c) mais pas
+        // de TPM (facultatif) ni d'heure locale.
         cfg.os = GuestOs::Linux;
         cfg.install_iso = Some(PathBuf::from("/iso/alpine.iso"));
         let args = build_vmm_args(&cfg, &bundle, code, vars, None);
@@ -1251,9 +1257,26 @@ mod tests {
         assert!(args.contains(&"--rng".to_string()));
         assert_eq!(get(&args, "--cdrom"), "/iso/alpine.iso");
         assert!(args.contains(&"--net".to_string()), "réseau pour Linux");
-        for absent in ["--tpm", "--agent-socket", "--rtc-localtime"] {
+        assert_eq!(get(&args, "--agent-port"), crate::qemu::AGENT_PORT_NAME);
+        for absent in ["--tpm", "--rtc-localtime"] {
             assert!(!args.contains(&absent.to_string()), "{absent}");
         }
+    }
+
+    #[test]
+    fn linux_attache_le_media_des_outils_linux() {
+        let d = tempfile::tempdir().unwrap();
+        let b = VmBundle::at(d.path().join("VMs/l.fvm"));
+        let mut cfg = VmConfig::new_linux("l", fv_config::LinuxConfig::default());
+        let tools = d.path().join("tools/ferrovisor-tools-linux.iso");
+        assert_eq!(tools_iso_for(&b, &cfg).unwrap(), tools);
+        cfg.tools_media = true;
+        assert_eq!(
+            cdrom_images(&cfg, &b, Some(&tools)),
+            std::slice::from_ref(&tools)
+        );
+        cfg.tools_media = false;
+        assert!(cdrom_images(&cfg, &b, Some(&tools)).is_empty());
     }
 
     #[test]
@@ -1298,7 +1321,7 @@ mod tests {
         cfg.tools_media = false;
         assert!(cdrom_images(&cfg, &bundle, Some(tools)).is_empty());
         assert_eq!(
-            tools_iso_for(&bundle).unwrap().parent().unwrap(),
+            tools_iso_for(&bundle, &cfg).unwrap().parent().unwrap(),
             Path::new("/d/tools")
         );
     }

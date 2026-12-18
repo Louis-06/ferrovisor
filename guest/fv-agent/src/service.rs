@@ -278,6 +278,7 @@ fn kind(msg: &HostMessage) -> &'static str {
         HostMessage::Exec { .. } => "exec",
         HostMessage::GpuDriverFile { .. } => "gpu_driver_file",
         HostMessage::GpuDriver { .. } => "gpu_driver",
+        HostMessage::Info => "info",
     }
 }
 

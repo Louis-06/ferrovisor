@@ -156,6 +156,10 @@ public final class AgentClient: Sendable {
 
     public var info: AgentInfo? { session.agentInfo() }
 
+    /// Distribution, noyau, nom d'hôte et cartes réseau (agent Linux ; `nil` pour Windows).
+    /// Bloquant (3 s au plus) : hors du fil principal.
+    public func guestDetails() throws -> GuestDetails? { try session.guestDetails() }
+
     /// Le paquet du pilote 3D (viogpu3d) est-il embarqué dans l'app ?
     public func gpuDriverPackageAvailable() -> Bool { session.gpuDriverPackageAvailable() }
 

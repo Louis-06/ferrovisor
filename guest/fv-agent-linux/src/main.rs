@@ -1,0 +1,48 @@
+//! Agent Ferrovisor pour Linux (étape 16c), un seul binaire statique (`aarch64-unknown-linux-musl`) :
+//!
+//! - `fv-agent run` : le service. Possède le port virtio-série `io.github.ferrovisor.agent.0`
+//!   (`/dev/virtio-ports/…`, réservé à root), parle le protocole de `fv-agent-proto` (même protocole
+//!   que l'agent Windows) : `Ping`, `Hello`, informations, exécution de commandes, arrêt et
+//!   redémarrage, diagnostic, mise à jour par l'hôte ;
+//! - `fv-agent install | uninstall | status | version | secure-console` : installation hors ligne,
+//!   sans script (le binaire se copie lui-même, écrit l'unité systemd et la démarre).
+//!
+//! L'assistant de session (presse-papiers, résolution : 16d) n'existe pas encore : voir `session`.
+
+mod console;
+mod exec;
+mod install;
+mod log;
+mod port;
+mod service;
+mod session;
+mod sysinfo;
+mod update;
+
+/// Version de l'agent annoncée à l'hôte.
+pub const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let code = match args.first().map(String::as_str) {
+        Some("run") | Some("--service") => service::run(),
+        Some("install") => install::cmd_install(&args[1..]),
+        Some("uninstall") => install::cmd_uninstall(&args[1..]),
+        Some("status") => install::cmd_status(&args[1..]),
+        Some("secure-console") => console::cmd_secure_console(&args[1..]),
+        Some("version") | Some("--version") => {
+            println!("{}", install::version_line());
+            0
+        }
+        _ => {
+            eprintln!(
+                "usage : fv-agent <run | install [--force] [--no-start] | uninstall | status | \
+                 secure-console | version>\n\
+                 Agent Ferrovisor (protocole v{}).",
+                fv_agent_proto::PROTOCOL_VERSION
+            );
+            2
+        }
+    };
+    std::process::exit(code);
+}

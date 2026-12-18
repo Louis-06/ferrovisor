@@ -16,7 +16,23 @@ pub struct CloudInit<'a> {
     pub password_hash: &'a str,
     /// Groupes du compte (Ubuntu/Debian/Kali : `sudo` ; Fedora : `wheel`).
     pub groups: &'a [&'a str],
+    /// Agent Ferrovisor (binaire statique AArch64) à poser dans le média : installé hors ligne au
+    /// premier démarrage (voir [`AGENT_INSTALL`]). `None` : média sans agent.
+    pub agent: Option<&'a [u8]>,
 }
+
+/// Nom du fichier de l'agent dans le média `cidata`.
+pub const AGENT_FILE: &str = "fv-agent";
+
+/// Installation de l'agent au premier démarrage, sans réseau : le média `cidata` (déjà monté par
+/// cloud-init, puis démonté) est remonté en lecture seule ; l'agent s'installe lui-même
+/// (`fv-agent install` : copie dans /usr/local/sbin, unité systemd, restorecon, démarrage) puis
+/// ferme la console série ouverte sans mot de passe (`secure-console`, Kali). Rejoué pour chaque
+/// nouvelle instance (clone) : idempotent. Choix « fichier dans cidata » plutôt qu'un second média
+/// monté : un seul lecteur, aucun ordre de périphériques à deviner, l'agent embarqué voyage avec
+/// la configuration (clone compris), et le script reste une ligne de glue (la logique est dans le
+/// binaire Rust).
+pub const AGENT_INSTALL: &str = "d=/run/fv-seed; dev=; for l in cidata CIDATA; do [ -e /dev/disk/by-label/$l ] && dev=/dev/disk/by-label/$l; done; [ -n \"$dev\" ] && mkdir -p $d && mount -o ro $dev $d && { if [ -x $d/fv-agent ]; then $d/fv-agent install; $d/fv-agent secure-console; fi; umount $d; }; true";
 
 /// Nom d'hôte DNS valide dérivé du nom de la VM : minuscules, `[a-z0-9-]`, sans tiret aux bords,
 /// 63 caractères au plus (`Mon Ubuntu_2` -> `mon-ubuntu-2`).
@@ -100,8 +116,13 @@ pub fn user_data(c: &CloudInit<'_>) -> String {
          \x20   lock_passwd: false\n\
          \x20   passwd: {hash}\n\
          runcmd:\n\
-         \x20 - [sh, -c, {reset}]\n",
+         \x20 - [sh, -c, {reset}]\n{agent}",
         reset = yaml_quote(MACHINE_ID_RESET),
+        agent = if c.agent.is_some() {
+            format!("  - [sh, -c, {}]\n", yaml_quote(AGENT_INSTALL))
+        } else {
+            String::new()
+        },
         host = c.hostname,
         user = c.username,
         groups = groups,
@@ -132,23 +153,27 @@ pub fn build_iso(c: &CloudInit<'_>) -> Result<Vec<u8>, ImageError> {
         ));
     }
     let (u, m) = (user_data(c), meta_data(c));
-    iso9660::build(
-        "cidata",
-        &[
-            IsoFile {
-                name: "user-data",
-                data: u.as_bytes(),
-            },
-            IsoFile {
-                name: "meta-data",
-                data: m.as_bytes(),
-            },
-            IsoFile {
-                name: "network-config",
-                data: network_config().as_bytes(),
-            },
-        ],
-    )
+    let mut files = vec![
+        IsoFile {
+            name: "user-data",
+            data: u.as_bytes(),
+        },
+        IsoFile {
+            name: "meta-data",
+            data: m.as_bytes(),
+        },
+        IsoFile {
+            name: "network-config",
+            data: network_config().as_bytes(),
+        },
+    ];
+    if let Some(agent) = c.agent {
+        files.push(IsoFile {
+            name: AGENT_FILE,
+            data: agent,
+        });
+    }
+    iso9660::build("cidata", &files)
 }
 
 /// Identifiant d'instance neuf (`iid-` + 16 hexadécimaux aléatoires).
@@ -201,7 +226,21 @@ mod tests {
             username: "louis",
             password_hash: hash,
             groups: &["sudo", "adm"],
+            agent: None,
         }
+    }
+
+    #[test]
+    fn l_installation_de_l_agent_n_existe_qu_avec_l_agent() {
+        let hash = crypt::hash_password("x");
+        let sans = user_data(&sample(&hash));
+        assert!(!sans.contains("fv-agent"));
+        let binaire = [0x7f, b'E', b'L', b'F'];
+        let mut c = sample(&hash);
+        c.agent = Some(&binaire);
+        let avec = user_data(&c);
+        assert!(avec.contains("fv-agent install"));
+        assert!(avec.contains("secure-console"));
     }
 
     #[test]

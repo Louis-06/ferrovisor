@@ -1,0 +1,6 @@
+# Agent invité Linux (étape 16c) : binaire statique AArch64/musl construit depuis le Mac, sans
+# toolchain C croisée : l'éditeur de liens `rust-lld` livré avec Rust suffit. Ces réglages ne
+# concernent que cette cible (rien pour macOS ni pour la cible Windows de scripts/build-guest.sh).
+[target.aarch64-unknown-linux-musl]
+linker = "rust-lld"
+rustflags = ["-C", "target-feature=+crt-static", "-C", "strip=symbols", "-C", "opt-level=s"]

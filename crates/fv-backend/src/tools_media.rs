@@ -94,6 +94,129 @@ pub fn find_agent_exe_in(env: Option<&std::ffi::OsStr>, exe_dir: Option<&Path>) 
     .find(|p| p.is_file())
 }
 
+/// Nom de l'agent invité Linux (compilé par `scripts/build-guest-linux.sh`).
+pub const LINUX_AGENT_NAME: &str = "fv-agent-linux";
+/// Nom de l'agent sur le média et dans l'invité (`/usr/local/sbin/fv-agent`).
+pub const LINUX_AGENT_MEDIA_NAME: &str = fv_agent_core::linux::BIN_NAME;
+/// Étiquette de volume du média des outils Linux (`/dev/disk/by-label/FVTOOLS-LINUX`).
+pub const LINUX_TOOLS_LABEL: &str = "FVTOOLS-LINUX";
+/// Version du générateur du média Linux : à incrémenter quand son contenu change.
+pub const LINUX_GENERATOR_VERSION: &str = "1";
+
+/// Cherche l'agent Linux : `FV_AGENT_LINUX`, puis `<exécutable>/../Resources/fv-agent-linux`
+/// (app), puis `<exécutable>/../guest/fv-agent-linux` (layout `target/release` → `target/guest`).
+pub fn find_linux_agent() -> Option<PathBuf> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    find_linux_agent_in(
+        std::env::var_os("FV_AGENT_LINUX").as_deref(),
+        exe_dir.as_deref(),
+    )
+}
+
+/// Cœur de [`find_linux_agent`], paramétrable pour les tests.
+pub fn find_linux_agent_in(
+    env: Option<&std::ffi::OsStr>,
+    exe_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(p) = env.filter(|p| !p.is_empty()) {
+        // Une variable explicite qui ne désigne rien n'est pas contournée silencieusement.
+        let p = PathBuf::from(p);
+        return p.is_file().then_some(p);
+    }
+    let dir = exe_dir?;
+    [
+        dir.join("../Resources").join(LINUX_AGENT_NAME),
+        dir.join("../guest").join(LINUX_AGENT_NAME),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
+}
+
+/// Chemin de l'ISO « Outils Ferrovisor » pour Linux (`FVTOOLS-LINUX`).
+pub fn linux_tools_iso_path(tools_dir: &Path) -> PathBuf {
+    tools_dir.join("ferrovisor-tools-linux.iso")
+}
+
+fn linux_marker(tools_dir: &Path) -> PathBuf {
+    tools_dir.join("generator-linux.txt")
+}
+
+fn linux_marker_content(agent_sha: &str) -> String {
+    format!("generator={LINUX_GENERATOR_VERSION}\nagent={agent_sha}\n")
+}
+
+fn linux_readme() -> String {
+    format!(
+        "Outils Ferrovisor pour Linux (agent invite)\n\
+         ===========================================\n\
+         \n\
+         Installation (dans la VM, en root) :\n\
+         \n\
+         \x20   sudo mount -o ro /dev/disk/by-label/{LINUX_TOOLS_LABEL} /mnt\n\
+         \x20   sudo /mnt/{LINUX_AGENT_MEDIA_NAME} install\n\
+         \x20   sudo umount /mnt\n\
+         \n\
+         Si le media est monte sans droit d'execution (noexec) :\n\
+         \n\
+         \x20   sudo install -m755 /mnt/{LINUX_AGENT_MEDIA_NAME} /tmp/fv-agent && sudo /tmp/fv-agent install\n\
+         \n\
+         L'agent se copie dans {bin}/{LINUX_AGENT_MEDIA_NAME}, ecrit l'unite systemd {unit} (copie de\n\
+         reference : {unit} sur ce media), la demarre et l'active au demarrage. SELinux reste\n\
+         actif (contextes restaures). Une version plus recente deja installee est conservee.\n\
+         \n\
+         Commandes : {LINUX_AGENT_MEDIA_NAME} install | uninstall | status | version\n\
+         Desinstallation : sudo {LINUX_AGENT_MEDIA_NAME} uninstall\n",
+        bin = fv_agent_core::linux::BIN_DIR,
+        unit = fv_agent_core::linux::UNIT_NAME,
+    )
+}
+
+/// Contenu du média des outils Linux : (nom, octets).
+pub fn linux_tools_files(agent: &[u8]) -> Vec<(String, Vec<u8>)> {
+    vec![
+        (LINUX_AGENT_MEDIA_NAME.to_string(), agent.to_vec()),
+        (
+            fv_agent_core::linux::UNIT_NAME.to_string(),
+            fv_agent_core::linux::systemd_unit().into_bytes(),
+        ),
+        ("LISEZMOI.txt".to_string(), linux_readme().into_bytes()),
+    ]
+}
+
+/// Construit (si besoin) `<tools_dir>/ferrovisor-tools-linux.iso` : agent, unité systemd de
+/// référence et mode d'emploi, étiquette `FVTOOLS-LINUX`. ISO 9660 + Joliet écrite en Rust
+/// (aucun `hdiutil`). Régénérée si elle est absente, si le générateur ou l'agent changent.
+pub fn build_linux_tools_iso(tools_dir: &Path, agent: &Path) -> Result<PathBuf, BackendError> {
+    let data = fs::read(agent)
+        .map_err(|e| BackendError::io(format!("lecture de {}", agent.display()), e))?;
+    let sha = sha256_bytes(&data);
+    let iso = linux_tools_iso_path(tools_dir);
+    let marker = linux_marker(tools_dir);
+    let expected = linux_marker_content(&sha);
+    if iso.is_file() && fs::read_to_string(&marker).is_ok_and(|v| v == expected) {
+        return Ok(iso);
+    }
+    fs::create_dir_all(tools_dir)
+        .map_err(|e| BackendError::io(format!("création de {}", tools_dir.display()), e))?;
+    let files = linux_tools_files(&data);
+    let entries: Vec<fv_image::iso9660::IsoFile<'_>> = files
+        .iter()
+        .map(|(name, data)| fv_image::iso9660::IsoFile { name, data })
+        .collect();
+    let bytes = fv_image::iso9660::build(LINUX_TOOLS_LABEL, &entries)
+        .map_err(|e| BackendError::ToolsMedia(e.to_string()))?;
+    let building = tools_dir.join(".building-linux.iso");
+    fs::write(&building, bytes)
+        .map_err(|e| BackendError::io(format!("écriture de {}", building.display()), e))?;
+    fs::rename(&building, &iso)
+        .map_err(|e| BackendError::io(format!("création de {}", iso.display()), e))?;
+    fs::write(&marker, expected)
+        .map_err(|e| BackendError::io(format!("écriture de {}", marker.display()), e))?;
+    Ok(iso)
+}
+
 /// Nom du dossier du paquet du pilote 3D (`target/guest/viogpu3d-arm64`, `Resources/…` dans l'app).
 pub const GPU_DRIVER_DIR_NAME: &str = "viogpu3d-arm64";
 /// Fichiers du paquet envoyés à l'agent (`scripts/build-viogpu3d.sh`) ; les quatre premiers
@@ -787,6 +910,47 @@ pub fn status(cache_dir: &Path, tools_dir: &Path) -> ToolsMediaStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn media_linux_construit_en_rust_avec_son_etiquette() {
+        let d = tempfile::tempdir().unwrap();
+        let agent = d.path().join("agent");
+        fs::write(&agent, b"\x7fELFpas-un-vrai-agent").unwrap();
+        let tools = d.path().join("tools");
+        let iso = build_linux_tools_iso(&tools, &agent).unwrap();
+        let bytes = fs::read(&iso).unwrap();
+        // Étiquette du volume (PVD, secteur 16, octets 40..72) et contenu.
+        let label = String::from_utf8_lossy(&bytes[16 * 2048 + 40..16 * 2048 + 72]).to_string();
+        assert!(
+            label.trim().eq_ignore_ascii_case(LINUX_TOOLS_LABEL),
+            "{label:?}"
+        );
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("pas-un-vrai-agent") && text.contains("ExecStart="));
+        assert!(text.contains("install"));
+        // Idempotent tant que l'agent ne change pas ; régénéré quand il change.
+        let t0 = fs::metadata(&iso).unwrap().modified().unwrap();
+        build_linux_tools_iso(&tools, &agent).unwrap();
+        assert_eq!(fs::metadata(&iso).unwrap().modified().unwrap(), t0);
+        fs::write(&agent, b"\x7fELFautre-agent").unwrap();
+        build_linux_tools_iso(&tools, &agent).unwrap();
+        assert!(String::from_utf8_lossy(&fs::read(&iso).unwrap()).contains("autre-agent"));
+        assert!(!tools.join(".building-linux.iso").exists());
+    }
+
+    #[test]
+    fn recherche_de_l_agent_linux() {
+        let d = tempfile::tempdir().unwrap();
+        let bin = d.path().join("bin");
+        fs::create_dir_all(bin.join("../guest")).unwrap();
+        assert_eq!(find_linux_agent_in(None, Some(&bin)), None);
+        fs::write(bin.join("../guest").join(LINUX_AGENT_NAME), b"x").unwrap();
+        assert!(find_linux_agent_in(None, Some(&bin)).is_some());
+        assert_eq!(
+            find_linux_agent_in(Some(std::ffi::OsStr::new("/inexistant")), Some(&bin)),
+            None
+        );
+    }
 
     const ABC_SHA: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 

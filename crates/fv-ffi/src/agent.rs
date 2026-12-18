@@ -17,6 +17,32 @@ pub struct AgentInfo {
     /// Empreinte SHA-256 de l'exécutable de l'agent (vide : agent trop ancien pour se mettre
     /// à jour seul).
     pub agent_build: String,
+    /// Famille du système de l'invité : `windows` ou `linux`.
+    pub os: String,
+}
+
+/// Carte réseau de l'invité (agent Linux).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct GuestNic {
+    pub name: String,
+    pub mac: String,
+    pub up: bool,
+    pub ipv4: Vec<String>,
+    pub ipv6: Vec<String>,
+}
+
+/// Informations détaillées de l'invité, demandées à l'agent (Linux).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct GuestDetails {
+    pub os: String,
+    pub distro: String,
+    pub distro_id: String,
+    pub kernel: String,
+    pub arch: String,
+    pub hostname: String,
+    pub uptime_s: u64,
+    pub agent_rss_kib: u64,
+    pub interfaces: Vec<GuestNic>,
 }
 
 /// Issue de la vérification de version de l'agent.
@@ -36,6 +62,7 @@ impl From<CoreInfo> for AgentInfo {
             hostname: i.hostname,
             user: i.user,
             agent_build: i.agent_build,
+            os: i.os,
         }
     }
 }
@@ -322,6 +349,7 @@ impl AgentSession {
                 message,
             } => listener.on_coherence_result(ok, enabled, message),
             AgentEvent::Pong(_)
+            | AgentEvent::GuestInfo(_)
             | AgentEvent::LaunchResult { .. }
             | AgentEvent::ExecResult { .. }
             | AgentEvent::GpuDriverResult(_)
@@ -340,6 +368,36 @@ impl AgentSession {
 
     pub fn agent_info(&self) -> Option<AgentInfo> {
         self.link.agent_info().map(Into::into)
+    }
+
+    /// Informations détaillées de l'invité (distribution, noyau, cartes réseau) : bloquant
+    /// (3 s au plus), hors du fil principal. `None` : l'agent ne les fournit pas (Windows).
+    pub fn guest_details(&self) -> Result<Option<GuestDetails>, FvError> {
+        let info = self
+            .link
+            .guest_info(std::time::Duration::from_secs(3))
+            .map_err(agent_err)?;
+        Ok(info.map(|i| GuestDetails {
+            os: i.os,
+            distro: i.distro,
+            distro_id: i.distro_id,
+            kernel: i.kernel,
+            arch: i.arch,
+            hostname: i.hostname,
+            uptime_s: i.uptime_s,
+            agent_rss_kib: i.agent_rss_kib,
+            interfaces: i
+                .interfaces
+                .into_iter()
+                .map(|n| GuestNic {
+                    name: n.name,
+                    mac: n.mac,
+                    up: n.up,
+                    ipv4: n.ipv4,
+                    ipv6: n.ipv6,
+                })
+                .collect(),
+        }))
     }
 
     pub fn set_clipboard(&self, text: String) -> Result<(), FvError> {

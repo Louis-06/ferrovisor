@@ -317,6 +317,7 @@ pub(crate) fn hello_for(user: String) -> GuestMessage {
             hostname,
             user,
             agent_build: agent_build().to_string(),
+            os: "windows".to_string(),
         }
     }
 }
@@ -808,6 +809,8 @@ fn handle_line(line: &str) {
         Ok(HostMessage::Exec { .. }) => {
             log("WARN", "exec reçu par l'assistant : traité par le service")
         }
+        // `Info` : demande de l'agent Linux ; ignorée ici (l'hôte se rabat sur le `Hello`).
+        Ok(HostMessage::Info) => {}
         Ok(HostMessage::GpuDriverFile { .. } | HostMessage::GpuDriver { .. }) => log(
             "WARN",
             "pilote 3D reçu par l'assistant : traité par le service",

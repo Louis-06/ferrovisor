@@ -120,16 +120,22 @@ struct DetailView: View {
             row(
                 "Clavier",
                 vm.keyboardMode == .translate
-                    ? "Traduction des caractères (Windows Français)" : "Positions physiques")
+                    ? (vm.isLinux
+                        ? "Traduction des caractères (clavier français)"
+                        : "Traduction des caractères (Windows Français)")
+                    : "Positions physiques")
             row("ISO attachée", vm.installIso.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "Aucune")
             if !vm.isLinux {
                 row("Outils Ferrovisor", vm.toolsAttached ? "Média attaché (lecteur FV_TOOLS)" : "Non attaché")
             }
             row("Firmware", firmwareText)
-            if vm.isLinux {
-                row("Agent", "Pas d'agent Linux pour l'instant (console série et réseau)")
-            } else {
-                row("Agent", agentText)
+            row("Agent", agentText)
+            if vm.isLinux, let g = linuxDetails {
+                row("Distribution", "\(g.distro) · noyau \(g.kernel)")
+                row("Nom d'hôte", g.hostname)
+                ForEach(g.interfaces, id: \.name) { n in
+                    row("Carte \(n.name)", (n.ipv4 + n.ipv6).joined(separator: ", "))
+                }
             }
             row("Identifiant", vm.id)
         }
@@ -194,6 +200,10 @@ struct DetailView: View {
             }
         }
         .task(id: "\(vm.name)-\(vm.state)-\(vm.secureBoot)") { await model.refreshSecureBoot(vm.name) }
+    }
+
+    private var linuxDetails: GuestDetails? {
+        isRunning ? model.agents[vm.name]?.details : nil
     }
 
     private var agentText: String {

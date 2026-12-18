@@ -3,9 +3,10 @@
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use fv_agent_proto::{
-    GuestMessage, HostMessage, LogLevel, Margins, Rect, Size, WindowInfo, WindowKind,
-};
+use fv_agent_core::absent::session_unavailable;
+#[cfg(test)]
+use fv_agent_proto::LogLevel;
+use fv_agent_proto::{GuestMessage, HostMessage, Margins, Rect, Size, WindowInfo, WindowKind};
 
 /// Nom du service Windows.
 pub const SERVICE_NAME: &str = "FerrovisorAgent";
@@ -43,13 +44,6 @@ pub enum Action {
     GpuDriver,
 }
 
-fn warn_log(text: &str) -> GuestMessage {
-    GuestMessage::Log {
-        level: LogLevel::Warn,
-        text: text.to_string(),
-    }
-}
-
 /// Décision du service pour un message de l'hôte. Tout ce qui exige la session de l'utilisateur
 /// part vers l'assistant ; sans assistant, l'hôte reçoit un échec explicite (jamais le silence).
 pub fn route_host_message(msg: &HostMessage, assistant: bool) -> Vec<Action> {
@@ -67,97 +61,14 @@ pub fn route_host_message(msg: &HostMessage, assistant: bool) -> Vec<Action> {
         HostMessage::GpuDriverFile { .. } | HostMessage::GpuDriver { .. } => {
             vec![Action::GpuDriver]
         }
+        // `Info` (étape 16c) : réservé à l'agent Linux ; l'hôte se rabat sur le `Hello`.
+        HostMessage::Info => Vec::new(),
         _ if assistant => vec![Action::Forward],
-        HostMessage::ClipboardSet { .. } => {
-            vec![Action::Reply(warn_log(&format!(
-                "presse-papiers : {ABSENT}"
-            )))]
-        }
-        HostMessage::SetResolution { width, height } => vec![
-            Action::Reply(GuestMessage::ResolutionResult {
-                ok: false,
-                width: 0,
-                height: 0,
-                message: ABSENT.into(),
-            }),
-            Action::Reply(warn_log(&format!(
-                "résolution {width}x{height} refusée : {ABSENT}"
-            ))),
-        ],
-        HostMessage::SetDisplayScale { percent } => vec![
-            Action::Reply(GuestMessage::ScaleResult {
-                ok: false,
-                percent: 0,
-            }),
-            Action::Reply(warn_log(&format!("échelle {percent} % : {ABSENT}"))),
-        ],
-        HostMessage::MountShare { letter, .. } | HostMessage::UnmountShare { letter } => {
-            vec![Action::Reply(GuestMessage::MountResult {
-                ok: false,
-                letter: letter.clone(),
-                message: ABSENT.into(),
-            })]
-        }
-        HostMessage::MountTransfer { .. } => {
-            vec![Action::Reply(GuestMessage::TransferResult {
-                ok: false,
-                message: ABSENT.into(),
-            })]
-        }
-        HostMessage::DropFiles { id, .. } => vec![Action::Reply(GuestMessage::DropResult {
-            id: id.clone(),
-            ok: false,
-            effect: 0,
-            message: ABSENT.into(),
-        })],
-        HostMessage::ExportFiles { id, .. } => vec![Action::Reply(GuestMessage::ExportResult {
-            id: id.clone(),
-            ok: false,
-            message: ABSENT.into(),
-            items: Vec::new(),
-        })],
-        HostMessage::ClipboardPutFiles { id, .. } => {
-            vec![Action::Reply(GuestMessage::ClipboardPutResult {
-                id: id.clone(),
-                ok: false,
-                message: ABSENT.into(),
-            })]
-        }
-        HostMessage::TestStreamFile { .. } => {
-            vec![Action::Reply(warn_log(&format!(
-                "fichier de test : {ABSENT}"
-            )))]
-        }
-        // Pas d'assistant : aucun glisser de fichiers possible (réponse vide, jamais le silence).
-        HostMessage::DragProbe { seq, .. } => vec![Action::Reply(GuestMessage::DragFiles {
-            seq: *seq,
-            items: Vec::new(),
-            total_size: 0,
-        })],
-        // Rien à annuler ni à terminer sans assistant.
-        HostMessage::ExportCancel { .. } | HostMessage::DragFinish { .. } => Vec::new(),
-        HostMessage::Coherence { enabled: true, .. } => {
-            vec![Action::Reply(GuestMessage::CoherenceResult {
-                ok: false,
-                enabled: false,
-                message: ABSENT.into(),
-            })]
-        }
-        // Rien n'a été modifié sans assistant : rien à restaurer.
-        HostMessage::Coherence { enabled: false, .. }
-        | HostMessage::WindowActivate { .. }
-        | HostMessage::WindowClose { .. }
-        | HostMessage::WindowMinimize { .. }
-        | HostMessage::WindowRestore { .. }
-        | HostMessage::StartMenu => Vec::new(),
-        HostMessage::ListWindows => vec![Action::Reply(GuestMessage::WindowsUpdate {
-            seq: 0,
-            windows: Vec::new(),
-        })],
-        HostMessage::LaunchApp { .. } => vec![Action::Reply(GuestMessage::LaunchResult {
-            ok: false,
-            message: ABSENT.into(),
-        })],
+        _ => session_unavailable(msg, ABSENT)
+            .unwrap_or_default()
+            .into_iter()
+            .map(Action::Reply)
+            .collect(),
     }
 }
 
@@ -758,8 +669,6 @@ pub fn watchdog_expired(step: DropStep, since_job: Duration, since_step: Duratio
 // ---------------------------------------------------------------------------------------------
 // Mise à jour de l'agent depuis l'hôte (traitée par le service).
 
-/// Taille maximale acceptée pour un nouvel exécutable.
-pub const MAX_UPDATE_BYTES: u64 = 64 * 1024 * 1024;
 /// Nom du fichier reçu (à côté de l'exécutable) et de l'ancien exécutable renommé.
 pub const UPDATE_NEW_NAME: &str = "fv-agent.new";
 pub const UPDATE_OLD_NAME: &str = "fv-agent.old";
@@ -801,79 +710,11 @@ pub fn check_arm64_pe(head: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Reconstitution du nouvel exécutable : morceaux consécutifs, empreinte calculée au fil de
-/// l'eau (vérifiée de nouveau sur le fichier écrit avant tout remplacement).
-pub struct UpdateAssembly {
-    len: u64,
-    hasher: sha2::Sha256,
-}
-
-impl Default for UpdateAssembly {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl UpdateAssembly {
-    pub fn new() -> Self {
-        use sha2::Digest;
-        Self {
-            len: 0,
-            hasher: sha2::Sha256::new(),
-        }
-    }
-
-    /// Octets reçus jusqu'ici.
-    #[cfg(test)]
-    pub fn received(&self) -> u64 {
-        self.len
-    }
-
-    /// Accepte le morceau `data` à `offset`. L'offset 0 repart de zéro ; tout autre offset doit
-    /// suivre exactement le précédent (sinon un morceau a été perdu : échec). Renvoie `true` si
-    /// le fichier doit être recréé (offset 0).
-    pub fn push(&mut self, offset: u64, data: &[u8]) -> Result<bool, String> {
-        use sha2::Digest;
-        let restart = offset == 0;
-        if restart {
-            *self = Self::new();
-        } else if offset != self.len {
-            return Err(format!(
-                "morceau hors séquence (offset {offset}, attendu {}) : mise à jour abandonnée",
-                self.len
-            ));
-        }
-        if self.len + data.len() as u64 > MAX_UPDATE_BYTES {
-            return Err("exécutable trop gros".into());
-        }
-        self.hasher.update(data);
-        self.len += data.len() as u64;
-        Ok(restart)
-    }
-
-    /// Termine : la taille et l'empreinte (hexadécimal) annoncées par l'hôte doivent
-    /// correspondre à ce qui a été reçu. Renvoie l'empreinte en minuscules.
-    pub fn finish(self, sha256: &str, size: u64) -> Result<String, String> {
-        use sha2::Digest;
-        if self.len == 0 {
-            return Err("aucun morceau reçu".into());
-        }
-        if self.len != size {
-            return Err(format!("{} octets reçus, {size} annoncés", self.len));
-        }
-        let got = hex(&self.hasher.finalize());
-        if got.eq_ignore_ascii_case(sha256) {
-            Ok(got)
-        } else {
-            Err(format!("empreinte reçue {got}, annoncée {sha256}"))
-        }
-    }
-}
-
-/// Hexadécimal minuscule.
-pub fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
+// Utilisés par les modules Windows (le module reste compilé sur l'hôte pour ses tests).
+#[allow(unused_imports)]
+pub use fv_agent_core::hex;
+#[allow(unused_imports)]
+pub use fv_agent_core::update::{UpdateAssembly, MAX_UPDATE_BYTES};
 
 /// Issue d'un `DoDragDrop`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

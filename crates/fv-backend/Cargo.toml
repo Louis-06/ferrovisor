@@ -7,8 +7,10 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+fv-agent-core.workspace = true
 fv-agent-proto.workspace = true
 fv-config.workspace = true
+fv-image.workspace = true
 fv-net.workspace = true
 fv-secureboot.workspace = true
 fv-usb-proto.workspace = true

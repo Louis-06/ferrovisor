@@ -494,11 +494,31 @@ dependencies = [
 name = "fv-agent"
 version = "0.1.0"
 dependencies = [
+ "fv-agent-core",
  "fv-agent-proto",
  "sha2 0.10.9",
  "windows",
  "windows-core",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "fv-agent-core"
+version = "0.1.0"
+dependencies = [
+ "fv-agent-proto",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "fv-agent-linux"
+version = "0.1.0"
+dependencies = [
+ "fv-agent-core",
+ "fv-agent-proto",
+ "libc",
+ "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]
@@ -524,8 +544,10 @@ dependencies = [
 name = "fv-backend"
 version = "0.1.0"
 dependencies = [
+ "fv-agent-core",
  "fv-agent-proto",
  "fv-config",
+ "fv-image",
  "fv-net",
  "fv-secureboot",
  "fv-usb-proto",

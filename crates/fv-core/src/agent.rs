@@ -70,6 +70,15 @@ pub struct AgentInfo {
     /// Empreinte SHA-256 de l'exécutable de l'agent (vide : agent antérieur à la mise à jour
     /// par l'hôte).
     pub agent_build: String,
+    /// Famille du système de l'invité : `windows` ou `linux` (un agent antérieur à 16c ne
+    /// l'annonce pas : Windows).
+    pub os: String,
+}
+
+impl AgentInfo {
+    pub fn is_linux(&self) -> bool {
+        self.os == "linux"
+    }
 }
 
 /// Résultat de [`AgentLink::update_agent_if_needed`].
@@ -200,6 +209,8 @@ pub enum AgentEvent {
     },
     /// Réponse de l'agent à une opération sur le pilote 3D (ou échec d'un envoi de fichier).
     GpuDriverResult(GpuDriverReport),
+    /// Informations de l'invité (réponse à `AgentLink::request_info`, agent Linux).
+    GuestInfo(fv_agent_proto::GuestInfo),
     /// Résultat d'une exécution de test (`Exec`, phase 7a).
     ExecResult {
         id: u64,
@@ -250,6 +261,15 @@ pub struct TransferState {
     pub message: String,
 }
 
+/// Exécutable d'agent embarqué dans l'application pour la famille de l'invité.
+pub fn embedded_agent(linux: bool) -> Option<PathBuf> {
+    if linux {
+        fv_backend::tools_media::find_linux_agent()
+    } else {
+        fv_backend::tools_media::find_agent_exe()
+    }
+}
+
 type Callback = dyn Fn(AgentEvent) + Send + Sync;
 
 struct Inner {
@@ -271,6 +291,8 @@ struct Inner {
     updating: Mutex<()>,
     /// Attend la réponse de l'agent à une commande `exec_sync` : identifiant → canal.
     exec_wait: Mutex<HashMap<u64, std::sync::mpsc::Sender<String>>>,
+    /// Attend la réponse de l'agent à une demande d'informations de l'invité.
+    info_wait: Mutex<Vec<std::sync::mpsc::Sender<fv_agent_proto::GuestInfo>>>,
     /// Attend la réponse de l'agent à l'opération sur le pilote 3D en cours.
     gpu_wait: Mutex<Option<std::sync::mpsc::Sender<GpuDriverReport>>>,
     /// Une opération sur le pilote 3D à la fois.
@@ -324,6 +346,7 @@ impl AgentLink {
             drop_margin_ms: AtomicU64::new(fv_backend::transfer::DROP_MARGIN.as_millis() as u64),
             update_wait: Mutex::new(None),
             exec_wait: Mutex::new(HashMap::new()),
+            info_wait: Mutex::new(Vec::new()),
             gpu_wait: Mutex::new(None),
             gpu_busy: Mutex::new(()),
             updating: Mutex::new(()),
@@ -490,6 +513,26 @@ impl AgentLink {
     ) -> Result<GpuDriverReport, AgentError> {
         self.inner
             .gpu_driver(action, package, testsigning, remove_ci_policy)
+    }
+
+    /// Demande les informations de l'invité (réponse : `AgentEvent::GuestInfo`, agent Linux).
+    pub fn request_info(&self) -> Result<(), AgentError> {
+        self.send(&HostMessage::Info)
+    }
+
+    /// Demande les informations de l'invité et attend la réponse (au plus `timeout`). Un agent
+    /// qui ne connaît pas `Info` (Windows) ne répond pas : `Ok(None)`.
+    pub fn guest_info(
+        &self,
+        timeout: Duration,
+    ) -> Result<Option<fv_agent_proto::GuestInfo>, AgentError> {
+        if lock(&self.inner.info).is_none() {
+            return Err(AgentError::NotConnected);
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        lock(&self.inner.info_wait).push(tx);
+        self.request_info()?;
+        Ok(rx.recv_timeout(timeout).ok())
     }
 
     /// Demande à l'agent son rapport de diagnostic (réponse : `AgentEvent::Diagnostics`).
@@ -673,23 +716,31 @@ impl AgentLink {
     pub fn update_agent(&self, exe: Option<&Path>) -> Result<String, AgentError> {
         let exe = match exe {
             Some(p) => p.to_path_buf(),
-            None => fv_backend::tools_media::find_agent_exe().ok_or_else(|| {
-                AgentError::Update(
-                    "aucun fv-agent.exe embarqué (FV_AGENT_EXE, ou lancer scripts/build-guest.sh)"
-                        .into(),
-                )
-            })?,
+            None => {
+                let linux = self.agent_info().is_some_and(|i| i.is_linux());
+                embedded_agent(linux).ok_or_else(|| {
+                    AgentError::Update(if linux {
+                        "aucun fv-agent-linux embarqué (FV_AGENT_LINUX, ou lancer \
+                         scripts/build-guest-linux.sh)"
+                            .into()
+                    } else {
+                        "aucun fv-agent.exe embarqué (FV_AGENT_EXE, ou lancer scripts/build-guest.sh)"
+                            .into()
+                    })
+                })?
+            }
         };
         self.inner.update_agent(&exe)
     }
 
     /// Met à jour l'agent si l'empreinte annoncée dans son `Hello` diffère de celle de
-    /// l'exécutable embarqué. Au plus une tentative par exécutable et par connexion au relais
-    /// (pas de boucle si l'agent revient avec une autre empreinte). Bloquant comme
-    /// [`AgentLink::update_agent`] ; sans effet (et sans erreur) si rien n'est à faire.
+    /// l'exécutable embarqué (celui de la famille de l'invité : Windows ou Linux). Au plus une
+    /// tentative par exécutable et par connexion au relais (pas de boucle si l'agent revient avec
+    /// une autre empreinte). Bloquant comme [`AgentLink::update_agent`] ; sans effet (et sans
+    /// erreur) si rien n'est à faire.
     pub fn update_agent_if_needed(&self) -> Result<UpdateCheck, AgentError> {
         let info = self.agent_info().ok_or(AgentError::NotConnected)?;
-        let Some(exe) = fv_backend::tools_media::find_agent_exe() else {
+        let Some(exe) = embedded_agent(info.is_linux()) else {
             return Ok(UpdateCheck::NoExe);
         };
         let embedded = fv_backend::tools_media::sha256_file(&exe)
@@ -850,7 +901,7 @@ impl Inner {
         })?;
         let info = lock(&self.info)
             .clone()
-            .ok_or_else(|| AgentError::Update("l'agent Windows n'est pas connecté".into()))?;
+            .ok_or_else(|| AgentError::Update("l'agent n'est pas connecté".into()))?;
         if info.agent_build.is_empty() {
             return Err(AgentError::Update(
                 "cet agent est antérieur à la mise à jour par l'hôte : lancez Installer.cmd \
@@ -860,9 +911,16 @@ impl Inner {
         }
         let data = std::fs::read(exe)
             .map_err(|e| AgentError::Update(format!("lecture de {} : {e}", exe.display())))?;
-        if data.len() < 64 || &data[..2] != b"MZ" {
+        // Le bon exécutable pour la famille de l'invité : jamais un .exe envoyé à Linux ni
+        // l'inverse (l'agent revérifie de son côté l'en-tête avant de remplacer quoi que ce soit).
+        let (magic, family): (&[u8], &str) = if info.is_linux() {
+            (b"\x7fELF", "Linux")
+        } else {
+            (b"MZ", "Windows")
+        };
+        if data.len() < 64 || !data.starts_with(magic) {
             return Err(AgentError::Update(format!(
-                "{} n'est pas un exécutable Windows",
+                "{} n'est pas un exécutable {family}",
                 exe.display()
             )));
         }
@@ -1077,6 +1135,7 @@ impl Inner {
                 hostname,
                 user,
                 agent_build,
+                os,
             } => {
                 let info = AgentInfo {
                     agent_version,
@@ -1084,11 +1143,18 @@ impl Inner {
                     hostname,
                     user,
                     agent_build,
+                    os: if os.is_empty() { "windows".into() } else { os },
                 };
+                let linux = info.is_linux();
                 // Un Hello répété (réponse à notre Hello) ne ré-annonce pas un agent identique.
                 let changed = lock(&self.info).replace(info.clone()).as_ref() != Some(&info);
                 if changed {
                     self.emit(AgentEvent::Connected(info));
+                }
+                // Dossier partagé et transfert : par lettre de lecteur SMB, propres à l'agent
+                // Windows (Linux : étape 16e).
+                if linux {
+                    return;
                 }
                 // À chaque Hello (même répété : l'agent a pu redémarrer) : monter le dossier
                 // partagé. Idempotent côté agent.
@@ -1137,6 +1203,12 @@ impl Inner {
             }
             GuestMessage::Log { level, text } => self.emit(AgentEvent::Log { level, text }),
             GuestMessage::Diagnostics { text } => self.emit(AgentEvent::Diagnostics(text)),
+            GuestMessage::Info(i) => {
+                for tx in lock(&self.info_wait).drain(..) {
+                    let _ = tx.send(i.clone());
+                }
+                self.emit(AgentEvent::GuestInfo(i));
+            }
             GuestMessage::MountResult {
                 ok,
                 letter,
@@ -1377,6 +1449,7 @@ mod tests {
             hostname: "PC".into(),
             user: "u".into(),
             agent_build: String::new(),
+            os: String::new(),
         }
     }
 
@@ -1388,6 +1461,55 @@ mod tests {
         let mut line = String::new();
         r.read_line(&mut line).unwrap();
         decode(&line).unwrap()
+    }
+
+    #[test]
+    fn agent_linux_annonce_son_systeme_et_repond_a_info() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let (tx, rx) = channel();
+        let tx = Mutex::new(tx);
+        let link = AgentLink::connect_path(&path, move |e| {
+            let _ = tx.lock().unwrap().send(e);
+        });
+        let (mut sock, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(sock.try_clone().unwrap());
+        assert!(matches!(read_msg(&mut reader), HostMessage::Hello { .. }));
+        let mut hello = guest_hello();
+        if let GuestMessage::Hello { os, .. } = &mut hello {
+            *os = "linux".into();
+        }
+        write_msg(&mut sock, &hello);
+        let info = match recv(&rx) {
+            AgentEvent::Connected(i) => i,
+            e => panic!("{e:?}"),
+        };
+        assert!(info.is_linux());
+        // Un Hello sans `os` (agent Windows d'avant 16c) reste Windows.
+        write_msg(&mut sock, &guest_hello());
+        assert!(!info.os.is_empty());
+
+        let answer = std::thread::spawn(move || {
+            assert_eq!(read_msg(&mut reader), HostMessage::Info);
+            write_msg(
+                &mut sock,
+                &GuestMessage::Info(fv_agent_proto::GuestInfo {
+                    os: "linux".into(),
+                    distro: "Debian GNU/Linux 13".into(),
+                    distro_id: "debian".into(),
+                    hostname: "PC".into(),
+                    ..Default::default()
+                }),
+            );
+            sock
+        });
+        let g = link
+            .guest_info(Duration::from_secs(5))
+            .unwrap()
+            .expect("réponse attendue");
+        assert_eq!(g.distro_id, "debian");
+        let _sock = answer.join().unwrap();
     }
 
     #[test]

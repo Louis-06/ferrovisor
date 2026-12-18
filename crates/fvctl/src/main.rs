@@ -971,6 +971,9 @@ enum AgentCommand {
     Status,
     /// Envoie un ping et mesure le délai de réponse
     Ping,
+    /// Informations de l'invité : distribution, noyau, nom d'hôte, adresse IP de chaque carte
+    /// (agent Linux ; pour Windows, l'identité annoncée par l'agent)
+    Info,
     /// Place un texte dans le presse-papiers de Windows
     ClipboardSet { text: String },
     /// Affiche les événements de l'agent jusqu'à Ctrl-C
@@ -982,11 +985,12 @@ enum AgentCommand {
     Resolution { width: u32, height: u32 },
     /// Demande une échelle d'affichage Windows (100, 125, 150, 175, 200…) et affiche le résultat
     Scale { percent: u32 },
-    /// Met l'agent invité à jour depuis l'hôte (envoi de fv-agent.exe au service, qui vérifie
-    /// taille et SHA-256, remplace son exécutable et redémarre). Par défaut l'exécutable
-    /// embarqué (même recherche que le média des outils : FV_AGENT_EXE, Resources/, guest/).
+    /// Met l'agent invité à jour depuis l'hôte (envoi de fv-agent.exe au service Windows, ou de
+    /// fv-agent-linux à l'agent Linux, qui vérifie taille, SHA-256 et architecture, remplace son
+    /// exécutable et redémarre). Par défaut l'exécutable embarqué de la famille de l'invité
+    /// (FV_AGENT_EXE / FV_AGENT_LINUX, Resources/, guest/).
     Update {
-        /// fv-agent.exe à installer
+        /// Exécutable de l'agent à installer (fv-agent.exe ou fv-agent-linux)
         #[arg(long)]
         exe: Option<PathBuf>,
     },
@@ -1077,8 +1081,9 @@ enum AgentCommand {
     },
     /// Test : lance un programme ou un document dans la session de Windows (ShellExecute)
     Launch { target: String },
-    /// Test (phase 7a) : exécute une commande dans Windows par le service de l'agent (LocalSystem,
-    /// session 0, `cmd.exe /C`) et affiche sa sortie ; code de sortie = celui de la commande.
+    /// Test (phase 7a) : exécute une commande dans l'invité par le service de l'agent (Windows :
+    /// LocalSystem, session 0, `cmd.exe /C` ; Linux : root, `sh -c`) et affiche sa sortie ; le
+    /// code de sortie de la commande est affiché (`[code de sortie N]`).
     Exec {
         /// Commande (une seule chaîne, ex. « bcdedit /set testsigning on »)
         command: String,
@@ -3339,6 +3344,8 @@ fn print_vm(v: &VmInfo) {
     println!(
         "Clavier  : {}",
         match c.keyboard.mode {
+            fv_core::KeyboardMode::Translate if c.is_linux() =>
+                "traduction des caractères (clavier français)",
             fv_core::KeyboardMode::Translate => "traduction des caractères (Windows Français)",
             fv_core::KeyboardMode::Physical => "positions physiques",
         }
@@ -3429,6 +3436,7 @@ fn agent_info_json(i: &fv_core::agent::AgentInfo) -> serde_json::Value {
     json!({
         "agent_version": i.agent_version, "os_version": i.os_version,
         "hostname": i.hostname, "user": i.user, "agent_build": i.agent_build,
+        "os": i.os,
     })
 }
 
@@ -3487,9 +3495,10 @@ fn run_agent(
                     true,
                     json!({ "connected": true, "agent": agent_info_json(&i) }),
                     format!(
-                        "Agent connecté : version {}, Windows {}, machine {}, utilisateur {}, \
+                        "Agent connecté : version {}, {} {}, machine {}, utilisateur {}, \
                          empreinte {}",
                         i.agent_version,
+                        if i.is_linux() { "Linux" } else { "Windows" },
                         i.os_version,
                         i.hostname,
                         i.user,
@@ -3504,8 +3513,8 @@ fn run_agent(
                 report(
                     false,
                     json!({ "connected": false, "reason": "agent muet" }),
-                    "Agent non connecté (absent de l'invité, ou service FerrovisorAgent non \
-                     démarré)."
+                    "Agent non connecté (absent de l'invité, ou service FerrovisorAgent / \
+                     ferrovisor-agent.service non démarré)."
                         .to_string(),
                 )
             }
@@ -3564,6 +3573,7 @@ fn run_agent(
         | AgentCommand::Window { .. }
         | AgentCommand::StartMenu
         | AgentCommand::Update { .. }
+        | AgentCommand::Info
             if !wait_for(|| link.agent_info().is_some()) =>
         {
             report(
@@ -3571,6 +3581,73 @@ fn run_agent(
                 json!({ "connected": false, "reason": "agent muet" }),
                 AGENT_MUTE_HINT.to_string(),
             )
+        }
+        AgentCommand::Info => {
+            let i = link.agent_info().expect("agent annoncé");
+            let os_name = if i.is_linux() { "Linux" } else { "Windows" };
+            match link.guest_info(Duration::from_secs(3)) {
+                Ok(Some(g)) => {
+                    let nics: Vec<serde_json::Value> = g
+                        .interfaces
+                        .iter()
+                        .map(|n| {
+                            json!({ "name": n.name, "mac": n.mac, "up": n.up,
+                                    "ipv4": n.ipv4, "ipv6": n.ipv6 })
+                        })
+                        .collect();
+                    let mut text = format!(
+                        "Distribution : {} ({})\nNoyau : {} ({})\nNom d'hôte : {}\n\
+                         En marche depuis : {} s\nAgent : version {}, {} Kio de mémoire\n",
+                        g.distro,
+                        g.distro_id,
+                        g.kernel,
+                        g.arch,
+                        g.hostname,
+                        g.uptime_s,
+                        i.agent_version,
+                        g.agent_rss_kib
+                    );
+                    for n in &g.interfaces {
+                        text.push_str(&format!(
+                            "Carte {} ({}, {}) : {}\n",
+                            n.name,
+                            if n.mac.is_empty() {
+                                "MAC inconnue"
+                            } else {
+                                &n.mac
+                            },
+                            if n.up { "active" } else { "inactive" },
+                            n.ipv4
+                                .iter()
+                                .chain(n.ipv6.iter())
+                                .cloned()
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ));
+                    }
+                    report(
+                        true,
+                        json!({
+                            "os": g.os, "distro": g.distro, "distro_id": g.distro_id,
+                            "kernel": g.kernel, "arch": g.arch, "hostname": g.hostname,
+                            "uptime_s": g.uptime_s, "agent_rss_kib": g.agent_rss_kib,
+                            "interfaces": nics, "agent": agent_info_json(&i),
+                        }),
+                        text.trim_end().to_string(),
+                    )
+                }
+                Ok(None) => report(
+                    true,
+                    json!({ "os": i.os, "hostname": i.hostname, "os_version": i.os_version,
+                            "agent": agent_info_json(&i), "interfaces": null }),
+                    format!(
+                        "{os_name} {} (machine {}, utilisateur {}) ; cet agent ne fournit pas \
+                         les cartes réseau.",
+                        i.os_version, i.hostname, i.user
+                    ),
+                ),
+                Err(e) => report(false, json!({ "error": e.to_string() }), e.to_string()),
+            }
         }
         AgentCommand::Diag => {
             if let Err(e) = link.diagnose() {
@@ -3720,7 +3797,9 @@ fn run_agent(
             let before = link.agent_info().map(|i| i.agent_build).unwrap_or_default();
             let target = exe
                 .clone()
-                .or_else(fv_backend::tools_media::find_agent_exe)
+                .or_else(|| {
+                    fv_core::agent::embedded_agent(link.agent_info().is_some_and(|i| i.is_linux()))
+                })
                 .and_then(|p| fv_backend::tools_media::sha256_file(&p).ok());
             if !before.is_empty() && target.as_deref() == Some(before.as_str()) {
                 return report(
@@ -5889,11 +5968,22 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             }
         }
         Command::Stop { name, force } => {
-            manager.stop(&name, !force)?;
-            if json_out {
-                print_json(&json!({ "name": name, "state": "stopped" }));
+            let via = if force {
+                manager.stop(&name, false)?;
+                None
             } else {
-                println!("VM « {name} » arrêtée.");
+                // Par l'agent invité s'il répond, sinon extinction ACPI.
+                Some(manager.stop_via_agent(&name, Duration::from_secs(60))?)
+            };
+            let how = match via {
+                Some(fv_core::StopMethod::Agent) => "agent",
+                Some(fv_core::StopMethod::Acpi) => "acpi",
+                None => "forcé",
+            };
+            if json_out {
+                print_json(&json!({ "name": name, "state": "stopped", "method": how }));
+            } else {
+                println!("VM « {name} » arrêtée (méthode : {how}).");
             }
         }
         Command::Status { name } => {
@@ -6147,12 +6237,21 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 }
             }
             ToolsCommand::Attach { vm, from } => {
-                if !json_out {
+                if !json_out && !manager.get(&vm)?.config.is_linux() {
                     eprintln!("Préparation du média (le premier téléchargement pèse ~880 Mo)...");
                 }
                 let info = manager.attach_tools(&vm, from)?;
                 if json_out {
                     print_json(&vm_json(&info));
+                } else if info.config.is_linux() {
+                    println!(
+                        "Média FVTOOLS-LINUX attaché à « {vm} » (pris en compte au prochain \
+                         démarrage de la VM)."
+                    );
+                    println!(
+                        "Dans la VM, en root : mount -o ro /dev/disk/by-label/FVTOOLS-LINUX /mnt \
+                         && /mnt/fv-agent install ; umount /mnt"
+                    );
                 } else {
                     let how = if info.state == fv_backend::VmState::Running {
                         "branché à chaud"
@@ -6224,10 +6323,18 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 print_json(&vm_json(&info));
             } else {
                 println!("VM « {vm} » clonée sous « {new_name} ».");
-                println!(
-                    "Windows est en double (même nom de machine et même SID) : à éviter si les \
-                     deux VM rejoignent un même domaine."
-                );
+                if info.config.is_linux() {
+                    println!(
+                        "Le clone garde le nom de machine et l'identifiant machine de l'original \
+                         (cloud-init ne rejoue pas) : changez-les si les deux VM se côtoient sur \
+                         un même réseau."
+                    );
+                } else {
+                    println!(
+                        "Windows est en double (même nom de machine et même SID) : à éviter si les \
+                         deux VM rejoignent un même domaine."
+                    );
+                }
                 if fresh_tpm {
                     println!(
                         "TPM réinitialisé : si BitLocker est actif, Windows demandera la clé de \
