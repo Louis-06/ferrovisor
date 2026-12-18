@@ -118,7 +118,7 @@ donné). Petit serveur HTTP dans Windows (`TcpListener` PowerShell lancé par `-
 | Changer la carte d'une VM qui a un tunnel | refusé : « supprimez-le d'abord (fvctl tunnel remove …) » |
 | Suppression de la VM | ses tunnels, redirections, journaux et entrée du Trousseau supprimés |
 | Hôte seul (`hote`) | IP **10.0.3.3** affichée (apprise des trames), identique à `ipconfig` de Windows ; tunnel rapide visant directement `10.0.3.3:8080` : relais OK, aucune redirection créée |
-| Pont (`pontwifi`, en0) | IP **192.168.0.196** (DHCP du réseau réel), identique à `ipconfig` ; `curl` du Mac vers la VM OK ; tunnel rapide visant `192.168.0.196:8080` : relais OK |
+| Pont (`pontwifi`, en0) | IP **192.168.x.y** (DHCP du réseau réel), identique à `ipconfig` ; `curl` du Mac vers la VM OK ; tunnel rapide visant `192.168.x.y:8080` : relais OK |
 | `fvctl tunnel list` après reconstruction du binaire | bug trouvé (fenêtre du Trousseau) puis corrigé (`secret::exists`) |
 
 Non reproduit : WARP était déconnecté pendant les essais (`utun6` sans IPv4) ; la classification WARP / Tailscale est couverte par les

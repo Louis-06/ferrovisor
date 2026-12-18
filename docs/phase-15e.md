@@ -161,7 +161,7 @@ NetworksWindow}.swift`, `scripts/{build,install,uninstall}-net-helper.sh`, `scri
 
 ```
 scripts/build-net-helper.sh
-sudo /Users/louis/Projets/ferrovisor/scripts/install-net-helper.sh --binary /Users/louis/Projets/ferrovisor/target/release/fv-net-helper
+sudo scripts/install-net-helper.sh --binary target/release/fv-net-helper
 fvctl net-helper status
 ```
 Le script : copie le binaire dans un dossier root, vérifie arm64 + dépendances + version + shim vmnet sur la copie, installe

@@ -15,7 +15,7 @@ clavier « Français (Mac) », etc.).
   viorng, vioscsi, vioserial, viosock, viostor.
 - Les catalogues sont signés **Microsoft Windows Hardware Compatibility Publisher** : installation
   possible sans mode test.
-- Une copie est déjà présente : `/Users/louis/Downloads/virtio-win-0.1.302.iso`.
+- Une copie est déjà présente : `~/Downloads/virtio-win-0.1.302.iso`.
 
 ## Rust
 
@@ -80,7 +80,7 @@ clavier « Français (Mac) », etc.).
 ## Critères de fin
 - fmt, clippy `-D warnings`, `cargo test`, `scripts/build-app.sh` (sans avertissement Swift).
 - Test réel **sur une VM de test** (FV_HOME du scratchpad, 1 vCPU, 1 Gio, sans OS) :
-  `tools attach --from /Users/louis/Downloads/virtio-win-0.1.302.iso` à froid puis à chaud
+  `tools attach --from ~/Downloads/virtio-win-0.1.302.iso` à froid puis à chaud
   (vérifier via QMP `query-block` / `info usb` que le média est présent), puis `detach` à chaud.
   Monter l'ISO générée côté Mac et vérifier son contenu (drivers/*/…, Installer.cmd, LISEZMOI.txt).
 - Ne jamais toucher à la VM `win11` réelle (utilisée par l'utilisateur).

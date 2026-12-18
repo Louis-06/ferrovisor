@@ -229,7 +229,7 @@ Comparaison UTM : UTM n'utilise pas l'afficheur de QEMU, mais CocoaSpice (vue Me
 ### Résultat
 
 `-display egl-headless,gl=es -vnc unix:…` + virtio-gpu-gl (Neptune) : **le VNC fonctionne avec le GPU 3D**, `fvctl screenshot` montre le
-bureau Windows rendu par DWM via Neptune/DXMT (`docs/phase-7a-bureau-3d.png`, 1024×768 ; la résolution suit le mode choisi par Windows).
+bureau Windows rendu par DWM via Neptune/DXMT (1024×768 ; la résolution suit le mode choisi par Windows).
 **Le chemin d'affichage de l'app est donc inchangé** : même lecture VNC (`crates/fv-display`, `VMDisplay.swift`), mêmes entrées clavier/souris,
 presse-papiers et curseur ; seul le backend QEMU change (`crates/fv-backend/src/qemu.rs` : `virgl` + frontend `app` → `egl-headless,gl=es` + `-vnc` ;
 frontend `QemuWindow` → `cocoa,gl=es` comme avant). Le mode 2D (`virtio`) est inchangé (test unitaire).
@@ -357,7 +357,7 @@ Diagnostic (VM win11-test en 3D, QEMU 3D inchangé) : une capture **faite dans W
 (`SHAppBarMessage(ABM_GETSTATE) = 1`, `StuckRects3` octet 8 = 3), elle ne s'affiche qu'au survol du bord ou à l'ouverture du
 menu Démarrer. Ce n'était donc ni des rectangles sales, ni un autre plan/blob (le scanout, MPO et
 `OverlayTestMode` n'ont pas été touchés ; recopie toutes les 33 ms inchangée). Après `ABM_SETSTATE` = 0, la
-barre est visible (`docs/phase-7a-3d-retina-barre.png`).
+barre est visible.
 
 Origine : la Cohérence active le masquage automatique et l'Explorateur l'enregistre. Si la VM
 s'arrête pendant la Cohérence (arrêt forcé, hôte perdu), la restauration « état laissé par une session

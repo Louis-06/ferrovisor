@@ -1,100 +1,99 @@
 # Ferrovisor
 
-Alternative open source de virtualisation pour Mac Apple Silicon, centrée sur
-Windows 11 ARM en invité. Voir [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+> [!WARNING]
+> **Version alpha : projet non finalisé.** Des fonctions manquent, d'autres peuvent casser, et le format des VM
+> peut changer sans conversion. N'y mettez rien d'important sans sauvegarde, et ne l'utilisez pas pour contenir
+> du code hostile. Aucune application prête à l'emploi n'est publiée : il faut la compiler.
+>
+> *Alpha software, not finished. Expect bugs and breaking changes. The documentation is in French.*
 
-## État : phase 0c
+Ferrovisor est un logiciel de virtualisation open source pour **Mac Apple Silicon**. Il vise une expérience
+proche de Parallels Desktop, avec Windows 11 ARM et Linux arm64 comme systèmes invités. Son moteur, `fv-vmm`,
+est écrit en Rust sur l'Hypervisor.framework d'Apple ; l'interface est en SwiftUI.
 
-Socle Rust, backend QEMU (HVF) avec TPM 2.0 émulé (swtpm) et CLI `fvctl`.
-Détails : [docs/phase-0a.md](docs/phase-0a.md).
+Projet personnel, sans lien avec Parallels, Microsoft, Apple ni les distributions citées. Les marques
+appartiennent à leurs propriétaires.
 
-## Prérequis
+## Où en est le projet
+
+| Domaine | État |
+|---|---|
+| Moteur natif en Rust (UEFI, Secure Boot, instantanés, clones) | fonctionne, peu éprouvé |
+| Windows 11 ARM : installation automatique, agent, presse-papiers, fichiers, fenêtres dans macOS | fonctionne, peu éprouvé |
+| Linux (Ubuntu, Debian, Fedora, Kali) : image cloud ou ISO, agent, dossier partagé, presse-papiers | récent, peu éprouvé |
+| Réseau : réseaux virtuels, DHCP, DNS, redirections, pare-feu, capture, ponts, tunnels | récent, peu éprouvé |
+| Accélération 3D | expérimentale ; désactivée par défaut |
+| Son, virtualisation imbriquée, Mac Intel | absents |
+
+QEMU sert encore de moteur de transition pour quelques fonctions. La version finale s'en passera.
+La suite est dans la [feuille de route](docs/ROADMAP.md).
+
+Tout est développé et essayé sur **une seule machine** : un Mac M5 sous macOS 27. Les autres puces et versions
+n'ont pas été essayées.
+
+## Compiler
+
+Il faut un Mac Apple Silicon, les Command Line Tools de Xcode et [Homebrew](https://brew.sh).
 
 ```sh
-brew install qemu swtpm rustup
+brew install rustup qemu swtpm samba aarch64-elf-gcc acpica
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
+rustup default stable
+rustup target add aarch64-unknown-linux-musl aarch64-pc-windows-gnullvm
 ```
 
-## Utilisation
+L'agent Windows demande aussi [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) : indiquez son dossier dans
+`FV_LLVM_MINGW`.
 
 ```sh
-cargo run -p fvctl -- doctor                     # vérifie les outils
-cargo run -p fvctl -- create win11 --iso ~/Downloads/Win11_ARM64.iso
-cargo run -p fvctl -- start win11 --dry-run      # affiche les commandes sans les lancer
-cargo run -p fvctl -- start win11                # écran affiché dans l'app Ferrovisor (VNC local)
-cargo run -p fvctl -- start win11 --qemu-window  # force la fenêtre QEMU pour ce lancement
-cargo run -p fvctl -- status win11
-cargo run -p fvctl -- screenshot win11 /tmp/ecran.png    # capture PNG (VM en cours)
-cargo run -p fvctl -- send-key win11 shift f10           # combinaison de touches (qcodes QEMU)
-cargo run -p fvctl -- eject win11                        # retire l'ISO et le média unattend
-cargo run -p fvctl -- stop win11                 # extinction ACPI (--force pour couper)
-cargo run -p fvctl -- delete win11 --yes
-```
-
-Les VM sont stockées dans `~/Library/Application Support/Ferrovisor/VMs/<nom>.fvm`
-(surcharge avec `FV_HOME`). Les outils sont résolus via `$PATH` puis `/opt/homebrew`
-(surcharge : `FV_QEMU`, `FV_QEMU_IMG`, `FV_SWTPM`, `FV_FIRMWARE_DIR`).
-Débogage : `FV_QEMU_EXTRA_ARGS` ajoute des arguments (séparés par des espaces) à la ligne de
-commande QEMU.
-Installation de Windows 11 : si la VM a un ISO, `prepare`/`start` génèrent un second média
-`unattend.iso` (volume `FVUNATTEND`, via `hdiutil`) contenant un `autounattend.xml` qui contourne
-la vérification Secure Boot et l'obligation de compte réseau à l'OOBE (rien d'autre). Au `start`,
-si l'ISO est attaché et le disque quasi vierge (< 1 Gio), `fvctl` appuie sur espace toutes les
-500 ms pendant 12 s pour passer « Press any key to boot from CD » (désactivable : `--no-autokey`).
-Après l'installation, `fvctl eject <nom>` retire l'ISO et le média unattend.
-
-Ajouter `--json` pour une sortie exploitable par des scripts.
-
-Les sockets Unix sont limités à 103 octets : gardez des noms de VM courts et un `FV_HOME` peu profond.
-
-## Application macOS (phase 0b)
-
-```sh
-scripts/build-app.sh      # produit build/Ferrovisor.app (SwiftPM, signature ad-hoc, sans Xcode)
+scripts/build-firmware.sh         # firmware UEFI, compilé depuis les sources d'EDK2 (long)
+scripts/build-vmm.sh --install    # moteur natif, copié dans ~/.ferrovisor/bin
+scripts/build-app.sh              # agents et application : build/Ferrovisor.app
 open build/Ferrovisor.app
 ```
 
-Le script compile `fv-ffi`, génère les bindings Swift avec `uniffi-bindgen` (fichiers non versionnés),
-compile `app/` avec SwiftPM puis assemble et signe l'application. Pour tester sans toucher à vos VM :
-`FV_HOME=/chemin/temporaire build/Ferrovisor.app/Contents/MacOS/Ferrovisor`.
-Les Command Line Tools n'embarquent pas le plugin de macros SwiftUI : l'app n'utilise donc pas `@State`
-(l'état local passe par des classes `@Observable`).
+Cette procédure n'a pas encore été vérifiée sur un Mac vierge : signalez ce qui manque.
 
-## Écran de la VM dans l'app (phase 0c)
-
-Par défaut (`display.frontend = "app"` dans `config.json`), QEMU tourne en `-display none -vnc
-unix:<bundle>/run/vnc.sock` et l'app affiche l'écran dans sa propre fenêtre (client RFB écrit en
-Rust, crate `fv-display`). Le clavier part en scancodes physiques (extension QEMU Extended Key
-Event) : la disposition est celle de l'invité. **Ctrl + Option** rend clavier et souris au Mac.
-`display.frontend = "qemu_window"` (ou `fvctl start --qemu-window`) ouvre la fenêtre QEMU.
-Dump de l'écran sans l'app : `cargo run -p fv-display --example vnc_dump -- <vnc.sock> out.ppm`.
-Détails : [docs/phase-0c.md](docs/phase-0c.md).
-
-## Réseau et pilotes invité : média « Outils Ferrovisor » (phase 0d)
-
-Windows 11 ARM n'a pas de pilote réseau virtio d'origine. Ferrovisor construit un média
-`FV_TOOLS` (ISO) à partir de l'ISO officielle virtio-win 0.1.302 (pilotes `w11/ARM64`, catalogues
-signés Microsoft : pas de mode test) et d'un script `Installer.cmd` (auto-élévation, `pnputil`).
+## En ligne de commande
 
 ```sh
-cargo run -p fvctl -- tools attach win11            # télécharge virtio-win (~880 Mo, SHA-256 vérifié) la 1re fois
-cargo run -p fvctl -- tools attach win11 --from ~/Downloads/virtio-win-0.1.302.iso   # sans réseau
-cargo run -p fvctl -- tools detach win11            # à chaud si la VM tourne
-cargo run -p fvctl -- tools status                  # cache et média
+cargo build --release -p fvctl -p fv-net --bin fvctl --bin fv-netd
+target/release/fvctl doctor                                  # vérifie les outils
+target/release/fvctl create win11 --iso Win11_ARM64.iso --unattended
+target/release/fvctl create deb --os linux --distro debian --cloud --user moi --password-stdin
+target/release/fvctl start deb
+target/release/fvctl --help
 ```
 
-Dans Windows : ouvrir le lecteur `FV_TOOLS`, lancer `Installer.cmd`, puis redémarrer. Le média
-s'attache à chaud (QMP) ou, VM arrêtée, au prochain démarrage (`tools_media` dans `config.json`).
-Les fichiers vivent dans `<FV_HOME>/cache` (ISO virtio-win) et `<FV_HOME>/tools` (média généré).
-Les VM Windows reçoivent aussi en permanence un port virtio-série (canal du futur agent invité,
-`run/agent.sock`), un ballon mémoire et un générateur aléatoire. Détails : [docs/phase-0d.md](docs/phase-0d.md).
+Vous devez fournir l'ISO de Windows et disposer d'une licence. Les VM sont rangées dans
+`~/Library/Application Support/Ferrovisor` ; la variable `FV_HOME` permet d'en utiliser un autre, par exemple
+pour des essais.
 
-## Développement
+## Documentation
+
+- [Architecture](docs/ARCHITECTURE.md)
+- [Guide du réseau](docs/guide-reseau.md)
+- [Conception de la prise en charge de Linux](docs/conception-linux.md)
+- [Feuille de route](docs/ROADMAP.md)
+- Les fichiers `docs/phase-*.md` sont le journal de développement : choix, mesures et limites de chaque étape. Les
+  plus anciens peuvent ne plus correspondre au code.
+
+## Contribuer
+
+Les rapports de bogue sont bienvenus : indiquez le commit, la puce du Mac, la version de macOS et le système
+invité, après avoir retiré vos données personnelles des journaux. Ouvrez une issue avant une modification
+importante. Avant de proposer du code :
 
 ```sh
-cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 ```
+
+Pour une **faille de sécurité**, n'ouvrez pas d'issue : suivez [SECURITY.md](SECURITY.md).
+
+Le code est écrit en grande partie avec l'aide de Claude (Anthropic), sous la direction de l'auteur.
 
 ## Licence
 
-Apache-2.0.
+[Apache-2.0](LICENSE), sauf mention contraire dans [NOTICE](NOTICE).

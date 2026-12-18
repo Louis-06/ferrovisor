@@ -20,7 +20,7 @@ Logique pure et testée dans `FerrovisorKit` (vues minces dans `app/Sources/Ferr
 ## 3. Essais
 
 - Swift : tests du graphe, de la disposition, des actions, des aides d'outils de tunnel ; test réel opt-in `RealMoveTests` (variables `FV_REAL_MOVE_*`).
-- Réel (clone de `base-sb`, FV_HOME de test) : carte déplacée par la même API que l'éditeur (`VmService.setNicNetwork`) partage -> hôte seul -> pont `pontwifi`, adresse obtenue à chaque fois (10.0.2.100, 10.0.3.4, 192.168.0.199) ; déplacement VM en marche refusé sans rien changer.
+- Réel (clone de `base-sb`, FV_HOME de test) : carte déplacée par la même API que l'éditeur (`VmService.setNicNetwork`) partage -> hôte seul -> pont `pontwifi`, adresse obtenue à chaque fois (10.0.2.100, 10.0.3.4, 192.168.x.z) ; déplacement VM en marche refusé sans rien changer.
 - Réel : tunnel nommé avec faux `cloudflared`, `kill -9` de `fv-netd`, redémarrage : `pending_secrets` liste le tunnel, le client le relance.
 - Rust : test `proxy_avec_mot_de_passe_renvoye_par_le_client_apres_redemarrage_du_demon`, aide `fvctl`.
 

@@ -8,7 +8,7 @@ Le protocole prévoit dès maintenant résolution, arrêt et informations systè
 ## Chaîne de compilation (vérifiée)
 
 - Cible Rust `aarch64-pc-windows-gnullvm` (installée), éditeur de liens
-  **llvm-mingw** : `/Users/louis/Projets/toolchains/llvm-mingw/bin/aarch64-w64-mingw32-clang`
+  **llvm-mingw** : `<llvm-mingw>/bin/aarch64-w64-mingw32-clang`
   (surcharge : variable `FV_LLVM_MINGW`). Un « hello world » produit un PE32+ AArch64 qui ne dépend
   que de KERNEL32, ntdll et de l'UCRT (`api-ms-win-crt-*`, fournie avec Windows 11).
 - Ne **pas** ajouter de `.cargo/config.toml` qui casserait la compilation hôte : passer le linker

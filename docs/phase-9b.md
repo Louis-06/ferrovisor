@@ -252,7 +252,7 @@ FV_3D_PREFIX=~/.ferrovisor/qemu-3d-usb FV_3D_SEED=~/.ferrovisor/qemu-3d-next \
 Installation (administrateur, une fois) :
 
 ```
-sudo /Users/louis/Projets/ferrovisor/scripts/install-usb-helper.sh
+sudo scripts/install-usb-helper.sh
 ```
 
 (l'uid autorisé est celui de `sudo`, `SUDO_UID` ; `--uid N` pour un autre). Ou, dans l'app construite après

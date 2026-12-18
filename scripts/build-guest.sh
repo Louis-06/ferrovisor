@@ -8,7 +8,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 TARGET="aarch64-pc-windows-gnullvm"
-MINGW="${FV_LLVM_MINGW:-/Users/louis/Projets/toolchains/llvm-mingw}"
+MINGW="${FV_LLVM_MINGW:-$ROOT/../toolchains/llvm-mingw}"
 CLANG="$MINGW/bin/aarch64-w64-mingw32-clang"
 OBJDUMP="$MINGW/bin/aarch64-w64-mingw32-objdump"
 for tool in "$CLANG" "$OBJDUMP"; do

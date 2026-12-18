@@ -3,7 +3,7 @@
 # llvm-mingw (même chaîne que l'agent). Sortie : target/guest/3d/.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-MINGW="${FV_LLVM_MINGW:-/Users/louis/Projets/toolchains/llvm-mingw}"
+MINGW="${FV_LLVM_MINGW:-$ROOT/../toolchains/llvm-mingw}"
 CC="$MINGW/bin/aarch64-w64-mingw32-clang"
 VKINC="${FV_VULKAN_INCLUDE:-/opt/homebrew/opt/vulkan-headers/include}"
 OUT="$ROOT/target/guest/3d"
