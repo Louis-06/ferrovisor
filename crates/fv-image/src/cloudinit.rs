@@ -19,6 +19,32 @@ pub struct CloudInit<'a> {
     /// Agent Ferrovisor (binaire statique AArch64) à poser dans le média : installé hors ligne au
     /// premier démarrage (voir [`AGENT_INSTALL`]). `None` : média sans agent.
     pub agent: Option<&'a [u8]>,
+    /// Bureau graphique à installer au premier démarrage (exige l'agent : c'est lui qui installe).
+    pub desktop: Option<DesktopSeed<'a>>,
+}
+
+/// Bureau graphique demandé à la création (étape 16d).
+#[derive(Debug, Clone, Copy)]
+pub struct DesktopSeed<'a> {
+    /// `gnome` ou `xfce`.
+    pub kind: &'a str,
+    /// Disposition de clavier XKB (`fr`).
+    pub keyboard: &'a str,
+    /// Ouverture de session automatique du compte créé.
+    pub autologin: bool,
+}
+
+impl DesktopSeed<'_> {
+    /// Valeurs sûres pour une ligne de commande (jamais d'espace, de guillemet ni de contrôle).
+    fn valid(&self) -> bool {
+        matches!(self.kind, "gnome" | "xfce")
+            && !self.keyboard.is_empty()
+            && self.keyboard.len() <= 32
+            && self
+                .keyboard
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ','))
+    }
 }
 
 /// Nom du fichier de l'agent dans le média `cidata`.
@@ -100,6 +126,26 @@ fn yaml_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
+/// Commande de runcmd : l'agent (média `cidata` monté) installe lui-même l'agent, ferme la console
+/// série, puis (bureau demandé) prépare l'installation du bureau, qui se poursuit dans une unité
+/// systemd à part : `cloud-final` n'attend donc pas des centaines de Mo de paquets.
+pub fn agent_command(c: &CloudInit<'_>) -> String {
+    let desktop = match &c.desktop {
+        Some(d) if c.agent.is_some() && d.valid() => format!(
+            " $d/fv-agent desktop setup {} --user {} --keyboard {}{};",
+            d.kind,
+            c.username,
+            d.keyboard,
+            if d.autologin { "" } else { " --no-autologin" }
+        ),
+        _ => String::new(),
+    };
+    AGENT_INSTALL.replace(
+        "$d/fv-agent secure-console;",
+        &format!("$d/fv-agent secure-console;{desktop}"),
+    )
+}
+
 pub fn user_data(c: &CloudInit<'_>) -> String {
     let groups = c.groups.join(", ");
     format!(
@@ -119,7 +165,7 @@ pub fn user_data(c: &CloudInit<'_>) -> String {
          \x20 - [sh, -c, {reset}]\n{agent}",
         reset = yaml_quote(MACHINE_ID_RESET),
         agent = if c.agent.is_some() {
-            format!("  - [sh, -c, {}]\n", yaml_quote(AGENT_INSTALL))
+            format!("  - [sh, -c, {}]\n", yaml_quote(&agent_command(c)))
         } else {
             String::new()
         },
@@ -227,7 +273,61 @@ mod tests {
             password_hash: hash,
             groups: &["sudo", "adm"],
             agent: None,
+            desktop: None,
         }
+    }
+
+    #[test]
+    fn le_bureau_est_installe_par_l_agent_apres_son_installation() {
+        let hash = crypt::hash_password("x");
+        let binaire = [0x7f, b'E', b'L', b'F'];
+        let mut c = sample(&hash);
+        c.agent = Some(&binaire);
+        assert!(!user_data(&c).contains("desktop setup"));
+        c.desktop = Some(DesktopSeed {
+            kind: "gnome",
+            keyboard: "fr",
+            autologin: true,
+        });
+        let ud = user_data(&c);
+        assert!(ud.contains("$d/fv-agent desktop setup gnome --user louis --keyboard fr;"));
+        // Après `install` et `secure-console`, avant le démontage du média.
+        let (i, d, u) = (
+            ud.find("fv-agent install").unwrap(),
+            ud.find("desktop setup").unwrap(),
+            ud.find("umount").unwrap(),
+        );
+        assert!(i < d && d < u);
+        // Une seule ligne YAML entre apostrophes, sans apostrophe interne.
+        let line = ud.lines().rfind(|l| l.contains("[sh, -c,")).unwrap();
+        assert_eq!(line.matches('\'').count(), 2, "{line}");
+        // Sans ouverture de session automatique.
+        c.desktop = Some(DesktopSeed {
+            kind: "xfce",
+            keyboard: "fr",
+            autologin: false,
+        });
+        assert!(user_data(&c).contains("--keyboard fr --no-autologin;"));
+        // Valeurs douteuses ou pas d'agent : rien n'est écrit.
+        c.desktop = Some(DesktopSeed {
+            kind: "gnome",
+            keyboard: "fr; rm -rf /",
+            autologin: true,
+        });
+        assert!(!user_data(&c).contains("desktop setup"));
+        c.desktop = Some(DesktopSeed {
+            kind: "kde",
+            keyboard: "fr",
+            autologin: true,
+        });
+        assert!(!user_data(&c).contains("desktop setup"));
+        c.agent = None;
+        c.desktop = Some(DesktopSeed {
+            kind: "gnome",
+            keyboard: "fr",
+            autologin: true,
+        });
+        assert!(!user_data(&c).contains("desktop setup"));
     }
 
     #[test]

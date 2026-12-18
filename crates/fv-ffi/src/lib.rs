@@ -195,6 +195,8 @@ pub struct VmInfo {
     pub is_linux: bool,
     /// Distribution Linux (« Ubuntu », « Kali Linux »…), si connue.
     pub linux_distro: Option<String>,
+    /// Bureau graphique demandé à la création (`gnome`, `xfce`), `None` sans bureau (étape 16d).
+    pub linux_desktop: Option<String>,
     pub cpus: u32,
     pub memory_mib: u64,
     pub disk_gib: u64,
@@ -263,6 +265,11 @@ impl From<CoreInfo> for VmInfo {
             c.is_linux(),
             c.linux.as_ref().map(|l| l.distro.label().to_string()),
         );
+        let linux_desktop = c
+            .linux
+            .as_ref()
+            .and_then(|l| l.desktop.key())
+            .map(str::to_string);
         Self {
             name: c.name,
             id: c.id.to_string(),
@@ -272,6 +279,7 @@ impl From<CoreInfo> for VmInfo {
             },
             is_linux,
             linux_distro,
+            linux_desktop,
             cpus: c.cpus,
             memory_mib: c.memory_mib,
             disk_gib: c.disk_gib,
@@ -343,6 +351,11 @@ pub struct LinuxCreateRequest {
     /// Mot de passe du compte (image cloud) : seul son hachage est écrit, dans le média
     /// cloud-init du bundle ; jamais dans la configuration.
     pub password: Option<String>,
+    /// Bureau graphique installé au premier démarrage (image cloud) : `none`, `default` (celui de
+    /// la distribution : GNOME ou Xfce), `gnome` ou `xfce`. Chaîne vide : aucun.
+    pub desktop: String,
+    /// Sans ouverture de session automatique du compte (avec un bureau).
+    pub no_autologin: bool,
 }
 
 impl std::fmt::Debug for LinuxCreateRequest {
@@ -352,6 +365,7 @@ impl std::fmt::Debug for LinuxCreateRequest {
             .field("image_path", &self.image_path)
             .field("catalog_id", &self.catalog_id)
             .field("username", &self.username)
+            .field("desktop", &self.desktop)
             .field("password", &self.password.as_ref().map(|_| "***"))
             .finish()
     }
@@ -374,12 +388,22 @@ pub struct SecureBootInfo {
 impl From<CreateVmRequest> for CreateRequest {
     fn from(r: CreateVmRequest) -> Self {
         let iso = r.iso_path.map(PathBuf::from);
-        let linux = r.linux.map(|l| fv_core::LinuxCreate {
-            distro: fv_config::LinuxDistro::parse(&l.distro).unwrap_or_default(),
-            image: l.image_path.map(PathBuf::from),
-            catalog: l.catalog_id,
-            username: l.username,
-            password: l.password.map(fv_core::Secret::new),
+        let linux = r.linux.map(|l| {
+            let distro = fv_config::LinuxDistro::parse(&l.distro).unwrap_or_default();
+            fv_core::LinuxCreate {
+                distro,
+                desktop: match l.desktop.as_str() {
+                    "default" => distro.default_desktop(),
+                    "gnome" => fv_config::LinuxDesktop::Gnome,
+                    "xfce" => fv_config::LinuxDesktop::Xfce,
+                    _ => fv_config::LinuxDesktop::None,
+                },
+                no_autologin: l.no_autologin,
+                image: l.image_path.map(PathBuf::from),
+                catalog: l.catalog_id,
+                username: l.username,
+                password: l.password.map(fv_core::Secret::new),
+            }
         });
         let unattended = r.unattended && iso.is_some() && linux.is_none();
         Self {
@@ -912,10 +936,17 @@ mod tests {
                 catalog_id: None,
                 username: Some("louis".into()),
                 password: Some("secret-x".into()),
+                desktop: "default".into(),
+                no_autologin: false,
             }),
         }
         .into();
         let l = r.linux.unwrap();
+        assert_eq!(
+            l.desktop,
+            fv_config::LinuxDesktop::Xfce,
+            "Kali : Xfce par défaut"
+        );
         assert_eq!(l.distro, fv_config::LinuxDistro::Kali);
         assert_eq!(l.image, Some(PathBuf::from("/c.img")));
         assert_eq!(l.password.unwrap().expose(), "secret-x");
@@ -928,7 +959,9 @@ mod tests {
                 image_path: None,
                 catalog_id: None,
                 username: None,
-                password: Some("secret-x".into())
+                password: Some("secret-x".into()),
+                desktop: String::new(),
+                no_autologin: false,
             }
         );
         assert!(!d.contains("secret-x"));

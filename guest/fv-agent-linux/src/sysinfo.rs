@@ -113,8 +113,17 @@ pub fn user_name() -> String {
     if uid == 0 {
         "root".into()
     } else {
-        format!("uid{uid}")
+        name_of_uid(&fs::read_to_string("/etc/passwd").unwrap_or_default(), uid)
+            .unwrap_or_else(|| format!("uid{uid}"))
     }
+}
+
+/// Nom du compte `uid` d'après le contenu de `/etc/passwd`.
+pub fn name_of_uid(passwd: &str, uid: u32) -> Option<String> {
+    passwd.lines().find_map(|l| {
+        let f: Vec<&str> = l.split(':').collect();
+        (f.get(2)?.parse::<u32>().ok()? == uid).then(|| f[0].to_string())
+    })
 }
 
 /// Cartes réseau (hors bouclage), adresses IPv4 et IPv6 (hors adresses de lien pour IPv4),
@@ -188,12 +197,21 @@ pub fn guest_info() -> GuestInfo {
         uptime_s: uptime_s(),
         agent_rss_kib: rss_kib(),
         interfaces: interfaces(),
+        session: None,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nom_du_compte_d_apres_passwd() {
+        let p = "root:x:0:0:root:/root:/bin/bash\nlouis:x:1000:1000:Louis,,,:/home/louis:/bin/bash\n# x\n";
+        assert_eq!(name_of_uid(p, 1000).as_deref(), Some("louis"));
+        assert_eq!(name_of_uid(p, 0).as_deref(), Some("root"));
+        assert_eq!(name_of_uid(p, 4242), None);
+    }
 
     #[test]
     fn os_release_guillemets_et_commentaires() {

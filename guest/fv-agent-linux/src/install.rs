@@ -200,6 +200,61 @@ fn write_atomic(dest: &Path, data: &[u8], mode: u32) -> Result<(), String> {
     })
 }
 
+/// Démarrage XDG de l'assistant de session : lancé par la session graphique de chaque utilisateur
+/// (GNOME, Xfce, KDE…), sans unité systemd utilisateur à activer (celle-ci exige que l'environnement
+/// graphique soit importé dans systemd, ce que tous les bureaux ne font pas). Sans clé
+/// `X-GNOME-Autostart-Phase` : depuis GNOME 50, `gnome-session` ne gère plus ces entrées et les
+/// ignore (mesuré sous Ubuntu 26.04) ; sans elle, `systemd-xdg-autostart-generator` s'en charge.
+pub const AUTOSTART_PATH: &str = "/etc/xdg/autostart/ferrovisor-session.desktop";
+/// Extension GNOME Shell du presse-papiers (dossier système : connue de Shell dès l'ouverture de session).
+pub const EXT_UUID: &str = "ferrovisor-clipboard@ferrovisor.github.io";
+pub const EXT_DIR: &str =
+    "/usr/share/gnome-shell/extensions/ferrovisor-clipboard@ferrovisor.github.io";
+const EXT_METADATA: &str = include_str!("../assets/gnome-extension/metadata.json");
+const EXT_JS: &str = include_str!("../assets/gnome-extension/extension.js");
+
+pub fn autostart_entry() -> String {
+    format!(
+        "[Desktop Entry]\nType=Application\nName=Ferrovisor (session)\nComment=Presse-papiers et affichage partages avec le Mac\nExec={BIN_DIR}/{BIN_NAME} session\nTerminal=false\nNoDisplay=true\n"
+    )
+}
+
+/// Écrit le démarrage XDG de l'assistant et, si GNOME Shell est installé, son extension.
+/// `root` : racine alternative (essais).
+pub fn install_session_files(root: Option<&Path>) -> Result<(), String> {
+    let at = |abs: &str| match root {
+        Some(r) => r.join(abs.trim_start_matches('/')),
+        None => PathBuf::from(abs),
+    };
+    let autostart = at(AUTOSTART_PATH);
+    let entry = autostart_entry();
+    if fs::read_to_string(&autostart).ok().as_deref() != Some(entry.as_str()) {
+        write_atomic(&autostart, entry.as_bytes(), 0o644)?;
+    }
+    let shell = at("/usr/share/gnome-shell");
+    if shell.is_dir() {
+        let dir = at(EXT_DIR);
+        for (name, data) in [("metadata.json", EXT_METADATA), ("extension.js", EXT_JS)] {
+            let f = dir.join(name);
+            if fs::read_to_string(&f).ok().as_deref() != Some(data) {
+                write_atomic(&f, data.as_bytes(), 0o644)?;
+            }
+        }
+        // Dossier lisible de tous (la session de l'utilisateur lit l'extension).
+        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o755));
+    }
+    Ok(())
+}
+
+pub fn remove_session_files(root: Option<&Path>) {
+    let at = |abs: &str| match root {
+        Some(r) => r.join(abs.trim_start_matches('/')),
+        None => PathBuf::from(abs),
+    };
+    let _ = fs::remove_file(at(AUTOSTART_PATH));
+    let _ = fs::remove_dir_all(at(EXT_DIR));
+}
+
 pub fn cmd_install(args: &[String]) -> i32 {
     match install(args) {
         Ok(()) => 0,
@@ -280,6 +335,7 @@ fn install(args: &[String]) -> Result<(), String> {
         write_atomic(&unit, unit_new.as_bytes(), 0o644)?;
         println!("Unité systemd écrite : {}", unit.display());
     }
+    install_session_files(o.root.as_deref())?;
     if o.root.is_some() {
         println!("(racine alternative : pas de systemctl ni de restorecon)");
         return Ok(());
@@ -364,6 +420,7 @@ fn uninstall(args: &[String]) -> Result<(), String> {
             Err(e) => return Err(format!("suppression de {} : {e}", p.display())),
         }
     }
+    remove_session_files(o.root.as_deref());
     if o.root.is_none() {
         let _ = systemctl(&["daemon-reload"]);
         let _ = systemctl(&["reset-failed", UNIT_NAME]);
@@ -487,6 +544,35 @@ mod tests {
     }
 
     #[test]
+    fn extension_gnome_shell_installee_seulement_avec_gnome_shell() {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir_all(d.path().join("usr/share/gnome-shell")).unwrap();
+        install_session_files(Some(d.path())).unwrap();
+        let dir = d.path().join(EXT_DIR.trim_start_matches('/'));
+        let meta = fs::read_to_string(dir.join("metadata.json")).unwrap();
+        assert!(meta.contains(EXT_UUID) && meta.contains("\"50\""));
+        let js = fs::read_to_string(dir.join("extension.js")).unwrap();
+        assert!(js.contains("io.github.ferrovisor.Clipboard") && js.contains("SetText"));
+        // Exposition minimale : abonnement réservé à l'agent installé, signal envoyé en direct
+        // (jamais diffusé par l'objet exporté), SetText réservé à l'abonné.
+        assert!(js.contains("SubscribeAsync") && js.contains("/usr/local/sbin/fv-agent"));
+        assert!(js.contains("emit_signal(this._subscriber"));
+        assert!(!js.contains("_exported.emit_signal") && !js.contains("_exported?.emit_signal"));
+        assert!(js.contains("sender !== this._subscriber"));
+        assert!(!js.contains("log("), "aucun journal dans l'extension");
+        // Le nom du dossier est l'UUID du fichier de métadonnées.
+        assert!(dir.ends_with(EXT_UUID));
+        assert_eq!(
+            fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        // Idempotent, puis retiré.
+        install_session_files(Some(d.path())).unwrap();
+        remove_session_files(Some(d.path()));
+        assert!(!dir.exists());
+    }
+
+    #[test]
     fn installation_et_desinstallation_dans_une_racine_alternative() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path().to_string_lossy().into_owned();
@@ -499,10 +585,18 @@ mod tests {
             fs::metadata(&bin).unwrap().permissions().mode() & 0o777,
             0o755
         );
+        // Démarrage XDG de l'assistant de session ; pas d'extension sans GNOME Shell.
+        let auto = d
+            .path()
+            .join("etc/xdg/autostart/ferrovisor-session.desktop");
+        let text = fs::read_to_string(&auto).unwrap();
+        assert!(text.contains("Exec=/usr/local/sbin/fv-agent session"));
+        assert!(!text.contains("X-GNOME-Autostart-Phase"));
+        assert!(!d.path().join(EXT_DIR.trim_start_matches('/')).exists());
         // Idempotent.
         assert_eq!(cmd_install(&args), 0);
         assert_eq!(cmd_uninstall(&args), 0);
-        assert!(!bin.exists() && !unit.exists());
+        assert!(!bin.exists() && !unit.exists() && !auto.exists());
         assert_eq!(cmd_uninstall(&args), 0);
         assert_eq!(cmd_install(&["--bidule".to_string()]), 1);
     }

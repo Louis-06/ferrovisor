@@ -179,6 +179,9 @@ public final class AgentClient: Sendable {
     public func runGpu3dTask() throws -> Gpu3dRunResult { try session.runGpu3dTask() }
 
     public func setClipboard(_ text: String) throws { try session.setClipboard(text: text) }
+    /// Réglage « Partager le presse-papiers » transmis à l'assistant de session Linux (étape 16d),
+    /// qui cesse alors de lire et d'écrire le presse-papiers de l'invité.
+    public func setClipboardSharing(_ enabled: Bool) throws { try session.setClipboardSharing(enabled: enabled) }
     /// Active la Cohérence (ou la renouvelle : à renvoyer toutes les 2 s). Voir `CoherenceFlow`.
     public func setCoherence(
         enabled: Bool, workArea: WinRect?, leaseMs: UInt32, restore: PixelSize?

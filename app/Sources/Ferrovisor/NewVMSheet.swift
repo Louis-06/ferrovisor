@@ -67,6 +67,7 @@ struct NewVMSheet: View {
                             + "jamais enregistré en clair : seule son empreinte est écrite dans le dossier de la VM."
                     )
                     .font(.caption).foregroundStyle(.secondary)
+                    desktopSection(draft)
                 } else if draft.isLinux {
                     Text("L'installateur de la distribution se pilote depuis la fenêtre de la VM.")
                         .font(.caption).foregroundStyle(.secondary)
@@ -206,11 +207,37 @@ struct NewVMSheet: View {
         }
     }
 
+    /// Distribution effective : celle de l'image du catalogue, sinon celle du sélecteur.
+    private func effectiveDistro(_ draft: NewVMDraft) -> String {
+        draft.linuxSource == .catalog ? (selectedImage(draft)?.distro ?? draft.linuxDistro) : draft.linuxDistro
+    }
+
+    @ViewBuilder
+    private func desktopSection(_ draft: NewVMDraft) -> some View {
+        @Bindable var draft = draft
+        let distro = effectiveDistro(draft)
+        if let name = LinuxDesktopLogic.defaultDesktopName(distro: distro) {
+            Toggle("Installer le bureau \(name)", isOn: $draft.linuxDesktop)
+                .disabled(draft.creating)
+            if draft.linuxDesktop {
+                Toggle("Ouvrir la session automatiquement", isOn: $draft.linuxAutologin)
+                    .disabled(draft.creating)
+                Text(LinuxDesktopLogic.hint(distro: distro, memoryMib: UInt64(draft.memoryGiB) * 1024))
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text("Sans bureau, la VM reste en ligne de commande (console série et SSH).")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
     private func linuxProblem(_ draft: NewVMDraft) -> String? {
         LinuxCreation.problem(
             source: draft.linuxSource, filePath: draft.isoURL?.path, username: draft.linuxUser,
             password: draft.linuxPassword,
-            catalogImage: draft.linuxSource == .catalog ? selectedImage(draft) : nil)
+            catalogImage: draft.linuxSource == .catalog ? selectedImage(draft) : nil,
+            desktop: draft.linuxDesktop, diskGib: UInt64(draft.diskGiB),
+            memoryMib: UInt64(draft.memoryGiB) * 1024)
     }
 
     private func makeRequest(_ draft: NewVMDraft) -> CreateVmRequest {
@@ -221,7 +248,8 @@ struct NewVMSheet: View {
                 password: draft.linuxPassword, cpus: UInt32(draft.cpus),
                 memoryMib: UInt64(draft.memoryGiB) * 1024, diskGib: UInt64(draft.diskGiB),
                 engine: draft.engine,
-                catalogImage: draft.linuxSource == .catalog ? selectedImage(draft) : nil)
+                catalogImage: draft.linuxSource == .catalog ? selectedImage(draft) : nil,
+                desktop: draft.linuxDesktop, autologin: draft.linuxAutologin)
         {
             return linux
         }
@@ -239,7 +267,7 @@ struct NewVMSheet: View {
             linux: draft.isLinux
                 ? LinuxCreateRequest(
                     distro: draft.linuxDistro, imagePath: nil, catalogId: nil, username: nil,
-                    password: nil)
+                    password: nil, desktop: "none", noAutologin: false)
                 : nil
         )
     }

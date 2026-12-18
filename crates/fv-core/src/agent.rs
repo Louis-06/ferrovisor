@@ -211,6 +211,8 @@ pub enum AgentEvent {
     GpuDriverResult(GpuDriverReport),
     /// Informations de l'invité (réponse à `AgentLink::request_info`, agent Linux).
     GuestInfo(fv_agent_proto::GuestInfo),
+    /// État de la session graphique de l'invité Linux (assistant de session, bureau installé).
+    Session(fv_agent_proto::SessionInfo),
     /// Résultat d'une exécution de test (`Exec`, phase 7a).
     ExecResult {
         id: u64,
@@ -391,6 +393,12 @@ impl AgentLink {
     pub fn set_clipboard(&self, text: &str) -> Result<(), AgentError> {
         let text = fv_agent_proto::truncate_to_fit(text).unwrap_or_else(|| text.to_string());
         self.send(&HostMessage::ClipboardSet { text })
+    }
+
+    /// Réglage « presse-papiers partagé » de la VM, transmis à l'assistant de session Linux
+    /// (désactivé : il ne lit ni ne transmet plus rien). Sans effet pour Windows.
+    pub fn set_clipboard_sharing(&self, enabled: bool) -> Result<(), AgentError> {
+        self.send(&HostMessage::ClipboardSharing { enabled })
     }
 
     pub fn shutdown(&self, reboot: bool) -> Result<(), AgentError> {
@@ -1203,6 +1211,7 @@ impl Inner {
             }
             GuestMessage::Log { level, text } => self.emit(AgentEvent::Log { level, text }),
             GuestMessage::Diagnostics { text } => self.emit(AgentEvent::Diagnostics(text)),
+            GuestMessage::Session(s) => self.emit(AgentEvent::Session(*s)),
             GuestMessage::Info(i) => {
                 for tx in lock(&self.info_wait).drain(..) {
                     let _ = tx.send(i.clone());

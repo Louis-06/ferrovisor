@@ -510,7 +510,7 @@ Ordre des étapes revu (le moteur natif est l'unique moteur visé, QEMU ne sert 
 | **16a** | fondations natives : configuration, création ISO et image cloud, virtio-rng, cloud-init en Rust, essais Alpine et Ubuntu | **faite** |
 | **16b** | catalogue épinglé et téléchargement vérifié (Ubuntu, Debian, Fedora, **Kali**), essais Debian/Fedora/Kali en image cloud | **faite** (`docs/phase-16b.md`) ; l'ISO Kali (installateur) passe à 16f |
 | **16c** | agent Linux en Rust (musl), média FVTOOLS-LINUX, arrêt/diagnostic, mise à jour | **faite** (`docs/phase-16c.md`) |
-| **16d** | bureau : résolution dynamique par EDID, Retina, presse-papiers (X11 d'abord : **Kali Xfce**, puis GNOME Wayland), dispositions clavier XKB | à faire |
+| **16d** | bureau : résolution dynamique par EDID, Retina, presse-papiers (X11 d'abord : **Kali Xfce**, puis GNOME Wayland), dispositions clavier XKB | **faite** (`docs/phase-16d.md`) ; dispositions clavier XKB : non faites |
 | **16e** | dossier partagé Samba, glisser-déposer par copie | à faire |
 | **16f** | installation automatique depuis ISO (Ubuntu autoinstall, Fedora kickstart, Debian preseed, **Kali preseed**) | à faire |
 | **16g** | 3D (Venus ; virgl dans `fv-vmm` ou Zink), mesures | à faire |
@@ -565,3 +565,16 @@ Résultats de `docs/phase-16c.md` qui complètent ou corrigent ce document :
   console demande ensuite le compte créé.
 - **À faire plus tard** : transfert de fichiers et partage (16e), assistant de session (16d), synchronisation
   d'horloge si le besoin se confirme, signature des mises à jour (aujourd'hui SHA-256 et architecture, canal hôte-invité de confiance).
+
+## Révision après l'étape 16d (écran et presse-papiers)
+
+- **Résolution** : l'EDID de `virtio-gpu` suffit (aucun agent) sous GNOME Wayland et Xfce X11, comme prévu. L'assistant de
+  session (`fv-agent session`, même binaire, lancé par `/etc/xdg/autostart`) ne règle que l'échelle 200 % et sert de repli.
+- **Presse-papiers GNOME Wayland** : extension GNOME Shell livrée avec l'agent (le portail `RemoteDesktop` impose une
+  autorisation et un indicateur permanent). Elle est réduite au strict minimum (abonnement réservé à l'agent installé, signal
+  envoyé en direct, jamais diffusé) ; limites dans `docs/phase-16d.md` §4. Xfce/X11 : x11rb direct.
+- **Socket de l'assistant** : `/run/ferrovisor/agent.sock`, contrôlée par `SO_PEERCRED` (utilisateur de la session active
+  de `seat0`) puis par le programme du pair (`/proc/<pid>/exe` = agent installé) ; l'assistant ne peut émettre que des
+  messages de session ; réglage « presse-papiers désactivé » appliqué aussi côté service.
+- **Protocole** : `ClipboardSharing`, `Session`/`SessionInfo`, `GuestInfo.session`. L'agent Windows les ignore (il ne
+  compilait plus sans ce cas : corrigé en 16d).

@@ -47,6 +47,16 @@ impl LinuxDistro {
         }
     }
 
+    /// Bureau par défaut de la distribution : GNOME (Ubuntu, Fedora, Debian), Xfce (Kali) ;
+    /// aucun pour les autres.
+    pub fn default_desktop(self) -> LinuxDesktop {
+        match self {
+            Self::Ubuntu | Self::Debian | Self::Fedora => LinuxDesktop::Gnome,
+            Self::Kali => LinuxDesktop::Xfce,
+            Self::Alpine | Self::Other => LinuxDesktop::None,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Ubuntu => "Ubuntu",
@@ -58,6 +68,41 @@ impl LinuxDistro {
         }
     }
 }
+
+/// Bureau graphique installé au premier démarrage d'une VM Linux (étape 16d). Aucun par défaut.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinuxDesktop {
+    #[default]
+    None,
+    Gnome,
+    Xfce,
+}
+
+impl LinuxDesktop {
+    /// Nom court passé à `fv-agent desktop setup` (`gnome`, `xfce`).
+    pub fn key(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::Gnome => Some("gnome"),
+            Self::Xfce => Some("xfce"),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "aucun",
+            Self::Gnome => "GNOME",
+            Self::Xfce => "Xfce",
+        }
+    }
+}
+
+/// Espace disque minimal (Gio) d'une VM avec bureau : le bureau seul occupe 4 à 7 Gio, les mises
+/// à jour et les applications le double.
+pub const DESKTOP_MIN_DISK_GIB: u64 = 20;
+/// Mémoire minimale (Mio) d'un bureau ; 4096 conseillés.
+pub const DESKTOP_MIN_MEMORY_MIB: u64 = 2048;
 
 /// D'où vient le système d'une VM Linux.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +127,9 @@ pub struct LinuxConfig {
     /// Compte créé par cloud-init au premier démarrage (images cloud).
     #[serde(default)]
     pub username: Option<String>,
+    /// Bureau graphique installé au premier démarrage (aucun par défaut).
+    #[serde(default)]
+    pub desktop: LinuxDesktop,
 }
 
 impl Default for LinuxConfig {
@@ -90,6 +138,7 @@ impl Default for LinuxConfig {
             distro: LinuxDistro::Other,
             source: LinuxSource::Iso,
             username: None,
+            desktop: LinuxDesktop::None,
         }
     }
 }
@@ -719,10 +768,20 @@ mod tests {
                 distro: LinuxDistro::Ubuntu,
                 source: LinuxSource::CloudImage,
                 username: Some("louis".into()),
+                desktop: LinuxDesktop::Gnome,
             },
         );
         let s = serde_json::to_string(&l).unwrap();
         assert!(s.contains("\"cloud_image\"") && !s.to_lowercase().contains("password"));
+        assert!(s.contains("\"gnome\""));
+        // Une config d'avant 16d n'a pas de bureau : aucun.
+        let old = s.replace(",\"desktop\":\"gnome\"", "");
+        assert!(!old.contains("desktop"));
+        let back: VmConfig = serde_json::from_str(&old).unwrap();
+        assert_eq!(back.linux.unwrap().desktop, LinuxDesktop::None);
+        assert_eq!(LinuxDistro::Kali.default_desktop(), LinuxDesktop::Xfce);
+        assert_eq!(LinuxDistro::Ubuntu.default_desktop(), LinuxDesktop::Gnome);
+        assert_eq!(LinuxDistro::Alpine.default_desktop(), LinuxDesktop::None);
         assert_eq!(serde_json::from_str::<VmConfig>(&s).unwrap(), l);
     }
 

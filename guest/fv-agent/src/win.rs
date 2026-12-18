@@ -811,6 +811,8 @@ fn handle_line(line: &str) {
         }
         // `Info` : demande de l'agent Linux ; ignorée ici (l'hôte se rabat sur le `Hello`).
         Ok(HostMessage::Info) => {}
+        // Réglage de l'assistant Linux : sans objet sous Windows (l'hôte applique le sien).
+        Ok(HostMessage::ClipboardSharing { .. }) => {}
         Ok(HostMessage::GpuDriverFile { .. } | HostMessage::GpuDriver { .. }) => log(
             "WARN",
             "pilote 3D reçu par l'assistant : traité par le service",

@@ -7,13 +7,18 @@
 //! - `fv-agent install | uninstall | status | version | secure-console` : installation hors ligne,
 //!   sans script (le binaire se copie lui-même, écrit l'unité systemd et la démarre).
 //!
-//! L'assistant de session (presse-papiers, résolution : 16d) n'existe pas encore : voir `session`.
+//! - `fv-agent session` : l'assistant de session (étape 16d), lancé dans la session graphique de
+//!   l'utilisateur (démarrage XDG) : presse-papiers texte et échelle d'affichage (voir `assistant`) ;
+//! - `fv-agent desktop setup|run|status` : installation d'un bureau graphique par cloud-init (voir `desktop`).
 
+mod assistant;
 mod console;
+mod desktop;
 mod exec;
 mod install;
 mod log;
 mod port;
+mod seat;
 mod service;
 mod session;
 mod sysinfo;
@@ -30,6 +35,8 @@ fn main() {
         Some("uninstall") => install::cmd_uninstall(&args[1..]),
         Some("status") => install::cmd_status(&args[1..]),
         Some("secure-console") => console::cmd_secure_console(&args[1..]),
+        Some("session") => assistant::run(&args[1..]),
+        Some("desktop") => desktop::cmd(&args[1..]),
         Some("version") | Some("--version") => {
             println!("{}", install::version_line());
             0
@@ -37,7 +44,7 @@ fn main() {
         _ => {
             eprintln!(
                 "usage : fv-agent <run | install [--force] [--no-start] | uninstall | status | \
-                 secure-console | version>\n\
+                 secure-console | session | desktop | version>\n\
                  Agent Ferrovisor (protocole v{}).",
                 fv_agent_proto::PROTOCOL_VERSION
             );

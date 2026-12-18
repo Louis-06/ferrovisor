@@ -33,6 +33,7 @@ final class AgentModel {
     @ObservationIgnored private var pendingDrops: [String: CheckedContinuation<DropOutcome, Never>] = [:]
     @ObservationIgnored private var client: AgentClient?
     @ObservationIgnored private var poller: Task<Void, Never>?
+    @ObservationIgnored private var detailsPoller: Task<Void, Never>?
     @ObservationIgnored private var sync: ClipboardSyncState
     @ObservationIgnored private var clipboardEnabled: Bool
     @ObservationIgnored private var sentScale: Int?
@@ -73,6 +74,14 @@ final class AgentModel {
 
     func setClipboardEnabled(_ enabled: Bool) {
         clipboardEnabled = enabled
+        sendClipboardSharing()
+    }
+
+    /// Linux : l'assistant de session applique lui-même le réglage (il lit le presse-papiers de
+    /// l'invité) ; renvoyé à chaque (re)connexion et à chaque changement du réglage.
+    private func sendClipboardSharing() {
+        guard info?.os == "linux", let client else { return }
+        try? client.setClipboardSharing(clipboardEnabled)
     }
 
     private func open() {
@@ -86,6 +95,7 @@ final class AgentModel {
                         self?.sentScale = nil
                         self?.sendScaleIfNeeded()
                         self?.checkAgentUpdate()
+                        self?.sendClipboardSharing()
                         self?.loadDetails(for: i)
                     }
                 },
@@ -95,6 +105,7 @@ final class AgentModel {
                 onDisconnected: { [weak self] in
                     Task { @MainActor in
                         self?.info = nil
+                        self?.detailsPoller?.cancel()
                         self?.details = nil
                         self?.sentScale = nil
                         self?.mount = nil
@@ -240,9 +251,16 @@ final class AgentModel {
     /// `updateNote`.
     private func loadDetails(for i: AgentInfo) {
         guard i.os == "linux", let client else { return }
-        Task { [weak self] in
-            let d = await Task.detached { try? client.guestDetails() }.value
-            self?.details = d ?? nil
+        detailsPoller?.cancel()
+        // Relu toutes les 5 s tant que l'agent est connecté : l'état de l'assistant de session
+        // (session ouverte, écran, installation du bureau) change pendant que la VM tourne.
+        detailsPoller = Task { [weak self] in
+            while !Task.isCancelled {
+                let d = await Task.detached { try? client.guestDetails() }.value
+                guard let self, self.info != nil else { return }
+                if let d { self.details = d }
+                try? await Task.sleep(for: .seconds(5))
+            }
         }
     }
 

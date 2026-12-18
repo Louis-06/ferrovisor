@@ -279,6 +279,7 @@ fn kind(msg: &HostMessage) -> &'static str {
         HostMessage::GpuDriverFile { .. } => "gpu_driver_file",
         HostMessage::GpuDriver { .. } => "gpu_driver",
         HostMessage::Info => "info",
+        HostMessage::ClipboardSharing { .. } => "clipboard_sharing",
     }
 }
 

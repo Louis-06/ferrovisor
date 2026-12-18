@@ -69,8 +69,14 @@ public enum LinuxCreation {
     /// Ce qui empêche de créer la VM (`nil` : tout est prêt).
     public static func problem(
         source: Source, filePath: String?, username: String, password: String,
-        catalogImage: CatalogImage? = nil
+        catalogImage: CatalogImage? = nil, desktop: Bool = false, diskGib: UInt64 = 0,
+        memoryMib: UInt64 = 0
     ) -> String? {
+        if desktop, let p = desktopProblem(
+            source: source, distro: catalogImage?.distro, diskGib: diskGib, memoryMib: memoryMib)
+        {
+            return p
+        }
         switch source {
         case .catalog:
             guard let image = catalogImage else { return "Choisissez une image du catalogue." }
@@ -95,17 +101,30 @@ public enum LinuxCreation {
         }
     }
 
+    /// Un bureau est demandé : disque et mémoire suffisants (avec une taille nulle : non vérifié).
+    private static func desktopProblem(
+        source: Source, distro: String?, diskGib: UInt64, memoryMib: UInt64
+    ) -> String? {
+        guard source != .iso, diskGib > 0, memoryMib > 0 else { return nil }
+        return LinuxDesktopLogic.problem(
+            distro: distro ?? "other", diskGib: diskGib, memoryMib: memoryMib)
+    }
+
     /// Requête de création Linux (`nil` : `problem` n'est pas vide).
     public static func request(
         name: String, source: Source, distro: String, filePath: String?, username: String,
         password: String, cpus: UInt32, memoryMib: UInt64, diskGib: UInt64, engine: EngineChoice,
-        catalogImage: CatalogImage? = nil
+        catalogImage: CatalogImage? = nil, desktop: Bool = false, autologin: Bool = true
     ) -> CreateVmRequest? {
         guard
             problem(
                 source: source, filePath: filePath, username: username, password: password,
-                catalogImage: catalogImage) == nil
+                catalogImage: catalogImage, desktop: desktop, diskGib: diskGib,
+                memoryMib: memoryMib) == nil
         else { return nil }
+        let effectiveDistro = catalogImage?.distro ?? distro
+        let desktopValue = LinuxDesktopLogic.requestValue(
+            wanted: desktop, source: source, distro: effectiveDistro)
         if source == .catalog, let image = catalogImage {
             return CreateVmRequest(
                 name: name,
@@ -118,7 +137,7 @@ public enum LinuxCreation {
                 unattended: false,
                 linux: LinuxCreateRequest(
                     distro: image.distro, imagePath: nil, catalogId: image.id, username: username,
-                    password: password)
+                    password: password, desktop: desktopValue, noAutologin: !autologin)
             )
         }
         let cloud = source == .cloudImage
@@ -136,7 +155,9 @@ public enum LinuxCreation {
                 imagePath: cloud ? filePath : nil,
                 catalogId: nil,
                 username: cloud ? username : nil,
-                password: cloud ? password : nil
+                password: cloud ? password : nil,
+                desktop: desktopValue,
+                noAutologin: !autologin
             )
         )
     }

@@ -187,7 +187,15 @@ pub struct LinuxCreate {
     /// Mot de passe du compte (obligatoire avec `image`) : seul son hachage est écrit, dans le
     /// média `cidata` du bundle ; jamais dans `config.json`.
     pub password: Option<Secret>,
+    /// Bureau graphique installé au premier démarrage (image cloud uniquement ; défaut : aucun).
+    pub desktop: fv_config::LinuxDesktop,
+    /// Pas d'ouverture de session automatique du compte (défaut : ouverture automatique, pour que
+    /// la VM affiche son bureau dès le démarrage).
+    pub no_autologin: bool,
 }
+
+/// Disposition de clavier des bureaux installés à la création (clavier français du Mac).
+pub const DESKTOP_KEYBOARD: &str = "fr";
 
 /// Paramètres de création d'une VM (les `None` prennent les valeurs par défaut).
 #[derive(Debug, Clone, Default)]
@@ -389,6 +397,7 @@ fn prepare_cloud_image(
     distro: fv_config::LinuxDistro,
     config: &VmConfig,
     entry: Option<&fv_catalog::Entry>,
+    (desktop, autologin): (fv_config::LinuxDesktop, bool),
 ) -> Result<CloudSetup, CoreError> {
     let abs = fs::canonicalize(image).map_err(|e| CoreError::InvalidIso {
         path: image.to_path_buf(),
@@ -442,6 +451,14 @@ fn prepare_cloud_image(
              la VM sera créée sans agent"
         );
     }
+    if desktop.key().is_some() && agent.is_none() {
+        return Err(CoreError::InvalidIso {
+            path: image.to_path_buf(),
+            reason: "un bureau est installé par l'agent Linux, introuvable (FV_AGENT_LINUX, \
+                     Resources, guest ; scripts/build-guest-linux.sh)"
+                .into(),
+        });
+    }
     let cidata = fv_image::cloudinit::build_iso(&fv_image::cloudinit::CloudInit {
         instance_id: &instance,
         hostname: &hostname,
@@ -449,6 +466,11 @@ fn prepare_cloud_image(
         password_hash: &hash,
         groups,
         agent: agent.as_deref(),
+        desktop: desktop.key().map(|kind| fv_image::cloudinit::DesktopSeed {
+            kind,
+            keyboard: DESKTOP_KEYBOARD,
+            autologin,
+        }),
     })
     .map_err(image_err)?;
     let archive_member = match entry.map(|e| e.format) {
@@ -751,6 +773,7 @@ impl Manager {
                             fv_config::LinuxSource::Iso
                         },
                         username: l.image.as_ref().and(l.username.clone()),
+                        desktop: l.desktop,
                     },
                 )
             }
@@ -811,6 +834,40 @@ impl Manager {
                 });
             }
         }
+        if let Some(l) = req.linux.as_ref().filter(|l| l.desktop.key().is_some()) {
+            let bad = |reason: String| CoreError::InvalidIso {
+                path: PathBuf::new(),
+                reason,
+            };
+            if l.image.is_none() {
+                return Err(bad(
+                    "un bureau s'installe par cloud-init : il exige une image cloud (--cloud ou --image)"
+                        .into(),
+                ));
+            }
+            if l.desktop != l.distro.default_desktop() {
+                return Err(bad(format!(
+                    "le bureau {} n'est pas proposé pour {} (bureau par défaut : {})",
+                    l.desktop.label(),
+                    l.distro.label(),
+                    l.distro.default_desktop().label()
+                )));
+            }
+            if config.disk_gib < fv_config::DESKTOP_MIN_DISK_GIB {
+                return Err(bad(format!(
+                    "un bureau demande un disque d'au moins {} Gio (demandé : {} Gio)",
+                    fv_config::DESKTOP_MIN_DISK_GIB,
+                    config.disk_gib
+                )));
+            }
+            if config.memory_mib < fv_config::DESKTOP_MIN_MEMORY_MIB {
+                return Err(bad(format!(
+                    "un bureau demande au moins {} Mio de mémoire, 4096 conseillés (demandé : {} Mio)",
+                    fv_config::DESKTOP_MIN_MEMORY_MIB,
+                    config.memory_mib
+                )));
+            }
+        }
         // Image cloud : compte et mot de passe vérifiés avant tout effet de bord ; le hachage est
         // calculé ici (le mot de passe ne va pas plus loin).
         let cloud = match &req.linux {
@@ -819,6 +876,8 @@ impl Manager {
                 username,
                 password,
                 distro,
+                desktop,
+                no_autologin,
                 ..
             }) => Some(prepare_cloud_image(
                 image,
@@ -827,6 +886,7 @@ impl Manager {
                 *distro,
                 &config,
                 catalog_entry,
+                (*desktop, !*no_autologin),
             )?),
             _ => None,
         };

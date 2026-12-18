@@ -1,0 +1,7 @@
+{
+  "uuid": "ferrovisor-clipboard@ferrovisor.github.io",
+  "name": "Ferrovisor : presse-papiers partagé",
+  "description": "Relaie le presse-papiers texte de GNOME Shell vers l'assistant de session Ferrovisor (D-Bus de session, réservé à l'agent installé).",
+  "shell-version": ["45", "46", "47", "48", "49", "50"],
+  "version": 2
+}

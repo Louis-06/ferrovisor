@@ -59,6 +59,12 @@ pub enum HostMessage {
     Shutdown {
         reboot: bool,
     },
+    /// Réglage « presse-papiers partagé » de la VM (étape 16d) : envoyé à la connexion puis à
+    /// chaque changement. Désactivé, l'assistant Linux ne lit ni ne transmet plus rien. Un agent
+    /// qui ne le connaît pas l'ignore (le réglage reste appliqué par l'hôte).
+    ClipboardSharing {
+        enabled: bool,
+    },
     /// Demande un rapport de diagnostic de l'affichage (réponse : `GuestMessage::Diagnostics`).
     Diagnose,
     /// Monte (ou remonte) le dossier partagé : connexion SMB `unc` avec `user`/`password`,
@@ -606,6 +612,9 @@ pub enum GuestMessage {
     },
     /// Réponse à `Info` : identité détaillée de l'invité.
     Info(GuestInfo),
+    /// État de la session graphique de l'invité (assistant de session Linux, étape 16d) : envoyé à
+    /// chaque changement (assistant relié ou perdu, bureau installé) et à chaque `Hello`.
+    Session(Box<SessionInfo>),
     /// Réponse à `GpuDriver` (ou échec d'un `GpuDriverFile`, `id` = 0). `step` : étape en cause
     /// en cas d'échec (`fichiers`, `certificat`, `testsigning`, `secureboot`, `pnputil`…).
     /// `reboot_required` : Windows doit redémarrer pour que le changement prenne effet.
@@ -635,6 +644,52 @@ pub struct NetInterface {
     pub ipv6: Vec<String>,
 }
 
+/// État de la session graphique d'un invité Linux (étape 16d) : bureau, assistant de session et
+/// ce qu'il sait faire. Aucun contenu du presse-papiers n'y figure.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionInfo {
+    /// Un assistant de session est relié (session graphique de l'utilisateur ouverte).
+    #[serde(default)]
+    pub assistant: bool,
+    /// Utilisateur de la session (vide : aucun).
+    #[serde(default)]
+    pub user: String,
+    /// Bureau de la session (`gnome`, `xfce`…), vide si inconnu.
+    #[serde(default)]
+    pub desktop: String,
+    /// Serveur d'affichage : `wayland` ou `x11`, vide si inconnu.
+    #[serde(default)]
+    pub server: String,
+    /// Voie du presse-papiers (`x11`, `gnome-extension`…), vide : indisponible.
+    #[serde(default)]
+    pub clipboard: String,
+    /// Le presse-papiers texte est utilisable.
+    #[serde(default)]
+    pub clipboard_ok: bool,
+    /// L'assistant sait changer la résolution (repli de l'EDID).
+    #[serde(default)]
+    pub resize: bool,
+    /// L'assistant sait régler l'échelle d'affichage.
+    #[serde(default)]
+    pub scale: bool,
+    /// Résolution courante de l'écran vue par l'assistant (0 : inconnue) et échelle en %.
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
+    #[serde(default)]
+    pub scale_percent: u32,
+    /// Installation du bureau par cloud-init : `none`, `pending`, `installing`, `done`, `failed`.
+    #[serde(default)]
+    pub install_state: String,
+    /// Détail lisible de l'installation (étape en cours, raison de l'échec).
+    #[serde(default)]
+    pub install_detail: String,
+    /// Remarque lisible (raison d'une capacité absente).
+    #[serde(default)]
+    pub note: String,
+}
+
 /// Informations de l'invité : réponse à `HostMessage::Info`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GuestInfo {
@@ -659,6 +714,9 @@ pub struct GuestInfo {
     /// Cartes réseau (hors bouclage).
     #[serde(default)]
     pub interfaces: Vec<NetInterface>,
+    /// Session graphique (Linux, étape 16d) ; `None` sous Windows ou avec un agent antérieur.
+    #[serde(default)]
+    pub session: Option<Box<SessionInfo>>,
 }
 
 /// Erreur d'encodage ou de décodage d'une ligne.
@@ -1257,7 +1315,25 @@ mod tests {
                 ipv4: vec!["10.0.2.100".into()],
                 ipv6: vec!["fe80::1".into()],
             }],
+            session: Some(Box::new(SessionInfo {
+                assistant: true,
+                user: "louis".into(),
+                desktop: "gnome".into(),
+                server: "wayland".into(),
+                clipboard: "gnome-extension".into(),
+                clipboard_ok: true,
+                resize: true,
+                scale: true,
+                width: 2560,
+                height: 1600,
+                scale_percent: 200,
+                install_state: "done".into(),
+                install_detail: String::new(),
+                note: String::new(),
+            })),
         }));
+        aller_retour(GuestMessage::Session(Box::default()));
+        aller_retour(HostMessage::ClipboardSharing { enabled: false });
         aller_retour(GuestMessage::UpdateResult {
             ok: true,
             message: "en place".into(),

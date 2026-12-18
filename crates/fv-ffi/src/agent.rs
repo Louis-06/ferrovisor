@@ -43,6 +43,49 @@ pub struct GuestDetails {
     pub uptime_s: u64,
     pub agent_rss_kib: u64,
     pub interfaces: Vec<GuestNic>,
+    /// Session graphique Linux (étape 16d) ; `None` : agent sans assistant de session (Windows).
+    pub session: Option<GuestSession>,
+}
+
+/// État de la session graphique d'un invité Linux (assistant de session, bureau, presse-papiers).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct GuestSession {
+    pub assistant: bool,
+    pub user: String,
+    pub desktop: String,
+    pub server: String,
+    pub clipboard: String,
+    pub clipboard_ok: bool,
+    pub resize: bool,
+    pub scale: bool,
+    pub width: u32,
+    pub height: u32,
+    pub scale_percent: u32,
+    /// `none`, `pending`, `installing`, `done` ou `failed`.
+    pub install_state: String,
+    pub install_detail: String,
+    pub note: String,
+}
+
+impl From<fv_agent_proto::SessionInfo> for GuestSession {
+    fn from(s: fv_agent_proto::SessionInfo) -> Self {
+        Self {
+            assistant: s.assistant,
+            user: s.user,
+            desktop: s.desktop,
+            server: s.server,
+            clipboard: s.clipboard,
+            clipboard_ok: s.clipboard_ok,
+            resize: s.resize,
+            scale: s.scale,
+            width: s.width,
+            height: s.height,
+            scale_percent: s.scale_percent,
+            install_state: s.install_state,
+            install_detail: s.install_detail,
+            note: s.note,
+        }
+    }
 }
 
 /// Issue de la vérification de version de l'agent.
@@ -350,6 +393,7 @@ impl AgentSession {
             } => listener.on_coherence_result(ok, enabled, message),
             AgentEvent::Pong(_)
             | AgentEvent::GuestInfo(_)
+            | AgentEvent::Session(_)
             | AgentEvent::LaunchResult { .. }
             | AgentEvent::ExecResult { .. }
             | AgentEvent::GpuDriverResult(_)
@@ -397,11 +441,17 @@ impl AgentSession {
                     ipv6: n.ipv6,
                 })
                 .collect(),
+            session: i.session.map(|s| (*s).into()),
         }))
     }
 
     pub fn set_clipboard(&self, text: String) -> Result<(), FvError> {
         self.link.set_clipboard(&text).map_err(agent_err)
+    }
+
+    /// Transmet le réglage « presse-papiers partagé » à l'assistant de session Linux.
+    pub fn set_clipboard_sharing(&self, enabled: bool) -> Result<(), FvError> {
+        self.link.set_clipboard_sharing(enabled).map_err(agent_err)
     }
 
     pub fn shutdown(&self, reboot: bool) -> Result<(), FvError> {

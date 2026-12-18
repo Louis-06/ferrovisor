@@ -217,6 +217,7 @@ mod tests {
             password_hash: &hash,
             groups: &["sudo"],
             agent: None,
+            desktop: None,
         })
         .unwrap();
         fs::write(sb.cidata_iso(), &iso).unwrap();

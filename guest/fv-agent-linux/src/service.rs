@@ -56,6 +56,12 @@ pub fn run() -> i32 {
             fv_agent_proto::PROTOCOL_VERSION
         ),
     );
+    // Une mise à jour par l'hôte remplace seulement l'exécutable : le démarrage XDG de
+    // l'assistant (et l'extension GNOME Shell) sont (ré)écrits ici, de façon idempotente.
+    if let Err(e) = crate::install::install_session_files(None) {
+        log("WARN", &format!("fichiers de session : {e}"));
+    }
+    session::start();
     let mut waiting_logged = false;
     loop {
         let Some(path) = port::find() else {
@@ -95,7 +101,9 @@ fn serve(file: std::fs::File) {
         .name("fv-write".into())
         .spawn(move || write_loop(writer, rx));
     let _ = tx.try_send(hello());
+    session::set_host(Some(tx.clone()));
     read_loop(file, &tx);
+    session::set_host(None);
     drop(tx);
     if let Ok(t) = writer_thread {
         // Le fil d'écriture peut être bloqué dans `write` (hôte absent) : on ne l'attend pas.
@@ -183,9 +191,16 @@ fn send(tx: &SyncSender<GuestMessage>, msg: GuestMessage) {
 /// Réponses d'un message de l'hôte (hors exécution et mise à jour, asynchrones).
 pub fn dispatch(msg: &HostMessage, tx: &SyncSender<GuestMessage>) {
     match msg {
-        HostMessage::Hello { .. } => send(tx, hello()),
+        HostMessage::Hello { .. } => {
+            send(tx, hello());
+            send(tx, GuestMessage::Session(Box::new(session::current_info())));
+        }
         HostMessage::Ping { id } => send(tx, GuestMessage::Pong { id: *id }),
-        HostMessage::Info => send(tx, GuestMessage::Info(sysinfo::guest_info())),
+        HostMessage::Info => {
+            let mut info = sysinfo::guest_info();
+            info.session = Some(Box::new(session::current_info()));
+            send(tx, GuestMessage::Info(info));
+        }
         HostMessage::Shutdown { reboot } => shutdown(*reboot),
         HostMessage::Diagnose => send(
             tx,
@@ -200,13 +215,8 @@ pub fn dispatch(msg: &HostMessage, tx: &SyncSender<GuestMessage>) {
         HostMessage::GpuDriverFile { .. } => send(tx, gpu_unsupported(0)),
         HostMessage::GpuDriver { id, .. } => send(tx, gpu_unsupported(*id)),
         other => {
-            // Messages de session : relayés à l'assistant quand il existera (16d).
-            if session::available() {
-                // Emplacement réservé : transmission à l'assistant (16d).
-            }
-            for reply in session::unavailable(other).unwrap_or_default() {
-                send(tx, reply);
-            }
+            // Messages de session : transmis à l'assistant, ou refus explicite sans assistant.
+            session::handle(other, tx);
         }
     }
 }
@@ -284,14 +294,38 @@ pub fn diagnostics() -> String {
             n.ipv6.join(",")
         ));
     }
+    let si = session::current_info();
     t.push_str(&format!(
         "Assistant de session : {}\n",
         if session::available() {
-            "relié"
+            format!(
+                "relié (utilisateur {}, bureau {} sur {}, presse-papiers {}{}, écran {}x{} à {} %)",
+                si.user,
+                si.desktop,
+                si.server,
+                si.clipboard,
+                if si.clipboard_ok {
+                    " actif"
+                } else {
+                    " indisponible"
+                },
+                si.width,
+                si.height,
+                si.scale_percent
+            )
         } else {
-            "absent (étape 16d)"
+            "absent".to_string()
         }
     ));
+    if !si.note.is_empty() {
+        t.push_str(&format!("Remarque : {}\n", si.note));
+    }
+    if si.install_state != "none" {
+        t.push_str(&format!(
+            "Installation du bureau : {} {}\n",
+            si.install_state, si.install_detail
+        ));
+    }
     t.push_str("\nJournal de l'agent :\n");
     for l in recent(40) {
         t.push_str(&l);
@@ -323,8 +357,13 @@ mod tests {
             rx.try_recv().unwrap(),
             GuestMessage::Hello { os, .. } if os == "linux"
         ));
+        // L'état de la session suit le Hello.
+        assert!(matches!(rx.try_recv().unwrap(), GuestMessage::Session(_)));
         dispatch(&HostMessage::Info, &tx);
-        assert!(matches!(rx.try_recv().unwrap(), GuestMessage::Info(i) if i.os == "linux"));
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            GuestMessage::Info(i) if i.os == "linux" && i.session.is_some()
+        ));
     }
 
     #[test]

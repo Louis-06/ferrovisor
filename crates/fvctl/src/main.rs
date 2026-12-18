@@ -182,6 +182,16 @@ enum Command {
         /// Linux : distribution (ubuntu, debian, fedora, kali, alpine, other)
         #[arg(long, default_value = "other")]
         distro: String,
+        /// Linux (image cloud) : bureau graphique installé au premier démarrage depuis les dépôts
+        /// officiels : `none` (défaut), `default` (celui de la distribution : GNOME pour Ubuntu,
+        /// Debian et Fedora, Xfce pour Kali), `gnome` ou `xfce`. Compter 20 Gio de disque et
+        /// 4 Gio de mémoire au moins ; l'installation dure quelques minutes et se suit par
+        /// `fvctl agent NOM info`.
+        #[arg(long, default_value = "none")]
+        desktop: String,
+        /// Linux (--desktop) : pas d'ouverture de session automatique du compte
+        #[arg(long)]
+        no_autologin: bool,
         /// Linux (image cloud) : nom du compte créé au premier démarrage
         #[arg(long)]
         user: Option<String>,
@@ -974,8 +984,20 @@ enum AgentCommand {
     /// Informations de l'invité : distribution, noyau, nom d'hôte, adresse IP de chaque carte
     /// (agent Linux ; pour Windows, l'identité annoncée par l'agent)
     Info,
-    /// Place un texte dans le presse-papiers de Windows
+    /// Place un texte dans le presse-papiers de l'invité (Windows ou Linux : assistant de session)
     ClipboardSet { text: String },
+    /// Attend le prochain texte copié dans l'invité (événement `ClipboardChanged`) et l'affiche
+    /// (test du sens invité vers Mac, sans toucher au presse-papiers du Mac)
+    ClipboardWait {
+        /// Délai maximal en secondes
+        #[arg(long, default_value_t = 20)]
+        timeout: u64,
+    },
+    /// Réglage « presse-papiers partagé » transmis à l'assistant de session Linux : `on` ou `off`
+    ClipboardSharing {
+        /// `on` (activé) ou `off` (désactivé)
+        state: String,
+    },
     /// Affiche les événements de l'agent jusqu'à Ctrl-C
     Watch,
     /// Rapport de diagnostic de l'affichage côté Windows (mode, adaptateur, service vgpusrv,
@@ -3432,6 +3454,69 @@ fn wait_event<T>(
     }
 }
 
+/// Lignes « session graphique » de `fvctl agent info` (Linux, étape 16d).
+fn session_text(s: &fv_agent_proto::SessionInfo) -> String {
+    let mut t = String::new();
+    if s.assistant {
+        t.push_str(&format!(
+            "Session graphique : {} ({}, bureau {}, serveur {}) ; écran {}x{} à {} %\n",
+            "assistant relié",
+            if s.user.is_empty() { "?" } else { &s.user },
+            if s.desktop.is_empty() {
+                "inconnu"
+            } else {
+                &s.desktop
+            },
+            if s.server.is_empty() {
+                "inconnu"
+            } else {
+                &s.server
+            },
+            s.width,
+            s.height,
+            s.scale_percent
+        ));
+        t.push_str(&format!(
+            "Presse-papiers : {} (voie {}) ; redimensionnement : {} ; échelle : {}\n",
+            if s.clipboard_ok {
+                "actif"
+            } else {
+                "indisponible"
+            },
+            if s.clipboard.is_empty() {
+                "aucune"
+            } else {
+                &s.clipboard
+            },
+            if s.resize { "oui" } else { "non" },
+            if s.scale { "oui" } else { "non" }
+        ));
+    } else {
+        t.push_str("Session graphique : aucun assistant relié\n");
+    }
+    if !s.note.is_empty() {
+        t.push_str(&format!("Remarque : {}\n", s.note));
+    }
+    if s.install_state != "none" && !s.install_state.is_empty() {
+        t.push_str(&format!(
+            "Installation du bureau : {}{}\n",
+            match s.install_state.as_str() {
+                "pending" => "en attente",
+                "installing" => "en cours",
+                "done" => "terminée",
+                "failed" => "ÉCHEC",
+                other => other,
+            },
+            if s.install_detail.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", s.install_detail)
+            }
+        ));
+    }
+    t
+}
+
 fn agent_info_json(i: &fv_core::agent::AgentInfo) -> serde_json::Value {
     json!({
         "agent_version": i.agent_version, "os_version": i.os_version,
@@ -3552,10 +3637,49 @@ fn run_agent(
             Ok(()) => report(
                 true,
                 json!({ "sent": true }),
-                "Texte envoyé au presse-papiers de Windows.".to_string(),
+                "Texte envoyé au presse-papiers de l'invité.".to_string(),
             ),
             Err(e) => report(false, json!({ "error": e.to_string() }), e.to_string()),
         },
+        AgentCommand::ClipboardWait { timeout } => {
+            // L'attente commence avant toute action dans l'invité : lancer cette commande, puis copier.
+            let got = wait_event(&events, Duration::from_secs(timeout), |e| match e {
+                AgentEvent::Clipboard(t) => Some(t.clone()),
+                _ => None,
+            });
+            match got {
+                Some(t) => report(true, json!({ "text": t, "bytes": t.len() }), t),
+                None => report(
+                    false,
+                    json!({ "text": null }),
+                    "Aucun texte copié dans l'invité avant le délai.".to_string(),
+                ),
+            }
+        }
+        AgentCommand::ClipboardSharing { state } => {
+            let on = match state.as_str() {
+                "on" | "oui" | "true" => true,
+                "off" | "non" | "false" => false,
+                other => {
+                    return report(
+                        false,
+                        json!({ "error": "valeur" }),
+                        format!("valeur inconnue : « {other} » (on ou off)"),
+                    )
+                }
+            };
+            match link.set_clipboard_sharing(on) {
+                Ok(()) => report(
+                    true,
+                    json!({ "enabled": on }),
+                    format!(
+                        "Presse-papiers partagé : {}.",
+                        if on { "activé" } else { "désactivé" }
+                    ),
+                ),
+                Err(e) => report(false, json!({ "error": e.to_string() }), e.to_string()),
+            }
+        }
         AgentCommand::Diag
         | AgentCommand::Resolution { .. }
         | AgentCommand::Scale { .. }
@@ -3607,6 +3731,9 @@ fn run_agent(
                         i.agent_version,
                         g.agent_rss_kib
                     );
+                    if let Some(se) = &g.session {
+                        text.push_str(&session_text(se));
+                    }
                     for n in &g.interfaces {
                         text.push_str(&format!(
                             "Carte {} ({}, {}) : {}\n",
@@ -3632,6 +3759,15 @@ fn run_agent(
                             "kernel": g.kernel, "arch": g.arch, "hostname": g.hostname,
                             "uptime_s": g.uptime_s, "agent_rss_kib": g.agent_rss_kib,
                             "interfaces": nics, "agent": agent_info_json(&i),
+                            "session": g.session.as_ref().map(|s| json!({
+                                "assistant": s.assistant, "user": s.user, "desktop": s.desktop,
+                                "server": s.server, "clipboard": s.clipboard,
+                                "clipboard_ok": s.clipboard_ok, "resize": s.resize,
+                                "scale": s.scale, "width": s.width, "height": s.height,
+                                "scale_percent": s.scale_percent,
+                                "install_state": s.install_state,
+                                "install_detail": s.install_detail, "note": s.note,
+                            })),
                         }),
                         text.trim_end().to_string(),
                     )
@@ -5759,6 +5895,8 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             cloud,
             distro_version,
             distro,
+            desktop,
+            no_autologin,
             user,
             password_stdin,
             password_file,
@@ -5770,9 +5908,11 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                         || user.is_some()
                         || password_stdin
                         || password_file.is_some()
+                        || desktop != "none"
                     {
                         return Err(CoreError::BackendChoice(
-                            "--image, --user et --password-* ne concernent que --os linux".into(),
+                            "--image, --user, --desktop et --password-* ne concernent que --os linux"
+                                .into(),
                         ));
                     }
                     None
@@ -5784,6 +5924,18 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                              alpine, other)"
                         ))
                     })?;
+                    let desktop = match desktop.as_str() {
+                        "none" | "aucun" => fv_config::LinuxDesktop::None,
+                        "default" | "defaut" | "défaut" => distro.default_desktop(),
+                        "gnome" => fv_config::LinuxDesktop::Gnome,
+                        "xfce" => fv_config::LinuxDesktop::Xfce,
+                        other => {
+                            return Err(CoreError::BackendChoice(format!(
+                                "valeur inconnue pour --desktop : « {other} » (none, default, \
+                                 gnome ou xfce)"
+                            )))
+                        }
+                    };
                     let password = if password_stdin {
                         let mut s = String::new();
                         std::io::stdin()
@@ -5820,6 +5972,8 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                         image,
                         username: user,
                         password: password.map(fv_core::Secret::new),
+                        desktop,
+                        no_autologin,
                     })
                 }
                 other => {

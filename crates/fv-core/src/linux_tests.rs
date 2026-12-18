@@ -23,6 +23,7 @@ fn cloud(distro: LinuxDistro, image: &std::path::Path) -> LinuxCreate {
         catalog: None,
         username: Some("louis".into()),
         password: Some(Secret::new("Tr3s-Secret!")),
+        ..Default::default()
     }
 }
 
@@ -283,4 +284,73 @@ fn creation_depuis_le_catalogue_avec_les_vraies_images_si_presentes() {
     let ci = String::from_utf8_lossy(&fs::read(b.cidata_iso()).unwrap()).into_owned();
     assert!(ci.contains("groups: [sudo, adm]") && ci.contains("name: louis"));
     assert!(!ci.contains("Tr3s-Secret"));
+}
+
+#[test]
+fn bureau_refus_clairs_sans_effet_de_bord() {
+    let d = tempfile::tempdir().unwrap();
+    let (m, _) = manager(d.path());
+    let img = d.path().join("cloud.img");
+    fs::write(&img, vec![0u8; 512]).unwrap();
+    let with = |desktop, disk, mem| {
+        let mut l = cloud(LinuxDistro::Ubuntu, &img);
+        l.desktop = desktop;
+        let mut r = linux_req("bur", l);
+        r.disk_gib = Some(disk);
+        r.memory_mib = Some(mem);
+        r
+    };
+    // Disque ou mémoire trop petits : message qui dit combien.
+    let e = m
+        .create(with(fv_config::LinuxDesktop::Gnome, 8, 4096))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("20 Gio") && e.contains("8 Gio"), "{e}");
+    let e = m
+        .create(with(fv_config::LinuxDesktop::Gnome, 32, 1024))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("2048 Mio") && e.contains("1024"), "{e}");
+    // Xfce n'est pas le bureau d'Ubuntu ici ; sans image cloud, pas de bureau.
+    let e = m
+        .create(with(fv_config::LinuxDesktop::Xfce, 32, 4096))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("Xfce") && e.contains("GNOME"), "{e}");
+    let mut l = LinuxCreate {
+        distro: LinuxDistro::Ubuntu,
+        desktop: fv_config::LinuxDesktop::Gnome,
+        ..Default::default()
+    };
+    l.image = None;
+    let e = m.create(linux_req("bur", l)).unwrap_err().to_string();
+    assert!(e.contains("image cloud"), "{e}");
+    assert!(m.existing_bundle("bur").is_err(), "aucune VM créée");
+}
+
+#[test]
+fn bureau_ecrit_dans_la_config_et_dans_cidata() {
+    if !crate::native_firmware_reads_cdrom()
+        || fv_backend::tools_media::find_linux_agent().is_none()
+    {
+        return; // moteur natif ou agent Linux indisponible sur cette machine
+    }
+    let d = tempfile::tempdir().unwrap();
+    let (m, _) = manager(d.path());
+    let img = d.path().join("cloud.img");
+    fs::write(&img, vec![7u8; 4096]).unwrap();
+    let mut l = cloud(LinuxDistro::Kali, &img);
+    l.desktop = fv_config::LinuxDesktop::Xfce;
+    let mut r = linux_req("kali-bureau", l);
+    r.disk_gib = Some(32);
+    r.memory_mib = Some(4096);
+    let info = m.create(r).unwrap();
+    assert_eq!(
+        info.config.linux.as_ref().unwrap().desktop,
+        fv_config::LinuxDesktop::Xfce
+    );
+    let b = m.existing_bundle("kali-bureau").unwrap();
+    let ci = fs::read(b.cidata_iso()).unwrap();
+    let text = String::from_utf8_lossy(&ci);
+    assert!(text.contains("desktop setup xfce --user louis --keyboard fr;"));
 }

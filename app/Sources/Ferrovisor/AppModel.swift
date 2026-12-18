@@ -546,6 +546,9 @@ final class NewVMDraft {
     var downloadToken: CancelToken?
     var linuxUser = LinuxCreation.suggestedUsername(from: NSUserName())
     var linuxPassword = ""
+    /// Bureau graphique installé au premier démarrage (étape 16d) : celui de la distribution.
+    var linuxDesktop = false
+    var linuxAutologin = true
     var importing = false
     var creating = false
     var error: String?
@@ -560,6 +563,8 @@ final class NewVMDraft {
         downloadToken = nil
         linuxUser = LinuxCreation.suggestedUsername(from: NSUserName())
         linuxPassword = ""
+        linuxDesktop = false
+        linuxAutologin = true
         isoURL = nil
         cpus = min(4, Int(limits.cpus))
         memoryGiB = min(6, Double(max(1, limits.maxVmMemoryMib / 1024)))

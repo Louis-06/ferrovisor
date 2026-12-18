@@ -137,6 +137,18 @@ struct DetailView: View {
                     row("Carte \(n.name)", (n.ipv4 + n.ipv6).joined(separator: ", "))
                 }
             }
+            if vm.isLinux, isRunning, model.agents[vm.name]?.info != nil {
+                ForEach(
+                    LinuxDesktopLogic.lines(
+                        session: linuxDetails?.session, clipboardSharing: vm.clipboardSharing,
+                        desktopRequested: vm.linuxDesktop),
+                    id: \.label
+                ) { line in
+                    row(line.label, line.text, tone: line.tone)
+                }
+            } else if vm.isLinux, let d = vm.linuxDesktop {
+                row("Bureau", "\(d == "xfce" ? "Xfce" : "GNOME") (installé au premier démarrage)")
+            }
             row("Identifiant", vm.id)
         }
     }
@@ -578,6 +590,16 @@ struct DetailView: View {
         GridRow {
             Text(title).foregroundStyle(.secondary)
             Text(value).textSelection(.enabled)
+        }
+    }
+
+    /// Ligne colorée selon l'état (orange : à regarder).
+    private func row(_ title: String, _ value: String, tone: LinuxDesktopLogic.Tone) -> some View {
+        GridRow {
+            Text(title).foregroundStyle(.secondary)
+            Text(value)
+                .foregroundStyle(tone == .warning ? Color.orange : Color.primary)
+                .textSelection(.enabled)
         }
     }
 
