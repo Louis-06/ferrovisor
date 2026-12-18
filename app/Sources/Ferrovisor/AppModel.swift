@@ -167,6 +167,18 @@ final class AppModel {
         }
     }
 
+    /// Reprend une installation automatique Linux en échec (disque vierge, redémarrage).
+    func retryInstall(_ name: String) async {
+        await run(name, "Reprise de l'installation…") { try await service.retryInstall(name) }
+    }
+
+    /// Abandonne l'installation automatique Linux : installation assistée, média de réponses effacé.
+    func revertInstallToManual(_ name: String) async {
+        await run(name, "Retour à l'installation manuelle…") {
+            try await service.revertInstallToManual(name)
+        }
+    }
+
     func finishInstall(_ name: String) async {
         await run(name, InstallProgress.finalizingLabel) { try await service.finishInstall(name) }
     }
@@ -549,6 +561,13 @@ final class NewVMDraft {
     /// Bureau graphique installé au premier démarrage (étape 16d) : celui de la distribution.
     var linuxDesktop = false
     var linuxAutologin = true
+    /// Reconnaissance de l'ISO Linux choisie (étape 16f) et choix de l'installation automatique.
+    var isoInspection: IsoInspection?
+    var linuxUnattended = true
+    /// Installation automatique Linux demandée et possible avec l'ISO choisie.
+    var unattendedLinux: Bool {
+        isLinux && linuxSource == .iso && linuxUnattended && isoInspection?.supported == true
+    }
     var importing = false
     var creating = false
     var error: String?
@@ -565,6 +584,8 @@ final class NewVMDraft {
         linuxPassword = ""
         linuxDesktop = false
         linuxAutologin = true
+        isoInspection = nil
+        linuxUnattended = true
         isoURL = nil
         cpus = min(4, Int(limits.cpus))
         memoryGiB = min(6, Double(max(1, limits.maxVmMemoryMib / 1024)))

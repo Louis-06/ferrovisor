@@ -45,9 +45,21 @@ pub enum InstallPhase {
     /// La VM s'est éteinte d'elle-même, installation terminée, ISO encore attachée : l'éjection et
     /// le redémarrage sont à faire (fait tout seul par `start`, `fvctl start` et l'app).
     Finalizing,
+    /// Installation Linux : l'installateur a signalé un échec (journal série conservé).
+    Failed,
+    /// Installation Linux : aucun résultat dans le délai imparti.
+    TimedOut,
 }
 
 impl InstallPhase {
+    /// Texte pour une VM précise (Windows ou Linux).
+    pub fn label_for(self, config: &VmConfig, bundle: &VmBundle) -> Option<String> {
+        if config.is_linux() {
+            return crate::linux_install::progress_label(config, bundle, self);
+        }
+        self.label().map(str::to_string)
+    }
+
     /// Texte court, en français, pour la fiche VM et `fvctl status`.
     pub fn label(self) -> Option<&'static str> {
         match self {
@@ -58,12 +70,21 @@ impl InstallPhase {
             ),
             Self::Installing => Some("installation de Windows en cours…"),
             Self::Finalizing => Some("finalisation : éjection de l'ISO et redémarrage"),
+            Self::Failed => Some("l'installation automatique a échoué"),
+            Self::TimedOut => Some("l'installation automatique n'a pas abouti dans le délai"),
         }
     }
 }
 
 /// Phase d'après la configuration, l'état de la VM et les marqueurs du bundle.
 pub fn phase_of(config: &VmConfig, bundle: &VmBundle, state: &VmState) -> InstallPhase {
+    if config.is_linux() {
+        return if crate::linux_install::applies(config) {
+            crate::linux_install::phase_of(config, bundle, state)
+        } else {
+            InstallPhase::None
+        };
+    }
     if !config.unattended || config.install_iso.is_none() {
         return InstallPhase::None;
     }
@@ -80,7 +101,7 @@ pub fn phase_of(config: &VmConfig, bundle: &VmBundle, state: &VmState) -> Instal
 }
 
 /// Événement de [`Manager::supervise_install`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallEvent {
     /// La VM installe Windows.
     Installing,
@@ -88,6 +109,8 @@ pub enum InstallEvent {
     Finalizing,
     /// ISO éjectée : redémarrage dans la configuration normale.
     Restarting,
+    /// Installation Linux : nouvelle étape annoncée par l'installateur (texte de progression).
+    Progress(String),
 }
 
 /// Issue de [`Manager::supervise_install`].
@@ -101,6 +124,10 @@ pub enum InstallOutcome {
     Interrupted,
     /// Surveillance annulée par l'appelant (la VM continue).
     Cancelled,
+    /// Installation Linux : échec signalé par l'installateur (journal série conservé).
+    Failed,
+    /// Installation Linux : délai dépassé sans résultat.
+    TimedOut,
 }
 
 impl Manager {
@@ -151,6 +178,15 @@ impl Manager {
             return Ok(());
         }
         warn!(name = %config.name, used, "installation interrompue : disque vidé avant la relance");
+        self.wipe_install_disk(bundle, &config)
+    }
+
+    /// Remplace le disque par un disque vierge de même taille.
+    pub(crate) fn wipe_install_disk(
+        &self,
+        bundle: &VmBundle,
+        config: &VmConfig,
+    ) -> Result<(), CoreError> {
         let (path, native) = match config.backend {
             fv_config::BackendKind::Native => (bundle.raw_disk_path(), true),
             _ => (bundle.disk_path(), false),
@@ -164,6 +200,15 @@ impl Manager {
             crate::create_sparse_raw_disk(&path, config.disk_gib)?;
         }
         Ok(())
+    }
+
+    /// Garde le journal série de la séance précédente (le moteur le recrée au démarrage).
+    pub(crate) fn keep_previous_install_log(&self, bundle: &VmBundle) {
+        let log = bundle.serial_log();
+        if log.metadata().is_ok_and(|m| m.len() > 0) {
+            let _ = std::fs::create_dir_all(bundle.logs_dir());
+            let _ = std::fs::copy(&log, bundle.install_previous_log());
+        }
     }
 
     /// Éjecte ce qui ne sert plus une fois Windows installé : ISO d'installation, média
@@ -205,12 +250,21 @@ impl Manager {
         // régénère le média au prochain démarrage et la phase reste `Finalizing`.
         crate::remove_unattend(&bundle)
             .map_err(|e| CoreError::Install(format!("éjection du média autounattend : {e}")))?;
+        if config.is_linux() {
+            // Média de réponses (hachage du mot de passe) : écrasé puis supprimé, sans attendre.
+            if !crate::wipe_and_remove(&bundle.answers_iso()) {
+                return Err(CoreError::Install(
+                    "suppression du média de réponses impossible".into(),
+                ));
+            }
+            let _ = std::fs::remove_file(bundle.linux_install_state());
+        }
         config.install_iso = None;
         config.tools_media = false;
         bundle
             .save(&config)
             .map_err(|e| CoreError::Install(format!("enregistrement de la configuration : {e}")))?;
-        info!(%name, "installation terminée : ISO, autounattend et outils éjectés");
+        info!(%name, "installation terminée : ISO, média de réponses et outils éjectés");
         self.info(bundle)
     }
 
@@ -240,6 +294,7 @@ impl Manager {
         mut on_event: impl FnMut(InstallEvent),
     ) -> Result<InstallOutcome, CoreError> {
         let mut announced = false;
+        let mut last_detail = String::new();
         loop {
             if cancel.load(Ordering::SeqCst) {
                 return Ok(InstallOutcome::Cancelled);
@@ -253,10 +308,18 @@ impl Manager {
                     })
                 }
                 InstallPhase::Pending => return Ok(InstallOutcome::Interrupted),
+                InstallPhase::Failed => return Ok(InstallOutcome::Failed),
+                InstallPhase::TimedOut => return Ok(InstallOutcome::TimedOut),
                 InstallPhase::Installing => {
                     if !announced {
                         announced = true;
                         on_event(InstallEvent::Installing);
+                    }
+                    if let Ok(i) = self.get(name) {
+                        if let Some(d) = i.install_detail.filter(|d| *d != last_detail) {
+                            last_detail = d.clone();
+                            on_event(InstallEvent::Progress(d));
+                        }
                     }
                     std::thread::sleep(poll);
                 }
@@ -267,7 +330,7 @@ impl Manager {
                     if let Err(e) = self.start(name) {
                         warn!(%e, "redémarrage après installation impossible");
                         return Err(CoreError::Install(format!(
-                            "Windows est installé et l'ISO éjectée, mais le redémarrage a échoué : \
+                            "le système est installé et l'ISO éjectée, mais le redémarrage a échoué : \
                              {e}. Relancez la VM (fvctl start {name})."
                         )));
                     }
@@ -275,6 +338,73 @@ impl Manager {
                 }
             }
         }
+    }
+
+    /// Installation Linux en échec, en délai dépassé ou interrompue : repart de zéro (disque
+    /// vierge, minuteur remis à zéro) et relance la VM. La VM est arrêtée de force si elle tourne.
+    pub fn retry_install(&self, name: &str) -> Result<RunningVm, CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        let config = bundle.load()?;
+        if !crate::linux_install::applies(&config) {
+            return Err(CoreError::Install(format!(
+                "« {name} » n'a pas d'installation automatique Linux à reprendre"
+            )));
+        }
+        if !bundle.answers_iso().is_file() {
+            return Err(CoreError::Install(
+                "le média de réponses n'existe plus : reprenez en manuel (fvctl install NOM manual)"
+                    .into(),
+            ));
+        }
+        let phase = self.install_phase(name)?;
+        if !matches!(
+            phase,
+            InstallPhase::Failed | InstallPhase::TimedOut | InstallPhase::Pending
+        ) {
+            return Err(CoreError::Install(format!(
+                "l'installation de « {name} » n'est pas en échec (état : {phase:?})"
+            )));
+        }
+        if self.backend.status(&bundle) != VmState::Stopped {
+            self.stop(name, false)?;
+        }
+        self.keep_previous_install_log(&bundle);
+        let _ = std::fs::remove_file(bundle.serial_log());
+        self.wipe_install_disk(&bundle, &config)?;
+        if let Some(mut st) = crate::linux_install::load(&bundle) {
+            st.started_at = None;
+            let _ = crate::linux_install::save(&bundle, &st);
+        }
+        self.start(name)
+    }
+
+    /// Abandonne l'installation automatique d'une VM Linux : arrête la VM si besoin, efface le
+    /// média de réponses (hachage du mot de passe), remet un disque vierge et repasse en
+    /// installation assistée : l'ISO reste attachée, le prochain démarrage ouvre le menu normal
+    /// de l'installateur. Sert à l'annulation et à la reprise en manuel.
+    pub fn revert_to_manual(&self, name: &str) -> Result<VmInfo, CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        let mut config = bundle.load()?;
+        if !crate::linux_install::applies(&config) {
+            return Err(CoreError::Install(format!(
+                "« {name} » n'a pas d'installation automatique Linux en cours"
+            )));
+        }
+        if self.backend.status(&bundle) != VmState::Stopped {
+            self.stop(name, false)?;
+        }
+        self.keep_previous_install_log(&bundle);
+        if !crate::wipe_and_remove(&bundle.answers_iso()) {
+            return Err(CoreError::Install(
+                "suppression du média de réponses impossible".into(),
+            ));
+        }
+        let _ = std::fs::remove_file(bundle.linux_install_state());
+        self.wipe_install_disk(&bundle, &config)?;
+        config.unattended = false;
+        bundle.save(&config)?;
+        info!(%name, "installation automatique abandonnée : installation assistée");
+        self.info(bundle)
     }
 }
 
@@ -444,7 +574,11 @@ mod tests {
                 "w",
                 Duration::from_millis(20),
                 &AtomicBool::new(false),
-                |e| events.push(e),
+                |e| {
+                    if !matches!(e, InstallEvent::Progress(_)) {
+                        events.push(e)
+                    }
+                },
             )
             .unwrap();
         t.join().unwrap();

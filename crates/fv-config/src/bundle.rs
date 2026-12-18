@@ -100,6 +100,19 @@ impl VmBundle {
     pub fn cidata_iso(&self) -> PathBuf {
         self.root.join("cidata.iso")
     }
+    /// Média d'amorçage et de réponses de l'installation automatique d'une VM Linux depuis une
+    /// ISO (étape 16f) : contient le hachage du mot de passe ; effacé puis supprimé à la fin.
+    pub fn answers_iso(&self) -> PathBuf {
+        self.root.join("answers.iso")
+    }
+    /// État de l'installation automatique Linux (`install-linux.json`, sans secret).
+    pub fn linux_install_state(&self) -> PathBuf {
+        self.root.join("install-linux.json")
+    }
+    /// Copie du journal série de la séance précédente d'une installation Linux (diagnostic).
+    pub fn install_previous_log(&self) -> PathBuf {
+        self.logs_dir().join("install-previous.log")
+    }
     pub fn qmp_socket(&self) -> PathBuf {
         self.run_dir().join("qmp.sock")
     }

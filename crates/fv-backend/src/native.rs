@@ -180,6 +180,11 @@ pub fn cdrom_images(
 ) -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(iso) = &config.install_iso {
+        // Installation automatique de Linux (étape 16f) : le média d'amorçage généré passe
+        // avant l'ISO (le firmware démarre le premier lecteur) ; l'ISO reste intacte.
+        if config.is_linux() && config.unattended && bundle.answers_iso().is_file() {
+            v.push(bundle.answers_iso());
+        }
         v.push(iso.clone());
         if crate::unattend::applies_to(config) {
             v.push(bundle.unattend_iso());
@@ -1277,6 +1282,36 @@ mod tests {
         );
         cfg.tools_media = false;
         assert!(cdrom_images(&cfg, &b, Some(&tools)).is_empty());
+    }
+
+    #[test]
+    fn linux_unattended_attache_le_media_de_reponses_avant_l_iso() {
+        let d = tempfile::tempdir().unwrap();
+        let b = VmBundle::at(d.path());
+        let mut cfg = VmConfig::new_linux("l", fv_config::LinuxConfig::default());
+        cfg.install_iso = Some(PathBuf::from("/iso/debian.iso"));
+        // Sans installation automatique : l'ISO seule.
+        assert_eq!(
+            cdrom_images(&cfg, &b, None),
+            [PathBuf::from("/iso/debian.iso")]
+        );
+        cfg.unattended = true;
+        // Média absent : l'ISO seule (jamais un lecteur fantôme).
+        assert_eq!(
+            cdrom_images(&cfg, &b, None),
+            [PathBuf::from("/iso/debian.iso")]
+        );
+        fs::write(b.answers_iso(), b"x").unwrap();
+        // Le firmware démarre le premier lecteur : le média d'amorçage passe avant l'ISO.
+        assert_eq!(
+            cdrom_images(&cfg, &b, None),
+            [b.answers_iso(), PathBuf::from("/iso/debian.iso")]
+        );
+        // Windows n'est pas concerné.
+        let mut w = VmConfig::new("w");
+        w.install_iso = Some(PathBuf::from("/iso/w.iso"));
+        w.unattended = true;
+        assert!(!cdrom_images(&w, &b, None).contains(&b.answers_iso()));
     }
 
     #[test]

@@ -110,16 +110,26 @@ fn dir_record(extent: u32, size: u32, flags: u8, id: &[u8], date: [u8; 7]) -> Ve
     r
 }
 
+/// Entrée de répertoire : identifiant, extent, taille, est un répertoire.
+type DirEntry = (Vec<u8>, u32, u32, bool);
+
 fn dir_sector(
     self_extent: u32,
-    entries: &[(Vec<u8>, u32, u32)],
+    parent_extent: u32,
+    entries: &[DirEntry],
     date: [u8; 7],
 ) -> Result<Vec<u8>, ImageError> {
     let mut s = Vec::new();
     s.extend(dir_record(self_extent, SECTOR as u32, 2, &[0], date));
-    s.extend(dir_record(self_extent, SECTOR as u32, 2, &[1], date));
-    for (id, extent, size) in entries {
-        s.extend(dir_record(*extent, *size, 0, id, date));
+    s.extend(dir_record(parent_extent, SECTOR as u32, 2, &[1], date));
+    for (id, extent, size, is_dir) in entries {
+        s.extend(dir_record(
+            *extent,
+            *size,
+            if *is_dir { 2 } else { 0 },
+            id,
+            date,
+        ));
     }
     if s.len() > SECTOR {
         return Err(ImageError::Invalid(
@@ -202,13 +212,44 @@ pub fn build_at(
     files: &[IsoFile<'_>],
     now: DateTime<Utc>,
 ) -> Result<Vec<u8>, ImageError> {
-    if label.is_empty() || label.len() > 16 || !label.is_ascii() {
+    build_inner(label, files, None, now)
+}
+
+/// ISO amorçable en UEFI (El Torito, plateforme EFI, sans émulation) : `efi_image` est une image
+/// FAT (voir [`crate::fatimg`]) placée en dernier, dont la taille est un multiple de 2048.
+pub fn build_bootable(
+    label: &str,
+    files: &[IsoFile<'_>],
+    efi_image: &[u8],
+) -> Result<Vec<u8>, ImageError> {
+    build_inner(label, files, Some(efi_image), Utc::now())
+}
+
+fn build_inner(
+    label: &str,
+    files: &[IsoFile<'_>],
+    boot: Option<&[u8]>,
+    now: DateTime<Utc>,
+) -> Result<Vec<u8>, ImageError> {
+    if let Some(b) = boot {
+        if b.is_empty() || b.len() % SECTOR != 0 {
+            return Err(ImageError::Invalid(
+                "image d'amorçage vide ou de taille non multiple de 2048".into(),
+            ));
+        }
+    }
+    if label.is_empty() || label.len() > 32 || !label.is_ascii() {
         return Err(ImageError::Invalid(format!(
             "nom de volume invalide : {label:?}"
         )));
     }
     for f in files {
-        if f.name.is_empty() || f.name.contains('/') || f.name.len() > 100 {
+        if f.name.is_empty()
+            || f.name.len() > 100
+            || f.name
+                .split('/')
+                .any(|c| c.is_empty() || c == "." || c == "..")
+        {
             return Err(ImageError::Invalid(format!(
                 "nom de fichier invalide : {:?}",
                 f.name
@@ -216,33 +257,80 @@ pub fn build_at(
         }
     }
     let date = dir_date(now);
-    // Disposition : 16 PVD, 17 SVD Joliet, 18 fin, 19-22 tables de chemins, 23-24 racines, 25+ données.
-    const ROOT: u32 = 23;
-    const ROOT_J: u32 = 24;
-    let mut next = 25u32;
+    // Disposition : 16 PVD, 17 SVD Joliet, [18 El Torito,] fin, 4 tables de chemins, 2 racines,
+    // [catalogue de démarrage,] données, [image d'amorçage].
+    let shift = u32::from(boot.is_some());
+    let (pt_l, pt_m, pt_lj, pt_mj) = (19 + shift, 20 + shift, 21 + shift, 22 + shift);
+    let root_ext: u32 = 23 + shift;
+    let root_j_ext: u32 = 24 + shift;
+    let catalog_ext = 25 + shift;
+    let mut next = 25 + shift + shift;
+    // Sous-répertoires (un secteur chacun dans l'arbre de base et dans Joliet).
+    let mut dirs: Vec<String> = Vec::new();
+    for f in files {
+        let comps: Vec<&str> = f.name.split('/').collect();
+        for i in 1..comps.len() {
+            dirs.push(comps[..i].join("/"));
+        }
+    }
+    dirs.sort();
+    dirs.dedup();
+    let mut dir_ext: Vec<(u32, u32)> = Vec::new();
+    for _ in &dirs {
+        dir_ext.push((next, next + 1));
+        next += 2;
+    }
     let mut extents = Vec::new();
     for f in files {
         extents.push(next);
         next += (f.data.len().div_ceil(SECTOR)).max(1) as u32;
     }
+    let mut boot_image_ext = 0u32;
+    if let Some(b) = boot {
+        boot_image_ext = next;
+        next += (b.len() / SECTOR) as u32;
+    }
     let total = next;
 
-    let mut iso_entries: Vec<(Vec<u8>, u32, u32)> = files
-        .iter()
-        .zip(&extents)
-        .map(|(f, e)| (iso_name(f.name).into_bytes(), *e, f.data.len() as u32))
-        .collect();
-    iso_entries.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut jol_entries: Vec<(Vec<u8>, u32, u32)> = files
-        .iter()
-        .zip(&extents)
-        .map(|(f, e)| (ucs2(f.name), *e, f.data.len() as u32))
-        .collect();
-    jol_entries.sort_by(|a, b| a.0.cmp(&b.0));
+    // Entrées du répertoire `dir` ("" : la racine), pour l'arbre de base ou Joliet.
+    let entries_of = |dir: &str, joliet: bool| -> Vec<DirEntry> {
+        let parent_of = |p: &str| p.rsplit_once('/').map(|x| x.0).unwrap_or("").to_string();
+        let leaf = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
+        let mut v: Vec<DirEntry> = Vec::new();
+        for (i, d) in dirs.iter().enumerate() {
+            if parent_of(d) == dir {
+                let id = if joliet {
+                    ucs2(&leaf(d))
+                } else {
+                    iso_name(&leaf(d))
+                        .trim_end_matches(".;1")
+                        .to_string()
+                        .into_bytes()
+                };
+                let e = if joliet { dir_ext[i].1 } else { dir_ext[i].0 };
+                v.push((id, e, SECTOR as u32, true));
+            }
+        }
+        for (f, e) in files.iter().zip(&extents) {
+            if parent_of(f.name) == dir {
+                let n = leaf(f.name);
+                let id = if joliet {
+                    ucs2(&n)
+                } else {
+                    iso_name(&n).into_bytes()
+                };
+                v.push((id, *e, f.data.len() as u32, false));
+            }
+        }
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v
+    };
+    let iso_entries = entries_of("", false);
+    let jol_entries = entries_of("", true);
 
-    let root = dir_record(ROOT, SECTOR as u32, 2, &[0], date);
-    let root_j = dir_record(ROOT_J, SECTOR as u32, 2, &[0], date);
-    let pt = path_table(ROOT, false).len() as u32;
+    let root = dir_record(root_ext, SECTOR as u32, 2, &[0], date);
+    let root_j = dir_record(root_j_ext, SECTOR as u32, 2, &[0], date);
+    let pt = path_table(root_ext, false).len() as u32;
 
     let mut out = vec![0u8; 16 * SECTOR];
     out.extend(volume_descriptor(
@@ -250,7 +338,7 @@ pub fn build_at(
         false,
         &label.to_ascii_uppercase(),
         total,
-        (pt, 19, 20),
+        (pt, pt_l, pt_m),
         root,
         now,
     ));
@@ -259,30 +347,101 @@ pub fn build_at(
         true,
         label,
         total,
-        (pt, 21, 22),
+        (pt, pt_lj, pt_mj),
         root_j,
         now,
     ));
+    if boot.is_some() {
+        let mut brvd = vec![0u8; SECTOR];
+        brvd[1..6].copy_from_slice(b"CD001");
+        brvd[6] = 1;
+        brvd[7..30].copy_from_slice(b"EL TORITO SPECIFICATION");
+        brvd[71..75].copy_from_slice(&catalog_ext.to_le_bytes());
+        out.extend(brvd);
+    }
     let mut term = vec![0u8; SECTOR];
     term[0] = 255;
     term[1..6].copy_from_slice(b"CD001");
     term[6] = 1;
     out.extend(term);
-    for (extent, big) in [(ROOT, false), (ROOT, true), (ROOT_J, false), (ROOT_J, true)] {
+    for (extent, big) in [
+        (root_ext, false),
+        (root_ext, true),
+        (root_j_ext, false),
+        (root_j_ext, true),
+    ] {
         let mut t = path_table(extent, big);
         t.resize(SECTOR, 0);
         out.extend(t);
     }
-    out.extend(dir_sector(ROOT, &iso_entries, date)?);
-    out.extend(dir_sector(ROOT_J, &jol_entries, date)?);
+    out.extend(dir_sector(root_ext, root_ext, &iso_entries, date)?);
+    out.extend(dir_sector(root_j_ext, root_j_ext, &jol_entries, date)?);
+    if let Some(b) = boot {
+        out.extend(boot_catalog(boot_image_ext, b.len()));
+    }
+    for (i, d) in dirs.iter().enumerate() {
+        let parent = d.rsplit_once('/').map(|x| x.0).unwrap_or("");
+        let pe = |joliet: bool| match dirs.iter().position(|x| x == parent) {
+            Some(j) => {
+                if joliet {
+                    dir_ext[j].1
+                } else {
+                    dir_ext[j].0
+                }
+            }
+            None => {
+                if joliet {
+                    root_j_ext
+                } else {
+                    root_ext
+                }
+            }
+        };
+        out.extend(dir_sector(
+            dir_ext[i].0,
+            pe(false),
+            &entries_of(d, false),
+            date,
+        )?);
+        out.extend(dir_sector(
+            dir_ext[i].1,
+            pe(true),
+            &entries_of(d, true),
+            date,
+        )?);
+    }
     for f in files {
         out.extend_from_slice(f.data);
         let pad = (SECTOR - f.data.len() % SECTOR) % SECTOR;
         let pad = if f.data.is_empty() { SECTOR } else { pad };
         out.resize(out.len() + pad, 0);
     }
+    if let Some(b) = boot {
+        out.extend_from_slice(b);
+    }
     debug_assert_eq!(out.len(), total as usize * SECTOR);
     Ok(out)
+}
+
+/// Catalogue de démarrage El Torito : entrée de validation (plateforme EFI) puis entrée par
+/// défaut amorçable sans émulation pointant sur l'image FAT.
+fn boot_catalog(image_extent: u32, image_len: usize) -> Vec<u8> {
+    let mut c = vec![0u8; SECTOR];
+    c[0] = 1;
+    c[1] = 0xEF;
+    c[30] = 0x55;
+    c[31] = 0xAA;
+    // La somme des 16 mots de l'entrée de validation doit être nulle.
+    let sum = (0..16)
+        .map(|i| u16::from_le_bytes([c[i * 2], c[i * 2 + 1]]))
+        .fold(0u16, u16::wrapping_add);
+    c[28..30].copy_from_slice(&0u16.wrapping_sub(sum).to_le_bytes());
+    c[32] = 0x88;
+    c[33] = 0; // sans émulation
+    let sectors = (image_len / 512).min(u16::MAX as usize) as u16;
+    c[38..40].copy_from_slice(&sectors.to_le_bytes());
+    c[40..44].copy_from_slice(&image_extent.to_le_bytes());
+    c
 }
 
 #[cfg(test)]
@@ -360,12 +519,65 @@ mod tests {
     }
 
     #[test]
+    fn iso_amorcable_catalogue_et_image() {
+        use crate::fatimg::{FatBuilder, FatReader};
+        let mut f = FatBuilder::new("fv");
+        f.add_file("EFI/BOOT/BOOTAA64.EFI", vec![9u8; 3000])
+            .unwrap();
+        let fat = f.build().unwrap();
+        let iso = build_bootable(
+            "OEMDRV",
+            &[IsoFile {
+                name: "ks.cfg",
+                data: b"poweroff\n",
+            }],
+            &fat,
+        )
+        .unwrap();
+        assert_eq!(iso.len() % SECTOR, 0);
+        // Descripteur El Torito au secteur 18, terminateur au 19.
+        assert_eq!(
+            &iso[18 * SECTOR + 7..18 * SECTOR + 30],
+            b"EL TORITO SPECIFICATION"
+        );
+        assert_eq!(iso[19 * SECTOR], 255);
+        // Somme de validation nulle.
+        let cat = u32::from_le_bytes(iso[18 * SECTOR + 71..18 * SECTOR + 75].try_into().unwrap())
+            as usize;
+        let c = &iso[cat * SECTOR..cat * SECTOR + 32];
+        let sum = (0..16)
+            .map(|i| u16::from_le_bytes([c[i * 2], c[i * 2 + 1]]))
+            .fold(0u16, u16::wrapping_add);
+        assert_eq!(sum, 0);
+        // Relecture complète : fichiers Joliet et image FAT.
+        let mut r = crate::isoread::IsoReader::new(std::io::Cursor::new(iso)).unwrap();
+        assert_eq!(r.label(), "OEMDRV");
+        assert_eq!(r.read_file("/ks.cfg", 100).unwrap(), b"poweroff\n");
+        let imgs = r.boot_images();
+        assert_eq!(imgs.len(), 1);
+        assert_eq!(imgs[0].platform, 0xEF);
+        let bytes = r.read_boot_image(&imgs[0], 1 << 24).unwrap();
+        assert_eq!(bytes, fat);
+        let fr = FatReader::new(&bytes).unwrap();
+        assert_eq!(
+            fr.read("EFI/BOOT/BOOTAA64.EFI").unwrap().unwrap().len(),
+            3000
+        );
+    }
+
+    #[test]
+    fn image_d_amorcage_invalide() {
+        assert!(build_bootable("A", &[], &[]).is_err());
+        assert!(build_bootable("A", &[], &[0u8; 100]).is_err());
+    }
+
+    #[test]
     fn refuse_noms_invalides() {
         assert!(build("", &[]).is_err());
         assert!(build(
             "a",
             &[IsoFile {
-                name: "a/b",
+                name: "a//b",
                 data: b""
             }]
         )

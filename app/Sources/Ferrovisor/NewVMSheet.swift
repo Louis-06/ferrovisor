@@ -59,12 +59,27 @@ struct NewVMSheet: View {
                     }
                 }
 
-                if draft.isLinux && draft.linuxSource != .iso {
+                if draft.isLinux && draft.linuxSource == .iso, let info = draft.isoInspection {
+                    Text(info.message)
+                        .font(.caption)
+                        .foregroundStyle(info.supported ? Color.secondary : Color.orange)
+                    if info.supported {
+                        Toggle("Installation automatique (mode avancé)", isOn: $draft.linuxUnattended)
+                            .disabled(draft.creating)
+                    }
+                }
+
+                if draft.isLinux && (draft.linuxSource != .iso || draft.unattendedLinux) {
                     TextField("Compte", text: $draft.linuxUser)
                     SecureField("Mot de passe", text: $draft.linuxPassword)
                     Text(
-                        "Le compte est créé au premier démarrage (cloud-init). Le mot de passe n'est "
-                            + "jamais enregistré en clair : seule son empreinte est écrite dans le dossier de la VM."
+                        draft.linuxSource == .iso
+                            ? "L'installateur crée le compte, en français, avec le clavier et l'heure du Mac, "
+                                + "sans aucune question (root verrouillé, SSH installé). Le mot de passe n'est "
+                                + "jamais enregistré en clair : seule son empreinte est écrite dans le dossier de "
+                                + "la VM, effacée à la fin de l'installation."
+                            : "Le compte est créé au premier démarrage (cloud-init). Le mot de passe n'est "
+                                + "jamais enregistré en clair : seule son empreinte est écrite dans le dossier de la VM."
                     )
                     .font(.caption).foregroundStyle(.secondary)
                     desktopSection(draft)
@@ -150,8 +165,17 @@ struct NewVMSheet: View {
         .fileImporter(isPresented: $draft.importing, allowedContentTypes: isoTypes) { result in
             if case .success(let url) = result {
                 draft.isoURL = url
+                draft.isoInspection = nil
                 if draft.isLinux {
                     draft.linuxDistro = LinuxCreation.guessDistro(fromFileName: url.lastPathComponent)
+                    if draft.linuxSource == .iso {
+                        Task {
+                            let info = await model.service.inspectIso(url.path)
+                            guard draft.isoURL == url else { return }
+                            draft.isoInspection = info
+                            if info.supported { draft.linuxDistro = info.distro }
+                        }
+                    }
                 }
             }
         }
@@ -216,7 +240,10 @@ struct NewVMSheet: View {
     private func desktopSection(_ draft: NewVMDraft) -> some View {
         @Bindable var draft = draft
         let distro = effectiveDistro(draft)
-        if let name = LinuxDesktopLogic.defaultDesktopName(distro: distro) {
+        if LinuxDesktopLogic.isOffered(
+            source: draft.linuxSource, distro: distro, unattended: draft.unattendedLinux),
+            let name = LinuxDesktopLogic.defaultDesktopName(distro: distro)
+        {
             Toggle("Installer le bureau \(name)", isOn: $draft.linuxDesktop)
                 .disabled(draft.creating)
             if draft.linuxDesktop {
@@ -237,7 +264,8 @@ struct NewVMSheet: View {
             password: draft.linuxPassword,
             catalogImage: draft.linuxSource == .catalog ? selectedImage(draft) : nil,
             desktop: draft.linuxDesktop, diskGib: UInt64(draft.diskGiB),
-            memoryMib: UInt64(draft.memoryGiB) * 1024)
+            memoryMib: UInt64(draft.memoryGiB) * 1024, unattended: draft.unattendedLinux,
+            distro: draft.linuxDistro)
     }
 
     private func makeRequest(_ draft: NewVMDraft) -> CreateVmRequest {
@@ -249,7 +277,8 @@ struct NewVMSheet: View {
                 memoryMib: UInt64(draft.memoryGiB) * 1024, diskGib: UInt64(draft.diskGiB),
                 engine: draft.engine,
                 catalogImage: draft.linuxSource == .catalog ? selectedImage(draft) : nil,
-                desktop: draft.linuxDesktop, autologin: draft.linuxAutologin)
+                desktop: draft.linuxDesktop, autologin: draft.linuxAutologin,
+                unattended: draft.unattendedLinux)
         {
             return linux
         }

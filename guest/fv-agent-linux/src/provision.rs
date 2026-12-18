@@ -87,16 +87,23 @@ pub fn cloud_state_in(dir: &Path) -> CloudState {
     }
 }
 
-pub fn current() -> (&'static str, String) {
-    let _ = (RESULT, DISABLED);
+/// Système installé par Ferrovisor depuis une ISO (étape 16f) : pas de cloud-init ; la première
+/// configuration est celle de `fv-agent firstboot`.
+pub fn current_in(state_dir: &Path, cloud_dir: &Path) -> (&'static str, String) {
     let d = crate::desktop::read_state();
     let (r, _) = crate::regional::read_state();
-    decide(
-        cloud_state_in(Path::new(CLOUD_DIR)),
-        &d.state,
-        &d.detail,
-        &r,
-    )
+    if state_dir.join(crate::target::INSTALLED_MARKER).exists() {
+        if state_dir.join(crate::target::PENDING_MARKER).exists() {
+            return ("running", "première configuration en attente".into());
+        }
+        return decide(CloudState::Done, &d.state, &d.detail, &r);
+    }
+    decide(cloud_state_in(cloud_dir), &d.state, &d.detail, &r)
+}
+
+pub fn current() -> (&'static str, String) {
+    let _ = (RESULT, DISABLED);
+    current_in(Path::new(crate::target::STATE_DIR), Path::new(CLOUD_DIR))
 }
 
 /// Surveille l'état et le publie à l'hôte à chaque changement (cloud-init ne prévient personne).

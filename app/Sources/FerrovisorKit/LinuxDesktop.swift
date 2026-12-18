@@ -19,14 +19,20 @@ public enum LinuxDesktopLogic {
         }
     }
 
-    /// Le bureau ne s'installe que depuis une image cloud (cloud-init) : pas avec une ISO.
-    public static func isOffered(source: LinuxCreation.Source, distro: String) -> Bool {
-        source != .iso && defaultDesktopName(distro: distro) != nil
+    /// Le bureau s'installe depuis une image cloud (cloud-init) ou par l'installation automatique
+    /// d'une ISO (agent, première configuration) ; pas avec l'installateur assisté.
+    public static func isOffered(
+        source: LinuxCreation.Source, distro: String, unattended: Bool = false
+    ) -> Bool {
+        (source != .iso || unattended) && defaultDesktopName(distro: distro) != nil
     }
 
     /// Valeur de `LinuxCreateRequest.desktop` : `default` (bureau de la distribution) ou `none`.
-    public static func requestValue(wanted: Bool, source: LinuxCreation.Source, distro: String) -> String {
-        wanted && isOffered(source: source, distro: distro) ? "default" : "none"
+    public static func requestValue(
+        wanted: Bool, source: LinuxCreation.Source, distro: String, unattended: Bool = false
+    ) -> String {
+        wanted && isOffered(source: source, distro: distro, unattended: unattended)
+            ? "default" : "none"
     }
 
     /// Ce qui empêche de créer la VM avec un bureau (`nil` : rien).

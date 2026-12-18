@@ -15,7 +15,7 @@ struct DetailView: View {
     private var busyLabel: String? { model.pending[vm.name] }
     /// Opération en cours, ou étape de l'installation automatique de Windows.
     private var bannerLabel: String? {
-        busyLabel ?? InstallProgress.label(vm.installPhase) ?? vm.gpu3dLabel
+        busyLabel ?? InstallProgress.label(vm.installPhase, detail: vm.installDetail) ?? vm.gpu3dLabel
     }
     /// Ancien disque conservé par une conversion de moteur, s'il y en a un.
     private var backup: ConversionBackupInfo? { model.conversionBackups[vm.name] ?? nil }
@@ -33,12 +33,21 @@ struct DetailView: View {
                 }
                 if let label = bannerLabel {
                     HStack(spacing: 10) {
-                        if let f = model.progress[vm.name] {
+                        if InstallProgress.needsRecovery(vm.installPhase), busyLabel == nil {
+                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        } else if let f = model.progress[vm.name] {
                             ProgressView(value: f).frame(width: 140)
                         } else {
                             ProgressView().controlSize(.small)
                         }
                         Text(label)
+                        if InstallProgress.needsRecovery(vm.installPhase), busyLabel == nil {
+                            Spacer()
+                            Button("Reprendre") { Task { await model.retryInstall(vm.name) } }
+                            Button("Installer à la main") {
+                                Task { await model.revertInstallToManual(vm.name) }
+                            }
+                        }
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)

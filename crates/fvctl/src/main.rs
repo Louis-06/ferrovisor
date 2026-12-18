@@ -157,9 +157,10 @@ enum Command {
         /// message. `--backend native` avec une telle option est refusé.
         #[arg(long)]
         backend: Option<String>,
-        /// Installation de Windows entièrement automatique (exige --iso) : disque partitionné,
+        /// Installation entièrement automatique (exige --iso). Windows : disque partitionné,
         /// compte local « ferrovisor » sans mot de passe, outils et agent installés ; la VM
-        /// s'éteint à la fin (puis `fvctl eject` et `fvctl start`)
+        /// s'éteint à la fin (puis `fvctl eject` et `fvctl start`). Linux (Debian, Kali, Ubuntu
+        /// Server, Fedora ; --user et un mot de passe exigés) : suivi par `fvctl install NOM watch`
         #[arg(long, requires = "iso")]
         unattended: bool,
         /// Système invité : `windows` (défaut) ou `linux` (étape 16a : moteur natif, UEFI,
@@ -393,6 +394,19 @@ enum Command {
         vm: String,
         #[command(subcommand)]
         command: CidataCommand,
+    },
+    /// Reconnaît une ISO d'installateur Linux (Debian, Kali, Ubuntu Server, Fedora) : lecture
+    /// seule, rien n'est modifié ni téléchargé
+    IsoInfo {
+        /// Fichier ISO à reconnaître (lu en lecture seule)
+        iso: PathBuf,
+    },
+    /// Installation automatique d'une VM Linux depuis une ISO : `status`, `log`, `watch`,
+    /// `retry`, `manual`, `cancel`
+    Install {
+        vm: String,
+        #[command(subcommand)]
+        command: InstallCommand,
     },
     /// Dossier du Mac partagé avec la VM (Windows : lecteur Z: ; Linux : /media/ferrovisor-Mac), via Samba
     Share {
@@ -1242,6 +1256,30 @@ enum ToolsCommand {
     Status,
 }
 
+#[derive(Subcommand)]
+enum InstallCommand {
+    /// Étape, durée et état de l'installation automatique
+    Status,
+    /// Fin du journal série de l'installateur (avec `--previous` : celui de la séance précédente)
+    Log {
+        /// Nombre de lignes à afficher
+        #[arg(short = 'n', long, default_value_t = 60)]
+        lines: usize,
+        /// Journal de la séance précédente (avant la dernière reprise)
+        #[arg(long)]
+        previous: bool,
+    },
+    /// Suit l'installation jusqu'au bout (éjection de l'ISO et redémarrage compris)
+    Watch,
+    /// Reprend après un échec, un délai dépassé ou une interruption : disque vierge, redémarrage
+    Retry,
+    /// Abandonne l'installation automatique et repasse en installation assistée (manuelle) :
+    /// média de réponses effacé, disque vierge, ISO conservée
+    Manual,
+    /// Annule : arrête la VM, efface le média de réponses et le disque (même effet que `manual`)
+    Cancel,
+}
+
 fn vm_json(v: &VmInfo) -> serde_json::Value {
     serde_json::to_value(v).unwrap_or(serde_json::Value::Null)
 }
@@ -1252,6 +1290,8 @@ fn vm_json(v: &VmInfo) -> serde_json::Value {
 /// (relancer `fvctl start <vm>` reprend la surveillance).
 fn watch_install(manager: &Manager, name: &str, json_out: bool) -> Result<(), CoreError> {
     use fv_core::{InstallEvent, InstallOutcome};
+    let linux = manager.get(name)?.config.is_linux();
+    let os = if linux { "Linux" } else { "Windows" };
     let t0 = std::time::Instant::now();
     let stamp = move || {
         let s = t0.elapsed().as_secs();
@@ -1262,21 +1302,27 @@ fn watch_install(manager: &Manager, name: &str, json_out: bool) -> Result<(), Co
             eprintln!("{} {text}", stamp());
         }
     };
-    say(
+    say(if linux {
+        "Installation de Linux en cours… (l'installateur travaille seul, la VM s'éteint à la fin, \
+         puis redémarre sur le disque ; la durée dépend du réseau)"
+    } else {
         "Installation de Windows en cours… (Setup, redémarrages, pilotes et agent : ~6 min ; \
-         la VM s'éteint seule à la fin, puis redémarre toute seule)",
-    );
+         la VM s'éteint seule à la fin, puis redémarre toute seule)"
+    });
     let outcome = manager.supervise_install(
         name,
-        Duration::from_secs(1),
+        Duration::from_secs(if linux { 5 } else { 1 }),
         &std::sync::atomic::AtomicBool::new(false),
         |ev| match ev {
             InstallEvent::Installing => {}
+            InstallEvent::Progress(text) => say(&text),
             InstallEvent::Finalizing => {
-                say("Installation terminée (Windows s'est éteint) : finalisation, éjection de l'ISO…");
+                say(&format!(
+                    "Installation terminée ({os} s'est éteint) : finalisation, éjection de l'ISO…"
+                ));
             }
             InstallEvent::Restarting => {
-                say("ISO, autounattend et outils éjectés : redémarrage de la VM (virtio-gpu)…");
+                say("ISO et médias éjectés (média de réponses effacé) : redémarrage de la VM…");
             }
         },
     )?;
@@ -1295,22 +1341,110 @@ fn watch_install(manager: &Manager, name: &str, json_out: bool) -> Result<(), Co
                     "{} {}",
                     stamp(),
                     if agent {
-                        "Prête : Windows installé, agent connecté."
+                        format!("Prête : {os} installé, agent connecté.")
                     } else {
                         "VM redémarrée, mais l'agent ne s'est pas annoncé en 3 min (fvctl agent \
                          <vm> status pour vérifier)."
+                            .to_string()
                     }
                 );
             }
             Ok(())
         }
-        InstallOutcome::Interrupted => Err(CoreError::Install(format!(
-            "installation de « {name} » interrompue (VM arrêtée avant la fin : arrêt forcé ou \
-             plantage). L'ISO reste attachée ; `fvctl start {name}` relance l'installation depuis le \
-             début (Setup efface le disque)."
-        ))),
+        InstallOutcome::Interrupted => Err(CoreError::Install(if linux {
+            format!(
+                "installation de « {name} » interrompue (VM arrêtée avant la fin). `fvctl install \
+                 {name} retry` ou `fvctl start {name}` la relance depuis le début (disque vierge) ; \
+                 `fvctl install {name} manual` repasse en installation assistée."
+            )
+        } else {
+            format!(
+                "installation de « {name} » interrompue (VM arrêtée avant la fin : arrêt forcé ou \
+                 plantage). L'ISO reste attachée ; `fvctl start {name}` relance l'installation depuis le \
+                 début (Setup efface le disque)."
+            )
+        })),
+        InstallOutcome::Failed | InstallOutcome::TimedOut => {
+            let detail = manager.get(name)?.install_detail.unwrap_or_default();
+            Err(CoreError::Install(format!(
+                "{detail}. Journal : `fvctl install {name} log` ; reprise : `fvctl install {name} \
+                 retry` ; en manuel : `fvctl install {name} manual`."
+            )))
+        }
         InstallOutcome::NotApplicable | InstallOutcome::Cancelled => Ok(()),
     }
+}
+
+/// `fvctl install NOM …` : suivi, reprise et abandon d'une installation automatique Linux.
+fn run_install(
+    manager: &Manager,
+    vm: &str,
+    command: InstallCommand,
+    json_out: bool,
+) -> Result<ExitCode, CoreError> {
+    let info = manager.get(vm)?;
+    let b = fv_config::VmBundle::at(&info.path);
+    match command {
+        InstallCommand::Status => {
+            if json_out {
+                print_json(&json!({
+                    "name": vm, "phase": info.install, "detail": info.install_detail,
+                    "state": info.state.to_string(),
+                }));
+            } else {
+                match &info.install_detail {
+                    Some(d) => println!("{d}"),
+                    None => println!("Pas d'installation automatique en cours pour « {vm} »."),
+                }
+            }
+        }
+        InstallCommand::Log { lines, previous } => {
+            let path = if previous {
+                b.install_previous_log()
+            } else {
+                b.serial_log()
+            };
+            let text = std::fs::read_to_string(&path).map_err(|e| CoreError::Io {
+                context: format!("lecture de {}", path.display()),
+                source: e,
+            })?;
+            let all: Vec<&str> = text.lines().collect();
+            for l in &all[all.len().saturating_sub(lines)..] {
+                println!("{l}");
+            }
+        }
+        InstallCommand::Watch => {
+            watch_install(manager, vm, json_out)?;
+        }
+        InstallCommand::Retry => {
+            let r = manager.retry_install(vm)?;
+            if json_out {
+                print_json(&json!({ "name": vm, "running": r }));
+            } else {
+                println!("Installation de « {vm} » relancée depuis le début (disque vierge).");
+            }
+            watch_install(manager, vm, json_out)?;
+        }
+        InstallCommand::Manual | InstallCommand::Cancel => {
+            let cancel = matches!(command, InstallCommand::Cancel);
+            manager.revert_to_manual(vm)?;
+            if json_out {
+                print_json(&json!({ "name": vm, "unattended": false }));
+            } else if cancel {
+                println!(
+                    "Installation de « {vm} » annulée : VM arrêtée, média de réponses effacé, \
+                     disque vierge. L'ISO reste attachée : `fvctl start {vm}` ouvre l'installateur \
+                     en mode assisté."
+                );
+            } else {
+                println!(
+                    "« {vm} » repasse en installation assistée : média de réponses effacé, disque \
+                     vierge, ISO conservée. `fvctl start {vm}` ouvre l'installateur."
+                );
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Une opération 3D (installation, vérification, désinstallation) est-elle armée ?
@@ -3402,7 +3536,7 @@ fn print_vm(v: &VmInfo) {
     println!("Nom      : {}", c.name);
     println!("Identité : {}", c.id);
     println!("État     : {}", v.state);
-    if let Some(label) = v.install.label() {
+    if let Some(label) = v.install_detail.as_deref().or_else(|| v.install.label()) {
         println!("Install. : {label}");
     }
     print_gpu3d_state(v);
@@ -6287,7 +6421,7 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             // Le moteur est décidé (et expliqué) avant toute création.
             let plan = fv_core::plan_backend(&request)?;
             let mut info = manager.create(request)?;
-            if unattended {
+            if unattended && info.config.is_windows() {
                 // L'agent et les pilotes viennent du média des outils, branché dès le premier
                 // démarrage (virtio-win : cache de données, voir `fvctl tools fetch`).
                 info = manager.attach_tools(&info.config.name, None)?;
@@ -6805,6 +6939,37 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             }
             return Ok(ExitCode::SUCCESS);
         }
+        Command::IsoInfo { iso } => {
+            let i = fv_core::inspect_iso(&iso).map_err(|e| CoreError::InvalidIso {
+                path: iso.clone(),
+                reason: e.to_string(),
+            })?;
+            if json_out {
+                print_json(&json!({
+                    "label": i.label, "description": i.description,
+                    "installer": i.installer.map(|x| x.key()),
+                    "arch": match i.arch {
+                        fv_core::IsoArch::Aarch64 => "aarch64",
+                        fv_core::IsoArch::X86_64 => "x86_64",
+                        fv_core::IsoArch::Unknown => "inconnue",
+                    },
+                    "kernel": i.kernel, "initrd": i.initrd,
+                    "supported": i.supported(), "blockers": i.blockers,
+                    "message": i.message(),
+                }));
+            } else {
+                println!("{}", i.message());
+                if let (Some(k), Some(r)) = (&i.kernel, &i.initrd) {
+                    println!("Noyau    : {k}\nInitrd   : {r}");
+                }
+            }
+            return Ok(if i.supported() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            });
+        }
+        Command::Install { vm, command } => return run_install(&manager, &vm, command, json_out),
         Command::Share { vm, command } => return run_share(&manager, &vm, command, json_out),
         Command::Usb {
             unmount,

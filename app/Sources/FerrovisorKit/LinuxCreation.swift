@@ -70,10 +70,11 @@ public enum LinuxCreation {
     public static func problem(
         source: Source, filePath: String?, username: String, password: String,
         catalogImage: CatalogImage? = nil, desktop: Bool = false, diskGib: UInt64 = 0,
-        memoryMib: UInt64 = 0
+        memoryMib: UInt64 = 0, unattended: Bool = false, distro: String? = nil
     ) -> String? {
         if desktop, let p = desktopProblem(
-            source: source, distro: catalogImage?.distro, diskGib: diskGib, memoryMib: memoryMib)
+            source: source, distro: catalogImage?.distro ?? distro, diskGib: diskGib,
+            memoryMib: memoryMib, unattended: unattended)
         {
             return p
         }
@@ -90,7 +91,14 @@ public enum LinuxCreation {
             if !isValidPassword(password) { return "Choisissez un mot de passe." }
             return nil
         case .iso:
-            return filePath == nil ? "Choisissez une image ISO." : nil
+            if filePath == nil { return "Choisissez une image ISO." }
+            if unattended {
+                if !isValidUsername(username) {
+                    return "Nom de compte invalide : minuscules, chiffres, « - » et « _ », sans « root »."
+                }
+                if !isValidPassword(password) { return "Choisissez un mot de passe." }
+            }
+            return nil
         case .cloudImage:
             if filePath == nil { return "Choisissez une image disque cloud (.img, .qcow2)." }
             if !isValidUsername(username) {
@@ -103,9 +111,9 @@ public enum LinuxCreation {
 
     /// Un bureau est demandé : disque et mémoire suffisants (avec une taille nulle : non vérifié).
     private static func desktopProblem(
-        source: Source, distro: String?, diskGib: UInt64, memoryMib: UInt64
+        source: Source, distro: String?, diskGib: UInt64, memoryMib: UInt64, unattended: Bool
     ) -> String? {
-        guard source != .iso, diskGib > 0, memoryMib > 0 else { return nil }
+        guard source != .iso || unattended, diskGib > 0, memoryMib > 0 else { return nil }
         return LinuxDesktopLogic.problem(
             distro: distro ?? "other", diskGib: diskGib, memoryMib: memoryMib)
     }
@@ -116,17 +124,19 @@ public enum LinuxCreation {
         name: String, source: Source, distro: String, filePath: String?, username: String,
         password: String, cpus: UInt32, memoryMib: UInt64, diskGib: UInt64, engine: EngineChoice,
         catalogImage: CatalogImage? = nil, desktop: Bool = false, autologin: Bool = true,
-        macRegional: Bool = true
+        macRegional: Bool = true, unattended: Bool = false
     ) -> CreateVmRequest? {
+        // L'installation automatique n'existe qu'avec une ISO (mode avancé).
+        let auto = unattended && source == .iso
         guard
             problem(
                 source: source, filePath: filePath, username: username, password: password,
                 catalogImage: catalogImage, desktop: desktop, diskGib: diskGib,
-                memoryMib: memoryMib) == nil
+                memoryMib: memoryMib, unattended: auto, distro: distro) == nil
         else { return nil }
         let effectiveDistro = catalogImage?.distro ?? distro
         let desktopValue = LinuxDesktopLogic.requestValue(
-            wanted: desktop, source: source, distro: effectiveDistro)
+            wanted: desktop, source: source, distro: effectiveDistro, unattended: auto)
         if source == .catalog, let image = catalogImage {
             return CreateVmRequest(
                 name: name,
@@ -152,16 +162,17 @@ public enum LinuxCreation {
             diskGib: diskGib,
             secureBoot: true,
             engine: engine,
-            unattended: false,
+            unattended: auto,
             linux: LinuxCreateRequest(
                 distro: distro,
                 imagePath: cloud ? filePath : nil,
                 catalogId: nil,
-                username: cloud ? username : nil,
-                password: cloud ? password : nil,
+                username: cloud || auto ? username : nil,
+                password: cloud || auto ? password : nil,
                 desktop: desktopValue,
                 noAutologin: !autologin,
-                locale: nil, timezone: nil, keyboard: nil, noRegional: !(cloud && macRegional)
+                locale: nil, timezone: nil, keyboard: nil,
+                noRegional: !((cloud || auto) && macRegional)
             )
         )
     }

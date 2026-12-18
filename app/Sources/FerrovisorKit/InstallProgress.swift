@@ -13,7 +13,21 @@ public enum InstallProgress {
         case .none, .pending: nil
         case .installing: "Installation de Windows en cours… (environ 6 minutes, la VM s'éteint puis redémarre toute seule)"
         case .finalizing: finalizingLabel
+        case .failed: "L'installation automatique a échoué : reprenez-la ou passez en installation manuelle."
+        case .timedOut: "L'installation automatique n'a pas abouti dans le délai : reprenez-la ou passez en manuel."
         }
+    }
+
+    /// Texte de la fiche : le détail fourni par Rust (Linux : étape, durée) s'il existe.
+    public static func label(_ phase: InstallPhase, detail: String?) -> String? {
+        if phase == .none { return nil }
+        if let d = detail, !d.isEmpty, phase != .pending { return d }
+        return label(phase)
+    }
+
+    /// L'installation Linux est en échec : proposer la reprise ou le passage en manuel.
+    public static func needsRecovery(_ phase: InstallPhase) -> Bool {
+        phase == .failed || phase == .timedOut
     }
 
     /// Le média des outils appartient à l'installation automatique tant qu'elle n'est pas finie :

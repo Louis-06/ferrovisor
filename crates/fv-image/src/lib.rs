@@ -7,8 +7,12 @@
 //! - [`crypt`] : hachage de mot de passe SHA-512 crypt (`$6$`), le format de `/etc/shadow`.
 
 pub mod cloudinit;
+pub mod cpio;
 pub mod crypt;
+pub mod fatimg;
 pub mod iso9660;
+pub mod isoread;
+pub mod linuxinstall;
 pub mod qcow2;
 
 #[derive(Debug, thiserror::Error)]

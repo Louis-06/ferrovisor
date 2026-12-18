@@ -70,6 +70,10 @@ pub enum InstallPhase {
     /// Windows s'est éteint, installation finie : éjection de l'ISO et redémarrage à faire
     /// (`finish_install`, ou simplement `start_vm`).
     Finalizing,
+    /// Installation Linux : l'installateur a signalé un échec (journal série conservé).
+    Failed,
+    /// Installation Linux : aucun résultat dans le délai imparti.
+    TimedOut,
 }
 
 impl From<fv_core::InstallPhase> for InstallPhase {
@@ -79,8 +83,27 @@ impl From<fv_core::InstallPhase> for InstallPhase {
             fv_core::InstallPhase::Pending => Self::Pending,
             fv_core::InstallPhase::Installing => Self::Installing,
             fv_core::InstallPhase::Finalizing => Self::Finalizing,
+            fv_core::InstallPhase::Failed => Self::Failed,
+            fv_core::InstallPhase::TimedOut => Self::TimedOut,
         }
     }
+}
+
+/// Résultat de la reconnaissance d'une ISO Linux (`FvManager::inspect_iso`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct IsoInspection {
+    /// Debian, Kali, Ubuntu Server ou Fedora reconnu.
+    pub recognized: bool,
+    /// L'installation automatique est possible avec cette ISO.
+    pub supported: bool,
+    /// `debian`, `kali`, `ubuntu`, `fedora` ; vide si non reconnue.
+    pub distro: String,
+    pub description: String,
+    pub label: String,
+    /// `aarch64`, `x86_64` ou vide.
+    pub arch: String,
+    /// Phrase en français pour l'utilisateur.
+    pub message: String,
 }
 
 /// Étape de l'activation/désactivation automatique de la 3D (phase 14).
@@ -232,6 +255,8 @@ pub struct VmInfo {
     pub state: VmState,
     /// Étape de l'installation automatique de Windows.
     pub install_phase: InstallPhase,
+    /// Texte de progression de l'installation automatique (Linux : étape, durée).
+    pub install_detail: Option<String>,
     /// Étape de l'activation/désactivation automatique de la 3D.
     pub gpu3d_phase: Gpu3dPhase,
     /// Texte de l'étape (« installation du pilote 3D… »), `None` hors opération.
@@ -304,6 +329,7 @@ impl From<CoreInfo> for VmInfo {
             share_drive_letter: c.sharing.drive_letter.to_string(),
             state: v.state.into(),
             install_phase: v.install.into(),
+            install_detail: v.install_detail.clone(),
             gpu3d_phase: v.gpu3d.into(),
             gpu3d_label: v.gpu3d.label(task).map(str::to_string),
             gpu3d_error: c.display.gpu_driver_error,
@@ -424,7 +450,13 @@ impl From<CreateVmRequest> for CreateRequest {
                 password: l.password.map(fv_core::Secret::new),
             }
         });
-        let unattended = r.unattended && iso.is_some() && linux.is_none();
+        // Windows : autounattend ; Linux : installation automatique depuis une ISO (jamais avec
+        // une image cloud, qui se configure seule).
+        let unattended = r.unattended
+            && iso.is_some()
+            && linux
+                .as_ref()
+                .map_or(true, |l| l.image.is_none() && l.catalog.is_none());
         Self {
             name: r.name,
             iso,
@@ -602,6 +634,52 @@ impl FvManager {
     /// Bloquant : à appeler hors du thread principal.
     pub fn finish_install(&self, name: String) -> Result<(), FvError> {
         self.manager.complete_install(&name)?;
+        Ok(())
+    }
+
+    /// Reconnaît une ISO Linux (lecture seule, bornée) : distribution, architecture, installation
+    /// automatique possible ou non, et pourquoi.
+    pub fn inspect_iso(&self, path: String) -> IsoInspection {
+        match fv_core::inspect_iso(std::path::Path::new(&path)) {
+            Ok(i) => IsoInspection {
+                recognized: i.installer.is_some(),
+                supported: i.supported(),
+                distro: i.installer.map(|x| x.key().to_string()).unwrap_or_default(),
+                description: i.description.clone(),
+                label: i.label.clone(),
+                arch: match i.arch {
+                    fv_core::IsoArch::Aarch64 => "aarch64",
+                    fv_core::IsoArch::X86_64 => "x86_64",
+                    fv_core::IsoArch::Unknown => "",
+                }
+                .to_string(),
+                message: i.message(),
+            },
+            Err(e) => IsoInspection {
+                recognized: false,
+                supported: false,
+                distro: String::new(),
+                description: String::new(),
+                label: String::new(),
+                arch: String::new(),
+                message: format!(
+                    "ISO illisible : {e}. L'installation assistée (manuelle) reste possible."
+                ),
+            },
+        }
+    }
+
+    /// Reprend une installation automatique Linux en échec ou interrompue : disque vierge, puis
+    /// redémarrage. Bloquant.
+    pub fn retry_install(&self, name: String) -> Result<(), FvError> {
+        self.manager.retry_install(&name)?;
+        Ok(())
+    }
+
+    /// Abandonne l'installation automatique Linux (annulation, ou reprise en manuel) : arrête la
+    /// VM, efface le média de réponses et le disque ; l'ISO reste attachée.
+    pub fn revert_install_to_manual(&self, name: String) -> Result<(), FvError> {
+        self.manager.revert_to_manual(&name)?;
         Ok(())
     }
 

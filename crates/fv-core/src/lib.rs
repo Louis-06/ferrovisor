@@ -7,6 +7,7 @@ mod convert;
 mod fsutil;
 pub mod gpu3d;
 pub mod install;
+pub mod linux_install;
 #[cfg(test)]
 mod linux_tests;
 pub mod network;
@@ -26,6 +27,10 @@ pub use convert::{
 pub use fv_backend::crash::UnexpectedStop;
 pub use fv_backend::usb as usb_types;
 pub use fv_backend::{Progress, ProgressFn};
+pub use fv_image::linuxinstall::{
+    detect::{inspect as inspect_iso, IsoInfo},
+    Arch as IsoArch, Installer,
+};
 pub use gpu3d::{Gpu3dEvent, Gpu3dOutcome, Gpu3dPhase, Gpu3dTimings};
 pub use install::{InstallEvent, InstallOutcome, InstallPhase};
 pub use secureboot::{SbEnv, SecureBootChoice, SecureBootReport};
@@ -348,6 +353,8 @@ pub struct VmInfo {
     pub state: VmState,
     /// Étape de l'installation automatique de Windows (`none` hors installation).
     pub install: InstallPhase,
+    /// Texte de progression de l'installation (Linux : étape, durée ; Windows : phase).
+    pub install_detail: Option<String>,
     /// Étape de l'activation/désactivation automatique de la 3D (`none` hors opération).
     pub gpu3d: Gpu3dPhase,
     /// La VM s'est arrêtée de façon inattendue pendant sa dernière séance (plantage du moteur) :
@@ -503,6 +510,101 @@ fn prepare_cloud_image(
     })
 }
 
+/// Installation automatique Linux prête à être écrite dans le bundle.
+struct LinuxUnattended {
+    installer: fv_image::linuxinstall::Installer,
+    /// `answers.iso` complet (contient le hachage du mot de passe).
+    answers: Vec<u8>,
+    state: linux_install::LinuxInstallState,
+}
+
+/// Écrit un fichier lisible par le seul propriétaire (0600).
+fn write_private(path: &Path, data: &[u8]) -> Result<(), CoreError> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let io = |source| CoreError::Io {
+        context: format!("écriture de {}", path.display()),
+        source,
+    };
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(io)?;
+    f.write_all(data).map_err(io)?;
+    f.sync_all().map_err(io)
+}
+
+/// Reconnaît l'ISO, valide le compte et construit le média d'amorçage et de réponses.
+fn prepare_linux_unattended(
+    iso: &Path,
+    l: &LinuxCreate,
+    config: &VmConfig,
+) -> Result<LinuxUnattended, CoreError> {
+    use fv_image::linuxinstall::{answers::Plan, detect, media};
+    let abs = fs::canonicalize(iso).map_err(|e| CoreError::InvalidIso {
+        path: iso.to_path_buf(),
+        reason: e.to_string(),
+    })?;
+    let bad = |reason: String| CoreError::InvalidIso {
+        path: iso.to_path_buf(),
+        reason,
+    };
+    let mut reader = fv_image::isoread::IsoReader::open(&abs).map_err(image_err)?;
+    let info = detect::inspect_reader(&mut reader);
+    let installer = match (info.installer, info.supported()) {
+        (Some(i), true) => i,
+        _ => return Err(bad(info.message())),
+    };
+    let username = l.username.as_deref().ok_or_else(|| {
+        bad("l'installation automatique exige un nom d'utilisateur (--user)".into())
+    })?;
+    let password = l
+        .password
+        .as_ref()
+        .ok_or_else(|| bad("l'installation automatique exige un mot de passe".into()))?;
+    fv_image::cloudinit::validate_username(username).map_err(image_err)?;
+    fv_image::cloudinit::validate_password(password.expose()).map_err(image_err)?;
+    let hash = fv_image::crypt::hash_password(password.expose());
+    let agent = fv_backend::tools_media::find_linux_agent()
+        .ok_or_else(|| {
+            bad("agent Linux introuvable (FV_AGENT_LINUX, Resources, guest ; scripts/build-guest-linux.sh) : \
+                 l'installation automatique l'installe dans le système"
+                .into())
+        })
+        .and_then(|p| fs::read(&p).map_err(|e| bad(format!("agent Linux illisible : {e}"))))?;
+    let regional = l
+        .regional
+        .clone()
+        .unwrap_or_else(fv_agent_proto::regional::fallback);
+    let hostname = fv_image::cloudinit::sanitize_hostname(&config.name);
+    let plan = Plan {
+        installer,
+        hostname: &hostname,
+        username,
+        password_hash: &hash,
+        regional: &regional,
+        desktop: l
+            .desktop
+            .key()
+            .map(|kind| fv_image::cloudinit::DesktopSeed {
+                kind,
+                keyboard: DESKTOP_KEYBOARD,
+                autologin: !l.no_autologin,
+            }),
+        agent: true,
+        iso_label: &info.label,
+    };
+    let efi = detect::collect_efi(&mut reader).map_err(image_err)?;
+    let answers = media::build(&plan, &info, &efi, Some(&agent)).map_err(image_err)?;
+    Ok(LinuxUnattended {
+        installer,
+        answers,
+        state: linux_install::LinuxInstallState::new(installer.key(), &info.description),
+    })
+}
+
 fn install_cloud_disk(bundle: &VmBundle, c: &CloudSetup, disk_gib: u64) -> Result<(), CoreError> {
     let want = disk_gib * 1024 * 1024 * 1024;
     let dst = bundle.raw_disk_path();
@@ -556,6 +658,32 @@ fn install_cloud_disk(bundle: &VmBundle, c: &CloudSetup, disk_gib: u64) -> Resul
 /// Samba est-il installé (smbd et pdbedit de Homebrew) ?
 pub fn share_tools_present() -> bool {
     fv_backend::sharing::SambaTools::locate().is_some()
+}
+
+/// Écrase de zéros puis supprime un fichier contenant un hachage (média `cidata`, média de
+/// réponses). Renvoie `true` si le fichier a disparu. Au mieux sur APFS (copie sur écriture).
+pub(crate) fn wipe_and_remove(path: &Path) -> bool {
+    if let Ok(len) = path.metadata().map(|m| m.len()) {
+        if let Ok(f) = fs::OpenOptions::new().write(true).open(path) {
+            use std::io::Write;
+            let mut w = std::io::BufWriter::new(f);
+            let zeros = [0u8; 65536];
+            let mut left = len;
+            while left > 0 {
+                let n = left.min(zeros.len() as u64) as usize;
+                if w.write_all(&zeros[..n]).is_err() {
+                    break;
+                }
+                left -= n as u64;
+            }
+            let _ = w.flush();
+            let _ = w.get_ref().sync_all();
+        }
+    }
+    match fs::remove_file(path) {
+        Ok(()) => true,
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
 }
 
 /// Gestionnaire de VM.
@@ -720,9 +848,10 @@ impl Manager {
             })
             .flatten();
         Ok(VmInfo {
-            config,
+            config: config.clone(),
             path: bundle.root().to_path_buf(),
             state,
+            install_detail: install.label_for(&config, &bundle),
             install,
             gpu3d,
             unexpected_stop,
@@ -826,11 +955,19 @@ impl Manager {
         // les VM créées avant l'étape 15a gardent le mode `user` historique.
         config.network.adapters = vec![fv_config::NetAdapter::new(fv_config::DEFAULT_NETWORK)];
         if req.unattended && config.is_linux() {
-            return Err(CoreError::InvalidIso {
-                path: PathBuf::new(),
-                reason: "--unattended ne concerne que Windows (Linux : --image avec cloud-init)"
-                    .into(),
-            });
+            if req.iso.is_none() || req.linux.as_ref().is_some_and(|l| l.image.is_some()) {
+                return Err(CoreError::InvalidIso {
+                    path: PathBuf::new(),
+                    reason: "--unattended pour Linux exige une ISO d'installateur (--iso) ; une \
+                             image cloud se configure déjà seule (cloud-init)"
+                        .into(),
+                });
+            }
+            if plan.kind != fv_config::BackendKind::Native {
+                return Err(CoreError::BackendChoice(
+                    "l'installation automatique de Linux n'existe que sous le moteur natif".into(),
+                ));
+            }
         }
         if req.unattended {
             if config.install_iso.is_none() {
@@ -858,13 +995,14 @@ impl Manager {
                 path: PathBuf::new(),
                 reason,
             };
-            if l.image.is_none() {
+            if l.image.is_none() && !req.unattended {
                 return Err(bad(
-                    "un bureau s'installe par cloud-init : il exige une image cloud (--cloud ou --image)"
+                    "un bureau s'installe par cloud-init ou par l'installation automatique : il \
+                     exige une image cloud (--cloud ou --image) ou --unattended avec une ISO"
                         .into(),
                 ));
             }
-            if l.desktop != l.distro.default_desktop() {
+            if !req.unattended && l.desktop != l.distro.default_desktop() {
                 return Err(bad(format!(
                     "le bureau {} n'est pas proposé pour {} (bureau par défaut : {})",
                     l.desktop.label(),
@@ -911,6 +1049,27 @@ impl Manager {
             _ => None,
         };
 
+        // Installation automatique depuis une ISO Linux : reconnaissance, réponses et média
+        // d'amorçage construits avant tout effet de bord.
+        let mut eff_distro = req.linux.as_ref().map(|l| l.distro);
+        let unattended_linux = match (&req.linux, req.unattended, &req.iso) {
+            (Some(l), true, Some(iso)) => {
+                let u = prepare_linux_unattended(iso, l, &config)?;
+                let d = fv_config::LinuxDistro::parse(u.installer.key())
+                    .unwrap_or(fv_config::LinuxDistro::Other);
+                eff_distro = Some(d);
+                if let Some(lc) = config.linux.as_mut() {
+                    lc.distro = d;
+                    lc.username = l.username.clone();
+                    if l.desktop != d.default_desktop() {
+                        lc.desktop = l.desktop;
+                    }
+                }
+                Some(u)
+            }
+            _ => None,
+        };
+
         let bundle = self.bundle(&config.name)?;
         if bundle.root().exists() {
             return Err(CoreError::AlreadyExists(config.name));
@@ -926,10 +1085,14 @@ impl Manager {
         // Linux : les ISO et images de distributions sans shim signé (Alpine, inconnues) ne
         // démarrent pas avec Secure Boot ; `auto` y reste donc sans.
         let sb_choice = match (&req.linux, req.secure_boot) {
-            (Some(l), SecureBootChoice::Auto)
+            (Some(_), SecureBootChoice::Auto)
                 if matches!(
-                    l.distro,
-                    fv_config::LinuxDistro::Alpine | fv_config::LinuxDistro::Other
+                    eff_distro,
+                    Some(
+                        fv_config::LinuxDistro::Alpine
+                            | fv_config::LinuxDistro::Other
+                            | fv_config::LinuxDistro::Kali
+                    )
                 ) || catalog_entry.is_some_and(|e| !e.secure_boot) =>
             {
                 SecureBootChoice::Off
@@ -958,6 +1121,13 @@ impl Manager {
                 install_cloud_disk(&bundle, c, config.disk_gib)?;
             } else if plan.kind == fv_config::BackendKind::Native && !req.no_disk {
                 create_sparse_raw_disk(&bundle.raw_disk_path(), config.disk_gib)?;
+            }
+            if let Some(u) = &unattended_linux {
+                write_private(&bundle.answers_iso(), &u.answers)?;
+                linux_install::save(&bundle, &u.state).map_err(|e| CoreError::Io {
+                    context: "écriture de l'état d'installation".into(),
+                    source: e,
+                })?;
             }
             Ok(())
         })();
@@ -991,6 +1161,18 @@ impl Manager {
         // Première configuration terminée à la séance précédente : le média `cidata` est retiré
         // avant ce démarrage (jamais pendant la séance : le lecteur est branché à chaud).
         self.finish_cidata_quiet(&bundle);
+        // Installation Linux en échec : jamais de relance silencieuse (elle effacerait le disque
+        // et le diagnostic) ; l'utilisateur choisit.
+        if matches!(
+            self.install_phase(name)?,
+            InstallPhase::Failed | InstallPhase::TimedOut
+        ) {
+            return Err(CoreError::Install(format!(
+                "l'installation automatique de « {name} » a échoué ou n'a pas abouti : \
+                 `fvctl install {name} log` pour comprendre, `fvctl install {name} retry` pour \
+                 recommencer, `fvctl install {name} manual` pour installer à la main"
+            )));
+        }
         // Rattrapage : l'installation automatique s'est terminée sans que personne ne finisse le
         // travail (app et fvctl fermés) : on éjecte d'abord, la VM démarre dans sa configuration
         // normale. Un arrêt forcé n'est jamais « terminé » (voir `install`).
@@ -999,6 +1181,7 @@ impl Manager {
             self.finalize_install(name)?;
         } else if self.install_phase(name)? == InstallPhase::Pending
             && bundle.agent_seen_marker().exists()
+            && !bundle.load()?.is_linux()
         {
             info!(%name, "Windows installé, arrêt demandé avant la fin : éjection avant le démarrage");
             self.finalize_install_after_host_stop(name)?;
@@ -1008,7 +1191,11 @@ impl Manager {
         // (`Installer.cmd`). Sans lui Windows s'éteindrait sans agent, et l'installation
         // recommencerait sans fin : on le branche quel que soit le chemin de création.
         let config = bundle.load()?;
-        if config.unattended && config.install_iso.is_some() && !config.tools_media {
+        if config.unattended
+            && config.install_iso.is_some()
+            && !config.tools_media
+            && config.is_windows()
+        {
             info!(%name, "installation automatique : média des outils branché");
             self.attach_tools(name, None)?;
         }
@@ -1022,7 +1209,19 @@ impl Manager {
                  secure-boot off, ou fvctl gpu {name} virtio"
             )));
         }
+        // Installation Linux : le journal série de la séance précédente (échec, interruption) est
+        // gardé pour le diagnostic avant que `fv-vmm` ne le recrée.
+        let linux_install = linux_install::applies(&config);
+        if linux_install {
+            self.keep_previous_install_log(&bundle);
+        }
         let vm = self.backend.start(&bundle, opts)?;
+        if linux_install {
+            if let Some(mut st) = linux_install::load(&bundle) {
+                st.started_at = Some(linux_install::now_secs());
+                let _ = linux_install::save(&bundle, &st);
+            }
+        }
         // Phase 9b : appareils avec pilote macOS désignés par une règle « toujours connecter ».
         if bundle
             .load()
@@ -1085,23 +1284,7 @@ impl Manager {
         }
         // Le fichier contient un hachage salé : on l'écrase avant de le supprimer (au mieux : APFS
         // peut garder d'anciens blocs ; le hachage `$6$` n'est de toute façon pas un mot de passe).
-        if let Ok(len) = iso.metadata().map(|m| m.len()) {
-            if let Ok(f) = fs::OpenOptions::new().write(true).open(&iso) {
-                use std::io::Write;
-                let mut w = std::io::BufWriter::new(f);
-                let zeros = [0u8; 65536];
-                let mut left = len;
-                while left > 0 {
-                    let n = left.min(zeros.len() as u64) as usize;
-                    if w.write_all(&zeros[..n]).is_err() {
-                        break;
-                    }
-                    left -= n as u64;
-                }
-                let _ = w.flush();
-            }
-        }
-        if fs::remove_file(&iso).is_err() {
+        if !wipe_and_remove(&iso) {
             return false;
         }
         let _ = fs::remove_file(b.provisioned_marker());
@@ -1212,6 +1395,11 @@ impl Manager {
         config.install_iso = None;
         bundle.save(&config)?;
         remove_unattend(&bundle)?;
+        // Média de réponses d'une installation Linux : il contient le hachage du mot de passe.
+        if config.is_linux() {
+            wipe_and_remove(&bundle.answers_iso());
+            let _ = fs::remove_file(bundle.linux_install_state());
+        }
         self.info(bundle)
     }
 

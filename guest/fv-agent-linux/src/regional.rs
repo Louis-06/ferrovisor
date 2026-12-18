@@ -205,12 +205,16 @@ fn cmd_setup(args: &[String]) -> i32 {
     if let Some(d) = Path::new(CONF_FILE).parent() {
         let _ = fs::create_dir_all(d);
     }
-    if fs::write(
-        CONF_FILE,
-        format!("locale={}\ndesktop={}\n", o.locale, o.desktop),
-    )
-    .is_err()
-    {
+    // Le clavier n'est donné que par l'installation automatique depuis une ISO (`target-setup`) :
+    // cloud-init applique le sien aux images cloud. `run` l'applique quand le système est prêt.
+    let mut conf = format!("locale={}\ndesktop={}\n", o.locale, o.desktop);
+    if let Some(k) = &o.keyboard {
+        conf.push_str(&format!("keyboard={k}\n"));
+        if !o.variant.is_empty() {
+            conf.push_str(&format!("variant={}\n", o.variant));
+        }
+    }
+    if fs::write(CONF_FILE, conf).is_err() {
         eprintln!("écriture de {CONF_FILE} impossible");
         return 1;
     }

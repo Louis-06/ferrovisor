@@ -25,6 +25,7 @@ mod service;
 mod session;
 mod share;
 mod sysinfo;
+mod target;
 mod update;
 
 /// Version de l'agent annoncée à l'hôte.
@@ -41,6 +42,8 @@ fn main() {
         Some("session") => assistant::run(&args[1..]),
         Some("desktop") => desktop::cmd(&args[1..]),
         Some("regional") => regional::cmd(&args[1..]),
+        Some("target-setup") => target::cmd_target_setup(&args[1..]),
+        Some("firstboot") => target::cmd_firstboot(&args[1..]),
         Some("version") | Some("--version") => {
             println!("{}", install::version_line());
             0
@@ -48,7 +51,7 @@ fn main() {
         _ => {
             eprintln!(
                 "usage : fv-agent <run | install [--force] [--no-start] | uninstall | status | \
-                 secure-console | session | desktop | version>\n\
+                 secure-console | session | desktop | regional | target-setup | firstboot | version>\n\
                  Agent Ferrovisor (protocole v{}).",
                 fv_agent_proto::PROTOCOL_VERSION
             );

@@ -431,4 +431,25 @@ mod tests {
         c.os = GuestOs::Linux;
         assert!(!applies_to(&c));
     }
+
+    /// Non-régression (étape 16f) : l'installation automatique de Linux ne touche pas celle de
+    /// Windows. Les empreintes sont celles des fichiers générés avant l'étape 16f.
+    #[test]
+    fn autounattend_windows_inchange_depuis_16e() {
+        use sha2::{Digest, Sha256};
+        let h = |s: String| {
+            Sha256::digest(s.as_bytes())
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        };
+        assert_eq!(
+            h(autounattend_full_xml()),
+            "6a9500c1a66f99b7d675853abf958681b5b8902558ac882b7abde2360725bc96"
+        );
+        assert_eq!(
+            h(autounattend_xml()),
+            "8de29a114240b5540ffa1a9b9d5ebf3dae591588fb89dfd2eedd644fea6f93f0"
+        );
+    }
 }

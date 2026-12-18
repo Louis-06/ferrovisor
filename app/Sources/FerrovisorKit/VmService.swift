@@ -29,6 +29,21 @@ public final class VmService: Sendable {
         try await Task.detached { [manager] in try manager.finishInstall(name: name) }.value
     }
 
+    /// Reconnaît une ISO Linux (lecture seule) : distribution, installation automatique possible.
+    public func inspectIso(_ path: String) async -> IsoInspection {
+        await Task.detached { [manager] in manager.inspectIso(path: path) }.value
+    }
+
+    /// Reprend une installation automatique Linux en échec (disque vierge, redémarrage).
+    public func retryInstall(_ name: String) async throws {
+        try await Task.detached { [manager] in try manager.retryInstall(name: name) }.value
+    }
+
+    /// Abandonne l'installation automatique Linux : installation assistée, média de réponses effacé.
+    public func revertInstallToManual(_ name: String) async throws {
+        try await Task.detached { [manager] in try manager.revertInstallToManual(name: name) }.value
+    }
+
     public func eject(_ name: String) async throws {
         try await Task.detached { [manager] in try manager.ejectIso(name: name) }.value
     }
