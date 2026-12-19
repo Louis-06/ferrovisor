@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Pile 3D AUTONOME de Ferrovisor, SANS QEMU (étape 17c du retrait de QEMU). Dérivée de scripts/build-qemu-3d-d3d.sh dont
-# elle garde les étapes de la pile et les mêmes révisions épinglées, sans `usbredir`, `qemu` ni `launcher` :
+# Pile 3D AUTONOME de Ferrovisor (aucun QEMU) :
 #
 #   virglrenderer (utmapp macos-next + scripts/lib/virgl-venus-hvf.patch) + DXMT (D3D11 -> Metal, LLVM 15.0.7 compilé ici)
 #   + ANGLE et libepoxy (nécessaires à la COMPILATION de virglrenderer ; ANGLE n'est pas livré, voir package-3d-stack.sh)
@@ -11,7 +10,7 @@
 # Variables : FV_3D_WORK    sources, compilation ET préfixe d'installation intermédiaire (défaut ~/.ferrovisor/build-3d ;
 #                           SANS espace). Volontairement HORS de ~/Library/Caches : macOS le purge (c'est ce qui est arrivé
 #                           aux sources de l'ancienne construction).
-#             FV_3D_PREFIX  préfixe FINAL relocalisable, sans QEMU (défaut ~/.ferrovisor/3d ; SANS espace). Écrit
+#             FV_3D_PREFIX  préfixe FINAL relocalisable (défaut ~/.ferrovisor/3d ; SANS espace). Écrit
 #                           uniquement par l'étape `package` (jamais compilé « en place » : les chemins absolus de meson
 #                           sont réécrits en @rpath).
 #             FV_3D_PYTHON  Python 3 utilisé pour gn et ANGLE (défaut Homebrew python@3.15)
@@ -41,7 +40,7 @@ case "${1:-}" in -h|--help) usage; exit 0;; esac
 
 case "$WORK$PREFIX" in *" "*) echo "FV_3D_WORK et FV_3D_PREFIX ne doivent pas contenir d'espace (meson)" >&2; exit 1;; esac
 case "$WORK/" in "$HOME/Library/Caches/"*) echo "FV_3D_WORK ne doit pas être dans ~/Library/Caches (purgé par macOS)" >&2; exit 1;; esac
-case "$PREFIX" in */.ferrovisor/qemu-3d|*/.ferrovisor/qemu-3d-*) echo "refus : $PREFIX est une ancienne pile (avec QEMU)" >&2; exit 1;; esac
+case "$PREFIX" in */.ferrovisor/qemu-3d|*/.ferrovisor/qemu-3d-*) echo "refus : $PREFIX est un ancien préfixe qemu-3d*" >&2; exit 1;; esac
 [ "$PREFIX" != "$INSTALL" ] || { echo "FV_3D_PREFIX ne peut pas être le préfixe intermédiaire ($INSTALL)" >&2; exit 1; }
 
 STAGES=("$@"); [ ${#STAGES[@]} -gt 0 ] || STAGES=(deps llvm gn angle epoxy dxmt virgl package verify)
@@ -138,7 +137,7 @@ if want virgl; then
 fi
 
 if want package; then
-    say "Empaquetage relocalisable sans QEMU : $INSTALL -> $PREFIX (local)"
+    say "Empaquetage relocalisable : $INSTALL -> $PREFIX (local)"
     # shellcheck disable=SC2086
     "$ROOT/scripts/package-3d-stack.sh" --source "$INSTALL" ${FV_PACKAGE_ARGS:-} "$PREFIX"
 fi

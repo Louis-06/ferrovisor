@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# Vérifications SANS VM ET SANS QEMU de la pile 3D relocalisable (scripts/package-3d-stack.sh) : fichiers, otool,
+# Vérifications sans VM de la pile 3D relocalisable (scripts/package-3d-stack.sh) : fichiers, otool,
 # absence de qemu, DXMT chargé comme le fait virglrenderer, virglrenderer + Neptune (capset 7, contexte).
 #   Usage : verify-3d-stack.sh <préfixe> [dossier de travail]
 # Variables : FV_3D_INCLUDE  dossier de virglrenderer.h (défaut <préfixe>/include/virgl, puis <préfixe>/include) ; sans lui,
 #                            l'essai [5] (sonde C) est sauté et signalé.
 #             FV_3D_SCRATCH  dossier des exécutables de sonde (défaut : dossier temporaire)
-# Remplace lib/verify-3d-next.sh (qui testait aussi QEMU : étapes 4 et 5 de l'ancien script).
 set -uo pipefail
 PREFIX="$(cd "$1" && pwd -P)"; WORK="${2:-}"; HERE="$(cd "$(dirname "$0")" && pwd)"
 SCRATCH="${FV_3D_SCRATCH:-$(mktemp -d)}"; mkdir -p "$SCRATCH"

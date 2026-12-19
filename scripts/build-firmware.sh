@@ -21,7 +21,7 @@
 # Reproductibilité : tag et commit EDK2 figés ci-dessous (le commit du tag est vérifié), sous-modules
 # aux révisions du tag, chaîne GCC avec aarch64-elf-gcc (Homebrew core), SOURCE_DATE_EPOCH = date du
 # commit, options de construction listées dans le manifeste. Aucun binaire précompilé tiers n'est
-# utilisé (les compilateurs viennent de Homebrew core, comme pour QEMU 3D).
+# utilisé (les compilateurs viennent de Homebrew core).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

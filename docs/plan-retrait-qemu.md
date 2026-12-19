@@ -839,3 +839,55 @@ retirer ensuite les lignes correspondantes de `docs/qemu-exceptions.txt` (le tes
 
 **Essai réel** (environnement de test) : clone `bureau-kali` en `t17h-kali`, démarrage, agent répond (pong, Kali 7.2.15), arrêt par l'agent, suppression ;
 `fvctl start base-sb` refusé proprement (fichiers inchangés, rien de lancé) ; `fvctl list` et `fvctl doctor` conformes. VM de l'utilisateur : `fvctl list` seulement.
+
+## 17j fait (2026-12-19) : suppression finale du moteur QEMU
+
+Le dépôt ne contient plus de moteur QEMU, ni de script qui le construit ou le lance.
+
+### Supprimé
+
+- `fv-backend` : `qemu.rs` (moteur, arguments, 26 tests), `snapshot.rs` (instantanés internes qcow2 et jobs QMP), `auto.rs`
+  (aiguillage), le golden `qemu-args-17b.txt`. `tools.rs` ne garde que `swtpm` et le diagnostic (`Tools`, `doctor`) : plus
+  de `ResolvedTools`, `qemu_for`, firmware EDK2 de Homebrew, `FV_QEMU*`. Dépendance `fv-secureboot` de `fv-backend` retirée.
+- `Backend` reste un trait (doublures de test) ; `NativeBackend` est le seul implémenteur de production, créé directement par
+  `Manager::new` et `fvctl native-smoke`. Le refus de démarrer une VM « à migrer » reste dans `Manager` (`NeedsMigration`).
+- `fv-core` : test de comparaison des arguments QEMU, messages et commentaires « QEMU neuf » reformulés (la restauration à
+  chaud par processus neuf est celle du moteur natif, elle reste). `--to qemu` reste refusé (« QEMU n'existe plus »).
+- Pile 3D : plus de repli sur `~/.ferrovisor/qemu-3d-next`, `Library/Application Support/Ferrovisor/qemu-3d-next`,
+  `Resources/qemu-3d`, ni de `FV_QEMU_3D`. Ordre (backend `host3d.rs` et `fv-vmm/virgl.rs`) : `FV_3D_PREFIX` (et
+  `FV_VMM_3D_PREFIX` côté `fv-vmm`), `Contents/Resources/3d` de l'app, `~/.ferrovisor/3d`.
+- Scripts : `build-qemu-3d.sh`, `build-qemu-3d-d3d.sh`, `lib/qemu-fv-scanout.patch` (GPL, `NOTICE` mis à jour),
+  `lib/verify-3d-next.sh`. `package-3d-stack.sh` n'a plus de source par défaut sur `qemu-3d-next` : `--source`/`FV_3D_SOURCE`, sinon
+  `$FV_3D_WORK/install` (dossier de `build-3d-stack.sh`). Il refuse toujours d'écrire dans un ancien `qemu-3d*`.
+- Docs : `ARCHITECTURE.md`, `NOTICE`, `ROADMAP.md` (la v1 n'a plus QEMU). README et SECURITY.md n'avaient plus de mention depuis 17h.
+- `docs/qemu-exceptions.txt` et son test : plus de catégorie RETIRE-17J. Il reste : protocoles empruntés (QMP, extensions VNC,
+  `fw_cfg`, `ArmVirtQemu`, identifiants PCI/virtio), lecture des anciennes configurations, migration (`convert.rs`, messages
+  d'instantanés convertis), tests et leurs fixtures. Le test vérifie aussi que les fichiers supprimés ne reviennent pas.
+
+### Reste utilisable sans QEMU
+
+`fvctl convert-backend --to native`, `--revert`, `--discard-backup` (fv-image, aucun processus QEMU) et tous les tests de conversion.
+Une VM `backend:"qemu"` est lue, listée « à migrer », et son démarrage est refusé.
+
+### Vérifications
+
+fmt, clippy (hors `fv-display`, plus `fv-agent-linux` en `aarch64-unknown-linux-musl`), `FV_VMM_REQUIRE=1 cargo test`, `swift test`
+(298 tests), `build-app.sh` : verts. Simulation « machine sans QEMU » : `sandbox-exec` interdisant lecture et exécution de
+`/opt/homebrew/Cellar/qemu`, `bin/qemu*`, `opt/qemu`, `share/qemu` ; tests et `fvctl doctor` verts (deux tests sont sans objet sous
+ce bac à sable : `sandbox-exec` imbriqué de `fv-helper-common` et la recherche de processus de `fv-net`, qui passent hors du bac à sable).
+`rg -i "qemu-img|qemu-system|qemu_img|brew install .*qemu"` sur crates, app, guest, scripts, README, SECURITY, ARCHITECTURE : aucun résultat.
+
+### Essais réels (`Ferrovisor-tests`)
+
+- Linux : clone de `bureau-kali`, démarrage, agent (pong), instantané à chaud, modification, restauration (mémoire rechargée,
+  contenu d'avant revenu), arrêt, suppression.
+- Windows : clone de `base-sb` (QEMU) refusé au démarrage (« à migrer ») ; conversion native en 109 s (pas d'instantanés) ;
+  démarrage, agent (Windows 10.0.26300), `fvctl screenshot` (bureau), arrêt ; `--revert` : VM de nouveau « à migrer », démarrage
+  refusé ; suppression.
+- 3D : `fvctl doctor` (VM réglée en `virgl`) trouve la pile dans `~/.ferrovisor/3d`. Pas de démarrage 3D (vérifié en 17c et 17g).
+
+### À supprimer par l'utilisateur (rien n'a été touché)
+
+- `brew uninstall qemu` ;
+- `~/.ferrovisor/qemu-3d`, `~/.ferrovisor/qemu-3d-usb`, `~/.ferrovisor/qemu-3d-next` (la pile vit dans `~/.ferrovisor/3d`) ;
+- les dossiers `conversion-backup/` des VM migrées, après ses essais (`fvctl convert-backend NOM --discard-backup`).

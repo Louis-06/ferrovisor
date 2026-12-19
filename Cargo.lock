@@ -771,7 +771,6 @@ dependencies = [
  "fv-config",
  "fv-image",
  "fv-net",
- "fv-secureboot",
  "libc",
  "roxmltree",
  "serde",

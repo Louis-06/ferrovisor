@@ -8,9 +8,10 @@ centré sur Windows 11 ARM en invité, avec l'objectif d'une expérience intégr
 
 - **Rust partout où c'est possible** : hyperviseur, périphériques, stockage, outils invité.
 - **Swift/SwiftUI uniquement pour l'interface macOS** (fenêtres, Metal, intégration système).
-- **Backends interchangeables** : le trait `Backend` isole l'app du moteur d'exécution.
-  - `QemuBackend` : échafaudage temporaire (QEMU + HVF) pour avancer sur l'UI et les outils invité.
-  - `NativeBackend` (à venir) : notre propre VMM Rust sur Hypervisor.framework (briques rust-vmm).
+- **Un seul moteur** : le trait `Backend` isole l'app du moteur d'exécution (et permet des doublures dans
+  les tests). `NativeBackend` est le seul implémenteur de production : `fv-vmm`, notre propre VMM Rust sur
+  Hypervisor.framework. QEMU a été retiré à l'étape 17j (`docs/plan-retrait-qemu.md`) ; une ancienne VM
+  `backend:"qemu"` reste lisible, listée « à migrer », et se convertit avec `fvctl convert-backend`.
 - **Pont Rust ↔ Swift** via UniFFI.
 
 ## Carte des composants
@@ -18,7 +19,7 @@ centré sur Windows 11 ARM en invité, avec l'objectif d'une expérience intégr
 | Crate / dossier          | Langage | Rôle |
 |--------------------------|---------|------|
 | `crates/fv-config`       | Rust    | Modèle de configuration d'une VM, bundle `.fvm` sur disque |
-| `crates/fv-backend`      | Rust    | Trait `Backend`, implémentation QEMU (+ swtpm, QMP) |
+| `crates/fv-backend`      | Rust    | Trait `Backend`, moteur natif (pilote `fv-vmm`, swtpm, protocole de contrôle QMP, relais d'agent, Samba) |
 | `crates/fv-display`      | Rust    | Client RFB (VNC), framebuffer partagé, table de touches macOS → XT |
 | `crates/fv-core`         | Rust    | Façade haut niveau : créer/lister/démarrer/arrêter des VM, lien `AgentLink` vers l'agent invité |
 | `crates/fv-agent-relay`  | Rust    | Relais hôte du canal de l'agent (un processus par VM, multi-clients) ; logique dans `fv-backend::relay` |
@@ -35,14 +36,16 @@ centré sur Windows 11 ARM en invité, avec l'objectif d'une expérience intégr
 
 ```
 config.json     configuration (fv-config)
-disk.qcow2      disque système (qcow2 en phase 0, format maison plus tard)
+disk.raw        disque système (fichier brut creux) ; une ancienne VM « à migrer » a encore
+                disk.qcow2, lu seulement par `fvctl convert-backend` (fv-image, sans QEMU)
 efi-vars.fd     variables UEFI (copie du gabarit EDK2, 64 Mio)
 tpm/            état du TPM 2.0 émulé (swtpm)
-snapshots/      instantanés (phase 5a) : <id>/{meta.json, efi-vars.fd, tpm/, config.json} ; le disque
-                est dans disk.qcow2 (instantanés internes), `current` = état courant
+snapshots/      instantanés : <id>/{meta.json, efi-vars.fd, tpm/, config.json} ; le disque est cloné
+                (APFS) à côté, `current` = état courant
 run/            sockets et PID à l'exécution (qmp.sock, tpm.sock, vnc.sock, agent.sock,
-                agent-qemu.sock, *.pid dont agent-relay.pid)
-logs/           journaux QEMU / swtpm / relais d'agent
+                agent-engine.sock, *.pid dont engine.pid et agent-relay.pid)
+logs/           journaux fv-vmm (vmm.log) / swtpm / relais d'agent
+conversion-backup/  sauvegarde d'une conversion de moteur (pour `--revert`)
 ```
 
 Hors des bundles, `~/Library/Application Support/Ferrovisor/` (ou `$FV_HOME`) contient aussi
@@ -53,8 +56,8 @@ Hors des bundles, `~/Library/Application Support/Ferrovisor/` (ou `$FV_HOME`) co
 ```
  Windows                                         Mac (hôte)
  ┌──────────────────────────────┐
- │ service FerrovisorAgent      │  port virtio-série       ┌────────────┐ agent-qemu.sock ┌─────────────────┐
- │ (LocalSystem, fv-agent       │◄────────────────────────►│    QEMU    │◄───────────────►│ fv-agent-relay  │
+ │ service FerrovisorAgent      │  port virtio-série       ┌────────────┐ agent-engine.sock ┌─────────────────┐
+ │ (LocalSystem, fv-agent       │◄────────────────────────►│   fv-vmm   │◄───────────────►│ fv-agent-relay  │
  │  --service)                  │  io.github.ferrovisor.   │ (client,   │  reconnect-ms   │ (1 par VM,      │
  │       ▲ tube nommé           │  agent.0                 │ reconnecte)│                 │  détaché)       │
  │       ▼ \\.\pipe\FerrovisorAgent│                          └────────────┘                 └──┬────┬─────────┘
@@ -62,11 +65,11 @@ Hors des bundles, `~/Library/Application Support/Ferrovisor/` (ou `$FV_HOME`) co
  └──────────────────────────────┘                                                         app ◄───┘    └──► fvctl
 ```
 
-- QEMU est **client** du relais (`-chardev socket,id=fvagent,path=<run>/agent-qemu.sock,reconnect-ms=1000`) ;
+- `fv-vmm` est **client** du relais (socket `<run>/agent-engine.sock`, reconnexion automatique) ;
   le relais écoute aussi `run/agent.sock` pour autant de clients hôtes que nécessaire (l'app et
   `fvctl` fonctionnent en même temps). Il diffuse l'invité vers tous, transmet les clients vers
   l'invité, mémorise le dernier `Hello` pour le rejouer aux nouveaux clients. Lancé détaché avec
-  la VM (comme swtpm, `run/agent-relay.pid`), arrêté avec elle, et s'arrête seul si QEMU disparaît.
+  la VM (comme swtpm, `run/agent-relay.pid`), arrêté avec elle, et s'arrête seul si `fv-vmm` disparaît.
 - Côté Windows, le pilote vioserial réserve le port aux administrateurs et à SYSTEM : un service
   LocalSystem le possède ; un assistant non élevé dans la session de l'utilisateur fait tout ce
   qui exige la session (presse-papiers, résolution, échelle, montage SMB visible dans l'Explorateur).
@@ -77,7 +80,7 @@ Hors des bundles, `~/Library/Application Support/Ferrovisor/` (ou `$FV_HOME`) co
 
 ## Roadmap
 
-0. Socle : workspace Rust, backend QEMU, CLI, app SwiftUI, installation de Windows 11 ARM.
+0. Socle : workspace Rust, premier moteur (QEMU, retiré en 17j), CLI, app SwiftUI, installation de Windows 11 ARM.
 1. Hyperviseur Rust natif : boot Linux, puis Windows 11 (UEFI, TPM, NVMe/virtio, réseau).
 2. Outils invité : presse-papiers, résolution dynamique/Retina, dossiers partagés, glisser-déposer.
 3. Snapshots, clones, réseau avancé.

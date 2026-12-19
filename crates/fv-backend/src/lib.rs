@@ -1,7 +1,5 @@
-//! Trait `Backend`, backend natif `fv-vmm` (phase 10, seul moteur de démarrage) et ancien backend
-//! à retirer (17j), choisis par VM (`AutoBackend`).
+//! Trait `Backend` et backend natif `fv-vmm` (phase 10), seul moteur de production.
 
-mod auto;
 mod common;
 pub mod crash;
 mod error;
@@ -10,24 +8,20 @@ pub mod native;
 mod native_snapshot;
 pub mod netcards;
 mod process;
-mod qemu;
 mod qmp;
 pub mod relay;
 pub mod sharing;
-mod snapshot;
 mod tools;
 pub mod tools_media;
 pub mod transfer;
 mod unattend;
 
-pub use auto::AutoBackend;
 pub use common::{build_relay_args, build_swtpm_args, relay_binary, shell_quote};
 pub use error::BackendError;
 pub use native::NativeBackend;
 pub use native_snapshot::disk_snapshot_path as native_disk_snapshot_path;
-pub use qemu::{build_qemu_args, build_qemu_args_with_share, missing_for_qemu, QemuBackend};
 pub use qmp::{qmp_execute, qmp_execute_with, QmpClient};
-pub use tools::{doctor, doctor_with, DoctorCheck, DoctorContext, ResolvedTools, Tools};
+pub use tools::{doctor, doctor_with, DoctorCheck, DoctorContext, Tools};
 pub use unattend::{applies_to as unattend_applies, autounattend_xml, remove_unattend};
 
 use std::path::Path;
@@ -110,7 +104,7 @@ pub struct RunState {
     pub status: String,
 }
 
-/// Moteur d'exécution d'une VM (VMM natif `fv-vmm` ; ancien moteur à retirer en 17j).
+/// Moteur d'exécution d'une VM (VMM natif `fv-vmm` ; doublures dans les tests).
 pub trait Backend: Send + Sync {
     /// Prépare les fichiers du bundle (disque, variables UEFI, dossiers).
     fn prepare(&self, bundle: &VmBundle) -> Result<(), BackendError>;

@@ -38,7 +38,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
   --gpu MODE            ramfb (défaut : framebuffer du firmware, taille fixe) ou virtio (virtio-gpu 2D,
                         taille libre, EDID ; pilote viogpudo de Windows)
                         virgl : virtio-gpu 3D (Venus/Neptune par virglrenderer, pilote viogpu3d)
-  --3d-prefix DIR       pile 3D (défaut : FV_VMM_3D_PREFIX, FV_3D_PREFIX, Resources/3d de l'app, ~/.ferrovisor/3d, repli ~/.ferrovisor/qemu-3d-next)
+  --3d-prefix DIR       pile 3D (défaut : FV_VMM_3D_PREFIX, FV_3D_PREFIX, Resources/3d de l'app, ~/.ferrovisor/3d)
   --hostmem MIB         fenêtre de mémoire partagée du GPU 3D (puissance de 2, défaut 4096)
   --gpu-size LxH        taille annoncée au démarrage avec --gpu virtio (défaut 3840x2400)
   --rng                 générateur aléatoire virtio-rng (/dev/hwrng de Linux)

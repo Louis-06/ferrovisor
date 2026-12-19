@@ -41,7 +41,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use fv_backend::{AutoBackend, Backend, BackendError, RunningVm, VmState};
+use fv_backend::{Backend, BackendError, RunningVm, VmState};
 use fv_config::{ConfigError, HostInfo, VmBundle, VmConfig, BUNDLE_EXTENSION};
 use serde::Serialize;
 use tracing::{info, warn};
@@ -641,7 +641,7 @@ pub struct Manager {
 impl Manager {
     /// Gestionnaire par défaut : dossier `vms_root()` et moteur natif.
     pub fn new() -> Self {
-        Self::with_backend(vms_root(), Box::new(AutoBackend::new()))
+        Self::with_backend(vms_root(), Box::new(fv_backend::NativeBackend::new()))
     }
 
     /// Gestionnaire avec racine et backend explicites.

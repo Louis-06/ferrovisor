@@ -43,9 +43,10 @@ Conception : `docs/conception-linux.md`. Distributions : Ubuntu, Fedora, Debian 
 
 ## Décisions de l'utilisateur (2026-12-17)
 
-- **Version finale sans QEMU** : un seul moteur, notre hyperviseur Rust `fv-vmm`. QEMU ne reste qu'un
-  moteur de transition et de comparaison ; chaque nouvelle fonction vise d'abord le moteur natif, et ce
-  qui n'existe que sous QEMU (3D virgl, TPM, etc.) devra être porté avant la v1.
+- **Version finale sans QEMU : fait (étape 17j, 2026-12-19).** Un seul moteur, notre hyperviseur Rust
+  `fv-vmm`. Le backend QEMU, ses scripts de construction et le correctif GPL ont été supprimés ; la v1
+  n'a plus ni `qemu-system-*` ni `qemu-img`. Une ancienne VM `backend:"qemu"` reste lisible et « à migrer »
+  (`fvctl convert-backend`, sans QEMU). Voir `docs/plan-retrait-qemu.md` (« 17j fait »).
 - **Le maximum en Rust** : la logique, les services et les outils invités en Rust ; Swift limité à
   l'interface macOS.
 

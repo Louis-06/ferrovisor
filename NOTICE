@@ -4,10 +4,14 @@ Copyright 2026 Louis-06
 Distribué sous licence Apache-2.0 (voir LICENSE), à l'exception des correctifs destinés à des logiciels
 tiers, qui suivent la licence du logiciel qu'ils modifient :
 
-- scripts/lib/qemu-fv-scanout.patch : QEMU, GPL-2.0-or-later
 - scripts/lib/virgl-venus-hvf.patch : virglrenderer, MIT
 - scripts/lib/guest-patch-viogpu3d-hostpage.ps1 : extraits du pilote viogpu3d (virtio-win), BSD-3-Clause
 
 Aucun binaire tiers n'est inclus dans ce dépôt. Les scripts et le programme téléchargent ou utilisent, à la
-demande, des logiciels qui gardent leur propre licence (EDK2, QEMU, swtpm, Samba, virtio-win, virglrenderer,
+demande, des logiciels qui gardent leur propre licence (EDK2, swtpm, Samba, virtio-win, virglrenderer,
 ANGLE, MoltenVK, images des distributions Linux). Les dépendances Rust sont listées dans Cargo.lock.
+
+QEMU n'est plus utilisé ni distribué (étape 17j) : le correctif GPL-2.0-or-later qui le concernait a été supprimé.
+Ferrovisor reprend seulement des interfaces de QEMU décrites publiquement et nécessaires à l'interopérabilité
+(protocole de contrôle QMP, extensions du protocole VNC, interface fw_cfg et machine « virt » attendues par le
+firmware EDK2 ArmVirtQemu, identifiants de périphériques virtio) ; aucun fichier de QEMU n'est inclus dans ce dépôt.

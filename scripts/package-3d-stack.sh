@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Étape 17c du retrait de QEMU : extrait d'un préfixe 3D déjà construit (par défaut ~/.ferrovisor/qemu-3d-next, issu de
-# scripts/build-qemu-3d-d3d.sh) la pile que `fv-vmm` charge réellement, SANS QEMU, et la rend relocalisable :
+# Extrait d'un préfixe 3D déjà construit la pile que `fv-vmm` charge réellement et la rend relocalisable :
 #
-#   scripts/package-3d-stack.sh [--source PRÉFIXE] [--with-moltenvk] <préfixe-cible>
+#   scripts/package-3d-stack.sh [--source PRÉFIXE] [--with-moltenvk] [--with-angle] <préfixe-cible>
+#
+# Source : `--source PRÉFIXE` (ou FV_3D_SOURCE), sinon le préfixe intermédiaire de scripts/build-3d-stack.sh
+# (`$FV_3D_WORK/install`, défaut ~/.ferrovisor/build-3d/install). Aucun autre emplacement n'est supposé.
 #
 # Contenu du préfixe cible (observé avec otool/strings, voir docs/plan-retrait-qemu.md « 17c fait ») :
 #   lib/libvirglrenderer.1.dylib   virglrenderer (utmapp macos-next + virgl-venus-hvf.patch) : chargé par dlopen (fv-vmm)
@@ -17,12 +19,12 @@
 # chargés dans fv-vmm, qui porte déjà ceux de l'hyperviseur, ou lancés comme processus fils sans droit particulier).
 #
 # Garanties : idempotent (le préfixe cible est reconstruit à neuf à chaque appel) ; REFUSE d'écrire dans le préfixe
-# source, dans un préfixe qemu-3d*, ou dans un dossier existant qui n'a pas été créé par ce script ; le préfixe cible ne
+# source, dans un ancien préfixe qemu-3d*, ou dans un dossier existant qui n'a pas été créé par ce script ; le préfixe cible ne
 # contient aucun fichier dont le nom contient « qemu » ; `otool -L` ne renvoie que des chemins système (/usr/lib,
 # /System) ou @rpath/@loader_path ; le préfixe source n'est jamais modifié (copie puis modification de la copie).
 set -euo pipefail
 
-SRC="${FV_3D_SOURCE:-$HOME/.ferrovisor/qemu-3d-next}"
+SRC="${FV_3D_SOURCE:-${FV_3D_WORK:-$HOME/.ferrovisor/build-3d}/install}"
 WITH_MVK=0
 WITH_ANGLE=0
 TARGET=""
@@ -55,7 +57,7 @@ MARK=".fv-3d-stack"
     || die "préfixe source incomplet : $SRC (lib/libvirglrenderer.1.dylib ou libexec/virgl_render_server absent). Construisez-le avec scripts/build-3d-stack.sh."
 case "$TARGET/" in "$SRC/"*) die "refus d'écrire dans le préfixe source ($SRC)";; esac
 case "$SRC/" in "$TARGET/"*) die "le préfixe source ($SRC) est dans le préfixe cible";; esac
-case "$TARGET" in */.ferrovisor/qemu-3d|*/.ferrovisor/qemu-3d-*|*/.ferrovisor/qemu-3d/*|*/.ferrovisor/qemu-3d-*/*) die "refus d'écrire dans un préfixe qemu-3d* ($TARGET)";; esac
+case "$TARGET" in */.ferrovisor/qemu-3d|*/.ferrovisor/qemu-3d-*|*/.ferrovisor/qemu-3d/*|*/.ferrovisor/qemu-3d-*/*) die "refus d'écrire dans un ancien préfixe qemu-3d* ($TARGET)";; esac
 case "$TARGET" in "/"|"$HOME"|"$HOME/.ferrovisor") die "cible trop large : $TARGET";; esac
 if [ -e "$TARGET" ]; then
     [ -d "$TARGET" ] || die "$TARGET existe et n'est pas un dossier"
@@ -153,7 +155,7 @@ done
 
 # Manifeste (sans date, pour rester idempotent) : liste des fichiers et empreintes de la source.
 {
-    echo "Pile 3D Ferrovisor (scripts/package-3d-stack.sh) : sans QEMU, relocalisable"
+    echo "Pile 3D Ferrovisor (scripts/package-3d-stack.sh) : relocalisable"
     echo "MoltenVK : $([ $WITH_MVK = 1 ] && echo inclus || echo absent '(Vulkan/Venus indisponible ; Direct3D 11 : sans effet)')"
     echo "ANGLE    : $([ $WITH_ANGLE = 1 ] && echo inclus || echo absent '(inutile sans moteur GL)')"
     (cd "$STAGE" && find lib libexec -type f | sort | while read -r f; do echo "$(shasum -a 256 "$f" | cut -c1-16)  $f"; done)

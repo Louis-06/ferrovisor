@@ -494,7 +494,7 @@ pub(crate) fn restore_cold_with(
     restore_cold_inner(manager, bundle, meta, restore_config, hook, false)
 }
 
-/// Disque que la VM utilise : le qcow2 de QEMU, ou le disque brut du moteur natif.
+/// Disque que la VM utilise : le disque brut du moteur natif, ou le qcow2 d'une VM historique « à migrer ».
 fn active_disk_path(bundle: &VmBundle) -> std::path::PathBuf {
     let native = bundle
         .load()
@@ -963,9 +963,9 @@ impl Manager {
                         "la restauration « disque seul » demande une VM arrêtée".into(),
                     ));
                 }
-                // QEMU ne sait charger la mémoire que dans un processus neuf : le contrôleur
-                // NVMe d'une VM qui a tourné refuse de recevoir un état (assertion fatale,
-                // voir docs/phase-5a.md). Tout est vérifié AVANT d'arrêter la VM.
+                // La mémoire ne se charge que dans un processus neuf : le contrôleur NVMe d'une
+                // VM qui a tourné refuse de recevoir un état (voir docs/phase-5a.md). Tout est
+                // vérifié AVANT d'arrêter la VM.
                 self.check_disk_snapshot(&bundle, &meta)?;
                 self.preflight_memory(&bundle, &meta, opts.restore_config)?;
                 progress(Progress::new(
@@ -1022,7 +1022,7 @@ impl Manager {
             return Err(refuse(why));
         }
         let want_tools = meta.hardware.as_ref().is_some_and(|h| h.tools_media);
-        // Même critère que le démarrage (qemu.rs) : le fichier ISO existe. (`tools_iso_built`
+        // Même critère que le démarrage (native.rs) : le fichier ISO existe. (`tools_iso_built`
         // exige en plus que l'ISO ait été générée par CET exécutable : faux dès que l'app et
         // fvctl diffèrent, alors que la VM démarre très bien avec cette ISO.)
         if want_tools && !self.tools_status().tools_iso.is_file() {
@@ -1035,7 +1035,7 @@ impl Manager {
     }
 
     /// Démarre la VM en pause avec le matériel de l'instantané puis charge la mémoire (processus
-    /// QEMU neuf : seul cas où `snapshot-load` est fiable). Sur échec, la VM est coupée.
+    /// neuf : seul cas où le chargement de la mémoire est fiable). Sur échec, la VM est coupée.
     fn reload_memory(
         &self,
         bundle: &VmBundle,
@@ -1064,7 +1064,7 @@ impl Manager {
     }
 
     /// VM arrêtée. Instantané à froid : disque, UEFI, TPM. Instantané à chaud : par défaut la
-    /// mémoire est rechargée (VM démarrée en pause dans un QEMU neuf) ; **jamais** de retour
+    /// mémoire est rechargée (VM démarrée en pause dans un processus neuf) ; **jamais** de retour
     /// du disque seul sans `resume_memory = false` explicite, et si le rechargement échoue tout
     /// est remis dans l'état d'origine (disque cloné au préalable).
     fn restore_stopped(
@@ -1681,7 +1681,7 @@ mod tests {
             .restore_snapshot("w", &s.id, RestoreOptions::default(), &noop)
             .unwrap();
         assert!(out.resumed_memory && out.warning.is_none());
-        // Jamais de `snapshot-load` dans le QEMU en marche (assertion NVMe fatale) : arrêt,
+        // Jamais de chargement de la mémoire dans le processus en marche (NVMe) : arrêt,
         // démarrage en pause d'un processus neuf, puis chargement.
         let log = fake.log();
         let pos = |s: &str| log.iter().position(|l| l == s).unwrap();
@@ -1742,7 +1742,7 @@ mod tests {
         assert_eq!(state(&b), ["v2", "v2", "v2"]);
         assert_eq!(m.status("w").unwrap(), VmState::Stopped);
         assert!(!b.snapshots_dir().join(BACKUP_DIR).exists());
-        // Même échec VM en marche : la VM est arrêtée (QEMU neuf coupé) et l'état d'origine
+        // Même échec VM en marche : la VM est arrêtée (processus neuf coupé) et l'état d'origine
         // (celui de la VM avant le retour) est remis.
         m.start("w").unwrap();
         fake.set_state(&b, "v3");

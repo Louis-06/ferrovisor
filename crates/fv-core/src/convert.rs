@@ -11,7 +11,7 @@
 //! - le moteur d'une VM ne change qu'à la toute fin (écriture atomique de `config.json`) ;
 //! - la conversion des disques est faite en Rust par `fv-image` (plus d'outil externe) : lecture
 //!   seule du qcow2, écriture dans un fichier partiel, relecture de vérification, annulable ;
-//! - **sens unique** : QEMU sera retiré, `--to qemu` est refusé ; `--revert` annule une conversion
+//! - **sens unique** : QEMU n'existe plus dans Ferrovisor, `--to qemu` est refusé ; `--revert` annule une conversion
 //!   récente tant que `conversion-backup/` existe ;
 //! - **instantanés internes qcow2** (étape 17f réduite, décision D2) : jamais perdus en silence.
 //!   Sans option, la conversion refuse. `--drop-snapshots` les abandonne (le qcow2 d'origine reste
@@ -40,7 +40,7 @@ use crate::{CoreError, Manager};
 
 /// Message du refus de `--to qemu`.
 const QEMU_REFUSAL: &str =
-    "le retour vers QEMU n'est pas proposé : QEMU sera retiré de Ferrovisor \
+    "le retour vers QEMU n'est pas proposé : QEMU n'existe plus dans Ferrovisor \
      et la conversion ne va que dans un sens (vers le moteur natif). Pour annuler une conversion \
      récente, utilisez --revert tant que la sauvegarde conversion-backup/ existe";
 
@@ -1318,7 +1318,7 @@ mod tests {
             .convert_plan("ret", Qemu, &ConvertOptions::default())
             .unwrap();
         assert!(!plan.possible());
-        assert!(plan.blockers[0].contains("QEMU sera retiré"), "{plan:?}");
+        assert!(plan.blockers[0].contains("QEMU n'existe plus"), "{plan:?}");
         assert!(plan.blockers[0].contains("--revert"), "{plan:?}");
         let e = m.convert_backend("ret", Qemu, ConvertOptions::default(), &noop);
         assert!(e.unwrap_err().to_string().contains("--revert"));
@@ -1329,7 +1329,7 @@ mod tests {
         let e = m
             .convert_backend("ret", Qemu, ConvertOptions::default(), &noop)
             .unwrap_err();
-        assert!(e.to_string().contains("QEMU sera retiré"), "{e}");
+        assert!(e.to_string().contains("QEMU n'existe plus"), "{e}");
         assert_eq!(b.load().unwrap().backend, Native);
     }
 
@@ -1839,15 +1839,13 @@ mod tests {
     }
 
     #[test]
-    fn les_deux_moteurs_exposent_le_disque_en_nvme() {
-        // Garde-fou du point le plus dangereux de la conversion : un changement de contrôleur de
-        // démarrage donnerait INACCESSIBLE_BOOT_DEVICE.
+    fn le_moteur_natif_expose_le_disque_en_nvme() {
+        // Garde-fou du point le plus dangereux de la conversion : le disque converti doit rester sur
+        // un contrôleur NVMe, comme sous l'ancien moteur ; un changement de contrôleur de démarrage
+        // donnerait INACCESSIBLE_BOOT_DEVICE.
         let d = tempfile::tempdir().unwrap();
         let b = VmBundle::at(d.path().join("x.fvm"));
         let cfg = VmConfig::new("x");
-        let q = fv_backend::build_qemu_args(&cfg, &b, Path::new("/c"), None).join(" ");
-        assert!(q.contains("nvme,drive=disk0"), "{q}");
-        assert!(!q.contains("virtio-blk"), "{q}");
         fs::create_dir_all(b.root()).unwrap();
         fs::write(b.raw_disk_path(), b"x").unwrap();
         let n =

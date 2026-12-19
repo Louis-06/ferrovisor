@@ -5785,10 +5785,10 @@ fn run_native_smoke(
     keep: bool,
     json_out: bool,
 ) -> Result<ExitCode, CoreError> {
-    use fv_backend::{native, AutoBackend};
+    use fv_backend::{native, NativeBackend};
     // Dossier court : le chemin de la socket Unix est limité à 103 octets.
     let root = PathBuf::from(format!("/tmp/fv-native-{}", std::process::id()));
-    let manager = Manager::with_backend(root.clone(), Box::new(AutoBackend::new()));
+    let manager = Manager::with_backend(root.clone(), Box::new(NativeBackend::new()));
     let name = "native-smoke";
     manager.create(CreateRequest {
         name: name.into(),

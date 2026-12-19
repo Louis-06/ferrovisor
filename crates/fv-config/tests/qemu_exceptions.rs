@@ -1,6 +1,6 @@
-//! Étape 17i du retrait de QEMU : le mot « qemu » ne reste, dans `crates/`, `app/` et `guest/`, que là
-//! où `docs/qemu-exceptions.txt` l'autorise (code de l'ancien moteur jusqu'à la 17j, protocoles et
-//! matériel empruntés, lecture des anciennes données, outil de migration). Toute autre occurrence,
+//! Étapes 17i et 17j du retrait de QEMU : le mot « qemu » ne reste, dans `crates/`, `app/` et `guest/`, que
+//! là où `docs/qemu-exceptions.txt` l'autorise (protocoles et matériel empruntés, lecture des anciennes
+//! données, outil de migration, tests). Toute autre occurrence,
 //! comme toute exception devenue inutile, fait échouer le test.
 
 use std::collections::BTreeMap;
@@ -197,19 +197,20 @@ fn le_fichier_d_exceptions_est_bien_forme() {
     // Chaque raison porte une catégorie connue.
     for (path, r) in &rules {
         assert!(
-            ["RETIRE-17J", "PROTOCOLE", "HERITAGE", "MIGRATION", "TEST"]
+            ["PROTOCOLE", "HERITAGE", "MIGRATION", "TEST"]
                 .iter()
                 .any(|c| r.reason.contains(c)),
             "{path} : raison sans catégorie : {}",
             r.reason
         );
     }
-    // L'ancien moteur est bien marqué comme retiré en 17j.
+    // Le moteur QEMU est supprimé (17j) : ses fichiers ne doivent plus exister ni être listés.
     for f in [
         "crates/fv-backend/src/qemu.rs",
         "crates/fv-backend/src/auto.rs",
         "crates/fv-backend/src/snapshot.rs",
     ] {
-        assert!(rules[f].reason.contains("RETIRE-17J"), "{f}");
+        assert!(!rules.contains_key(f), "{f} listé alors qu'il est supprimé");
+        assert!(!root().join(f).exists(), "{f} existe encore");
     }
 }

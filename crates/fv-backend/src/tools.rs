@@ -1,10 +1,7 @@
-//! Résolution des outils externes.
+//! Résolution des outils externes de la machine hôte.
 //!
-//! Deux familles (étape 17a du retrait de QEMU) :
-//! - **outils hôte communs**, utilisés par le moteur natif : `swtpm`, firmware Ferrovisor, pile 3D
-//!   (préfixe, voir [`crate::host3d`]), Samba (`sharing.rs`) ;
-//! - **outils QEMU**, réservés aux VM QEMU existantes : `qemu-system-aarch64`, `qemu-img`,
-//!   firmware EDK2 de Homebrew et QEMU 3D. Ils disparaîtront en 17j.
+//! Outils utilisés par le moteur natif : `swtpm` (TPM de Windows 11), firmware Ferrovisor, pile 3D
+//! (préfixe, voir [`crate::host3d`]), Samba (`sharing.rs`).
 //!
 //! Ordre : variable d'environnement, puis `$PATH`, puis `/opt/homebrew`.
 
@@ -13,92 +10,13 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::BackendError;
-
 const HOMEBREW_PREFIX: &str = "/opt/homebrew";
-const FIRMWARE_CODE: &str = "edk2-aarch64-code.fd";
-const FIRMWARE_VARS: &str = "edk2-arm-vars.fd";
 
 /// Résultat brut de la découverte (chaque outil peut être absent).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Tools {
-    // --- Outils hôte communs ---
     pub swtpm: Option<PathBuf>,
-    /// Firmware Ferrovisor (Secure Boot, phase 8) : `scripts/build-firmware.sh`. Facultatif.
-    pub ferrovisor_firmware: Option<fv_secureboot::FerrovisorFirmware>,
-    // --- Outils QEMU (VM QEMU existantes seulement) ---
-    pub qemu: Option<PathBuf>,
-    pub qemu_img: Option<PathBuf>,
-    /// Firmware EDK2 de Homebrew (VM QEMU sans firmware Ferrovisor).
-    pub firmware_code: Option<PathBuf>,
-    pub firmware_vars: Option<PathBuf>,
-    /// QEMU 3D (phase 7a : virglrenderer + ANGLE, Venus), facultatif : `scripts/build-qemu-3d.sh`.
-    pub qemu_3d: Option<PathBuf>,
 }
-
-/// Outils tous présents.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResolvedTools {
-    pub qemu: PathBuf,
-    pub qemu_img: PathBuf,
-    pub swtpm: PathBuf,
-    pub firmware_code: PathBuf,
-    pub firmware_vars: PathBuf,
-    /// QEMU 3D s'il est installé (jamais exigé).
-    pub qemu_3d: Option<PathBuf>,
-    /// Firmware Ferrovisor s'il est construit (jamais exigé).
-    pub ferrovisor_firmware: Option<fv_secureboot::FerrovisorFirmware>,
-}
-
-impl ResolvedTools {
-    /// Firmware (code, modèle de variables) d'une VM : celui de Ferrovisor si la VM le demande
-    /// (erreur claire s'il n'est pas construit), celui de Homebrew sinon.
-    pub fn firmware_for(
-        &self,
-        cfg: &fv_config::FirmwareConfig,
-    ) -> Result<(&Path, &Path), BackendError> {
-        if cfg.ferrovisor || cfg.secure_boot {
-            let f = self.ferrovisor_firmware.as_ref().ok_or_else(|| {
-                BackendError::MissingTools(
-                    "firmware Ferrovisor introuvable : cette VM l'utilise (Secure Boot). \
-                     Construisez-le avec scripts/build-firmware.sh (installé dans \
-                     ~/.ferrovisor/firmware) ou indiquez son dossier avec FV_FIRMWARE_DIR ; \
-                     sinon : fvctl firmware <vm> secure-boot off."
-                        .into(),
-                )
-            })?;
-            Ok((&f.code, &f.vars))
-        } else {
-            Ok((&self.firmware_code, &self.firmware_vars))
-        }
-    }
-
-    /// QEMU à lancer pour la carte graphique choisie : le QEMU 3D pour `virgl` (erreur claire
-    /// s'il n'est pas installé), le QEMU habituel sinon.
-    pub fn qemu_for(&self, gpu: fv_config::GpuMode) -> Result<&Path, BackendError> {
-        match gpu {
-            fv_config::GpuMode::Virtio => Ok(&self.qemu),
-            fv_config::GpuMode::Virgl => self.qemu_3d.as_deref().ok_or_else(|| {
-                BackendError::MissingTools(
-                    "QEMU 3D introuvable : il est nécessaire à l'accélération 3D (expérimental). \
-                     Construisez-le avec scripts/build-qemu-3d.sh (installé dans \
-                     ~/.ferrovisor/qemu-3d-next) ou indiquez son lanceur avec \
-                     FV_QEMU_3D=<chemin de qemu-system-aarch64-d3d> ; sinon repassez la VM en 2D."
-                        .into(),
-                )
-            }),
-        }
-    }
-}
-
-/// Emplacements habituels du QEMU 3D unique (Venus + Neptune/DXMT), relatifs au dossier personnel.
-/// Le lanceur `-d3d` pose les variables de DXMT et de MoltenVK avant d'exécuter QEMU.
-const QEMU_3D_HOME_PATHS: [&str; 2] = [
-    ".ferrovisor/qemu-3d-next/bin/qemu-system-aarch64-d3d",
-    "Library/Application Support/Ferrovisor/qemu-3d-next/bin/qemu-system-aarch64-d3d",
-];
-/// Emplacement dans l'app (`Contents/Resources`), relatif au dossier de l'exécutable.
-const QEMU_3D_BUNDLE_PATH: &str = "../Resources/qemu-3d/bin/qemu-system-aarch64-d3d";
 
 impl Tools {
     /// Découvre les outils à partir de l'environnement du processus.
@@ -112,88 +30,8 @@ impl Tools {
             .map(|p| std::env::split_paths(&p).collect())
             .unwrap_or_default();
         let non_empty = |k: &str| env(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-
-        let qemu = non_empty("FV_QEMU").or_else(|| find_binary("qemu-system-aarch64", &path_dirs));
-        let qemu_img = non_empty("FV_QEMU_IMG")
-            .or_else(|| {
-                // À côté de qemu si FV_QEMU est fourni.
-                non_empty("FV_QEMU")
-                    .and_then(|q| q.parent().map(|d| d.join("qemu-img")))
-                    .filter(|p| p.is_file())
-            })
-            .or_else(|| find_binary("qemu-img", &path_dirs));
-        let swtpm = non_empty("FV_SWTPM").or_else(|| find_binary("swtpm", &path_dirs));
-        let qemu_3d = non_empty("FV_QEMU_3D")
-            .or_else(|| {
-                let home = non_empty("HOME")?;
-                QEMU_3D_HOME_PATHS
-                    .iter()
-                    .map(|rel| home.join(rel))
-                    .find(|p| is_executable(p))
-            })
-            .or_else(|| {
-                let exe = non_empty("FV_EXE_DIR").or_else(|| {
-                    std::env::current_exe()
-                        .ok()
-                        .and_then(|p| p.parent().map(Path::to_path_buf))
-                })?;
-                Some(exe.join(QEMU_3D_BUNDLE_PATH)).filter(|p| is_executable(p))
-            });
-
-        let mut fw_dirs: Vec<PathBuf> = Vec::new();
-        if let Some(d) = non_empty("FV_FIRMWARE_DIR") {
-            fw_dirs.push(d);
-        }
-        if let Some(prefix) = qemu
-            .as_deref()
-            .and_then(|q| q.parent())
-            .and_then(|b| b.parent())
-        {
-            fw_dirs.push(prefix.join("share/qemu"));
-        }
-        fw_dirs.push(Path::new(HOMEBREW_PREFIX).join("share/qemu"));
-        fw_dirs.push(PathBuf::from("/usr/local/share/qemu"));
-
-        let find_fw = |name: &str| fw_dirs.iter().map(|d| d.join(name)).find(|p| p.is_file());
         Self {
-            qemu,
-            qemu_img,
-            swtpm,
-            firmware_code: find_fw(FIRMWARE_CODE),
-            firmware_vars: find_fw(FIRMWARE_VARS),
-            qemu_3d,
-            ferrovisor_firmware: fv_secureboot::FerrovisorFirmware::discover(),
-        }
-    }
-
-    /// Exige que tous les outils soient présents.
-    pub fn resolve(self) -> Result<ResolvedTools, BackendError> {
-        let mut missing = Vec::new();
-        let mut need = |v: Option<PathBuf>, label: &str| {
-            if v.is_none() {
-                missing.push(label.to_string());
-            }
-            v
-        };
-        let qemu = need(self.qemu, "qemu-system-aarch64");
-        let qemu_img = need(self.qemu_img, "qemu-img");
-        let swtpm = need(self.swtpm, "swtpm");
-        let firmware_code = need(self.firmware_code, FIRMWARE_CODE);
-        let firmware_vars = need(self.firmware_vars, FIRMWARE_VARS);
-        let qemu_3d = self.qemu_3d;
-        match (qemu, qemu_img, swtpm, firmware_code, firmware_vars) {
-            (Some(qemu), Some(qemu_img), Some(swtpm), Some(firmware_code), Some(firmware_vars)) => {
-                Ok(ResolvedTools {
-                    qemu,
-                    qemu_img,
-                    swtpm,
-                    firmware_code,
-                    firmware_vars,
-                    qemu_3d,
-                    ferrovisor_firmware: self.ferrovisor_firmware,
-                })
-            }
-            _ => Err(BackendError::MissingTools(missing.join(", "))),
+            swtpm: non_empty("FV_SWTPM").or_else(|| find_binary("swtpm", &path_dirs)),
         }
     }
 }
@@ -331,45 +169,17 @@ mod tests {
     }
 
     #[test]
-    fn surcharge_par_variables() {
+    fn surcharge_par_variable() {
         let d = tempfile::tempdir().unwrap();
-        let bin = d.path().join("bin");
-        for n in ["qemu-system-aarch64", "qemu-img", "swtpm"] {
-            touch_exec(&bin.join(n));
-        }
-        let fw = d.path().join("fw");
-        fs::create_dir_all(&fw).unwrap();
-        fs::write(fw.join(FIRMWARE_CODE), "x").unwrap();
-        fs::write(fw.join(FIRMWARE_VARS), "x").unwrap();
-
-        let env = |k: &str| -> Option<OsString> {
-            match k {
-                "FV_QEMU" => Some(bin.join("qemu-system-aarch64").into()),
-                "FV_SWTPM" => Some(bin.join("swtpm").into()),
-                "FV_FIRMWARE_DIR" => Some(fw.clone().into()),
-                "PATH" => Some("".into()),
-                _ => None,
-            }
+        let swtpm = d.path().join("bin/swtpm");
+        touch_exec(&swtpm);
+        let sw: OsString = swtpm.clone().into();
+        let env = |k: &str| match k {
+            "FV_SWTPM" => Some(sw.clone()),
+            "PATH" => Some("".into()),
+            _ => None,
         };
-        let t = Tools::discover_with(&env);
-        assert_eq!(t.qemu, Some(bin.join("qemu-system-aarch64")));
-        assert_eq!(t.qemu_img, Some(bin.join("qemu-img")));
-        assert_eq!(t.swtpm, Some(bin.join("swtpm")));
-        assert_eq!(t.firmware_code, Some(fw.join(FIRMWARE_CODE)));
-        assert!(t.resolve().is_ok());
-    }
-
-    #[test]
-    fn qemu_3d_dans_le_dossier_personnel() {
-        let d = tempfile::tempdir().unwrap();
-        let q = d.path().join(QEMU_3D_HOME_PATHS[0]);
-        touch_exec(&q);
-        let home: OsString = d.path().into();
-        let env = |k: &str| (k == "HOME").then(|| home.clone());
-        assert_eq!(Tools::discover_with(&env).qemu_3d, Some(q));
-        let none: OsString = d.path().join("vide").into();
-        let env = |k: &str| (k == "HOME" || k == "FV_EXE_DIR").then(|| none.clone());
-        assert_eq!(Tools::discover_with(&env).qemu_3d, None);
+        assert_eq!(Tools::discover_with(&env).swtpm, Some(swtpm));
     }
 
     #[test]
@@ -402,8 +212,6 @@ mod tests {
         assert!(doctor_for(&h, &DoctorContext::default())
             .iter()
             .all(|c| c.ok));
-        let err = Tools::default().resolve().unwrap_err().to_string();
-        assert!(err.contains("swtpm"));
     }
 
     #[test]

@@ -1,34 +1,23 @@
-//! Pile 3D de l'hôte (virglrenderer, serveur de rendu, DXMT) : un **préfixe**, indépendant de l'ancien moteur.
+//! Pile 3D de l'hôte (virglrenderer, serveur de rendu, DXMT) : un **préfixe** autonome.
 //!
 //! Le moteur natif charge `<préfixe>/lib/libvirglrenderer.1.dylib` et lance
-//! `<préfixe>/libexec/virgl_render_server`. Il ne cherche plus le lanceur de l'ancien moteur
-//! (étape 17a du retrait).
+//! `<préfixe>/libexec/virgl_render_server`.
 //!
 //! Ordre de recherche :
 //! 1. `FV_3D_PREFIX` (pris tel quel, même s'il n'existe pas : l'erreur dira ce qui manque) ;
-//! 2. `FV_QEMU_3D` (repli de compatibilité : le préfixe est deux niveaux au-dessus du lanceur) ;
-//! 3. dans l'app : `Contents/Resources/3d`, puis l'ancien nom `Contents/Resources/qemu-3d` ;
-//! 4. `~/.ferrovisor/3d` ;
-//! 5. repli, tant que la pile n'a pas été empaquetée (`scripts/package-3d-stack.sh`) :
-//!    `~/.ferrovisor/qemu-3d-next`, puis `~/Library/Application Support/Ferrovisor/qemu-3d-next`.
+//! 2. dans l'app : `Contents/Resources/3d` (pile livrée avec la version de l'app) ;
+//! 3. `~/.ferrovisor/3d`.
 //!
-//! Pour les points 3 à 5, le dossier doit exister. Ordre décidé en 17a (variable, `~/.ferrovisor/3d`, app, repli),
-//! modifié en 17c : une pile livrée dans l'app (`FV_APP_3D` de `build-app.sh`) passe avant celle du dossier
-//! personnel, car c'est celle qui correspond à la version de l'app ; la variable d'environnement reste prioritaire
-//! (essais, développement). Le même ordre est suivi par `fv-vmm` (`virgl::candidate_prefixes`).
+//! Pour les points 2 et 3, le dossier doit exister. Le même ordre est suivi par `fv-vmm`
+//! (`virgl::candidate_prefixes`).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 /// Préfixe par défaut de la pile 3D, relatif au dossier personnel.
 pub const PREFIX_3D_HOME: &str = ".ferrovisor/3d";
-/// Préfixes de repli (anciens emplacements de la pile, nom hérité : ils contiennent encore l'ancien moteur).
-const PREFIX_3D_FALLBACKS: [&str; 2] = [
-    ".ferrovisor/qemu-3d-next",
-    "Library/Application Support/Ferrovisor/qemu-3d-next",
-];
-/// Dossiers dans l'app (`Contents/Resources`), relatifs au dossier de l'exécutable.
-const PREFIX_3D_BUNDLE: [&str; 2] = ["../Resources/3d", "../Resources/qemu-3d"];
+/// Dossier dans l'app (`Contents/Resources`), relatif au dossier de l'exécutable.
+const PREFIX_3D_BUNDLE: &str = "../Resources/3d";
 
 /// Texte d'aide commun : où trouver ou construire la pile 3D aujourd'hui.
 pub const HINT_3D_STACK: &str =
@@ -47,14 +36,6 @@ pub fn prefix_3d_with(env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf>
     if let Some(p) = non_empty("FV_3D_PREFIX") {
         return Some(p);
     }
-    if let Some(prefix) = non_empty("FV_QEMU_3D")
-        .as_deref()
-        .and_then(Path::parent)
-        .and_then(Path::parent)
-        .map(Path::to_path_buf)
-    {
-        return Some(prefix);
-    }
     let home = non_empty("HOME");
     let exe_dir = non_empty("FV_EXE_DIR").or_else(|| {
         std::env::current_exe()
@@ -63,13 +44,10 @@ pub fn prefix_3d_with(env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf>
     });
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(e) = &exe_dir {
-        candidates.extend(PREFIX_3D_BUNDLE.iter().map(|r| e.join(r)));
+        candidates.push(e.join(PREFIX_3D_BUNDLE));
     }
     if let Some(h) = &home {
         candidates.push(h.join(PREFIX_3D_HOME));
-    }
-    if let Some(h) = &home {
-        candidates.extend(PREFIX_3D_FALLBACKS.iter().map(|r| h.join(r)));
     }
     candidates.into_iter().find(|p| p.is_dir())
 }
@@ -102,8 +80,6 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join(PREFIX_3D_HOME);
         fs::create_dir_all(&p).unwrap();
-        // le repli existe aussi : le défaut gagne
-        fs::create_dir_all(d.path().join(PREFIX_3D_FALLBACKS[0])).unwrap();
         let vars = [
             ("HOME", d.path().into()),
             ("FV_EXE_DIR", d.path().join("x").into()),
@@ -112,45 +88,19 @@ mod tests {
     }
 
     #[test]
-    fn repli_sur_qemu_3d_next() {
+    fn les_anciens_emplacements_ne_sont_plus_cherches() {
         let d = tempfile::tempdir().unwrap();
-        let p = d.path().join(PREFIX_3D_FALLBACKS[0]);
-        fs::create_dir_all(&p).unwrap();
+        for old in [
+            ".ferrovisor/qemu-3d-next",
+            "Library/Application Support/Ferrovisor/qemu-3d-next",
+        ] {
+            fs::create_dir_all(d.path().join(old)).unwrap();
+        }
         let vars = [
             ("HOME", d.path().into()),
             ("FV_EXE_DIR", d.path().join("x").into()),
         ];
-        assert_eq!(prefix_3d_with(&env_of(&vars)), Some(p));
-    }
-
-    #[test]
-    fn repli_application_support() {
-        let d = tempfile::tempdir().unwrap();
-        let p = d.path().join(PREFIX_3D_FALLBACKS[1]);
-        fs::create_dir_all(&p).unwrap();
-        let vars = [
-            ("HOME", d.path().into()),
-            ("FV_EXE_DIR", d.path().join("x").into()),
-        ];
-        assert_eq!(prefix_3d_with(&env_of(&vars)), Some(p));
-    }
-
-    #[test]
-    fn compatibilite_fv_qemu_3d() {
-        let vars = [
-            ("HOME", "/vide".into()),
-            ("FV_QEMU_3D", "/opt/pile/bin/lanceur-d3d".into()),
-        ];
-        assert_eq!(
-            prefix_3d_with(&env_of(&vars)),
-            Some(PathBuf::from("/opt/pile"))
-        );
-        // FV_3D_PREFIX l'emporte
-        let vars = [
-            ("FV_3D_PREFIX", "/a".into()),
-            ("FV_QEMU_3D", "/opt/pile/bin/q".into()),
-        ];
-        assert_eq!(prefix_3d_with(&env_of(&vars)), Some(PathBuf::from("/a")));
+        assert_eq!(prefix_3d_with(&env_of(&vars)), None);
     }
 
     #[test]
@@ -203,7 +153,6 @@ mod tests {
             ("HOME", d.path().join("vide").into()),
             ("FV_EXE_DIR", d.path().join("x").into()),
             ("FV_3D_PREFIX", "".into()),
-            ("FV_QEMU_3D", "".into()),
         ];
         assert_eq!(prefix_3d_with(&env_of(&vars)), None);
     }
