@@ -121,13 +121,18 @@ impl FvManager {
         }
     }
 
-    /// Ce que ferait la conversion de la VM vers un autre moteur (rien n'est modifié).
+    /// Ce que ferait la conversion de la VM vers le moteur natif (rien n'est modifié). Si le disque
+    /// a des instantanés internes, la conversion est refusée avec l'explication (les options
+    /// `--drop-snapshots` et `--keep-snapshot` sont dans `fvctl`).
     pub fn plan_convert_engine(
         &self,
         name: String,
         to_native: bool,
     ) -> Result<ConvertPlanInfo, FvError> {
-        Ok(self.manager.convert_plan(&name, kind(to_native))?.into())
+        Ok(self
+            .manager
+            .convert_plan(&name, kind(to_native), &ConvertOptions::default())?
+            .into())
     }
 
     /// Convertit la VM arrêtée (long : relit et réécrit le disque ; hors du thread principal).
@@ -143,7 +148,10 @@ impl FvManager {
             .convert_backend(
                 &name,
                 kind(to_native),
-                ConvertOptions { verify },
+                ConvertOptions {
+                    verify,
+                    ..ConvertOptions::default()
+                },
                 &bridge(listener),
             )?
             .into())

@@ -62,8 +62,7 @@ import Testing
     }
 
     @Test func conversion() {
-        #expect(EngineSummary.convertButtonTitle(native: true) == "Convertir vers QEMU…")
-        #expect(EngineSummary.convertButtonTitle(native: false) == "Convertir vers le moteur natif…")
+        #expect(EngineSummary.convertButtonTitle() == "Convertir vers le moteur natif…")
         let plan = ConvertPlanInfo(
             toNative: true, possible: true, blockers: [], warnings: ["w"], unchanged: ["NVMe"],
             changed: ["TPM"], sourceBytes: 40 * 1_073_741_824, freeBytes: 1)
@@ -75,6 +74,10 @@ import Testing
             toNative: true, possible: false, blockers: ["disque"], warnings: [], unchanged: [], changed: [],
             sourceBytes: 0, freeBytes: 0)
         #expect(EngineSummary.convertRefusal(refused) == "Conversion impossible :\n• disque")
+        let snaps = ConvertPlanInfo(
+            toNative: true, possible: false, blockers: ["2 instantanés : --drop-snapshots ou --keep-snapshot"],
+            warnings: [], unchanged: [], changed: [], sourceBytes: 0, freeBytes: 0)
+        #expect(EngineSummary.convertRefusal(snaps).contains("fvctl convert-backend"))
         let b = ConversionBackupInfo(fromNative: false, complete: true, oldDiskBytes: 2 * 1_073_741_824)
         #expect(EngineSummary.backupLine(b).contains("QEMU") && EngineSummary.backupLine(b).contains("2.0 Gio"))
         #expect(

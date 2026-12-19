@@ -29,34 +29,64 @@ Une VM existante ne change jamais de moteur toute seule.
 
 Natif : `disk.raw` (sparse, créé à la création), NVMe. QEMU : `disk.qcow2`, NVMe aussi (sinon INACCESSIBLE_BOOT_DEVICE). Un test vérifie le NVMe des deux côtés (`build_qemu_args` / `build_vmm_args`).
 
-## 2. Conversion : `fvctl convert-backend <vm> --to native|qemu`
+## 2. Conversion : `fvctl convert-backend <vm> --to native` (refaite en 17e)
 
-Options : `--dry-run`, `--yes`, `--verify` (`qemu-img compare`), `--revert`, `--discard-backup`.
+> Mise à jour 17e : la conversion se fait **en Rust** (`fv-image`), sans `qemu-img`, et **dans un seul sens** (QEMU vers
+> natif). `--to qemu` est refusé (QEMU sera retiré) ; `--revert` annule une conversion récente. Détails dans
+> `docs/plan-retrait-qemu.md`, section « 17e fait ». L'historique de la phase 11 (conversion dans les deux sens par
+> `qemu-img`) reste dans l'essai du §3.
+
+Options : `--dry-run`, `--yes`, `--revert`, `--discard-backup`, `--no-verify` (la comparaison complète est la règle),
+`--drop-snapshots`, `--keep-snapshot ID_OU_NOM` (répétable), `--gpu virtio`.
 
 ### Choix techniques
 
-- Conversion du disque par `qemu-img` Homebrew (exécuté seulement, jamais modifié, formats `-f` explicites). Raison : fidélité qcow2 (compression, clusters zéro, L2 étendu), nécessaire dans le sens inverse, QEMU déjà requis. Un lecteur/écrivain Rust ajouterait un risque de perte de données.
+- Conversion du disque par `fv-image::qcow2` (`info`, `convert_to_raw_with` avec progression et annulation, `verify_raw`) :
+  lecture seule du qcow2, écriture dans un fichier partiel, relecture de comparaison (≈ 45 s pour 64 Gio dont 40 alloués, vérification
+  comprise, sur le M5). Ctrl-C annule sans rien modifier.
 - Clones APFS (`clonefile`) pour la sauvegarde de config, variables UEFI et TPM ; l'ancien disque est déplacé par rename (aucune copie).
+- Le firmware passe à celui de Ferrovisor (`firmware.ferrovisor = true`).
 
 ### Ordre atomique
 
-1. Écriture de `<disque>.partial`, vérification de taille (+ `compare` si `--verify`), fsync.
-2. Dossier `conversion-backup/` : `config.json`, `efi-vars.fd`, `tpm/`, `meta.json` (état converting puis complete).
+1. Écriture de `disk.raw.partial` (et, pour chaque instantané gardé, de `snapshots/<étiquette>.disk.raw`), vérification par
+   relecture, fsync.
+2. Dossier `conversion-backup/` : `config.json`, `efi-vars.fd`, `tpm/`, `snapshots/` (fiches d'instantanés d'avant),
+   `snapshots-current`, `meta.json` (état converting puis complete).
 3. Rename du `.partial` vers le disque final.
-4. Sauvegarde atomique de `config.json` (bascule du moteur ; vers QEMU, `firmware.ferrovisor = true` pour garder le même firmware que le natif).
-5. Déplacement de l'ancien disque dans la sauvegarde.
+4. Fiches d'instantanés : les gardées deviennent des instantanés à froid natifs, les autres sont déplacées dans la sauvegarde.
+5. Sauvegarde atomique de `config.json` (bascule du moteur).
+6. Déplacement de l'ancien disque dans la sauvegarde.
 
 En cas d'erreur à n'importe quelle étape : retour arrière complet (`revert_inner`), aucune perte.
 
-- `--revert` : remet disque, config, variables UEFI et TPM d'origine, supprime le disque converti. Tout ce qui a été fait dans Windows depuis la conversion est perdu (confirmation `--yes` ou interactive).
-- `--discard-backup` : valide la conversion, supprime l'ancien disque.
+- `--revert` : remet disque, config, variables UEFI, TPM et instantanés d'origine, supprime le disque converti et les disques
+  d'instantanés natifs créés. Tout ce qui a été fait dans Windows depuis la conversion est perdu.
+- `--discard-backup` : valide la conversion, supprime l'ancien disque **et avec lui les instantanés abandonnés**.
 - Une sauvegarde existante bloque une nouvelle conversion.
+
+### Instantanés internes qcow2 (décision D2)
+
+Un disque brut n'a pas d'instantanés internes. Sans option, la conversion **refuse** et explique les choix :
+
+- `--drop-snapshots` : abandon contrôlé de tous, avec avertissement qui les liste ; le qcow2 d'origine reste dans la sauvegarde.
+- `--keep-snapshot X` : le disque de X devient un instantané à froid natif (`snapshots/<étiquette>.disk.raw`, UEFI, TPM et
+  configuration de l'instantané réutilisés, `meta.json` avec `converted_from`) ; l'état mémoire d'un instantané à chaud est perdu.
+  Les instantanés non gardés exigent **en plus** `--drop-snapshots` (choix le plus sûr : on n'abandonne jamais par omission).
+  Chaque instantané gardé occupe un disque complet (pas de partage de place dans cette version).
 
 ### Blocages
 
-VM en cours d'exécution ; même moteur ; sauvegarde déjà présente ; snapshots Ferrovisor présents ; snapshots internes qcow2 (bloqués : à supprimer ou restaurer avant) ; disque source absent ; disque cible existant (jamais écrasé) ; `qemu-img` absent ; invité Linux ou règles USB (vers natif) ; prérequis manquants (fv-vmm, firmware, swtpm, relais, pile 3D) ; espace disque insuffisant.
+VM en cours d'exécution ; moteur cible autre que natif ; déjà natif ; sauvegarde déjà présente ; instantanés internes sans choix ;
+disque source absent, illisible ou non pris en charge (fichier de base, chiffrement, zstd, L2 étendus…) ; disque cible existant
+(jamais écrasé) ; dossier inconnu dans `snapshots/` ; prérequis manquants (fv-vmm, firmware, swtpm, relais, pile 3D) ; espace
+disque insuffisant (disque + un disque par instantané gardé).
 
-Avertissements : frontend fenêtre QEMU, média d'outils, ISO d'installation, Secure Boot.
+Avertissements : frontend fenêtre QEMU, média d'outils (non branché sous le natif, les pilotes installés servent toujours),
+ISO d'installation, qcow2 « non fermé proprement », instantanés abandonnés ou gardés, affichage 3D.
+
+Affichage `virgl` : conservé (3D Windows expérimentale, D1) tant que la pile 3D est présente ; sinon la conversion est refusée avec
+l'indication `--gpu virtio` (affichage 2D).
 
 ### Réserves
 

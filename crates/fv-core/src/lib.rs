@@ -21,7 +21,7 @@ pub mod tunnel;
 pub use clone::CloneOptions;
 pub use convert::{
     shared_hardware_summary, ConversionBackup, ConversionOutcome, ConvertEnv, ConvertOptions,
-    ConvertPlan,
+    ConvertPlan, PlannedSnapshot,
 };
 pub use fv_backend::crash::UnexpectedStop;
 pub use fv_backend::{Progress, ProgressFn};
@@ -34,6 +34,7 @@ pub use install::{InstallEvent, InstallOutcome, InstallPhase};
 pub use secureboot::{SbEnv, SecureBootChoice, SecureBootReport};
 pub use snapshot::{
     RestoreOptions, RestoreOutcome, Snapshot, SnapshotEntry, SnapshotHardware, SnapshotKind,
+    SnapshotOrigin,
 };
 
 use std::fs;

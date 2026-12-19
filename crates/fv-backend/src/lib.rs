@@ -24,6 +24,7 @@ pub use auto::AutoBackend;
 pub use common::{build_relay_args, build_swtpm_args, relay_binary, shell_quote};
 pub use error::BackendError;
 pub use native::NativeBackend;
+pub use native_snapshot::disk_snapshot_path as native_disk_snapshot_path;
 pub use qemu::{build_qemu_args, build_qemu_args_with_share, missing_for_qemu, QemuBackend};
 pub use qmp::{qmp_execute, qmp_execute_with, QmpClient};
 pub use tools::{doctor, doctor_with, DoctorCheck, ResolvedTools, Tools};

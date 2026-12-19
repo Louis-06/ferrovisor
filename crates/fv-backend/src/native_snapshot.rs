@@ -24,6 +24,13 @@ pub(crate) fn snapshot_file(bundle: &VmBundle, tag: &str) -> PathBuf {
     bundle.snapshots_dir().join(format!("{tag}{SUFFIX}"))
 }
 
+/// Fichier du disque d'un instantané à froid natif, étiquette validée (étape 17e : la conversion
+/// d'un instantané qcow2 y écrit directement le disque de l'instantané).
+pub fn disk_snapshot_path(bundle: &VmBundle, tag: &str) -> Result<PathBuf, BackendError> {
+    valid_tag(tag)?;
+    Ok(snapshot_file(bundle, tag))
+}
+
 pub(crate) fn valid_tag(tag: &str) -> Result<(), BackendError> {
     if !tag.is_empty()
         && tag.len() <= 64

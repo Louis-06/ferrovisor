@@ -515,7 +515,7 @@ public final class VmService: Sendable {
     ) async throws -> ConversionInfo {
         let bridge = ProgressBridge(progress)
         return try await Task.detached { [manager] in
-            try manager.convertEngine(name: name, toNative: toNative, verify: false, listener: bridge)
+            try manager.convertEngine(name: name, toNative: toNative, verify: true, listener: bridge)
         }.value
     }
 

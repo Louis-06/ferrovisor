@@ -234,23 +234,40 @@ enum Command {
         #[arg(long)]
         plain: bool,
     },
-    /// Convertit une VM arrêtée d'un moteur à l'autre (phase 11) : disque qcow2 ↔ brut, ancien
-    /// disque gardé dans `conversion-backup/`. `--revert` annule, `--discard-backup` valide.
+    /// Convertit une VM QEMU arrêtée vers le moteur natif (phase 11, étape 17e) : disque qcow2 → brut
+    /// par `fv-image` (sans `qemu-img`), ancien disque gardé dans `conversion-backup/`. `--revert`
+    /// annule, `--discard-backup` valide. Le retour vers QEMU n'existe pas (QEMU sera retiré).
+    /// Si le disque a des instantanés internes, choisir `--drop-snapshots` ou `--keep-snapshot`.
     ConvertBackend {
         name: String,
-        /// Moteur cible : `native` ou `qemu`
+        /// Moteur cible : `native` (seul moteur accepté ; `qemu` est refusé avec une explication)
         #[arg(long)]
         to: Option<String>,
-        /// Annule la dernière conversion (ancien disque, configuration, variables UEFI et TPM
-        /// d'avant) : ce qui a été fait dans Windows depuis la conversion est perdu
+        /// Annule la dernière conversion (ancien disque, configuration, variables UEFI, TPM et
+        /// instantanés d'avant) : ce qui a été fait dans Windows depuis la conversion est perdu
         #[arg(long, conflicts_with_all = ["to", "discard_backup"])]
         revert: bool,
-        /// Valide la dernière conversion : supprime l'ancien disque conservé
+        /// Valide la dernière conversion : supprime l'ancien disque conservé (et avec lui les
+        /// instantanés abandonnés)
         #[arg(long, conflicts_with_all = ["to", "revert"])]
         discard_backup: bool,
-        /// Compare le nouveau disque à l'ancien secteur par secteur avant de basculer (lent)
+        /// Ne relit pas les disques pour les comparer avant de basculer (par défaut : comparaison
+        /// complète, quelques dizaines de secondes pour 64 Gio)
         #[arg(long)]
-        verify: bool,
+        no_verify: bool,
+        /// Abandonne les instantanés internes du disque qcow2 (un disque brut n'en a pas) ; le
+        /// qcow2 d'origine reste dans conversion-backup/ jusqu'à --discard-backup
+        #[arg(long)]
+        drop_snapshots: bool,
+        /// Garde cet instantané (identifiant ou nom) : son disque devient un instantané à froid
+        /// natif, état mémoire perdu s'il était à chaud. Répétable. Les autres instantanés
+        /// exigent alors --drop-snapshots
+        #[arg(long = "keep-snapshot", value_name = "ID_OU_NOM")]
+        keep_snapshot: Vec<String>,
+        /// Affichage de la VM après conversion : `virtio` (2D) au lieu de la 3D `virgl` quand la
+        /// pile 3D n'est pas installée sur ce Mac
+        #[arg(long, value_name = "virtio")]
+        gpu: Option<String>,
         /// Montre ce que ferait la conversion, sans rien modifier
         #[arg(long)]
         dry_run: bool,
@@ -5262,7 +5279,10 @@ struct ConvertArgs {
     to: Option<String>,
     revert: bool,
     discard_backup: bool,
-    verify: bool,
+    no_verify: bool,
+    drop_snapshots: bool,
+    keep_snapshot: Vec<String>,
+    gpu: Option<String>,
     dry_run: bool,
     yes: bool,
 }
@@ -5324,7 +5344,8 @@ fn run_convert_backend(
             CoreError::Convert(format!("« {name} » n'a pas de sauvegarde de conversion"))
         })?;
         let q = format!(
-            "Supprimer l'ancien disque de « {name} » ({}) ? Le retour arrière ne sera plus possible.",
+            "Supprimer l'ancien disque de « {name} » ({}) ? Le retour arrière ne sera plus possible \
+             et les instantanés abandonnés à la conversion seront perdus pour de bon.",
             human_bytes(bk.old_disk_bytes)
         );
         if !a.dry_run && !ask(&q, a.yes)? {
@@ -5348,13 +5369,30 @@ fn run_convert_backend(
     }
     let to = a.to.as_deref().ok_or_else(|| {
         CoreError::Convert(
-            "indiquez le moteur cible : --to native ou --to qemu (ou --revert / --discard-backup)"
-                .into(),
+            "indiquez le moteur cible : --to native (ou --revert / --discard-backup)".into(),
         )
     })?;
     let to = fv_config::BackendKind::parse(to)
         .ok_or_else(|| CoreError::Convert(format!("moteur inconnu : « {to} » (native ou qemu)")))?;
-    let plan = manager.convert_plan(name, to)?;
+    let gpu_virtio = match a.gpu.as_deref() {
+        None => false,
+        Some("virtio" | "2d") => true,
+        Some(other) => {
+            return Err(CoreError::Convert(format!(
+                "--gpu « {other} » : seul « virtio » (2D) est proposé à la conversion"
+            )))
+        }
+    };
+    // Ctrl-C annule la copie des disques : rien n'est modifié tant que la bascule n'a pas eu lieu.
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let opts = fv_core::ConvertOptions {
+        verify: !a.no_verify,
+        drop_snapshots: a.drop_snapshots,
+        keep_snapshots: a.keep_snapshot.clone(),
+        gpu_virtio,
+        cancel: Some(cancel.clone()),
+    };
+    let plan = manager.convert_plan(name, to, &opts)?;
     if json_out && a.dry_run {
         print_json(&serde_json::to_value(&plan).unwrap_or_default());
         return Ok(if plan.possible() {
@@ -5391,6 +5429,21 @@ fn run_convert_backend(
         for w in &plan.warnings {
             println!("  ! {w}");
         }
+        for sn in &plan.snapshots {
+            println!(
+                "  Instantané {} « {} » : {}",
+                sn.id,
+                sn.name,
+                if sn.keep {
+                    "gardé (instantané à froid natif)"
+                } else {
+                    "abandonné"
+                }
+            );
+        }
+        for u in &plan.untracked_snapshots {
+            println!("  Instantané du disque sans fiche {u} : abandonné");
+        }
     }
     if !plan.possible() {
         return Err(CoreError::Convert(format!(
@@ -5410,12 +5463,26 @@ fn run_convert_backend(
         say("Annulé.");
         return Ok(ExitCode::from(2));
     }
-    let out = manager.convert_backend(
-        name,
-        to,
-        fv_core::ConvertOptions { verify: a.verify },
-        &progress,
-    )?;
+    // SAFETY: gestionnaire minimal (drapeau atomique) ; un fil relaie le drapeau vers l'annulation.
+    unsafe {
+        libc::signal(libc::SIGINT, on_sigint as *const () as usize);
+    }
+    let relay_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let relay = {
+        let (cancel, done) = (cancel.clone(), relay_done.clone());
+        std::thread::spawn(move || {
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                if STOP_LIVE.load(std::sync::atomic::Ordering::Relaxed) {
+                    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        })
+    };
+    let result = manager.convert_backend(name, to, opts, &progress);
+    relay_done.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = relay.join();
+    let out = result?;
     if json_out {
         print_json(&serde_json::to_value(&out).unwrap_or_default());
     } else {
@@ -5425,9 +5492,22 @@ fn run_convert_backend(
             out.seconds,
             human_bytes(out.new_disk_bytes)
         );
+        if !out.kept_snapshots.is_empty() {
+            println!(
+                "Instantané(s) converti(s) en instantané(s) à froid natif(s) : {}.",
+                out.kept_snapshots.join(", ")
+            );
+        }
+        if !out.dropped_snapshots.is_empty() {
+            println!(
+                "Instantané(s) abandonné(s) : {} (dans le qcow2 d'origine conservé).",
+                out.dropped_snapshots.join(", ")
+            );
+        }
         println!(
             "Ancien disque conservé ({}) dans {} : `fvctl convert-backend {name} --discard-backup` \
-             une fois Windows vérifié, ou `--revert` pour tout annuler.",
+             une fois Windows vérifié (les instantanés abandonnés disparaissent alors pour de \
+             bon), ou `--revert` pour tout annuler.",
             human_bytes(out.backup_bytes),
             out.backup.display()
         );
@@ -5512,6 +5592,9 @@ fn run_snapshot(
                             "  (disque manquant)"
                         },
                     );
+                    if let Some(o) = &e.meta.converted_from {
+                        println!("          ({})", o.describe());
+                    }
                     if !e.meta.description.is_empty() {
                         println!("          {}", e.meta.description);
                     }
@@ -6080,7 +6163,10 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             to,
             revert,
             discard_backup,
-            verify,
+            no_verify,
+            drop_snapshots,
+            keep_snapshot,
+            gpu,
             dry_run,
             yes,
         } => {
@@ -6091,7 +6177,10 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                     to,
                     revert,
                     discard_backup,
-                    verify,
+                    no_verify,
+                    drop_snapshots,
+                    keep_snapshot,
+                    gpu,
                     dry_run,
                     yes,
                 },

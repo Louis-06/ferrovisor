@@ -488,18 +488,21 @@ struct DetailView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Moteur").font(.headline)
             Text(
-                "Une VM ne change jamais de moteur toute seule. La conversion réécrit le disque (VM arrêtée) "
-                    + "et garde l'ancien jusqu'à votre validation."
+                "Une VM ne change jamais de moteur toute seule. La conversion vers le moteur natif réécrit le disque "
+                    + "(VM arrêtée) et garde l'ancien jusqu'à votre validation. QEMU sera retiré : il n'y a pas de "
+                    + "retour, seulement l'annulation d'une conversion récente."
             )
             .font(.callout).foregroundStyle(.secondary)
             HStack(spacing: 12) {
-                Button {
-                    Task { await model.startConvert(vm.name) }
-                } label: {
-                    Label(EngineSummary.convertButtonTitle(native: vm.engineNative), systemImage: "arrow.left.arrow.right")
+                if !vm.engineNative {
+                    Button {
+                        Task { await model.startConvert(vm.name) }
+                    } label: {
+                        Label(EngineSummary.convertButtonTitle(), systemImage: "arrow.left.arrow.right")
+                    }
+                    .help("VM arrêtée ; l'ancien disque est conservé jusqu'à validation")
+                    .disabled(!idle || !isStopped || backup != nil)
                 }
-                .help("VM arrêtée ; l'ancien disque est conservé jusqu'à validation")
-                .disabled(!idle || !isStopped || backup != nil)
                 if let b = backup {
                     Button {
                         confirmingDiscard = true

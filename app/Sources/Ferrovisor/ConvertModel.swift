@@ -27,8 +27,9 @@ final class ConvertUI {
 extension AppModel {
     /// Ouvre la feuille et calcule ce que ferait la conversion (rien n'est modifié).
     func startConvert(_ name: String) async {
-        guard let vm = vms.first(where: { $0.name == name }) else { return }
-        let toNative = !vm.engineNative
+        // Seul le sens QEMU vers natif existe (QEMU sera retiré).
+        guard let vm = vms.first(where: { $0.name == name }), !vm.engineNative else { return }
+        let toNative = true
         convertUI.start(vm: name, toNative: toNative)
         do {
             convertUI.plan = try await service.planConvert(name, toNative: toNative)

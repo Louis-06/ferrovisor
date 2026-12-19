@@ -737,3 +737,63 @@ tous les fichiers volumineux (copies, bruts) ont été supprimés du scratchpad.
   `snapshots()` donne la liste à proposer et `snapshot: Some(id)` extrait chaque instantané vers son propre brut.
 - Le chemin des écritures `qemu-io` ci-dessus n'a pas démarré de VM ; les images avec fichier de base ou chiffrées ne
   sont pas rencontrées sur les disques visés (observé en 17 §3.1).
+
+## 17e fait (2026-12-19)
+
+`convert-backend --to native` n'utilise plus `qemu-img` ; **17f réduite** (instantanés internes) incluse. Rien n'est commité.
+
+### Code
+
+- `fv-core/src/convert.rs` réécrit : `ConvertEnv` ne garde que `preflight` ; `ConvertOptions` (`verify` par défaut **vrai**,
+  `drop_snapshots`, `keep_snapshots`, `gpu_virtio`, `cancel`) ; `convert_plan(name, to, &opts)` ; `PlannedSnapshot` dans le plan.
+  Disparus : `qemu_img_info`, `run_qemu_img_convert`, `parse_progress`, le `compare`, le faux `qemu-img` des tests.
+  La progression de `fv-image` (rappel `'static`) est relayée par un fil qui relit deux compteurs (`with_progress`).
+- `fv-core/src/snapshot.rs` : `Snapshot.converted_from: Option<SnapshotOrigin>` (`from`, `memory_lost`, `converted_at`) ; absent des
+  fiches existantes, non écrit si `None` (test de lisibilité). `fv-backend` : `native_disk_snapshot_path` (étiquette validée).
+- `fvctl` : `--no-verify` (remplace `--verify`), `--drop-snapshots`, `--keep-snapshot` (répétable), `--gpu virtio`, Ctrl-C = annulation,
+  plan avec le sort de chaque instantané, `snapshot list` affiche la provenance. `fv-ffi` : signatures inchangées (`verify` passé
+  à vrai par Swift, plan sans options donc refus explicatif). App : bouton « Convertir vers le moteur natif… » réservé aux VM QEMU,
+  refus avec renvoi vers `fvctl convert-backend` pour les instantanés, textes mis à jour (295 tests Swift OK).
+- Décisions : **retour vers QEMU refusé** (message : QEMU sera retiré, utiliser `--revert`) ; **`gpu = virgl` conservé** si la pile 3D est
+  présente (D1, expérimental), sinon refus avec l'indication `--gpu virtio` (choix : ne jamais dégrader l'affichage en silence) ;
+  **`tools_media`** : comportement inchangé (avertissement : média non branché sous le natif, pilotes installés toujours actifs) ;
+  `--keep-snapshot` sur une partie seulement exige `--drop-snapshots` pour le reste (sûr par omission).
+- Cohérence des fiches : les instantanés abandonnés sont déplacés dans `conversion-backup/snapshots/` (aucune fiche orpheline), les gardés
+  sont réécrits (à froid, sans mémoire, `parent` recalculé sur l'ancêtre gardé le plus proche, `config.json` de l'instantané passé en natif
+  avec firmware Ferrovisor pour qu'une restauration avec configuration ne ramène pas QEMU), `current` effacé s'il visait un abandonné.
+  `--revert` remet fiches, `current`, qcow2 et supprime les `.disk.raw` d'instantanés créés. Un dossier inconnu dans `snapshots/`
+  (`.restore-backup`, fichier étranger) bloque la conversion. Un instantané du qcow2 sans fiche Ferrovisor est toujours perdu (signalé).
+- Limite assumée : pas de partage de place entre instantanés gardés (un disque complet chacun, ≈ 38 Gio) ; l'optimisation « clone
+  du parent » du plan 17f n'est pas faite.
+
+### Tests
+
+20 tests dans `convert.rs` (qcow2 de test fabriqué en Rust, aucun `qemu-img`) : conversion et contenu, retour QEMU refusé, Secure Boot,
+`--revert`, annulation et disque illisible, refus (en marche, double conversion), instantanés sans option, `--drop-snapshots` + `--revert`,
+`--keep-snapshot` (contenu de l'instantané, fiche, provenance, configuration, parent, courant), garder tous sans drop, instantané à chaud,
+fiche orpheline / sans fiche, dossier inconnu, `--gpu virtio`, anciennes fiches lisibles, progression, NVMe des deux moteurs, clone.
+
+### Essais réels (`Ferrovisor-tests`, clones de `base-sb`, qcow2 64 Gio / 40,5 Gio alloués)
+
+| Essai | Résultat observé |
+|---|---|
+| `t17e-a` `--to qemu --dry-run` | refus avec le message explicatif |
+| `t17e-a` `--dry-run` | plan affiché, rien modifié |
+| `t17e-a` conversion | **45 s** (copie + vérification complète), `disk.raw` 37,7 Gio ; progression par palier |
+| démarrage natif | agent connecté en moins de 10 s, bureau Windows affiché (capture), `ver` via l'agent, arrêt par l'agent en 13 s ; aucune frappe |
+| `--revert` | instantané, VM de nouveau QEMU, `disk.qcow2` : taille et date identiques, **SHA-256 identique** (avant/après) ; QEMU non démarré |
+| reconversion (45 s) puis `--discard-backup` | 40,5 Gio libérés |
+| `t17e-b` : 2 instantanés à froid QEMU (`fvctl snapshot take`, entre les deux 1 Mio écrit à 63 Gio par `qemu-io` sur la copie) | conversion sans option **refusée** avec les choix et la liste |
+| `--keep-snapshot premier` seul | refusée (le second serait abandonné) ; `--dry-run` montre le sort de chacun |
+| `--keep-snapshot premier --drop-snapshots` | **90 s** (disque + instantané, vérifiés) ; `snapshot list` : 1 entrée « converti depuis un instantané QEMU (à froid) », plus d'entrée pour `second`, `current` effacé, `snapshots/` ne contient que la fiche et son `.disk.raw` |
+| contenu | `disk.raw` à 63 Gio : octets `5a` ; `premier.disk.raw` : zéros (disque d'avant l'écriture) |
+| `snapshot restore premier` puis démarrage natif | disque restauré (zéros à 63 Gio), Windows démarre (bureau en capture, agent, `ver`) |
+| `--revert` avec instantanés | 2 fiches revenues, `current` revenu, `qemu-img snapshot -l` : 2 instantanés dans le qcow2 |
+
+**Supposé** (non observé) : un instantané à chaud QEMU converti redémarre proprement « comme après une coupure de courant » ; la 3D `virgl`
+sous le natif après conversion ; les VM de l'utilisateur (non touchées).
+
+### `qemu-img` restant
+
+Plus aucune occurrence active dans `fv-core`, `fvctl`, `fv-ffi` (commentaires de provenance mis à part). Reste jusqu'à 17j : `fv-backend`
+(`tools.rs`, `qemu.rs` : instantanés internes du moteur QEMU, `Tools.qemu_img`) et `fvctl doctor`.

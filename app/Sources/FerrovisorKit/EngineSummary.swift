@@ -49,9 +49,10 @@ public enum EngineSummary {
 
     // MARK: Conversion de moteur (phase 11)
 
-    /// Titre du bouton de conversion : vers l'autre moteur que celui de la VM.
-    public static func convertButtonTitle(native: Bool) -> String {
-        native ? "Convertir vers QEMU…" : "Convertir vers le moteur natif…"
+    /// Titre du bouton de conversion (proposé aux seules VM QEMU : le retour vers QEMU n'existe plus,
+    /// seule l'annulation d'une conversion récente est possible).
+    public static func convertButtonTitle() -> String {
+        "Convertir vers le moteur natif…"
     }
 
     /// Texte de confirmation de la conversion (ce qui est identique, ce qui change, l'ancien disque).
@@ -59,8 +60,8 @@ public enum EngineSummary {
         let target = plan.toNative ? "natif (fv-vmm)" : "QEMU"
         var lines = [
             "« \(vm) » sera convertie vers le moteur \(target). Le disque est réécrit "
-                + "(\(plan.toNative ? "qcow2 vers brut" : "brut vers qcow2")) : l'opération relit tout "
-                + "le disque (plusieurs minutes) et occupe environ \(byteString(plan.sourceBytes)) de plus."
+                + "(qcow2 vers brut, sans QEMU) puis comparé à l'original : l'opération relit tout "
+                + "le disque (une à plusieurs minutes) et occupe environ \(byteString(plan.sourceBytes)) de plus."
         ]
         lines.append(
             "L'ancien disque est conservé jusqu'à ce que vous validiez la conversion, "
@@ -80,6 +81,10 @@ public enum EngineSummary {
     /// Raisons pour lesquelles la conversion est refusée.
     public static func convertRefusal(_ plan: ConvertPlanInfo) -> String {
         "Conversion impossible :\n" + plan.blockers.map { "• " + $0 }.joined(separator: "\n")
+            + (plan.blockers.contains { $0.contains("--drop-snapshots") }
+                ? "\n\nLes instantanés internes se traitent avec « fvctl convert-backend » (Terminal), "
+                    + "qui propose de les abandonner ou d'en garder."
+                : "")
     }
 
     /// Ligne « Conversion » de la fiche quand l'ancien disque est conservé.

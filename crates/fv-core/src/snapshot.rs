@@ -64,6 +64,29 @@ pub struct SnapshotMedia {
     pub clone_identity: bool,
 }
 
+/// Provenance d'un instantané converti depuis un autre moteur (étape 17e). Absent des instantanés
+/// pris par Ferrovisor : un `meta.json` plus ancien reste lisible tel quel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotOrigin {
+    /// Origine : `qemu-qcow2` (instantané interne d'un disque qcow2 du moteur QEMU).
+    pub from: String,
+    /// L'instantané d'origine était à chaud : son état mémoire est perdu, seul le disque est
+    /// gardé (retour comme après une coupure de courant).
+    pub memory_lost: bool,
+    pub converted_at: DateTime<Utc>,
+}
+
+impl SnapshotOrigin {
+    /// Phrase pour `fvctl snapshot list` et l'interface.
+    pub fn describe(&self) -> String {
+        if self.memory_lost {
+            "converti depuis un instantané QEMU ; état mémoire perdu (il était à chaud)".to_string()
+        } else {
+            "converti depuis un instantané QEMU (à froid)".to_string()
+        }
+    }
+}
+
 /// Métadonnées d'un instantané (`meta.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -87,6 +110,9 @@ pub struct Snapshot {
     /// Médias capturés (voir [`SnapshotMedia`]) ; `None` : instantané d'avant l'étape 16h.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media: Option<SnapshotMedia>,
+    /// Instantané converti depuis un autre moteur (étape 17e) ; `None` : pris par Ferrovisor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub converted_from: Option<SnapshotOrigin>,
 }
 
 /// Un instantané tel que présenté à l'utilisateur.
@@ -227,12 +253,12 @@ fn new_id(bundle: &VmBundle) -> String {
     }
 }
 
-fn read_current(bundle: &VmBundle) -> Option<String> {
+pub(crate) fn read_current(bundle: &VmBundle) -> Option<String> {
     let s = fs::read_to_string(bundle.snapshots_dir().join(CURRENT)).ok()?;
     Some(s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
-fn write_current(bundle: &VmBundle, id: Option<&str>) {
+pub(crate) fn write_current(bundle: &VmBundle, id: Option<&str>) {
     let path = bundle.snapshots_dir().join(CURRENT);
     let r = match id {
         Some(id) => fs::write(&path, id),
@@ -243,7 +269,7 @@ fn write_current(bundle: &VmBundle, id: Option<&str>) {
     }
 }
 
-fn write_meta(dir: &Path, meta: &Snapshot) -> Result<(), CoreError> {
+pub(crate) fn write_meta(dir: &Path, meta: &Snapshot) -> Result<(), CoreError> {
     let path = dir.join(META);
     let json = serde_json::to_vec_pretty(meta).map_err(|e| {
         io_err(
@@ -258,7 +284,7 @@ fn write_meta(dir: &Path, meta: &Snapshot) -> Result<(), CoreError> {
 
 /// Lit les instantanés du bundle, du plus ancien au plus récent. Les dossiers temporaires
 /// (`*.partial`, `.restore-backup`) et les métadonnées illisibles sont ignorés.
-fn read_metas(bundle: &VmBundle) -> Vec<Snapshot> {
+pub(crate) fn read_metas(bundle: &VmBundle) -> Vec<Snapshot> {
     let Ok(entries) = fs::read_dir(bundle.snapshots_dir()) else {
         return Vec::new();
     };
@@ -743,6 +769,7 @@ impl Manager {
             ferrovisor_version: env!("CARGO_PKG_VERSION").to_string(),
             hardware: Some(hardware),
             media: Some(media),
+            converted_from: None,
         }
     }
 

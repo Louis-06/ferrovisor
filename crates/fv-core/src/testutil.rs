@@ -96,9 +96,6 @@ impl FakeBackend {
         v
     }
     /// Ajoute un instantané interne « qcow2 » du disque.
-    pub fn create_tag(&self, b: &VmBundle, tag: &str) {
-        self.add_snap(b, tag, 0);
-    }
     pub fn forget_disk_tags(&self, b: &VmBundle) {
         let _ = fs::remove_dir_all(Self::snap_dir(b));
     }
