@@ -24,12 +24,6 @@ struct State {
     fail: HashSet<String>,
     log: Vec<String>,
     last_start_paused: Option<bool>,
-    usb_host: Vec<fv_backend::usb::UsbHostDevice>,
-    usb_attached: Vec<fv_backend::usb::UsbAttached>,
-    usb_capture: bool,
-    usb_helper: bool,
-    usb_specs: Vec<fv_backend::usb::UsbAttachSpec>,
-    usb_mounted: Vec<String>,
 }
 
 #[derive(Clone, Default)]
@@ -59,30 +53,6 @@ impl FakeBackend {
     /// Espace que le disque dit occuper (pour `needs_autokey`, relance d'une installation).
     pub fn set_disk_usage(&self, bytes: u64) {
         self.st().disk_usage = bytes;
-    }
-    pub fn set_usb_host(&self, devices: Vec<fv_backend::usb::UsbHostDevice>) {
-        self.st().usb_host = devices;
-    }
-    pub fn set_usb_capture(&self, on: bool) {
-        self.st().usb_capture = on;
-    }
-    /// Assistant USB privilégié prêt (capture par usbredir).
-    pub fn set_usb_helper(&self, on: bool) {
-        self.st().usb_helper = on;
-    }
-    /// Branchements demandés au backend, dans l'ordre.
-    pub fn usb_specs(&self) -> Vec<fv_backend::usb::UsbAttachSpec> {
-        self.st().usb_specs.clone()
-    }
-    pub fn set_usb_mounted(&self, mounted: &[&str]) {
-        self.st().usb_mounted = mounted.iter().map(|s| s.to_string()).collect();
-    }
-    pub fn usb_attached_ids(&self) -> Vec<String> {
-        self.st()
-            .usb_attached
-            .iter()
-            .map(|a| a.id.clone())
-            .collect()
     }
     pub fn fail(&self, what: &str) {
         self.st().fail.insert(what.to_string());
@@ -196,7 +166,6 @@ impl Backend for FakeBackend {
         let mut st = self.st();
         st.running = false;
         st.paused = false;
-        st.usb_attached.clear();
         Ok(())
     }
     fn status(&self, _: &VmBundle) -> VmState {
@@ -316,102 +285,6 @@ impl Backend for FakeBackend {
         self.restore_disk(b, tag)?;
         self.st().paused = false;
         Ok(())
-    }
-    fn usb_host_devices(&self) -> Result<Vec<fv_backend::usb::UsbHostDevice>, BackendError> {
-        Ok(self.st().usb_host.clone())
-    }
-    fn usb_mounted_volumes(&self, _: &[String]) -> Vec<String> {
-        self.st().usb_mounted.clone()
-    }
-    fn usb_unmount(&self, _: &[String]) -> Result<(), BackendError> {
-        self.push("usb_unmount");
-        if self.failing("usb_unmount") {
-            return Err(BackendError::Usb("démontage refusé (simulé)".into()));
-        }
-        self.st().usb_mounted.clear();
-        Ok(())
-    }
-    fn usb_capture_support(&self, _: &VmBundle) -> fv_backend::usb::CaptureSupport {
-        let (on, helper) = {
-            let st = self.st();
-            (st.usb_capture, st.usb_helper)
-        };
-        fv_backend::usb::CaptureSupport {
-            available: on || helper,
-            reason: "simulé".into(),
-            via_helper: helper,
-        }
-    }
-    fn usb_attach(
-        &self,
-        _: &VmBundle,
-        spec: &fv_backend::usb::UsbAttachSpec,
-    ) -> Result<String, BackendError> {
-        use fv_backend::usb::{UsbAttachSpec, UsbAttached, UsbAttachedKind};
-        self.push("usb_attach");
-        self.st().usb_specs.push(spec.clone());
-        let item = match spec {
-            UsbAttachSpec::Redir {
-                vendor_id,
-                product_id,
-                bus,
-                ports,
-                ..
-            } => UsbAttached {
-                id: fv_backend::usb::redir_id(*vendor_id, *product_id, *bus, ports),
-                kind: UsbAttachedKind::Redir,
-                vendor_id: Some(*vendor_id),
-                product_id: Some(*product_id),
-                connected: !self.failing("usb_open"),
-            },
-            UsbAttachSpec::Host {
-                vendor_id,
-                product_id,
-                location,
-                rule,
-            } => UsbAttached {
-                id: if *rule {
-                    fv_backend::usb::rule_id(*vendor_id, *product_id)
-                } else {
-                    fv_backend::usb::manual_id(*vendor_id, *product_id, location)
-                },
-                kind: if *rule {
-                    UsbAttachedKind::Rule
-                } else {
-                    UsbAttachedKind::Manual
-                },
-                vendor_id: Some(*vendor_id),
-                product_id: Some(*product_id),
-                connected: !self.failing("usb_open"),
-            },
-            UsbAttachSpec::TestImage { path } => UsbAttached {
-                id: fv_backend::usb::test_image_id(path),
-                kind: UsbAttachedKind::TestImage,
-                vendor_id: None,
-                product_id: None,
-                connected: true,
-            },
-        };
-        let mut st = self.st();
-        if st.usb_attached.iter().any(|a| a.id == item.id) {
-            return Err(BackendError::Usb("déjà connecté".into()));
-        }
-        let id = item.id.clone();
-        st.usb_attached.push(item);
-        Ok(id)
-    }
-    fn usb_detach(&self, _: &VmBundle, id: &str) -> Result<(), BackendError> {
-        self.push("usb_detach");
-        let mut st = self.st();
-        let before = st.usb_attached.len();
-        st.usb_attached.retain(|a| a.id != id);
-        if st.usb_attached.len() == before {
-            return Err(BackendError::Usb("non connecté".into()));
-        }
-        Ok(())
-    }
-    fn usb_list(&self, _: &VmBundle) -> Result<Vec<fv_backend::usb::UsbAttached>, BackendError> {
-        Ok(self.st().usb_attached.clone())
     }
     fn live_snapshot_delete(&self, b: &VmBundle, tag: &str) -> Result<(), BackendError> {
         self.push("live_delete");

@@ -72,9 +72,9 @@ import Testing
         #expect(m.contains("Identique : NVMe") && m.contains("Change : TPM") && m.contains("À noter : w"))
         #expect(m.contains("40.0 Gio"))
         let refused = ConvertPlanInfo(
-            toNative: true, possible: false, blockers: ["USB"], warnings: [], unchanged: [], changed: [],
+            toNative: true, possible: false, blockers: ["disque"], warnings: [], unchanged: [], changed: [],
             sourceBytes: 0, freeBytes: 0)
-        #expect(EngineSummary.convertRefusal(refused) == "Conversion impossible :\n• USB")
+        #expect(EngineSummary.convertRefusal(refused) == "Conversion impossible :\n• disque")
         let b = ConversionBackupInfo(fromNative: false, complete: true, oldDiskBytes: 2 * 1_073_741_824)
         #expect(EngineSummary.backupLine(b).contains("QEMU") && EngineSummary.backupLine(b).contains("2.0 Gio"))
         #expect(

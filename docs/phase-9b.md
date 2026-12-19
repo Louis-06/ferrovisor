@@ -1,5 +1,7 @@
 # Phase 9b — USB complet par un assistant privilégié (usbredir)
 
+> **USB abandonné (17b), code retiré.** Cette phase est conservée comme historique : les crates `fv-usb-helper` et `fv-usb-proto`, les méthodes `usb_*`, `fvctl usb`, le menu USB de l'app et les scripts `*-usb-helper.sh` n'existent plus (voir `docs/plan-retrait-qemu.md`, « 17b fait »).
+
 Suite de la phase 9 (`docs/phase-9.md`). La phase 9 plafonne aux appareils **sans pilote macOS** : sans
 privilège, libusb ne peut pas détacher le pilote noyau (`LIBUSB_ERROR_ACCESS`), et l'entitlement
 `com.apple.vm.device-access` est tué par AMFI en signature ad hoc. La phase 9b déplace le privilège dans un

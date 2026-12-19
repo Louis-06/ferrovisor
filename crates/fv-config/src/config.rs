@@ -507,7 +507,8 @@ pub struct UsbRule {
     pub name: String,
 }
 
-/// USB (phase 9) : ports du contrôleur et règles de connexion automatique.
+/// USB (phase 9, abandonné à l'étape 17b) : ports du contrôleur xHCI (matériel des VM QEMU
+/// existantes) ; `rules` et `redir` sont lus et réécrits tels quels mais ne servent plus à rien.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsbConfig {
     /// Ports USB 2 et 3 du xHCI. 4 (défaut de QEMU, VM existantes) : 2 à 3 sont déjà pris par le
@@ -963,6 +964,44 @@ mod tests {
         let c = b.load().unwrap();
         b.save(&c).unwrap();
         assert_eq!(b.load().unwrap().backend, BackendKind::Qemu);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Étape 17b : l'USB est retiré, mais le champ `usb` du `config.json` (règles « toujours
+    /// connecter », `redir`, ports du xHCI) reste lu, et réécrit tel quel (aucune perte de données
+    /// à l'aller-retour : `UsbConfig` est conservé dans `VmConfig`, seule la fonction a disparu).
+    #[test]
+    fn champ_usb_avec_regles_lu_et_conserve_a_l_enregistrement() {
+        let usb = r#"{"ports": 8,
+          "rules": [{"vendor_id": 4660, "product_id": 43981, "name": "Clé de test"},
+                    {"vendor_id": 1133, "product_id": 49948}],
+          "redir": true}"#;
+        let json = CONFIG_PHASE_9.replace(r#"{"ports": 4, "rules": [], "redir": false}"#, usb);
+        assert_ne!(json, CONFIG_PHASE_9);
+        let c: VmConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(c.usb.ports, 8);
+        assert!(c.usb.redir);
+        assert_eq!(c.usb.rules.len(), 2);
+        assert_eq!(c.usb.rules[0].name, "Clé de test");
+        assert_eq!(c.usb.rules[1].name, "");
+
+        let d = std::env::temp_dir().join(format!("fv-cfg-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        let b = crate::VmBundle::at(d.join("win11.fvm"));
+        std::fs::create_dir_all(b.root()).unwrap();
+        std::fs::write(b.config_path(), &json).unwrap();
+        let loaded = b.load().unwrap();
+        assert_eq!(loaded, c);
+        b.save(&loaded).unwrap();
+        let written: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(b.config_path()).unwrap()).unwrap();
+        let original: serde_json::Value = serde_json::from_str(&json).unwrap();
+        // Les règles et `redir` sont identiques ; seul le nom absent est écrit vide.
+        assert_eq!(written["usb"]["redir"], original["usb"]["redir"]);
+        assert_eq!(written["usb"]["ports"], original["usb"]["ports"]);
+        assert_eq!(written["usb"]["rules"][0], original["usb"]["rules"][0]);
+        assert_eq!(written["usb"]["rules"][1]["vendor_id"], 1133);
+        assert_eq!(b.load().unwrap(), c);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

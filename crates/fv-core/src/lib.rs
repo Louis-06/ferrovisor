@@ -17,15 +17,13 @@ mod snapshot;
 #[cfg(test)]
 mod testutil;
 pub mod tunnel;
-mod usb;
 
 pub use clone::CloneOptions;
 pub use convert::{
-    native_blockers_for_config, shared_hardware_summary, ConversionBackup, ConversionOutcome,
-    ConvertEnv, ConvertOptions, ConvertPlan,
+    shared_hardware_summary, ConversionBackup, ConversionOutcome, ConvertEnv, ConvertOptions,
+    ConvertPlan,
 };
 pub use fv_backend::crash::UnexpectedStop;
-pub use fv_backend::usb as usb_types;
 pub use fv_backend::{Progress, ProgressFn};
 pub use fv_image::linuxinstall::{
     detect::{inspect as inspect_iso, IsoInfo},
@@ -37,7 +35,6 @@ pub use secureboot::{SbEnv, SecureBootChoice, SecureBootReport};
 pub use snapshot::{
     RestoreOptions, RestoreOutcome, Snapshot, SnapshotEntry, SnapshotHardware, SnapshotKind,
 };
-pub use usb::{UsbAttachOptions, UsbAttachResult, UsbHostEntry, UsbStatus};
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -52,9 +49,6 @@ use fv_backend::remove_unattend;
 use fv_backend::tools_media;
 pub use fv_backend::tools_media::ToolsMediaStatus;
 pub use fv_backend::{doctor, DoctorCheck};
-
-/// Ports USB du xHCI d'une VM créée par Ferrovisor depuis la phase 9.
-const NEW_VM_USB_PORTS: u8 = 8;
 
 /// Seuil d'occupation du disque en dessous duquel il est considéré vierge.
 const AUTOKEY_DISK_THRESHOLD: u64 = 1024 * 1024 * 1024;
@@ -148,9 +142,6 @@ pub enum CoreError {
     MemoryNotRestorable(String),
     #[error("une opération d'instantané est déjà en cours sur la VM « {0} »")]
     Busy(String),
-    /// USB : refus de sécurité, appareil introuvable, capture impossible…
-    #[error("USB : {0}")]
-    Usb(String),
     #[error("image ISO invalide ({path}) : {reason}")]
     InvalidIso { path: PathBuf, reason: String },
     #[error("{context} : {source}")]
@@ -272,8 +263,7 @@ impl BackendPlan {
 /// L'image ISO d'installation n'en est plus un depuis la phase 12 (jalon 10m validé : lecteur de
 /// CD-ROM AHCI, média `autounattend` et média des outils, voir `docs/phase-12.md`).
 ///
-/// Hors création (donc traitées par la conversion, pas ici) : USB (règles, redirection),
-/// fenêtre QEMU, instantanés internes qcow2.
+/// Hors création (donc traitées par la conversion, pas ici) : fenêtre QEMU, instantanés internes qcow2.
 pub fn native_blockers(req: &CreateRequest) -> Vec<String> {
     native_blockers_with(req, native_firmware_reads_cdrom())
 }
@@ -961,9 +951,6 @@ impl Manager {
             }
             config.install_iso = Some(abs);
         }
-        // Les nouvelles VM ont 8 ports USB : de la place pour les appareils du Mac (les VM
-        // existantes gardent les 4 ports d'origine, le matériel ne change pas sous elles).
-        config.usb.ports = NEW_VM_USB_PORTS;
         // Réseau : les nouvelles VM passent par `fv-netd`, réseau « partage » (NAT, DHCP, DNS) ;
         // les VM créées avant l'étape 15a gardent le mode `user` historique.
         config.network.adapters = vec![fv_config::NetAdapter::new(fv_config::DEFAULT_NETWORK)];
@@ -1233,15 +1220,6 @@ impl Manager {
             if let Some(mut st) = linux_install::load(&bundle) {
                 st.started_at = Some(linux_install::now_secs());
                 let _ = linux_install::save(&bundle, &st);
-            }
-        }
-        // Phase 9b : appareils avec pilote macOS désignés par une règle « toujours connecter ».
-        if bundle
-            .load()
-            .is_ok_and(|c| c.usb.redir && !c.usb.rules.is_empty())
-        {
-            if let Err(e) = self.usb_apply_rules(name) {
-                tracing::warn!(%e, "règles USB (assistant) non appliquées");
             }
         }
         Ok(vm)

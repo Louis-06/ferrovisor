@@ -1,5 +1,7 @@
 # Phase 9 — USB : brancher un appareil USB du Mac dans Windows
 
+> **USB abandonné (17b), code retiré.** Cette phase est conservée comme historique : les crates `fv-usb-helper` et `fv-usb-proto`, les méthodes `usb_*`, `fvctl usb`, le menu USB de l'app et les scripts `*-usb-helper.sh` n'existent plus (voir `docs/plan-retrait-qemu.md`, « 17b fait »).
+
 ## 1. Spécification
 
 Objectif : comme le menu « Périphériques » de Parallels. Lister les appareils USB du Mac, les

@@ -9,7 +9,6 @@ pub mod host3d;
 pub mod native;
 mod native_snapshot;
 pub mod netcards;
-mod plist;
 mod process;
 mod qemu;
 mod qmp;
@@ -20,7 +19,6 @@ mod tools;
 pub mod tools_media;
 pub mod transfer;
 mod unattend;
-pub mod usb;
 
 pub use auto::AutoBackend;
 pub use common::{build_relay_args, build_swtpm_args, relay_binary, shell_quote};
@@ -212,46 +210,6 @@ pub trait Backend: Send + Sync {
     /// Supprime un instantané (à froid ou à chaud) d'une VM en marche.
     fn live_snapshot_delete(&self, _bundle: &VmBundle, _tag: &str) -> Result<(), BackendError> {
         Err(BackendError::Unsupported("instantané à chaud".into()))
-    }
-    /// Branche un appareil USB sur le xHCI d'une VM en marche ; renvoie l'identifiant QEMU.
-    fn usb_attach(
-        &self,
-        _bundle: &VmBundle,
-        _spec: &usb::UsbAttachSpec,
-    ) -> Result<String, BackendError> {
-        Err(BackendError::Unsupported("USB".into()))
-    }
-    /// Débranche un appareil USB (identifiant QEMU `fvusb-…`) ; attend la fin du retrait.
-    fn usb_detach(&self, _bundle: &VmBundle, _id: &str) -> Result<(), BackendError> {
-        Err(BackendError::Unsupported("USB".into()))
-    }
-    /// Périphériques USB de Ferrovisor présents sur le xHCI d'une VM en marche.
-    fn usb_list(&self, _bundle: &VmBundle) -> Result<Vec<usb::UsbAttached>, BackendError> {
-        Err(BackendError::Unsupported("USB".into()))
-    }
-    /// Appareils USB branchés sur le Mac (IOKit).
-    fn usb_host_devices(&self) -> Result<Vec<usb::UsbHostDevice>, BackendError> {
-        usb::list_host_devices()
-    }
-    /// Points de montage des supports donnés (noms BSD).
-    fn usb_mounted_volumes(&self, bsd_names: &[String]) -> Vec<String> {
-        usb::mounted_volumes(bsd_names)
-    }
-    /// Démonte les supports donnés avant la capture d'un stockage.
-    fn usb_unmount(&self, bsd_names: &[String]) -> Result<(), BackendError> {
-        usb::unmount_disks(bsd_names)
-    }
-    /// État de l'assistant USB privilégié (phase 9b).
-    fn usb_helper_state(&self) -> fv_usb_proto::client::HelperState {
-        fv_usb_proto::client::HelperState::NotInstalled
-    }
-    /// Le QEMU de cette VM peut-il détacher les pilotes macOS (capture USB) ?
-    fn usb_capture_support(&self, _bundle: &VmBundle) -> usb::CaptureSupport {
-        usb::CaptureSupport {
-            available: false,
-            reason: "backend sans USB".into(),
-            via_helper: false,
-        }
     }
     /// Espace réellement occupé par le disque, en octets.
     fn disk_usage_bytes(&self, _bundle: &VmBundle) -> Result<u64, BackendError> {

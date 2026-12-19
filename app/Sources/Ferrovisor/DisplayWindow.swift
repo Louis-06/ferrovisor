@@ -215,16 +215,6 @@ struct DisplayWindow: View {
                 .help("Affichage : la résolution de Windows suit la fenêtre, en haute résolution")
             }
         }
-        .toolbar {
-            ToolbarItem {
-                Menu {
-                    UsbMenuContent(model: model, vm: name)
-                } label: {
-                    Label("USB", systemImage: "cable.connector")
-                }
-                .help("Appareils USB du Mac : cochez pour les connecter à Windows")
-            }
-        }
         .focusedSceneValue(\.vmName, name)
         // Suivi de la fenêtre clé pour les menus (la valeur focalisée disparaît quand le clavier est
         // rendu au Mac) et alerte d'erreur posée sur cette fenêtre quand c'est elle qui est devant.

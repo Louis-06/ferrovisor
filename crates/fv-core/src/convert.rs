@@ -20,7 +20,7 @@ use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use fv_backend::{Progress, ProgressFn, VmState};
-use fv_config::{BackendKind, VmBundle, VmConfig};
+use fv_config::{BackendKind, VmBundle};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
@@ -295,21 +295,6 @@ fn run_qemu_img_convert(
     }
 }
 
-/// Options QEMU ou natives que l'autre moteur ne gère pas (refus de conversion vers le natif).
-/// Liste vérifiée dans le code des deux moteurs (voir `docs/phase-11.md`, inventaire).
-pub fn native_blockers_for_config(config: &VmConfig) -> Vec<String> {
-    let mut v = Vec::new();
-    if config.usb.redir || !config.usb.rules.is_empty() {
-        v.push(
-            "USB : cette VM a des règles « toujours connecter » ou la capture d'appareils \
-             (assistant) ; le moteur natif n'a pas de contrôleur USB. Retirez-les d'abord \
-             (fvctl usb)"
-                .to_string(),
-        );
-    }
-    v
-}
-
 /// Matériel identique et matériel qui change entre les deux moteurs (information pour la
 /// confirmation) : `(identique, change)`.
 pub fn shared_hardware_summary(to: BackendKind) -> (Vec<String>, Vec<String>) {
@@ -416,7 +401,6 @@ impl Manager {
             );
         }
         if to == BackendKind::Native {
-            blockers.extend(native_blockers_for_config(&config));
             if config.display.frontend == fv_config::DisplayFrontend::QemuWindow {
                 warnings.push(
                     "l'écran « fenêtre QEMU » n'existe pas sous le moteur natif : l'écran sera \
@@ -801,7 +785,7 @@ fn revert_inner(bundle: &VmBundle, quiet: bool) -> Result<(), CoreError> {
 mod tests {
     use super::*;
     use crate::testutil::{manager, req};
-    use fv_config::{BackendKind::*, UsbRule};
+    use fv_config::{BackendKind::*, VmConfig};
     use std::os::unix::fs::PermissionsExt;
 
     fn noop(_: Progress) {}
@@ -1001,7 +985,7 @@ esac
     }
 
     #[test]
-    fn instantanes_usb_et_linux_bloquent_la_conversion_vers_le_natif() {
+    fn instantanes_bloquent_regles_usb_ignorees() {
         let d = tempfile::tempdir().unwrap();
         let (m, _fake, b) = qemu_vm(d.path(), "bloc");
         // Instantané Ferrovisor existant.
@@ -1015,18 +999,14 @@ esac
         );
         let snap = m.snapshots("bloc").unwrap();
         m.delete_snapshot("bloc", &snap[0].meta.id).unwrap();
-        // Règle USB.
+        // Règles USB du `config.json` : lues mais ignorées depuis l'étape 17b, elles ne bloquent plus.
         let mut c = b.load().unwrap();
-        c.usb.rules.push(UsbRule {
+        c.usb.rules.push(fv_config::UsbRule {
             vendor_id: 1,
             product_id: 2,
             name: "clé".into(),
         });
-        b.save(&c).unwrap();
-        let plan = m.convert_plan("bloc", Native).unwrap();
-        assert!(plan.blockers.iter().any(|x| x.contains("USB")));
-        // Retirée, plus de blocage ; la conversion vers QEMU d'une VM QEMU reste refusée.
-        c.usb.rules.clear();
+        c.usb.redir = true;
         b.save(&c).unwrap();
         assert!(m.convert_plan("bloc", Native).unwrap().possible());
         // Invité Linux : le moteur natif le gère (étape 16a), plus de blocage.

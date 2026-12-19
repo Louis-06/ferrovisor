@@ -407,58 +407,6 @@ public final class VmService: Sendable {
         }.value
     }
 
-    // MARK: USB (phase 9)
-
-    /// Appareils USB du Mac avec leur verdict ; `vm` annote ceux connectés à cette VM.
-    public func usbDevices(vm: String?, allowApple: Bool = false) async throws -> [UsbDeviceInfo] {
-        try await Task.detached { [manager] in
-            try manager.usbHostDevices(vm: vm, allowApple: allowApple)
-        }.value
-    }
-
-    /// Connecte l'appareil (`bus-ports` ou `vvvv:pppp`) à la VM en marche (branchement à chaud).
-    @discardableResult
-    public func usbAttach(_ name: String, selector: String, unmount: Bool = false) async throws -> String {
-        try await Task.detached { [manager] in
-            try manager.usbAttach(
-                name: name, selector: selector, unmount: unmount, allowApple: false, force: false)
-        }.value
-    }
-
-    public func usbDetach(_ name: String, target: String) async throws {
-        try await Task.detached { [manager] in try manager.usbDetach(name: name, target: target) }.value
-    }
-
-    public func usbStatus(_ name: String) async throws -> UsbStatusInfo {
-        try await Task.detached { [manager] in try manager.usbStatus(name: name) }.value
-    }
-
-    /// État de l'assistant USB privilégié (phase 9b).
-    public func usbHelperInfo() async -> UsbHelperInfo {
-        await Task.detached { FerrovisorKit.usbHelperInfo() }.value
-    }
-
-    /// Active ou coupe l'USB capturé (VM arrêtée).
-    public func usbSetRedir(_ name: String, _ on: Bool) async throws {
-        try await Task.detached { [manager] in try manager.usbSetRedir(name: name, on: on) }.value
-    }
-
-    /// Capture les appareils de règle qui ont un pilote macOS (assistant privilégié).
-    public func usbApplyRules(_ name: String) async throws {
-        _ = try await Task.detached { [manager] in try manager.usbApplyRules(name: name) }.value
-    }
-
-    public func usbRuleAdd(_ name: String, selector: String) async throws {
-        try await Task.detached { [manager] in
-            try manager.usbRuleAdd(name: name, selector: selector, allowApple: false)
-        }.value
-    }
-
-    public func usbRuleRemove(_ name: String, selector: String) async throws {
-        try await Task.detached { [manager] in try manager.usbRuleRemove(name: name, selector: selector) }
-            .value
-    }
-
     public func delete(_ name: String) async throws {
         try await Task.detached { [manager] in try manager.deleteVm(name: name) }.value
     }

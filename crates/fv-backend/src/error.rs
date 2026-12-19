@@ -47,8 +47,6 @@ pub enum BackendError {
     Snapshot(String),
     #[error("dossier partagé : {0}")]
     Share(String),
-    #[error("USB : {0}")]
-    Usb(String),
     #[error(transparent)]
     Config(#[from] fv_config::ConfigError),
 }

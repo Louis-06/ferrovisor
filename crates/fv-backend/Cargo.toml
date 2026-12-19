@@ -13,7 +13,6 @@ fv-config.workspace = true
 fv-image.workspace = true
 fv-net.workspace = true
 fv-secureboot.workspace = true
-fv-usb-proto.workspace = true
 libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true

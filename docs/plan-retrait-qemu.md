@@ -473,3 +473,67 @@ Ce qui reste (à faire dans les étapes suivantes) :
 - Message de `fv-vmm/src/virgl.rs` (`build-qemu-3d-d3d.sh`) : 17c. `AutoBackend`, `BackendKind::Qemu`, `convert-backend` :
   17e à 17h. Une bundle illisible n'est pas vue par `Manager::doctor()` (ignorée par `list()`), alors qu'`AutoBackend`
   l'enverrait vers QEMU : sans conséquence pour le diagnostic.
+
+## 17b fait (2026-12-19)
+
+L'USB est retiré (décision D3). Bilan : **8 368 lignes supprimées, 99 ajoutées** (`git diff --stat`), plus 238 lignes de
+référence de test (`crates/fv-backend/tests/golden/qemu-args-17b.txt`).
+
+Supprimé :
+
+- Crates `fv-usb-helper` et `fv-usb-proto` (3 932 lignes), retirées du `Cargo.toml` du workspace et des dépendances de
+  `fv-backend`, `fv-core`, `fv-ffi`, `fvctl`. `Cargo.lock` : seules ces deux entrées disparaissent (pas de `cargo update`).
+- `fv-backend` (−1 993) : `usb.rs`, `plist.rs` (lecteur d'`ioreg`, utilisé seulement par l'USB), les méthodes `usb_*` du
+  trait `Backend`, d'`auto.rs` et de `qemu.rs` (attach, detach, list, capture, `attach_redir`, `release_usb`),
+  `QmpClient::execute_with_fd` (passage de descripteur pour usbredir), `BackendError::Usb`, `Tools.qemu_usb`,
+  `qemu_for_vm` (le QEMU est choisi par `qemu_for(gpu)`), la ligne `FV_QEMU_USB`, et deux lignes du doctor
+  (« assistant USB root » et « QEMU usbredir »).
+- `fv-core` : `usb.rs`, `CoreError::Usb`, l'application des règles USB au démarrage, `native_blockers_for_config` (son seul
+  refus était « règles USB » : elles sont ignorées, elles ne bloquent donc plus la conversion vers le natif). Les nouvelles
+  VM ne reçoivent plus 8 ports xHCI (`config.usb.ports` reste à son défaut 4 ; elles sont natives et n'ont pas de xHCI).
+- `fv-ffi/src/usb.rs`. Les liaisons Swift ne sont pas dans le dépôt : `scripts/build-app.sh` les régénère à chaque
+  construction avec `uniffi-bindgen` (inchangé).
+- Swift : `UsbModel.swift`, `UsbLogic.swift`, `UsbLogicTests.swift`, le menu « Périphériques » (qui ne contenait que l'USB),
+  le bouton USB de la barre d'outils de l'écran, les méthodes `usb*` de `VmService`. `rg -i usb app/Sources app/Tests` ne
+  trouve plus que les adaptateurs **Ethernet** USB du réseau (propriété `usb` des interfaces physiques : fonction du
+  mode pont, qui reste) et un faux positif (`NSStatusBar`).
+- `fvctl usb` et toutes ses sous-commandes (list, attach, detach, status, auto, ports, redir, attach-test-image, helper).
+- Scripts : `build-usb-helper.sh`, `install-usb-helper.sh`, `uninstall-usb-helper.sh`, bloc USB de `build-app.sh`.
+- Docs : mention « USB abandonné (17b), code retiré » en tête de `phase-9.md` et `phase-9b.md` ; `SECURITY.md` ne parle
+  plus que de l'assistant réseau ; `ARCHITECTURE.md` (liste des phases) corrigé. Le README ne mentionnait pas l'USB.
+
+Gardé, volontairement :
+
+- **Le matériel émulé par QEMU qui n'est pas de la capture** : `qemu-xhci`, `usb-kbd`, `usb-tablet`, `usb-storage` (CD
+  d'installation et média `autounattend`), `usb-bot` + `scsi-cd` (média des outils, branchement à chaud) et son port 3.
+  Les VM QEMU existantes (`win11`, `win11-test`, `win11-sb`, `base-sb`) en ont besoin jusqu'à leur migration.
+- **`xhci_device_arg`** : contrairement à la consigne initiale, la fonction reste. Elle construit le contrôleur
+  (`qemu-xhci,id=xhci` à 4 ports, `p2=N,p3=4` sinon) : c'est du matériel, pas de la capture, et la supprimer changerait le
+  matériel des VM dont `usb.ports` vaut autre chose que 4 (les VM créées entre les phases 9 et 17a en ont 8 : leurs
+  instantanés à chaud ne se rechargeraient plus). Les VM actuelles de l'utilisateur ont `ports = 4`.
+- **`UsbConfig` / `UsbRule` dans `fv-config`**, inchangés (ports, `rules`, `redir`). Choix pour l'enregistrement : le champ
+  est un champ typé de `VmConfig`, donc **réécrit tel quel** à chaque `save` ; aucune donnée n'est perdue à l'aller-retour
+  (règles, noms, `redir`, ports). Seuls `ports` (matériel du xHCI) a encore un effet ; `rules` et `redir` sont ignorés
+  (plus de `usb-host`, plus de QEMU usbredir, plus de refus de conversion). Le champ pourra être supprimé avec 17g/17h,
+  lorsque `config.json` sera de toute façon migré.
+- Les replis `fv-helper-common` (commentaires qui citent l'USB), `fv-net`, `fv-net-proto` : ils servent à l'assistant réseau.
+
+Preuves :
+
+- **Ligne de commande QEMU identique** : avant de toucher au code, la liste complète des arguments de
+  `build_qemu_args` a été relevée pour 16 combinaisons (4 ou 8 ports xHCI, avec ou sans ISO d'installation, avec ou sans
+  média des outils, Windows ou Linux) puis comparée après le retrait : fichiers identiques octet pour octet (même
+  SHA-256). Quatre de ces combinaisons sont gardées comme test permanent
+  (`ligne_de_commande_identique_avant_retrait_usb`, avec `crates/fv-backend/tests/golden/qemu-args-17b.txt`). Le test
+  `xhci_ports_et_regles_usb_ignorees` vérifie qu'une règle et `redir` n'ajoutent plus de `usb-host` ni de `usb-redir`.
+- **Configurations** : test `champ_usb_avec_regles_lu_et_conserve_a_l_enregistrement` (format réel de la phase 9b,
+  deux règles dont une sans nom, `redir: true`, `ports: 8`, chargement, `save`, relecture). Les `config.json` de `win11`,
+  `win11-test` et `win11-sb` ont été lus (lecture seule, programme de test temporaire retiré ensuite) : ils se chargent,
+  moteur `Qemu`, `usb.ports = 4`, aucune règle.
+- Essai réel sous `Ferrovisor-tests` : clone de `bureau-kali` en `t17b-kali`, démarrage, `agent ping` (54 ms) et `info`,
+  arrêt, suppression. Rien d'autre n'a été touché.
+
+Hors du projet, laissé en place (à décider par l'utilisateur) : `~/.ferrovisor/qemu-3d-usb` (430 Mio, QEMU usbredir),
+et, s'ils avaient été installés (ce n'est pas le cas), `/Library/PrivilegedHelperTools/…usb-helper`, son plist dans
+`/Library/LaunchDaemons` et `/Library/Logs/Ferrovisor/usb-helper.log`. `scripts/build-qemu-3d-d3d.sh` garde l'étape
+`usbredir` : elle disparaît avec 17c (pile 3D autonome) et 17j.

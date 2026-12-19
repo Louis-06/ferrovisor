@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use fv_config::{BackendKind, VmBundle};
 
 use crate::{
-    usb, Backend, BackendError, DiskSnapshot, NativeBackend, ProgressFn, QemuBackend, RunState,
+    Backend, BackendError, DiskSnapshot, NativeBackend, ProgressFn, QemuBackend, RunState,
     RunningVm, StartOptions, VmState,
 };
 
@@ -123,34 +123,6 @@ impl Backend for AutoBackend {
     }
     fn live_snapshot_delete(&self, bundle: &VmBundle, tag: &str) -> Result<(), BackendError> {
         self.pick(bundle).live_snapshot_delete(bundle, tag)
-    }
-    fn usb_attach(
-        &self,
-        bundle: &VmBundle,
-        spec: &usb::UsbAttachSpec,
-    ) -> Result<String, BackendError> {
-        self.pick(bundle).usb_attach(bundle, spec)
-    }
-    fn usb_detach(&self, bundle: &VmBundle, id: &str) -> Result<(), BackendError> {
-        self.pick(bundle).usb_detach(bundle, id)
-    }
-    fn usb_list(&self, bundle: &VmBundle) -> Result<Vec<usb::UsbAttached>, BackendError> {
-        self.pick(bundle).usb_list(bundle)
-    }
-    fn usb_host_devices(&self) -> Result<Vec<usb::UsbHostDevice>, BackendError> {
-        self.qemu.usb_host_devices()
-    }
-    fn usb_mounted_volumes(&self, bsd_names: &[String]) -> Vec<String> {
-        self.qemu.usb_mounted_volumes(bsd_names)
-    }
-    fn usb_unmount(&self, bsd_names: &[String]) -> Result<(), BackendError> {
-        self.qemu.usb_unmount(bsd_names)
-    }
-    fn usb_helper_state(&self) -> fv_usb_proto::client::HelperState {
-        self.qemu.usb_helper_state()
-    }
-    fn usb_capture_support(&self, bundle: &VmBundle) -> usb::CaptureSupport {
-        self.pick(bundle).usb_capture_support(bundle)
     }
     fn disk_usage_bytes(&self, bundle: &VmBundle) -> Result<u64, BackendError> {
         self.pick(bundle).disk_usage_bytes(bundle)

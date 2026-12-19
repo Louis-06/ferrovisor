@@ -81,8 +81,8 @@ Ne testez que sur vos propres machines et vos propres VM.
   vers l'extérieur du dossier partagé.
 - Les fichiers venus de la VM sont contrôlés avant d'être livrés : noms validés, liens symboliques refusés,
   jamais d'écrasement.
-- Les assistants privilégiés (réseau, USB) sont facultatifs et s'installent avec votre accord. Ils vérifient qui
-  les appelle et limitent les opérations permises.
+- L'assistant privilégié du réseau est facultatif et s'installe avec votre accord. Il vérifie qui l'appelle et
+  limite les opérations permises.
 - Les images du catalogue sont vérifiées par leur empreinte SHA-256.
 - Les mots de passe des VM Linux ne sont enregistrés que hachés ; le média qui porte ce hachage est supprimé une
   fois la configuration terminée.

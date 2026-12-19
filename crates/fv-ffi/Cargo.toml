@@ -12,7 +12,6 @@ crate-type = ["staticlib", "lib"]
 [dependencies]
 fv-agent-proto.workspace = true
 fv-backend.workspace = true
-fv-usb-proto.workspace = true
 fv-config.workspace = true
 fv-core.workspace = true
 fv-catalog.workspace = true

@@ -13,8 +13,6 @@ members = [
     "crates/fv-net-helper",
     "crates/fv-net-proto",
     "crates/fv-secureboot",
-    "crates/fv-usb-proto",
-    "crates/fv-usb-helper",
     "crates/fv-vmm",
     "crates/fv-display",
     "crates/fv-ffi",
@@ -57,7 +55,6 @@ fv-image = { path = "crates/fv-image" }
 fv-net = { path = "crates/fv-net" }
 fv-net-proto = { path = "crates/fv-net-proto" }
 fv-secureboot = { path = "crates/fv-secureboot" }
-fv-usb-proto = { path = "crates/fv-usb-proto" }
 
 [profile.release]
 lto = "thin"

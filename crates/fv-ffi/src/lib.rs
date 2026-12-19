@@ -18,7 +18,6 @@ mod images;
 mod network;
 mod snapshot;
 mod tunnel;
-mod usb;
 pub use agent::{AgentInfo, AgentListener, AgentSession, DropTicket, FileEntry};
 pub use convert::{
     ConversionBackupInfo, ConversionInfo, ConvertPlanInfo, EngineChoice, EnginePlan,
@@ -26,7 +25,6 @@ pub use convert::{
 pub use display::{clamp_display_size, DisplaySession, DisplaySize, FrameSize, GuestLayoutKind};
 pub use images::{CancelToken, CatalogImage, ImageCacheState, ImageListener, ImagePhase};
 pub use snapshot::{ProgressListener, RestoreResult, SnapshotInfo};
-pub use usb::{UsbDeviceInfo, UsbHelperInfo, UsbHelperKind, UsbStatusInfo, UsbVerdict};
 
 uniffi::setup_scaffolding!();
 
@@ -541,7 +539,6 @@ impl From<CoreError> for FvError {
             | CoreError::BackendChoice(_)
             | CoreError::Convert(_)
             | CoreError::Install(_)
-            | CoreError::Usb(_)
             | CoreError::Network(_) => Self::Backend { message },
             CoreError::SnapshotNotFound(_) | CoreError::Snapshot(_) => Self::Backend { message },
             CoreError::SnapshotExists(_) | CoreError::InvalidSnapshotName(_) => {

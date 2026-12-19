@@ -62,15 +62,6 @@ if [ -d target/guest/viogpu3d-arm64 ]; then
 else
   echo "avertissement : target/guest/viogpu3d-arm64 absent, l'app n'embarquera pas le pilote 3D" >&2
 fi
-# Assistant USB privilégié (phase 9b) : binaire (scripts/build-usb-helper.sh) et scripts d'installation,
-# embarqués pour le bouton « Installer l'assistant USB… ». Facultatif : sans binaire, l'app s'en passe.
-if [ -x target/release/fv-usb-helper ] && nm target/release/fv-usb-helper 2>/dev/null | grep -q usbredirhost_open_full; then
-  mkdir -p "$APP/Contents/Resources/usb-helper"
-  cp target/release/fv-usb-helper "$APP/Contents/Resources/usb-helper/fv-usb-helper"
-  cp scripts/install-usb-helper.sh scripts/uninstall-usb-helper.sh "$APP/Contents/Resources/usb-helper/"
-else
-  echo "avertissement : assistant USB non construit (scripts/build-usb-helper.sh), l'app ne pourra pas l'installer" >&2
-fi
 # Assistant réseau privilégié (étape 15e) : binaire (signé ad hoc) et scripts d'installation,
 # embarqués pour le bouton « Installer l'assistant réseau… » (demande de mot de passe de macOS).
 if [ -x target/release/fv-net-helper ] && nm target/release/fv-net-helper 2>/dev/null | grep -q fvv_open; then
