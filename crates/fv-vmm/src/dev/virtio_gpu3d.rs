@@ -200,6 +200,10 @@ struct Pending {
     chain: Chain,
     resp: Vec<u8>,
     epoch: u64,
+    /// Création de la clôture (diagnostic : clôture jamais retirée).
+    since: Instant,
+    /// Déjà signalée au journal comme trop longue.
+    reported: bool,
 }
 
 /// Projection (lecture seule) du segment de mémoire partagée du blob de scanout.
@@ -297,6 +301,7 @@ impl Worker {
             }
             if !self.pending.is_empty() {
                 self.api.poll();
+                self.report_stuck_fences();
             }
             self.refresh_scanout();
             self.flush();
@@ -305,6 +310,25 @@ impl Worker {
         // rendu est unique dans le processus ; une machine suivante attend cette fin, voir
         // `new_gpu3d`).
         self.release();
+    }
+
+    /// Journalise (une fois par clôture) une clôture en attente depuis plus de 3 s : une application
+    /// de l'invité qui attend ce `vkWaitForFences` reste alors bloquée (diagnostic de l'étape 16g).
+    fn report_stuck_fences(&mut self) {
+        const LIMIT: Duration = Duration::from_secs(3);
+        let n = self.pending.len();
+        for p in self.pending.iter_mut().filter(|p| !p.reported) {
+            if p.since.elapsed() >= LIMIT {
+                p.reported = true;
+                eprintln!(
+                    "[fv-vmm] gpu3d : clôture {} du contexte {} (anneau {}) en attente depuis {} s ({n} en attente)",
+                    p.fence_id,
+                    p.ctx,
+                    p.ring,
+                    p.since.elapsed().as_secs()
+                );
+            }
+        }
     }
 
     /// Rend à l'invité les réponses prêtes (réveille le transport, hors de tout verrou).
@@ -496,6 +520,8 @@ impl Worker {
             chain: chain.clone(),
             resp: resp.to_vec(),
             epoch,
+            since: Instant::now(),
+            reported: false,
         });
         true
     }

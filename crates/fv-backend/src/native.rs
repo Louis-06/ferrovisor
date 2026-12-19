@@ -212,6 +212,27 @@ pub fn build_vmm_args(
     build_vmm_args_with_media(config, bundle, code, vars, share, None)
 }
 
+/// Écran et hasard d'un invité Linux : virtio-gpu 2D (défaut) ou, pour l'essai 16g seulement,
+/// virtio-gpu 3D (`--gpu virgl` : Venus par `virglrenderer`, fenêtre de blobs comme pour Windows).
+fn linux_gpu_args(config: &VmConfig, gpu3d: bool) -> Vec<String> {
+    let mut a: Vec<String> = vec![
+        "--gpu".into(),
+        if gpu3d { "virgl" } else { "virtio" }.into(),
+    ];
+    if gpu3d {
+        a.extend([
+            "--hostmem".into(),
+            crate::qemu::hostmem_mib(config.memory_mib).to_string(),
+        ]);
+    }
+    a.extend([
+        "--gpu-size".into(),
+        format!("{}x{}", config.display.width, config.display.height),
+        "--rng".into(),
+    ]);
+    a
+}
+
 /// Comme [`build_vmm_args`] ; `tools_iso` : ISO « Outils Ferrovisor », branchée si
 /// `config.tools_media` (au démarrage seulement : pas de branchement à chaud sous le natif).
 pub fn build_vmm_args_with_media(
@@ -275,13 +296,11 @@ pub fn build_vmm_args_with_media(
     // le GOP, donc GRUB s'affiche sans ramfb), même avec une ISO ; virtio-rng (`/dev/hwrng`).
     // Taille de départ raisonnable (l'app la change ensuite par l'EDID, comme pour Windows).
     if config.is_linux() {
-        args.extend([
-            "--gpu".into(),
-            "virtio".into(),
-            "--gpu-size".into(),
-            format!("{}x{}", config.display.width, config.display.height),
-            "--rng".into(),
-        ]);
+        // Essai 16g (EXPÉRIMENTAL, désactivé par défaut) : `FV_EXPERIMENTAL_LINUX_3D=1` donne à un
+        // Linux le virtio-gpu 3D (Venus) de `fv-vmm`, avec la pile 3D du QEMU 3D.
+        let gpu3d =
+            has_disk && std::env::var_os("FV_EXPERIMENTAL_LINUX_3D").is_some_and(|v| !v.is_empty());
+        args.extend(linux_gpu_args(config, gpu3d));
     }
     // Canal de l'agent invité (Windows et Linux) : port virtio-série nommé comme sous QEMU, relié
     // en client au socket que le relais `fv-agent-relay` écoute (même fichier
@@ -1180,6 +1199,25 @@ mod tests {
         assert_eq!(a[i + 1], "virgl");
         let j = a.iter().position(|x| x == "--hostmem").unwrap();
         assert_eq!(a[j + 1], crate::qemu::hostmem_mib(8192).to_string());
+    }
+
+    #[test]
+    fn gpu_linux_2d_par_defaut_3d_seulement_en_essai() {
+        let mut cfg = VmConfig::new("t");
+        cfg.os = GuestOs::Linux;
+        cfg.memory_mib = 8192;
+        cfg.display.width = 1920;
+        cfg.display.height = 1080;
+        let a = linux_gpu_args(&cfg, false);
+        assert_eq!(a[..2], ["--gpu", "virtio"]);
+        assert!(!a.contains(&"--hostmem".to_string()));
+        assert!(a.contains(&"--rng".to_string()));
+        let a = linux_gpu_args(&cfg, true);
+        assert_eq!(a[..2], ["--gpu", "virgl"]);
+        let j = a.iter().position(|x| x == "--hostmem").unwrap();
+        assert_eq!(a[j + 1], crate::qemu::hostmem_mib(8192).to_string());
+        assert!(a.contains(&"1920x1080".to_string()));
+        assert!(a.contains(&"--rng".to_string()));
     }
 
     #[test]

@@ -198,12 +198,24 @@ impl HostMem {
     }
 
     /// Fait apparaître `len` octets hôte à `offset` dans la fenêtre.
+    ///
+    /// L'adresse hôte et le décalage doivent être alignés sur la page hôte (16 Kio). **La taille,
+    /// non** : elle est arrondie à la page hôte supérieure (étape 16g). Le mappage d'un blob ne
+    /// peut de toute façon pas être plus fin que la page hôte, la fin de la dernière page de
+    /// l'objet mappé par `mmap` existe (page entière) et un invité dont la page est de 16 Kio ou
+    /// plus réserve déjà cette plage ; avec des pages de 4 Kio la queue arrondie peut chevaucher
+    /// le blob voisin : `Overlap`, comme avant, sans rien casser.
+    ///
+    /// Sécurité : la queue arrondie reste dans la projection `mmap` du blob (segment de mémoire
+    /// partagée du serveur de rendu, découpé par pages de 16 Kio sous macOS arm64) ; l'invité n'y
+    /// voit donc que des octets de ce même objet, jamais une autre allocation de `fv-vmm`.
     pub fn map_blob(&self, offset: u64, host: usize, len: u64) -> Result<(), MapError> {
         let mut g = self.0.lock().unwrap();
         let mask = PAGE as u64 - 1;
-        if (offset | len | host as u64) & mask != 0 || len == 0 {
+        if (offset | host as u64) & mask != 0 || len == 0 {
             return Err(MapError::Unaligned);
         }
+        let len = len.checked_add(mask).ok_or(MapError::Range)? & !mask;
         match offset.checked_add(len) {
             Some(e) if e <= g.size => {}
             _ => return Err(MapError::Range),
@@ -357,7 +369,7 @@ mod tests {
             Err(MapError::Unaligned)
         );
         assert_eq!(
-            hm.map_blob(0, blob.as_ptr() as usize, 0x1000),
+            hm.map_blob(0, blob.as_ptr() as usize, 0),
             Err(MapError::Unaligned)
         );
         assert_eq!(
@@ -372,6 +384,27 @@ mod tests {
             hm.map_blob(15 * PAGE as u64, blob.as_ptr() as usize, 2 * PAGE as u64),
             Err(MapError::Range)
         );
+    }
+
+    #[test]
+    fn taille_arrondie_a_la_page_hote() {
+        let (hm, log, blob) = rig(16 * PAGE as u64);
+        hm.set_base(Some(0x80_0000_0000));
+        log.lock().unwrap().0.clear();
+        // 0x21000 octets (anneau de Venus) : mappés sur 0x24000 (9 pages hôte).
+        hm.map_blob(0, blob.as_ptr() as usize, 0x21000).unwrap();
+        assert_eq!(
+            log.lock().unwrap().0,
+            ["unmap 0x8000000000+0x24000", "map 0x8000000000+0x24000"]
+        );
+        // Un voisin que l'invité (pages de 4 Kio) a posé dans la queue arrondie est refusé.
+        assert_eq!(
+            hm.map_blob(0x21000, blob.as_ptr() as usize, 0x1000),
+            Err(MapError::Unaligned)
+        );
+        assert_eq!(hm.map_blob(0x24000, blob.as_ptr() as usize, 0x1000), Ok(()));
+        assert!(hm.unmap_blob(0));
+        assert_eq!(hm.blob_count(), 1);
     }
 
     #[test]
