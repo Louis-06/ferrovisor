@@ -48,13 +48,13 @@ import Testing
             secureBoot: true, rolling: false, archive: false, note: "")
         let r = LinuxCreation.request(
             name: "b", source: .catalog, distro: "ubuntu", filePath: nil, username: "louis",
-            password: "x", cpus: 4, memoryMib: 4096, diskGib: 32, engine: .auto, catalogImage: image,
+            password: "x", cpus: 4, memoryMib: 4096, diskGib: 32, catalogImage: image,
             desktop: true, autologin: false)
         #expect(r?.linux?.desktop == "default")
         #expect(r?.linux?.noAutologin == true)
         let sans = LinuxCreation.request(
             name: "b", source: .catalog, distro: "ubuntu", filePath: nil, username: "louis",
-            password: "x", cpus: 4, memoryMib: 4096, diskGib: 32, engine: .auto, catalogImage: image)
+            password: "x", cpus: 4, memoryMib: 4096, diskGib: 32, catalogImage: image)
         #expect(sans?.linux?.desktop == "none")
         #expect(sans?.linux?.noAutologin == false)
     }

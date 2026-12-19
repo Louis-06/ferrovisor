@@ -1,6 +1,6 @@
 //! Éléments communs aux moteurs : nom du port de l'agent, relais d'agent, arguments de `swtpm`,
-//! échappement shell et taille de la fenêtre mémoire 3D. Ils vivaient dans `qemu.rs` (étape 17a
-//! du retrait de QEMU) ; le moteur natif n'importe plus rien de ce dernier.
+//! échappement shell et taille de la fenêtre mémoire 3D. Ils vivaient dans l'ancien moteur
+//! (étape 17a du retrait) ; le moteur natif n'en importe plus rien.
 
 use std::path::PathBuf;
 

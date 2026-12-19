@@ -5,9 +5,7 @@ use std::fs;
 use fv_config::{LinuxDistro, LinuxSource};
 
 use crate::testutil::{manager, req};
-use crate::{
-    native_blockers_with, plan_backend_with, CoreError, CreateRequest, LinuxCreate, Secret,
-};
+use crate::{native_blockers_with, CoreError, CreateRequest, LinuxCreate, Secret};
 
 fn linux_req(name: &str, l: LinuxCreate) -> CreateRequest {
     let mut r = req(name);
@@ -41,10 +39,6 @@ fn le_natif_gere_linux_et_l_image_exige_le_lecteur_de_cd() {
     r.backend = None;
     // ISO ou non, Linux ne bloque plus le natif.
     assert!(native_blockers_with(&r, true).is_empty());
-    assert_eq!(
-        plan_backend_with(&r, true).unwrap().kind,
-        fv_config::BackendKind::Native
-    );
     // L'image cloud attache `cidata` sur le lecteur de CD : le firmware doit le savoir lire.
     r.linux = Some(cloud(LinuxDistro::Ubuntu, std::path::Path::new("/x")));
     assert!(native_blockers_with(&r, true).is_empty());
@@ -154,7 +148,7 @@ fn image_cloud_refus_sans_effet_de_bord() {
         );
         assert!(!m.root().join(format!("{name}.fvm")).exists(), "{name}");
     }
-    // QEMU : pas d'image cloud.
+    // VM historique : pas d'image cloud.
     let mut r = linux_req("q", cloud(LinuxDistro::Ubuntu, &img));
     r.backend = Some(fv_config::BackendKind::Qemu);
     assert!(m.create(r).is_err());

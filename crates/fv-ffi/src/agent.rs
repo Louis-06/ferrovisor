@@ -889,7 +889,6 @@ mod tests {
             memory_mib: 512,
             disk_gib: 1,
             secure_boot: false,
-            engine: crate::EngineChoice::Qemu,
             unattended: false,
             linux: None,
         })

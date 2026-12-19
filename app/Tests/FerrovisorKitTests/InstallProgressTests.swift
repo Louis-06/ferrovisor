@@ -46,7 +46,7 @@ final class LinuxUnattendedTests: XCTestCase {
     func testRequeteIsoAutomatique() {
         let r = LinuxCreation.request(
             name: "d", source: .iso, distro: "debian", filePath: "/x.iso", username: "louis",
-            password: "pw", cpus: 2, memoryMib: 4096, diskGib: 32, engine: .auto,
+            password: "pw", cpus: 2, memoryMib: 4096, diskGib: 32,
             desktop: true, unattended: true)
         XCTAssertEqual(r?.unattended, true)
         XCTAssertEqual(r?.linux?.username, "louis")
@@ -54,10 +54,10 @@ final class LinuxUnattendedTests: XCTestCase {
         // Sans mot de passe : refusé ; assisté : aucun compte transmis.
         XCTAssertNil(LinuxCreation.request(
             name: "d", source: .iso, distro: "debian", filePath: "/x.iso", username: "louis",
-            password: "", cpus: 2, memoryMib: 4096, diskGib: 32, engine: .auto, unattended: true))
+            password: "", cpus: 2, memoryMib: 4096, diskGib: 32, unattended: true))
         let m = LinuxCreation.request(
             name: "d", source: .iso, distro: "debian", filePath: "/x.iso", username: "louis",
-            password: "pw", cpus: 2, memoryMib: 4096, diskGib: 32, engine: .auto,
+            password: "pw", cpus: 2, memoryMib: 4096, diskGib: 32,
             desktop: true, unattended: false)
         XCTAssertEqual(m?.unattended, false)
         XCTAssertNil(m?.linux?.username)

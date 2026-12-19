@@ -9,7 +9,7 @@
 //!   `conversion-backup/` avec la configuration, les variables UEFI et l'état du TPM d'avant
 //!   (clones APFS : instantanés et sans place). `--revert` remet tout en l'état d'avant ;
 //! - le moteur d'une VM ne change qu'à la toute fin (écriture atomique de `config.json`) ;
-//! - la conversion des disques est faite en Rust par `fv-image` (plus de `qemu-img`) : lecture
+//! - la conversion des disques est faite en Rust par `fv-image` (plus d'outil externe) : lecture
 //!   seule du qcow2, écriture dans un fichier partiel, relecture de vérification, annulable ;
 //! - **sens unique** : QEMU sera retiré, `--to qemu` est refusé ; `--revert` annule une conversion
 //!   récente tant que `conversion-backup/` existe ;
@@ -582,13 +582,6 @@ impl Manager {
                  jamais écrasé ; supprimez-le s'il est inutile",
                 target_disk.display()
             ));
-        }
-        if config.display.frontend == fv_config::DisplayFrontend::QemuWindow {
-            warnings.push(
-                "l'écran « fenêtre QEMU » n'existe pas sous le moteur natif : l'écran sera \
-                 celui de l'app"
-                    .to_string(),
-            );
         }
         if config.tools_media {
             warnings.push(

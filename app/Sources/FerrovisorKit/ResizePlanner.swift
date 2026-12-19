@@ -30,7 +30,7 @@ public struct FrameState: Equatable, Sendable {
 ///   utilisé directement ensuite, sans attendre 3 s.
 /// - Une taille qui a échoué sur tous les chemins n'est pas redemandée tant que la taille
 ///   voulue ou celle du framebuffer (changement venu de l'invité) ne change pas.
-/// - Mode « virtio seul » (accélération 3D, pilote viogpu3d) : la résolution suit l'EDID que QEMU
+/// - Mode « virtio seul » (accélération 3D, pilote viogpu3d) : la résolution suit l'EDID que le moteur
 ///   publie après `SetDesktopSize`, l'agent n'a aucun moyen d'imposer une taille (pas d'escape
 ///   `SET_CUSTOM_RESOLUTION`, `ChangeDisplaySettingsEx` ne connaît que les modes de l'EDID). Le
 ///   repli par l'agent est donc coupé (et la mémoire « agent » ignorée), l'attente est plus

@@ -242,7 +242,7 @@ fn load(prefix: &Path) -> Result<Loaded, String> {
 }
 
 /// Variables d'environnement lues par virglrenderer, le serveur de rendu et Neptune/DXMT : mêmes
-/// valeurs que le lanceur `qemu-system-aarch64-d3d` de la pile 3D. À poser avant l'initialisation.
+/// valeurs que l'ancien lanceur de la pile 3D. À poser avant l'initialisation.
 fn set_environment(prefix: &Path) {
     let p = |rel: &str| prefix.join(rel).to_string_lossy().into_owned();
     let dxmt = p("lib/libdxmt-native.dylib");
@@ -317,7 +317,7 @@ impl Virgl {
         });
         let mut flags = FLAG_NO_VIRGL | FLAG_VENUS | FLAG_NEPTUNE | FLAG_RENDER_SERVER;
         // Les clôtures sont retirées par `poll` appelé depuis le fil de travail (pas d'eventfd
-        // sous macOS) : `ASYNC_FENCE_CB` seul, comme la pile QEMU de Ferrovisor.
+        // sous macOS) : `ASYNC_FENCE_CB` seul, comme l'ancienne pile de Ferrovisor.
         flags |= FLAG_ASYNC_FENCE_CB;
         if std::env::var_os("FV_VMM_3D_THREAD_SYNC").is_some() {
             flags |= FLAG_THREAD_SYNC;

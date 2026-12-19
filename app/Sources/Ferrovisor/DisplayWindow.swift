@@ -12,7 +12,7 @@ final class DisplayModel {
         case starting
         /// VM en cours, socket pas encore (ou plus) joignable.
         case connecting
-        /// VM en cours sans écran dans l'app (fenêtre QEMU).
+        /// VM en cours sans écran dans l'app.
         case noScreen(String)
         /// La VM n'existe pas (ou plus) : fenêtre restaurée d'une session précédente.
         case notFound
@@ -75,11 +75,7 @@ final class DisplayModel {
             }
             switch info?.state {
             case .running:
-                if info?.displayFrontend == .qemuWindow {
-                    phase = .waiting(
-                        .noScreen(
-                            "Cette VM utilise la fenêtre QEMU : son écran n'est pas affiché ici."))
-                } else if let d = try? await Task.detached(operation: { try VMDisplay.open(name) })
+                if let d = try? await Task.detached(operation: { try VMDisplay.open(name) })
                     .value
                 {
                     failures = 0
@@ -101,7 +97,7 @@ final class DisplayModel {
                         ? .waiting(.connecting)
                         : .waiting(
                             .noScreen(
-                                "Écran indisponible : la VM a sans doute été démarrée avec la fenêtre QEMU. Arrêtez-la puis redémarrez-la pour l'afficher ici."
+                                "Écran indisponible : la VM tourne mais son écran ne répond pas. Arrêtez-la puis redémarrez-la pour l'afficher ici."
                             ))
                 }
             case .starting, .stopping:

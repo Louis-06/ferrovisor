@@ -7,12 +7,13 @@ mod host;
 
 pub use bundle::{data_root, vms_root, CloneIdentityRequest, VmBundle, BUNDLE_EXTENSION};
 pub use config::{
-    validate_name, BackendKind, DisplayConfig, DisplayFrontend, FirmwareConfig, GpuDriverTask,
-    GpuMode, GuestLayout, GuestOs, KeyboardConfig, KeyboardMode, LinuxConfig, LinuxDesktop,
-    LinuxDistro, LinuxSource, NetAdapter, NetworkConfig, NetworkMode, ResizeMode, SharedFolder,
-    SharingConfig, UsbConfig, UsbRule, VmConfig, DEFAULT_CPUS, DEFAULT_DISK_GIB,
-    DEFAULT_DRIVE_LETTER, DEFAULT_MEMORY_MIB, DEFAULT_NETWORK, DEFAULT_SHARE_NAME,
-    DEFAULT_XHCI_PORTS, DESKTOP_MIN_DISK_GIB, DESKTOP_MIN_MEMORY_MIB, MAX_XHCI_PORTS,
+    convert_command, legacy_start_refusal, validate_name, BackendKind, DisplayConfig,
+    DisplayFrontend, FirmwareConfig, GpuDriverTask, GpuMode, GuestLayout, GuestOs, KeyboardConfig,
+    KeyboardMode, LinuxConfig, LinuxDesktop, LinuxDistro, LinuxSource, NetAdapter, NetworkConfig,
+    NetworkMode, ResizeMode, SharedFolder, SharingConfig, UsbConfig, UsbRule, VmConfig,
+    DEFAULT_CPUS, DEFAULT_DISK_GIB, DEFAULT_DRIVE_LETTER, DEFAULT_MEMORY_MIB, DEFAULT_NETWORK,
+    DEFAULT_SHARE_NAME, DEFAULT_XHCI_PORTS, DESKTOP_MIN_DISK_GIB, DESKTOP_MIN_MEMORY_MIB,
+    MAX_XHCI_PORTS,
 };
 pub use error::ConfigError;
 pub use host::HostInfo;

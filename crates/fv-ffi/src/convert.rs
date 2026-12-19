@@ -1,4 +1,4 @@
-//! Choix du moteur à la création et conversion de moteur exposés à Swift (phase 11).
+//! Conversion des VM historiques vers le moteur natif et contrôles de création, exposés à Swift.
 
 use std::sync::Arc;
 
@@ -7,38 +7,6 @@ use fv_core::{ConversionOutcome, ConvertOptions, ConvertPlan, CreateRequest};
 
 use crate::snapshot::{bridge, ProgressListener};
 use crate::{CreateVmRequest, FvError, FvManager};
-
-/// Moteur choisi à la création (assistant « + »).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, uniffi::Enum)]
-pub enum EngineChoice {
-    /// Natif, sauf option que seul QEMU gère (ISO, Secure Boot exigé) : QEMU alors.
-    #[default]
-    Auto,
-    Native,
-    Qemu,
-}
-
-impl From<EngineChoice> for Option<BackendKind> {
-    fn from(c: EngineChoice) -> Self {
-        match c {
-            EngineChoice::Auto => None,
-            EngineChoice::Native => Some(BackendKind::Native),
-            EngineChoice::Qemu => Some(BackendKind::Qemu),
-        }
-    }
-}
-
-/// Moteur qui serait retenu pour une demande de création (sans rien créer).
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct EnginePlan {
-    pub native: bool,
-    /// Choix de l'utilisateur (sinon règle automatique).
-    pub explicit: bool,
-    /// Phrase à montrer sous le sélecteur (pourquoi QEMU alors que le natif est le défaut).
-    pub note: Option<String>,
-    /// Combinaison refusée (natif explicite avec une option que seul QEMU gère) : message.
-    pub refusal: Option<String>,
-}
 
 /// Ce que ferait une conversion de moteur.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -102,23 +70,11 @@ pub struct ConversionBackupInfo {
 
 #[uniffi::export]
 impl FvManager {
-    /// Moteur qui serait retenu pour cette demande de création : à afficher dans l'assistant.
-    pub fn plan_new_vm_engine(&self, req: CreateVmRequest) -> EnginePlan {
+    /// Ce que le moteur natif ne peut pas honorer pour cette demande sur cette machine (vide :
+    /// rien ne s'oppose). À afficher dans l'assistant ; la création refuse de toute façon.
+    pub fn new_vm_blockers(&self, req: CreateVmRequest) -> Vec<String> {
         let req: CreateRequest = req.into();
-        match fv_core::plan_backend(&req) {
-            Ok(p) => EnginePlan {
-                native: p.kind == BackendKind::Native,
-                explicit: p.explicit,
-                note: p.note(),
-                refusal: None,
-            },
-            Err(e) => EnginePlan {
-                native: true,
-                explicit: true,
-                note: None,
-                refusal: Some(e.to_string()),
-            },
-        }
+        fv_core::native_blockers(&req)
     }
 
     /// Ce que ferait la conversion de la VM vers le moteur natif (rien n'est modifié). Si le disque

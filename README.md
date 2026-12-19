@@ -25,7 +25,9 @@ appartiennent à leurs propriétaires.
 | Accélération 3D | expérimentale ; désactivée par défaut |
 | Son, virtualisation imbriquée, Mac Intel | absents |
 
-QEMU sert encore de moteur de transition pour quelques fonctions. La version finale s'en passera.
+Le moteur natif est le seul moteur : Ferrovisor ne démarre plus de VM de l'ancien moteur. Une ancienne VM est
+affichée « à migrer » dans l'app et dans `fvctl list` ; `fvctl convert-backend NOM --to native` la convertit (l'ancien
+disque est gardé, `--revert` annule).
 La suite est dans la [feuille de route](docs/ROADMAP.md).
 
 Tout est développé et essayé sur **une seule machine** : un Mac M5 sous macOS 27. Les autres puces et versions
@@ -36,7 +38,7 @@ n'ont pas été essayées.
 Il faut un Mac Apple Silicon, les Command Line Tools de Xcode et [Homebrew](https://brew.sh).
 
 ```sh
-brew install rustup qemu swtpm samba aarch64-elf-gcc acpica
+brew install rustup swtpm samba aarch64-elf-gcc acpica
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
 rustup default stable
 rustup target add aarch64-unknown-linux-musl aarch64-pc-windows-gnullvm

@@ -1,6 +1,6 @@
 //! Test d'intégration facultatif : démarre un Windows 11 ARM déjà installé jusqu'au bureau.
 //!
-//! Il faut un disque brut Windows (installé sous QEMU, p. ex. `qemu-img convert -O raw`) et les
+//! Il faut un disque brut Windows (p. ex. celui d'une VM convertie par `fvctl convert-backend`) et les
 //! variables UEFI correspondantes ; le test travaille sur un **clone APFS** (`cp -c`), l'original
 //! n'est jamais modifié. Sans `FV_VMM_WINDOWS_DISK` le test est ignoré (même avec `FV_VMM_REQUIRE`).
 //!

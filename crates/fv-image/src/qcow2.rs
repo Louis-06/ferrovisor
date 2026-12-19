@@ -1,6 +1,6 @@
 //! qcow2 en Rust pur : lecture, instantanés internes, conversion en disque brut creux, vérification
-//! (étapes 16a puis 17d du plan de retrait de QEMU : remplace `qemu-img info`, `qemu-img snapshot -l`,
-//! `qemu-img convert -O raw [-l snapshot.name=…]` et `qemu-img compare`).
+//! (étapes 16a puis 17d du plan de retrait : remplace les outils externes d'information, d'instantanés,
+//! de conversion en brut et de comparaison).
 //!
 //! # Ce qui est pris en charge
 //!
@@ -57,7 +57,7 @@ const ZERO_FLAG: u64 = 1;
 
 /// Plus petit cluster accepté (2^9 = 512 octets).
 pub const MIN_CLUSTER_BITS: u32 = 9;
-/// Plus grand cluster accepté (2^21 = 2 Mio, la limite de QEMU).
+/// Plus grand cluster accepté (2^21 = 2 Mio, la limite de la spécification).
 pub const MAX_CLUSTER_BITS: u32 = 21;
 /// Taille virtuelle maximale acceptée : 64 Tio.
 pub const MAX_VIRTUAL_SIZE: u64 = 1 << 46;
@@ -255,7 +255,7 @@ fn unsupported_reasons(h: &Header) -> Vec<String> {
         v.push("image qcow2 chiffrée : non prise en charge".into());
     }
     if h.incompat & INCOMPAT_CORRUPT != 0 {
-        v.push("image qcow2 marquée corrompue : à réparer avant (qemu-img check -r all)".into());
+        v.push("image qcow2 marquée corrompue : à réparer avant avec l'outil de référence des qcow2 (`check -r all`)".into());
     }
     if h.incompat & INCOMPAT_EXTERNAL_DATA != 0 {
         v.push("qcow2 à données externes : non pris en charge".into());
@@ -297,7 +297,7 @@ pub enum Compression {
     Unknown(u8),
 }
 
-/// Description d'une image qcow2 (équivalent de `qemu-img info`).
+/// Description d'une image qcow2 (équivalent de l'outil externe « info »).
 #[derive(Debug, Clone)]
 pub struct Info {
     pub version: u32,
@@ -373,7 +373,7 @@ pub fn virtual_size(src: &Path) -> Result<u64, ImageError> {
 // Instantanés internes
 // ---------------------------------------------------------------------------------------------
 
-/// Un instantané interne (une ligne de `qemu-img snapshot -l`).
+/// Un instantané interne (une ligne de la liste des instantanés d'un outil externe).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotInfo {
     pub id: String,
@@ -456,7 +456,7 @@ fn read_snapshots(f: &File, file_len: u64, h: &Header) -> Result<Vec<SnapshotInf
     Ok(out)
 }
 
-/// Liste des instantanés internes (équivalent de `qemu-img snapshot -l`). Ne demande pas que
+/// Liste des instantanés internes (équivalent de la liste des instantanés d'un outil externe). Ne demande pas que
 /// l'image soit « prise en charge » pour la conversion : seule la structure doit être saine.
 pub fn snapshots(path: &Path) -> Result<Vec<SnapshotInfo>, ImageError> {
     let (f, len) = open_ro(path)?;
@@ -1085,7 +1085,7 @@ mod tests {
         }
     }
 
-    /// Écrivain minimal de qcow2 pour les tests (aucune dépendance à `qemu-img`).
+    /// Écrivain minimal de qcow2 pour les tests (aucune dépendance à un outil externe).
     struct W {
         img: Vec<u8>,
         bits: u32,
@@ -1905,9 +1905,9 @@ mod tests {
         assert!(ok > 100 && ko > 100, "mutations variées : ok {ok}, ko {ko}");
     }
 
-    /// Essai facultatif sur un vrai fichier (ignoré par défaut), pour comparer à `qemu-img` :
+    /// Essai facultatif sur un vrai fichier (ignoré par défaut), pour comparer à l'outil de référence :
     /// `FV_QCOW2_SRC=<qcow2> FV_QCOW2_DST=<sortie brute> [FV_QCOW2_SNAPSHOT=<id|nom>]
-    /// [FV_QCOW2_THREADS=<n>] [FV_QCOW2_VERIFY_AGAINST=<brut de qemu-img>]
+    /// [FV_QCOW2_THREADS=<n>] [FV_QCOW2_VERIFY_AGAINST=<brut de l'outil de référence>]
     /// cargo test --release -p fv-image essai_reel -- --ignored --nocapture`.
     #[test]
     #[ignore]

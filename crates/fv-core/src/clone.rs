@@ -242,8 +242,8 @@ mod tests {
         // Restes d'une exécution précédente et secrets à ne pas copier.
         fs::create_dir_all(sb.shares_dir()).unwrap();
         fs::write(sb.shares_dir().join("password"), "secret").unwrap();
-        fs::write(sb.logs_dir().join("qemu.log"), "log").unwrap();
-        fs::write(sb.run_dir().join("qemu.pid"), "1").unwrap();
+        fs::write(sb.logs_dir().join("vmm.log"), "log").unwrap();
+        fs::write(sb.run_dir().join("vmm.pid"), "1").unwrap();
         let snap = m.take_snapshot("src", "s1", "", &noop).unwrap();
 
         let c = m

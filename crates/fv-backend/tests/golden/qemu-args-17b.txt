@@ -36,7 +36,7 @@ nvme,drive=disk0,serial=ferrovisor0,bootindex=1
 -device
 virtio-serial-pci,id=vser0
 -chardev
-socket,id=fvagent,path=/v/win11.fvm/run/agent-qemu.sock,reconnect-ms=1000
+socket,id=fvagent,path=/v/win11.fvm/run/agent-engine.sock,reconnect-ms=1000
 -device
 virtserialport,bus=vser0.0,chardev=fvagent,name=io.github.ferrovisor.agent.0
 -device
@@ -54,7 +54,7 @@ unix:/v/win11.fvm/run/vnc.sock,lock-key-sync=off
 -qmp
 unix:/v/win11.fvm/run/qmp.sock,server=on,wait=off
 -pidfile
-/v/win11.fvm/run/qemu.pid
+/v/win11.fvm/run/engine.pid
 == ports=8 iso=Some("/iso/Win11.iso") tools=true linux=false
 -name
 win11
@@ -101,7 +101,7 @@ usb-storage,drive=cd1,removable=true
 -device
 virtio-serial-pci,id=vser0
 -chardev
-socket,id=fvagent,path=/v/win11.fvm/run/agent-qemu.sock,reconnect-ms=1000
+socket,id=fvagent,path=/v/win11.fvm/run/agent-engine.sock,reconnect-ms=1000
 -device
 virtserialport,bus=vser0.0,chardev=fvagent,name=io.github.ferrovisor.agent.0
 -device
@@ -125,7 +125,7 @@ unix:/v/win11.fvm/run/vnc.sock,lock-key-sync=off
 -qmp
 unix:/v/win11.fvm/run/qmp.sock,server=on,wait=off
 -pidfile
-/v/win11.fvm/run/qemu.pid
+/v/win11.fvm/run/engine.pid
 == ports=4 iso=None tools=false linux=true
 -name
 win11
@@ -172,7 +172,7 @@ unix:/v/win11.fvm/run/vnc.sock,lock-key-sync=off
 -qmp
 unix:/v/win11.fvm/run/qmp.sock,server=on,wait=off
 -pidfile
-/v/win11.fvm/run/qemu.pid
+/v/win11.fvm/run/engine.pid
 == ports=8 iso=None tools=true linux=false
 -name
 win11
@@ -211,7 +211,7 @@ nvme,drive=disk0,serial=ferrovisor0,bootindex=1
 -device
 virtio-serial-pci,id=vser0
 -chardev
-socket,id=fvagent,path=/v/win11.fvm/run/agent-qemu.sock,reconnect-ms=1000
+socket,id=fvagent,path=/v/win11.fvm/run/agent-engine.sock,reconnect-ms=1000
 -device
 virtserialport,bus=vser0.0,chardev=fvagent,name=io.github.ferrovisor.agent.0
 -device
@@ -235,4 +235,4 @@ unix:/v/win11.fvm/run/vnc.sock,lock-key-sync=off
 -qmp
 unix:/v/win11.fvm/run/qmp.sock,server=on,wait=off
 -pidfile
-/v/win11.fvm/run/qemu.pid
+/v/win11.fvm/run/engine.pid

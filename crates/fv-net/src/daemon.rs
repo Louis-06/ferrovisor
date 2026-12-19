@@ -101,7 +101,7 @@ struct Card {
 /// Points de la courbe de débit conservés (une seconde chacun).
 const HISTORY: usize = 60;
 
-/// Tampon du destinataire plein : `EAGAIN`, ou `ENOBUFS` sur macOS quand le moteur (QEMU, dont on
+/// Tampon du destinataire plein : `EAGAIN`, ou `ENOBUFS` sur macOS quand le moteur (dont on
 /// ne règle pas le tampon de réception) n'a pas encore lu. On réessaie au tour suivant.
 fn full_buffer(e: &std::io::Error) -> bool {
     e.kind() == std::io::ErrorKind::WouldBlock || e.raw_os_error() == Some(libc::ENOBUFS)

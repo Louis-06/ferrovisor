@@ -9,7 +9,7 @@ struct ConvertSheet: View {
         let ui = model.convertUI
         let name = ui.vm ?? ""
         return VStack(alignment: .leading, spacing: 14) {
-            Text("Convertir « \(name) » vers \(ui.toNative ? "le moteur natif" : "QEMU")")
+            Text("Convertir « \(name) » vers le moteur natif")
                 .font(.title2.bold())
             if ui.loading {
                 HStack { ProgressView().controlSize(.small); Text("Analyse de la VM…") }

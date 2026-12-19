@@ -107,9 +107,12 @@ pub enum CoreError {
     /// Installation automatique : fin non reconnue, éjection ou redémarrage impossible.
     #[error("{0}")]
     Install(String),
-    /// Choix du moteur impossible : option que le moteur demandé ne gère pas.
+    /// Choix du moteur impossible : option que le moteur natif ne gère pas.
     #[error("{0}")]
     BackendChoice(String),
+    /// VM historique « à migrer » : son démarrage est refusé, la conversion est la seule voie.
+    #[error("{0}")]
+    NeedsMigration(String),
     /// Conversion de moteur refusée ou échouée (la VM n'a pas été modifiée, ou a été remise
     /// dans son état d'origine : le message le dit).
     #[error("{0}")]
@@ -218,11 +221,13 @@ pub struct CreateRequest {
     pub disk_gib: Option<u64>,
     /// Firmware et Secure Boot de la nouvelle VM (défaut : firmware de Homebrew, sans Secure Boot).
     pub secure_boot: SecureBootChoice,
-    /// Moteur d'exécution : `None` (défaut) = automatique, voir [`plan_backend`] (natif, sauf
-    /// option que seul QEMU gère) ; `Some(..)` : choix explicite de l'utilisateur.
-    pub backend: Option<fv_config::BackendKind>,
+    /// Tests seulement : crée une VM historique (`BackendKind::Qemu`, disque qcow2) pour exercer
+    /// la conversion et les restaurations de VM « à migrer ». Aucune VM de production n'est créée
+    /// ainsi : toute nouvelle VM est native (étape 17h).
+    #[cfg(test)]
+    pub(crate) backend: Option<fv_config::BackendKind>,
     /// N'attache aucun disque à une VM native (VM jetable de `fvctl native-smoke`, qui démarre le
-    /// firmware « shell » : il ne sait pas démarrer avec un disque). Sans effet sous QEMU.
+    /// firmware « shell » : il ne sait pas démarrer avec un disque).
     pub no_disk: bool,
     /// Installation entièrement automatique (voir `VmConfig::unattended`) ; exige une ISO.
     pub unattended: bool,
@@ -230,41 +235,15 @@ pub struct CreateRequest {
     pub linux: Option<LinuxCreate>,
 }
 
-/// Moteur retenu pour une nouvelle VM et, s'il s'agit de QEMU alors que le natif est le défaut,
-/// les raisons (une phrase chacune, en français).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct BackendPlan {
-    pub kind: fv_config::BackendKind,
-    /// Choisi par l'utilisateur (`--backend`, assistant) et non par la règle automatique.
-    pub explicit: bool,
-    /// Pourquoi QEMU alors que le natif est le défaut (vide : natif, ou QEMU demandé).
-    pub reasons: Vec<String>,
-}
-
-impl BackendPlan {
-    /// Message à montrer à l'utilisateur quand le moteur n'est pas celui par défaut à cause de ses
-    /// options (`None` : rien à dire).
-    pub fn note(&self) -> Option<String> {
-        if self.reasons.is_empty() {
-            return None;
-        }
-        Some(format!(
-            "Moteur QEMU choisi automatiquement (le moteur natif est le défaut des nouvelles VM) : {}.",
-            self.reasons.join(" ; ")
-        ))
-    }
-}
-
-/// Options de création que le moteur natif ne gère pas (et que QEMU gère). Vérifié dans le code.
+/// Options de création que le moteur natif ne peut pas honorer sur cette machine. Vérifié dans le
+/// code ; la création est **refusée** (jamais de repli sur un autre moteur) avec ces raisons.
 ///
-/// Secure Boot n'en est plus une depuis la phase 13 : l'enrôlement des clés écrit `efi-vars.fd`
-/// (indépendant du moteur), que le natif passe en `--vars` au firmware Ferrovisor ; `on`, `auto`
-/// et `off` se comportent donc comme sous QEMU.
+/// Secure Boot n'en est plus une depuis la phase 13 : l'enrôlement des clés écrit `efi-vars.fd`,
+/// que le natif passe en `--vars` au firmware Ferrovisor.
 ///
-/// L'image ISO d'installation n'en est plus un depuis la phase 12 (jalon 10m validé : lecteur de
-/// CD-ROM AHCI, média `autounattend` et média des outils, voir `docs/phase-12.md`).
-///
-/// Hors création (donc traitées par la conversion, pas ici) : fenêtre QEMU, instantanés internes qcow2.
+/// L'image ISO d'installation n'en est plus une depuis la phase 12 (lecteur de CD-ROM AHCI, média
+/// `autounattend` et média des outils, voir `docs/phase-12.md`), sauf si le firmware installé est
+/// antérieur à cette pile.
 pub fn native_blockers(req: &CreateRequest) -> Vec<String> {
     native_blockers_with(req, native_firmware_reads_cdrom())
 }
@@ -279,61 +258,28 @@ pub fn native_firmware_reads_cdrom() -> bool {
 pub fn native_blockers_with(req: &CreateRequest, firmware_reads_cdrom: bool) -> Vec<String> {
     let mut v = Vec::new();
     // L'ISO demande un firmware natif avec la pile AHCI (phase 12) ; sans lui la VM serait
-    // refusée au démarrage : QEMU reste alors le bon choix.
+    // refusée au démarrage.
     let needs_cdrom = req.iso.is_some() || req.linux.as_ref().is_some_and(|l| l.image.is_some());
     if needs_cdrom && !firmware_reads_cdrom {
-        {
-            v.push(
-                "installation depuis l'ISO : le firmware du moteur natif n'a pas encore le lecteur \
-                 de CD-ROM (reconstruisez-le avec scripts/build-firmware.sh)"
-                    .to_string(),
-            );
-        }
+        v.push(
+            "installation depuis l'ISO : le firmware du moteur natif n'a pas encore le lecteur \
+             de CD-ROM (reconstruisez-le avec scripts/build-firmware.sh)"
+                .to_string(),
+        );
     }
     v
 }
 
-/// Moteur d'une nouvelle VM : choix explicite respecté ; sinon natif, sauf si une option demandée
-/// n'existe que sous QEMU (QEMU est alors choisi, avec la raison). Un choix explicite du natif
-/// avec une telle option est **refusé** (pas de repli silencieux contre la volonté de l'utilisateur).
-pub fn plan_backend(req: &CreateRequest) -> Result<BackendPlan, CoreError> {
-    plan_backend_with(req, native_firmware_reads_cdrom())
-}
-
-/// [`plan_backend`] avec l'état du firmware donné (testable sans dépendre de la machine).
-pub fn plan_backend_with(
-    req: &CreateRequest,
-    firmware_reads_cdrom: bool,
-) -> Result<BackendPlan, CoreError> {
-    use fv_config::BackendKind::{Native, Qemu};
+/// Refuse la création si le moteur natif ne peut pas honorer la demande (voir [`native_blockers`]).
+fn check_native_blockers(req: &CreateRequest, firmware_reads_cdrom: bool) -> Result<(), CoreError> {
     let blockers = native_blockers_with(req, firmware_reads_cdrom);
-    match req.backend {
-        Some(Qemu) => Ok(BackendPlan {
-            kind: Qemu,
-            explicit: true,
-            reasons: Vec::new(),
-        }),
-        Some(Native) if !blockers.is_empty() => Err(CoreError::BackendChoice(format!(
-            "le moteur natif ne gère pas cette combinaison : {}. Choisissez QEMU (--backend qemu) \
-             ou retirez l'option.",
-            blockers.join(" ; ")
-        ))),
-        Some(Native) => Ok(BackendPlan {
-            kind: Native,
-            explicit: true,
-            reasons: Vec::new(),
-        }),
-        None if blockers.is_empty() => Ok(BackendPlan {
-            kind: fv_config::BackendKind::NEW_VM_DEFAULT,
-            explicit: false,
-            reasons: Vec::new(),
-        }),
-        None => Ok(BackendPlan {
-            kind: Qemu,
-            explicit: false,
-            reasons: blockers,
-        }),
+    if blockers.is_empty() {
+        return Ok(());
     }
+    Err(CoreError::BackendChoice(format!(
+        "le moteur natif ne gère pas cette combinaison : {}.",
+        blockers.join(" ; ")
+    )))
 }
 
 /// Une VM, sa configuration, son emplacement et son état.
@@ -357,8 +303,8 @@ pub struct VmInfo {
 #[derive(Debug, Clone, Serialize)]
 pub struct ShareChange {
     pub info: VmInfo,
-    /// La VM tourne sans la redirection SMB de QEMU : le partage ne sera actif qu'après un
-    /// redémarrage de la VM (la ligne de commande de QEMU ne change pas à chaud).
+    /// La VM tourne sans la redirection SMB du moteur : le partage ne sera actif qu'après un
+    /// redémarrage de la VM (la ligne de commande du moteur ne change pas à chaud).
     pub restart_needed: bool,
     /// Samba n'est pas installé : `brew install samba`.
     pub samba_missing: bool,
@@ -370,7 +316,7 @@ pub struct ShareState {
     pub samba_installed: bool,
     pub folder: Option<fv_config::SharedFolder>,
     pub drive_letter: char,
-    /// QEMU a été lancé avec la redirection SMB (VM en marche).
+    /// Le moteur a été lancé avec la redirection SMB (VM en marche).
     pub forwarded: bool,
     pub running: bool,
 }
@@ -686,10 +632,14 @@ pub struct Manager {
     convert_env: ConvertEnv,
     /// Cache des images cloud du catalogue (`<données>/images`).
     images: fv_catalog::Cache,
+    /// Refuse de démarrer une VM historique (« à migrer »). Toujours vrai en production ; faux par
+    /// défaut dans les tests de ce crate, dont les doublures de backend démarrent des VM
+    /// historiques pour exercer la conversion et les restaurations (voir `with_legacy_refusal`).
+    refuse_legacy: bool,
 }
 
 impl Manager {
-    /// Gestionnaire par défaut : dossier `vms_root()` et backend QEMU.
+    /// Gestionnaire par défaut : dossier `vms_root()` et moteur natif.
     pub fn new() -> Self {
         Self::with_backend(vms_root(), Box::new(AutoBackend::new()))
     }
@@ -703,7 +653,14 @@ impl Manager {
             sb: SbEnv::default(),
             convert_env: ConvertEnv::default(),
             images: fv_catalog::Cache::default_location(),
+            refuse_legacy: !cfg!(test),
         }
+    }
+
+    /// Active ou non le refus de démarrer une VM historique (tests de ce refus).
+    pub fn with_legacy_refusal(mut self, refuse: bool) -> Self {
+        self.refuse_legacy = refuse;
+        self
     }
 
     /// Remplace le cache des images cloud (tests).
@@ -831,12 +788,7 @@ impl Manager {
         let install = install::phase_of(&config, &bundle, &state);
         let gpu3d = gpu3d::phase_of(&config, &bundle, &state);
         let unexpected_stop = (state == VmState::Stopped)
-            .then(|| {
-                fv_backend::crash::unexpected_stop(
-                    &bundle,
-                    config.backend == fv_config::BackendKind::Native,
-                )
-            })
+            .then(|| fv_backend::crash::unexpected_stop(&bundle))
             .flatten();
         Ok(VmInfo {
             config: config.clone(),
@@ -849,17 +801,20 @@ impl Manager {
         })
     }
 
-    /// Diagnostic des outils de l'hôte. Les outils QEMU ne sont exigés que s'il reste au moins une
-    /// VM QEMU (étape 17a du retrait de QEMU) ; sinon ils sont seulement signalés.
+    /// Diagnostic des outils de l'hôte : moteur natif, firmware, `swtpm`, `smbd`, et la pile 3D si
+    /// une VM l'utilise. Les VM historiques restantes sont comptées (« à migrer »).
     pub fn doctor(&self) -> Vec<DoctorCheck> {
-        let need_qemu = self
-            .list()
-            .map(|vms| {
-                vms.iter()
-                    .any(|v| v.config.backend == fv_config::BackendKind::Qemu)
-            })
-            .unwrap_or(true);
-        fv_backend::doctor_with(need_qemu)
+        let vms = self.list().unwrap_or_default();
+        let ctx = fv_backend::DoctorContext {
+            legacy_vms: vms
+                .iter()
+                .filter(|v| v.config.backend == fv_config::BackendKind::Qemu)
+                .count(),
+            uses_3d: vms
+                .iter()
+                .any(|v| v.config.display.gpu == fv_config::GpuMode::Virgl),
+        };
+        fv_backend::doctor_with(&ctx)
     }
 
     /// Liste les VM, triées par nom.
@@ -895,11 +850,15 @@ impl Manager {
     pub fn create(&self, mut req: CreateRequest) -> Result<VmInfo, CoreError> {
         // Image du catalogue : retrouvée dans le cache et vérifiée avant tout effet de bord.
         let catalog_entry = self.resolve_catalog_image(&mut req)?;
-        // Moteur choisi avant tout effet de bord (refus d'une combinaison impossible).
-        let plan = plan_backend(&req)?;
-        if plan.kind == fv_config::BackendKind::Qemu
-            && req.linux.as_ref().is_some_and(|l| l.image.is_some())
-        {
+        // Toute nouvelle VM est native (étape 17h) ; seuls les tests créent une VM historique.
+        #[cfg(test)]
+        let kind = req.backend.unwrap_or(fv_config::BackendKind::Native);
+        #[cfg(not(test))]
+        let kind = fv_config::BackendKind::Native;
+        // Refus d'une combinaison impossible, avant tout effet de bord.
+        if kind == fv_config::BackendKind::Native {
+            check_native_blockers(&req, native_firmware_reads_cdrom())?;
+        } else if req.linux.as_ref().is_some_and(|l| l.image.is_some()) {
             return Err(CoreError::BackendChoice(
                 "la création depuis une image cloud n'existe que sous le moteur natif".into(),
             ));
@@ -964,7 +923,7 @@ impl Manager {
                         .into(),
                 });
             }
-            if plan.kind != fv_config::BackendKind::Native {
+            if kind != fv_config::BackendKind::Native {
                 return Err(CoreError::BackendChoice(
                     "l'installation automatique de Linux n'existe que sous le moteur natif".into(),
                 ));
@@ -1079,7 +1038,7 @@ impl Manager {
             context: format!("création de {}", self.root.display()),
             source: e,
         })?;
-        config.backend = plan.kind;
+        config.backend = kind;
         // Secure Boot : décidé et préparé AVANT de créer le bundle (réseau, clés), pour les deux
         // moteurs : `efi-vars.fd` enrôlé est écrit ici, avant `prepare`, qui ne copie le modèle de
         // variables du firmware que si le fichier n'existe pas (l'enrôlement n'est jamais écrasé).
@@ -1114,13 +1073,13 @@ impl Manager {
             }
             self.backend.prepare(&bundle)?;
             // Le moteur natif lit un disque brut (`disk.raw`, jamais du qcow2) : fichier creux de
-            // la taille demandée (APFS : aucune place consommée avant l'usage). QEMU crée son
+            // la taille demandée (APFS : aucune place consommée avant l'usage). L'ancien moteur créait son
             // qcow2 dans `prepare`.
             if let Some(c) = &cloud {
                 // Disque : l'image cloud convertie en brut (Rust pur), agrandie à `disk_gib` ;
                 // média cloud-init `cidata` à côté.
                 install_cloud_disk(&bundle, c, config.disk_gib)?;
-            } else if plan.kind == fv_config::BackendKind::Native && !req.no_disk {
+            } else if kind == fv_config::BackendKind::Native && !req.no_disk {
                 create_sparse_raw_disk(&bundle.raw_disk_path(), config.disk_gib)?;
             }
             if let Some(u) = &unattended_linux {
@@ -1159,6 +1118,8 @@ impl Manager {
     /// Démarre une VM avec des options propres à ce lancement.
     pub fn start_with(&self, name: &str, opts: &StartOptions) -> Result<RunningVm, CoreError> {
         let bundle = self.existing_bundle(name)?;
+        // VM historique : refus net avant tout effet de bord (jamais de repli silencieux).
+        self.refuse_legacy(&bundle)?;
         // Première configuration terminée à la séance précédente : le média `cidata` est retiré
         // avant ce démarrage (jamais pendant la séance : le lecteur est branché à chaud).
         self.finish_cidata_quiet(&bundle);
@@ -1233,7 +1194,23 @@ impl Manager {
 
     /// Commandes qui seraient lancées par `start`, sans rien exécuter.
     pub fn start_dry_run(&self, name: &str, opts: &StartOptions) -> Result<Vec<String>, CoreError> {
-        Ok(self.backend.dry_run(&self.existing_bundle(name)?, opts)?)
+        let bundle = self.existing_bundle(name)?;
+        self.refuse_legacy(&bundle)?;
+        Ok(self.backend.dry_run(&bundle, opts)?)
+    }
+
+    /// Refuse une VM historique (`backend:"qemu"`, « à migrer ») avec la commande de conversion.
+    /// Une configuration illisible est laissée au chargement habituel (qui donnera son erreur).
+    fn refuse_legacy(&self, bundle: &VmBundle) -> Result<(), CoreError> {
+        if !self.refuse_legacy {
+            return Ok(());
+        }
+        match bundle.load() {
+            Ok(c) if c.backend == fv_config::BackendKind::Qemu => Err(CoreError::NeedsMigration(
+                fv_config::legacy_start_refusal(&c.name),
+            )),
+            _ => Ok(()),
+        }
     }
 
     /// Arrête une VM (`graceful` : extinction ACPI ; sinon arrêt immédiat).
@@ -1365,7 +1342,7 @@ impl Manager {
         Ok(())
     }
 
-    /// Envoie une combinaison de touches (qcodes QEMU) à une VM en cours.
+    /// Envoie une combinaison de touches (noms de touches du protocole de contrôle) à une VM en cours.
     pub fn send_keys(&self, name: &str, keys: &[String]) -> Result<(), CoreError> {
         Ok(self.backend.send_keys(&self.existing_bundle(name)?, keys)?)
     }
@@ -1488,7 +1465,7 @@ impl Manager {
     }
 
     /// Ouvre le lien avec l'agent invité d'une VM (voir [`agent::AgentLink`]). Un seul lien
-    /// par VM : QEMU n'accepte qu'un client sur le socket.
+    /// par VM : le moteur n'accepte qu'un client sur le socket.
     pub fn open_agent(
         &self,
         name: &str,
@@ -1521,7 +1498,7 @@ impl Manager {
     }
 
     /// Choisit la carte graphique de l'invité (persisté, VM arrêtée ; effet au prochain
-    /// démarrage). `Virgl` (accélération 3D, expérimental) exige le QEMU 3D et le pilote
+    /// démarrage). `Virgl` (accélération 3D, expérimental) exige la pile 3D et le pilote
     /// `viogpu3d` dans l'invité ; le retour à `Virtio` est refusé tant que Ferrovisor sait ce
     /// pilote installé (voir [`Manager::set_gpu_driver_installed`]).
     pub fn set_display_gpu(
@@ -1581,7 +1558,7 @@ impl Manager {
 
     /// Partage un dossier du Mac avec l'invité (une seule entrée gérée : remplace l'éventuelle
     /// précédente). Persisté ; `smb.conf` est régénéré tout de suite (smbd le relit à chaque
-    /// connexion), mais la redirection SMB de QEMU n'existe qu'au démarrage de la VM.
+    /// connexion), mais la redirection SMB du moteur n'existe qu'au démarrage de la VM.
     pub fn set_share(
         &self,
         name: &str,
@@ -1731,7 +1708,7 @@ mod tests {
         fn start(&self, _: &VmBundle, _: &StartOptions) -> Result<RunningVm, BackendError> {
             *self.running.lock().unwrap() = true;
             Ok(RunningVm {
-                qemu_pid: 1,
+                engine_pid: 1,
                 swtpm_pid: None,
             })
         }
@@ -1799,7 +1776,7 @@ mod tests {
         }
         // Sans Secure Boot demandé : le natif démarre le firmware Ferrovisor tel quel.
         assert!(!info.config.firmware.secure_boot);
-        // `secure-boot auto` (valeur par défaut de la CLI et de l'app) ne force pas QEMU ; le
+        // `secure-boot auto` (valeur par défaut de la CLI et de l'app) n'a pas d'effet sur le moteur ; le
         // firmware factice de l'environnement de test (sans lecture du disque du Mac) est enrôlé.
         let m = m.with_secure_boot_env(crate::secureboot::tests::env(d.path()));
         let mut r = req("auto-sb");
@@ -1810,79 +1787,140 @@ mod tests {
     }
 
     #[test]
-    fn image_iso_choisit_le_natif_automatiquement() {
+    fn image_iso_exige_le_lecteur_de_cd_du_firmware() {
         let d = tempfile::tempdir().unwrap();
         let m = manager(d.path());
         let iso = d.path().join("w.iso");
         fs::write(&iso, b"iso").unwrap();
-        // Jalon 10m : l'ISO d'installation ne force plus QEMU.
         let mut r = req("avec-iso");
         r.iso = Some(iso.clone());
-        let plan = plan_backend_with(&r, true).unwrap();
-        assert_eq!(plan.kind, fv_config::BackendKind::Native);
-        assert!(plan.reasons.is_empty() && plan.note().is_none(), "{plan:?}");
-        // Firmware sans lecteur de CD-ROM : QEMU automatiquement, refus si natif explicite.
-        let plan = plan_backend_with(&r, false).unwrap();
-        assert_eq!(plan.kind, fv_config::BackendKind::Qemu);
-        assert!(plan.note().unwrap().contains("CD-ROM"));
-        let mut explicite = r.clone();
-        explicite.backend = Some(fv_config::BackendKind::Native);
-        assert!(plan_backend_with(&explicite, false).is_err());
-        // Création réelle : le moteur suit le firmware présent sur cette machine.
-        let attendu = plan_backend(&r).unwrap().kind;
-        let info = m.create(r).unwrap();
-        assert_eq!(info.config.backend, attendu);
-        if attendu == fv_config::BackendKind::Native {
+        r.backend = None;
+        // Firmware avec lecteur de CD-ROM : rien à signaler.
+        assert!(native_blockers_with(&r, true).is_empty());
+        // Sans lecteur : création refusée avec la raison, jamais de repli sur un autre moteur.
+        let e = check_native_blockers(&r, false).unwrap_err();
+        assert!(matches!(e, CoreError::BackendChoice(_)), "{e}");
+        assert!(e.to_string().contains("CD-ROM"), "{e}");
+        assert!(!e.to_string().to_lowercase().contains("--backend"), "{e}");
+        // Création réelle : natif si le firmware de cette machine lit l'ISO, sinon refus net.
+        if native_firmware_reads_cdrom() {
+            let info = m.create(r).unwrap();
+            assert_eq!(info.config.backend, fv_config::BackendKind::Native);
             assert!(VmBundle::at(&info.path).raw_disk_path().exists());
+            assert!(info.config.install_iso.is_some() && !info.config.unattended);
+        } else {
+            assert!(matches!(m.create(r), Err(CoreError::BackendChoice(_))));
+            assert!(matches!(m.get("avec-iso"), Err(CoreError::NotFound(_))));
         }
-        assert!(info.config.install_iso.is_some() && !info.config.unattended);
         // Installation automatique : exige une ISO, et l'enregistre dans la configuration.
         let mut r = req("sans-iso");
+        r.backend = None;
         r.unattended = true;
         assert!(matches!(m.create(r), Err(CoreError::InvalidIso { .. })));
-        let mut r = req("auto");
-        r.iso = Some(iso.clone());
-        r.unattended = true;
-        assert!(m.create(r).unwrap().config.unattended);
+        if native_firmware_reads_cdrom() {
+            let mut r = req("auto");
+            r.backend = None;
+            r.iso = Some(iso.clone());
+            r.unattended = true;
+            assert!(m.create(r).unwrap().config.unattended);
+        }
     }
 
     #[test]
-    fn moteur_option_que_seul_qemu_gere() {
+    fn toute_nouvelle_vm_est_native() {
         let d = tempfile::tempdir().unwrap();
         let m = manager(d.path());
-        let iso = d.path().join("w.iso");
-        fs::write(&iso, b"iso").unwrap();
-        // Secure Boot exigé : n'est plus une option réservée à QEMU (phase 13) : natif, sans note.
+        // Secure Boot exigé : sans effet sur le moteur (phase 13).
         let mut r = req("sb");
+        r.backend = None;
         r.secure_boot = SecureBootChoice::On;
-        let plan = plan_backend_with(&r, true).unwrap();
-        assert_eq!(plan.kind, fv_config::BackendKind::Native);
-        assert!(!plan.explicit && plan.reasons.is_empty() && plan.note().is_none());
-        r.backend = Some(fv_config::BackendKind::Native);
-        assert_eq!(
-            plan_backend_with(&r, true).unwrap().kind,
-            fv_config::BackendKind::Native
-        );
-        // Choix explicite du natif avec une telle option (ISO sans pile CD-ROM du firmware) :
-        // refusé, rien n'est créé.
-        let mut r = req("refus");
-        r.iso = Some(iso.clone());
-        r.backend = Some(fv_config::BackendKind::Native);
-        let e = plan_backend_with(&r, false).unwrap_err();
-        assert!(matches!(e, CoreError::BackendChoice(_)), "{e}");
-        assert!(e.to_string().contains("--backend qemu"), "{e}");
-        assert!(matches!(m.get("refus"), Err(CoreError::NotFound(_))));
-        // Choix explicite de QEMU : respecté, même sans option particulière.
-        let mut r = req("q");
-        r.backend = Some(fv_config::BackendKind::Qemu);
-        let p = plan_backend(&r).unwrap();
-        assert!(p.explicit && p.reasons.is_empty() && p.note().is_none());
+        assert!(native_blockers_with(&r, true).is_empty());
         // Sans disque (VM jetable du test d'amorçage) : pas de disque brut.
         let mut r = req("smoke");
+        r.backend = None;
         r.no_disk = true;
         let info = m.create(r).unwrap();
         assert_eq!(info.config.backend, fv_config::BackendKind::Native);
         assert!(!VmBundle::at(&info.path).raw_disk_path().exists());
+        // Défaut : natif, avec un disque brut creux.
+        let mut r = req("neuve");
+        r.backend = None;
+        let info = m.create(r).unwrap();
+        assert_eq!(info.config.backend, fv_config::BackendKind::Native);
+        assert!(VmBundle::at(&info.path).raw_disk_path().exists());
+    }
+
+    #[test]
+    fn vm_a_migrer_demarrage_refuse_sans_rien_lancer_ni_modifier() {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        let m = Manager::with_backend(d.path().join("VMs"), Box::new(fake.clone()))
+            .with_legacy_refusal(true);
+        // VM historique (créée comme avant l'étape 17h) : listée, mais jamais démarrée.
+        let mut r = req("ancienne VM");
+        r.backend = Some(fv_config::BackendKind::Qemu);
+        m.create(r).unwrap();
+        let b = m.bundle("ancienne VM").unwrap();
+        let avant = fs::read(b.config_path()).unwrap();
+        let e = m.start("ancienne VM").unwrap_err();
+        assert!(matches!(e, CoreError::NeedsMigration(_)), "{e:?}");
+        let msg = e.to_string();
+        assert!(msg.contains("à migrer"), "{msg}");
+        assert!(
+            msg.contains("fvctl convert-backend 'ancienne VM' --to native"),
+            "{msg}"
+        );
+        assert!(m
+            .start_dry_run("ancienne VM", &StartOptions::default())
+            .is_err());
+        assert!(!*fake.running.lock().unwrap(), "rien n'a été démarré");
+        assert_eq!(fs::read(b.config_path()).unwrap(), avant, "config intacte");
+        assert_eq!(
+            m.get("ancienne VM").unwrap().config.backend,
+            fv_config::BackendKind::Qemu,
+            "toujours à migrer, pas de repli silencieux"
+        );
+        // Une VM native démarre normalement.
+        m.create(req("neuve")).unwrap();
+        m.start("neuve").unwrap();
+        assert!(*fake.running.lock().unwrap());
+        // `doctor` compte les VM à migrer.
+        let n = m
+            .doctor()
+            .iter()
+            .find(|c| c.name.starts_with("VM à migrer"))
+            .map(|c| c.name.clone());
+        assert_eq!(n.as_deref(), Some("VM à migrer : 1"));
+    }
+
+    /// Étape 17h (D5) : une ancienne configuration au format réel de l'ancien moteur (`usb`,
+    /// `qemu_window`, aucun champ `backend`) est listée « à migrer » et refusée au démarrage.
+    #[test]
+    fn ancienne_config_reelle_listee_a_migrer() {
+        let d = tempfile::tempdir().unwrap();
+        let m = manager(d.path()).with_legacy_refusal(true);
+        let b = VmBundle::at(m.root().join("ancienne-win.fvm"));
+        fs::create_dir_all(b.root()).unwrap();
+        fs::write(
+            b.config_path(),
+            include_str!("../../fv-config/tests/fixtures/qemu-windows-usb-fenetre.json"),
+        )
+        .unwrap();
+        let vms = m.list().unwrap();
+        assert_eq!(vms.len(), 1);
+        assert_eq!(vms[0].config.backend, fv_config::BackendKind::Qemu);
+        assert_eq!(vms[0].config.backend.label(), "à migrer");
+        assert_eq!(vms[0].config.usb.rules.len(), 1);
+        assert!(matches!(
+            m.start("ancienne-win"),
+            Err(CoreError::NeedsMigration(_))
+        ));
+        let migrer = m
+            .doctor()
+            .into_iter()
+            .find(|c| c.name.starts_with("VM à migrer"))
+            .unwrap();
+        assert!(migrer.ok, "une VM à migrer n'est pas un outil manquant");
     }
 
     #[test]
@@ -2009,20 +2047,18 @@ mod tests {
         let b = VmBundle::at(&info.path);
         fs::create_dir_all(b.logs_dir()).unwrap();
         // Séance propre : Windows s'est éteint seul, aucune erreur dans le journal.
-        for log in [b.vmm_log(), b.qemu_log()] {
-            fv_backend::crash::begin_log_session(&log);
-            writeln!(
-                fs::OpenOptions::new().append(true).open(&log).unwrap(),
-                "fv-vmm : redémarrage de la machine"
-            )
-            .unwrap();
-        }
+        let log = b.vmm_log();
+        fv_backend::crash::begin_log_session(&log);
+        writeln!(
+            fs::OpenOptions::new().append(true).open(&log).unwrap(),
+            "fv-vmm : redémarrage de la machine"
+        )
+        .unwrap();
         assert!(m.get("w").unwrap().unexpected_stop.is_none());
-        // Plantage du moteur (les deux journaux : indépendant du moteur choisi à la création).
-        for log in [b.vmm_log(), b.qemu_log()] {
+        // Plantage du moteur.
+        {
             let mut f = fs::OpenOptions::new().append(true).open(&log).unwrap();
             writeln!(f, "fv-vmm : erreur fatale : vCPU 0 : boum").unwrap();
-            writeln!(f, "qemu-system-aarch64: boum").unwrap();
         }
         let u = m
             .get("w")
@@ -2030,7 +2066,7 @@ mod tests {
             .unexpected_stop
             .expect("plantage détecté");
         assert!(u.detail.contains("boum"));
-        assert!(u.log.ends_with("vmm.log") || u.log.ends_with("qemu.log"));
+        assert!(u.log.ends_with("vmm.log"));
         // En marche : jamais signalé ; arrêt demandé par l'hôte : jamais signalé.
         m.start("w").unwrap();
         assert!(m.get("w").unwrap().unexpected_stop.is_none());

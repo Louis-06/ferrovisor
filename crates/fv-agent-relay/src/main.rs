@@ -1,5 +1,5 @@
 //! `fv-agent-relay <bundle>` : relais du canal de l'agent d'une VM. Lancé détaché avec la VM
-//! par le backend QEMU ; s'arrête avec elle (SIGTERM, ou disparition de QEMU).
+//! par le backend ; s'arrête avec elle (SIGTERM, ou disparition du moteur).
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -21,8 +21,8 @@ fn main() -> ExitCode {
     let stop = install_signal_handlers();
     let mut config = RelayConfig::for_bundle(&bundle);
     if native {
-        // Moteur natif : le relais suit le pid de `fv-vmm` (et non celui de QEMU).
-        config.qemu_pid_file = Some(bundle.vmm_pid_file());
+        // Moteur natif : le relais suit le pid de `fv-vmm` (et non celui d'un autre moteur).
+        config.engine_pid_file = Some(bundle.vmm_pid_file());
     }
     match run(&config, stop) {
         Ok(()) => ExitCode::SUCCESS,

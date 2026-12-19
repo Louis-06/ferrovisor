@@ -3,7 +3,7 @@
 //! Jalon 10a : la VM démarre le firmware EDK2 jusqu'au shell UEFI (console série sur une socket
 //! Unix, flash VARS = `efi-vars.fd` du bundle). Jalon 10e : disque brut NVMe (`disk.raw` du
 //! bundle), ISO, écran virtio-gpu, clavier/tablette virtio, serveur VNC sur `run/vnc.sock` et
-//! contrôle QMP sur `run/qmp.sock` : l'app et `fvctl` pilotent la VM comme une VM QEMU. Pas encore
+//! contrôle QMP sur `run/qmp.sock` : l'app et `fvctl` pilotent la VM par ce protocole. Pas encore
 //! de réseau, de TPM ni de canal agent (voir `docs/phase-10.md`).
 
 use std::fs;
@@ -299,7 +299,7 @@ pub fn build_vmm_args_with_media(
         match config.display.gpu {
             fv_config::GpuMode::Virtio => args.extend(["--gpu".into(), "virtio".into()]),
             // Accélération 3D (jalon 10h) : virtio-gpu 3D de `fv-vmm`, pilote `viogpu3d` dans
-            // l'invité. Fenêtre de blobs de 4 Gio comme sous QEMU.
+            // l'invité. Fenêtre de blobs de 4 Gio.
             fv_config::GpuMode::Virgl => args.extend([
                 "--gpu".into(),
                 "virgl".into(),
@@ -317,17 +317,17 @@ pub fn build_vmm_args_with_media(
         let gpu3d = has_disk && linux_3d_requested();
         args.extend(linux_gpu_args(config, gpu3d));
     }
-    // Canal de l'agent invité (Windows et Linux) : port virtio-série nommé comme sous QEMU, relié
+    // Canal de l'agent invité (Windows et Linux) : port virtio-série nommé `fvagent`, relié
     // en client au socket que le relais `fv-agent-relay` écoute (même fichier
-    // `run/agent-qemu.sock`).
+    // `run/agent-engine.sock`).
     args.extend([
         "--agent-socket".into(),
-        s(&bundle.agent_qemu_socket()),
+        s(&bundle.agent_engine_socket()),
         "--agent-port".into(),
         crate::common::AGENT_PORT_NAME.into(),
     ]);
     if config.is_windows() {
-        // TPM 2.0 : interface CRB relayée vers le swtpm de la VM (même état `tpm/` que QEMU).
+        // TPM 2.0 : interface CRB relayée vers le swtpm de la VM (état dans `tpm/`).
         args.extend(["--tpm".into(), s(&bundle.tpm_socket())]);
     }
     {
@@ -351,7 +351,7 @@ pub fn build_vmm_args_with_media(
         if nics.is_empty() {
             args.extend(["--net".into(), "user".into()]);
         }
-        // Dossier partagé : même mécanisme que sous QEMU (`guestfwd` du réseau utilisateur vers
+        // Dossier partagé : redirection `guestfwd` du réseau utilisateur vers
         // notre `smbd` en mode inetd), voir `sharing`. Avec `fv-netd`, la redirection est portée
         // par le démon (10.0.2.4 du réseau).
         if let (Some(sh), true) = (share, nics.is_empty()) {
@@ -548,7 +548,7 @@ impl NativeBackend {
         let mut child = spawn_detached(cmd, &bundle.agent_relay_log())?;
         let start = Instant::now();
         loop {
-            if bundle.agent_qemu_socket().exists()
+            if bundle.agent_engine_socket().exists()
                 && bundle.agent_socket().exists()
                 && bundle.agent_relay_pid_file().exists()
             {
@@ -568,7 +568,7 @@ impl NativeBackend {
         }
     }
 
-    /// Lance swtpm (état dans `tpm/`, comme sous QEMU) et attend son socket de contrôle.
+    /// Lance swtpm (état dans `tpm/`) et attend son socket de contrôle.
     fn start_swtpm(bundle: &VmBundle) -> Result<(), BackendError> {
         let swtpm = crate::tools::Tools::discover().swtpm.ok_or_else(|| {
             BackendError::MissingTools("swtpm (brew install swtpm : TPM 2.0 de Windows 11)".into())
@@ -613,7 +613,7 @@ impl NativeBackend {
         let _ = fs::remove_file(bundle.tpm_socket());
         let _ = fs::remove_file(bundle.swtpm_pid_file());
         let _ = fs::remove_file(bundle.agent_socket());
-        let _ = fs::remove_file(bundle.agent_qemu_socket());
+        let _ = fs::remove_file(bundle.agent_engine_socket());
         let _ = fs::remove_file(bundle.agent_relay_pid_file());
         let _ = fs::remove_file(bundle.vmm_pid_file());
         let _ = fs::remove_file(bundle.serial_socket());
@@ -704,7 +704,7 @@ impl NativeBackend {
         let start = Instant::now();
         if graceful {
             // Un Windows dont l'écran est éteint (veille de l'écran) absorbe le premier appui sur le
-            // bouton d'alimentation pour se réveiller (même comportement sous QEMU, voir
+            // bouton d'alimentation pour se réveiller (voir
             // docs/phase-5a.md) : sans réponse, on réveille l'écran par une touche inoffensive
             // (Maj) puis on appuie de nouveau, toutes les `RETRY` secondes.
             let mut presses = 1u32;
@@ -790,7 +790,7 @@ impl Backend for NativeBackend {
         if config.is_linux() && bundle.raw_disk_path().is_file() && linux_3d_requested() {
             let _ = fs::write(bundle.linux_3d_marker(), "");
         }
-        // Dossier partagé / transfert : smb.conf, mot de passe et compte Samba (comme sous QEMU).
+        // Dossier partagé / transfert : smb.conf, mot de passe et compte Samba.
         let share = crate::sharing::prepare_for_vm(bundle, &config);
         let (vmm, mut args) = self.command(bundle, share.as_ref())?;
         // Cartes `fv-netd` : sockets créés avant le lancement du VMM (qui s'y connecte).
@@ -801,7 +801,7 @@ impl Backend for NativeBackend {
             args.push("--paused".into());
         }
         if bundle.load()?.is_windows() {
-            // Windows lit le RTC comme une heure locale (QEMU : `-rtc base=localtime`).
+            // Windows lit le RTC comme une heure locale (`base=localtime`).
             args.push("--rtc-localtime".into());
         }
         if bundle.load()?.is_windows() {
@@ -845,7 +845,7 @@ impl Backend for NativeBackend {
         }
         info!(pid, "VM native démarrée");
         Ok(RunningVm {
-            qemu_pid: pid,
+            engine_pid: pid,
             swtpm_pid: None,
         })
     }

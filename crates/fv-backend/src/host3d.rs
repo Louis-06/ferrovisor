@@ -1,8 +1,8 @@
-//! Pile 3D de l'hôte (virglrenderer, serveur de rendu, DXMT) : un **préfixe**, indépendant de QEMU.
+//! Pile 3D de l'hôte (virglrenderer, serveur de rendu, DXMT) : un **préfixe**, indépendant de l'ancien moteur.
 //!
 //! Le moteur natif charge `<préfixe>/lib/libvirglrenderer.1.dylib` et lance
-//! `<préfixe>/libexec/virgl_render_server`. Il ne cherche plus le lanceur `qemu-system-aarch64-d3d`
-//! (étape 17a du retrait de QEMU).
+//! `<préfixe>/libexec/virgl_render_server`. Il ne cherche plus le lanceur de l'ancien moteur
+//! (étape 17a du retrait).
 //!
 //! Ordre de recherche :
 //! 1. `FV_3D_PREFIX` (pris tel quel, même s'il n'existe pas : l'erreur dira ce qui manque) ;
@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 /// Préfixe par défaut de la pile 3D, relatif au dossier personnel.
 pub const PREFIX_3D_HOME: &str = ".ferrovisor/3d";
-/// Préfixes de repli (anciens emplacements, construits par `scripts/build-qemu-3d-d3d.sh` : ils contiennent encore QEMU).
+/// Préfixes de repli (anciens emplacements de la pile, nom hérité : ils contiennent encore l'ancien moteur).
 const PREFIX_3D_FALLBACKS: [&str; 2] = [
     ".ferrovisor/qemu-3d-next",
     "Library/Application Support/Ferrovisor/qemu-3d-next",
@@ -139,7 +139,7 @@ mod tests {
     fn compatibilite_fv_qemu_3d() {
         let vars = [
             ("HOME", "/vide".into()),
-            ("FV_QEMU_3D", "/opt/pile/bin/qemu-system-aarch64-d3d".into()),
+            ("FV_QEMU_3D", "/opt/pile/bin/lanceur-d3d".into()),
         ];
         assert_eq!(
             prefix_3d_with(&env_of(&vars)),

@@ -195,7 +195,7 @@ impl Manager {
             context: format!("remise à zéro du disque {}", path.display()),
             source: e,
         })?;
-        // Natif : fichier creux recréé tout de suite ; QEMU : son qcow2 est recréé par `prepare`.
+        // Natif : fichier creux recréé tout de suite ; VM historique : son qcow2 est recréé par `prepare`.
         if native {
             crate::create_sparse_raw_disk(&path, config.disk_gib)?;
         }

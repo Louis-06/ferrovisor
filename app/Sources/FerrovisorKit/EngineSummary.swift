@@ -1,21 +1,36 @@
 import Foundation
 
-/// Textes de la fiche VM qui dépendent du moteur (QEMU ou natif `fv-vmm`).
+/// Textes de la fiche VM qui dépendent du moteur : natif (`fv-vmm`) ou ancien moteur « à migrer ».
 public enum EngineSummary {
     /// Ligne « Moteur ».
     public static func engine(native: Bool) -> String {
-        native ? "Natif (fv-vmm, Hypervisor.framework)" : "QEMU"
+        native
+            ? "Natif (fv-vmm, Hypervisor.framework)"
+            : "À migrer : ancien moteur, qui ne démarre plus"
     }
 
-    /// Ligne « Écran » : fenêtre de l'app, ou fenêtre du moteur.
-    public static func display(appWindow: Bool, native: Bool) -> String {
-        if appWindow { return "Fenêtre Ferrovisor" }
-        return native ? "Fenêtre fv-vmm" : "Fenêtre QEMU"
+    /// Mention ajoutée sous le nom d'une VM « à migrer » dans la liste (`nil` : VM native).
+    public static func legacyTag(native: Bool) -> String? {
+        native ? nil : "à migrer"
+    }
+
+    /// Bandeau de la fiche d'une VM « à migrer » : pourquoi elle ne démarre pas et quoi faire.
+    public static let legacyBanner =
+        "Cette VM utilise l'ancien moteur, que Ferrovisor ne démarre plus. Convertissez-la au moteur natif "
+        + "(section Moteur) : l'ancien disque est conservé jusqu'à votre validation."
+
+    /// Texte de la section « Moteur » de la fiche.
+    public static func engineSectionText(native: Bool) -> String {
+        native
+            ? "Cette VM utilise le moteur natif (fv-vmm). Une conversion récente peut encore être validée ou annulée ci-dessous."
+            : "Une VM ne change jamais de moteur toute seule. La conversion vers le moteur natif réécrit le disque "
+                + "(VM arrêtée) et garde l'ancien jusqu'à votre validation. Il n'y a pas de retour, "
+                + "seulement l'annulation d'une conversion récente."
     }
 
     /// Ligne « Firmware » : « Ferrovisor (edk2-stable…) · Secure Boot actif ». Le moteur natif ne
     /// démarre que le firmware Ferrovisor, quel que soit l'indicateur de la configuration ; Secure
-    /// Boot s'y comporte comme sous QEMU (état réel des variables UEFI, sinon la configuration).
+    /// Boot suit l'état réel des variables UEFI, sinon la configuration.
     public static func firmware(
         native: Bool, firmwareFerrovisor: Bool, version: String?, secureBootConfigured: Bool,
         secureBootEffective: Bool?
@@ -26,41 +41,19 @@ public enum EngineSummary {
         return fw + " · Secure Boot " + (state ? "actif" : "inactif")
     }
 
-    // MARK: Choix du moteur à la création (phase 11)
-
-    /// Libellé des choix de l'assistant de création.
-    public static func choiceTitle(_ choice: EngineChoice) -> String {
-        switch choice {
-        case .auto: "Automatique (recommandé)"
-        case .native: "Natif (fv-vmm)"
-        case .qemu: "QEMU"
-        }
-    }
-
-    /// Ligne affichée sous le sélecteur : moteur retenu et, s'il y a lieu, pourquoi.
-    public static func newVMLine(_ plan: EnginePlan) -> String {
-        if let refusal = plan.refusal { return refusal }
-        if let note = plan.note { return note }
-        if plan.explicit { return "Moteur choisi : " + engine(native: plan.native) + "." }
-        return plan.native
-            ? "Moteur retenu : natif (fv-vmm), le moteur par défaut des nouvelles VM."
-            : "Moteur retenu : QEMU."
-    }
-
     // MARK: Conversion de moteur (phase 11)
 
-    /// Titre du bouton de conversion (proposé aux seules VM QEMU : le retour vers QEMU n'existe plus,
-    /// seule l'annulation d'une conversion récente est possible).
+    /// Titre du bouton de conversion (proposé aux seules VM « à migrer » : le retour vers l'ancien moteur
+    /// n'existe plus, seule l'annulation d'une conversion récente est possible).
     public static func convertButtonTitle() -> String {
         "Convertir vers le moteur natif…"
     }
 
     /// Texte de confirmation de la conversion (ce qui est identique, ce qui change, l'ancien disque).
     public static func convertMessage(vm: String, plan: ConvertPlanInfo) -> String {
-        let target = plan.toNative ? "natif (fv-vmm)" : "QEMU"
         var lines = [
-            "« \(vm) » sera convertie vers le moteur \(target). Le disque est réécrit "
-                + "(qcow2 vers brut, sans QEMU) puis comparé à l'original : l'opération relit tout "
+            "« \(vm) » sera convertie vers le moteur natif (fv-vmm). Le disque est réécrit "
+                + "(qcow2 vers brut) puis comparé à l'original : l'opération relit tout "
                 + "le disque (une à plusieurs minutes) et occupe environ \(byteString(plan.sourceBytes)) de plus."
         ]
         lines.append(
@@ -89,7 +82,7 @@ public enum EngineSummary {
 
     /// Ligne « Conversion » de la fiche quand l'ancien disque est conservé.
     public static func backupLine(_ b: ConversionBackupInfo) -> String {
-        let from = b.fromNative ? "natif" : "QEMU"
+        let from = b.fromNative ? "natif" : "ancien moteur"
         if !b.complete {
             return "Conversion interrompue (ancien moteur : \(from)) : « Annuler la conversion » remet l'état d'avant."
         }

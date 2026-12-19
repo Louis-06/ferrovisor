@@ -797,3 +797,45 @@ sous le natif après conversion ; les VM de l'utilisateur (non touchées).
 
 Plus aucune occurrence active dans `fv-core`, `fvctl`, `fv-ffi` (commentaires de provenance mis à part). Reste jusqu'à 17j : `fv-backend`
 (`tools.rs`, `qemu.rs` : instantanés internes du moteur QEMU, `Tools.qemu_img`) et `fvctl doctor`.
+
+
+## 17h fait : VM historiques, configuration, interface
+
+**Une VM `backend:"qemu"` est « à migrer ».** Elle reste lisible (le moteur est écrit explicitement, jamais basculé sur `native`
+par défaut ; `qemu_window` est lu comme `app`), mais ne démarre plus :
+
+- `fvctl start` (et `Manager::start`, `start_dry_run`, `AutoBackend`) refuse avec « la VM « X » est à migrer … `fvctl convert-backend X --to native`
+  … `--revert` annule », sans rien lancer ni modifier, jamais de repli silencieux (`CoreError::NeedsMigration`).
+- `fvctl list` : colonne MOTEUR « à migrer » et pied de liste ; `fvctl show` : ligne Moteur avec la commande. App : « os · à migrer » en orange
+  dans la liste, bandeau et bouton Convertir dans le détail, bouton Démarrer désactivé.
+- `--revert` reste possible (il restaure des fichiers, sans QEMU).
+- `fv-core` : plus de choix de moteur (`plan_backend`, note « QEMU choisi » supprimés) ; toute nouvelle VM est native, `fvctl create` perd `--backend`
+  (le champ `CreateRequest.backend` n'existe plus qu'en test, pour fabriquer des VM historiques). Une ISO que le firmware ne sait pas lire est refusée, pas déroutée.
+- `fv-ffi` : `EngineChoice`, `EnginePlan`, `plan_new_vm_engine`, `DisplayFrontend` supprimés (`new_vm_blockers` les remplace) ; les liaisons Swift
+  sont régénérées par `scripts/build-app.sh`.
+- Swift : `NewVMSheet` (plus de sélecteur), `ConvertSheet`/`ConvertModel` (toujours natif), `DetailView`, `EngineSummary` (+ tests), `ContentView`
+  (bandeau d'outils manquants sans qemu, via `MissingToolsHint`), `AppModel`, `VmService`, `DisplayWindow` (plus de fenêtre QEMU).
+- `fvctl doctor` : `fv-vmm`, firmware Ferrovisor, `swtpm`, `smbd`, pile 3D seulement si une VM l'utilise, plus la ligne « VM à migrer : N » si besoin.
+  Plus de qemu ni qemu-img. README et SECURITY.md sans qemu dans les dépendances.
+- Tests : `crates/fv-config/tests/legacy_configs.rs` avec deux fixtures au format réel de l'ancien moteur (`usb`, `qemu_window`, pas de champ `backend`) ;
+  `ancienne_config_reelle_listee_a_migrer` (fv-core) ; refus dans `AutoBackend` et `Manager` ; tests du doctor et de `MissingToolsHint`.
+
+## 17i fait : renommages internes
+
+`agent_qemu_socket` devient `agent_engine_socket` (`run/agent-engine.sock`), `qemu_pid_file` devient `engine_pid_file` (`run/engine.pid`), `RunningVm.qemu_pid`
+devient `engine_pid` (FFI, Swift, fvctl), `Side::Qemu`/`qemu_gone` du relais deviennent `Side::Engine`/`engine_gone`, `QEMU_FD_BASE` devient `ENGINE_FD_BASE`,
+`crash.rs` ne lit plus que `vmm.log`, documentation de `ctl.rs`, aide de `fvctl keys`, etc. Les fichiers de `run/` sont transitoires.
+**Aucun champ JSON persistant (config.json, meta.json) n'a été renommé** : les VM migrées de l'utilisateur et `base-sb` se chargent comme avant
+(vérifié en lecture seule, `fvctl list`).
+
+**Ce qui reste « qemu » légitimement** : `docs/qemu-exceptions.txt` (catégories RETIRE-17J, PROTOCOLE, HERITAGE, MIGRATION, TEST), contrôlé par
+`crates/fv-config/tests/qemu_exceptions.rs` : tout autre « qemu » dans `crates/ app/ guest/` fait échouer le test, et une exception devenue inutile aussi.
+Marqués « retiré en 17j » : `qemu.rs`, `auto.rs`, `snapshot.rs`, `tools.rs` (fv-backend), le golden `qemu-args-17b.txt`, les déclarations de `lib.rs`.
+Le reste est la lecture des anciennes données (`BackendKind::Qemu`, alias `qemu_window`), `convert.rs`, les protocoles empruntés (P1 à P4, `fw_cfg`, `ArmVirtQemu`)
+et le repli provisoire sur `qemu-3d-next` (pile 3D).
+
+À faire en 17j : supprimer les fichiers marqués RETIRE-17J (et `Manager::new` sur `AutoBackend`), `scripts/build-qemu-3d*` et le patch, les dépendances et `NOTICE`,
+retirer ensuite les lignes correspondantes de `docs/qemu-exceptions.txt` (le test les signale).
+
+**Essai réel** (environnement de test) : clone `bureau-kali` en `t17h-kali`, démarrage, agent répond (pong, Kali 7.2.15), arrêt par l'agent, suppression ;
+`fvctl start base-sb` refusé proprement (fichiers inchangés, rien de lancé) ; `fvctl list` et `fvctl doctor` conformes. VM de l'utilisateur : `fvctl list` seulement.

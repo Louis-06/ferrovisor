@@ -1,5 +1,5 @@
-//! Trait `Backend`, implémentation QEMU (avec swtpm et client QMP minimal) et backend natif
-//! `fv-vmm` (phase 10), choisis par VM (`AutoBackend`).
+//! Trait `Backend`, backend natif `fv-vmm` (phase 10, seul moteur de démarrage) et ancien backend
+//! à retirer (17j), choisis par VM (`AutoBackend`).
 
 mod auto;
 mod common;
@@ -27,12 +27,12 @@ pub use native::NativeBackend;
 pub use native_snapshot::disk_snapshot_path as native_disk_snapshot_path;
 pub use qemu::{build_qemu_args, build_qemu_args_with_share, missing_for_qemu, QemuBackend};
 pub use qmp::{qmp_execute, qmp_execute_with, QmpClient};
-pub use tools::{doctor, doctor_with, DoctorCheck, ResolvedTools, Tools};
+pub use tools::{doctor, doctor_with, DoctorCheck, DoctorContext, ResolvedTools, Tools};
 pub use unattend::{applies_to as unattend_applies, autounattend_xml, remove_unattend};
 
 use std::path::Path;
 
-use fv_config::{DisplayFrontend, VmBundle};
+use fv_config::VmBundle;
 use serde::{Deserialize, Serialize};
 
 /// État d'exécution d'une VM.
@@ -61,15 +61,13 @@ impl std::fmt::Display for VmState {
 /// Informations sur une VM démarrée.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunningVm {
-    pub qemu_pid: u32,
+    pub engine_pid: u32,
     pub swtpm_pid: Option<u32>,
 }
 
 /// Options propres à un lancement (ne modifient pas la configuration).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct StartOptions {
-    /// Force le frontend d'affichage pour ce lancement.
-    pub display_override: Option<DisplayFrontend>,
     /// Démarre avec le processeur à l'arrêt (`-S`) : l'invité ne s'exécute pas avant `vm_resume`
     /// (restauration d'un instantané à chaud sur une VM fraîchement lancée).
     pub paused: bool,
@@ -112,7 +110,7 @@ pub struct RunState {
     pub status: String,
 }
 
-/// Moteur d'exécution d'une VM (QEMU aujourd'hui, VMM natif plus tard).
+/// Moteur d'exécution d'une VM (VMM natif `fv-vmm` ; ancien moteur à retirer en 17j).
 pub trait Backend: Send + Sync {
     /// Prépare les fichiers du bundle (disque, variables UEFI, dossiers).
     fn prepare(&self, bundle: &VmBundle) -> Result<(), BackendError>;
@@ -124,7 +122,7 @@ pub trait Backend: Send + Sync {
     fn status(&self, bundle: &VmBundle) -> VmState;
     /// Lignes de commande qui seraient exécutées par `start` (sans rien lancer).
     fn dry_run(&self, bundle: &VmBundle, opts: &StartOptions) -> Result<Vec<String>, BackendError>;
-    /// Envoie une combinaison de touches (noms de qcodes QEMU, pressées ensemble).
+    /// Envoie une combinaison de touches (noms de touches du protocole de contrôle, pressées ensemble).
     fn send_keys(&self, _bundle: &VmBundle, _keys: &[String]) -> Result<(), BackendError> {
         Err(BackendError::Unsupported("send-key".into()))
     }

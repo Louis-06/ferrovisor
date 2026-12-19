@@ -1,7 +1,8 @@
 //! Instantanés à froid du moteur natif (phase 10j) : le disque brut (`disk.raw`) est cloné par
 //! `clonefile(2)` (APFS : instantané, copie à la demande, aucune place au départ) dans
 //! `snapshots/<étiquette>.disk.raw`. Les variables UEFI, l'état du TPM et `config.json` sont
-//! capturés par `fv-core` comme pour QEMU (le disque qcow2 interne y est remplacé par ce fichier).
+//! capturés par `fv-core` comme pour l'ancien moteur (le disque qcow2 interne y est remplacé par
+//! ce fichier).
 //!
 //! Aucune opération n'est permise sur un disque ouvert par `fv-vmm` : la VM doit être arrêtée
 //! (le nettoyage d'un instantané reste possible VM en marche, le fichier n'étant pas utilisé).

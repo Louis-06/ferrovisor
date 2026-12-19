@@ -72,7 +72,7 @@ public final class VMDisplay: @unchecked Sendable {
             size: PixelSize(width: Int(f.width), height: Int(f.height)), resizeCount: f.resizeCount)
     }
 
-    /// Demande à QEMU (VNC `SetDesktopSize`) une nouvelle résolution ; renvoie la taille
+    /// Demande au moteur (VNC `SetDesktopSize`) une nouvelle résolution ; renvoie la taille
     /// réellement demandée (arrondie et bornée). Lève une erreur si le serveur ne l'accepte pas.
     @discardableResult
     public func requestSize(_ size: PixelSize) throws -> PixelSize {

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Arrêt inattendu d'une VM (plantage du moteur : `fv-vmm` ou QEMU mort sans arrêt demandé ni
+/// Arrêt inattendu d'une VM (plantage du moteur : `fv-vmm` mort sans arrêt demandé ni
 /// extinction par Windows). La détection est dans le cœur Rust (`fv_backend::crash`, exposée par
 /// `VmInfo.unexpectedStopDetail`/`unexpectedStopLog`) ; l'app affiche seulement le message.
 public enum UnexpectedStop {

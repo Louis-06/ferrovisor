@@ -1,18 +1,18 @@
 //! Relais hôte du canal de l'agent invité (un processus par VM, lancé avec la VM).
 //!
-//! QEMU n'accepte qu'un seul client sur un chardev socket serveur, et ne rend pas la main
+//! Le moteur (`fv-vmm`) ne sert qu'un seul client sur le canal de l'agent et ne rend pas la main
 //! proprement quand ce client part pendant que l'invité écrit. Le relais inverse les rôles :
-//! QEMU est **client** (`-chardev socket,...,path=<run>/agent-qemu.sock,reconnect-ms=1000`) et
-//! se reconnecte tout seul ; le relais écoute ce socket (une connexion de QEMU, la plus récente
+//! le moteur est **client** de `<run>/agent-engine.sock` (il se reconnecte tout seul) ; le relais
+//! écoute ce socket (une connexion du moteur, la plus récente
 //! remplace l'ancienne) et `run/agent.sock` (autant de clients hôtes que l'on veut : app, fvctl).
 //!
 //! - chaque ligne venant de l'invité est diffusée à tous les clients ;
-//! - chaque ligne d'un client est transmise à l'invité (perdue si QEMU n'est pas connecté) ;
+//! - chaque ligne d'un client est transmise à l'invité (perdue si le moteur n'est pas connecté) ;
 //! - le dernier `Hello` de l'invité est mémorisé et rejoué à tout nouveau client (l'agent ne
 //!   s'annonce qu'à l'ouverture du port, donc avant l'arrivée de la plupart des clients) ;
 //! - un client trop lent (file pleine ou écriture bloquée) est déconnecté, jamais attendu.
 //!
-//! Le relais s'arrête sur SIGTERM/SIGINT, ou seul quand QEMU a disparu (`qemu.pid`).
+//! Le relais s'arrête sur SIGTERM/SIGINT, ou seul quand le moteur a disparu (`engine.pid`).
 
 use std::collections::HashMap;
 use std::fs;
@@ -40,14 +40,14 @@ const WATCH_POLL: Duration = Duration::from_millis(250);
 /// Configuration du relais.
 #[derive(Debug, Clone)]
 pub struct RelayConfig {
-    /// Socket que QEMU joint en client.
-    pub qemu_socket: PathBuf,
+    /// Socket que le moteur joint en client.
+    pub engine_socket: PathBuf,
     /// Socket des clients hôtes.
     pub client_socket: PathBuf,
     /// Fichier pid écrit une fois les deux sockets prêts, retiré à la sortie.
     pub pid_file: Option<PathBuf>,
-    /// `qemu.pid` : le relais s'arrête quand ce processus meurt (ou n'apparaît jamais).
-    pub qemu_pid_file: Option<PathBuf>,
+    /// `engine.pid` : le relais s'arrête quand ce processus meurt (ou n'apparaît jamais).
+    pub engine_pid_file: Option<PathBuf>,
     /// Fichier créé à la première annonce (`hello`) de l'agent invité (voir
     /// `VmBundle::agent_seen_marker`).
     pub hello_marker: Option<PathBuf>,
@@ -57,17 +57,17 @@ pub struct RelayConfig {
     /// Demande d'identité d'un clone (`VmBundle::clone_identity_request`, étape 16h) : envoyée à
     /// l'agent au `hello`, retirée quand l'agent répond `identity_result` avec `ok`.
     pub identity_request: Option<PathBuf>,
-    /// Délai laissé à QEMU pour écrire son pid avant de conclure qu'il ne viendra pas.
+    /// Délai laissé au moteur pour écrire son pid avant de conclure qu'il ne viendra pas.
     pub startup_grace: Duration,
 }
 
 impl RelayConfig {
     pub fn for_bundle(bundle: &VmBundle) -> Self {
         Self {
-            qemu_socket: bundle.agent_qemu_socket(),
+            engine_socket: bundle.agent_engine_socket(),
             client_socket: bundle.agent_socket(),
             pid_file: Some(bundle.agent_relay_pid_file()),
-            qemu_pid_file: Some(bundle.qemu_pid_file()),
+            engine_pid_file: Some(bundle.engine_pid_file()),
             hello_marker: Some(bundle.agent_seen_marker()),
             provisioned_marker: Some(bundle.provisioned_marker()),
             identity_request: Some(bundle.clone_identity_request()),
@@ -105,7 +105,7 @@ impl Peer {
 #[derive(Default)]
 struct Hub {
     clients: HashMap<u64, Peer>,
-    qemu: Option<Peer>,
+    engine: Option<Peer>,
     last_hello: Option<Line>,
     /// Dernier envoi de la demande d'identité (les `hello` arrivent en rafale).
     identity_sent: Option<Instant>,
@@ -116,7 +116,7 @@ const IDENTITY_RESEND: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Side {
-    Qemu,
+    Engine,
     Client,
 }
 
@@ -202,13 +202,13 @@ impl Shared {
             .ok()?;
         let mut hub = lock(&self.hub);
         match side {
-            Side::Qemu => {
-                if let Some(old) = hub.qemu.take() {
+            Side::Engine => {
+                if let Some(old) = hub.engine.take() {
                     old.close();
                 }
-                // Un `Hello` mémorisé d'une ancienne connexion de QEMU est périmé.
+                // Un `Hello` mémorisé d'une ancienne connexion du moteur est périmé.
                 hub.last_hello = None;
-                hub.qemu = Some(peer);
+                hub.engine = Some(peer);
             }
             Side::Client => {
                 if let Some(h) = hub.last_hello.clone() {
@@ -223,11 +223,11 @@ impl Shared {
     fn unregister(&self, side: Side, id: u64) {
         let mut hub = lock(&self.hub);
         match side {
-            Side::Qemu => {
-                if hub.qemu.as_ref().is_some_and(|p| p.id == id) {
-                    hub.qemu = None;
+            Side::Engine => {
+                if hub.engine.as_ref().is_some_and(|p| p.id == id) {
+                    hub.engine = None;
                     hub.last_hello = None;
-                    info!("QEMU déconnecté du relais");
+                    info!("moteur déconnecté du relais");
                 }
             }
             Side::Client => {
@@ -243,7 +243,7 @@ impl Shared {
         let msg: Line = Arc::from(format!("{line}\n"));
         let mut hub = lock(&self.hub);
         match side {
-            Side::Qemu => {
+            Side::Engine => {
                 if is_hello(line) {
                     hub.last_hello = Some(msg.clone());
                     if let Some(m) = &self.hello_marker {
@@ -270,7 +270,7 @@ impl Shared {
                             .is_some_and(|t| t.elapsed() < IDENTITY_RESEND)
                     {
                         if let (true, Some(l)) = (req.exists(), identity_line(req)) {
-                            if let Some(q) = &hub.qemu {
+                            if let Some(q) = &hub.engine {
                                 if q.push(&Arc::from(l)) {
                                     hub.identity_sent = Some(Instant::now());
                                     info!("demande d'identité du clone envoyée à l'agent");
@@ -291,24 +291,24 @@ impl Shared {
                     }
                 }
             }
-            Side::Client => match &hub.qemu {
+            Side::Client => match &hub.engine {
                 Some(q) => {
                     if !q.push(&msg) {
                         let id = q.id;
-                        if let Some(q) = hub.qemu.take() {
+                        if let Some(q) = hub.engine.take() {
                             q.close();
                         }
-                        debug!(id, "connexion de QEMU jetée (file pleine)");
+                        debug!(id, "connexion du moteur jetée (file pleine)");
                     }
                 }
-                None => debug!("ligne d'un client perdue : QEMU n'est pas connecté"),
+                None => debug!("ligne d'un client perdue : le moteur n'est pas connecté"),
             },
         }
     }
 
     fn close_all(&self) {
         let mut hub = lock(&self.hub);
-        if let Some(q) = hub.qemu.take() {
+        if let Some(q) = hub.engine.take() {
             q.close();
         }
         for (_, p) in hub.clients.drain() {
@@ -367,7 +367,7 @@ fn accept_loop(
                     continue;
                 };
                 match side {
-                    Side::Qemu => info!(id, "QEMU connecté au relais"),
+                    Side::Engine => info!(id, "moteur connecté au relais"),
                     Side::Client => debug!(id, "client hôte connecté"),
                 }
                 let (shared, stop) = (shared.clone(), stop.clone());
@@ -395,9 +395,9 @@ fn bind(path: &Path) -> std::io::Result<UnixListener> {
     Ok(l)
 }
 
-/// Faut-il arrêter le relais parce que QEMU a disparu ? `seen` mémorise qu'on a vu son pid.
-fn qemu_gone(cfg: &RelayConfig, seen: &mut bool, started: Instant) -> bool {
-    let Some(pidf) = &cfg.qemu_pid_file else {
+/// Faut-il arrêter le relais parce que le moteur a disparu ? `seen` mémorise qu'on a vu son pid.
+fn engine_gone(cfg: &RelayConfig, seen: &mut bool, started: Instant) -> bool {
+    let Some(pidf) = &cfg.engine_pid_file else {
         return false;
     };
     match read_pid(pidf) {
@@ -411,10 +411,10 @@ fn qemu_gone(cfg: &RelayConfig, seen: &mut bool, started: Instant) -> bool {
     }
 }
 
-/// Exécute le relais jusqu'à `stop` ou la disparition de QEMU. Retire sockets et pid à la fin.
+/// Exécute le relais jusqu'à `stop` ou la disparition du moteur. Retire sockets et pid à la fin.
 pub fn run(cfg: &RelayConfig, stop: &AtomicBool) -> std::io::Result<()> {
     let result = run_inner(cfg, stop);
-    let _ = fs::remove_file(&cfg.qemu_socket);
+    let _ = fs::remove_file(&cfg.engine_socket);
     let _ = fs::remove_file(&cfg.client_socket);
     if let Some(p) = &cfg.pid_file {
         if read_pid(p) == Some(std::process::id()) {
@@ -425,12 +425,12 @@ pub fn run(cfg: &RelayConfig, stop: &AtomicBool) -> std::io::Result<()> {
 }
 
 fn run_inner(cfg: &RelayConfig, stop: &AtomicBool) -> std::io::Result<()> {
-    let qemu_listener = bind(&cfg.qemu_socket)?;
+    let engine_listener = bind(&cfg.engine_socket)?;
     let client_listener = bind(&cfg.client_socket)?;
     if let Some(p) = &cfg.pid_file {
         fs::write(p, std::process::id().to_string())?;
     }
-    info!(qemu = %cfg.qemu_socket.display(), clients = %cfg.client_socket.display(), "relais prêt");
+    info!(engine = %cfg.engine_socket.display(), clients = %cfg.client_socket.display(), "relais prêt");
 
     let shared = Shared::new(
         cfg.hello_marker.clone(),
@@ -439,7 +439,10 @@ fn run_inner(cfg: &RelayConfig, stop: &AtomicBool) -> std::io::Result<()> {
     );
     let local_stop = Arc::new(AtomicBool::new(false));
     let mut threads = Vec::new();
-    for (l, side) in [(qemu_listener, Side::Qemu), (client_listener, Side::Client)] {
+    for (l, side) in [
+        (engine_listener, Side::Engine),
+        (client_listener, Side::Client),
+    ] {
         let (s, st) = (shared.clone(), local_stop.clone());
         threads.push(std::thread::spawn(move || accept_loop(s, l, side, st)));
     }
@@ -447,8 +450,8 @@ fn run_inner(cfg: &RelayConfig, stop: &AtomicBool) -> std::io::Result<()> {
     let started = Instant::now();
     let mut seen = false;
     while !stop.load(Ordering::SeqCst) {
-        if qemu_gone(cfg, &mut seen, started) {
-            info!("QEMU a disparu : arrêt du relais");
+        if engine_gone(cfg, &mut seen, started) {
+            info!("le moteur a disparu : arrêt du relais");
             break;
         }
         std::thread::sleep(WATCH_POLL);
@@ -492,13 +495,13 @@ mod tests {
     }
 
     impl Rig {
-        fn start(qemu_pid_file: Option<PathBuf>) -> Self {
+        fn start(engine_pid_file: Option<PathBuf>) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let cfg = RelayConfig {
-                qemu_socket: dir.path().join("agent-qemu.sock"),
+                engine_socket: dir.path().join("agent-engine.sock"),
                 client_socket: dir.path().join("agent.sock"),
                 pid_file: Some(dir.path().join("agent-relay.pid")),
-                qemu_pid_file,
+                engine_pid_file,
                 hello_marker: Some(dir.path().join("agent-seen")),
                 provisioned_marker: Some(dir.path().join("provisioned")),
                 identity_request: Some(dir.path().join("clone-identity.json")),
@@ -521,8 +524,8 @@ mod tests {
             rig
         }
 
-        fn qemu(&self) -> Peer2 {
-            Peer2::new(&self.cfg.qemu_socket)
+        fn engine(&self) -> Peer2 {
+            Peer2::new(&self.cfg.engine_socket)
         }
         fn client(&self) -> Peer2 {
             Peer2::new(&self.cfg.client_socket)
@@ -591,18 +594,18 @@ mod tests {
     }
 
     #[test]
-    fn diffusion_aux_clients_et_retour_vers_qemu() {
+    fn diffusion_aux_clients_et_retour_vers_le_moteur() {
         let rig = Rig::start(None);
-        let mut qemu = rig.qemu();
+        let mut engine = rig.engine();
         let mut a = rig.client();
         let mut b = rig.client();
         settle();
-        qemu.say(r#"{"v":1,"type":"pong","id":7}"#);
+        engine.say(r#"{"v":1,"type":"pong","id":7}"#);
         assert_eq!(a.hear(), r#"{"v":1,"type":"pong","id":7}"#);
         assert_eq!(b.hear(), r#"{"v":1,"type":"pong","id":7}"#);
         a.say(r#"{"v":1,"type":"ping","id":1}"#);
         b.say(r#"{"v":1,"type":"ping","id":2}"#);
-        let mut got = [qemu.hear(), qemu.hear()];
+        let mut got = [engine.hear(), engine.hear()];
         got.sort();
         assert!(got[0].contains("\"id\":1") && got[1].contains("\"id\":2"));
     }
@@ -611,12 +614,12 @@ mod tests {
     fn le_hello_pose_le_marqueur_et_pas_les_autres_messages() {
         let rig = Rig::start(None);
         let marker = rig.cfg.hello_marker.clone().unwrap();
-        let mut qemu = rig.qemu();
+        let mut engine = rig.engine();
         settle();
-        qemu.say(r#"{"v":1,"type":"pong","id":7}"#);
+        engine.say(r#"{"v":1,"type":"pong","id":7}"#);
         settle();
         assert!(!marker.exists(), "un pong n'est pas une annonce");
-        qemu.say(HELLO);
+        engine.say(HELLO);
         settle();
         assert!(marker.exists(), "le hello pose le marqueur");
     }
@@ -625,17 +628,17 @@ mod tests {
     fn la_fin_de_la_premiere_configuration_pose_son_marqueur() {
         let rig = Rig::start(None);
         let marker = rig.cfg.provisioned_marker.clone().unwrap();
-        let mut qemu = rig.qemu();
+        let mut engine = rig.engine();
         settle();
         for etat in ["none", "running", "failed", ""] {
-            qemu.say(&format!(
+            engine.say(&format!(
                 r#"{{"v":1,"type":"session","assistant":false,"provision":"{etat}"}}"#
             ));
         }
-        qemu.say(r#"{"v":1,"type":"pong","id":"provision done"}"#);
+        engine.say(r#"{"v":1,"type":"pong","id":"provision done"}"#);
         settle();
         assert!(!marker.exists(), "seul `done` pose le marqueur");
-        qemu.say(r#"{"v":1,"type":"session","provision":"done"}"#);
+        engine.say(r#"{"v":1,"type":"session","provision":"done"}"#);
         settle();
         assert!(marker.exists());
     }
@@ -651,96 +654,96 @@ mod tests {
         }
         .write(&req)
         .unwrap();
-        let mut qemu = rig.qemu();
+        let mut engine = rig.engine();
         settle();
-        qemu.say(HELLO);
-        let line = qemu.hear();
+        engine.say(HELLO);
+        let line = engine.hear();
         let v: serde_json::Value = serde_json::from_str(&line).unwrap();
         assert_eq!(v["type"], "set_identity");
         assert_eq!(v["hostname"], "t16h-copie");
         assert_eq!(v["machine_id"], true);
         assert_eq!(v["ssh_keys"], false);
         // Rafale de hello : une seule demande dans la fenêtre de renvoi.
-        qemu.say(HELLO);
-        assert!(qemu.silent(300), "pas de doublon immédiat");
+        engine.say(HELLO);
+        assert!(engine.silent(300), "pas de doublon immédiat");
         // Un échec garde la demande ; un succès la retire.
-        qemu.say(r#"{"v":1,"type":"identity_result","ok":false,"hostname":"x","message":"non"}"#);
+        engine.say(r#"{"v":1,"type":"identity_result","ok":false,"hostname":"x","message":"non"}"#);
         settle();
         assert!(req.exists(), "échec : demande conservée");
-        qemu.say(
+        engine.say(
             r#"{"v":1,"type":"identity_result","ok":true,"hostname":"t16h-copie","message":"ok"}"#,
         );
         settle();
         assert!(!req.exists(), "succès : demande retirée");
         // Plus de demande : un hello ne renvoie rien.
-        let mut qemu2 = rig.qemu();
+        let mut engine2 = rig.engine();
         settle();
-        qemu2.say(HELLO);
-        assert!(qemu2.silent(300));
+        engine2.say(HELLO);
+        assert!(engine2.silent(300));
     }
 
     #[test]
     fn hello_rejoue_aux_nouveaux_clients() {
         let rig = Rig::start(None);
-        let mut qemu = rig.qemu();
+        let mut engine = rig.engine();
         settle();
-        qemu.say(HELLO);
-        qemu.say(r#"{"v":1,"type":"pong","id":1}"#);
+        engine.say(HELLO);
+        engine.say(r#"{"v":1,"type":"pong","id":1}"#);
         settle();
         let mut late = rig.client();
         assert_eq!(late.hear(), HELLO, "Hello mémorisé rejoué");
         assert!(late.silent(200), "le pong passé n'est pas rejoué");
         // Un second Hello remplace le premier.
         let hello2 = HELLO.replace("\"user\":\"u\"", "\"user\":\"v\"");
-        qemu.say(&hello2);
+        engine.say(&hello2);
         assert_eq!(late.hear(), hello2);
         let mut later = rig.client();
         assert_eq!(later.hear(), hello2);
     }
 
     #[test]
-    fn hello_oublie_quand_qemu_se_reconnecte() {
+    fn hello_oublie_quand_le_moteur_se_reconnecte() {
         let rig = Rig::start(None);
-        let mut qemu = rig.qemu();
+        let mut engine = rig.engine();
         settle();
-        qemu.say(HELLO);
+        engine.say(HELLO);
         settle();
-        drop(qemu);
+        drop(engine);
         settle();
         let mut c = rig.client();
         assert!(c.silent(300), "Hello périmé non rejoué");
-        let mut qemu2 = rig.qemu();
+        let mut engine2 = rig.engine();
         settle();
         c.say("{\"v\":1,\"type\":\"ping\",\"id\":3}");
         assert!(
-            qemu2.hear().contains("\"id\":3"),
-            "nouvelle connexion de QEMU servie"
+            engine2.hear().contains("\"id\":3"),
+            "nouvelle connexion du moteur servie"
         );
     }
 
     #[test]
     fn clients_qui_vont_et_viennent() {
         let rig = Rig::start(None);
-        let mut qemu = rig.qemu();
+        let mut engine = rig.engine();
         let mut stable = rig.client();
         settle();
         for i in 0..20 {
             let mut c = rig.client();
             c.say(&format!("{{\"v\":1,\"type\":\"ping\",\"id\":{i}}}"));
-            qemu.hear();
+            engine.hear();
             drop(c);
         }
         settle();
-        qemu.say(r#"{"v":1,"type":"pong","id":99}"#);
+        engine.say(r#"{"v":1,"type":"pong","id":99}"#);
         assert_eq!(stable.hear(), r#"{"v":1,"type":"pong","id":99}"#);
     }
 
     #[test]
-    fn qemu_plus_recent_remplace_l_ancien() {
+    fn moteur_plus_recent_remplace_l_ancien() {
         let rig = Rig::start(None);
-        let mut old = rig.qemu();
+        let mut old = rig.engine();
         settle();
-        let mut new = rig.qemu();
+        let mut new = rig.engine();
         settle();
         let mut c = rig.client();
         settle();
@@ -754,7 +757,7 @@ mod tests {
     #[test]
     fn client_lent_deconnecte_sans_gener_les_autres() {
         let rig = Rig::start(None);
-        let mut qemu = rig.qemu();
+        let mut engine = rig.engine();
         let slow = UnixStream::connect(&rig.cfg.client_socket).unwrap(); // ne lit jamais
         let mut fast = rig.client();
         settle();
@@ -773,7 +776,7 @@ mod tests {
         });
         let t = Instant::now();
         for _ in 0..3000 {
-            qemu.say(&big);
+            engine.say(&big);
         }
         let mut fast = reader.join().unwrap();
         assert!(t.elapsed() < Duration::from_secs(30));
@@ -789,7 +792,7 @@ mod tests {
             }
         }
         assert!(total < 3000 * 8000, "client lent coupé avant la fin");
-        qemu.say(r#"{"v":1,"type":"pong","id":1}"#);
+        engine.say(r#"{"v":1,"type":"pong","id":1}"#);
         assert!(fast.hear().contains("pong"));
     }
 
@@ -797,10 +800,10 @@ mod tests {
     fn arret_propre_retire_sockets_et_pid() {
         let mut rig = Rig::start(None);
         let mut c = rig.client();
-        let _q = rig.qemu();
+        let _q = rig.engine();
         settle();
         rig.finish();
-        assert!(!rig.cfg.qemu_socket.exists());
+        assert!(!rig.cfg.engine_socket.exists());
         assert!(!rig.cfg.client_socket.exists());
         assert!(!rig.cfg.pid_file.as_ref().unwrap().exists());
         let mut l = String::new();
@@ -808,9 +811,9 @@ mod tests {
     }
 
     #[test]
-    fn s_arrete_seul_quand_qemu_disparait() {
+    fn s_arrete_seul_quand_le_moteur_disparait() {
         let dir = tempfile::tempdir().unwrap();
-        let pidf = dir.path().join("qemu.pid");
+        let pidf = dir.path().join("engine.pid");
         let mut child = std::process::Command::new("/bin/sleep")
             .arg("30")
             .spawn()
@@ -818,7 +821,7 @@ mod tests {
         fs::write(&pidf, child.id().to_string()).unwrap();
         let mut rig = Rig::start(Some(pidf));
         std::thread::sleep(Duration::from_millis(600));
-        assert!(!rig.thread.as_ref().unwrap().is_finished(), "QEMU vivant");
+        assert!(!rig.thread.as_ref().unwrap().is_finished(), "moteur vivant");
         child.kill().unwrap();
         child.wait().unwrap();
         let t = Instant::now();
@@ -843,14 +846,14 @@ mod tests {
     }
 
     #[test]
-    fn qemu_gone_logique() {
+    fn engine_gone_logique() {
         let dir = tempfile::tempdir().unwrap();
         let pidf = dir.path().join("q.pid");
         let cfg = RelayConfig {
-            qemu_socket: "/x".into(),
+            engine_socket: "/x".into(),
             client_socket: "/y".into(),
             pid_file: None,
-            qemu_pid_file: Some(pidf.clone()),
+            engine_pid_file: Some(pidf.clone()),
             hello_marker: None,
             provisioned_marker: None,
             identity_request: None,
@@ -859,21 +862,24 @@ mod tests {
         let mut seen = false;
         let t0 = Instant::now();
         assert!(
-            !qemu_gone(&cfg, &mut seen, t0),
+            !engine_gone(&cfg, &mut seen, t0),
             "pid pas encore écrit : délai de grâce"
         );
         std::thread::sleep(Duration::from_millis(80));
-        assert!(qemu_gone(&cfg, &mut seen, t0), "QEMU n'est jamais venu");
+        assert!(
+            engine_gone(&cfg, &mut seen, t0),
+            "le moteur n'est jamais venu"
+        );
         fs::write(&pidf, std::process::id().to_string()).unwrap();
         let mut seen = false;
-        assert!(!qemu_gone(&cfg, &mut seen, Instant::now()));
+        assert!(!engine_gone(&cfg, &mut seen, Instant::now()));
         assert!(seen);
         fs::remove_file(&pidf).unwrap();
         assert!(
-            qemu_gone(&cfg, &mut seen, Instant::now()),
+            engine_gone(&cfg, &mut seen, Instant::now()),
             "pid disparu après avoir été vu"
         );
         fs::write(&pidf, "2147483000").unwrap();
-        assert!(qemu_gone(&cfg, &mut false, Instant::now()), "pid mort");
+        assert!(engine_gone(&cfg, &mut false, Instant::now()), "pid mort");
     }
 }

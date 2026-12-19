@@ -549,7 +549,7 @@ impl AgentLink {
     }
 
     /// Envoie à l'agent la demande de montage du dossier partagé configuré. `Ok(false)` si rien
-    /// n'est à monter (aucun dossier, ou QEMU lancé sans la redirection SMB : redémarrer la VM).
+    /// n'est à monter (aucun dossier, ou moteur lancé sans la redirection SMB : redémarrer la VM).
     pub fn mount_share(&self) -> Result<bool, AgentError> {
         self.inner.mount_share()
     }
@@ -1926,7 +1926,7 @@ mod tests {
         let (mut sock, _) = listener.accept().unwrap();
         let mut reader = BufReader::new(sock.try_clone().unwrap());
         assert!(matches!(read_msg(&mut reader), HostMessage::Hello { .. }));
-        // Sans marqueur (QEMU sans redirection SMB) : aucun montage demandé.
+        // Sans marqueur (moteur sans redirection SMB) : aucun montage demandé.
         write_msg(&mut sock, &guest_hello());
         assert!(matches!(recv(&rx), AgentEvent::Connected(_)));
         assert!(!link.mount_share().unwrap());
@@ -2020,7 +2020,7 @@ mod tests {
         assert!(matches!(read_msg(&mut reader), HostMessage::Hello { .. }));
         write_msg(&mut sock, &guest_hello());
         assert!(matches!(recv(&rx), AgentEvent::Connected(_)));
-        // Agent là, mais QEMU lancé sans redirection SMB : il faut redémarrer la VM.
+        // Agent là, mais moteur lancé sans redirection SMB : il faut redémarrer la VM.
         let e = link.prepare_drop(&input).unwrap_err().to_string();
         assert!(e.contains("redémarrez") || e.contains("Samba"), "{e}");
         assert!(!layout.transfer_dir().exists());

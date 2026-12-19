@@ -92,7 +92,7 @@ impl VmBundle {
         self.root.join("disk.qcow2")
     }
     /// Disque brut du backend natif (`fv-vmm` ne lit pas le qcow2) : présent seulement s'il a été
-    /// fourni (copie APFS d'un disque brut, `qemu-img convert -O raw`…).
+    /// fourni (copie APFS d'un disque brut, conversion `fvctl convert-backend`…).
     pub fn raw_disk_path(&self) -> PathBuf {
         self.root.join("disk.raw")
     }
@@ -163,9 +163,9 @@ impl VmBundle {
     pub fn agent_socket(&self) -> PathBuf {
         self.run_dir().join("agent.sock")
     }
-    /// Socket du relais d'agent côté QEMU : QEMU s'y connecte en client (`reconnect-ms`).
-    pub fn agent_qemu_socket(&self) -> PathBuf {
-        self.run_dir().join("agent-qemu.sock")
+    /// Socket du relais d'agent côté moteur : le moteur s'y connecte en client.
+    pub fn agent_engine_socket(&self) -> PathBuf {
+        self.run_dir().join("agent-engine.sock")
     }
     /// Fichier pid du relais d'agent hôte (`fv-agent-relay`).
     pub fn agent_relay_pid_file(&self) -> PathBuf {
@@ -178,7 +178,7 @@ impl VmBundle {
     pub fn shares_dir(&self) -> PathBuf {
         self.root.join("shares")
     }
-    /// Marqueur écrit au démarrage de QEMU quand la redirection SMB (`guestfwd`) est active.
+    /// Marqueur écrit au démarrage du moteur quand la redirection SMB (`guestfwd`) est active.
     pub fn share_active_marker(&self) -> PathBuf {
         self.run_dir().join("share.active")
     }
@@ -210,8 +210,9 @@ impl VmBundle {
     pub fn tpm_socket(&self) -> PathBuf {
         self.run_dir().join("tpm.sock")
     }
-    pub fn qemu_pid_file(&self) -> PathBuf {
-        self.run_dir().join("qemu.pid")
+    /// Fichier pid d'un moteur lancé hors `fv-vmm` (le relais d'agent s'arrête quand il meurt).
+    pub fn engine_pid_file(&self) -> PathBuf {
+        self.run_dir().join("engine.pid")
     }
     pub fn swtpm_pid_file(&self) -> PathBuf {
         self.run_dir().join("swtpm.pid")
@@ -231,9 +232,6 @@ impl VmBundle {
     /// Copie de la console série de l'invité (VMM natif).
     pub fn serial_log(&self) -> PathBuf {
         self.logs_dir().join("serial.log")
-    }
-    pub fn qemu_log(&self) -> PathBuf {
-        self.logs_dir().join("qemu.log")
     }
     pub fn swtpm_log(&self) -> PathBuf {
         self.logs_dir().join("swtpm.log")
@@ -321,8 +319,8 @@ mod tests {
         assert_eq!(b.vnc_socket(), Path::new("/r/win 11.fvm/run/vnc.sock"));
         assert_eq!(b.agent_socket(), Path::new("/r/win 11.fvm/run/agent.sock"));
         assert_eq!(
-            b.agent_qemu_socket(),
-            Path::new("/r/win 11.fvm/run/agent-qemu.sock")
+            b.agent_engine_socket(),
+            Path::new("/r/win 11.fvm/run/agent-engine.sock")
         );
         assert_eq!(
             b.agent_relay_pid_file(),
@@ -332,7 +330,6 @@ mod tests {
             b.agent_relay_log(),
             Path::new("/r/win 11.fvm/logs/agent-relay.log")
         );
-        assert_eq!(b.qemu_log(), Path::new("/r/win 11.fvm/logs/qemu.log"));
     }
 
     #[test]

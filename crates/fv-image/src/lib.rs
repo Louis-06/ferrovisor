@@ -1,4 +1,4 @@
-//! Outils d'images en Rust pur (étape 16a, « le maximum en Rust ») : aucun `qemu-img`, `hdiutil`
+//! Outils d'images en Rust pur (étape 16a, « le maximum en Rust ») : aucun outil externe de conversion d'image, `hdiutil`
 //! ni script.
 //!
 //! - [`qcow2`] : qcow2 complet (infos, instantanés internes, conversion en brut creux avec progression,

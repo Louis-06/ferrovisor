@@ -1,7 +1,7 @@
 //! Dossiers partagés (phase 3a) : notre propre `smbd` (Samba de Homebrew), relayé vers l'invité
-//! par le `guestfwd` du réseau « user » de QEMU.
+//! par le `guestfwd` du réseau « user » (NAT du moteur).
 //!
-//! QEMU sait faire la même chose avec `-nic user,smb=<dossier>` : il génère un `smb.conf` en
+//! Le réseau utilisateur de référence (SLIRP) sait faire la même chose avec `smb=<dossier>` : il génère un `smb.conf` en
 //! accès invité dans un répertoire temporaire et enregistre
 //! `guestfwd=tcp:10.0.2.4:{139,445}-cmd:<smbd> -l <répertoire> -s <smb.conf>` (`slirp_smb`,
 //! `net/slirp.c`) ; libslirp lance alors `smbd` avec la connexion de l'invité sur stdin/stdout
@@ -20,7 +20,7 @@ use fv_config::{SharedFolder, VmBundle, VmConfig};
 use crate::common::shell_quote;
 use crate::BackendError;
 
-/// Adresse de l'hôte vue de l'invité pour SMB (la même que celle de `smb=` de QEMU).
+/// Adresse de l'hôte vue de l'invité pour SMB (la même que celle de `smb=` du réseau utilisateur de référence).
 pub const SMB_GUEST_ADDR: &str = "10.0.2.4";
 /// Port SMB.
 pub const SMB_PORT: u16 = 445;
@@ -332,7 +332,7 @@ fn validate_share_name(name: &str) -> Result<&str, BackendError> {
 }
 
 /// Ligne de commande de `smbd` lancée par libslirp (analysée avec `g_shell_parse_argv` : les
-/// guillemets simples de [`shell_quote`] conviennent). Même forme que `slirp_smb` de QEMU :
+/// guillemets simples de [`shell_quote`] conviennent). Même forme que `slirp_smb` de SLIRP :
 /// `<smbd> -l <répertoire des journaux> -s <smb.conf>`.
 pub fn smbd_command(tools: &SambaTools, layout: &ShareLayout) -> String {
     format!(
@@ -343,12 +343,12 @@ pub fn smbd_command(tools: &SambaTools, layout: &ShareLayout) -> String {
     )
 }
 
-/// Valeur de l'option `guestfwd=` du réseau « user » de QEMU (virgules doublées).
+/// Valeur de l'option `guestfwd=` du réseau « user » (virgules doublées).
 pub fn guestfwd_option(smbd_cmd: &str) -> String {
     format!("guestfwd=tcp:{SMB_GUEST_ADDR}:{SMB_PORT}-cmd:{smbd_cmd}").replace(',', ",,")
 }
 
-/// Ce qu'il faut pour lancer QEMU avec le partage.
+/// Ce qu'il faut pour lancer le moteur avec le partage.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShareLaunch {
     /// Ligne de commande de `smbd` (voir [`smbd_command`]).
@@ -570,7 +570,7 @@ pub fn set_account(
     }
 }
 
-/// Prépare tout avant le démarrage de QEMU : `smb.conf`, mot de passe, compte Samba.
+/// Prépare tout avant le démarrage du moteur : `smb.conf`, mot de passe, compte Samba.
 pub fn prepare(
     bundle: &VmBundle,
     folder: Option<&SharedFolder>,
@@ -648,7 +648,7 @@ pub fn unc(share_name: &str) -> String {
 }
 
 /// Demande de montage d'après la configuration et les fichiers du bundle. `None` si aucun
-/// dossier n'est partagé, si QEMU n'a pas été lancé avec la redirection SMB (marqueur absent :
+/// dossier n'est partagé, si le moteur n'a pas été lancé avec la redirection SMB (marqueur absent :
 /// la VM tourne depuis avant le réglage) ou si le mot de passe n'existe pas encore.
 pub fn mount_request(bundle: &VmBundle, config: &VmConfig) -> Option<MountRequest> {
     let folder = config.sharing.folder()?;
@@ -685,7 +685,7 @@ impl std::fmt::Debug for TransferRequest {
     }
 }
 
-/// Le partage de transfert est-il utilisable ? `Ok` si QEMU a été lancé avec la redirection SMB
+/// Le partage de transfert est-il utilisable ? `Ok` si le moteur a été lancé avec la redirection SMB
 /// (marqueur présent) et que le mot de passe existe ; sinon la raison, lisible.
 pub fn transfer_request(bundle: &VmBundle) -> Result<TransferRequest, String> {
     if !bundle.share_active_marker().exists() {
@@ -714,7 +714,7 @@ pub struct ShareStatus {
     pub samba_installed: bool,
     pub folder: Option<SharedFolder>,
     pub drive_letter: char,
-    /// QEMU en marche avec la redirection SMB (marqueur présent).
+    /// Moteur en marche avec la redirection SMB (marqueur présent).
     pub forwarded: bool,
 }
 
@@ -968,7 +968,7 @@ mod tests {
             guestfwd_option(&cmd),
             format!("guestfwd=tcp:10.0.2.4:445-cmd:{cmd}")
         );
-        // Virgules doublées dans la ligne QEMU.
+        // Virgules doublées dans la ligne de commande.
         let b = VmBundle::at("/v/a, b/x.fvm");
         let cmd = smbd_command(&t, &ShareLayout::new(&b));
         assert!(guestfwd_option(&cmd).contains("/v/a,, b/x.fvm/shares/logs"));

@@ -61,7 +61,7 @@ struct ContentView: View {
 
 struct MissingToolsBanner: View {
     let tools: [ToolCheck]
-    private let command = "brew install qemu swtpm"
+    private var command: String { MissingToolsHint.command(for: tools) }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -69,12 +69,16 @@ struct MissingToolsBanner: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Outils manquants : \(tools.map(\.name).joined(separator: ", "))")
                     .fontWeight(.semibold)
-                Text(command).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                if !command.isEmpty {
+                    Text(command).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                }
             }
             Spacer()
-            Button("Copier la commande") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(command, forType: .string)
+            if !command.isEmpty {
+                Button("Copier la commande") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(command, forType: .string)
+                }
             }
         }
         .padding(10)
@@ -115,7 +119,11 @@ struct SidebarView: View {
                     Circle().fill(vm.state.color).frame(width: 10, height: 10)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(vm.name).fontWeight(.medium)
-                        Text(vm.os).font(.caption).foregroundStyle(.secondary)
+                        if let tag = EngineSummary.legacyTag(native: vm.engineNative) {
+                            Text("\(vm.os) · \(tag)").font(.caption).foregroundStyle(.orange)
+                        } else {
+                            Text(vm.os).font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                 }
                 .tag(vm.name)

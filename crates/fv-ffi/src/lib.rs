@@ -5,8 +5,7 @@ use std::sync::Arc;
 
 use fv_backend::{BackendError, VmState as CoreState};
 use fv_config::{
-    ConfigError, DisplayFrontend as CoreFrontend, GuestOs, HostInfo, KeyboardMode as CoreKeyboard,
-    ResizeMode as CoreResize,
+    ConfigError, GuestOs, HostInfo, KeyboardMode as CoreKeyboard, ResizeMode as CoreResize,
 };
 use fv_core::{CoreError, CreateRequest, Manager, VmInfo as CoreInfo};
 
@@ -19,9 +18,7 @@ mod network;
 mod snapshot;
 mod tunnel;
 pub use agent::{AgentInfo, AgentListener, AgentSession, DropTicket, FileEntry};
-pub use convert::{
-    ConversionBackupInfo, ConversionInfo, ConvertPlanInfo, EngineChoice, EnginePlan,
-};
+pub use convert::{ConversionBackupInfo, ConversionInfo, ConvertPlanInfo};
 pub use display::{clamp_display_size, DisplaySession, DisplaySize, FrameSize, GuestLayoutKind};
 pub use images::{CancelToken, CatalogImage, ImageCacheState, ImageListener, ImagePhase};
 pub use snapshot::{ProgressListener, RestoreResult, SnapshotInfo};
@@ -134,24 +131,6 @@ impl From<fv_core::Gpu3dPhase> for Gpu3dPhase {
     }
 }
 
-/// Où s'affiche l'écran de la VM.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum DisplayFrontend {
-    /// Fenêtre de l'app Ferrovisor.
-    App,
-    /// Fenêtre native de QEMU.
-    QemuWindow,
-}
-
-impl From<CoreFrontend> for DisplayFrontend {
-    fn from(f: CoreFrontend) -> Self {
-        match f {
-            CoreFrontend::App => Self::App,
-            CoreFrontend::QemuWindow => Self::QemuWindow,
-        }
-    }
-}
-
 /// Traitement du clavier du Mac.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum KeyboardMode {
@@ -222,7 +201,6 @@ pub struct VmInfo {
     pub memory_mib: u64,
     pub disk_gib: u64,
     pub install_iso: Option<String>,
-    pub display_frontend: DisplayFrontend,
     /// Média « Outils Ferrovisor » attaché (lecteur FV_TOOLS dans l'invité).
     pub tools_attached: bool,
     pub keyboard_mode: KeyboardMode,
@@ -232,10 +210,10 @@ pub struct VmInfo {
     pub display_resize: DisplayResize,
     /// Haute résolution (un pixel invité par pixel physique).
     pub display_retina: bool,
-    /// Accélération 3D (expérimental) activée : QEMU 3D, `virtio-gpu-gl`, pilote viogpu3d.
+    /// Accélération 3D (expérimental) activée : pile 3D, `virtio-gpu-gl`, pilote viogpu3d.
     pub display_gpu3d: bool,
-    /// Moteur natif (`fv-vmm`, Hypervisor.framework) au lieu de QEMU. Le moteur natif ne démarre
-    /// que le firmware Ferrovisor.
+    /// Moteur natif (`fv-vmm`, Hypervisor.framework). Faux : VM historique « à migrer », qui ne
+    /// démarre plus avant sa conversion (`convert_engine`).
     pub engine_native: bool,
     /// Une conversion de moteur a laissé l'ancien disque en sauvegarde (à valider ou annuler).
     pub has_conversion_backup: bool,
@@ -307,7 +285,6 @@ impl From<CoreInfo> for VmInfo {
             memory_mib: c.memory_mib,
             disk_gib: c.disk_gib,
             install_iso: c.install_iso.map(|p| p.to_string_lossy().into_owned()),
-            display_frontend: c.display.frontend.into(),
             tools_attached: c.tools_media,
             keyboard_mode: c.keyboard.mode.into(),
             clipboard_sharing: c.sharing.clipboard,
@@ -351,8 +328,6 @@ pub struct CreateVmRequest {
     /// Active Secure Boot si le firmware Ferrovisor est construit (sinon : comme avant, sans
     /// Secure Boot). Les clés sont créées et enrôlées automatiquement.
     pub secure_boot: bool,
-    /// Moteur : automatique (natif sauf option que seul QEMU gère), natif ou QEMU.
-    pub engine: EngineChoice,
     /// Installation de Windows entièrement automatique (comme `fvctl create --unattended`) :
     /// exige une ISO ; ignoré sans ISO.
     pub unattended: bool,
@@ -466,7 +441,6 @@ impl From<CreateVmRequest> for CreateRequest {
             } else {
                 fv_core::SecureBootChoice::Off
             },
-            backend: r.engine.into(),
             no_disk: false,
             unattended,
             linux,
@@ -537,6 +511,7 @@ impl From<CoreError> for FvError {
             | CoreError::Gpu3dNeedsSecureBootOff(_)
             | CoreError::SecureBoot(_)
             | CoreError::BackendChoice(_)
+            | CoreError::NeedsMigration(_)
             | CoreError::Convert(_)
             | CoreError::Install(_)
             | CoreError::Network(_) => Self::Backend { message },
@@ -905,7 +880,6 @@ mod tests {
             memory_mib: 512,
             disk_gib: 1,
             secure_boot: false,
-            engine: crate::EngineChoice::Qemu,
             unattended: false,
             linux: None,
         })
@@ -938,7 +912,6 @@ mod tests {
             memory_mib: 512,
             disk_gib: 1,
             secure_boot: false,
-            engine: crate::EngineChoice::Qemu,
             unattended: false,
             linux: None,
         })
@@ -1004,7 +977,6 @@ mod tests {
             memory_mib: 2048,
             disk_gib: 64,
             secure_boot: true,
-            engine: EngineChoice::Auto,
             unattended: false,
             linux: None,
         }
@@ -1023,7 +995,6 @@ mod tests {
             memory_mib: 2048,
             disk_gib: 16,
             secure_boot: true,
-            engine: EngineChoice::Auto,
             unattended: true,
             linux: Some(LinuxCreateRequest {
                 distro: "kali".into(),
@@ -1085,7 +1056,6 @@ mod tests {
                 memory_mib: 512,
                 disk_gib: 1,
                 secure_boot: false,
-                engine: EngineChoice::Qemu,
                 unattended: false,
                 linux: None,
             })
@@ -1101,7 +1071,6 @@ mod tests {
                 memory_mib: 512,
                 disk_gib: 1,
                 secure_boot: false,
-                engine: EngineChoice::Qemu,
                 unattended: false,
                 linux: None,
             }),
@@ -1135,7 +1104,6 @@ mod tests {
             memory_mib: 512,
             disk_gib: 1,
             secure_boot: false,
-            engine: crate::EngineChoice::Qemu,
             unattended: false,
             linux: None,
         })

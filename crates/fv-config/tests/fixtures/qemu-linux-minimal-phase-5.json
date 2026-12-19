@@ -1,0 +1,11 @@
+{
+  "id": "67e55044-10b1-426f-9247-bb680e5fe0c8",
+  "name": "vieux-linux",
+  "os": "linux",
+  "cpus": 2,
+  "memory_mib": 2048,
+  "disk_gib": 8,
+  "install_iso": null,
+  "display": {"width": 1280, "height": 720, "frontend": "qemu_window"},
+  "created_at": "2026-01-01T00:00:00Z"
+}

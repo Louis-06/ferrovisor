@@ -3,7 +3,7 @@
 //!
 //! `vmnet.framework` exige l'entitlement restreint `com.apple.vm.networking` (un binaire signé ad
 //! hoc avec lui est tué par AMFI au lancement : vérifié, voir `docs/phase-10.md`). On émule donc,
-//! comme `-nic user` de QEMU, une passerelle qui traduit les flux de l'invité en sockets de
+//! comme le réseau utilisateur de SLIRP, une passerelle qui traduit les flux de l'invité en sockets de
 //! l'hôte :
 //!
 //! - ARP : la passerelle, le DNS et les adresses de `guestfwd` répondent ;
@@ -297,7 +297,7 @@ pub fn host_resolver() -> Ipv4Addr {
 }
 
 /// Redirection « invité → commande de l'hôte » (comme `guestfwd=tcp:ADRESSE:PORT-cmd:COMMANDE` de
-/// QEMU/libslirp) : une connexion TCP de l'invité vers `ip:port` lance `command` avec le flux
+/// libslirp) : une connexion TCP de l'invité vers `ip:port` lance `command` avec le flux
 /// sur son entrée et sa sortie standard (`smbd` en mode inetd pour le dossier partagé).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GuestFwd {

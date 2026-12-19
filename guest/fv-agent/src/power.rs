@@ -5,7 +5,7 @@
 //! fenêtre de l'app, changements de résolution sans effet, premier appui ACPI absorbé. Le service
 //! (LocalSystem) règle donc au démarrage, une fois, « Éteindre l'affichage » et la mise en veille sur
 //! « jamais » (`powercfg`, voir `logic::power_commands`). Réglage persistant du Windows invité,
-//! rejoué à chaque démarrage du service (idempotent) ; valable sous QEMU comme sous le VMM natif.
+//! rejoué à chaque démarrage du service (idempotent) ; valable pour tout moteur.
 
 use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};

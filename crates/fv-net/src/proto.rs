@@ -65,7 +65,7 @@ pub struct AttachReq {
     pub mac: String,
     /// Socket de données créé par le démon.
     pub daemon_path: String,
-    /// Socket du moteur (QEMU ou fv-vmm), auquel le démon envoie ses trames.
+    /// Socket du moteur (`fv-vmm`), auquel le démon envoie ses trames.
     pub client_path: String,
     /// Fichier de pid du moteur : la carte est déconnectée quand le processus disparaît.
     #[serde(default)]

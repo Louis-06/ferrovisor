@@ -107,7 +107,7 @@ import Testing
         let r = try #require(
             LinuxCreation.request(
                 name: "U", source: .catalog, distro: "ignorée", filePath: nil, username: "louis",
-                password: "mdp", cpus: 2, memoryMib: 2048, diskGib: 2, engine: .native,
+                password: "mdp", cpus: 2, memoryMib: 2048, diskGib: 2,
                 catalogImage: u))
         #expect(r.isoPath == nil && !r.unattended)
         #expect(r.linux?.catalogId == "ubuntu-26.04" && r.linux?.imagePath == nil)
@@ -131,7 +131,7 @@ import Testing
         #expect(
             LinuxCreation.request(
                 name: "U", source: .catalog, distro: "ubuntu", filePath: nil, username: "root",
-                password: "x", cpus: 2, memoryMib: 2048, diskGib: 64, engine: .auto,
+                password: "x", cpus: 2, memoryMib: 2048, diskGib: 64,
                 catalogImage: u) == nil)
     }
 }

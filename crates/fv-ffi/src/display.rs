@@ -83,9 +83,7 @@ impl DisplaySession {
         let sock = bundle.vnc_socket();
         if !sock.exists() {
             return Err(FvError::Backend {
-                message: "l'écran de la VM n'est pas disponible (VM arrêtée, ou démarrée avec \
-                          la fenêtre QEMU)"
-                    .into(),
+                message: "l'écran de la VM n'est pas disponible (VM arrêtée)".into(),
             });
         }
         let source = VncSource::connect(&sock).map_err(|e| FvError::Backend {
@@ -173,7 +171,7 @@ impl DisplaySession {
         }
     }
 
-    /// Demande à QEMU (VNC `SetDesktopSize`) de passer à cette taille ; renvoie la taille
+    /// Demande au moteur (VNC `SetDesktopSize`) de passer à cette taille ; renvoie la taille
     /// réellement demandée (arrondie et bornée). Erreur si le serveur n'accepte pas le
     /// redimensionnement.
     pub fn request_size(&self, width: u32, height: u32) -> Result<DisplaySize, FvError> {

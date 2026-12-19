@@ -48,6 +48,11 @@ const DEVICE_DELETED_TIMEOUT: Duration = Duration::from_secs(5);
 const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(60);
 const FORCED_STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Journal de QEMU (retiré avec ce moteur en 17j).
+fn qemu_log(bundle: &VmBundle) -> PathBuf {
+    bundle.logs_dir().join("qemu.log")
+}
+
 /// Échappe une valeur pour les options QEMU `clé=valeur,...` (la virgule se double).
 fn esc(p: &Path) -> String {
     p.to_string_lossy().replace(',', ",,")
@@ -164,7 +169,7 @@ pub fn build_qemu_args_with_share(
             "-chardev",
             &format!(
                 "socket,id=fvagent,path={},reconnect-ms={AGENT_RECONNECT_MS}",
-                esc(&bundle.agent_qemu_socket())
+                esc(&bundle.agent_engine_socket())
             ),
             "-device",
             &format!("virtserialport,bus=vser0.0,chardev=fvagent,name={AGENT_PORT_NAME}"),
@@ -215,7 +220,7 @@ pub fn build_qemu_args_with_share(
             &format!(
                 "dgram,id=net{},local.type=fd,local.str={}",
                 n.index,
-                crate::netcards::QEMU_FD_BASE + n.index as i32,
+                crate::netcards::ENGINE_FD_BASE + n.index as i32,
             ),
             "-device",
             &format!("virtio-net-pci,netdev=net{},mac={}", n.index, n.mac),
@@ -238,8 +243,6 @@ pub fn build_qemu_args_with_share(
     // (`scripts/lib/qemu-fv-scanout.patch`). Sur les autres invités `display.gpu` est ignoré.
     let virgl = config.os == GuestOs::Windows11Arm && config.display.gpu == GpuMode::Virgl;
     match config.display.frontend {
-        DisplayFrontend::QemuWindow if virgl => push(&["-display", "cocoa,gl=es"]),
-        DisplayFrontend::QemuWindow => push(&["-display", "cocoa"]),
         // lock-key-sync=off : sinon QEMU déduit l'état de Verr. maj. de la casse du keysym.
         // Ferrovisor envoie des scancodes physiques avec un keysym toujours en minuscule,
         // donc « Maj + g » ferait basculer Verr. maj. et produirait une minuscule.
@@ -256,7 +259,7 @@ pub fn build_qemu_args_with_share(
         "-qmp",
         &format!("unix:{},server=on,wait=off", esc(&bundle.qmp_socket())),
     ]);
-    push(&["-pidfile", &bundle.qemu_pid_file().to_string_lossy()]);
+    push(&["-pidfile", &bundle.engine_pid_file().to_string_lossy()]);
     a
 }
 
@@ -404,7 +407,7 @@ impl QemuBackend {
         cmd.current_dir(bundle.root());
         let mut child = spawn_detached(cmd, &bundle.agent_relay_log())?;
         let (qs, cs, pf) = (
-            bundle.agent_qemu_socket(),
+            bundle.agent_engine_socket(),
             bundle.agent_socket(),
             bundle.agent_relay_pid_file(),
         );
@@ -428,7 +431,7 @@ impl QemuBackend {
         command: &str,
         args: Option<&serde_json::Value>,
     ) -> Result<serde_json::Value, BackendError> {
-        if !read_pid(&bundle.qemu_pid_file()).is_some_and(pid_alive) {
+        if !read_pid(&bundle.engine_pid_file()).is_some_and(pid_alive) {
             return Err(BackendError::NotRunning);
         }
         let s = UnixStream::connect(bundle.qmp_socket())
@@ -440,7 +443,7 @@ impl QemuBackend {
 
     /// Ouvre une session QMP (plusieurs commandes) sur la VM en cours.
     pub(crate) fn qmp_session(bundle: &VmBundle) -> Result<QmpSession, BackendError> {
-        if !read_pid(&bundle.qemu_pid_file()).is_some_and(pid_alive) {
+        if !read_pid(&bundle.engine_pid_file()).is_some_and(pid_alive) {
             return Err(BackendError::NotRunning);
         }
         let s = UnixStream::connect(bundle.qmp_socket())
@@ -517,7 +520,7 @@ impl QemuBackend {
         let mut paths = vec![bundle.qmp_socket(), bundle.tpm_socket()];
         if config.os == GuestOs::Windows11Arm {
             paths.push(bundle.agent_socket());
-            paths.push(bundle.agent_qemu_socket());
+            paths.push(bundle.agent_engine_socket());
         }
         if config.display.frontend == DisplayFrontend::App {
             paths.push(bundle.vnc_socket());
@@ -543,13 +546,13 @@ impl QemuBackend {
     fn clean_run_dir(bundle: &VmBundle) {
         crate::netcards::detach_all(bundle);
         for f in [
-            bundle.qemu_pid_file(),
+            bundle.engine_pid_file(),
             bundle.swtpm_pid_file(),
             bundle.qmp_socket(),
             bundle.tpm_socket(),
             bundle.vnc_socket(),
             bundle.agent_socket(),
-            bundle.agent_qemu_socket(),
+            bundle.agent_engine_socket(),
             bundle.agent_relay_pid_file(),
             bundle.share_active_marker(),
         ] {
@@ -590,7 +593,7 @@ impl QemuBackend {
     }
 
     fn stop_inner(&self, bundle: &VmBundle, graceful: bool) -> Result<(), BackendError> {
-        let Some(pid) = read_pid(&bundle.qemu_pid_file()).filter(|p| pid_alive(*p)) else {
+        let Some(pid) = read_pid(&bundle.engine_pid_file()).filter(|p| pid_alive(*p)) else {
             Self::kill_relay(bundle);
             Self::clean_run_dir(bundle);
             return Err(BackendError::NotRunning);
@@ -689,10 +692,7 @@ impl Backend for QemuBackend {
             _ => {}
         }
         let tools = self.tools()?;
-        let mut config = bundle.load()?;
-        if let Some(f) = opts.display_override {
-            config.display.frontend = f;
-        }
+        let config = bundle.load()?;
         Self::check_socket_paths(bundle, &config)?;
         self.prepare(bundle)?;
         Self::clean_run_dir(bundle);
@@ -738,7 +738,7 @@ impl Backend for QemuBackend {
         let share = Self::prepare_share(bundle, &config);
         // Cartes `fv-netd` : le démon doit avoir créé ses sockets avant le lancement de QEMU.
         if let Err(e) =
-            crate::netcards::attach_all(bundle, &config, &bundle.qemu_pid_file(), share.as_ref())
+            crate::netcards::attach_all(bundle, &config, &bundle.engine_pid_file(), share.as_ref())
         {
             let _ = swtpm.kill();
             let _ = swtpm.wait();
@@ -804,8 +804,8 @@ impl Backend for QemuBackend {
             qemu_cmd.env("DYLD_FALLBACK_LIBRARY_PATH", paths);
         }
         debug!(?qemu_cmd, "lancement de QEMU");
-        crate::crash::begin_log_session(&bundle.qemu_log());
-        let spawned = spawn_detached(qemu_cmd, &bundle.qemu_log());
+        crate::crash::begin_log_session(&qemu_log(bundle));
+        let spawned = spawn_detached(qemu_cmd, &qemu_log(bundle));
         drop(engine_socks); // QEMU en a gardé sa copie
         let mut qemu = match spawned {
             Ok(c) => c,
@@ -816,11 +816,11 @@ impl Backend for QemuBackend {
                 return Err(e);
             }
         };
-        let (pidf, qmp) = (bundle.qemu_pid_file(), bundle.qmp_socket());
+        let (pidf, qmp) = (bundle.engine_pid_file(), bundle.qmp_socket());
         if let Err(e) = Self::wait_for(
             "qemu-system-aarch64",
             QEMU_START_TIMEOUT,
-            &bundle.qemu_log(),
+            &qemu_log(bundle),
             Some(&mut qemu),
             || pidf.exists() && qmp.exists(),
         ) {
@@ -866,7 +866,7 @@ impl Backend for QemuBackend {
             }
             let _ = qemu.wait();
             Self::kill_relay(bundle);
-            let log = tail(&bundle.qemu_log(), 15);
+            let log = tail(&qemu_log(bundle), 15);
             Self::clean_run_dir(bundle);
             return Err(BackendError::CommandFailed {
                 program: "qemu-system-aarch64".into(),
@@ -878,7 +878,7 @@ impl Backend for QemuBackend {
         crate::netcards::apply_initial_links(bundle, &config);
         info!(qemu_pid, ?swtpm_pid, "VM démarrée");
         Ok(RunningVm {
-            qemu_pid,
+            engine_pid: qemu_pid,
             swtpm_pid,
         })
     }
@@ -897,7 +897,7 @@ impl Backend for QemuBackend {
     }
 
     fn status(&self, bundle: &VmBundle) -> VmState {
-        if read_pid(&bundle.qemu_pid_file()).is_some_and(pid_alive) {
+        if read_pid(&bundle.engine_pid_file()).is_some_and(pid_alive) {
             return VmState::Running;
         }
         if let Some(tpm) = read_pid(&bundle.swtpm_pid_file()).filter(|p| pid_alive(*p)) {
@@ -916,13 +916,13 @@ impl Backend for QemuBackend {
             warn!(pid = tpm, "swtpm orphelin, arrêt");
             Self::kill_orphan(tpm);
         }
-        if bundle.qemu_pid_file().exists()
+        if bundle.engine_pid_file().exists()
             || bundle.swtpm_pid_file().exists()
             || bundle.qmp_socket().exists()
             || bundle.tpm_socket().exists()
             || bundle.vnc_socket().exists()
             || bundle.agent_socket().exists()
-            || bundle.agent_qemu_socket().exists()
+            || bundle.agent_engine_socket().exists()
             || bundle.agent_relay_pid_file().exists()
         {
             Self::kill_relay(bundle);
@@ -1065,10 +1065,7 @@ impl Backend for QemuBackend {
 
     fn dry_run(&self, bundle: &VmBundle, opts: &StartOptions) -> Result<Vec<String>, BackendError> {
         let tools = self.tools()?;
-        let mut config = bundle.load()?;
-        if let Some(f) = opts.display_override {
-            config.display.frontend = f;
-        }
+        let config = bundle.load()?;
         Self::check_socket_paths(bundle, &config)?;
         // Simulation : n'écrit rien (pas de smb.conf ni de compte Samba).
         let share = match SambaTools::locate() {
@@ -1183,7 +1180,7 @@ mod tests {
         assert!(p.contains(&("-vnc", "unix:/v/win11.fvm/run/vnc.sock,lock-key-sync=off")));
         assert!(!a.iter().any(|s| s == "cocoa"));
         assert!(p.contains(&("-qmp", "unix:/v/win11.fvm/run/qmp.sock,server=on,wait=off")));
-        assert!(p.contains(&("-pidfile", "/v/win11.fvm/run/qemu.pid")));
+        assert!(p.contains(&("-pidfile", "/v/win11.fvm/run/engine.pid")));
         assert!(!a.iter().any(|s| s.contains("cd0")));
         // Windows 11 : virtio-gpu à la place de ramfb.
         assert!(p.contains(&("-device", "virtio-gpu-pci,xres=3840,yres=2400")));
@@ -1257,7 +1254,7 @@ mod tests {
         assert!(p.contains(&("-device", "virtio-serial-pci,id=vser0")));
         assert!(p.contains(&(
             "-chardev",
-            "socket,id=fvagent,path=/v/win11.fvm/run/agent-qemu.sock,reconnect-ms=1000"
+            "socket,id=fvagent,path=/v/win11.fvm/run/agent-engine.sock,reconnect-ms=1000"
         )));
         assert!(p.contains(&(
             "-device",
@@ -1356,10 +1353,10 @@ mod tests {
         let be = QemuBackend::new();
         assert_eq!(be.status(&b), VmState::Stopped);
         // pid périmé (très grand, inexistant)
-        fs::write(b.qemu_pid_file(), "2147483000").unwrap();
+        fs::write(b.engine_pid_file(), "2147483000").unwrap();
         fs::write(b.qmp_socket(), "").unwrap();
         assert_eq!(be.status(&b), VmState::Stopped);
-        assert!(!b.qemu_pid_file().exists());
+        assert!(!b.engine_pid_file().exists());
         assert!(!b.qmp_socket().exists());
     }
 
@@ -1368,7 +1365,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let b = VmBundle::at(d.path().join("t.fvm"));
         fs::create_dir_all(b.run_dir()).unwrap();
-        fs::write(b.qemu_pid_file(), std::process::id().to_string()).unwrap();
+        fs::write(b.engine_pid_file(), std::process::id().to_string()).unwrap();
         assert_eq!(QemuBackend::new().status(&b), VmState::Running);
     }
 
@@ -1444,7 +1441,7 @@ mod tests {
         // Client qui se reconnecte (QEMU 11.1 : `reconnect-ms`), jamais serveur.
         assert!(chardev.contains("reconnect-ms=1000"));
         assert!(!chardev.contains("server=on") && !chardev.contains("wait=off"));
-        assert!(chardev.contains("run/agent-qemu.sock"));
+        assert!(chardev.contains("run/agent-engine.sock"));
         assert!(
             !chardev.contains("run/agent.sock"),
             "agent.sock est celui des clients hôtes"
@@ -1458,24 +1455,14 @@ mod tests {
 
     #[test]
     fn socket_du_relais_trop_long() {
-        // `agent.sock` tient (99 octets), `agent-qemu.sock` non (104 > 103).
+        // `agent.sock` tient (99 octets), `agent-engine.sock` non (104 > 103).
         let b = VmBundle::at(format!("/{}/x.fvm", "a".repeat(77)));
         assert!(b.agent_socket().as_os_str().len() <= SOCKET_PATH_MAX);
-        assert!(b.agent_qemu_socket().as_os_str().len() > SOCKET_PATH_MAX);
+        assert!(b.agent_engine_socket().as_os_str().len() > SOCKET_PATH_MAX);
         assert!(matches!(
             QemuBackend::check_socket_paths(&b, &VmConfig::new("x")),
             Err(BackendError::SocketPathTooLong { .. })
         ));
-    }
-
-    #[test]
-    fn frontend_fenetre_qemu() {
-        let (mut c, b) = sample(None);
-        c.display.frontend = DisplayFrontend::QemuWindow;
-        let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"), None);
-        let p = pairs(&a);
-        assert!(p.contains(&("-display", "cocoa")));
-        assert!(!a.iter().any(|s| s == "-vnc"));
     }
 
     #[test]
@@ -1501,12 +1488,6 @@ mod tests {
             .contains(&format!("hostmem={}M", hostmem_mib(c.memory_mib))));
         assert!(p.contains(&("-display", "egl-headless,gl=es")));
         assert!(a.iter().any(|s| s == "-vnc"));
-        // Fenêtre QEMU demandée : cocoa GL, sans VNC.
-        c.display.frontend = DisplayFrontend::QemuWindow;
-        let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"), None);
-        assert!(pairs(&a).contains(&("-display", "cocoa,gl=es")));
-        assert!(!a.iter().any(|s| s == "-vnc"));
-        c.display.frontend = DisplayFrontend::App;
         // Mode par défaut inchangé.
         c.display.gpu = GpuMode::Virtio;
         let a = build_qemu_args(&c, &b, Path::new("/fw/code.fd"), None);
@@ -1562,16 +1543,6 @@ mod tests {
         let app = be.dry_run(&b, &StartOptions::default()).unwrap();
         assert!(app[1].contains("fv-agent-relay") && app[1].contains("v.fvm"));
         assert!(app[2].contains("-vnc unix:") && app[2].contains("-display none"));
-        let win = be
-            .dry_run(
-                &b,
-                &StartOptions {
-                    display_override: Some(DisplayFrontend::QemuWindow),
-                    ..StartOptions::default()
-                },
-            )
-            .unwrap();
-        assert!(win[2].contains("-display cocoa") && !win[2].contains("-vnc"));
         // La configuration sur disque n'est pas modifiée.
         assert_eq!(b.load().unwrap().display.frontend, DisplayFrontend::App);
     }
@@ -1632,15 +1603,7 @@ mod tests {
             ferrovisor_firmware: None,
         });
         let normal = be.dry_run(&b, &StartOptions::default()).unwrap();
-        let paused = be
-            .dry_run(
-                &b,
-                &StartOptions {
-                    paused: true,
-                    ..StartOptions::default()
-                },
-            )
-            .unwrap();
+        let paused = be.dry_run(&b, &StartOptions { paused: true }).unwrap();
         assert!(!normal.last().unwrap().ends_with(" -S"));
         assert!(paused.last().unwrap().ends_with(" -S"));
     }

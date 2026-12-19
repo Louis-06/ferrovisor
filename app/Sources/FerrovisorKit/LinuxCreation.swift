@@ -122,7 +122,7 @@ public enum LinuxCreation {
     /// horaire et clavier du Mac (image cloud ou catalogue) ; sinon ceux de l'image.
     public static func request(
         name: String, source: Source, distro: String, filePath: String?, username: String,
-        password: String, cpus: UInt32, memoryMib: UInt64, diskGib: UInt64, engine: EngineChoice,
+        password: String, cpus: UInt32, memoryMib: UInt64, diskGib: UInt64,
         catalogImage: CatalogImage? = nil, desktop: Bool = false, autologin: Bool = true,
         macRegional: Bool = true, unattended: Bool = false
     ) -> CreateVmRequest? {
@@ -145,7 +145,6 @@ public enum LinuxCreation {
                 memoryMib: memoryMib,
                 diskGib: max(diskGib, image.minDiskGib),
                 secureBoot: true,
-                engine: engine,
                 unattended: false,
                 linux: LinuxCreateRequest(
                     distro: image.distro, imagePath: nil, catalogId: image.id, username: username,
@@ -161,7 +160,6 @@ public enum LinuxCreation {
             memoryMib: memoryMib,
             diskGib: diskGib,
             secureBoot: true,
-            engine: engine,
             unattended: auto,
             linux: LinuxCreateRequest(
                 distro: distro,

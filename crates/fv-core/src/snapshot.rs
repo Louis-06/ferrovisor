@@ -1049,10 +1049,7 @@ impl Manager {
             bundle.save(&config).map_err(|e| e.to_string())?;
         }
         progress(Progress::new("Démarrage de la VM en pause", None));
-        let opts_start = StartOptions {
-            paused: true,
-            ..StartOptions::default()
-        };
+        let opts_start = StartOptions { paused: true };
         self.backend
             .start(bundle, &opts_start)
             .map_err(|e| format!("la VM n'a pas pu démarrer : {e}"))?;

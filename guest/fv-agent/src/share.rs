@@ -1,5 +1,5 @@
 //! Montage du dossier partagé du Mac (phase 3a) : connexion SMB vers `\\10.0.2.4\Mac`
-//! (relayée par QEMU vers le smbd de l'hôte) mappée sur une lettre de lecteur, dans la session
+//! (relayée par le moteur vers le smbd de l'hôte) mappée sur une lettre de lecteur, dans la session
 //! de l'utilisateur (non élevée). Le mot de passe n'est jamais écrit dans le journal.
 
 use std::ptr::{null, null_mut};
@@ -26,7 +26,7 @@ use crate::win::{log, send, wide};
 const NO_ERROR: u32 = 0;
 const ERROR_NOT_CONNECTED: u32 = 2250;
 const ERROR_SESSION_CREDENTIAL_CONFLICT: u32 = 1219;
-/// Le réseau « user » de QEMU peut mettre quelques secondes à relayer la première connexion.
+/// Le réseau « user » peut mettre quelques secondes à relayer la première connexion.
 const ATTEMPTS: u32 = 3;
 const RETRY_DELAY: Duration = Duration::from_secs(2);
 

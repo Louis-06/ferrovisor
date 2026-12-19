@@ -146,15 +146,16 @@ impl Default for LinuxConfig {
 /// Moteur d'exécution de la VM (phase 10, bascule du défaut en phase 11).
 ///
 /// **Deux défauts distincts, volontairement** :
-/// - [`Default`] (donc `#[serde(default)]` du champ `VmConfig::backend`) reste **QEMU** : une
-///   configuration écrite avant la phase 10 n'a pas de champ `backend` et ne doit jamais changer de
-///   moteur toute seule ;
+/// - [`Default`] (donc `#[serde(default)]` du champ `VmConfig::backend`) reste la valeur héritée
+///   `Qemu` : une configuration écrite avant la phase 10 n'a pas de champ `backend` et ne doit
+///   jamais passer au natif toute seule (disque qcow2 : seul `fvctl convert-backend` le convertit) ;
 /// - [`BackendKind::NEW_VM_DEFAULT`] (natif) est le moteur des **nouvelles** VM, choisi à la
 ///   création (`fv_core::Manager::create`), pas au chargement.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BackendKind {
-    /// QEMU + HVF (défaut au chargement : toutes les VM existantes).
+    /// VM historique « à migrer » (étape 17h) : lue pour qu'elle reste listée et convertible, mais
+    /// plus jamais démarrée (défaut au chargement : toutes les anciennes configurations).
     #[default]
     Qemu,
     /// VMM maison `fv-vmm` sur Hypervisor.framework (défaut des nouvelles VM depuis la phase 11).
@@ -183,31 +184,57 @@ impl BackendKind {
     /// Nom lisible (fiche VM, `fvctl list`).
     pub fn label(self) -> &'static str {
         match self {
-            Self::Qemu => "QEMU",
+            Self::Qemu => "à migrer",
             Self::Native => "natif (fv-vmm)",
         }
     }
+}
+
+/// Commande qui migre une VM historique (le nom est protégé s'il a des espaces ou des caractères
+/// spéciaux).
+pub fn convert_command(name: &str) -> String {
+    let simple = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    let n = if simple {
+        name.to_string()
+    } else {
+        format!("'{}'", name.replace('\'', "'\\''"))
+    };
+    format!("fvctl convert-backend {n} --to native")
+}
+
+/// Message de refus quand on démarre une VM historique (étape 17h) : jamais de repli silencieux
+/// sur un autre moteur, la VM doit être migrée.
+pub fn legacy_start_refusal(name: &str) -> String {
+    format!(
+        "la VM « {name} » est à migrer : elle utilise l'ancien moteur QEMU, que Ferrovisor ne \
+         démarre plus. Convertissez-la d'abord au moteur natif : {} (l'ancien disque est gardé : \
+         --revert annule tant que la conversion n'est pas validée)",
+        convert_command(name)
+    )
 }
 
 /// Où s'affiche l'écran de la VM.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DisplayFrontend {
-    /// Fenêtre de l'app Ferrovisor (VNC sur socket Unix, `-display none`).
+    /// Fenêtre de l'app Ferrovisor (VNC sur socket Unix). L'ancienne valeur `qemu_window`
+    /// (fenêtre propre d'un moteur retiré, étape 17h) est lue comme `App` et réécrite `app`.
     #[default]
+    #[serde(alias = "qemu_window")]
     App,
-    /// Fenêtre native de QEMU (`-display cocoa`).
-    QemuWindow,
 }
 
 /// Carte graphique de l'invité (phase 7a).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GpuMode {
-    /// `virtio-gpu-pci` 2D (pilote viogpudo) avec le QEMU habituel : mode par défaut.
+    /// `virtio-gpu-pci` 2D (pilote viogpudo) : mode par défaut.
     #[default]
     Virtio,
-    /// `virtio-gpu-gl-pci` 3D (essai, phase 7a) avec le QEMU 3D (virglrenderer + ANGLE,
+    /// `virtio-gpu-gl-pci` 3D (essai, phase 7a) avec la pile 3D (virglrenderer + ANGLE,
     /// Venus/MoltenVK) : exige le pilote `viogpu3d` dans l'invité. Voir `docs/phase-7a.md`.
     Virgl,
 }
@@ -333,7 +360,7 @@ pub struct KeyboardConfig {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NetworkMode {
-    /// Réseau utilisateur (NAT SLIRP de QEMU).
+    /// Réseau utilisateur (NAT sans privilège).
     #[default]
     User,
 }
@@ -376,7 +403,7 @@ fn firewall_is_default(f: &fv_net::firewall::FirewallConfig) -> bool {
 pub const DEFAULT_NETWORK: &str = "partage";
 
 impl NetAdapter {
-    /// Nouvelle carte sur `network`, avec une MAC aléatoire de l'OUI QEMU (`52:54:00`).
+    /// Nouvelle carte sur `network`, avec une MAC aléatoire de l'OUI `52:54:00` (adresse locale).
     pub fn new(network: &str) -> Self {
         let u = Uuid::new_v4();
         let b = u.as_bytes();
@@ -484,9 +511,9 @@ pub struct FirmwareConfig {
     pub secure_boot: bool,
 }
 
-/// Nombre de ports du contrôleur xHCI par défaut de QEMU (`p2`/`p3`).
+/// Nombre de ports du contrôleur xHCI des VM historiques (`p2`/`p3`).
 pub const DEFAULT_XHCI_PORTS: u8 = 4;
-/// Maximum accepté par QEMU pour `p2`/`p3`.
+/// Maximum accepté pour `p2`/`p3`.
 pub const MAX_XHCI_PORTS: u8 = 15;
 
 fn default_xhci_ports() -> u8 {
@@ -495,9 +522,8 @@ fn default_xhci_ports() -> u8 {
 
 /// Règle « toujours connecter cet appareil à cette VM » (phase 9).
 ///
-/// L'appareil est désigné par `vendor_id:product_id` (comme le fait `usb-host` de QEMU). À chaque
-/// démarrage de la VM, QEMU reçoit un `usb-host` correspondant : il connecte l'appareil dès qu'il
-/// est présent sur le Mac et le rend au Mac quand on le débranche.
+/// L'appareil est désigné par `vendor_id:product_id`. Règle lue et conservée telle quelle, mais
+/// sans effet depuis l'étape 17b (USB abandonné).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsbRule {
     pub vendor_id: u16,
@@ -507,20 +533,17 @@ pub struct UsbRule {
     pub name: String,
 }
 
-/// USB (phase 9, abandonné à l'étape 17b) : ports du contrôleur xHCI (matériel des VM QEMU
-/// existantes) ; `rules` et `redir` sont lus et réécrits tels quels mais ne servent plus à rien.
+/// USB (phase 9, abandonné à l'étape 17b) : ports du contrôleur xHCI (matériel des anciennes
+/// VM) ; `rules` et `redir` sont lus et réécrits tels quels mais ne servent plus à rien.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsbConfig {
-    /// Ports USB 2 et 3 du xHCI. 4 (défaut de QEMU, VM existantes) : 2 à 3 sont déjà pris par le
-    /// clavier, la tablette et le média des outils ; les nouvelles VM en ont 8. Changer ce
-    /// nombre change le matériel : les instantanés à chaud existants ne se rechargent plus.
+    /// Ports USB 2 et 3 du xHCI des anciennes VM (4 par défaut). Lu et conservé, sans effet.
     #[serde(default = "default_xhci_ports")]
     pub ports: u8,
     #[serde(default)]
     pub rules: Vec<UsbRule>,
-    /// Phase 9b : la VM tourne avec le QEMU « usbredir » et peut recevoir des appareils capturés
-    /// par l'assistant USB privilégié (stockage, audio… avec pilote macOS). Faux (défaut) : QEMU
-    /// habituel, `usb-host` seulement.
+    /// Phase 9b (abandonnée) : capture d'appareils par l'assistant USB privilégié. Lu et
+    /// conservé, sans effet.
     #[serde(default)]
     pub redir: bool,
 }
@@ -562,7 +585,7 @@ pub struct VmConfig {
     /// Ports USB et règles de connexion automatique (phase 9).
     #[serde(default)]
     pub usb: UsbConfig,
-    /// Moteur d'exécution : `qemu` (défaut) ou `native` (phase 10).
+    /// Moteur d'exécution : `native`, ou `qemu` (valeur héritée, VM « à migrer », défaut à la lecture).
     #[serde(default)]
     pub backend: BackendKind,
     /// Installation de Windows entièrement automatique (`fvctl create --unattended`, phase 12) :
@@ -898,8 +921,10 @@ mod tests {
         let c: VmConfig = serde_json::from_str(json).unwrap();
         assert_eq!(c.display.frontend, DisplayFrontend::App);
         assert_eq!(c.display.width, 1280);
-        let out = serde_json::to_string(&DisplayFrontend::QemuWindow).unwrap();
-        assert_eq!(out, "\"qemu_window\"");
+        // Ancienne valeur `qemu_window` : lue comme `App`, réécrite `app`.
+        let f: DisplayFrontend = serde_json::from_str("\"qemu_window\"").unwrap();
+        assert_eq!(f, DisplayFrontend::App);
+        assert_eq!(serde_json::to_string(&f).unwrap(), "\"app\"");
     }
 
     #[test]
@@ -1007,7 +1032,7 @@ mod tests {
 
     #[test]
     fn libelles_des_moteurs() {
-        assert_eq!(BackendKind::Qemu.label(), "QEMU");
+        assert_eq!(BackendKind::Qemu.label(), "à migrer");
         assert!(BackendKind::Native.label().contains("natif"));
     }
 }

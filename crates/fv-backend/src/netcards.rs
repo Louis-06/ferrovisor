@@ -1,5 +1,5 @@
 //! Cartes réseau reliées à `fv-netd` (étape 15a) : chemins des sockets de données, connexion au
-//! démon au démarrage de la VM, déconnexion à l'arrêt. Communs aux moteurs QEMU et natif.
+//! démon au démarrage de la VM, déconnexion à l'arrêt. Communs aux moteurs.
 
 use std::path::{Path, PathBuf};
 
@@ -119,12 +119,12 @@ pub fn attach_all(
     Ok(())
 }
 
-/// Numéro de descripteur sous lequel QEMU reçoit le socket de la carte `index` (hérité).
-pub const QEMU_FD_BASE: i32 = 200;
+/// Numéro de descripteur sous lequel le moteur reçoit le socket de la carte `index` (hérité).
+pub const ENGINE_FD_BASE: i32 = 200;
 
-/// Crée, côté moteur QEMU, le socket datagramme de chaque carte : lié à `client_path`, tampons de
+/// Crée, côté moteur, le socket datagramme de chaque carte : lié à `client_path`, tampons de
 /// 4 Mio (le tampon de réception par défaut de macOS, 4 Kio, ferait perdre ou retarder presque
-/// toutes les trames du démon vers QEMU) et connecté au socket du démon. QEMU l'hérite via
+/// toutes les trames du démon vers le moteur) et connecté au socket du démon. Le moteur l'hérite via
 /// `local.type=fd` ; à appeler après `attach_all` (le socket du démon doit exister).
 pub fn open_engine_sockets(
     bundle: &VmBundle,
@@ -153,18 +153,18 @@ pub fn open_engine_sockets(
         }
         s.connect(&n.daemon_path)
             .map_err(|e| BackendError::Share(format!("connexion de la carte {} : {e}", n.index)))?;
-        out.push((QEMU_FD_BASE + n.index as i32, s));
+        out.push((ENGINE_FD_BASE + n.index as i32, s));
     }
     Ok(out)
 }
 
-/// Nom de la carte `index` pour le moteur (identifiant du `-netdev` de QEMU, et de fv-vmm).
+/// Nom de la carte `index` pour le moteur (identifiant du `-netdev` de l'ancien moteur, et de fv-vmm).
 pub fn engine_name(index: u32) -> String {
     format!("net{index}")
 }
 
 /// Branche ou débranche le câble de la carte `index` d'une VM en marche : commande QMP `set_link`
-/// (QEMU, et fv-vmm qui parle le même protocole). Le démon est prévenu séparément par le cœur.
+/// (l'ancien moteur, et fv-vmm qui parle le même protocole). Le démon est prévenu séparément par le cœur.
 pub fn set_link_live(bundle: &VmBundle, index: u32, up: bool) -> Result<(), BackendError> {
     let s = std::os::unix::net::UnixStream::connect(bundle.qmp_socket())
         .map_err(|e| BackendError::io("connexion QMP", e))?;
@@ -178,7 +178,7 @@ pub fn set_link_live(bundle: &VmBundle, index: u32, up: bool) -> Result<(), Back
     .map(|_| ())
 }
 
-/// Applique l'état de câble de la configuration à un moteur qui vient de démarrer (QEMU n'a pas
+/// Applique l'état de câble de la configuration à un moteur qui vient de démarrer (l'ancien moteur n'a pas
 /// d'option de démarrage « débranché » : `set_link` aussitôt après le lancement).
 pub fn apply_initial_links(bundle: &VmBundle, config: &VmConfig) {
     for (i, a) in config.network.adapters.iter().enumerate() {

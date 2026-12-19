@@ -9,11 +9,10 @@ import Testing
             secureBootConfigured: false, secureBootEffective: nil)
         #expect(t == "Ferrovisor (edk2-stable202411) · Secure Boot inactif")
         #expect(EngineSummary.engine(native: true).contains("fv-vmm"))
-        #expect(EngineSummary.display(appWindow: false, native: true) == "Fenêtre fv-vmm")
     }
 
     @Test func moteurNatifSecureBootActif() {
-        // Secure Boot enrôlé sous le natif : « actif », comme sous QEMU (phase 13).
+        // Secure Boot enrôlé sous le natif : « actif » (phase 13).
         #expect(
             EngineSummary.firmware(
                 native: true, firmwareFerrovisor: true, version: "v1", secureBootConfigured: true,
@@ -30,7 +29,7 @@ import Testing
                 secureBootEffective: false) == "Ferrovisor · Secure Boot inactif")
     }
 
-    @Test func qemuInchange() {
+    @Test func vmAMigrerGardeSonFirmware() {
         #expect(
             EngineSummary.firmware(
                 native: false, firmwareFerrovisor: false, version: nil,
@@ -40,34 +39,34 @@ import Testing
             EngineSummary.firmware(
                 native: false, firmwareFerrovisor: true, version: "v1", secureBootConfigured: true,
                 secureBootEffective: true) == "Ferrovisor (v1) · Secure Boot actif")
-        #expect(EngineSummary.engine(native: false) == "QEMU")
-        #expect(EngineSummary.display(appWindow: false, native: false) == "Fenêtre QEMU")
+        #expect(EngineSummary.engine(native: false).contains("À migrer"))
+    }
+
+    /// Étape 17h : une VM de l'ancien moteur est présentée « à migrer », sans mot de passe de
+    /// l'ancien moteur dans les textes de l'app.
+    @Test func vmAMigrerEstAnnoncee() {
+        #expect(EngineSummary.legacyTag(native: false) == "à migrer")
+        #expect(EngineSummary.legacyTag(native: true) == nil)
+        #expect(EngineSummary.legacyBanner.contains("Convertissez-la"))
+        #expect(EngineSummary.engineSectionText(native: false).contains("conversion vers le moteur natif"))
+        #expect(EngineSummary.engineSectionText(native: true).contains("natif"))
+        let textes = [
+            EngineSummary.engine(native: false), EngineSummary.engine(native: true),
+            EngineSummary.legacyBanner, EngineSummary.engineSectionText(native: false),
+            EngineSummary.engineSectionText(native: true), EngineSummary.revertMessage,
+        ]
+        for t in textes { #expect(!t.lowercased().contains("qemu"), "\(t)") }
     }
 }
 
-@Suite struct EngineChoiceTextTests {
-    @Test func ligneSousLeSelecteur() {
-        #expect(
-            EngineSummary.newVMLine(
-                EnginePlan(native: true, explicit: false, note: nil, refusal: nil)
-            ).contains("natif"))
-        #expect(
-            EngineSummary.newVMLine(
-                EnginePlan(native: false, explicit: false, note: "QEMU choisi : ISO.", refusal: nil))
-                == "QEMU choisi : ISO.")
-        #expect(
-            EngineSummary.newVMLine(
-                EnginePlan(native: true, explicit: true, note: nil, refusal: "refusé")) == "refusé")
-        #expect(EngineSummary.choiceTitle(.auto).contains("recommandé"))
-    }
-
+@Suite struct EngineConversionTextTests {
     @Test func conversion() {
         #expect(EngineSummary.convertButtonTitle() == "Convertir vers le moteur natif…")
         let plan = ConvertPlanInfo(
             toNative: true, possible: true, blockers: [], warnings: ["w"], unchanged: ["NVMe"],
             changed: ["TPM"], sourceBytes: 40 * 1_073_741_824, freeBytes: 1)
         let m = EngineSummary.convertMessage(vm: "win", plan: plan)
-        #expect(m.contains("natif (fv-vmm)") && m.contains("qcow2 vers brut"))
+        #expect(m.contains("natif (fv-vmm)") && m.contains("qcow2 vers brut") && !m.contains("QEMU"))
         #expect(m.contains("Identique : NVMe") && m.contains("Change : TPM") && m.contains("À noter : w"))
         #expect(m.contains("40.0 Gio"))
         let refused = ConvertPlanInfo(
@@ -79,7 +78,7 @@ import Testing
             warnings: [], unchanged: [], changed: [], sourceBytes: 0, freeBytes: 0)
         #expect(EngineSummary.convertRefusal(snaps).contains("fvctl convert-backend"))
         let b = ConversionBackupInfo(fromNative: false, complete: true, oldDiskBytes: 2 * 1_073_741_824)
-        #expect(EngineSummary.backupLine(b).contains("QEMU") && EngineSummary.backupLine(b).contains("2.0 Gio"))
+        #expect(EngineSummary.backupLine(b).contains("ancien moteur") && EngineSummary.backupLine(b).contains("2.0 Gio"))
         #expect(
             EngineSummary.backupLine(ConversionBackupInfo(fromNative: true, complete: false, oldDiskBytes: 0))
                 .contains("interrompue"))

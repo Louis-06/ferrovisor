@@ -50,7 +50,7 @@ fn localized_command() -> clap::Command {
             "file" => "Fichier de destination",
             "files" => "Fichiers",
             "folder" => "Dossier du Mac",
-            "keys" => "Touches (qcodes QEMU, ex. : shift f10)",
+            "keys" => "Touches (noms de touches, ex. : shift f10)",
             "text" => "Texte",
             "yes" => "Ne demande pas de confirmation",
             "overwrite" => "Remplace le fichier s'il existe",
@@ -151,12 +151,6 @@ enum Command {
         /// `on` (exigé) ou `off` (firmware de Homebrew, sans Secure Boot)
         #[arg(long, default_value = "auto")]
         secure_boot: String,
-        /// Moteur d'exécution : `native` (VMM maison fv-vmm) ou `qemu`. Sans cette option : le
-        /// moteur natif, sauf si une option que seul QEMU gère est demandée (image ISO
-        /// d'installation, `--secure-boot on`) : QEMU est alors choisi automatiquement, avec un
-        /// message. `--backend native` avec une telle option est refusé.
-        #[arg(long)]
-        backend: Option<String>,
         /// Installation entièrement automatique (exige --iso). Windows : disque partitionné,
         /// compte local « ferrovisor » sans mot de passe, outils et agent installés ; la VM
         /// s'éteint à la fin (puis `fvctl eject` et `fvctl start`). Linux (Debian, Kali, Ubuntu
@@ -234,13 +228,13 @@ enum Command {
         #[arg(long)]
         plain: bool,
     },
-    /// Convertit une VM QEMU arrêtée vers le moteur natif (phase 11, étape 17e) : disque qcow2 → brut
-    /// par `fv-image` (sans `qemu-img`), ancien disque gardé dans `conversion-backup/`. `--revert`
-    /// annule, `--discard-backup` valide. Le retour vers QEMU n'existe pas (QEMU sera retiré).
+    /// Convertit une VM « à migrer » (ancien moteur) arrêtée vers le moteur natif (phase 11, étape 17e) :
+    /// disque qcow2 → brut par `fv-image`, ancien disque gardé dans `conversion-backup/`. `--revert`
+    /// annule, `--discard-backup` valide. Le retour vers l'ancien moteur n'existe pas.
     /// Si le disque a des instantanés internes, choisir `--drop-snapshots` ou `--keep-snapshot`.
     ConvertBackend {
         name: String,
-        /// Moteur cible : `native` (seul moteur accepté ; `qemu` est refusé avec une explication)
+        /// Moteur cible : `native` (seul moteur accepté ; `qemu`, l'ancien moteur, est refusé avec une explication)
         #[arg(long)]
         to: Option<String>,
         /// Annule la dernière conversion (ancien disque, configuration, variables UEFI, TPM et
@@ -304,9 +298,6 @@ enum Command {
         /// l'installation (éjection de l'ISO et redémarrage : au prochain `start`)
         #[arg(long)]
         no_wait: bool,
-        /// Ouvre la fenêtre QEMU au lieu de l'écran dans l'app (sans modifier la config)
-        #[arg(long)]
-        qemu_window: bool,
     },
     /// Retire l'ISO d'installation et le média unattend (VM arrêtée)
     Eject { name: String },
@@ -335,7 +326,7 @@ enum Command {
     },
     /// Capture l'écran d'une VM en cours dans un fichier PNG
     Screenshot { name: String, file: PathBuf },
-    /// Envoie une combinaison de touches (qcodes QEMU, ex. : shift f10)
+    /// Envoie une combinaison de touches (noms de touches, ex. : shift f10)
     SendKey {
         name: String,
         #[arg(required = true, num_args = 1..)]
@@ -1195,7 +1186,7 @@ enum AgentCommand {
     /// `install` envoie le paquet (target/guest/viogpu3d-arm64 ou Resources de l'app), installe le
     /// certificat de test, active le mode test de Windows (`--testsigning`, nécessaire la première
     /// fois : Windows n'accepte sinon pas ce pilote) et le pilote ; la VM doit tourner en mode 3D
-    /// (`fvctl gpu <vm> virgl`, QEMU 3D). `uninstall` revient au pilote 2D (`--testsigning` retire
+    /// (`fvctl gpu <vm> virgl`, pile 3D). `uninstall` revient au pilote 2D (`--testsigning` retire
     /// aussi le mode test). `--reboot` redémarre Windows ensuite.
     GpuDriver {
         /// `status`, `install` ou `uninstall`
@@ -3544,8 +3535,11 @@ fn print_vm(v: &VmInfo) {
     println!(
         "Moteur   : {}",
         match c.backend {
-            fv_config::BackendKind::Native => "natif (fv-vmm, Hypervisor.framework)",
-            _ => "QEMU",
+            fv_config::BackendKind::Native => "natif (fv-vmm, Hypervisor.framework)".to_string(),
+            fv_config::BackendKind::Qemu => format!(
+                "à migrer (ancien moteur, ne démarre plus) : {}",
+                fv_config::convert_command(&c.name)
+            ),
         }
     );
     if v.path.join("conversion-backup").is_dir() {
@@ -3562,7 +3556,6 @@ fn print_vm(v: &VmInfo) {
         "Écran    : {}",
         match c.display.frontend {
             DisplayFrontend::App => "fenêtre Ferrovisor (VNC)",
-            DisplayFrontend::QemuWindow => "fenêtre QEMU",
         }
     );
     println!(
@@ -5138,12 +5131,8 @@ fn run_share(
     command: ShareCommand,
     json_out: bool,
 ) -> Result<ExitCode, CoreError> {
-    // Moteur de la VM : les messages nomment celui qui tourne (la redirection SMB est créée par
-    // QEMU ou par fv-vmm).
-    let engine = match manager.get(vm).map(|i| i.config.backend) {
-        Ok(fv_config::BackendKind::Native) => "fv-vmm",
-        _ => "QEMU",
-    };
+    // La redirection SMB est créée par le moteur de la VM (`fv-vmm`).
+    let engine = "fv-vmm";
     match command {
         ShareCommand::Set { folder, read_only } => {
             let folder = std::fs::canonicalize(&folder).unwrap_or(folder);
@@ -5807,7 +5796,6 @@ fn run_native_smoke(
         memory_mib: Some(memory),
         disk_gib: Some(1),
         secure_boot: fv_core::SecureBootChoice::Off,
-        backend: Some(fv_config::BackendKind::Native),
         // Le firmware « shell » ne démarre pas avec un disque.
         no_disk: true,
         ..Default::default()
@@ -5820,7 +5808,7 @@ fn run_native_smoke(
         if !json_out {
             println!(
                 "VM jetable native démarrée (fv-vmm pid {}) en {:.2} s.",
-                vm.qemu_pid,
+                vm.engine_pid,
                 started.as_secs_f64()
             );
         }
@@ -5971,21 +5959,38 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 println!("Aucune VM.");
             } else {
                 println!(
-                    "{:<24} {:<14} {:<7} {:>5} {:>9} {:>8}",
+                    "{:<24} {:<14} {:<9} {:>5} {:>9} {:>8}",
                     "NOM", "ÉTAT", "MOTEUR", "VCPU", "MÉMOIRE", "DISQUE"
                 );
+                let vms_legacy: Vec<String> = vms
+                    .iter()
+                    .filter(|v| v.config.backend == fv_config::BackendKind::Qemu)
+                    .map(|v| v.config.name.clone())
+                    .collect();
                 for v in vms {
                     println!(
-                        "{:<24} {:<14} {:<7} {:>5} {:>6} Mio {:>5} Gio",
+                        "{:<24} {:<14} {:<9} {:>5} {:>6} Mio {:>5} Gio",
                         v.config.name,
                         v.state.to_string(),
                         match v.config.backend {
                             fv_config::BackendKind::Native => "natif",
-                            fv_config::BackendKind::Qemu => "QEMU",
+                            fv_config::BackendKind::Qemu => "à migrer",
                         },
                         v.config.cpus,
                         v.config.memory_mib,
                         v.config.disk_gib
+                    );
+                }
+                let legacy: Vec<&str> = vms_legacy.iter().map(String::as_str).collect();
+                if !legacy.is_empty() {
+                    println!(
+                        "\n{} VM à migrer (elles ne démarrent plus avant conversion) : {}",
+                        legacy.len(),
+                        legacy
+                            .iter()
+                            .map(|n| fv_config::convert_command(n))
+                            .collect::<Vec<_>>()
+                            .join(" ; ")
                     );
                 }
             }
@@ -5997,7 +6002,6 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             memory,
             disk,
             secure_boot,
-            backend,
             unattended,
             os,
             image,
@@ -6107,15 +6111,6 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                     )))
                 }
             };
-            let backend = backend
-                .map(|b| {
-                    fv_config::BackendKind::parse(&b).ok_or_else(|| {
-                        CoreError::BackendChoice(format!(
-                            "valeur inconnue pour --backend : « {b} » (qemu ou native)"
-                        ))
-                    })
-                })
-                .transpose()?;
             let secure_boot = match secure_boot.as_str() {
                 "auto" => fv_core::SecureBootChoice::Auto,
                 "on" => fv_core::SecureBootChoice::On,
@@ -6133,26 +6128,18 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 memory_mib: memory,
                 disk_gib: disk,
                 secure_boot,
-                backend,
                 unattended,
                 linux,
                 ..Default::default()
             };
-            // Le moteur est décidé (et expliqué) avant toute création.
-            let plan = fv_core::plan_backend(&request)?;
             let mut info = manager.create(request)?;
             if unattended && info.config.is_windows() {
                 // L'agent et les pilotes viennent du média des outils, branché dès le premier
                 // démarrage (virtio-win : cache de données, voir `fvctl tools fetch`).
                 info = manager.attach_tools(&info.config.name, None)?;
             }
-            if let (Some(note), false) = (plan.note(), json_out) {
-                eprintln!("{note}");
-            }
             if json_out {
-                let mut v = vm_json(&info);
-                v["backend_note"] = json!(plan.note());
-                print_json(&v);
+                print_json(&vm_json(&info));
             } else {
                 println!("VM « {} » créée.", info.config.name);
                 print_vm(&info);
@@ -6192,12 +6179,8 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             dry_run,
             no_autokey,
             no_wait,
-            qemu_window,
         } => {
-            let opts = StartOptions {
-                display_override: qemu_window.then_some(DisplayFrontend::QemuWindow),
-                ..StartOptions::default()
-            };
+            let opts = StartOptions::default();
             if dry_run {
                 let lines = manager.start_dry_run(&name, &opts)?;
                 if json_out {
@@ -6228,11 +6211,7 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 if json_out {
                     print_json(&json!({ "name": name, "running": r }));
                 } else {
-                    let engine = match manager.get(&name).map(|i| i.config.backend) {
-                        Ok(fv_config::BackendKind::Native) => "fv-vmm",
-                        _ => "QEMU",
-                    };
-                    println!("VM « {name} » démarrée ({engine} pid {}).", r.qemu_pid);
+                    println!("VM « {name} » démarrée (fv-vmm pid {}).", r.engine_pid);
                 }
                 if !no_autokey && manager.needs_autokey(&name)? {
                     // 12 s couvrent l'invite « Press any key to boot from CD » (qui apparaît
@@ -6716,6 +6695,11 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 for c in &checks {
                     match (&c.path, c.ok) {
                         (Some(p), true) => println!("[ok]       {:<24} {}", c.name, p.display()),
+                        (None, true) if c.name.starts_with("VM à migrer") => println!(
+                            "[à migrer] {:<24} {}",
+                            c.name,
+                            c.hint.as_deref().unwrap_or("")
+                        ),
                         (None, true) => println!(
                             "[absent]   {:<24} {}",
                             c.name,

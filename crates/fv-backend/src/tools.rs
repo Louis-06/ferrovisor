@@ -223,85 +223,99 @@ pub struct DoctorCheck {
     pub hint: Option<String>,
 }
 
-/// Diagnostic de l'environnement.
-///
-/// Équivaut à [`doctor_with`] avec les outils QEMU exigés.
+/// Ce que le diagnostic doit savoir des VM de l'utilisateur.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DoctorContext {
+    /// VM historiques `backend:"qemu"` restantes (« à migrer », jamais démarrées).
+    pub legacy_vms: usize,
+    /// Au moins une VM utilise la 3D (`gpu = virgl`) : la pile 3D devient exigée.
+    pub uses_3d: bool,
+}
+
+/// Ce que la machine offre au moteur natif (découvert une fois, injectable dans les tests).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostProbe {
+    pub vmm: Option<PathBuf>,
+    pub firmware: Option<PathBuf>,
+    pub swtpm: Option<PathBuf>,
+    pub smbd: Option<PathBuf>,
+    pub prefix_3d: Option<PathBuf>,
+}
+
+impl HostProbe {
+    /// Découverte sur cette machine.
+    pub fn discover() -> Self {
+        Self {
+            vmm: crate::native::vmm_binary(),
+            firmware: crate::native::native_firmware_dir_for(true),
+            swtpm: Tools::discover().swtpm,
+            smbd: crate::sharing::SambaTools::locate().map(|t| t.smbd),
+            prefix_3d: crate::host3d::prefix_3d(),
+        }
+    }
+}
+
+/// Diagnostic de l'environnement, sans VM historique ni 3D (équivaut à `doctor_with` par défaut).
 pub fn doctor() -> Vec<DoctorCheck> {
-    doctor_with(true)
+    doctor_with(&DoctorContext::default())
 }
 
-/// Diagnostic de l'environnement. `need_qemu` : au moins une VM tourne sous QEMU ; sinon les outils
-/// QEMU sont seulement signalés (jamais exigés).
-pub fn doctor_with(need_qemu: bool) -> Vec<DoctorCheck> {
-    doctor_for(&Tools::discover(), need_qemu)
+/// Diagnostic de l'environnement : `fv-vmm`, firmware Ferrovisor, `swtpm`, `smbd` (Samba), et la
+/// pile 3D si une VM l'utilise. Aucun outil du moteur historique n'est listé ; s'il reste des VM
+/// « à migrer », une ligne d'information le dit.
+pub fn doctor_with(ctx: &DoctorContext) -> Vec<DoctorCheck> {
+    doctor_for(&HostProbe::discover(), ctx)
 }
 
-fn doctor_for(t: &Tools, need_qemu: bool) -> Vec<DoctorCheck> {
+fn doctor_for(h: &HostProbe, ctx: &DoctorContext) -> Vec<DoctorCheck> {
     let check = |name: &str, path: &Option<PathBuf>, hint: &str| DoctorCheck {
         name: name.to_string(),
         ok: path.is_some(),
         path: path.clone(),
         hint: path.is_none().then(|| hint.to_string()),
     };
-    // Outil QEMU : exigé seulement s'il reste des VM QEMU, sinon signalé sans échec.
-    let qemu_check = |name: &str, path: &Option<PathBuf>, hint: &str| {
-        let mut c = check(name, path, hint);
-        if !need_qemu {
-            c.ok = true;
-            c.hint = path
-                .is_none()
-                .then(|| "inutile : aucune VM n'utilise QEMU".to_string());
-        }
-        c
-    };
-    let prefix_3d = crate::host3d::prefix_3d();
-    vec![
+    let mut v = vec![
+        check(
+            "fv-vmm",
+            &h.vmm,
+            "moteur natif introuvable : scripts/build-vmm.sh (installé dans ~/.ferrovisor/bin) ou FV_VMM",
+        ),
+        check(
+            "firmware Ferrovisor",
+            &h.firmware,
+            "non construit : scripts/build-firmware.sh (installé dans ~/.ferrovisor/firmware)",
+        ),
         check(
             "swtpm",
-            &t.swtpm,
+            &h.swtpm,
             "installer swtpm : brew install swtpm (ou définir FV_SWTPM)",
         ),
-        DoctorCheck {
-            name: "firmware Ferrovisor (Secure Boot, facultatif)".into(),
-            // facultatif : seul Secure Boot l'exige ; ne fait pas échouer le diagnostic
+        check(
+            "smbd",
+            &h.smbd,
+            "installer Samba : brew install samba (dossier partagé)",
+        ),
+    ];
+    if ctx.uses_3d {
+        v.push(check(
+            "pile 3D",
+            &h.prefix_3d,
+            &format!(
+                "absente : {} (une VM utilise la 3D)",
+                crate::host3d::HINT_3D_STACK
+            ),
+        ));
+    }
+    if ctx.legacy_vms > 0 {
+        v.push(DoctorCheck {
+            name: format!("VM à migrer : {}", ctx.legacy_vms),
+            // Information : une VM à migrer n'est pas un outil manquant.
             ok: true,
-            path: t.ferrovisor_firmware.as_ref().map(|f| f.code.clone()),
-            hint: t.ferrovisor_firmware.is_none().then(|| {
-                "non construit : scripts/build-firmware.sh (nécessaire pour Secure Boot)".into()
-            }),
-        },
-        DoctorCheck {
-            name: "pile 3D (facultatif)".into(),
-            ok: true,
-            path: prefix_3d.clone(),
-            hint: prefix_3d.is_none().then(|| {
-                format!(
-                    "absente : {} (nécessaire à l'accélération 3D)",
-                    crate::host3d::HINT_3D_STACK
-                )
-            }),
-        },
-        qemu_check(
-            "qemu-system-aarch64",
-            &t.qemu,
-            "installer QEMU : brew install qemu (ou définir FV_QEMU) ; requis par les VM QEMU existantes",
-        ),
-        qemu_check(
-            "qemu-img",
-            &t.qemu_img,
-            "fourni avec QEMU : brew install qemu (ou définir FV_QEMU_IMG) ; requis par les VM QEMU existantes",
-        ),
-        qemu_check(
-            FIRMWARE_CODE,
-            &t.firmware_code,
-            "firmware EDK2 introuvable : brew install qemu (ou définir FV_FIRMWARE_DIR) ; requis par les VM QEMU existantes",
-        ),
-        qemu_check(
-            FIRMWARE_VARS,
-            &t.firmware_vars,
-            "gabarit de variables UEFI introuvable : brew install qemu (ou définir FV_FIRMWARE_DIR) ; requis par les VM QEMU existantes",
-        ),
-    ]
+            path: None,
+            hint: Some("fvctl convert-backend NOM --to native (ces VM ne démarrent plus)".into()),
+        });
+    }
+    v
 }
 
 #[cfg(test)]
@@ -369,34 +383,76 @@ mod tests {
     }
 
     #[test]
-    fn doctor_signale_les_manques() {
-        let checks = doctor_for(&Tools::default(), true);
-        assert_eq!(checks.len(), 7);
-        assert!(checks
+    fn doctor_liste_les_outils_du_moteur_natif_et_aucun_outil_qemu() {
+        let checks = doctor_for(&HostProbe::default(), &DoctorContext::default());
+        let names: Vec<&str> = checks.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["fv-vmm", "firmware Ferrovisor", "swtpm", "smbd"]);
+        assert!(checks.iter().all(|c| !c.ok && c.hint.is_some()));
+        let texte = format!("{checks:?}").to_lowercase();
+        assert!(!texte.contains("qemu"), "{texte}");
+        // Tout présent : tout est en ordre.
+        let p = |s: &str| Some(PathBuf::from(s));
+        let h = HostProbe {
+            vmm: p("/x/fv-vmm"),
+            firmware: p("/x/fw"),
+            swtpm: p("/x/swtpm"),
+            smbd: p("/x/smbd"),
+            prefix_3d: None,
+        };
+        assert!(doctor_for(&h, &DoctorContext::default())
             .iter()
-            .filter(|c| !c.name.contains("facultatif"))
-            .all(|c| !c.ok && c.hint.is_some()));
+            .all(|c| c.ok));
         let err = Tools::default().resolve().unwrap_err().to_string();
         assert!(err.contains("swtpm"));
     }
 
     #[test]
-    fn doctor_sans_vm_qemu_n_exige_plus_qemu() {
-        let checks = doctor_for(&Tools::default(), false);
-        let get = |n: &str| checks.iter().find(|c| c.name == n).unwrap();
-        for n in [
-            "qemu-system-aarch64",
-            "qemu-img",
-            FIRMWARE_CODE,
-            FIRMWARE_VARS,
-        ] {
-            assert!(get(n).ok, "{n} ne doit pas être exigé");
-            assert!(get(n).hint.as_deref().unwrap().contains("aucune VM"));
-        }
-        // swtpm reste exigé
-        assert!(!get("swtpm").ok);
-        // avec des VM QEMU, ils sont exigés
-        let checks = doctor_for(&Tools::default(), true);
-        assert!(!checks.iter().find(|c| c.name == "qemu-img").unwrap().ok);
+    fn doctor_pile_3d_seulement_si_une_vm_l_utilise() {
+        let h = HostProbe::default();
+        let sans = doctor_for(&h, &DoctorContext::default());
+        assert!(sans.iter().all(|c| c.name != "pile 3D"));
+        let avec = doctor_for(
+            &h,
+            &DoctorContext {
+                uses_3d: true,
+                ..Default::default()
+            },
+        );
+        let c = avec.iter().find(|c| c.name == "pile 3D").unwrap();
+        assert!(!c.ok, "exigée quand une VM l'utilise");
+        let h = HostProbe {
+            prefix_3d: Some("/x/3d".into()),
+            ..HostProbe::default()
+        };
+        let avec = doctor_for(
+            &h,
+            &DoctorContext {
+                uses_3d: true,
+                ..Default::default()
+            },
+        );
+        assert!(avec.iter().find(|c| c.name == "pile 3D").unwrap().ok);
+    }
+
+    #[test]
+    fn doctor_signale_les_vm_a_migrer_sans_echec() {
+        let ctx = DoctorContext {
+            legacy_vms: 2,
+            uses_3d: false,
+        };
+        let p = Some(PathBuf::from("/x"));
+        let h = HostProbe {
+            vmm: p.clone(),
+            firmware: p.clone(),
+            swtpm: p.clone(),
+            smbd: p,
+            prefix_3d: None,
+        };
+        let checks = doctor_for(&h, &ctx);
+        let c = checks.last().unwrap();
+        assert_eq!(c.name, "VM à migrer : 2");
+        assert!(c.ok, "information, pas un outil manquant");
+        assert!(c.hint.as_deref().unwrap().contains("convert-backend"));
+        assert!(checks.iter().all(|c| c.ok));
     }
 }

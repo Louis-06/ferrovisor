@@ -144,7 +144,7 @@ impl Backend for FakeBackend {
         st.paused = o.paused;
         st.last_start_paused = Some(o.paused);
         Ok(RunningVm {
-            qemu_pid: 1,
+            engine_pid: 1,
             swtpm_pid: None,
         })
     }
@@ -304,7 +304,7 @@ pub(crate) fn req(name: &str) -> CreateRequest {
         cpus: Some(2),
         memory_mib: Some(512),
         disk_gib: Some(1),
-        // Les tests existants portent sur le moteur QEMU (disque qcow2) : le défaut des nouvelles
+        // Les tests existants portent sur une VM historique (disque qcow2) : le défaut des nouvelles
         // VM (natif) est testé à part dans `lib.rs` (`tests::moteur_*`).
         backend: Some(fv_config::BackendKind::Qemu),
         ..Default::default()

@@ -14,7 +14,7 @@ fn read_json_line<R: BufRead>(r: &mut R) -> Result<Value, BackendError> {
         .read_line(&mut line)
         .map_err(|e| BackendError::io("lecture QMP", e))?;
     if n == 0 {
-        return Err(BackendError::Qmp("connexion fermée par QEMU".into()));
+        return Err(BackendError::Qmp("connexion fermée par le moteur".into()));
     }
     serde_json::from_str(&line).map_err(|e| BackendError::Qmp(format!("réponse invalide : {e}")))
 }
@@ -105,7 +105,7 @@ impl<S: Read + Write> QmpClient<S> {
         while start.elapsed() < timeout {
             let mut line = String::new();
             match self.reader.read_line(&mut line) {
-                Ok(0) => return Err(BackendError::Qmp("connexion fermée par QEMU".into())),
+                Ok(0) => return Err(BackendError::Qmp("connexion fermée par le moteur".into())),
                 Ok(_) => {
                     let v: Value = serde_json::from_str(&line)
                         .map_err(|e| BackendError::Qmp(format!("réponse invalide : {e}")))?;
@@ -129,7 +129,7 @@ impl<S: Read + Write> QmpClient<S> {
 }
 
 /// Négocie les capacités puis exécute `command` (ex. `system_powerdown`, `quit`).
-/// Pour `quit`, QEMU peut fermer la connexion avant de répondre : cela est toléré.
+/// Pour `quit`, le moteur peut fermer la connexion avant de répondre : cela est toléré.
 pub fn qmp_execute<S: Read + Write>(stream: S, command: &str) -> Result<Value, BackendError> {
     qmp_execute_with(stream, command, None)
 }

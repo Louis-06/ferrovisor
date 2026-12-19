@@ -1,7 +1,7 @@
 //! Affichage d'une VM : client RFB (VNC) écrit en Rust, framebuffer partagé et clavier.
 //!
 //! Le trait [`DisplaySource`] isole l'app de la provenance de l'image : [`VncSource`] lit le
-//! VNC de QEMU sur un socket Unix ; le futur VMM natif fournira une autre implémentation.
+//! VNC de `fv-vmm` sur un socket Unix.
 
 pub mod charmap;
 mod framebuffer;
@@ -107,7 +107,7 @@ impl VncSource {
         })
     }
 
-    /// Nom du serveur (ex. « QEMU (nom de la VM) »).
+    /// Nom du serveur (ex. « fv-vmm (nom de la VM) »).
     pub fn server_name(&self) -> &str {
         &self.name
     }

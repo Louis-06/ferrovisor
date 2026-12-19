@@ -118,13 +118,11 @@ struct NewVMSheet: View {
                 }
                 .pickerStyle(.segmented)
 
-                Picker("Moteur", selection: $draft.engine) {
-                    ForEach([EngineChoice.auto, .native, .qemu], id: \.self) {
-                        Text(EngineSummary.choiceTitle($0)).tag($0)
-                    }
-                }
-                Text(EngineSummary.newVMLine(model.service.planNewVMEngine(makeRequest(draft))))
-                    .font(.caption).foregroundStyle(.secondary)
+                Text(
+                    model.service.newVMBlockers(makeRequest(draft)).first
+                        ?? "Moteur : natif (fv-vmm), le seul moteur des nouvelles VM."
+                )
+                .font(.caption).foregroundStyle(.secondary)
             }
             .formStyle(.grouped)
 
@@ -275,7 +273,6 @@ struct NewVMSheet: View {
                 filePath: draft.isoURL?.path, username: draft.linuxUser,
                 password: draft.linuxPassword, cpus: UInt32(draft.cpus),
                 memoryMib: UInt64(draft.memoryGiB) * 1024, diskGib: UInt64(draft.diskGiB),
-                engine: draft.engine,
                 catalogImage: draft.linuxSource == .catalog ? selectedImage(draft) : nil,
                 desktop: draft.linuxDesktop, autologin: draft.linuxAutologin,
                 unattended: draft.unattendedLinux)
@@ -288,10 +285,9 @@ struct NewVMSheet: View {
             cpus: UInt32(draft.cpus),
             memoryMib: UInt64(draft.memoryGiB) * 1024,
             diskGib: UInt64(draft.diskGiB),
-            // Secure Boot « si possible » : actif, sous les deux moteurs (QEMU et natif), quand le
+            // Secure Boot « si possible » : actif quand le
             // firmware Ferrovisor est construit (voir docs/phase-13.md).
             secureBoot: true,
-            engine: draft.engine,
             unattended: !draft.isLinux && draft.isoURL != nil && draft.unattended,
             linux: draft.isLinux
                 ? LinuxCreateRequest(

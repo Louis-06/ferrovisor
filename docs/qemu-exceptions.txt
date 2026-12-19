@@ -1,0 +1,76 @@
+# Exceptions « qemu » dans crates/ app/ guest/ (étape 17i du retrait de QEMU)
+#
+# Vérifié par le test crates/fv-config/tests/qemu_exceptions.rs : le mot « qemu » (insensible à la
+# casse) ne doit apparaître dans crates/, app/ et guest/ que dans les fichiers et les lignes listés ici.
+# Une exception qui ne sert plus (fichier sans « qemu », motif jamais rencontré) fait échouer le test :
+# la liste ne grossit pas en silence et se vide avec le code.
+#
+# Format (une exception par ligne ; « # » commence la raison, obligatoire) :
+#   FICHIER <chemin>  # raison                      : tout le fichier est autorisé
+#   MOTIF <chemin> <texte> ¦ <texte> ...  # raison : seules les occurrences de ces textes sont autorisées
+#                                                     dans ce fichier (comparaison sans casse)
+# Catégories de raison : RETIRE-17J (supprimé avec le code QEMU), PROTOCOLE (protocole, format ou
+# matériel emprunté à QEMU, P1 à P4 du plan), HERITAGE (lecture des anciennes données : configurations,
+# instantanés, emplacements), MIGRATION (outil et messages de migration, conservés jusqu'à la v1, D7),
+# TEST (le test lui-même ou ses données).
+
+# --- RETIRE-17J : le moteur QEMU lui-même, supprimé à l'étape 17j -------------------------------------
+FICHIER crates/fv-backend/src/qemu.rs  # RETIRE-17J : l'ancien moteur
+FICHIER crates/fv-backend/src/auto.rs  # RETIRE-17J : aiguillage entre l'ancien moteur et le natif (refuse de démarrer une VM à migrer)
+FICHIER crates/fv-backend/src/snapshot.rs  # RETIRE-17J : instantanés internes de l'ancien moteur
+FICHIER crates/fv-backend/src/tools.rs  # RETIRE-17J : outils de l'ancien moteur (la moitié « hôte » reste, sans le mot)
+FICHIER crates/fv-backend/tests/golden/qemu-args-17b.txt  # RETIRE-17J : lignes de commande de l'ancien moteur
+MOTIF crates/fv-backend/src/lib.rs mod qemu ¦ qemu:: ¦ build_qemu_args ¦ build_qemu_args_with_share ¦ missing_for_qemu ¦ QemuBackend  # RETIRE-17J : déclaration et réexports de l'ancien moteur
+
+# --- MIGRATION : conversion d'une VM de l'ancien moteur (D7), puis historique ------------------------
+FICHIER crates/fv-core/src/convert.rs  # MIGRATION : `fvctl convert-backend`, messages et tests de la conversion (disque qcow2, instantanés de l'ancien moteur)
+FICHIER crates/fv-core/src/snapshot.rs  # MIGRATION + RETIRE-17J : provenance des instantanés convertis ; restauration « moteur neuf » de l'ancien moteur
+MOTIF crates/fv-core/src/lib.rs BackendKind::Qemu ¦ backend:"qemu" ¦ qemu-windows-usb-fenetre.json ¦ `qemu_window`  # HERITAGE : valeur héritée « à migrer » (compte des VM à migrer, refus de démarrer) et fixture de config réelle
+MOTIF crates/fv-core/src/testutil.rs BackendKind::Qemu  # TEST : VM historique pour exercer la conversion
+MOTIF crates/fv-core/src/linux_tests.rs BackendKind::Qemu  # TEST : VM historique (refus de l'image cloud)
+MOTIF crates/fv-ffi/src/convert.rs BackendKind::Qemu  # MIGRATION : sens de la conversion
+MOTIF crates/fvctl/src/main.rs BackendKind::Qemu ¦ `qemu`, l'ancien moteur ¦ native ou qemu  # MIGRATION : liste « à migrer », `--to qemu` refusé avec explication
+
+# --- HERITAGE : lecture des anciennes données (D5) ----------------------------------------------------
+FICHIER crates/fv-config/src/config.rs  # HERITAGE : BackendKind::Qemu (« à migrer »), valeur JSON "qemu", alias qemu_window, message de refus
+MOTIF crates/fv-backend/src/crash.rs qemu.log  # HERITAGE : l'ancien journal logs/qemu.log n'est jamais lu
+FICHIER crates/fv-backend/src/host3d.rs  # HERITAGE : repli provisoire sur l'ancien emplacement de la pile 3D (qemu-3d-next) et variable FV_QEMU_3D
+FICHIER crates/fv-secureboot/src/varstore.rs  # PROTOCOLE : QEMU_VARS.fd, nom du format de variables UEFI d'EDK2 (plateforme ArmVirtQemu)
+
+# --- PROTOCOLE : protocoles, formats et matériel empruntés à QEMU (P1 à P4) ---------------------------
+FICHIER crates/fv-vmm/src/ctl.rs  # PROTOCOLE : P1, protocole de contrôle QMP (`query-version` renvoie la clé « qemu »)
+FICHIER crates/fv-vmm/src/vnc.rs  # PROTOCOLE : P2, extensions VNC « QEMU Extended Key Event » et « QEMU LED State »
+MOTIF crates/fv-vmm/src/keymap.rs QEMU Extended Key Event  # PROTOCOLE : P2
+FICHIER crates/fv-display/src/rfb.rs  # PROTOCOLE : P2, client des extensions VNC de QEMU
+FICHIER crates/fv-display/src/keymap.rs  # PROTOCOLE : P2, codes du message QEMU Extended Key Event
+FICHIER crates/fv-display/src/leds.rs  # PROTOCOLE : P2, pseudo-encodage « LED State »
+FICHIER crates/fv-display/src/charmap.rs  # PROTOCOLE : P2, pseudo-encodage « LED State »
+FICHIER crates/fv-display/tests/fake_server.rs  # PROTOCOLE : P2, faux serveur VNC au comportement de QEMU
+FICHIER crates/fv-vmm/src/virgl.rs  # PROTOCOLE : P4, reprend la logique de virtio-gpu-virgl.c ; repli sur l'ancien emplacement qemu-3d-next
+FICHIER crates/fv-vmm/src/dev/virtio_gpu3d.rs  # PROTOCOLE : P4, reprend virtio-gpu-virgl.c et constantes de QEMU
+FICHIER crates/fv-vmm/src/dev/fwcfg.rs  # PROTOCOLE : interface fw_cfg et signatures « QEMU » / « QEMU CFG » attendues par le firmware ArmVirtQemu
+FICHIER crates/fv-vmm/src/fdt.rs  # PROTOCOLE : plateforme ArmVirtQemu, compatible « qemu,fw-cfg-mmio »
+FICHIER crates/fv-vmm/src/acpi.rs  # PROTOCOLE : tables ACPI fournies par fw_cfg comme le fait QEMU
+FICHIER crates/fv-vmm/src/machine.rs  # PROTOCOLE : carte mémoire de la machine virt, firmware ArmVirtQemu
+FICHIER crates/fv-vmm/src/pci.rs  # PROTOCOLE : identifiant PCI « Red Hat/QEMU » 1b36:0008 du pont hôte
+FICHIER crates/fv-vmm/src/dev/nvme.rs  # PROTOCOLE : identifiant PCI NVMe 1b36:0010
+FICHIER crates/fv-vmm/src/dev/pflash.rs  # PROTOCOLE : flash CFI vue par VirtNorFlashDxe sur la carte virt
+FICHIER crates/fv-vmm/src/dev/pl031.rs  # PROTOCOLE : RTC local, comportement de référence
+FICHIER crates/fv-vmm/src/dev/ramfb.rs  # PROTOCOLE : interface ramfb de QEMU (fw_cfg, QemuRamfbDxe)
+FICHIER crates/fv-vmm/src/dev/tpm_crb.rs  # PROTOCOLE : interface CRB relayée vers swtpm, comportement de référence
+FICHIER crates/fv-vmm/src/dev/virtio.rs  # PROTOCOLE : sous-système 1af4:1100 attendu par virtio-win
+FICHIER crates/fv-vmm/src/dev/virtio_console.rs  # PROTOCOLE : virtio-serial multiport de référence
+FICHIER crates/fv-vmm/src/dev/virtio_gpu.rs  # PROTOCOLE : virtio-gpu 2D, réponses et EDID de référence
+FICHIER crates/fv-vmm/src/dev/virtio_input.rs  # PROTOCOLE : virtio-keyboard/tablet attendus par vioinput
+FICHIER crates/fv-vmm/src/dev/virtio_net.rs  # PROTOCOLE : statut du lien, comportement de référence
+FICHIER crates/fv-vmm/src/dev/virtio_rng.rs  # PROTOCOLE : virtio-rng de référence
+FICHIER crates/fv-vmm/src/hostmem.rs  # PROTOCOLE : fenêtre hostmem du GPU virtio, comme VIRTIO_GPU_SHM_ID_HOST_VISIBLE
+MOTIF crates/fv-vmm/src/main.rs qemu-3d-next  # HERITAGE : repli provisoire sur l'ancien emplacement de la pile 3D
+
+# --- TEST : ce test et ses données ---------------------------------------------------------------------
+FICHIER crates/fv-config/tests/qemu_exceptions.rs  # TEST : ce test
+FICHIER crates/fv-config/tests/legacy_configs.rs  # TEST : lisibilité des anciennes configurations (D5)
+FICHIER crates/fv-config/tests/fixtures/qemu-windows-usb-fenetre.json  # TEST : config au format réel de l'ancien moteur (usb, qemu_window, sans champ backend)
+FICHIER crates/fv-config/tests/fixtures/qemu-linux-minimal-phase-5.json  # TEST : config minimale de phase 5 (qemu_window, sans champ backend)
+MOTIF app/Tests/FerrovisorKitTests/EngineSummaryTests.swift qemu ¦ QEMU  # TEST : les textes de l'app ne doivent plus contenir le mot
+MOTIF app/Tests/FerrovisorKitTests/MissingToolsHintTests.swift qemu  # TEST : le bandeau d'outils ne réclame plus l'ancien moteur

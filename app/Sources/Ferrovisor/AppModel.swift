@@ -250,7 +250,7 @@ final class AppModel {
             return "Installez Samba : brew install samba (le dossier ne sera pas partagé sans lui)."
         }
         if ch.restartNeeded {
-            return "Redémarrez la VM pour activer le partage (QEMU ne l'ajoute pas à chaud)."
+            return "Redémarrez la VM pour activer le partage (le moteur ne l'ajoute pas à chaud)."
         }
         return nil
     }
@@ -268,7 +268,7 @@ final class AppModel {
 
     // MARK: Accélération 3D (expérimental)
 
-    /// Pourquoi la 3D est indisponible (QEMU 3D absent), `nil` si possible.
+    /// Pourquoi la 3D est indisponible (pile 3D absente), `nil` si possible.
     var gpu3dUnavailableReason: String? { service.gpu3dUnavailableReason() }
 
     /// État Secure Boot par VM (rafraîchi à l'affichage de la fiche et après un changement).
@@ -532,8 +532,6 @@ final class NewVMDraft {
     var cpus = 4
     var memoryGiB = 6.0
     var diskGiB = 64
-    /// Moteur : automatique par défaut (natif, sauf option que seul QEMU gère).
-    var engine: EngineChoice = .auto
     /// Installation automatique de Windows (proposée seulement avec une ISO), cochée par défaut.
     var unattended = true
     /// Système invité : Windows (défaut) ou Linux (étape 16a).
@@ -579,7 +577,6 @@ final class NewVMDraft {
         cpus = min(4, Int(limits.cpus))
         memoryGiB = min(6, Double(max(1, limits.maxVmMemoryMib / 1024)))
         diskGiB = 64
-        engine = .auto
         unattended = true
         importing = false
         creating = false

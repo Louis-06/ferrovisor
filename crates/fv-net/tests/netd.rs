@@ -1,5 +1,5 @@
 //! Essais de bout en bout du démon, en processus, avec des « cartes » qui sont de simples
-//! sockets datagramme (comme QEMU et fv-vmm les voient).
+//! sockets datagramme (comme fv-vmm les voit).
 
 use std::net::Ipv4Addr;
 use std::os::unix::net::UnixDatagram;

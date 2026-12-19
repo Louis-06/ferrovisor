@@ -1,6 +1,6 @@
 [package]
 name = "fv-backend"
-description = "Trait Backend et implémentation QEMU (+ swtpm, QMP)"
+description = "Trait Backend, moteur natif et ancien moteur à retirer (+ swtpm, QMP)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

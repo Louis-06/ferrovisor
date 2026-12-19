@@ -144,7 +144,7 @@ public final class VmService: Sendable {
         }.value
     }
 
-    /// Pourquoi la 3D est indisponible sur ce Mac (`nil` : QEMU 3D présent).
+    /// Pourquoi la 3D est indisponible sur ce Mac (`nil` : pile 3D présente).
     public func gpu3dUnavailableReason() -> String? { manager.gpu3dUnavailableReason() }
 
     // MARK: Réseaux (étape 15a)
@@ -498,8 +498,10 @@ public final class VmService: Sendable {
         try await Task.detached { [manager] in try manager.removeImage(id: id) }.value
     }
 
-    public func planNewVMEngine(_ request: CreateVmRequest) -> EnginePlan {
-        manager.planNewVmEngine(req: request)
+    /// Ce que le moteur natif ne peut pas honorer pour cette demande sur ce Mac (vide : rien ne
+    /// s'oppose). La création refuse de toute façon avec ces raisons.
+    public func newVMBlockers(_ request: CreateVmRequest) -> [String] {
+        manager.newVmBlockers(req: request)
     }
 
     /// Ce que ferait la conversion de la VM vers l'autre moteur (rien n'est modifié).

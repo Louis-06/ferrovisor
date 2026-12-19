@@ -44,8 +44,7 @@ import Testing
         let r = try #require(
             LinuxCreation.request(
                 name: "Ubuntu", source: .cloudImage, distro: "ubuntu", filePath: "/c.img",
-                username: "louis", password: "mdp", cpus: 2, memoryMib: 4096, diskGib: 64,
-                engine: .auto))
+                username: "louis", password: "mdp", cpus: 2, memoryMib: 4096, diskGib: 64))
         #expect(r.isoPath == nil && !r.unattended)
         #expect(r.linux?.imagePath == "/c.img" && r.linux?.username == "louis")
         #expect(r.linux?.password == "mdp" && r.linux?.distro == "ubuntu")
@@ -55,34 +54,33 @@ import Testing
         let r = try #require(
             LinuxCreation.request(
                 name: "Kali", source: .iso, distro: "kali", filePath: "/k.iso", username: "x",
-                password: "y", cpus: 2, memoryMib: 4096, diskGib: 64, engine: .native))
+                password: "y", cpus: 2, memoryMib: 4096, diskGib: 64))
         #expect(r.isoPath == "/k.iso")
         #expect(r.linux?.imagePath == nil && r.linux?.username == nil && r.linux?.password == nil)
         // Jamais d'identifiants dans une requête invalide.
         #expect(
             LinuxCreation.request(
                 name: "K", source: .cloudImage, distro: "kali", filePath: nil, username: "louis",
-                password: "x", cpus: 1, memoryMib: 1024, diskGib: 8, engine: .auto) == nil)
+                password: "x", cpus: 1, memoryMib: 1024, diskGib: 8) == nil)
     }
 
     @Test func langueFuseauClavierDuMacParDefaut() throws {
         let cloud = try #require(
             LinuxCreation.request(
                 name: "U", source: .cloudImage, distro: "ubuntu", filePath: "/c.img",
-                username: "louis", password: "mdp", cpus: 2, memoryMib: 4096, diskGib: 64,
-                engine: .auto))
+                username: "louis", password: "mdp", cpus: 2, memoryMib: 4096, diskGib: 64))
         #expect(cloud.linux?.noRegional == false, "réglages du Mac repris par défaut")
         let off = try #require(
             LinuxCreation.request(
                 name: "U", source: .cloudImage, distro: "ubuntu", filePath: "/c.img",
                 username: "louis", password: "mdp", cpus: 2, memoryMib: 4096, diskGib: 64,
-                engine: .auto, macRegional: false))
+                macRegional: false))
         #expect(off.linux?.noRegional == true)
         // Une ISO n'a pas de cloud-init : rien à régler.
         let iso = try #require(
             LinuxCreation.request(
                 name: "K", source: .iso, distro: "kali", filePath: "/k.iso", username: "x",
-                password: "y", cpus: 2, memoryMib: 4096, diskGib: 64, engine: .native))
+                password: "y", cpus: 2, memoryMib: 4096, diskGib: 64))
         #expect(iso.linux?.noRegional == true)
     }
 }

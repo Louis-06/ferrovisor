@@ -1,4 +1,7 @@
-//! Aiguillage par VM entre le backend QEMU et le backend natif (`vm.backend` de la configuration).
+//! Aiguillage par VM entre le backend natif et l'ancien backend (`vm.backend` de la
+//! configuration). Depuis l'étape 17h, une VM historique n'est plus **démarrée** (refus avec la
+//! commande de conversion) ; le reste (état, arrêt d'une séance d'avant la mise à jour,
+//! instantanés internes pour la conversion) passe encore par l'ancien backend jusqu'en 17j.
 
 use std::path::{Path, PathBuf};
 
@@ -43,11 +46,22 @@ impl AutoBackend {
     }
 }
 
+/// Refuse de démarrer une VM historique : pas de repli silencieux, la conversion est la seule voie.
+fn refuse_legacy(bundle: &VmBundle) -> Result<(), BackendError> {
+    match bundle.load() {
+        Ok(c) if c.backend == BackendKind::Qemu => Err(BackendError::Unsupported(
+            fv_config::legacy_start_refusal(&c.name),
+        )),
+        _ => Ok(()),
+    }
+}
+
 impl Backend for AutoBackend {
     fn prepare(&self, bundle: &VmBundle) -> Result<(), BackendError> {
         self.pick(bundle).prepare(bundle)
     }
     fn start(&self, bundle: &VmBundle, opts: &StartOptions) -> Result<RunningVm, BackendError> {
+        refuse_legacy(bundle)?;
         self.pick(bundle).start(bundle, opts)
     }
     fn stop(&self, bundle: &VmBundle, graceful: bool) -> Result<(), BackendError> {
@@ -57,6 +71,7 @@ impl Backend for AutoBackend {
         self.pick(bundle).status(bundle)
     }
     fn dry_run(&self, bundle: &VmBundle, opts: &StartOptions) -> Result<Vec<String>, BackendError> {
+        refuse_legacy(bundle)?;
         self.pick(bundle).dry_run(bundle, opts)
     }
     fn send_keys(&self, bundle: &VmBundle, keys: &[String]) -> Result<(), BackendError> {
@@ -175,6 +190,16 @@ mod tests {
         let b = VmBundle::at(d.path().join("b.fvm"));
         b.create(&cfg).unwrap();
         auto.status(&b);
+        assert_eq!((q.load(Ordering::SeqCst), n.load(Ordering::SeqCst)), (1, 1));
+
+        // Démarrer ou simuler une VM historique : refusé avec la commande de conversion, sans
+        // rien lancer (ni l'ancien backend, ni le natif).
+        let e = auto.start(&a, &StartOptions::default()).unwrap_err();
+        assert!(
+            e.to_string().contains("convert-backend a --to native"),
+            "{e}"
+        );
+        assert!(auto.dry_run(&a, &StartOptions::default()).is_err());
         assert_eq!((q.load(Ordering::SeqCst), n.load(Ordering::SeqCst)), (1, 1));
 
         // Bundle sans configuration lisible : QEMU (jamais le moteur natif par erreur).

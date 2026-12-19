@@ -21,13 +21,13 @@ struct DetailView: View {
     private var backup: ConversionBackupInfo? { model.conversionBackups[vm.name] ?? nil }
     private var isStopped: Bool { vm.state == .stopped }
     private var isRunning: Bool { vm.state == .running }
-    private var hasAppDisplay: Bool { vm.displayFrontend == .app }
 
     var body: some View {
         @Bindable var model = model
         return ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 header
+                if !vm.engineNative { legacyBanner }
                 if let stop = UnexpectedStop.notice(for: vm) {
                     unexpectedStopBanner(stop)
                 }
@@ -70,6 +70,24 @@ struct DetailView: View {
         } message: {
             Text("La VM et son disque seront supprimés. Cette action est irréversible.")
         }
+    }
+
+    /// VM de l'ancien moteur : ne démarre plus, la conversion est la seule voie (jamais de repli).
+    private var legacyBanner: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("VM à migrer", systemImage: "arrow.triangle.2.circlepath")
+                .font(.headline).foregroundStyle(.orange)
+            Text(EngineSummary.legacyBanner).font(.callout)
+            Button {
+                Task { await model.startConvert(vm.name) }
+            } label: {
+                Label(EngineSummary.convertButtonTitle(), systemImage: "arrow.left.arrow.right")
+            }
+            .disabled(busyLabel != nil || !isStopped || backup != nil)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
     }
 
     /// Plantage du moteur : message, dernière ligne d'erreur et accès au journal.
@@ -125,7 +143,7 @@ struct DetailView: View {
             row("Disque", "\(vm.diskGib) Gio")
             row("Moteur", EngineSummary.engine(native: vm.engineNative))
             if let b = backup { row("Conversion", EngineSummary.backupLine(b)) }
-            row("Écran", EngineSummary.display(appWindow: hasAppDisplay, native: vm.engineNative))
+            row("Écran", "Fenêtre Ferrovisor")
             row(
                 "Clavier",
                 vm.keyboardMode == .translate
@@ -483,14 +501,12 @@ struct DetailView: View {
         }
     }
 
-    /// Section « Moteur » : conversion explicite QEMU ↔ natif, validation ou annulation.
+    /// Section « Moteur » : conversion explicite d'une VM « à migrer » vers le natif, validation ou annulation.
     private func engineSection(idle: Bool) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Moteur").font(.headline)
             Text(
-                "Une VM ne change jamais de moteur toute seule. La conversion vers le moteur natif réécrit le disque "
-                    + "(VM arrêtée) et garde l'ancien jusqu'à votre validation. QEMU sera retiré : il n'y a pas de "
-                    + "retour, seulement l'annulation d'une conversion récente."
+                EngineSummary.engineSectionText(native: vm.engineNative)
             )
             .font(.callout).foregroundStyle(.secondary)
             HStack(spacing: 12) {
@@ -675,15 +691,19 @@ struct DetailView: View {
                 ControlGroup {
                     Button {
                         Task {
-                            if await model.start(vm.name), hasAppDisplay {
+                            if await model.start(vm.name) {
                                 openWindow(id: "display", value: vm.name)
                             }
                         }
                     } label: {
                         Label("Démarrer", systemImage: "play.fill")
                     }
-                    .help("Démarrer la VM")
-                    .disabled(!idle || !isStopped)
+                    .help(
+                        vm.engineNative
+                            ? "Démarrer la VM"
+                            : "VM à migrer : convertissez-la d'abord au moteur natif (section Moteur)"
+                    )
+                    .disabled(!idle || !isStopped || !vm.engineNative)
 
                     Button {
                         Task { await model.stop(vm.name, force: false) }
@@ -709,7 +729,7 @@ struct DetailView: View {
                     Label("Afficher l'écran", systemImage: "display")
                 }
                 .help("Ouvrir la fenêtre de l'écran de la VM")
-                .disabled(!isRunning || !hasAppDisplay)
+                .disabled(!isRunning)
             }
 
             HStack(spacing: 12) {
