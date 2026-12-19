@@ -303,7 +303,8 @@ pub fn host_resolver() -> Ipv4Addr {
 pub struct GuestFwd {
     pub ip: Ipv4Addr,
     pub port: u16,
-    /// Ligne de commande interprétée par `/bin/sh -c` (avec `exec`).
+    /// Ligne de commande découpée en arguments par [`split_command`] (guillemets simples ou
+    /// doubles et antislash, comme `g_shell_parse_argv`) puis lancée directement : aucun shell.
     pub command: String,
     /// Carte (adresse MAC) à laquelle la redirection appartient : sur un réseau partagé par
     /// plusieurs VM, chacune a son propre `smbd`. `None` : tous les invités (mode historique).
@@ -328,6 +329,7 @@ impl GuestFwd {
         if command.trim().is_empty() {
             return Err("--guestfwd : commande vide".into());
         }
+        split_command(command).map_err(|e| format!("--guestfwd : {e}"))?;
         Ok(Self {
             ip,
             port,
@@ -335,6 +337,73 @@ impl GuestFwd {
             owner: None,
         })
     }
+}
+
+/// Découpe une ligne de commande en arguments sans rien interpréter d'autre : espaces, guillemets
+/// simples (littéraux), guillemets doubles (antislash devant `"`, `\\`, `$` et `` ` ``) et antislash
+/// hors guillemets. Pas d'expansion, de redirection ni de substitution : la commande est lancée
+/// directement, jamais par un shell.
+pub fn split_command(line: &str) -> Result<Vec<String>, String> {
+    let mut args = Vec::new();
+    let mut cur = String::new();
+    let mut started = false;
+    let mut it = line.chars();
+    while let Some(c) = it.next() {
+        match c {
+            c if c.is_whitespace() => {
+                if started {
+                    args.push(std::mem::take(&mut cur));
+                    started = false;
+                }
+            }
+            '\'' => {
+                started = true;
+                loop {
+                    match it.next() {
+                        Some('\'') => break,
+                        Some(c) => cur.push(c),
+                        None => return Err("guillemet simple non fermé".into()),
+                    }
+                }
+            }
+            '"' => {
+                started = true;
+                loop {
+                    match it.next() {
+                        Some('"') => break,
+                        Some('\\') => match it.next() {
+                            Some(e @ ('"' | '\\' | '$' | '`')) => cur.push(e),
+                            Some(e) => {
+                                cur.push('\\');
+                                cur.push(e);
+                            }
+                            None => return Err("guillemet double non fermé".into()),
+                        },
+                        Some(c) => cur.push(c),
+                        None => return Err("guillemet double non fermé".into()),
+                    }
+                }
+            }
+            '\\' => {
+                started = true;
+                match it.next() {
+                    Some(e) => cur.push(e),
+                    None => return Err("antislash final".into()),
+                }
+            }
+            c => {
+                started = true;
+                cur.push(c);
+            }
+        }
+    }
+    if started {
+        args.push(cur);
+    }
+    if args.is_empty() {
+        return Err("commande vide".into());
+    }
+    Ok(args)
 }
 
 /// Lance `command` avec une extrémité d'une paire de sockets pour entrée et sortie ; renvoie
@@ -353,9 +422,11 @@ fn spawn_command_stream(command: &str) -> std::io::Result<TcpStream> {
     let _ = ours.set_nodelay(true);
     let _ = theirs.set_nodelay(true);
     let out = theirs.try_clone()?;
-    let mut child = Command::new("/bin/sh")
-        .arg("-c")
-        .arg(format!("exec {command}"))
+    // Lancement direct (`execve` de l'exécutable) : le processus de `smbd` est l'enfant du VMM,
+    // sans `/bin/sh` intermédiaire à surveiller ni à interrompre.
+    let argv = split_command(command).map_err(|e| std::io::Error::other(e.to_string()))?;
+    let mut child = Command::new(&argv[0])
+        .args(&argv[1..])
         .stdin(Stdio::from(std::os::fd::OwnedFd::from(theirs)))
         .stdout(Stdio::from(std::os::fd::OwnedFd::from(out)))
         .stderr(Stdio::null())
@@ -1755,6 +1826,66 @@ mod tests {
         assert!(GuestFwd::parse("10.0.2.4=cat").is_err());
         assert!(GuestFwd::parse("x:445=cat").is_err());
         assert!(GuestFwd::parse("10.0.2.4:445= ").is_err());
+    }
+
+    #[test]
+    fn decoupe_de_la_ligne_de_commande() {
+        let v = |l: &str| split_command(l).unwrap();
+        assert_eq!(
+            v("/usr/bin/smbd -l /a -s c"),
+            ["/usr/bin/smbd", "-l", "/a", "-s", "c"]
+        );
+        // Forme produite par `shell_quote` du partage : chemins avec espaces et apostrophes.
+        assert_eq!(
+            v(r"'/opt/s mbd' -l '/Users/x/Application Support/l'\''a/logs' -s '/c'"),
+            [
+                "/opt/s mbd",
+                "-l",
+                "/Users/x/Application Support/l'a/logs",
+                "-s",
+                "/c"
+            ]
+        );
+        assert_eq!(v(r#""a b" c\ d '' e"#), ["a b", "c d", "", "e"]);
+        assert_eq!(v(r#""a\"b\\c\$d\e""#), [r#"a"b\c$d\e"#]);
+        // Rien n'est interprété : ni `;`, ni `$VAR`, ni redirection (simples caractères).
+        assert_eq!(v("a;b $HOME >x"), ["a;b", "$HOME", ">x"]);
+        assert!(split_command("").is_err());
+        assert!(split_command("   ").is_err());
+        assert!(split_command("a 'b").is_err());
+        assert!(split_command("a \"b").is_err());
+        assert!(split_command("a\\").is_err());
+        assert!(GuestFwd::parse("10.0.2.4:445=cmd 'x").is_err());
+    }
+
+    /// La commande est lancée sans shell : un `;` ou un `$` ne sont que des caractères d'argument,
+    /// et l'enfant direct du processus est l'exécutable lui-même (pas de `/bin/sh` intermédiaire).
+    #[test]
+    fn guestfwd_sans_shell() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("injecte");
+        // `echo` n'est pas un shell : le `;` et la redirection restent des arguments littéraux.
+        let line = format!("/bin/echo salut ; touch {} > /dev/null", marker.display());
+        let argv = split_command(&line).unwrap();
+        assert_eq!(argv[0], "/bin/echo");
+        assert!(argv.contains(&";".to_string()));
+        let mut s = spawn_command_stream(&line).unwrap();
+        let mut got = Vec::new();
+        let t = Instant::now();
+        let mut buf = [0u8; 256];
+        while t.elapsed() < Duration::from_secs(5) {
+            match std::io::Read::read(&mut s, &mut buf) {
+                Ok(0) => break,
+                Ok(n) => got.extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+                Err(_) => break,
+            }
+        }
+        let text = String::from_utf8_lossy(&got).into_owned();
+        assert!(text.starts_with("salut ; touch"), "{text:?}");
+        assert!(!marker.exists(), "aucun shell n'a interprété la ligne");
     }
 
     /// Chaque carte a son propre `guestfwd` vers la même adresse 10.0.2.4:445.

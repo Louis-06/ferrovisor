@@ -5,10 +5,10 @@
 //! (à froid ou à chaud) comme lecteur USB amovible.
 
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
+use fv_image::isoread::IsoReader;
 use sha2::{Digest, Sha256};
 use tracing::{info, warn};
 
@@ -24,7 +24,7 @@ pub const VIRTIO_WIN_SHA256: &str =
 /// Taille attendue de l'ISO virtio-win, en octets.
 pub const VIRTIO_WIN_SIZE: u64 = 877_373_440;
 /// Version du générateur du média : à incrémenter quand le contenu produit change.
-pub const GENERATOR_VERSION: &str = "7";
+pub const GENERATOR_VERSION: &str = "8";
 /// Nom de l'agent invité (compilé par `scripts/build-guest.sh`).
 pub const AGENT_EXE_NAME: &str = "fv-agent.exe";
 
@@ -32,15 +32,12 @@ pub const AGENT_EXE_NAME: &str = "fv-agent.exe";
 pub const VGPU_SERVICE_EXE: &str = "vgpusrv.exe";
 pub const VGPU_APP_EXE: &str = "viogpuap.exe";
 
-const HDIUTIL: &str = "/usr/bin/hdiutil";
-const PLUTIL: &str = "/usr/bin/plutil";
-
 /// Source d'une ISO à récupérer (paramétrable pour les tests).
 #[derive(Debug, Clone)]
 pub struct IsoSource<'a> {
     pub url: &'a str,
     pub sha256: &'a str,
-    pub size: Option<u64>,
+    pub size: u64,
 }
 
 impl IsoSource<'static> {
@@ -48,7 +45,7 @@ impl IsoSource<'static> {
     pub const VIRTIO_WIN: IsoSource<'static> = IsoSource {
         url: VIRTIO_WIN_URL,
         sha256: VIRTIO_WIN_SHA256,
-        size: Some(VIRTIO_WIN_SIZE),
+        size: VIRTIO_WIN_SIZE,
     };
 }
 
@@ -98,6 +95,8 @@ pub fn find_agent_exe_in(env: Option<&std::ffi::OsStr>, exe_dir: Option<&Path>) 
 pub const LINUX_AGENT_NAME: &str = "fv-agent-linux";
 /// Nom de l'agent sur le média et dans l'invité (`/usr/local/sbin/fv-agent`).
 pub const LINUX_AGENT_MEDIA_NAME: &str = fv_agent_core::linux::BIN_NAME;
+/// Étiquette de volume du média des outils Windows (`FV_TOOLS`).
+pub const TOOLS_LABEL: &str = "FV_TOOLS";
 /// Étiquette de volume du média des outils Linux (`/dev/disk/by-label/FVTOOLS-LINUX`).
 pub const LINUX_TOOLS_LABEL: &str = "FVTOOLS-LINUX";
 /// Version du générateur du média Linux : à incrémenter quand son contenu change.
@@ -319,7 +318,9 @@ pub fn verify_sha256(path: &Path, expected: &str) -> Result<(), BackendError> {
 /// Garantit la présence de l'ISO virtio-win dans `cache_dir` et renvoie son chemin.
 ///
 /// * `from` fourni : copie (lien dur si même volume) après vérification de l'empreinte ;
-/// * sinon : téléchargement par `curl` vers un `.part`, vérification, puis renommage.
+/// * sinon : téléchargement HTTPS par `fv-catalog` (`ureq` + `rustls`, aucun `curl`) vers un
+///   `.part`, avec reprise après coupure, vérification de la taille et de la SHA-256, puis
+///   renommage. Un fichier dont l'empreinte diffère n'est jamais conservé.
 ///
 /// Un fichier déjà en cache n'est pas re-vérifié (il n'est écrit qu'après vérification) : sa
 /// taille doit seulement correspondre.
@@ -329,30 +330,40 @@ pub fn fetch_virtio_win(cache_dir: &Path, from: Option<&Path>) -> Result<PathBuf
         &virtio_win_iso(cache_dir),
         from,
         &IsoSource::VIRTIO_WIN,
-        "curl",
     )
 }
 
-/// Cœur de [`fetch_virtio_win`], paramétrable (source, destination, programme `curl`).
+/// Cœur de [`fetch_virtio_win`], paramétrable (source, destination).
 pub fn fetch_iso(
     cache_dir: &Path,
     dest: &Path,
     from: Option<&Path>,
     source: &IsoSource<'_>,
-    curl: &str,
+) -> Result<PathBuf, BackendError> {
+    fetch_iso_with(cache_dir, dest, from, source, None)
+}
+
+/// [`fetch_iso`] avec une base d'URL de test (`http://127.0.0.1:port/`, serveur local seulement)
+/// qui remplace l'URL de la source par `<base><nom du fichier>`.
+pub fn fetch_iso_with(
+    cache_dir: &Path,
+    dest: &Path,
+    from: Option<&Path>,
+    source: &IsoSource<'_>,
+    test_base: Option<&str>,
 ) -> Result<PathBuf, BackendError> {
     if let (Ok(m), None) = (fs::metadata(dest), from) {
-        if m.is_file() && source.size.map_or(true, |s| s == m.len()) {
+        if m.is_file() && m.len() == source.size {
             return Ok(dest.to_path_buf());
         }
     }
     fs::create_dir_all(cache_dir)
         .map_err(|e| BackendError::io(format!("création de {}", cache_dir.display()), e))?;
     let part = dest.with_extension("iso.part");
-    let _ = fs::remove_file(&part);
 
     match from {
         Some(src) => {
+            let _ = fs::remove_file(&part);
             verify_sha256(src, source.sha256)?;
             // Écriture atomique : lien dur si possible (même volume), sinon copie vers .part.
             let _ = fs::remove_file(dest);
@@ -368,94 +379,156 @@ pub fn fetch_iso(
         }
         None => {
             info!(url = source.url, "téléchargement de l'ISO virtio-win");
-            let out = Command::new(curl)
-                .args(["-fL", "--retry", "3", "-sS", "-o"])
-                .arg(&part)
-                .arg(source.url)
-                .output()
-                .map_err(|e| BackendError::io("lancement de curl", e))?;
-            // Le curl de macOS 27.3 (8.14.1) sort avec 0 sur une erreur `file://` quand `--retry`
-            // est donné : un fichier absent est donc aussi un échec.
-            if !out.status.success() || !part.is_file() {
-                let _ = fs::remove_file(&part);
-                return Err(BackendError::CommandFailed {
-                    program: "curl".into(),
-                    status: out.status.to_string(),
-                    stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
-                });
-            }
-            if let Err(e) = verify_sha256(&part, source.sha256) {
-                // Ne jamais conserver un téléchargement dont l'empreinte diffère.
-                let _ = fs::remove_file(&part);
-                return Err(e);
-            }
-            fs::rename(&part, dest)
-                .map_err(|e| BackendError::io(format!("création de {}", dest.display()), e))?;
+            // Un fichier de mauvaise taille est inutilisable : il ne doit pas être pris pour une
+            // copie valide par le moteur de téléchargement.
+            let _ = fs::remove_file(dest);
+            let file_name = dest
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|_| dest.parent() == Some(cache_dir))
+                .ok_or_else(|| {
+                    BackendError::ToolsMedia(format!(
+                        "{} n'est pas dans le cache {}",
+                        dest.display(),
+                        cache_dir.display()
+                    ))
+                })?;
+            let target = fv_catalog::Target {
+                file_name,
+                size: source.size,
+                checksum: fv_catalog::Checksum::Sha256(source.sha256),
+                hint: "",
+            };
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            let last = std::cell::Cell::new(0u64);
+            let progress = |p: &fv_catalog::Progress| {
+                if p.phase == fv_catalog::Phase::Downloading && p.total > 0 {
+                    let pct = p.done * 10 / p.total;
+                    if pct > last.get() {
+                        last.set(pct);
+                        info!(pct = pct * 10, "téléchargement de l'ISO virtio-win");
+                    }
+                }
+            };
+            let opts = fv_catalog::FetchOptions {
+                progress: &progress,
+                cancel: &cancel,
+                test_base: test_base.map(str::to_string),
+            };
+            let cache = fv_catalog::Cache::new(cache_dir);
+            fv_catalog::fetch_file(&target, &cache, &opts, &[source.url.to_string()])
+                .map_err(|e| catalog_error(e, dest))?;
         }
     }
     Ok(dest.to_path_buf())
 }
 
-/// Dossiers de pilotes `<pilote>/w11/ARM64` présents sous `root` : (nom du pilote, chemin).
-pub fn select_driver_dirs(root: &Path) -> Result<Vec<(String, PathBuf)>, BackendError> {
-    let rd = fs::read_dir(root)
-        .map_err(|e| BackendError::io(format!("lecture de {}", root.display()), e))?;
+/// Traduit une erreur de téléchargement : une empreinte fausse garde son type dédié.
+fn catalog_error(e: fv_catalog::CatalogError, dest: &Path) -> BackendError {
+    match e {
+        fv_catalog::CatalogError::Checksum {
+            expected, actual, ..
+        } => BackendError::ChecksumMismatch {
+            path: dest.to_path_buf(),
+            expected: expected.to_lowercase(),
+            actual,
+        },
+        other => BackendError::ToolsMedia(other.to_string()),
+    }
+}
+
+/// Octets lus au plus pour un fichier de pilote (le plus gros d'ARM64 pèse quelques Mio).
+const MAX_DRIVER_FILE: u64 = 128 << 20;
+/// Octets lus au plus pour tout le média (virtio-win ARM64 : une dizaine de Mio).
+const MAX_MEDIA_BYTES: u64 = 512 << 20;
+
+/// Fichiers du média : chemin dans l'ISO (`drivers/NetKVM/netkvm.sys`) et contenu.
+pub type MediaFiles = Vec<(String, Vec<u8>)>;
+
+fn media_err(e: fv_image::ImageError) -> BackendError {
+    BackendError::ToolsMedia(format!("ISO virtio-win : {e}"))
+}
+
+/// Entrées d'un dossier de l'ISO virtio-win telles que les voit Windows : l'arbre Joliet s'il
+/// existe (casse et noms longs d'origine), sinon l'arbre de base (Rock Ridge).
+fn list_iso<R: Read + Seek>(
+    iso: &mut IsoReader<R>,
+    path: &str,
+) -> Result<Vec<fv_image::isoread::Entry>, BackendError> {
+    let mut v = if iso.has_joliet() {
+        iso.list_dir_joliet(path)
+    } else {
+        iso.list_dir(path)
+    }
+    .map_err(media_err)?;
+    v.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(v)
+}
+
+/// Dossiers de pilotes `<pilote>/w11/ARM64` présents à la racine de l'ISO : noms des pilotes,
+/// triés.
+pub fn select_driver_dirs<R: Read + Seek>(
+    iso: &mut IsoReader<R>,
+) -> Result<Vec<String>, BackendError> {
     let mut out = Vec::new();
-    for entry in rd.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let arm = entry.path().join("w11").join("ARM64");
-        if !name.starts_with('.') && arm.is_dir() {
-            out.push((name, arm));
+    for e in list_iso(iso, "/")? {
+        if e.is_dir
+            && !e.name.starts_with('.')
+            && iso
+                .lookup(&format!("/{}/w11/ARM64", e.name))
+                .map_err(media_err)?
+                .is_some_and(|d| d.is_dir)
+        {
+            out.push(e.name);
         }
     }
     out.sort();
     Ok(out)
 }
 
-/// Fichiers de licence ou de notice à la racine de l'ISO virtio-win.
-pub fn select_license_files(root: &Path) -> Result<Vec<PathBuf>, BackendError> {
-    let rd = fs::read_dir(root)
-        .map_err(|e| BackendError::io(format!("lecture de {}", root.display()), e))?;
-    let mut out: Vec<PathBuf> = rd
-        .flatten()
-        .filter(|e| e.path().is_file())
-        .filter(|e| {
-            let n = e.file_name().to_string_lossy().to_lowercase();
+/// Fichiers de licence ou de notice à la racine de l'ISO virtio-win (noms, triés).
+pub fn select_license_files<R: Read + Seek>(
+    iso: &mut IsoReader<R>,
+) -> Result<Vec<String>, BackendError> {
+    let mut out: Vec<String> = list_iso(iso, "/")?
+        .into_iter()
+        .filter(|e| !e.is_dir)
+        .map(|e| e.name)
+        .filter(|n| {
+            let n = n.to_lowercase();
             n.contains("license") || n.contains("licence") || n.contains("notice")
         })
-        .map(|e| e.path())
         .collect();
     out.sort();
     Ok(out)
 }
 
-/// Copie récursive d'un dossier de pilote, sans les `.pdb` (symboles de débogage).
-fn copy_driver_tree(src: &Path, dst: &Path) -> Result<(), BackendError> {
-    fs::create_dir_all(dst)
-        .map_err(|e| BackendError::io(format!("création de {}", dst.display()), e))?;
-    let rd = fs::read_dir(src)
-        .map_err(|e| BackendError::io(format!("lecture de {}", src.display()), e))?;
-    for entry in rd.flatten() {
-        let path = entry.path();
-        let target = dst.join(entry.file_name());
-        if path.is_dir() {
-            copy_driver_tree(&path, &target)?;
-        } else if !path
+/// Lit récursivement un dossier de pilote, sans les `.pdb` (symboles de débogage). `budget` :
+/// octets encore autorisés (garde-fou mémoire).
+fn read_driver_tree<R: Read + Seek>(
+    iso: &mut IsoReader<R>,
+    src: &str,
+    dst: &str,
+    budget: &mut u64,
+    out: &mut MediaFiles,
+) -> Result<(), BackendError> {
+    for e in list_iso(iso, src)? {
+        let from = format!("{}/{}", src.trim_end_matches('/'), e.name);
+        let to = format!("{dst}/{}", e.name);
+        if e.is_dir {
+            read_driver_tree(iso, &from, &to, budget, out)?;
+        } else if !Path::new(&e.name)
             .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("pdb"))
+            .is_some_and(|x| x.eq_ignore_ascii_case("pdb"))
         {
-            fs::copy(&path, &target)
-                .map_err(|e| BackendError::io(format!("copie de {}", path.display()), e))?;
-            // Les fichiers viennent d'un média en lecture seule : les rendre supprimables.
-            let _ = set_writable(&target);
+            *budget = budget.checked_sub(e.size as u64).ok_or_else(|| {
+                BackendError::ToolsMedia("pilotes virtio-win anormalement volumineux".into())
+            })?;
+            let data = iso.read_file(&from, MAX_DRIVER_FILE).map_err(media_err)?;
+            out.push((to, data));
         }
     }
     Ok(())
-}
-
-fn set_writable(p: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(p, fs::Permissions::from_mode(0o644))
 }
 
 /// Convertit en CRLF (texte ASCII).
@@ -641,177 +714,85 @@ trouvent a la racine de ce media. Ferrovisor n'a modifie aucun pilote.
     ))
 }
 
-/// Garde RAII : détache l'image montée (et supprime le point de montage temporaire).
-struct MountGuard {
-    mount_point: PathBuf,
-}
-
-impl MountGuard {
-    /// Monte l'ISO en lecture seule dans un sous-dossier de `parent`.
-    fn attach(iso: &Path, parent: &Path) -> Result<Self, BackendError> {
-        let out = Command::new(HDIUTIL)
-            .args(["attach", "-readonly", "-nobrowse", "-mountrandom"])
-            .arg(parent)
-            .arg("-plist")
-            .arg(iso)
-            .output()
-            .map_err(|e| BackendError::io("lancement de hdiutil", e))?;
-        if !out.status.success() {
-            return Err(BackendError::CommandFailed {
-                program: "hdiutil attach".into(),
-                status: out.status.to_string(),
-                stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
-            });
-        }
-        // La sortie -plist est convertie en JSON par plutil (pas de parseur plist en dépendance).
-        let mount_point = plist_mount_point(&out.stdout)?;
-        Ok(Self { mount_point })
-    }
-}
-
-impl Drop for MountGuard {
-    fn drop(&mut self) {
-        for force in [false, true] {
-            let mut cmd = Command::new(HDIUTIL);
-            cmd.arg("detach");
-            if force {
-                cmd.arg("-force");
-            }
-            cmd.arg(&self.mount_point);
-            if cmd.output().is_ok_and(|o| o.status.success()) {
-                return;
-            }
-        }
-        warn!(mount = %self.mount_point.display(), "détachement de l'image impossible");
-    }
-}
-
-/// Extrait le premier `mount-point` d'une sortie `hdiutil attach -plist`.
-fn plist_mount_point(plist: &[u8]) -> Result<PathBuf, BackendError> {
-    use std::io::Write;
-    use std::process::Stdio;
-    let mut child = Command::new(PLUTIL)
-        .args(["-convert", "json", "-o", "-", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| BackendError::io("lancement de plutil", e))?;
-    let mut stdin = child.stdin.take().expect("stdin demandé");
-    let data = plist.to_vec();
-    let writer = std::thread::spawn(move || stdin.write_all(&data));
-    let out = child
-        .wait_with_output()
-        .map_err(|e| BackendError::io("plutil", e))?;
-    let _ = writer.join();
-    if !out.status.success() {
-        return Err(BackendError::ToolsMedia(format!(
-            "sortie hdiutil illisible : {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        )));
-    }
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout)
-        .map_err(|e| BackendError::ToolsMedia(format!("JSON plutil invalide : {e}")))?;
-    v["system-entities"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find_map(|e| e["mount-point"].as_str())
-        .map(PathBuf::from)
-        .ok_or_else(|| BackendError::ToolsMedia("point de montage absent de hdiutil".into()))
-}
-
-/// Dossier temporaire supprimé à la fin (même en cas d'erreur).
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(parent: &Path, prefix: &str) -> Result<Self, BackendError> {
-        let p = parent.join(format!("{prefix}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&p);
-        fs::create_dir_all(&p)
-            .map_err(|e| BackendError::io(format!("création de {}", p.display()), e))?;
-        Ok(Self(p))
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-/// Prépare le contenu du média dans `staging` à partir de la racine montée d'virtio-win.
-pub fn stage_tools_tree(
-    virtio_root: &Path,
-    staging: &Path,
+/// Prépare le contenu du média : fichiers (chemin, contenu) lus directement dans l'ISO virtio-win
+/// par [`IsoReader`] (aucun montage), plus les scripts et l'agent. Renvoie aussi les noms des
+/// pilotes retenus.
+pub fn stage_tools_files<R: Read + Seek>(
+    virtio: &mut IsoReader<R>,
     agent_exe: Option<&Path>,
-) -> Result<Vec<String>, BackendError> {
-    let drivers = select_driver_dirs(virtio_root)?;
+) -> Result<(Vec<String>, MediaFiles), BackendError> {
+    let drivers = select_driver_dirs(virtio)?;
     if drivers.is_empty() {
         return Err(BackendError::ToolsMedia(
             "aucun pilote w11/ARM64 dans l'ISO virtio-win".into(),
         ));
     }
-    let mut names = Vec::new();
-    for (name, dir) in &drivers {
-        copy_driver_tree(dir, &staging.join("drivers").join(name))?;
-        names.push(name.clone());
+    let mut files: MediaFiles = Vec::new();
+    let mut budget = MAX_MEDIA_BYTES;
+    for name in &drivers {
+        read_driver_tree(
+            virtio,
+            &format!("/{name}/w11/ARM64"),
+            &format!("drivers/{name}"),
+            &mut budget,
+            &mut files,
+        )?;
     }
-    for lic in select_license_files(virtio_root)? {
-        let target = staging.join(lic.file_name().expect("fichier"));
-        fs::copy(&lic, &target)
-            .map_err(|e| BackendError::io(format!("copie de {}", lic.display()), e))?;
-        let _ = set_writable(&target);
+    for lic in select_license_files(virtio)? {
+        let data = virtio
+            .read_file(&format!("/{lic}"), MAX_DRIVER_FILE)
+            .map_err(media_err)?;
+        files.push((lic, data));
     }
-    let write = |name: &str, content: String| {
-        let p = staging.join(name);
-        fs::write(&p, content)
-            .map_err(|e| BackendError::io(format!("écriture de {}", p.display()), e))
-    };
-    write("Installer.cmd", installer_cmd())?;
-    write("Desinstaller-agent.cmd", uninstaller_cmd())?;
+    files.push(("Installer.cmd".into(), installer_cmd().into_bytes()));
+    files.push((
+        "Desinstaller-agent.cmd".into(),
+        uninstaller_cmd().into_bytes(),
+    ));
     if let Some(exe) = agent_exe {
-        let dir = staging.join("agent");
-        fs::create_dir_all(&dir)
-            .map_err(|e| BackendError::io(format!("création de {}", dir.display()), e))?;
-        let target = dir.join(AGENT_EXE_NAME);
-        fs::copy(exe, &target)
-            .map_err(|e| BackendError::io(format!("copie de {}", exe.display()), e))?;
-        let _ = set_writable(&target);
+        let data = fs::read(exe)
+            .map_err(|e| BackendError::io(format!("lecture de {}", exe.display()), e))?;
+        files.push((format!("agent/{AGENT_EXE_NAME}"), data));
     }
-    // Service de resolution : fichiers de viogpudo/w11/ARM64 (déjà copiés sous drivers/, dupliqués
-    // ici pour que Installer.cmd les trouve sans fouiller l'arborescence des pilotes).
-    let viogpu = drivers
-        .iter()
-        .find(|(n, _)| n == "viogpudo")
-        .map(|(_, d)| d.as_path());
+    // Service de résolution : fichiers de viogpudo/w11/ARM64 (déjà sous drivers/, dupliqués dans
+    // viogpu/ pour que Installer.cmd les trouve sans fouiller l'arborescence des pilotes).
     let mut has_viogpu = false;
-    if let Some(src) = viogpu {
-        if src.join(VGPU_SERVICE_EXE).is_file() && src.join(VGPU_APP_EXE).is_file() {
-            let dir = staging.join("viogpu");
-            fs::create_dir_all(&dir)
-                .map_err(|e| BackendError::io(format!("création de {}", dir.display()), e))?;
-            for name in [VGPU_SERVICE_EXE, VGPU_APP_EXE] {
-                let target = dir.join(name);
-                fs::copy(src.join(name), &target)
-                    .map_err(|e| BackendError::io(format!("copie de {name}"), e))?;
-                let _ = set_writable(&target);
-            }
+    if drivers.iter().any(|n| n == "viogpudo") {
+        let find = |name: &str| {
+            files.iter().find_map(|(p, d)| {
+                let leaf = p.strip_prefix("drivers/viogpudo/")?;
+                leaf.eq_ignore_ascii_case(name).then(|| d.clone())
+            })
+        };
+        if let (Some(srv), Some(app)) = (find(VGPU_SERVICE_EXE), find(VGPU_APP_EXE)) {
+            files.push((format!("viogpu/{VGPU_SERVICE_EXE}"), srv));
+            files.push((format!("viogpu/{VGPU_APP_EXE}"), app));
             has_viogpu = true;
         } else {
             warn!("viogpudo sans vgpusrv.exe / viogpuap.exe : pas de service de résolution");
         }
     }
-    write("LISEZMOI.txt", readme_txt())?;
-    write(
-        "version.txt",
+    files.push(("LISEZMOI.txt".into(), readme_txt().into_bytes()));
+    files.push((
+        "version.txt".into(),
         crlf(&format!(
             "generator={GENERATOR_VERSION}\nvirtio-win={VIRTIO_WIN_VERSION}\nagent={}\nviogpu={}\n",
             if agent_exe.is_some() { "oui" } else { "non" },
             if has_viogpu { "oui" } else { "non" }
-        )),
-    )?;
-    Ok(names)
+        ))
+        .into_bytes(),
+    ));
+    Ok((drivers, files))
+}
+
+/// Écrit l'ISO du média (ISO 9660 + Joliet, étiquette `FV_TOOLS`) en Rust (`fv-image`).
+pub fn build_tools_iso_bytes(files: &MediaFiles) -> Result<Vec<u8>, BackendError> {
+    let entries: Vec<fv_image::iso9660::IsoFile<'_>> = files
+        .iter()
+        .map(|(name, data)| fv_image::iso9660::IsoFile { name, data })
+        .collect();
+    fv_image::iso9660::build(TOOLS_LABEL, &entries)
+        .map_err(|e| BackendError::ToolsMedia(e.to_string()))
 }
 
 /// Construit (si besoin) `<tools_dir>/ferrovisor-tools-<version>.iso` à partir de l'ISO virtio-win.
@@ -841,38 +822,14 @@ pub fn build_tools_iso_with(
     }
     fs::create_dir_all(tools_dir)
         .map_err(|e| BackendError::io(format!("création de {}", tools_dir.display()), e))?;
-    let staging = TempDir::new(tools_dir, ".staging")?;
-    let mnt_parent = TempDir::new(tools_dir, ".mnt")?;
-    {
-        let mount = MountGuard::attach(virtio_iso, &mnt_parent.0)?;
-        let names = stage_tools_tree(&mount.mount_point, &staging.0, agent)?;
-        info!(drivers = ?names, "pilotes copiés");
-    } // image détachée ici
+    let mut reader = IsoReader::open(virtio_iso).map_err(media_err)?;
+    let (names, files) = stage_tools_files(&mut reader, agent)?;
+    info!(drivers = ?names, "pilotes lus dans l'ISO virtio-win");
+    let bytes = build_tools_iso_bytes(&files)?;
 
     let building = tools_dir.join(".building.iso");
-    let _ = fs::remove_file(&building);
-    let out = Command::new(HDIUTIL)
-        .args([
-            "makehybrid",
-            "-iso",
-            "-joliet",
-            "-default-volume-name",
-            "FV_TOOLS",
-            "-o",
-        ])
-        .arg(&building)
-        .arg(&staging.0)
-        .output()
-        .map_err(|e| BackendError::io("lancement de hdiutil", e))?;
-    if !out.status.success() {
-        let _ = fs::remove_file(&building);
-        return Err(BackendError::CommandFailed {
-            program: "hdiutil makehybrid".into(),
-            status: out.status.to_string(),
-            stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
-        });
-    }
-    let _ = fs::remove_file(&iso);
+    fs::write(&building, bytes)
+        .map_err(|e| BackendError::io(format!("écriture de {}", building.display()), e))?;
     fs::rename(&building, &iso)
         .map_err(|e| BackendError::io(format!("création de {}", iso.display()), e))?;
     fs::write(&marker, expected)
@@ -1115,63 +1072,19 @@ mod tests {
     }
 
     #[test]
-    fn staging_avec_agent_et_marqueur() {
+    fn le_marqueur_change_avec_l_agent() {
         let d = tempfile::tempdir().unwrap();
-        let virtio = d.path().join("virtio");
-        fs::create_dir_all(virtio.join("NetKVM/w11/ARM64")).unwrap();
-        fs::write(virtio.join("NetKVM/w11/ARM64/netkvm.inf"), "x").unwrap();
         let exe = d.path().join("fv-agent.exe");
         fs::write(&exe, b"MZ-agent").unwrap();
-        let staging = d.path().join("stage");
-        fs::create_dir_all(&staging).unwrap();
-        stage_tools_tree(&virtio, &staging, Some(&exe)).unwrap();
-        assert_eq!(
-            fs::read(staging.join("agent/fv-agent.exe")).unwrap(),
-            b"MZ-agent"
-        );
-        assert!(staging.join("Desinstaller-agent.cmd").is_file());
-        let v = fs::read_to_string(staging.join("version.txt")).unwrap();
-        assert!(v.contains("generator=7") && v.contains("agent=oui") && v.contains("viogpu=non"));
-        // Sans agent : pas de dossier agent.
-        let staging2 = d.path().join("stage2");
-        fs::create_dir_all(&staging2).unwrap();
-        stage_tools_tree(&virtio, &staging2, None).unwrap();
-        assert!(!staging2.join("agent").exists());
-        assert!(
-            !staging2.join("viogpu").exists(),
-            "pas de viogpudo : pas de service"
-        );
-        // Avec viogpudo complet : les deux exécutables sont dupliqués dans viogpu/.
-        let g = virtio.join("viogpudo/w11/ARM64");
-        fs::create_dir_all(&g).unwrap();
-        for f in ["viogpudo.inf", "vgpusrv.exe", "viogpuap.exe", "vgpusrv.pdb"] {
-            fs::write(g.join(f), f).unwrap();
-        }
-        let staging3 = d.path().join("stage3");
-        fs::create_dir_all(&staging3).unwrap();
-        stage_tools_tree(&virtio, &staging3, None).unwrap();
-        assert_eq!(
-            fs::read(staging3.join("viogpu/vgpusrv.exe")).unwrap(),
-            b"vgpusrv.exe"
-        );
-        assert_eq!(
-            fs::read(staging3.join("viogpu/viogpuap.exe")).unwrap(),
-            b"viogpuap.exe"
-        );
-        assert!(!staging3.join("viogpu/vgpusrv.pdb").exists());
-        assert!(fs::read_to_string(staging3.join("version.txt"))
-            .unwrap()
-            .contains("viogpu=oui"));
-        // viogpudo sans les deux exécutables : pas de dossier viogpu.
-        fs::remove_file(g.join("viogpuap.exe")).unwrap();
-        let staging4 = d.path().join("stage4");
-        fs::create_dir_all(&staging4).unwrap();
-        stage_tools_tree(&virtio, &staging4, None).unwrap();
-        assert!(!staging4.join("viogpu").exists());
-        // Le marqueur change avec l'agent (régénération de l'ISO).
         let a = marker_content(Some(&exe));
-        assert!(a.starts_with("7\nagent=") && !a.contains("none"));
-        assert_eq!(marker_content(None), "7\nagent=none\n");
+        assert!(
+            a.starts_with(&format!("{GENERATOR_VERSION}\nagent=")) && !a.contains("none"),
+            "{a}"
+        );
+        assert_eq!(
+            marker_content(None),
+            format!("{GENERATOR_VERSION}\nagent=none\n")
+        );
         fs::write(&exe, b"MZ-autre").unwrap();
         assert_ne!(marker_content(Some(&exe)), a);
     }
@@ -1200,76 +1113,215 @@ mod tests {
         ));
     }
 
+    /// ISO virtio-win factice (Joliet, noms longs et casse mixte) lisible par `IsoReader`.
+    fn fake_virtio(files: &[(&str, &[u8])]) -> IsoReader<std::io::Cursor<Vec<u8>>> {
+        let entries: Vec<fv_image::iso9660::IsoFile<'_>> = files
+            .iter()
+            .map(|(name, data)| fv_image::iso9660::IsoFile { name, data })
+            .collect();
+        let iso = fv_image::iso9660::build("virtio-win", &entries).unwrap();
+        IsoReader::new(std::io::Cursor::new(iso)).unwrap()
+    }
+
     #[test]
     fn selection_des_dossiers_w11_arm64() {
-        let d = tempfile::tempdir().unwrap();
-        let r = d.path();
-        for p in [
-            "NetKVM/w11/ARM64",
-            "Balloon/w11/ARM64",
-            "viostor/w11/ARM64",
-            "viostor/w11/amd64",
-            "qxl/w10/amd64", // pas de w11/ARM64
-            "NetKVM/w10/ARM64",
-            ".hidden/w11/ARM64",
-        ] {
-            fs::create_dir_all(r.join(p)).unwrap();
-        }
-        fs::create_dir_all(r.join("fwcfg/w11")).unwrap();
-        fs::write(r.join("virtio-win_license.txt"), "x").unwrap();
-        fs::write(r.join("virtio-win-guest-tools.exe"), "x").unwrap();
-        let names: Vec<_> = select_driver_dirs(r)
-            .unwrap()
-            .into_iter()
-            .map(|(n, _)| n)
-            .collect();
-        assert_eq!(names, ["Balloon", "NetKVM", "viostor"]);
-        let lic = select_license_files(r).unwrap();
-        assert_eq!(lic, [r.join("virtio-win_license.txt")]);
+        let mut r = fake_virtio(&[
+            ("NetKVM/w11/ARM64/netkvm.sys", b"x"),
+            ("Balloon/w11/ARM64/balloon.sys", b"x"),
+            ("viostor/w11/ARM64/viostor.sys", b"x"),
+            ("viostor/w11/amd64/viostor.sys", b"x"),
+            ("qxl/w10/amd64/qxl.sys", b"x"), // pas de w11/ARM64
+            ("NetKVM/w10/ARM64/netkvm.sys", b"x"),
+            ("fwcfg/w11/x.sys", b"x"),
+            ("virtio-win_license.txt", b"x"),
+            ("NOTICE.md", b"x"),
+            ("virtio-win-guest-tools.exe", b"x"),
+        ]);
+        assert_eq!(
+            select_driver_dirs(&mut r).unwrap(),
+            ["Balloon", "NetKVM", "viostor"]
+        );
+        assert_eq!(
+            select_license_files(&mut r).unwrap(),
+            ["NOTICE.md", "virtio-win_license.txt"]
+        );
     }
 
     #[test]
     fn staging_sans_pdb_avec_scripts() {
-        let d = tempfile::tempdir().unwrap();
-        let virtio = d.path().join("virtio");
-        let a = virtio.join("NetKVM/w11/ARM64");
-        fs::create_dir_all(&a).unwrap();
-        for f in [
-            "netkvm.inf",
-            "netkvm.sys",
-            "netkvm.cat",
-            "netkvm.pdb",
-            "X.PDB",
-        ] {
-            fs::write(a.join(f), "x").unwrap();
-        }
-        fs::write(virtio.join("virtio-win_license.txt"), "lic").unwrap();
-        let staging = d.path().join("stage");
-        fs::create_dir_all(&staging).unwrap();
-        let names = stage_tools_tree(&virtio, &staging, None).unwrap();
+        let mut r = fake_virtio(&[
+            ("NetKVM/w11/ARM64/netkvm.inf", b"inf"),
+            ("NetKVM/w11/ARM64/netkvm.sys", b"sys"),
+            ("NetKVM/w11/ARM64/netkvm.cat", b"cat"),
+            ("NetKVM/w11/ARM64/netkvm.pdb", b"pdb"),
+            ("NetKVM/w11/ARM64/X.PDB", b"pdb"),
+            ("NetKVM/w11/ARM64/sous/dossier/profond.dll", b"deep"),
+            ("virtio-win_license.txt", b"lic"),
+        ]);
+        let (names, files) = stage_tools_files(&mut r, None).unwrap();
         assert_eq!(names, ["NetKVM"]);
-        let dst = staging.join("drivers/NetKVM");
-        assert!(dst.join("netkvm.inf").is_file() && dst.join("netkvm.sys").is_file());
-        assert!(!dst.join("netkvm.pdb").exists() && !dst.join("X.PDB").exists());
+        let get = |p: &str| files.iter().find(|(n, _)| n == p).map(|(_, d)| d.clone());
+        assert_eq!(get("drivers/NetKVM/netkvm.inf").unwrap(), b"inf");
+        assert_eq!(get("drivers/NetKVM/netkvm.sys").unwrap(), b"sys");
+        assert_eq!(
+            get("drivers/NetKVM/sous/dossier/profond.dll").unwrap(),
+            b"deep"
+        );
+        assert!(files
+            .iter()
+            .all(|(n, _)| !n.to_lowercase().ends_with(".pdb")));
+        assert_eq!(get("virtio-win_license.txt").unwrap(), b"lic");
         for f in [
             "Installer.cmd",
+            "Desinstaller-agent.cmd",
             "LISEZMOI.txt",
-            "virtio-win_license.txt",
             "version.txt",
         ] {
-            assert!(staging.join(f).is_file(), "{f}");
+            assert!(get(f).is_some(), "{f}");
         }
+        assert!(String::from_utf8(get("version.txt").unwrap())
+            .unwrap()
+            .contains("agent=non"));
         // Sans pilote : erreur explicite.
-        let empty = d.path().join("empty");
-        fs::create_dir_all(&empty).unwrap();
-        assert!(stage_tools_tree(&empty, &staging, None).is_err());
+        let mut empty = fake_virtio(&[("autre.txt", b"x")]);
+        assert!(stage_tools_files(&mut empty, None).is_err());
+    }
+
+    #[test]
+    fn staging_avec_agent_et_service_de_resolution() {
+        let d = tempfile::tempdir().unwrap();
+        let agent = d.path().join("fv-agent.exe");
+        fs::write(&agent, b"MZ-agent").unwrap();
+        let mut r = fake_virtio(&[
+            ("viogpudo/w11/ARM64/viogpudo.sys", b"gpu"),
+            ("viogpudo/w11/ARM64/Vgpusrv.exe", b"srv"),
+            ("viogpudo/w11/ARM64/viogpuap.exe", b"app"),
+        ]);
+        let (_, files) = stage_tools_files(&mut r, Some(&agent)).unwrap();
+        let get = |p: &str| files.iter().find(|(n, _)| n == p).map(|(_, d)| d.clone());
+        assert_eq!(get("agent/fv-agent.exe").unwrap(), b"MZ-agent");
+        assert_eq!(get("viogpu/vgpusrv.exe").unwrap(), b"srv");
+        assert_eq!(get("viogpu/viogpuap.exe").unwrap(), b"app");
+        let v = String::from_utf8(get("version.txt").unwrap()).unwrap();
+        assert!(v.contains("agent=oui") && v.contains("viogpu=oui"), "{v}");
+        // Sans l'un des deux exécutables, pas de service de résolution (l'ISO reste valide).
+        let mut r = fake_virtio(&[
+            ("viogpudo/w11/ARM64/viogpudo.sys", b"gpu"),
+            ("viogpudo/w11/ARM64/vgpusrv.exe", b"srv"),
+        ]);
+        let (_, files) = stage_tools_files(&mut r, None).unwrap();
+        assert!(files.iter().all(|(n, _)| !n.starts_with("viogpu/")));
+    }
+
+    /// Le média complet est relu par Joliet (ce que voit Windows) : mêmes chemins, même casse,
+    /// mêmes octets, étiquette `FV_TOOLS`.
+    #[test]
+    fn media_des_outils_ecrit_en_rust_et_relu_par_joliet() {
+        let d = tempfile::tempdir().unwrap();
+        let virtio = d.path().join("virtio.iso");
+        let long = "Un-nom-de-pilote-assez-long.inf";
+        let entries = [
+            ("NetKVM/w11/ARM64/netkvm.sys", vec![1u8; 5000]),
+            ("NetKVM/w11/ARM64/netkvm.inf", b"inf".to_vec()),
+            ("NetKVM/w11/ARM64/netkvm.pdb", b"pdb".to_vec()),
+            ("viostor/w11/ARM64/viostor.sys", vec![2u8; 3000]),
+            ("viostor/w11/ARM64/viostor.inf", b"inf2".to_vec()),
+            ("virtio-win_license.txt", b"lic".to_vec()),
+        ];
+        let mut all: Vec<(String, Vec<u8>)> = entries
+            .iter()
+            .map(|(n, c)| (n.to_string(), c.clone()))
+            .collect();
+        all.push((format!("viostor/w11/ARM64/{long}"), b"long".to_vec()));
+        let iso_entries: Vec<_> = all
+            .iter()
+            .map(|(name, data)| fv_image::iso9660::IsoFile { name, data })
+            .collect();
+        fs::write(
+            &virtio,
+            fv_image::iso9660::build("virtio-win", &iso_entries).unwrap(),
+        )
+        .unwrap();
+        let agent = d.path().join("agent.exe");
+        fs::write(&agent, b"MZ").unwrap();
+        let tools = d.path().join("tools");
+        let out = build_tools_iso_with(&tools, &virtio, Some(&agent)).unwrap();
+        assert_eq!(out, tools_iso_path(&tools));
+        assert!(!tools.join(".building.iso").exists());
+
+        let mut r = IsoReader::open(&out).unwrap();
+        assert_eq!(r.label(), "FV_TOOLS");
+        assert!(r.has_joliet());
+        let mut names = Vec::new();
+        fn walk(r: &mut IsoReader<File>, dir: &str, out: &mut Vec<(String, Vec<u8>)>) {
+            for e in r.list_dir_joliet(dir).unwrap() {
+                let p = format!("{}/{}", dir.trim_end_matches('/'), e.name);
+                if e.is_dir {
+                    walk(r, &p, out);
+                } else {
+                    let data = r.read_file(&p, 1 << 20).unwrap();
+                    out.push((p[1..].to_string(), data));
+                }
+            }
+        }
+        walk(&mut r, "/", &mut names);
+        names.sort();
+        let paths: Vec<&str> = names.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                "Desinstaller-agent.cmd",
+                "Installer.cmd",
+                "LISEZMOI.txt",
+                "agent/fv-agent.exe",
+                "drivers/NetKVM/netkvm.inf",
+                "drivers/NetKVM/netkvm.sys",
+                "drivers/viostor/Un-nom-de-pilote-assez-long.inf",
+                "drivers/viostor/viostor.inf",
+                "drivers/viostor/viostor.sys",
+                "version.txt",
+                "virtio-win_license.txt",
+            ]
+        );
+        let get = |p: &str| names.iter().find(|(n, _)| n == p).unwrap().1.clone();
+        assert_eq!(get("drivers/NetKVM/netkvm.sys"), vec![1u8; 5000]);
+        assert_eq!(get("drivers/viostor/viostor.sys"), vec![2u8; 3000]);
+        assert_eq!(get("agent/fv-agent.exe"), b"MZ");
+        assert_eq!(get("Installer.cmd"), installer_cmd().into_bytes());
+
+        // Idempotent tant que rien ne change.
+        let t0 = fs::metadata(&out).unwrap().modified().unwrap();
+        build_tools_iso_with(&tools, &virtio, Some(&agent)).unwrap();
+        assert_eq!(fs::metadata(&out).unwrap().modified().unwrap(), t0);
+    }
+
+    #[test]
+    fn media_des_outils_refuse_une_iso_illisible() {
+        let d = tempfile::tempdir().unwrap();
+        let bad = d.path().join("bad.iso");
+        fs::write(&bad, vec![0u8; 100_000]).unwrap();
+        let e = build_tools_iso_with(&d.path().join("t"), &bad, None).unwrap_err();
+        assert!(matches!(e, BackendError::ToolsMedia(_)), "{e:?}");
+        assert!(!d.path().join("t").join(".building.iso").exists());
+        // ISO tronquée : erreur, pas de panique.
+        let full = fv_image::iso9660::build(
+            "virtio-win",
+            &[fv_image::iso9660::IsoFile {
+                name: "NetKVM/w11/ARM64/netkvm.sys",
+                data: &[7u8; 9000],
+            }],
+        )
+        .unwrap();
+        let cut = d.path().join("cut.iso");
+        fs::write(&cut, &full[..full.len() - 4096]).unwrap();
+        assert!(build_tools_iso_with(&d.path().join("t2"), &cut, None).is_err());
     }
 
     fn src(url: &str) -> IsoSource<'_> {
         IsoSource {
             url,
             sha256: ABC_SHA,
-            size: Some(3),
+            size: 3,
         }
     }
 
@@ -1280,12 +1332,12 @@ mod tests {
         fs::write(&from, b"abc").unwrap();
         let cache = d.path().join("cache");
         let dest = cache.join("virtio.iso");
-        let out = fetch_iso(&cache, &dest, Some(&from), &src("unused"), "curl").unwrap();
+        let out = fetch_iso(&cache, &dest, Some(&from), &src("unused")).unwrap();
         assert_eq!(out, dest);
         assert_eq!(fs::read(&dest).unwrap(), b"abc");
         assert!(from.exists(), "la source n'est pas supprimée");
-        // En cache : pas de nouvelle vérification ni de réseau (curl inexistant).
-        fetch_iso(&cache, &dest, None, &src("unused"), "/nonexistent/curl").unwrap();
+        // En cache : pas de nouvelle vérification ni de réseau (URL inutilisable).
+        fetch_iso(&cache, &dest, None, &src("unused")).unwrap();
     }
 
     #[test]
@@ -1295,36 +1347,116 @@ mod tests {
         fs::write(&from, b"abd").unwrap();
         let cache = d.path().join("cache");
         let dest = cache.join("virtio.iso");
-        let e = fetch_iso(&cache, &dest, Some(&from), &src("unused"), "curl").unwrap_err();
+        let e = fetch_iso(&cache, &dest, Some(&from), &src("unused")).unwrap_err();
         assert!(matches!(e, BackendError::ChecksumMismatch { .. }));
         assert!(!dest.exists());
     }
 
+    /// Contenu de 3 Mio dont la somme est calculée : exerce reprise et vérification.
+    fn big_payload() -> (Vec<u8>, String) {
+        let data: Vec<u8> = (0..3_000_000u32).map(|i| (i * 31 % 251) as u8).collect();
+        (data.clone(), sha256_bytes(&data))
+    }
+
     #[test]
-    fn telechargement_via_curl_sans_reseau() {
-        // curl sait lire file:// : exerce le vrai chemin de téléchargement (.part, SHA, renommage).
+    fn telechargement_http_local_avec_reprise_et_verification() {
+        use fv_catalog::testserver::{Fault, TestServer};
         let d = tempfile::tempdir().unwrap();
-        let served = d.path().join("served.iso");
-        fs::write(&served, b"abc").unwrap();
-        let url = format!("file://{}", served.display());
+        let served = d.path().join("served");
+        fs::create_dir_all(&served).unwrap();
+        let (data, sha) = big_payload();
+        fs::write(served.join("virtio.iso"), &data).unwrap();
+        let srv = TestServer::start(&served);
+        let source = IsoSource {
+            url: "https://exemple.invalid/virtio.iso",
+            sha256: &sha,
+            size: data.len() as u64,
+        };
         let cache = d.path().join("cache");
         let dest = cache.join("virtio.iso");
-        fetch_iso(&cache, &dest, None, &src(&url), "curl").unwrap();
-        assert_eq!(fs::read(&dest).unwrap(), b"abc");
+
+        // Coupure au milieu : la reprise (Range) termine le fichier, qui est vérifié.
+        srv.set_fault("virtio.iso", Fault::CutOnce(1_000_000));
+        let base = srv.base_url();
+        fetch_iso_with(&cache, &dest, None, &source, Some(&base)).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), data);
         assert!(!dest.with_extension("iso.part").exists());
+        let reqs = srv.requests();
+        assert!(reqs.len() >= 2, "{reqs:?}");
+        assert!(
+            reqs.iter().any(|(_, r)| r.is_some_and(|s| s > 0)),
+            "reprise attendue : {reqs:?}"
+        );
 
-        // Contenu altéré : refusé et .part supprimé.
-        let bad_cache = d.path().join("cache2");
-        let bad_dest = bad_cache.join("virtio.iso");
-        fs::write(&served, b"xyz").unwrap();
-        let e = fetch_iso(&bad_cache, &bad_dest, None, &src(&url), "curl").unwrap_err();
-        assert!(matches!(e, BackendError::ChecksumMismatch { .. }));
-        assert!(!bad_dest.exists() && !bad_dest.with_extension("iso.part").exists());
+        // Un `.part` laissé par un lancement précédent est repris, pas recommencé.
+        fs::remove_file(&dest).unwrap();
+        srv.clear_faults();
+        let before = srv.requests().len();
+        fs::write(dest.with_extension("iso.part"), &data[..2_000_000]).unwrap();
+        fetch_iso_with(&cache, &dest, None, &source, Some(&base)).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), data);
+        assert_eq!(srv.requests()[before].1, Some(2_000_000));
+    }
 
-        // Échec de curl (fichier absent) : erreur propre.
-        let miss = format!("file://{}/absent", d.path().display());
-        let e = fetch_iso(&bad_cache, &bad_dest, None, &src(&miss), "curl").unwrap_err();
-        assert!(matches!(e, BackendError::CommandFailed { .. }), "{e:?}");
+    #[test]
+    fn telechargement_refuse_un_fichier_corrompu() {
+        use fv_catalog::testserver::{Fault, TestServer};
+        let d = tempfile::tempdir().unwrap();
+        let served = d.path().join("served");
+        fs::create_dir_all(&served).unwrap();
+        let (data, sha) = big_payload();
+        // Même taille, un octet différent : seule la somme peut le détecter.
+        let mut bad = data.clone();
+        bad[1_234_567] ^= 0xFF;
+        fs::write(served.join("virtio.iso"), &bad).unwrap();
+        let srv = TestServer::start(&served);
+        let source = IsoSource {
+            url: "https://exemple.invalid/virtio.iso",
+            sha256: &sha,
+            size: data.len() as u64,
+        };
+        let cache = d.path().join("cache");
+        let dest = cache.join("virtio.iso");
+        let base = srv.base_url();
+        let e = fetch_iso_with(&cache, &dest, None, &source, Some(&base)).unwrap_err();
+        assert!(matches!(e, BackendError::ChecksumMismatch { .. }), "{e:?}");
+        assert!(!dest.exists() && !dest.with_extension("iso.part").exists());
+
+        // Page de blocage (HTML) ou 404 : refusés, rien n'est conservé.
+        for fault in [Fault::Html, Fault::Status(404)] {
+            fs::write(served.join("virtio.iso"), &data).unwrap();
+            srv.set_fault("virtio.iso", fault);
+            assert!(fetch_iso_with(&cache, &dest, None, &source, Some(&base)).is_err());
+            assert!(!dest.exists());
+        }
+        // Un fichier de mauvaise taille déjà en cache n'est pas pris pour une copie valide.
+        srv.clear_faults();
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(&dest, b"tronque").unwrap();
+        fetch_iso_with(&cache, &dest, None, &source, Some(&base)).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), data);
+    }
+
+    #[test]
+    fn la_base_de_test_doit_etre_locale() {
+        let d = tempfile::tempdir().unwrap();
+        let cache = d.path().join("cache");
+        let dest = cache.join("virtio.iso");
+        let e = fetch_iso_with(&cache, &dest, None, &src("x"), Some("http://exemple.org/"))
+            .unwrap_err();
+        assert!(e.to_string().contains("serveur local"), "{e}");
+        assert!(!dest.exists());
+    }
+
+    #[test]
+    fn telechargement_https_seulement_hors_test() {
+        // Sans base de test, une URL en clair est refusée (https_only) sans rien écrire.
+        let d = tempfile::tempdir().unwrap();
+        let cache = d.path().join("cache");
+        let dest = cache.join("virtio.iso");
+        let e = fetch_iso(&cache, &dest, None, &src("http://127.0.0.1:9/virtio.iso")).unwrap_err();
+        assert!(matches!(e, BackendError::ToolsMedia(_)), "{e:?}");
+        assert!(!dest.exists());
     }
 
     #[test]

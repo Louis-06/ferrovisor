@@ -1,23 +1,17 @@
 //! Langue, fuseau horaire et clavier du Mac (étape 16e), repris à la création d'une VM Linux.
 //!
-//! Détection : fuseau d'après le lien `/etc/localtime` (Rust seul), langue et disposition de clavier
-//! d'après les préférences système lues par `defaults` (livré avec macOS : seul accès non
-//! graphique aux préférences sans lier CoreFoundation). Tout ce qui est lu passe par la validation
+//! Détection : fuseau d'après le lien `/etc/localtime`, langue et disposition de clavier d'après
+//! les préférences système lues par CoreFoundation (`fv-macos`, aucun `defaults` lancé). Tout ce
+//! qui est lu passe par la validation
 //! stricte de [`fv_agent_proto::regional`] ; une valeur absente ou douteuse retombe sur un défaut
 //! sûr, jamais sur une erreur : sans préférences lisibles, la création n'échoue pas.
 
 use fv_agent_proto::regional::{self, Regional};
 
+/// Préférence textuelle (`"-g"` : domaine global, comme `defaults -g`), lue sans rien modifier.
 fn defaults(domain: &str, key: &str) -> Option<String> {
-    let out = std::process::Command::new("/usr/bin/defaults")
-        .args(["read", domain, key])
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-        .filter(|s| !s.is_empty())
+    let domain = (domain != "-g").then_some(domain);
+    fv_macos::prefs::string(domain, key).map(|s| s.trim().to_string())
 }
 
 /// `fr_FR@rg=frzzzz` (région de formatage) -> `fr_FR`.

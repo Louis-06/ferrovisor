@@ -7,11 +7,15 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+fv-catalog.workspace = true
 fv-config.workspace = true
+rand_core = { version = "0.6", features = ["getrandom"] }
+rsa = { version = "0.9", features = ["sha2"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
+x509-cert = { version = "0.2.5", features = ["builder", "pem"] }
 
 [dev-dependencies]
 tempfile.workspace = true

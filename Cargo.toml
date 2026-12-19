@@ -9,6 +9,7 @@ members = [
     "crates/fv-core",
     "crates/fv-helper-common",
     "crates/fv-image",
+    "crates/fv-macos",
     "crates/fv-net",
     "crates/fv-net-helper",
     "crates/fv-net-proto",
@@ -52,6 +53,7 @@ fv-core = { path = "crates/fv-core" }
 fv-display = { path = "crates/fv-display" }
 fv-helper-common = { path = "crates/fv-helper-common" }
 fv-image = { path = "crates/fv-image" }
+fv-macos = { path = "crates/fv-macos" }
 fv-net = { path = "crates/fv-net" }
 fv-net-proto = { path = "crates/fv-net-proto" }
 fv-secureboot = { path = "crates/fv-secureboot" }
@@ -69,4 +71,20 @@ opt-level = 3
 
 # Décompression xz de l'image Kali (1,1 Gio) : rapide même en débogage.
 [profile.dev.package.lzma-rust2]
+opt-level = 3
+
+# Génération des clés RSA 2048 du Secure Boot (RustCrypto) : rapide même en débogage.
+[profile.dev.package.num-bigint-dig]
+opt-level = 3
+
+[profile.dev.package.rsa]
+opt-level = 3
+
+[profile.dev.package.num-integer]
+opt-level = 3
+
+[profile.dev.package.num-traits]
+opt-level = 3
+
+[profile.dev.package.num-iter]
 opt-level = 3

@@ -9,8 +9,10 @@ rust-version.workspace = true
 [dependencies]
 fv-agent-core.workspace = true
 fv-agent-proto.workspace = true
+fv-catalog.workspace = true
 fv-config.workspace = true
 fv-image.workspace = true
+fv-macos.workspace = true
 fv-net.workspace = true
 libc.workspace = true
 serde.workspace = true

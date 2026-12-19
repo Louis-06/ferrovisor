@@ -230,6 +230,32 @@ mod tests {
         assert_eq!(img.len(), tpl.len());
     }
 
+    /// Les certificats fabriqués par `keys` (RustCrypto) sont acceptés tels quels par
+    /// l'inscription : listes de signatures X.509, noms retrouvés, état relu.
+    #[test]
+    fn enrolement_avec_les_certificats_generes_en_rust() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("keys");
+        crate::keys::ensure_all(&dir).unwrap();
+        let fv = FerrovisorCerts::load(&dir).unwrap();
+        let (_, ms) = bundle();
+        let e = Enrollment::new(&fv, &ms);
+        for l in [&e.pk, &e.kek, &e.db] {
+            assert!(esl::parse(l).unwrap().iter().all(|x| x.is_x509()));
+        }
+        let img = build_vars(&fake_image(true), Some(&e), None).unwrap();
+        let st = status(&img, Some(&fv)).unwrap();
+        assert!(st.active && st.pk_enrolled);
+        assert_eq!(st.pk[0].name, "Ferrovisor Platform Key");
+        assert_eq!(st.kek[0].name, "Ferrovisor Key Exchange Key");
+        assert_eq!(st.db.last().unwrap().name, "Ferrovisor Driver Signing");
+        // Les entrées contiennent exactement les DER écrits sur disque.
+        assert_eq!(
+            esl::parse(&e.pk).unwrap()[0].data,
+            std::fs::read(crate::keys::PK.cert_path(&dir)).unwrap()
+        );
+    }
+
     #[test]
     fn secure_boot_coupe_sans_perdre_le_demarrage() {
         let (fv, ms) = bundle();

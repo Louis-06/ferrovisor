@@ -102,17 +102,11 @@ pub fn vmm_binary() -> Option<PathBuf> {
         .cloned()
 }
 
-/// La signature du binaire porte-t-elle `com.apple.security.hypervisor` ?
+/// La signature du binaire porte-t-elle `com.apple.security.hypervisor` ? Lue directement dans le
+/// bloc de signature du Mach-O (`fv-macos`, aucun `codesign` lancé) ; un entitlement à `false` ne
+/// compte pas, puisque Hypervisor.framework le refuserait.
 pub fn has_hypervisor_entitlement(path: &Path) -> bool {
-    Command::new("/usr/bin/codesign")
-        .args(["-d", "--entitlements", "-"])
-        .arg(path)
-        .output()
-        .map(|o| {
-            let all = [o.stdout, o.stderr].concat();
-            String::from_utf8_lossy(&all).contains("com.apple.security.hypervisor")
-        })
-        .unwrap_or(false)
+    fv_macos::codesign::has_entitlement(path, "com.apple.security.hypervisor")
 }
 
 /// Dossier du firmware du VMM natif : `FV_VMM_FIRMWARE_DIR`, sinon la variante « shell » de test

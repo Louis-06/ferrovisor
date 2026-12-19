@@ -1,7 +1,9 @@
-//! Écrivain d'ISO 9660 avec extension Joliet, en Rust pur : un répertoire racine plat de petits
-//! fichiers (médias de configuration comme le `cidata` de cloud-init). Joliet donne à Linux les
-//! noms longs en minuscules (`user-data`) sans Rock Ridge ; l'ISO 9660 de base reste lisible
-//! (noms `USER_DATA.;1`).
+//! Écrivain d'ISO 9660 avec extension Joliet, en Rust pur : médias de configuration (`cidata` de
+//! cloud-init, `autounattend.xml`) et média « Outils » de Windows (pilotes en sous-dossiers).
+//! Joliet donne à Windows et à Linux les noms longs avec leur casse (`Desinstaller-agent.cmd`)
+//! sans Rock Ridge ; l'ISO 9660 de base reste lisible (noms 8.3 uniques `USER_DAT.;1`). Les deux
+//! arbres ont leurs tables des chemins complètes et des répertoires de plusieurs secteurs. Les
+//! fichiers sont en mémoire : prévu pour des médias de quelques dizaines de Mio.
 
 use chrono::{DateTime, Datelike, Timelike, Utc};
 
@@ -110,47 +112,275 @@ fn dir_record(extent: u32, size: u32, flags: u8, id: &[u8], date: [u8; 7]) -> Ve
     r
 }
 
-/// Entrée de répertoire : identifiant, extent, taille, est un répertoire.
-type DirEntry = (Vec<u8>, u32, u32, bool);
-
-fn dir_sector(
-    self_extent: u32,
-    parent_extent: u32,
-    entries: &[DirEntry],
-    date: [u8; 7],
-) -> Result<Vec<u8>, ImageError> {
-    let mut s = Vec::new();
-    s.extend(dir_record(self_extent, SECTOR as u32, 2, &[0], date));
-    s.extend(dir_record(parent_extent, SECTOR as u32, 2, &[1], date));
-    for (id, extent, size, is_dir) in entries {
-        s.extend(dir_record(
-            *extent,
-            *size,
-            if *is_dir { 2 } else { 0 },
-            id,
-            date,
-        ));
-    }
-    if s.len() > SECTOR {
-        return Err(ImageError::Invalid(
-            "trop de fichiers pour un répertoire d'un secteur".into(),
-        ));
-    }
-    s.resize(SECTOR, 0);
-    Ok(s)
+/// Entrée d'un répertoire écrit : fichier (index dans `files`) ou sous-répertoire (index dans `dirs`).
+#[derive(Clone, Copy)]
+enum Kind {
+    File(usize),
+    Dir(usize),
 }
 
-fn path_table(extent: u32, big: bool) -> Vec<u8> {
-    let mut t = vec![1u8, 0];
-    if big {
-        t.extend(extent.to_be_bytes());
-        t.extend(1u16.to_be_bytes());
-    } else {
-        t.extend(extent.to_le_bytes());
-        t.extend(1u16.to_le_bytes());
+/// Répertoire d'un des deux arbres (ISO 9660 de base ou Joliet).
+struct TreeDir {
+    /// Parent (la racine est son propre parent).
+    parent: usize,
+    /// Identifiant dans le parent (`[0]` pour la racine).
+    id: Vec<u8>,
+    /// Enfants, triés par identifiant (ordre exigé par la norme).
+    entries: Vec<(Vec<u8>, Kind)>,
+    extent: u32,
+    /// Taille en octets, multiple d'un secteur.
+    size: u32,
+    /// Numéro dans la table des chemins (à partir de 1).
+    number: u16,
+}
+
+/// Longueur d'un enregistrement de répertoire pour un identifiant de `id_len` octets.
+fn record_len(id_len: usize) -> usize {
+    (33 + id_len + 1) & !1
+}
+
+/// Taille d'un répertoire en octets : `.` et `..` puis les entrées, sans qu'aucun enregistrement
+/// ne franchisse une limite de secteur.
+fn dir_size(entries: &[(Vec<u8>, Kind)]) -> usize {
+    let mut size = 0usize;
+    let mut room = SECTOR;
+    for len in [34, 34]
+        .into_iter()
+        .chain(entries.iter().map(|(id, _)| record_len(id.len())))
+    {
+        if len > room {
+            size += room;
+            room = SECTOR;
+        }
+        size += len;
+        room -= len;
     }
-    t.extend([0, 0]); // identifiant de la racine + remplissage
+    size + room
+}
+
+/// Identifiant ISO 9660 de base d'un répertoire : `[A-Z0-9_]`, 8 caractères au plus.
+fn iso_dir_name(name: &str) -> String {
+    let n: String = name
+        .chars()
+        .map(|c| {
+            let u = c.to_ascii_uppercase();
+            if u.is_ascii_alphanumeric() || u == '_' {
+                u
+            } else {
+                '_'
+            }
+        })
+        .take(8)
+        .collect();
+    if n.is_empty() {
+        "_".into()
+    } else {
+        n
+    }
+}
+
+/// Rend `candidate` unique parmi `used` en tronquant le radical et en ajoutant `~N`.
+fn uniquify(
+    used: &mut std::collections::HashSet<String>,
+    stem: &str,
+    ext: &str,
+    suffix: &str,
+) -> String {
+    let make = |stem: &str| {
+        if ext.is_empty() && suffix.is_empty() {
+            stem.to_string()
+        } else {
+            format!("{stem}.{ext}{suffix}")
+        }
+    };
+    let mut name = make(stem);
+    let mut n = 1u32;
+    while used.contains(&name) {
+        let tag = format!("~{n}");
+        let keep = 8usize.saturating_sub(tag.len()).min(stem.len());
+        name = make(&format!("{}{tag}", &stem[..keep]));
+        n += 1;
+    }
+    used.insert(name.clone());
+    name
+}
+
+/// Construit l'arbre `joliet` ou de base : identifiants uniques, tri, parent, tailles.
+fn make_tree(
+    dirs: &[DirNode],
+    files: &[IsoFile<'_>],
+    joliet: bool,
+) -> Result<Vec<TreeDir>, ImageError> {
+    let mut tree: Vec<TreeDir> = dirs
+        .iter()
+        .map(|d| TreeDir {
+            parent: d.parent,
+            id: vec![0],
+            entries: Vec::new(),
+            extent: 0,
+            size: 0,
+            number: 0,
+        })
+        .collect();
+    for (di, d) in dirs.iter().enumerate() {
+        let mut used = std::collections::HashSet::new();
+        let mut entries: Vec<(Vec<u8>, Kind)> = Vec::new();
+        for &c in &d.dirs {
+            let id = if joliet {
+                ucs2(&dirs[c].name)
+            } else {
+                let n = iso_dir_name(&dirs[c].name);
+                uniquify(&mut used, &n, "", "").into_bytes()
+            };
+            tree[c].id = id.clone();
+            entries.push((id, Kind::Dir(c)));
+        }
+        for &f in &d.files {
+            let leaf = files[f].name.rsplit('/').next().unwrap_or(files[f].name);
+            let id = if joliet {
+                ucs2(leaf)
+            } else {
+                let full = iso_name(leaf);
+                let (stem, rest) = full.split_once('.').unwrap_or((&full, ";1"));
+                let (ext, ver) = rest.split_once(';').unwrap_or((rest, "1"));
+                uniquify(&mut used, stem, ext, &format!(";{ver}")).into_bytes()
+            };
+            entries.push((id, Kind::File(f)));
+        }
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        if entries.windows(2).any(|w| w[0].0 == w[1].0) {
+            return Err(ImageError::Invalid(format!(
+                "deux entrées de même nom dans « {} »",
+                d.path
+            )));
+        }
+        let size = dir_size(&entries);
+        tree[di].entries = entries;
+        tree[di].size = size as u32;
+    }
+    // Numéros de la table des chemins : parcours en largeur, enfants triés par identifiant.
+    let mut queue = std::collections::VecDeque::from([0usize]);
+    let mut n = 0u16;
+    while let Some(d) = queue.pop_front() {
+        n = n
+            .checked_add(1)
+            .ok_or_else(|| ImageError::Invalid("trop de répertoires".into()))?;
+        tree[d].number = n;
+        let kids: Vec<usize> = tree[d]
+            .entries
+            .iter()
+            .filter_map(|(_, k)| match k {
+                Kind::Dir(c) => Some(*c),
+                Kind::File(_) => None,
+            })
+            .collect();
+        queue.extend(kids);
+    }
+    Ok(tree)
+}
+
+/// Table des chemins (petit ou grand boutiste) : un enregistrement par répertoire, dans l'ordre
+/// des numéros.
+fn path_table(tree: &[TreeDir], big: bool) -> Vec<u8> {
+    let mut order: Vec<usize> = (0..tree.len()).collect();
+    order.sort_by_key(|&i| tree[i].number);
+    let mut t = Vec::new();
+    for i in order {
+        let d = &tree[i];
+        t.push(d.id.len() as u8);
+        t.push(0);
+        let parent_number = tree[d.parent].number;
+        if big {
+            t.extend(d.extent.to_be_bytes());
+            t.extend(parent_number.to_be_bytes());
+        } else {
+            t.extend(d.extent.to_le_bytes());
+            t.extend(parent_number.to_le_bytes());
+        }
+        t.extend(&d.id);
+        if d.id.len() % 2 == 1 {
+            t.push(0);
+        }
+    }
     t
+}
+
+/// Contenu d'un répertoire : `.`, `..` puis les entrées, rempli de zéros en fin de secteur.
+fn dir_bytes(
+    tree: &[TreeDir],
+    di: usize,
+    extents: &[(u32, u32)],
+    date: [u8; 7],
+) -> Result<Vec<u8>, ImageError> {
+    let d = &tree[di];
+    let p = &tree[d.parent];
+    let mut out: Vec<u8> = Vec::with_capacity(d.size as usize);
+    let mut push = |rec: Vec<u8>| {
+        if out.len() % SECTOR + rec.len() > SECTOR {
+            out.resize(out.len().div_ceil(SECTOR) * SECTOR, 0);
+        }
+        out.extend(rec);
+    };
+    push(dir_record(d.extent, d.size, 2, &[0], date));
+    push(dir_record(p.extent, p.size, 2, &[1], date));
+    for (id, kind) in &d.entries {
+        match *kind {
+            Kind::Dir(c) => push(dir_record(tree[c].extent, tree[c].size, 2, id, date)),
+            Kind::File(f) => {
+                let (e, len) = extents[f];
+                push(dir_record(e, len, 0, id, date));
+            }
+        }
+    }
+    out.resize(d.size as usize, 0);
+    Ok(out)
+}
+
+/// Répertoire de l'arborescence demandée (commun aux deux arbres).
+struct DirNode {
+    path: String,
+    name: String,
+    parent: usize,
+    dirs: Vec<usize>,
+    files: Vec<usize>,
+}
+
+/// Construit l'arborescence à partir des chemins des fichiers (`a/b/c`).
+fn build_nodes(files: &[IsoFile<'_>]) -> Vec<DirNode> {
+    let mut nodes = vec![DirNode {
+        path: String::new(),
+        name: String::new(),
+        parent: 0,
+        dirs: Vec::new(),
+        files: Vec::new(),
+    }];
+    let mut index: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::from([(String::new(), 0)]);
+    for (fi, f) in files.iter().enumerate() {
+        let comps: Vec<&str> = f.name.split('/').collect();
+        let mut cur = 0usize;
+        for i in 1..comps.len() {
+            let path = comps[..i].join("/");
+            cur = match index.get(&path) {
+                Some(&d) => d,
+                None => {
+                    let d = nodes.len();
+                    nodes.push(DirNode {
+                        path: path.clone(),
+                        name: comps[i - 1].to_string(),
+                        parent: cur,
+                        dirs: Vec::new(),
+                        files: Vec::new(),
+                    });
+                    nodes[cur].dirs.push(d);
+                    index.insert(path, d);
+                    d
+                }
+            };
+        }
+        nodes[cur].files.push(fi);
+    }
+    nodes
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -201,8 +431,10 @@ fn volume_descriptor(
     d
 }
 
-/// Construit l'image ISO d'un répertoire plat. `label` : nom du volume (32 caractères au plus ;
-/// l'ISO de base le met en majuscules, Joliet le garde tel quel).
+/// Construit l'image ISO d'une arborescence (`a/b/c` pour les sous-dossiers). `label` : nom du
+/// volume (32 caractères au plus ; l'ISO de base le met en majuscules, Joliet le garde tel quel).
+/// Les noms Joliet (64 caractères au plus par composant) sont ceux que lisent Windows et Linux ;
+/// l'arbre de base reçoit des noms 8.3 uniques.
 pub fn build(label: &str, files: &[IsoFile<'_>]) -> Result<Vec<u8>, ImageError> {
     build_at(label, files, Utc::now())
 }
@@ -225,13 +457,13 @@ pub fn build_bootable(
     build_inner(label, files, Some(efi_image), Utc::now())
 }
 
-/// Relit une ISO plate produite par [`build`] (descripteur Joliet, répertoire racine d'un seul
-/// secteur, fichiers contigus) : `(étiquette, [(nom, contenu)])`. Sert à réécrire un média de
-/// configuration (`cidata`) sans reconstituer ses entrées. Toute incohérence : erreur, jamais de
-/// panique ni de lecture hors de l'image.
 /// Fichiers d'une ISO plate : `(nom, contenu)`.
 pub type FlatFiles = Vec<(String, Vec<u8>)>;
 
+/// Relit une ISO plate produite par [`build`] (descripteur Joliet, fichiers à la racine, fichiers
+/// contigus) : `(étiquette, [(nom, contenu)])`. Sert à réécrire un média de configuration
+/// (`cidata`) sans reconstituer ses entrées. Toute incohérence : erreur, jamais de panique ni de
+/// lecture hors de l'image.
 pub fn read_flat(iso: &[u8]) -> Result<(String, FlatFiles), ImageError> {
     let bad = |why: &str| ImageError::Invalid(format!("ISO illisible : {why}"));
     let svd = iso
@@ -250,16 +482,22 @@ pub fn read_flat(iso: &[u8]) -> Result<(String, FlatFiles), ImageError> {
     let label = ucs2(&svd[40..72])?.trim().to_string();
     let root = &svd[156..190];
     let ext = u32::from_le_bytes([root[2], root[3], root[4], root[5]]) as usize;
+    let rsize = u32::from_le_bytes([root[10], root[11], root[12], root[13]]) as usize;
     let dir = ext
         .checked_mul(SECTOR)
-        .and_then(|a| iso.get(a..a.checked_add(SECTOR)?))
+        .and_then(|a| iso.get(a..a.checked_add(rsize)?))
         .ok_or_else(|| bad("répertoire racine hors de l'image"))?;
     let mut files = Vec::new();
     let mut o = 0;
-    while o + 34 <= SECTOR && dir[o] != 0 {
+    while o + 34 <= dir.len() {
+        if dir[o] == 0 {
+            // Fin des enregistrements de ce secteur.
+            o = (o / SECTOR + 1) * SECTOR;
+            continue;
+        }
         let len = dir[o] as usize;
         let idlen = dir[o + 32] as usize;
-        if o + 33 + idlen > SECTOR || len < 34 {
+        if o + len > dir.len() || o + 33 + idlen > o + len || len < 34 {
             return Err(bad("entrée de répertoire invalide"));
         }
         let id = &dir[o + 33..o + 33 + idlen];
@@ -297,101 +535,88 @@ fn build_inner(
         )));
     }
     for f in files {
+        // Joliet : 64 caractères UCS-2 au plus par composant, sans `* / : ; ? \`.
         if f.name.is_empty()
-            || f.name.len() > 100
-            || f.name
-                .split('/')
-                .any(|c| c.is_empty() || c == "." || c == "..")
+            || f.name.split('/').any(|c| {
+                c.is_empty()
+                    || c == "."
+                    || c == ".."
+                    || c.encode_utf16().count() > 64
+                    || c.chars()
+                        .any(|ch| ch.is_control() || matches!(ch, '*' | ':' | ';' | '?' | '\\'))
+            })
         {
             return Err(ImageError::Invalid(format!(
                 "nom de fichier invalide : {:?}",
                 f.name
             )));
         }
-    }
-    let date = dir_date(now);
-    // Disposition : 16 PVD, 17 SVD Joliet, [18 El Torito,] fin, 4 tables de chemins, 2 racines,
-    // [catalogue de démarrage,] données, [image d'amorçage].
-    let shift = u32::from(boot.is_some());
-    let (pt_l, pt_m, pt_lj, pt_mj) = (19 + shift, 20 + shift, 21 + shift, 22 + shift);
-    let root_ext: u32 = 23 + shift;
-    let root_j_ext: u32 = 24 + shift;
-    let catalog_ext = 25 + shift;
-    let mut next = 25 + shift + shift;
-    // Sous-répertoires (un secteur chacun dans l'arbre de base et dans Joliet).
-    let mut dirs: Vec<String> = Vec::new();
-    for f in files {
-        let comps: Vec<&str> = f.name.split('/').collect();
-        for i in 1..comps.len() {
-            dirs.push(comps[..i].join("/"));
+        if f.data.len() as u64 > u32::MAX as u64 - SECTOR as u64 {
+            return Err(ImageError::Invalid(format!(
+                "fichier trop gros pour une ISO simple : {:?}",
+                f.name
+            )));
         }
     }
-    dirs.sort();
-    dirs.dedup();
-    let mut dir_ext: Vec<(u32, u32)> = Vec::new();
-    for _ in &dirs {
-        dir_ext.push((next, next + 1));
-        next += 2;
+    let date = dir_date(now);
+    let nodes = build_nodes(files);
+    let mut base = make_tree(&nodes, files, false)?;
+    let mut jol = make_tree(&nodes, files, true)?;
+
+    // Disposition : 16 PVD, 17 SVD Joliet, [18 El Torito,] fin, 4 tables de chemins, répertoires
+    // de base puis Joliet, [catalogue de démarrage,] données, [image d'amorçage].
+    let shift = u32::from(boot.is_some());
+    let sectors = |n: usize| n.div_ceil(SECTOR).max(1) as u32;
+    let mut next = 19 + shift;
+    // Les tables ne dépendent des extents que pour leur contenu, pas pour leur taille : on réserve
+    // l'espace avant d'attribuer les extents des répertoires, puis on les écrit.
+    let table_sizes = [
+        path_table(&base, false).len(),
+        path_table(&base, true).len(),
+        path_table(&jol, false).len(),
+        path_table(&jol, true).len(),
+    ];
+    let mut table_extent = [0u32; 4];
+    for (i, sz) in table_sizes.iter().enumerate() {
+        table_extent[i] = next;
+        next += sectors(*sz);
     }
-    let mut extents = Vec::new();
+    for tree in [&mut base, &mut jol] {
+        for d in tree.iter_mut() {
+            d.extent = next;
+            next += d.size / SECTOR as u32;
+        }
+    }
+    let catalog_ext = next;
+    if boot.is_some() {
+        next += 1;
+    }
+    let mut extents: Vec<(u32, u32)> = Vec::new();
     for f in files {
-        extents.push(next);
-        next += (f.data.len().div_ceil(SECTOR)).max(1) as u32;
+        extents.push((next, f.data.len() as u32));
+        next += sectors(f.data.len());
     }
-    let mut boot_image_ext = 0u32;
+    let boot_image_ext = next;
     if let Some(b) = boot {
-        boot_image_ext = next;
         next += (b.len() / SECTOR) as u32;
     }
     let total = next;
 
-    // Entrées du répertoire `dir` ("" : la racine), pour l'arbre de base ou Joliet.
-    let entries_of = |dir: &str, joliet: bool| -> Vec<DirEntry> {
-        let parent_of = |p: &str| p.rsplit_once('/').map(|x| x.0).unwrap_or("").to_string();
-        let leaf = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
-        let mut v: Vec<DirEntry> = Vec::new();
-        for (i, d) in dirs.iter().enumerate() {
-            if parent_of(d) == dir {
-                let id = if joliet {
-                    ucs2(&leaf(d))
-                } else {
-                    iso_name(&leaf(d))
-                        .trim_end_matches(".;1")
-                        .to_string()
-                        .into_bytes()
-                };
-                let e = if joliet { dir_ext[i].1 } else { dir_ext[i].0 };
-                v.push((id, e, SECTOR as u32, true));
-            }
-        }
-        for (f, e) in files.iter().zip(&extents) {
-            if parent_of(f.name) == dir {
-                let n = leaf(f.name);
-                let id = if joliet {
-                    ucs2(&n)
-                } else {
-                    iso_name(&n).into_bytes()
-                };
-                v.push((id, *e, f.data.len() as u32, false));
-            }
-        }
-        v.sort_by(|a, b| a.0.cmp(&b.0));
-        v
-    };
-    let iso_entries = entries_of("", false);
-    let jol_entries = entries_of("", true);
-
-    let root = dir_record(root_ext, SECTOR as u32, 2, &[0], date);
-    let root_j = dir_record(root_j_ext, SECTOR as u32, 2, &[0], date);
-    let pt = path_table(root_ext, false).len() as u32;
-
+    let tables = [
+        path_table(&base, false),
+        path_table(&base, true),
+        path_table(&jol, false),
+        path_table(&jol, true),
+    ];
+    let root = dir_record(base[0].extent, base[0].size, 2, &[0], date);
+    let root_j = dir_record(jol[0].extent, jol[0].size, 2, &[0], date);
     let mut out = vec![0u8; 16 * SECTOR];
     out.extend(volume_descriptor(
         1,
         false,
         &label.to_ascii_uppercase(),
         total,
-        (pt, pt_l, pt_m),
+        (tables[0].len() as u32, table_extent[0], table_extent[1]),
         root,
         now,
     ));
@@ -400,7 +625,7 @@ fn build_inner(
         true,
         label,
         total,
-        (pt, pt_lj, pt_mj),
+        (tables[2].len() as u32, table_extent[2], table_extent[3]),
         root_j,
         now,
     ));
@@ -417,57 +642,23 @@ fn build_inner(
     term[1..6].copy_from_slice(b"CD001");
     term[6] = 1;
     out.extend(term);
-    for (extent, big) in [
-        (root_ext, false),
-        (root_ext, true),
-        (root_j_ext, false),
-        (root_j_ext, true),
-    ] {
-        let mut t = path_table(extent, big);
-        t.resize(SECTOR, 0);
-        out.extend(t);
+    for (t, e) in tables.iter().zip(table_extent) {
+        debug_assert_eq!(out.len(), e as usize * SECTOR);
+        out.extend_from_slice(t);
+        out.resize(out.len().div_ceil(SECTOR) * SECTOR, 0);
     }
-    out.extend(dir_sector(root_ext, root_ext, &iso_entries, date)?);
-    out.extend(dir_sector(root_j_ext, root_j_ext, &jol_entries, date)?);
+    for tree in [&base, &jol] {
+        for di in 0..tree.len() {
+            out.extend(dir_bytes(tree, di, &extents, date)?);
+        }
+    }
     if let Some(b) = boot {
         out.extend(boot_catalog(boot_image_ext, b.len()));
     }
-    for (i, d) in dirs.iter().enumerate() {
-        let parent = d.rsplit_once('/').map(|x| x.0).unwrap_or("");
-        let pe = |joliet: bool| match dirs.iter().position(|x| x == parent) {
-            Some(j) => {
-                if joliet {
-                    dir_ext[j].1
-                } else {
-                    dir_ext[j].0
-                }
-            }
-            None => {
-                if joliet {
-                    root_j_ext
-                } else {
-                    root_ext
-                }
-            }
-        };
-        out.extend(dir_sector(
-            dir_ext[i].0,
-            pe(false),
-            &entries_of(d, false),
-            date,
-        )?);
-        out.extend(dir_sector(
-            dir_ext[i].1,
-            pe(true),
-            &entries_of(d, true),
-            date,
-        )?);
-    }
     for f in files {
+        let start = out.len();
         out.extend_from_slice(f.data);
-        let pad = (SECTOR - f.data.len() % SECTOR) % SECTOR;
-        let pad = if f.data.is_empty() { SECTOR } else { pad };
-        out.resize(out.len() + pad, 0);
+        out.resize(start + sectors(f.data.len()) as usize * SECTOR, 0);
     }
     if let Some(b) = boot {
         out.extend_from_slice(b);
@@ -671,6 +862,270 @@ mod tests {
             }]
         )
         .is_err());
+    }
+
+    /// Parcourt l'arbre Joliet : `(chemin, contenu)` triés.
+    fn joliet_tree(iso: Vec<u8>) -> (String, Vec<(String, Vec<u8>)>) {
+        let mut r = crate::isoread::IsoReader::new(std::io::Cursor::new(iso)).unwrap();
+        fn walk(
+            r: &mut crate::isoread::IsoReader<std::io::Cursor<Vec<u8>>>,
+            dir: &str,
+            out: &mut Vec<(String, Vec<u8>)>,
+        ) {
+            for e in r.list_dir_joliet(dir).unwrap() {
+                let p = format!("{}/{}", dir.trim_end_matches('/'), e.name);
+                if e.is_dir {
+                    walk(r, &p, out);
+                } else {
+                    out.push((p[1..].to_string(), r.read_file(&p, 1 << 24).unwrap()));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&mut r, "/", &mut out);
+        out.sort();
+        (r.label().to_string(), out)
+    }
+
+    #[test]
+    fn sous_dossiers_noms_longs_et_casse_joliet() {
+        let big = vec![3u8; 70_000];
+        let files = [
+            ("drivers/NetKVM/netkvm.sys", &big[..]),
+            ("drivers/NetKVM/Readme.md", b"lisez"),
+            ("drivers/viostor/viostor_long_name.inf", b"inf"),
+            ("agent/fv-agent.exe", b"MZ"),
+            ("Installer.cmd", b"@echo off\r\n"),
+            ("vide.txt", b""),
+        ];
+        let entries: Vec<IsoFile<'_>> = files
+            .iter()
+            .map(|(name, data)| IsoFile { name, data })
+            .collect();
+        let iso = build("FV_TOOLS", &entries).unwrap();
+        assert_eq!(iso.len() % SECTOR, 0);
+        let (label, tree) = joliet_tree(iso);
+        assert_eq!(label, "FV_TOOLS");
+        let mut want: Vec<(String, Vec<u8>)> = files
+            .iter()
+            .map(|(n, d)| (n.to_string(), d.to_vec()))
+            .collect();
+        want.sort();
+        assert_eq!(tree, want);
+    }
+
+    /// La table des chemins décrit tous les répertoires, avec le bon parent, dans l'ordre exigé
+    /// (niveau, puis parent, puis nom), pour les deux arbres et les deux boutismes.
+    #[test]
+    fn table_des_chemins_complete() {
+        let entries = [
+            IsoFile {
+                name: "b/x/f1.txt",
+                data: b"1",
+            },
+            IsoFile {
+                name: "a/f2.txt",
+                data: b"2",
+            },
+            IsoFile {
+                name: "a/y/f3.txt",
+                data: b"3",
+            },
+            IsoFile {
+                name: "racine.txt",
+                data: b"4",
+            },
+        ];
+        let iso = build("T", &entries).unwrap();
+        let read_table = |pvd: usize, big: bool| -> Vec<(String, u32, u16)> {
+            let d = &iso[pvd * SECTOR..(pvd + 1) * SECTOR];
+            let size = u32::from_le_bytes(d[132..136].try_into().unwrap()) as usize;
+            let loc = if big {
+                u32::from_be_bytes(d[148..152].try_into().unwrap())
+            } else {
+                u32::from_le_bytes(d[140..144].try_into().unwrap())
+            } as usize;
+            let t = &iso[loc * SECTOR..loc * SECTOR + size];
+            let (mut o, mut v) = (0, Vec::new());
+            while o < t.len() {
+                let n = t[o] as usize;
+                let (ext, par) = if big {
+                    (
+                        u32::from_be_bytes(t[o + 2..o + 6].try_into().unwrap()),
+                        u16::from_be_bytes(t[o + 6..o + 8].try_into().unwrap()),
+                    )
+                } else {
+                    (
+                        u32::from_le_bytes(t[o + 2..o + 6].try_into().unwrap()),
+                        u16::from_le_bytes(t[o + 6..o + 8].try_into().unwrap()),
+                    )
+                };
+                let id = &t[o + 8..o + 8 + n];
+                let name = if pvd == 17 {
+                    if id == [0] {
+                        String::new()
+                    } else {
+                        ucs2_to_string(id)
+                    }
+                } else {
+                    String::from_utf8(id.to_vec()).unwrap().replace('\0', "")
+                };
+                v.push((name, ext, par));
+                o += 8 + n + n % 2;
+            }
+            v
+        };
+        for pvd in [16, 17] {
+            let l = read_table(pvd, false);
+            let m = read_table(pvd, true);
+            assert_eq!(l, m, "tables L et M identiques");
+            let names: Vec<&str> = l.iter().map(|x| x.0.as_str()).collect();
+            let up = |s: &str| {
+                if pvd == 16 {
+                    s.to_uppercase()
+                } else {
+                    s.to_string()
+                }
+            };
+            assert_eq!(
+                names,
+                ["", &up("a"), &up("b"), &up("y"), &up("x")],
+                "pvd {pvd}"
+            );
+            // Parents : a et b ont la racine (1) ; y a `a` (2) ; x a `b` (3).
+            assert_eq!(l.iter().map(|x| x.2).collect::<Vec<_>>(), [1, 1, 1, 2, 3]);
+            // Chaque extent est un répertoire valide (premier enregistrement : « . »).
+            for (name, ext, _) in &l {
+                let rec = &iso[*ext as usize * SECTOR..];
+                assert_eq!(rec[25] & 2, 2, "{name}");
+                assert_eq!(rec[32], 1, "{name}");
+                assert_eq!(u32::from_le_bytes(rec[2..6].try_into().unwrap()), *ext);
+            }
+        }
+    }
+
+    #[test]
+    fn repertoire_de_plusieurs_secteurs() {
+        // 120 fichiers de noms longs : un secteur (2 048 octets) ne suffit pas.
+        let names: Vec<String> = (0..120)
+            .map(|i| format!("dossier/fichier-avec-un-nom-assez-long-{i:03}.dat"))
+            .collect();
+        let data: Vec<Vec<u8>> = (0..120).map(|i| vec![i as u8; 10 + i]).collect();
+        let entries: Vec<IsoFile<'_>> = names
+            .iter()
+            .zip(&data)
+            .map(|(name, d)| IsoFile { name, data: d })
+            .collect();
+        let iso = build("GROS", &entries).unwrap();
+        let (_, tree) = joliet_tree(iso.clone());
+        assert_eq!(tree.len(), 120);
+        for (n, d) in names.iter().zip(&data) {
+            assert_eq!(&tree.iter().find(|t| &t.0 == n).unwrap().1, d, "{n}");
+        }
+        // Aucun enregistrement ne franchit une limite de secteur : relecture de l'arbre de base.
+        let mut r = crate::isoread::IsoReader::new(std::io::Cursor::new(iso)).unwrap();
+        // 120 noms de base (8.3 uniques) ; `list_dir` y ajoute les 120 noms Joliet, qui diffèrent.
+        assert_eq!(r.list_dir("/dossier").unwrap().len(), 240);
+        assert_eq!(r.list_dir_joliet("/dossier").unwrap().len(), 120);
+    }
+
+    #[test]
+    fn noms_de_base_uniques_et_joliet_intact() {
+        // Tronqués à 8.3, ces noms se confondraient : l'arbre de base les distingue.
+        let names = [
+            "pilote-reseau-1.inf",
+            "pilote-reseau-2.inf",
+            "pilote-reseau-3.inf",
+            "pilote.inf",
+        ];
+        let entries: Vec<IsoFile<'_>> = names
+            .iter()
+            .map(|name| IsoFile {
+                name,
+                data: name.as_bytes(),
+            })
+            .collect();
+        let iso = build("U", &entries).unwrap();
+        let mut r = crate::isoread::IsoReader::new(std::io::Cursor::new(iso.clone())).unwrap();
+        let base = r.list_dir("/").unwrap();
+        // 4 noms de base distincts + les 4 noms Joliet (fusionnés par `list_dir`).
+        let mut ids = std::collections::HashSet::new();
+        let root = &iso[iso_root_extent(&iso, 16) * SECTOR..][..SECTOR];
+        let mut o = 0;
+        while root[o] != 0 {
+            let id = root[o + 33..o + 33 + root[o + 32] as usize].to_vec();
+            assert!(ids.insert(id), "identifiant de base en double");
+            o += root[o] as usize;
+        }
+        assert_eq!(ids.len(), 2 + 4);
+        assert!(base.len() >= 4);
+        let (_, tree) = joliet_tree(iso);
+        let got: Vec<&str> = tree.iter().map(|t| t.0.as_str()).collect();
+        assert_eq!(got, names);
+    }
+
+    fn iso_root_extent(iso: &[u8], pvd: usize) -> usize {
+        u32::from_le_bytes(
+            iso[pvd * SECTOR + 158..pvd * SECTOR + 162]
+                .try_into()
+                .unwrap(),
+        ) as usize
+    }
+
+    #[test]
+    fn refuse_les_noms_que_joliet_ne_peut_pas_porter() {
+        let bad = [
+            "a;b",
+            "a:b",
+            "a?b",
+            "a*b",
+            "a\\b",
+            "dossier/../x",
+            "./x",
+            "/x",
+            "x/",
+            "avec\nretour",
+            &"n".repeat(65),
+        ];
+        for name in bad {
+            let e = build("V", &[IsoFile { name, data: b"x" }]);
+            assert!(e.is_err(), "{name:?} devrait être refusé");
+        }
+        // 64 caractères : accepté.
+        assert!(build(
+            "V",
+            &[IsoFile {
+                name: &"n".repeat(64),
+                data: b"x"
+            }]
+        )
+        .is_ok());
+        // Doublon exact.
+        assert!(build(
+            "V",
+            &[
+                IsoFile {
+                    name: "d/a",
+                    data: b"1"
+                },
+                IsoFile {
+                    name: "d/a",
+                    data: b"2"
+                }
+            ]
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn construction_deterministe_a_date_fixe() {
+        use chrono::TimeZone;
+        let t = Utc.with_ymd_and_hms(2026, 12, 19, 12, 0, 0).unwrap();
+        let f = [IsoFile {
+            name: "a/b.txt",
+            data: b"x",
+        }];
+        assert_eq!(build_at("D", &f, t).unwrap(), build_at("D", &f, t).unwrap());
     }
 
     #[test]

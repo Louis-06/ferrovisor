@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::cache::{verify_file, Cache};
-use crate::catalog::Entry;
+use crate::catalog::{Entry, Target};
 use crate::CatalogError;
 
 /// Variable d'environnement RÉSERVÉE AUX TESTS : base `http://127.0.0.1:PORT/` qui remplace
@@ -142,15 +142,52 @@ pub(crate) fn fetch_from(
     urls: &[String],
     allow_http: bool,
 ) -> Result<PathBuf, CatalogError> {
+    fetch_target(&e.target(), cache, opts, urls, allow_http)
+}
+
+/// Télécharge un fichier quelconque épinglé (taille et somme connues) dans `cache` : même moteur
+/// que [`fetch`] (reprise, miroirs, somme vérifiée avant renommage), sans passer par le
+/// catalogue. Si `base_test` (ou [`TEST_BASE_ENV`]) est définie, elle remplace `urls` par
+/// `<base><nom du fichier>` ; elle doit désigner 127.0.0.1.
+pub fn fetch_file(
+    t: &Target<'_>,
+    cache: &Cache,
+    opts: &FetchOptions<'_>,
+    urls: &[String],
+) -> Result<PathBuf, CatalogError> {
+    let base = opts.test_base.clone().or_else(test_base_from_env);
+    match base {
+        Some(b) => {
+            if !is_local_http(&b) {
+                return Err(CatalogError::Invalid(format!(
+                    "{TEST_BASE_ENV} doit désigner un serveur local (http://127.0.0.1:port/), pas « {b} »"
+                )));
+            }
+            let sep = if b.ends_with('/') { "" } else { "/" };
+            let urls = [format!("{b}{sep}{}", t.file_name)];
+            fetch_target(t, cache, opts, &urls, true)
+        }
+        None => fetch_target(t, cache, opts, urls, false),
+    }
+}
+
+/// Cœur commun de [`fetch`] et [`fetch_file`].
+pub(crate) fn fetch_target(
+    e: &Target<'_>,
+    cache: &Cache,
+    opts: &FetchOptions<'_>,
+    urls: &[String],
+    allow_http: bool,
+) -> Result<PathBuf, CatalogError> {
     fs::create_dir_all(cache.dir())
         .map_err(|er| CatalogError::path_io("création de", cache.dir(), er))?;
-    let dest = cache.path_of(e);
+    let dest = cache.dir().join(e.file_name);
     if dest.is_file() {
         // En cache : jamais de réseau, mais la somme est toujours relue.
-        cache.verify(e, opts.cancel, opts.progress)?;
+        cache.verify_target(e, opts.cancel, opts.progress)?;
         return Ok(dest);
     }
-    let part = cache.part_path_of(e);
+    let part = cache.dir().join(format!("{}.part", e.file_name));
     let ag = agent(allow_http);
     let mut errors: Vec<String> = Vec::new();
     let mut complete = fs::metadata(&part).is_ok_and(|m| m.len() == e.size);
@@ -227,7 +264,7 @@ fn local<T>(r: Result<T, std::io::Error>, what: &str, p: &std::path::Path) -> Re
 /// Un passage de téléchargement depuis `url`, en reprenant le `.part` s'il existe.
 fn download_once(
     ag: &ureq::Agent,
-    e: &Entry,
+    e: &Target<'_>,
     url: &str,
     part: &std::path::Path,
     opts: &FetchOptions<'_>,

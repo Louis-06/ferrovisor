@@ -13,6 +13,7 @@ fv-agent-proto.workspace = true
 fv-backend.workspace = true
 fv-secureboot.workspace = true
 fv-image.workspace = true
+fv-macos.workspace = true
 fv-catalog.workspace = true
 chrono.workspace = true
 libc.workspace = true

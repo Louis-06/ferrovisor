@@ -352,6 +352,54 @@ pub(crate) mod tests {
         assert!(keys::audit_permissions(&d.path().join("keys")).is_empty());
     }
 
+    /// Créer une nouvelle VM ne régénère ni ne réécrit jamais les clés existantes, et ne touche
+    /// pas aux variables UEFI des VM déjà créées (étape 19b : clés en Rust).
+    #[test]
+    fn nouvelle_vm_ne_touche_ni_aux_cles_ni_aux_vm_existantes() {
+        let d = tempfile::tempdir().unwrap();
+        let (m, _) = manager(d.path());
+        let m = m.with_secure_boot_env(env(d.path()));
+        let mut r = req("vieille");
+        r.secure_boot = SecureBootChoice::On;
+        m.create(r).unwrap();
+        let keys_dir = d.path().join("keys");
+        let snapshot = |dir: &Path| -> Vec<(String, Vec<u8>)> {
+            let mut v: Vec<_> = fs::read_dir(dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter(|e| e.path().is_file())
+                .map(|e| {
+                    (
+                        e.file_name().to_string_lossy().into_owned(),
+                        fs::read(e.path()).unwrap(),
+                    )
+                })
+                .collect();
+            v.sort();
+            v
+        };
+        let before = snapshot(&keys_dir);
+        assert_eq!(before.len(), 9, "3 clés x (key, der, pem)");
+        let vars_path = m.existing_bundle("vieille").unwrap().efi_vars_path();
+        let vars_before = fs::read(&vars_path).unwrap();
+        for name in ["nouvelle-1", "nouvelle-2"] {
+            let mut r = req(name);
+            r.secure_boot = SecureBootChoice::On;
+            m.create(r).unwrap();
+        }
+        assert_eq!(
+            snapshot(&keys_dir),
+            before,
+            "clés inchangées octet pour octet"
+        );
+        assert_eq!(fs::read(&vars_path).unwrap(), vars_before);
+        // Les trois VM portent le même PK.
+        for name in ["nouvelle-1", "nouvelle-2"] {
+            let v = m.secure_boot_report(name).unwrap().vars.unwrap();
+            assert_eq!(v.pk[0].name, "Ferrovisor Platform Key");
+        }
+    }
+
     fn native(name: &str, choice: SecureBootChoice) -> CreateRequest {
         let mut r = req(name);
         r.backend = Some(fv_config::BackendKind::Native);

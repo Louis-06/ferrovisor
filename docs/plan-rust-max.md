@@ -304,6 +304,8 @@ Rapport estimé = (retrait de dépendance ou de surface d'attaque) / effort. Cha
   conservée avant la modification) ; (3) la VM de test Windows installe les pilotes depuis la nouvelle ISO ; (4) l'ISO unattend se monte
   dans Windows et `autounattend.xml` est lu ; (5) un fichier hostile (ISO tronquée) ne provoque aucune panique (tests déjà présents pour `isoread`).
 
+**Fait (2026-12-19)** : voir `docs/phase-19a.md`. `hdiutil` et `plutil` ne sont plus appelés dans `crates/` ; arbre et SHA-256 de l'ISO « Outils » identiques à l'ancienne (hors `version.txt`), relus dans Windows (`t19a-win`) ; ISO unattend relue par `IsoReader` et `hdiutil` (pas d'installation Windows complète : pas d'ISO Windows).
+
 ### 19b. `curl` et `openssl` → Rust — S/M
 
 - `ms.rs` et `tools_media.rs:371` utilisent `fv-catalog::fetch` (ou `ureq`) avec reprise ; `keys.rs` utilise RustCrypto.
@@ -313,12 +315,16 @@ Rapport estimé = (retrait de dépendance ou de surface d'attaque) / effort. Cha
   (test local seulement) a les mêmes extensions (`basicConstraints`, `keyUsage`, `subjectKeyIdentifier`) ; (4) le téléchargement de
   l'ISO virtio-win (877 373 440 octets, SHA-256 `303f7ae4…`) réussit, reprend après coupure, et refuse un fichier corrompu.
 
+**Fait (2026-12-19)** : voir `docs/phase-19a.md`. `fv-catalog::fetch_file` pour virtio-win et les objets Microsoft, RustCrypto (`rsa`, `x509-cert`) pour les clés ; extensions identiques à celles d'`openssl` ; Secure Boot actif dans une VM Linux avec les nouvelles clés. Reste à vérifier : PCR 7 et Windows.
+
 ### 19c. Appels système macOS → API directes — S
 
 - `codesign -d` → lecture du blob d'entitlements ; `defaults` → préférences ; `networksetup`/`route`/`ps` → `getifaddrs`, `PF_ROUTE`,
   `libproc`/SystemConfiguration.
 - **Critères** : (1) les tests actuels de `parse_hardware_ports` et de `regional` restent verts ; (2) sur cette machine, les valeurs obtenues
   sont **identiques** à celles des outils (comparaison manuelle documentée) ; (3) `fv-vmm` signé sans entitlement est refusé, signé avec est accepté.
+
+**Fait (2026-12-19)** : voir `docs/phase-19a.md`. Nouvelle crate `fv-macos` (entitlements Mach-O, `CFPreferences`, SystemConfiguration, `NET_RT_DUMP`, `KERN_PROCARGS2`) ; valeurs identiques aux outils sur cette machine ; `pbcopy` et `sandbox-exec` conservés (justifiés dans le document).
 
 ### 19d. `xtask` Rust pour les scripts de construction courts — M
 
@@ -345,6 +351,8 @@ Rapport estimé = (retrait de dépendance ou de surface d'attaque) / effort. Cha
 - Si Samba reste pour Windows : lancer `smbd` directement (argv), sans `/bin/sh`, avec le même cloisonnement de groupe de processus
   (`nat.rs:356`). **Critère** : le test `fv-net/tests/netd.rs` et le test réel `fv-backend/tests/samba_reel.rs` passent ; aucun `/bin/sh` dans l'arbre de processus.
   À faire avec 19e ou à part.
+
+**Fait (2026-12-19)** : voir `docs/phase-19a.md`. `split_command` + lancement direct de `smbd` ; `netd.rs` et `samba_reel.rs` verts ; `smbd` est enfant direct de `fv-vmm` dans une VM en marche (sans `/bin/sh`).
 
 ### 19g. Construire `swtpm`/`libtpms` depuis les sources — M
 

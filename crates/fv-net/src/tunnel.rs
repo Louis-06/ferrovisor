@@ -1591,15 +1591,10 @@ fn terminate(child: &mut Child, grace: Duration) {
     let _ = child.wait();
 }
 
-/// Ligne de commande d'un processus (`ps -p`), pour ne tuer que ce qu'on a lancé : l'outil
-/// (`cloudflared`) doit y figurer, que ce soit un binaire ou un script.
+/// Ligne de commande d'un processus (`sysctl kern.procargs2`), pour ne tuer que ce qu'on a
+/// lancé : l'outil (`cloudflared`) doit y figurer, que ce soit un binaire ou un script.
 fn process_args(pid: i32) -> Option<String> {
-    let out = Command::new("/bin/ps")
-        .args(["-p", &pid.to_string(), "-o", "args="])
-        .output()
-        .ok()?;
-    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (!s.is_empty()).then_some(s)
+    fv_macos::proc::process_args(pid)
 }
 
 #[cfg(test)]

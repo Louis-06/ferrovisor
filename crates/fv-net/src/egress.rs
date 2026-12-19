@@ -183,17 +183,13 @@ pub struct IfaceInfo {
     pub index: u32,
 }
 
-/// Noms matériels (`networksetup -listallhardwareports`, lecture seule) : `en0` → « Wi-Fi ».
+/// Noms matériels (SystemConfiguration, lecture seule) : `en0` → « Wi-Fi ».
 fn hardware_ports() -> Vec<(String, String)> {
-    let Ok(out) = std::process::Command::new("/usr/sbin/networksetup")
-        .arg("-listallhardwareports")
-        .output()
-    else {
-        return vec![];
-    };
-    parse_hardware_ports(&String::from_utf8_lossy(&out.stdout))
+    fv_macos::netif::hardware_ports()
 }
 
+/// Analyse la sortie texte de `networksetup -listallhardwareports`. Plus utilisée à l'exécution
+/// (voir [`hardware_ports`]) : conservée comme référence des tests, qui comparent les deux sources.
 pub fn parse_hardware_ports(text: &str) -> Vec<(String, String)> {
     let mut v = Vec::new();
     let mut port = String::new();
@@ -210,17 +206,9 @@ pub fn parse_hardware_ports(text: &str) -> Vec<(String, String)> {
     v
 }
 
-/// Interface qui porte la route par défaut (`route -n get default`, lecture seule).
+/// Interface qui porte la route par défaut (table de routage du noyau, lecture seule).
 pub fn default_route_interface() -> Option<String> {
-    let out = std::process::Command::new("/sbin/route")
-        .args(["-n", "get", "default"])
-        .output()
-        .ok()?;
-    String::from_utf8_lossy(&out.stdout).lines().find_map(|l| {
-        l.trim()
-            .strip_prefix("interface:")
-            .map(|s| s.trim().to_string())
-    })
+    fv_macos::netif::default_route_interface()
 }
 
 /// Classe et nomme une interface. `ts_ips` : adresses IPv4 que `tailscale ip -4` donne à ce Mac

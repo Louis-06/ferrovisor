@@ -20,6 +20,7 @@ path = "src/bin/fv-testproxy.rs"
 
 [dependencies]
 fv-net-proto.workspace = true
+fv-macos.workspace = true
 libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true

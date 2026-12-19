@@ -11,12 +11,12 @@ use fv_config::LinuxDistro;
 
 /// Somme épinglée d'un fichier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Checksum {
-    Sha256(&'static str),
-    Sha512(&'static str),
+pub enum Checksum<'a> {
+    Sha256(&'a str),
+    Sha512(&'a str),
 }
 
-impl Checksum {
+impl<'a> Checksum<'a> {
     pub fn algorithm(self) -> &'static str {
         match self {
             Self::Sha256(_) => "SHA-256",
@@ -24,11 +24,22 @@ impl Checksum {
         }
     }
 
-    pub fn hex(self) -> &'static str {
+    pub fn hex(self) -> &'a str {
         match self {
             Self::Sha256(h) | Self::Sha512(h) => h,
         }
     }
+}
+
+/// Un fichier à télécharger : nom dans le cache, taille et somme épinglées. [`Entry::target`] en
+/// dérive un pour le catalogue ; d'autres médias (ISO virtio-win) en fabriquent un directement.
+#[derive(Debug, Clone, Copy)]
+pub struct Target<'a> {
+    pub file_name: &'a str,
+    pub size: u64,
+    pub checksum: Checksum<'a>,
+    /// Précision ajoutée au message d'une somme fausse (entrée « roulante »), sinon vide.
+    pub hint: &'a str,
 }
 
 /// Forme du fichier téléchargé.
@@ -66,7 +77,7 @@ pub struct Entry {
     /// URL officielles, dans l'ordre d'essai (la première est celle du projet).
     pub urls: &'static [&'static str],
     pub size: u64,
-    pub checksum: Checksum,
+    pub checksum: Checksum<'static>,
     /// Fichier de sommes publié par le projet (pour mettre le catalogue à jour).
     pub sums_url: &'static str,
     pub signature: Option<Signature>,
@@ -87,6 +98,16 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// Ce que le téléchargement a besoin de connaître de l'entrée.
+    pub fn target(&self) -> Target<'_> {
+        Target {
+            file_name: self.file_name,
+            size: self.size,
+            checksum: self.checksum,
+            hint: if self.rolling { self.note } else { "" },
+        }
+    }
+
     /// Le fichier est une archive à extraire (et non une image directement convertible).
     pub fn is_archive(&self) -> bool {
         matches!(self.format, Format::TarXzRaw { .. })

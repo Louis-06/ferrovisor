@@ -106,13 +106,19 @@ fn smbd_via_relais_avec_signature() {
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let argv = vec![
-        tools.smbd.to_string_lossy().into_owned(),
-        "-l".into(),
-        layout.logs().to_string_lossy().into_owned(),
-        "-s".into(),
-        layout.conf().to_string_lossy().into_owned(),
-    ];
+    // Même découpage que le moteur (`fv_net::nat::split_command`, lancement direct sans shell) de la
+    // ligne exacte du partage, chemins avec espaces et virgules compris.
+    let argv = fv_net::nat::split_command(&launch.smbd_command).expect("ligne de commande");
+    assert_eq!(
+        argv,
+        vec![
+            tools.smbd.to_string_lossy().into_owned(),
+            "-l".into(),
+            layout.logs().to_string_lossy().into_owned(),
+            "-s".into(),
+            layout.conf().to_string_lossy().into_owned(),
+        ]
+    );
     std::thread::spawn(move || serve(listener, argv));
 
     let client_conf = dir.path().join("client.conf");

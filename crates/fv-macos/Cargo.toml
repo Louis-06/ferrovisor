@@ -1,0 +1,13 @@
+[package]
+name = "fv-macos"
+description = "Lectures du système macOS par API directes (CoreFoundation, SystemConfiguration, PF_ROUTE, sysctl, Mach-O), sans lancer defaults/networksetup/route/ps/codesign"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

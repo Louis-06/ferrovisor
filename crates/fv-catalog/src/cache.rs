@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use sha2::{Digest, Sha256, Sha512};
 
-use crate::catalog::{Checksum, Entry};
+use crate::catalog::{Checksum, Entry, Target};
 use crate::fetch::{Phase, Progress};
 use crate::CatalogError;
 
@@ -97,16 +97,26 @@ impl Cache {
         cancel: &AtomicBool,
         progress: &dyn Fn(&Progress),
     ) -> Result<(), CatalogError> {
-        let path = self.path_of(e);
+        self.verify_target(&e.target(), cancel, progress)
+    }
+
+    /// Comme [`Self::verify`] pour un fichier décrit par un [`Target`].
+    pub fn verify_target(
+        &self,
+        t: &Target<'_>,
+        cancel: &AtomicBool,
+        progress: &dyn Fn(&Progress),
+    ) -> Result<(), CatalogError> {
+        let path = self.dir.join(t.file_name);
         let m = fs::metadata(&path).map_err(|er| CatalogError::path_io("lecture de", &path, er))?;
-        if m.len() != e.size {
+        if m.len() != t.size {
             return Err(CatalogError::Size {
-                file: e.file_name.into(),
-                expected: e.size,
+                file: t.file_name.into(),
+                expected: t.size,
                 actual: m.len(),
             });
         }
-        verify_file(e, &path, cancel, progress)
+        verify_file(t, &path, cancel, progress)
     }
 }
 
@@ -154,7 +164,7 @@ pub fn hash_file(
 
 /// Compare la somme du fichier à celle de l'entrée.
 pub(crate) fn verify_file(
-    e: &Entry,
+    e: &Target<'_>,
     path: &Path,
     cancel: &AtomicBool,
     progress: &dyn Fn(&Progress),
@@ -177,10 +187,10 @@ pub(crate) fn verify_file(
             algo: e.checksum.algorithm(),
             expected: e.checksum.hex().into(),
             actual,
-            hint: if e.rolling {
-                format!(" ({})", e.note)
-            } else {
+            hint: if e.hint.is_empty() {
                 String::new()
+            } else {
+                format!(" ({})", e.hint)
             },
         })
     }

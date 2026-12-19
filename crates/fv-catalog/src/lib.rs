@@ -10,8 +10,8 @@ pub mod tarxz;
 pub mod testserver;
 
 pub use cache::{Cache, CacheState};
-pub use catalog::{entries, find, find_distro, Checksum, Entry, Format, Signature};
-pub use fetch::{fetch, FetchOptions, Phase, Progress, TEST_BASE_ENV};
+pub use catalog::{entries, find, find_distro, Checksum, Entry, Format, Signature, Target};
+pub use fetch::{fetch, fetch_file, FetchOptions, Phase, Progress, TEST_BASE_ENV};
 
 use std::path::PathBuf;
 

@@ -254,10 +254,29 @@ impl<R: Read + Seek> IsoReader<R> {
     /// Entrées d'un répertoire (`""` ou `"/"` : la racine), fusion de l'arbre de base (noms Rock
     /// Ridge) et de Joliet.
     pub fn list_dir(&mut self, path: &str) -> Result<Vec<Entry>, ImageError> {
+        let roots = self.root_dirs();
+        self.list_dir_in(path, roots)
+    }
+
+    /// Comme [`Self::list_dir`] mais **seulement** par l'arbre Joliet : les noms que voient
+    /// Windows et Linux (casse et longueur d'origine). Erreur si l'ISO n'a pas de Joliet.
+    pub fn list_dir_joliet(&mut self, path: &str) -> Result<Vec<Entry>, ImageError> {
+        let root = self
+            .joliet
+            .ok_or_else(|| bad("l'ISO n'a pas de descripteur Joliet"))?;
+        self.list_dir_in(path, vec![root])
+    }
+
+    /// Vrai si l'ISO a un arbre Joliet.
+    pub fn has_joliet(&self) -> bool {
+        self.joliet.is_some()
+    }
+
+    fn list_dir_in(&mut self, path: &str, roots: Vec<Root>) -> Result<Vec<Entry>, ImageError> {
         let comps = components(path)?;
         let mut out: Vec<Entry> = Vec::new();
         let mut found = false;
-        for root in self.root_dirs() {
+        for root in roots {
             let Some(dir) = self.walk(root, &comps)? else {
                 continue;
             };

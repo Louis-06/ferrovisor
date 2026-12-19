@@ -12,12 +12,14 @@
 //!   signale la fin de l'installation à l'hôte.
 
 use std::fs;
-use std::process::Command;
 
 use fv_config::{GuestOs, VmBundle, VmConfig};
 use tracing::info;
 
 use crate::BackendError;
+
+/// Étiquette de volume du média unattend.
+pub const UNATTEND_LABEL: &str = "FVUNATTEND";
 
 /// Le média d'installation automatique s'applique-t-il à cette VM ?
 pub fn applies_to(config: &VmConfig) -> bool {
@@ -283,40 +285,24 @@ pub fn prepare_unattend(bundle: &VmBundle) -> Result<(), BackendError> {
     let dir = bundle.unattend_dir();
     fs::create_dir_all(&dir)
         .map_err(|e| BackendError::io(format!("création de {}", dir.display()), e))?;
-    fs::write(&xml_path, xml)
+    fs::write(&xml_path, &xml)
         .map_err(|e| BackendError::io(format!("écriture de {}", xml_path.display()), e))?;
-    // hdiutil refuse d'écraser un fichier existant.
-    match fs::remove_file(&iso) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => {
-            return Err(BackendError::io(
-                format!("suppression de {}", iso.display()),
-                e,
-            ))
-        }
-    }
     info!(iso = %iso.display(), "génération du média unattend");
-    let out = Command::new("/usr/bin/hdiutil")
-        .args([
-            "makehybrid",
-            "-iso",
-            "-joliet",
-            "-default-volume-name",
-            "FVUNATTEND",
-            "-o",
-        ])
-        .arg(&iso)
-        .arg(&dir)
-        .output()
-        .map_err(|e| BackendError::io("lancement de hdiutil", e))?;
-    if !out.status.success() {
-        return Err(BackendError::CommandFailed {
-            program: "hdiutil makehybrid".into(),
-            status: out.status.to_string(),
-            stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
-        });
-    }
+    // ISO 9660 + Joliet écrite en Rust (`fv-image`), écriture atomique (fichier temporaire puis
+    // renommage) : aucun `hdiutil`, et l'ISO précédente n'est jamais laissée à moitié écrite.
+    let bytes = fv_image::iso9660::build(
+        UNATTEND_LABEL,
+        &[fv_image::iso9660::IsoFile {
+            name: "autounattend.xml",
+            data: xml.as_bytes(),
+        }],
+    )
+    .map_err(|e| BackendError::ToolsMedia(e.to_string()))?;
+    let tmp = iso.with_extension("iso.part");
+    fs::write(&tmp, bytes)
+        .map_err(|e| BackendError::io(format!("écriture de {}", tmp.display()), e))?;
+    fs::rename(&tmp, &iso)
+        .map_err(|e| BackendError::io(format!("création de {}", iso.display()), e))?;
     Ok(())
 }
 
