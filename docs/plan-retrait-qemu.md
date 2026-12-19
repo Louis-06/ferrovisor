@@ -653,3 +653,87 @@ environ une heure sur M5 (LLVM ≈ 20 min, ANGLE ≈ 20 min). Non retélécharg�
   peuvent disparaître de `host3d.rs` et de `virgl.rs` (17j).
 - `tools.rs` : `Tools.qemu_3d` et le lanceur `-d3d` sont encore utilisés par le moteur QEMU (17j).
 - `phase-10.md` § 15.2 et `phase-16g.md` citent encore `qemu-3d-next` : textes historiques, laissés.
+
+## 17d fait (2026-12-19)
+
+`fv-image::qcow2` remplace `qemu-img info`, `qemu-img snapshot -l`, `qemu-img convert -O raw [-l snapshot.name=…]` et
+`qemu-img compare`. **Rien n'est branché** dans `convert-backend` (c'est 17e) ; le seul appelant existant
+(`fv-core/src/lib.rs`, images cloud) utilise toujours `convert_to_raw`, devenu une enveloppe.
+
+### API
+
+- `inspect(path) -> Info` : décrit l'image sans rien refuser (version, taille virtuelle, taille de cluster, nombre
+  d'instantanés, bits compatibles / incompatibles / auto-effacés, fichier de base, chiffrement, marqueur sale, corrompu,
+  données externes, L2 étendues, compression, `unsupported` = liste des raisons de refus). `info(path)` = `inspect` +
+  refus clair du premier motif. `virtual_size` passe par `info`.
+- `snapshots(path) -> Vec<SnapshotInfo>` : id, nom, taille de l'état mémoire, date (s et ns), horloge VM, taille du
+  disque, offset et taille de la table L1 (table lue à l'offset de l'octet 64, nombre à l'octet 60).
+- `convert_to_raw_with(src, dst, &ConvertOptions) -> ConvertStats` : `min_size`, `snapshot` (id, puis nom ; un nom
+  ambigu est refusé), `threads` (0 = automatique, jusqu'à 8), `cancel: Arc<AtomicBool>`, `progress: Arc<dyn Fn(done, total)>`
+  (croissant, jamais appelé en parallèle). Écriture creuse (blocs de 4 Kio nuls non écrits ; clusters non alloués et
+  « zéro » sautés) dans `dst.partial` (création exclusive), `fsync`, publication par lien dur atomique qui échoue si `dst`
+  existe (repli : renommage), suppression du `.partial` en cas d'erreur ou d'annulation (`ImageError::Cancelled`, nouvelle
+  variante). `src` n'est ouvert qu'en lecture. `convert_to_raw(src, dst, min_size)` garde sa signature.
+- `verify_raw(src, raw, snapshot, &VerifyOptions) -> octets comparés` : contenu logique du qcow2 (état courant ou
+  instantané) contre un brut (qui peut être plus grand), progression et annulation ; l'erreur donne l'offset de la
+  première différence trouvée.
+- Compression : **zlib (deflate brut) prise en charge** (réutilise `Decompress` par fil, sortie bornée à un cluster) ;
+  zstd et types inconnus refusés.
+
+### Protections (documentées en tête de `qcow2.rs`)
+
+Arithmétique contrôlée partout, offsets vérifiés contre la taille du fichier, alignement sur le cluster (L1, L2, données),
+aucune allocation proportionnelle à une valeur de l'en-tête sans plafond :
+
+| Limite | Valeur |
+|---|---|
+| cluster | 2^9 à 2^21 |
+| taille virtuelle | 64 Tio |
+| table L1 | 32 Mio (et obligatoirement contenue dans le fichier, et assez grande pour la taille : sinon refus, y compris pour un instantané, ce qui interdit un balayage de 64 Tio avec une L1 minuscule) |
+| instantanés | 65 536 ; table lue : 16 Mio ; données supplémentaires : 1 024 octets par instantané |
+| mémoire par fil | 2 tampons de 4 Mio (au plus) + 2 clusters + une plage L2 |
+
+Pas de boucle possible (balayage L1 puis L2, jamais de chaînage). Refusés : fichier de base, chiffrement, données externes,
+L2 étendues, zstd / compression inconnue, bit « corrompu », bits incompatibles inconnus. Le bit « sale » est signalé
+(`Info::dirty`) mais ne bloque pas (les tables restent cohérentes pour la lecture, comme `qemu-img convert`).
+
+### Tests (sans `qemu-img`, `PATH` sans Homebrew)
+
+14 tests dans `qcow2.rs` (+ 1 `#[ignore]`), avec un écrivain de qcow2 minimal (en-tête v2/v3, L1/L2, clusters bruts,
+compressés, zéro, absents, instantanés) : conversion et agrandissement, refus d'écraser, v2 sans drapeau zéro, `info`,
+`snapshots`, extraction par id et par nom (1 et 3 fils), vérification (différence dans une zone allouée et dans une zone
+vide, brut trop court / plus grand), progression croissante et complète, annulation (en cours, avant départ, pendant la
+vérification) sans `.partial`, disque de 20 Mio multi-blocs à fin non alignée (1 et 4 fils), disque de 256 Mio resté
+creux, cluster compressé corrompu ou tronqué, 15 refus clairs, offsets et tables malveillants, et un **fuzz
+déterministe** (xorshift, 500 mutations d'en-tête / tables / troncatures par défaut, `FV_FUZZ_ITER=n` pour plus, chaque
+conversion réussie est revérifiée). Le fuzz a aussi tourné **20 000 itérations** (release, 121 s) : aucune panique.
+Le test `essai_reel` (`--ignored`, variables `FV_QCOW2_SRC`, `FV_QCOW2_DST`, `FV_QCOW2_SNAPSHOT`, `FV_QCOW2_THREADS`,
+`FV_QCOW2_VERIFY_AGAINST`) sert à comparer un vrai fichier.
+
+### Essai réel (copies APFS `cp -c` du disque de `base-sb` de `Ferrovisor-tests`, original jamais ouvert)
+
+Disque : 64 Gio virtuels, 67,9 Gio de fichier, 40,5 Gio alloués, clusters de 64 Kio, zlib, aucun instantané d'origine.
+
+| Essai | `qemu-img convert` | `fv-image` | Résultat |
+|---|---|---|---|
+| état courant (copie A) | 33,3 s | 1 fil 54,3 s ; 2 fils 44,7 s ; 4 fils 39,1 s ; **8 fils 30,9 s** | `cmp` : **identique** |
+| copie B + 2 instantanés `qemu-img snapshot -c` (s1, s2), 3 écritures `qemu-io` entre et après (4 Mio à 1 Gio ; 1 Mio à 40 Gio, puis mis à zéro 128 Kio ; 8 Mio à 63 Gio) : état courant | 32 s | 30,7 s | `cmp` : **identique** |
+| instantané `s1` (`-l snapshot.name=s1`) | 32 s | 31,0 s | `cmp` : **identique** |
+| instantané `s2` | 32 s | 31,7 s | `cmp` : **identique** |
+| `snapshots()` contre `qemu-img snapshot -l` | | ids, noms, dates concordent | |
+| `verify_raw` (s2, brut produit) | | 13,9 s (cache chaud) | OK ; contre l'état courant : « différence à l'offset 1073741824 (qcow2 : 0x77, brut : 0x5a) » |
+
+Débit par défaut (8 fils) : environ **2,1 Gio/s logiques** (64 Gio en 31 s ; 39,6 Go écrits, soit environ 1,25 Gio/s
+écrits), contre 1,9 Gio/s pour `qemu-img` sur ce disque : objectif de 500 Mio/s largement tenu. Occupation (`du`) :
+39,5 Go pour les deux sorties (écart de quelques dizaines de Mio, dû aux heuristiques d'allocation d'APFS). Nettoyage :
+tous les fichiers volumineux (copies, bruts) ont été supprimés du scratchpad.
+
+### Observations utiles pour la suite
+
+- APFS : sur de petits fichiers (quelques Mio), `fsync` fait allouer l'espace creux situé avant la dernière écriture
+  (observé : 20 Mio entièrement alloués pour 2 écritures de 4 Kio) ; sur de grands disques le creux est conservé
+  (256 Mio : < 32 Mio alloués ; 64 Gio : 39,5 Go alloués pour 39,6 Go écrits). Sans conséquence pour les disques de VM.
+- Pour 17e : utiliser `ConvertOptions { progress, cancel, .. }` puis `verify_raw` (remplace `qemu-img compare`) ; pour 17f,
+  `snapshots()` donne la liste à proposer et `snapshot: Some(id)` extrait chaque instantané vers son propre brut.
+- Le chemin des écritures `qemu-io` ci-dessus n'a pas démarré de VM ; les images avec fichier de base ou chiffrées ne
+  sont pas rencontrées sur les disques visés (observé en 17 §3.1).
