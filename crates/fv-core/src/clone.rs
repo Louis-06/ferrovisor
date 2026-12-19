@@ -4,7 +4,7 @@
 use std::fs;
 
 use fv_backend::VmState;
-use fv_config::{VmBundle, VmConfig};
+use fv_config::{CloneIdentityRequest, VmBundle, VmConfig};
 use tracing::{info, warn};
 use uuid::Uuid;
 
@@ -133,35 +133,68 @@ impl Manager {
                     self.backend.delete_disk_snapshot(&b, &s.tag)?;
                 }
             }
-            // VM Linux créée depuis une image cloud : nouvel `instance-id` dans le média `cidata`,
-            // pour que cloud-init rejoue les étapes « par instance » (clés SSH de l'hôte,
-            // régénération de `/etc/machine-id`) : sinon deux VM auraient la même identité.
-            // - média encore présent (premier démarrage de l'original pas terminé) : copié avec un
-            //   nouvel identifiant (le clone aura le même compte et le même mot de passe) ;
-            // - média déjà détaché (étape 16e) : un média neuf **sans mot de passe** (le compte et son
-            //   mot de passe sont dans l'image clonée), avec le nom d'hôte du clone.
-            let cidata = b.cidata_iso();
-            if cidata.is_file() {
-                let mut iso = fs::read(&cidata)
-                    .map_err(|e| io_err(format!("lecture de {}", cidata.display()), e))?;
-                if fv_image::cloudinit::renew_instance_id(&mut iso) > 0 {
-                    // `clonefile` partage les blocs : on remplace le fichier au lieu de l'écrire
-                    // en place, pour ne jamais toucher à celui de la VM d'origine.
-                    remove_any(&cidata).map_err(|e| io_err("remplacement de cidata.iso", e))?;
+            // Identité d'un clone Linux (étape 16h), deux niveaux qui se complètent :
+            // 1. VM créée depuis une image cloud : le média `cidata` reçoit un nouvel `instance-id`
+            //    **et le nom d'hôte du clone**, pour que cloud-init rejoue les étapes « par
+            //    instance » (clés SSH de l'hôte, `machine-id`, nom d'hôte) :
+            //    - média encore présent (premier démarrage de l'original pas terminé) : réécrit à
+            //      partir de l'original (compte, hachage, agent conservés) ;
+            //    - média déjà détaché (étape 16e) : un média neuf **sans mot de passe** (le compte
+            //      et son mot de passe sont dans l'image clonée) ;
+            // 2. toute VM Linux (image cloud **ou ISO**, sans média `cidata`) : une demande
+            //    d'identité (`clone-identity.json`) que le relais d'agent transmet à l'agent invité
+            //    au premier `hello` du clone (voir `fv-agent-linux::identity`).
+            if config.is_linux() {
+                let host = fv_image::cloudinit::sanitize_hostname(new_name);
+                let cidata = b.cidata_iso();
+                if cidata.is_file() {
+                    let iso = fs::read(&cidata)
+                        .map_err(|e| io_err(format!("lecture de {}", cidata.display()), e))?;
+                    let iso = match fv_image::cloudinit::rebrand_for_clone(&iso, &host) {
+                        Ok(n) => Some(n),
+                        Err(e) => {
+                            // Média d'une forme inconnue : au moins un nouvel instance-id ; le nom
+                            // d'hôte est alors posé par l'agent.
+                            warn!(clone = new_name, %e, "média cidata non réécrit : instance-id seul");
+                            let mut raw = iso;
+                            (fv_image::cloudinit::renew_instance_id(&mut raw) > 0).then_some(raw)
+                        }
+                    };
+                    if let Some(iso) = iso {
+                        // `clonefile` partage les blocs : on remplace le fichier au lieu de
+                        // l'écrire en place, pour ne jamais toucher à celui de la VM d'origine.
+                        remove_any(&cidata).map_err(|e| io_err("remplacement de cidata.iso", e))?;
+                        fs::write(&cidata, iso)
+                            .map_err(|e| io_err(format!("écriture de {}", cidata.display()), e))?;
+                        info!(
+                            clone = new_name,
+                            "nouvel instance-id et nom d'hôte cloud-init pour le clone"
+                        );
+                    }
+                } else if let Some(iso) = fresh_clone_cidata(&config, new_name)? {
                     fs::write(&cidata, iso)
                         .map_err(|e| io_err(format!("écriture de {}", cidata.display()), e))?;
                     info!(
                         clone = new_name,
-                        "nouvel instance-id cloud-init pour le clone"
+                        "média cidata neuf (sans mot de passe) pour le clone"
                     );
                 }
-            } else if let Some(iso) = fresh_clone_cidata(&config, new_name)? {
-                fs::write(&cidata, iso)
-                    .map_err(|e| io_err(format!("écriture de {}", cidata.display()), e))?;
-                info!(
-                    clone = new_name,
-                    "média cidata neuf (sans mot de passe) pour le clone"
-                );
+                // Image cloud : cloud-init régénère déjà les clés SSH de l'hôte (nouvelle
+                // instance) ; l'agent complète par le nom d'hôte et le `machine-id` (les VM de
+                // l'étape 16a n'ont pas la commande qui le régénère). ISO : tout vient de l'agent.
+                let cloud = config
+                    .linux
+                    .as_ref()
+                    .is_some_and(|l| l.source == fv_config::LinuxSource::CloudImage);
+                CloneIdentityRequest {
+                    hostname: host,
+                    machine_id: true,
+                    ssh_keys: !cloud,
+                }
+                .write(&b.clone_identity_request())
+                .map_err(|e| io_err("écriture de clone-identity.json", e))?;
+            } else {
+                let _ = remove_any(&b.clone_identity_request());
             }
             config.id = Uuid::new_v4();
             // Nouvelles adresses MAC : deux cartes de même MAC ne peuvent pas être sur un réseau.
@@ -255,6 +288,7 @@ mod tests {
         let (m, fake) = manager(d.path());
         let info = m.create(req("src")).unwrap();
         let sb = VmBundle::at(&info.path);
+        en_linux(&sb, fv_config::LinuxSource::CloudImage);
         fake.set_state(&sb, "v1");
         let hash = fv_image::crypt::hash_password("pw");
         let id = fv_image::cloudinit::new_instance_id();
@@ -290,6 +324,151 @@ mod tests {
             fs::read(VmBundle::at(&c2.path).cidata_iso()).unwrap(),
             cloned
         );
+    }
+
+    /// Fait de la VM `b` une VM Linux de la source donnée.
+    fn en_linux(b: &VmBundle, source: fv_config::LinuxSource) {
+        let mut c = b.load().unwrap();
+        c.os = fv_config::GuestOs::Linux;
+        c.linux = Some(fv_config::LinuxConfig {
+            distro: fv_config::LinuxDistro::Ubuntu,
+            source,
+            username: Some("louis".into()),
+            desktop: fv_config::LinuxDesktop::None,
+        });
+        b.save(&c).unwrap();
+    }
+
+    fn lire_cidata(b: &VmBundle) -> (String, String) {
+        let (_, f) = fv_image::iso9660::read_flat(&fs::read(b.cidata_iso()).unwrap()).unwrap();
+        let t =
+            |n: &str| String::from_utf8(f.iter().find(|x| x.0 == n).unwrap().1.clone()).unwrap();
+        (t("user-data"), t("meta-data"))
+    }
+
+    #[test]
+    fn clone_cloud_avec_media_present_nouveau_nom_d_hote_et_demande_d_identite() {
+        let d = tempfile::tempdir().unwrap();
+        let (m, _fake) = manager(d.path());
+        let info = m.create(req("src")).unwrap();
+        let sb = VmBundle::at(&info.path);
+        en_linux(&sb, fv_config::LinuxSource::CloudImage);
+        let hash = fv_image::crypt::hash_password("pw");
+        let iso = fv_image::cloudinit::build_iso(&fv_image::cloudinit::CloudInit {
+            instance_id: "iid-0123456789abcdef",
+            hostname: "src",
+            username: "louis",
+            password_hash: &hash,
+            groups: &["sudo"],
+            agent: Some(&[0x7f, b'E', b'L', b'F', 9]),
+            desktop: None,
+            regional: None,
+        })
+        .unwrap();
+        fs::write(sb.cidata_iso(), &iso).unwrap();
+        let c = m
+            .clone_vm("src", "Mon Clone_2", CloneOptions::default(), &noop)
+            .unwrap();
+        let cb = VmBundle::at(&c.path);
+        let (u, meta) = lire_cidata(&cb);
+        assert!(u.contains("\nhostname: mon-clone-2\n"), "{u}");
+        assert!(meta.contains("local-hostname: mon-clone-2\n"));
+        assert!(!meta.contains("iid-0123456789abcdef"));
+        assert!(
+            u.contains(&format!("passwd: '{hash}'")),
+            "mot de passe conservé"
+        );
+        assert_eq!(fs::read(sb.cidata_iso()).unwrap(), iso, "original intact");
+        let r = CloneIdentityRequest::read(&cb.clone_identity_request()).unwrap();
+        assert_eq!(
+            r,
+            CloneIdentityRequest {
+                hostname: "mon-clone-2".into(),
+                machine_id: true,
+                ssh_keys: false
+            }
+        );
+        assert!(
+            !sb.clone_identity_request().exists(),
+            "rien pour l'original"
+        );
+        // Le clone du clone prend son propre nom.
+        let c2 = m
+            .clone_vm("Mon Clone_2", "troisieme", CloneOptions::default(), &noop)
+            .unwrap();
+        let (u2, _) = lire_cidata(&VmBundle::at(&c2.path));
+        assert!(u2.contains("\nhostname: troisieme\n"));
+    }
+
+    #[test]
+    fn clone_cloud_detache_media_neuf_sans_mot_de_passe() {
+        let d = tempfile::tempdir().unwrap();
+        let (m, _fake) = manager(d.path());
+        let info = m.create(req("src")).unwrap();
+        let sb = VmBundle::at(&info.path);
+        en_linux(&sb, fv_config::LinuxSource::CloudImage);
+        let c = m
+            .clone_vm("src", "copie-2", CloneOptions::default(), &noop)
+            .unwrap();
+        let cb = VmBundle::at(&c.path);
+        let (u, meta) = lire_cidata(&cb);
+        assert!(
+            u.contains("\nhostname: copie-2\n")
+                && !u.contains("\n    passwd:")
+                && !u.contains("$6$")
+        );
+        assert!(meta.starts_with("instance-id: iid-"));
+        let r = CloneIdentityRequest::read(&cb.clone_identity_request()).unwrap();
+        assert!(r.machine_id && !r.ssh_keys && r.hostname == "copie-2");
+    }
+
+    #[test]
+    fn clone_d_une_vm_installee_depuis_une_iso_tout_passe_par_l_agent() {
+        let d = tempfile::tempdir().unwrap();
+        let (m, _fake) = manager(d.path());
+        let info = m.create(req("debian")).unwrap();
+        let sb = VmBundle::at(&info.path);
+        en_linux(&sb, fv_config::LinuxSource::Iso);
+        let c = m
+            .clone_vm("debian", "Debian Test", CloneOptions::default(), &noop)
+            .unwrap();
+        let cb = VmBundle::at(&c.path);
+        assert!(
+            !cb.cidata_iso().exists(),
+            "pas de média cidata pour une VM d'ISO"
+        );
+        let r = CloneIdentityRequest::read(&cb.clone_identity_request()).unwrap();
+        assert_eq!(
+            r,
+            CloneIdentityRequest {
+                hostname: "debian-test".into(),
+                machine_id: true,
+                ssh_keys: true
+            }
+        );
+        // Aucun secret dans la demande.
+        let brut = fs::read_to_string(cb.clone_identity_request()).unwrap();
+        assert!(!brut.contains("pass") && !brut.contains("$6$"), "{brut}");
+    }
+
+    #[test]
+    fn clone_windows_sans_demande_d_identite_meme_si_l_original_en_avait_une() {
+        let d = tempfile::tempdir().unwrap();
+        let (m, _fake) = manager(d.path());
+        let info = m.create(req("win")).unwrap();
+        let sb = VmBundle::at(&info.path);
+        CloneIdentityRequest {
+            hostname: "x".into(),
+            machine_id: true,
+            ssh_keys: true,
+        }
+        .write(&sb.clone_identity_request())
+        .unwrap();
+        let c = m
+            .clone_vm("win", "win2", CloneOptions::default(), &noop)
+            .unwrap();
+        assert!(!VmBundle::at(&c.path).clone_identity_request().exists());
+        assert!(sb.clone_identity_request().exists());
     }
 
     #[test]

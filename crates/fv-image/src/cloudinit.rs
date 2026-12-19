@@ -291,6 +291,80 @@ pub fn new_instance_id() -> String {
     )
 }
 
+/// Remplace la valeur de la ligne `clé: …` (début de ligne) ; `None` si la clé est absente.
+fn replace_line_value(text: &str, key: &str, value: &str) -> Option<String> {
+    let prefix = format!("{key}: ");
+    let mut found = false;
+    let mut out = String::with_capacity(text.len() + value.len());
+    for line in text.split_inclusive('\n') {
+        if !found && line.starts_with(&prefix) {
+            found = true;
+            out.push_str(&prefix);
+            out.push_str(value);
+            out.push('\n');
+        } else {
+            out.push_str(line);
+        }
+    }
+    found.then_some(out)
+}
+
+/// Média `cidata` d'un **clone** à partir de celui de l'original (encore présent) : nouvel
+/// `instance-id` et nom d'hôte du clone (`hostname` de `user-data`, `local-hostname` de
+/// `meta-data`) ; tout le reste (compte, hachage du mot de passe, agent, bureau, réseau) est
+/// recopié tel quel. Sans cela cloud-init, qui rejoue les étapes « par instance » et rétablit le nom
+/// d'hôte à chaque démarrage tant que le média est là (`update_hostname`), redonnerait au clone le
+/// nom de l'original. `hostname` doit déjà être assaini ([`sanitize_hostname`]). Erreur si le média
+/// n'a pas la forme produite par [`build_iso`] : l'appelant garde alors le remplacement de
+/// l'identifiant seul.
+pub fn rebrand_for_clone(iso: &[u8], hostname: &str) -> Result<Vec<u8>, ImageError> {
+    if hostname.is_empty()
+        || hostname.len() > 63
+        || !hostname
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    {
+        return Err(ImageError::Invalid(format!(
+            "nom d'hôte invalide : « {hostname} »"
+        )));
+    }
+    let (label, files) = crate::iso9660::read_flat(iso)?;
+    let get = |n: &str| {
+        files
+            .iter()
+            .find(|(name, _)| name == n)
+            .map(|(_, d)| d.clone())
+    };
+    let missing = |n: &str| ImageError::Invalid(format!("média cidata inattendu : {n} absent"));
+    let user = String::from_utf8(get("user-data").ok_or_else(|| missing("user-data"))?)
+        .map_err(|_| ImageError::Invalid("user-data n'est pas de l'UTF-8".into()))?;
+    let meta = String::from_utf8(get("meta-data").ok_or_else(|| missing("meta-data"))?)
+        .map_err(|_| ImageError::Invalid("meta-data n'est pas de l'UTF-8".into()))?;
+    let unexpected = |n: &str| ImageError::Invalid(format!("média cidata inattendu : {n}"));
+    let user = replace_line_value(&user, "hostname", hostname)
+        .ok_or_else(|| unexpected("pas de ligne hostname"))?;
+    let meta = replace_line_value(&meta, "instance-id", &new_instance_id())
+        .ok_or_else(|| unexpected("pas d'instance-id"))?;
+    let meta = replace_line_value(&meta, "local-hostname", hostname)
+        .ok_or_else(|| unexpected("pas de local-hostname"))?;
+    let rest: Vec<(String, Vec<u8>)> = files
+        .into_iter()
+        .map(|(n, d)| match n.as_str() {
+            "user-data" => (n, user.clone().into_bytes()),
+            "meta-data" => (n, meta.clone().into_bytes()),
+            _ => (n, d),
+        })
+        .collect();
+    let list: Vec<IsoFile<'_>> = rest
+        .iter()
+        .map(|(n, d)| IsoFile {
+            name: n.as_str(),
+            data: d.as_slice(),
+        })
+        .collect();
+    iso9660::build(&label, &list)
+}
+
 const IID_PREFIX: &[u8] = b"instance-id: iid-";
 
 /// Donne un nouvel `instance-id` à un média `cidata` produit par [`build_iso`], en remplaçant sur
@@ -371,6 +445,55 @@ keyboard:
         let v = Regional::new("fr_CH", "Europe/Zurich", "ch", "fr").unwrap();
         c.regional = Some(&v);
         assert!(user_data(&c).contains("--keyboard ch --variant fr --desktop"));
+    }
+
+    #[test]
+    fn media_d_un_clone_nouveau_nom_et_nouvel_instance_id() {
+        let hash = crypt::hash_password("secret-de-test");
+        let agent = [0x7f, b'E', b'L', b'F', 1, 2, 3, 4];
+        let mut c = sample(&hash);
+        c.agent = Some(&agent);
+        let orig = build_iso(&c).unwrap();
+        let clone = rebrand_for_clone(&orig, "t16h-copie").unwrap();
+        let (label, files) = crate::iso9660::read_flat(&clone).unwrap();
+        assert_eq!(label, "cidata");
+        let text = |n: &str| {
+            String::from_utf8(files.iter().find(|f| f.0 == n).unwrap().1.clone()).unwrap()
+        };
+        let (u, m) = (text("user-data"), text("meta-data"));
+        assert!(u.contains("\nhostname: t16h-copie\n") && !u.contains("hostname: ubuntu-test"));
+        assert!(m.contains("local-hostname: t16h-copie\n"));
+        assert!(!m.contains("iid-1\n") && m.starts_with("instance-id: iid-"));
+        // Compte, hachage et agent inchangés ; le reste du user-data identique.
+        assert!(u.contains(&format!("passwd: '{hash}'")) && u.contains("name: louis"));
+        let (_, avant) = crate::iso9660::read_flat(&orig).unwrap();
+        let fichier =
+            |v: &[(String, Vec<u8>)], n: &str| v.iter().find(|f| f.0 == n).unwrap().1.clone();
+        assert_eq!(fichier(&files, AGENT_FILE), fichier(&avant, AGENT_FILE));
+        assert_eq!(
+            fichier(&files, "network-config"),
+            fichier(&avant, "network-config")
+        );
+        assert_eq!(
+            u.replace("t16h-copie", "ubuntu-test").as_bytes(),
+            fichier(&avant, "user-data")
+        );
+        // Deux clones : deux identifiants ; l'original n'est pas touché.
+        assert_ne!(clone, rebrand_for_clone(&orig, "t16h-copie").unwrap());
+        // Refus : nom d'hôte douteux, média étranger.
+        for mauvais in ["", "A", "a b", "a;b"] {
+            assert!(rebrand_for_clone(&orig, mauvais).is_err(), "{mauvais:?}");
+        }
+        let autre = iso9660::build(
+            "cidata",
+            &[IsoFile {
+                name: "user-data",
+                data: b"#cloud-config\nusers: []\n",
+            }],
+        )
+        .unwrap();
+        assert!(rebrand_for_clone(&autre, "x").is_err());
+        assert!(rebrand_for_clone(b"nope", "x").is_err());
     }
 
     #[test]

@@ -211,6 +211,7 @@ pub fn dispatch(msg: &HostMessage, tx: &SyncSender<GuestMessage>) {
             },
         ),
         HostMessage::Exec { .. } => exec::handle(msg, tx),
+        HostMessage::SetIdentity { .. } => crate::identity::handle(msg, tx),
         HostMessage::UpdateAgentChunk { .. } | HostMessage::UpdateAgentCommit { .. } => {
             update::handle(msg, tx)
         }

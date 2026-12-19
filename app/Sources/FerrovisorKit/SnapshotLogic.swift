@@ -19,7 +19,7 @@ public enum SnapshotLogic {
 
     /// Ce que fera « Prendre un instantané » selon l'état de la VM ; `nil` : impossible.
     public static func takeDescription(running: Bool, stopped: Bool) -> String? {
-        if running { return "VM en marche : l'instantané inclura la mémoire (retour sans redémarrer Windows)." }
+        if running { return "VM en marche : l'instantané inclura la mémoire (retour sans redémarrer le système)." }
         if stopped { return "VM arrêtée : instantané à froid (disque, UEFI et TPM)." }
         return nil
     }
@@ -38,7 +38,7 @@ public enum SnapshotLogic {
         if isLive && !running {
             text += " La VM démarrera dans l'état exact de l'instantané (mémoire rechargée)."
         } else if isLive {
-            text += " La VM sera arrêtée puis relancée dans l'état de l'instantané : Windows reprendra là où il en était, sans redémarrer."
+            text += " La VM sera arrêtée puis relancée dans l'état de l'instantané : le système reprendra là où il en était, sans redémarrer."
         }
         return text
     }
@@ -46,7 +46,7 @@ public enum SnapshotLogic {
     /// Confirmation de la restauration « disque seul » d'un instantané avec mémoire : jamais
     /// proposée sans que l'utilisateur l'accepte explicitement.
     public static let diskOnlyConfirmation =
-        "Seul le disque sera restauré : Windows redémarrera comme après une coupure de courant (la mémoire de l'instantané ne sera pas rechargée) et peut signaler un arrêt incorrect."
+        "Seul le disque sera restauré : le système redémarrera comme après une coupure de courant (la mémoire de l'instantané ne sera pas rechargée) et peut signaler un arrêt incorrect."
 
     /// Texte de confirmation avant de supprimer un instantané.
     public static let deleteConfirmation =
@@ -58,6 +58,20 @@ public enum SnapshotLogic {
 
     public static let cloneDuplicateNote =
         "Windows sera en double (même nom de machine et même SID) : sans conséquence pour un usage personnel, à éviter sur un même domaine."
+
+    /// Clone d'une VM Linux (étape 16h) : identité renouvelée par l'agent invité.
+    public static let cloneLinuxNote =
+        "Au premier démarrage, le clone prend son propre nom d'hôte (dérivé de son nom), un nouvel identifiant machine et de nouvelles clés SSH ; sa carte réseau reçoit une nouvelle adresse MAC. Le compte et son mot de passe ne changent pas. L'agent invité doit être installé et à jour."
+
+    /// Refus d'un instantané avec la mémoire : titre du bouton de repli selon le système.
+    public static func shutdownOfferButton(linux: Bool) -> String {
+        linux ? "Arrêter la VM et prendre l'instantané" : "Arrêter Windows et prendre l'instantané"
+    }
+
+    /// Texte du repli : arrêt propre, instantané à froid, redémarrage.
+    public static func shutdownOfferExplanation(linux: Bool) -> String {
+        "\(linux ? "Linux" : "Windows") sera arrêté proprement, l'instantané pris à froid, puis la VM redémarrée."
+    }
 
     /// Un nom de VM valide : 1 à 64 caractères parmi A-Z a-z 0-9 espace _ -.
     public static func isValidVMName(_ name: String) -> Bool {

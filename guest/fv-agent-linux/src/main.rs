@@ -15,6 +15,7 @@ mod assistant;
 mod console;
 mod desktop;
 mod exec;
+mod identity;
 mod install;
 mod log;
 mod port;

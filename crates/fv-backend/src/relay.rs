@@ -54,6 +54,9 @@ pub struct RelayConfig {
     /// Fichier créé quand l'agent annonce une première configuration terminée
     /// (`VmBundle::provisioned_marker`).
     pub provisioned_marker: Option<PathBuf>,
+    /// Demande d'identité d'un clone (`VmBundle::clone_identity_request`, étape 16h) : envoyée à
+    /// l'agent au `hello`, retirée quand l'agent répond `identity_result` avec `ok`.
+    pub identity_request: Option<PathBuf>,
     /// Délai laissé à QEMU pour écrire son pid avant de conclure qu'il ne viendra pas.
     pub startup_grace: Duration,
 }
@@ -67,6 +70,7 @@ impl RelayConfig {
             qemu_pid_file: Some(bundle.qemu_pid_file()),
             hello_marker: Some(bundle.agent_seen_marker()),
             provisioned_marker: Some(bundle.provisioned_marker()),
+            identity_request: Some(bundle.clone_identity_request()),
             startup_grace: Duration::from_secs(60),
         }
     }
@@ -103,7 +107,12 @@ struct Hub {
     clients: HashMap<u64, Peer>,
     qemu: Option<Peer>,
     last_hello: Option<Line>,
+    /// Dernier envoi de la demande d'identité (les `hello` arrivent en rafale).
+    identity_sent: Option<Instant>,
 }
+
+/// Délai minimal entre deux envois de la demande d'identité d'un clone.
+const IDENTITY_RESEND: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Side {
@@ -114,6 +123,7 @@ enum Side {
 struct Shared {
     hello_marker: Option<PathBuf>,
     provisioned_marker: Option<PathBuf>,
+    identity_request: Option<PathBuf>,
     hub: Mutex<Hub>,
     next_id: AtomicU64,
 }
@@ -130,6 +140,26 @@ fn is_hello(line: &str) -> bool {
             .is_some_and(|v| v["type"] == "hello")
 }
 
+/// La ligne est-elle la réponse `identity_result` de l'agent ? `Some(ok)` si oui.
+fn identity_result(line: &str) -> Option<bool> {
+    if !line.contains("identity_result") {
+        return None;
+    }
+    let v = serde_json::from_str::<serde_json::Value>(line).ok()?;
+    (v["type"] == "identity_result").then(|| v["ok"] == true)
+}
+
+/// Ligne `set_identity` à envoyer à l'agent d'après le fichier de demande.
+fn identity_line(path: &Path) -> Option<String> {
+    let req = fv_config::CloneIdentityRequest::read(path)?;
+    fv_agent_proto::encode(&fv_agent_proto::HostMessage::SetIdentity {
+        hostname: req.hostname,
+        machine_id: req.machine_id,
+        ssh_keys: req.ssh_keys,
+    })
+    .ok()
+}
+
 /// La ligne est-elle un état de session annonçant la première configuration terminée ?
 fn is_provisioned(line: &str) -> bool {
     line.contains("\"provision\"")
@@ -139,10 +169,15 @@ fn is_provisioned(line: &str) -> bool {
 }
 
 impl Shared {
-    fn new(hello_marker: Option<PathBuf>, provisioned_marker: Option<PathBuf>) -> Arc<Self> {
+    fn new(
+        hello_marker: Option<PathBuf>,
+        provisioned_marker: Option<PathBuf>,
+        identity_request: Option<PathBuf>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             hello_marker,
             provisioned_marker,
+            identity_request,
             hub: Mutex::new(Hub::default()),
             next_id: AtomicU64::new(1),
         })
@@ -219,6 +254,29 @@ impl Shared {
                 if let Some(m) = &self.provisioned_marker {
                     if is_provisioned(line) {
                         let _ = fs::write(m, "");
+                    }
+                }
+                if let Some(req) = &self.identity_request {
+                    if let Some(ok) = identity_result(line) {
+                        if ok {
+                            let _ = fs::remove_file(req);
+                            info!("identité du clone appliquée par l'agent");
+                        } else {
+                            warn!("l'agent n'a pas pu appliquer l'identité du clone : {line}");
+                        }
+                    } else if is_hello(line)
+                        && !hub
+                            .identity_sent
+                            .is_some_and(|t| t.elapsed() < IDENTITY_RESEND)
+                    {
+                        if let (true, Some(l)) = (req.exists(), identity_line(req)) {
+                            if let Some(q) = &hub.qemu {
+                                if q.push(&Arc::from(l)) {
+                                    hub.identity_sent = Some(Instant::now());
+                                    info!("demande d'identité du clone envoyée à l'agent");
+                                }
+                            }
+                        }
                     }
                 }
                 let dead: Vec<u64> = hub
@@ -374,7 +432,11 @@ fn run_inner(cfg: &RelayConfig, stop: &AtomicBool) -> std::io::Result<()> {
     }
     info!(qemu = %cfg.qemu_socket.display(), clients = %cfg.client_socket.display(), "relais prêt");
 
-    let shared = Shared::new(cfg.hello_marker.clone(), cfg.provisioned_marker.clone());
+    let shared = Shared::new(
+        cfg.hello_marker.clone(),
+        cfg.provisioned_marker.clone(),
+        cfg.identity_request.clone(),
+    );
     let local_stop = Arc::new(AtomicBool::new(false));
     let mut threads = Vec::new();
     for (l, side) in [(qemu_listener, Side::Qemu), (client_listener, Side::Client)] {
@@ -439,6 +501,7 @@ mod tests {
                 qemu_pid_file,
                 hello_marker: Some(dir.path().join("agent-seen")),
                 provisioned_marker: Some(dir.path().join("provisioned")),
+                identity_request: Some(dir.path().join("clone-identity.json")),
                 startup_grace: Duration::from_secs(60),
             };
             let stop = Arc::new(AtomicBool::new(false));
@@ -575,6 +638,45 @@ mod tests {
         qemu.say(r#"{"v":1,"type":"session","provision":"done"}"#);
         settle();
         assert!(marker.exists());
+    }
+
+    #[test]
+    fn la_demande_d_identite_d_un_clone_part_au_hello_une_fois_puis_est_retiree() {
+        let rig = Rig::start(None);
+        let req = rig.cfg.identity_request.clone().unwrap();
+        fv_config::CloneIdentityRequest {
+            hostname: "t16h-copie".into(),
+            machine_id: true,
+            ssh_keys: false,
+        }
+        .write(&req)
+        .unwrap();
+        let mut qemu = rig.qemu();
+        settle();
+        qemu.say(HELLO);
+        let line = qemu.hear();
+        let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v["type"], "set_identity");
+        assert_eq!(v["hostname"], "t16h-copie");
+        assert_eq!(v["machine_id"], true);
+        assert_eq!(v["ssh_keys"], false);
+        // Rafale de hello : une seule demande dans la fenêtre de renvoi.
+        qemu.say(HELLO);
+        assert!(qemu.silent(300), "pas de doublon immédiat");
+        // Un échec garde la demande ; un succès la retire.
+        qemu.say(r#"{"v":1,"type":"identity_result","ok":false,"hostname":"x","message":"non"}"#);
+        settle();
+        assert!(req.exists(), "échec : demande conservée");
+        qemu.say(
+            r#"{"v":1,"type":"identity_result","ok":true,"hostname":"t16h-copie","message":"ok"}"#,
+        );
+        settle();
+        assert!(!req.exists(), "succès : demande retirée");
+        // Plus de demande : un hello ne renvoie rien.
+        let mut qemu2 = rig.qemu();
+        settle();
+        qemu2.say(HELLO);
+        assert!(qemu2.silent(300));
     }
 
     #[test]
@@ -751,6 +853,7 @@ mod tests {
             qemu_pid_file: Some(pidf.clone()),
             hello_marker: None,
             provisioned_marker: None,
+            identity_request: None,
             startup_grace: Duration::from_millis(50),
         };
         let mut seen = false;

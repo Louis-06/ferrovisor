@@ -1,7 +1,41 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 use crate::{validate_name, ConfigError, VmConfig};
+
+/// Demande d'identité d'un clone Linux (`clone-identity.json`), sans secret : posée par le clonage,
+/// transmise à l'agent invité par le relais d'agent au premier `hello`, retirée quand l'agent
+/// confirme (voir [`VmBundle::clone_identity_request`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloneIdentityRequest {
+    /// Nom d'hôte du clone (déjà assaini).
+    pub hostname: String,
+    /// Régénérer `/etc/machine-id`.
+    #[serde(default)]
+    pub machine_id: bool,
+    /// Régénérer les clés d'hôte SSH.
+    #[serde(default)]
+    pub ssh_keys: bool,
+}
+
+impl CloneIdentityRequest {
+    /// Lit la demande ; `None` si le fichier est absent ou illisible.
+    pub fn read(path: &Path) -> Option<Self> {
+        serde_json::from_slice(&fs::read(path).ok()?).ok()
+    }
+
+    /// Écrit la demande (atomique : écriture puis renommage).
+    pub fn write(&self, path: &Path) -> std::io::Result<()> {
+        let tmp = path.with_extension("json.tmp");
+        fs::write(
+            &tmp,
+            serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?,
+        )?;
+        fs::rename(&tmp, path)
+    }
+}
 
 /// Extension d'un bundle de VM.
 pub const BUNDLE_EXTENSION: &str = "fvm";
@@ -105,6 +139,12 @@ impl VmBundle {
     pub fn answers_iso(&self) -> PathBuf {
         self.root.join("answers.iso")
     }
+    /// Demande d'identité d'un clone Linux (étape 16h, `clone-identity.json`, sans secret) : nom
+    /// d'hôte à appliquer, clés à régénérer. Posée au clonage, retirée par le relais d'agent quand
+    /// l'agent de l'invité confirme l'avoir appliquée. Capturée avec les instantanés à froid.
+    pub fn clone_identity_request(&self) -> PathBuf {
+        self.root.join("clone-identity.json")
+    }
     /// État de l'installation automatique Linux (`install-linux.json`, sans secret).
     pub fn linux_install_state(&self) -> PathBuf {
         self.root.join("install-linux.json")
@@ -160,6 +200,12 @@ impl VmBundle {
     /// démarrage de la VM, jamais à son arrêt.
     pub fn stop_requested_marker(&self) -> PathBuf {
         self.run_dir().join("stop-requested")
+    }
+    /// Marqueur écrit au démarrage d'une VM Linux lancée avec la 3D expérimentale
+    /// (`FV_EXPERIMENTAL_LINUX_3D`, étape 16g) : l'instantané à chaud la refuse d'après ce que la
+    /// VM en marche utilise réellement, pas d'après l'environnement du processus qui le demande.
+    pub fn linux_3d_marker(&self) -> PathBuf {
+        self.run_dir().join("linux-3d")
     }
     pub fn tpm_socket(&self) -> PathBuf {
         self.run_dir().join("tpm.sock")

@@ -817,7 +817,8 @@ fn handle_line(line: &str) {
         Ok(
             HostMessage::MountFolder { .. }
             | HostMessage::UnmountFolder { .. }
-            | HostMessage::FetchFiles { .. },
+            | HostMessage::FetchFiles { .. }
+            | HostMessage::SetIdentity { .. },
         ) => {}
         Ok(HostMessage::GpuDriverFile { .. } | HostMessage::GpuDriver { .. }) => log(
             "WARN",

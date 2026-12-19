@@ -1371,6 +1371,14 @@ impl Inner {
                 info!(%id, ok, %message, "résultat du presse-papiers de fichiers vers Windows");
                 self.emit(AgentEvent::ClipboardPutResult { id, ok, message });
             }
+            // Le relais d'agent retire la demande d'identité d'un clone sur ce message ; l'hôte
+            // n'a rien d'autre à en faire que le journaliser.
+            GuestMessage::IdentityResult {
+                ok,
+                hostname,
+                message,
+                ..
+            } => info!(ok, %hostname, %message, "identité du clone"),
             GuestMessage::UpdateResult { ok, message } => {
                 info!(ok, %message, "résultat de la mise à jour de l'agent");
                 if let Some(tx) = lock(&self.update_wait).as_ref() {

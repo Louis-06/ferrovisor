@@ -234,6 +234,17 @@ pub enum HostMessage {
     /// Demande les informations de l'invité (réponse : `GuestMessage::Info`). Étape 16c : traité
     /// par l'agent Linux ; l'agent Windows l'ignore (l'hôte se rabat sur le `Hello`).
     Info,
+    /// Linux (étape 16h) : identité d'un **clone** : nom d'hôte `hostname` (nom DNS déjà assaini
+    /// par l'hôte ; l'agent le revalide), `/etc/hosts` mis à jour si l'ancien nom y figure, et,
+    /// selon les indicateurs, nouveau `/etc/machine-id` et nouvelles clés SSH de l'hôte. Idempotent
+    /// (rejoué sans mal). Réponse : `IdentityResult`. Aucun mot de passe : le compte ne change pas.
+    SetIdentity {
+        hostname: String,
+        #[serde(default)]
+        machine_id: bool,
+        #[serde(default)]
+        ssh_keys: bool,
+    },
     /// Pilote 3D (traité par le **service**) : un morceau du fichier `name` du paquet viogpu3d, à
     /// `offset` octets du début (le morceau d'offset 0 repart de zéro ; un offset qui ne suit pas
     /// le précédent, ou un nom hors de la liste autorisée, fait échouer avec `GpuDriverResult`).
@@ -505,6 +516,19 @@ pub enum GuestMessage {
     },
     Pong {
         id: u64,
+    },
+    /// Réponse à `SetIdentity` : `ok` seulement si tout ce qui était demandé est en place.
+    IdentityResult {
+        ok: bool,
+        /// Nom d'hôte en vigueur après l'opération.
+        hostname: String,
+        /// Un nouvel identifiant de machine a été écrit.
+        #[serde(default)]
+        machine_id_changed: bool,
+        /// De nouvelles clés d'hôte SSH ont été générées.
+        #[serde(default)]
+        ssh_keys_changed: bool,
+        message: String,
     },
     ClipboardChanged {
         text: String,
@@ -1387,6 +1411,29 @@ mod tests {
             ok: true,
             message: "en place".into(),
         });
+        aller_retour(HostMessage::SetIdentity {
+            hostname: "t16h-clone".into(),
+            machine_id: true,
+            ssh_keys: false,
+        });
+        aller_retour(GuestMessage::IdentityResult {
+            ok: true,
+            hostname: "t16h-clone".into(),
+            machine_id_changed: true,
+            ssh_keys_changed: false,
+            message: "identité appliquée".into(),
+        });
+        // Un message d'un hôte plus ancien (indicateurs absents) reste lisible.
+        let m: HostMessage =
+            serde_json::from_str(r#"{"type":"set_identity","hostname":"x"}"#).unwrap();
+        assert_eq!(
+            m,
+            HostMessage::SetIdentity {
+                hostname: "x".into(),
+                machine_id: false,
+                ssh_keys: false
+            }
+        );
         aller_retour(GuestMessage::Pong { id: u64::MAX });
         aller_retour(GuestMessage::ClipboardChanged {
             text: "x\ty".into(),

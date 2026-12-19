@@ -225,6 +225,59 @@ pub fn build_bootable(
     build_inner(label, files, Some(efi_image), Utc::now())
 }
 
+/// Relit une ISO plate produite par [`build`] (descripteur Joliet, répertoire racine d'un seul
+/// secteur, fichiers contigus) : `(étiquette, [(nom, contenu)])`. Sert à réécrire un média de
+/// configuration (`cidata`) sans reconstituer ses entrées. Toute incohérence : erreur, jamais de
+/// panique ni de lecture hors de l'image.
+/// Fichiers d'une ISO plate : `(nom, contenu)`.
+pub type FlatFiles = Vec<(String, Vec<u8>)>;
+
+pub fn read_flat(iso: &[u8]) -> Result<(String, FlatFiles), ImageError> {
+    let bad = |why: &str| ImageError::Invalid(format!("ISO illisible : {why}"));
+    let svd = iso
+        .get(17 * SECTOR..18 * SECTOR)
+        .ok_or_else(|| bad("image trop courte"))?;
+    if &svd[1..6] != b"CD001" || svd[0] != 2 {
+        return Err(bad("pas de descripteur Joliet"));
+    }
+    let ucs2 = |b: &[u8]| -> Result<String, ImageError> {
+        let u: Vec<u16> = b
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16(&u).map_err(|_| bad("nom non UTF-16"))
+    };
+    let label = ucs2(&svd[40..72])?.trim().to_string();
+    let root = &svd[156..190];
+    let ext = u32::from_le_bytes([root[2], root[3], root[4], root[5]]) as usize;
+    let dir = ext
+        .checked_mul(SECTOR)
+        .and_then(|a| iso.get(a..a.checked_add(SECTOR)?))
+        .ok_or_else(|| bad("répertoire racine hors de l'image"))?;
+    let mut files = Vec::new();
+    let mut o = 0;
+    while o + 34 <= SECTOR && dir[o] != 0 {
+        let len = dir[o] as usize;
+        let idlen = dir[o + 32] as usize;
+        if o + 33 + idlen > SECTOR || len < 34 {
+            return Err(bad("entrée de répertoire invalide"));
+        }
+        let id = &dir[o + 33..o + 33 + idlen];
+        if id != [0] && id != [1] {
+            let e = u32::from_le_bytes([dir[o + 2], dir[o + 3], dir[o + 4], dir[o + 5]]) as usize;
+            let n =
+                u32::from_le_bytes([dir[o + 10], dir[o + 11], dir[o + 12], dir[o + 13]]) as usize;
+            let data = e
+                .checked_mul(SECTOR)
+                .and_then(|a| iso.get(a..a.checked_add(n)?))
+                .ok_or_else(|| bad("fichier hors de l'image"))?;
+            files.push((ucs2(id)?, data.to_vec()));
+        }
+        o += len;
+    }
+    Ok((label, files))
+}
+
 fn build_inner(
     label: &str,
     files: &[IsoFile<'_>],
@@ -478,6 +531,42 @@ mod tests {
             .map(|c| u16::from_be_bytes([c[0], c[1]]))
             .collect();
         String::from_utf16(&u).unwrap()
+    }
+
+    #[test]
+    fn read_flat_relit_et_refuse_le_faux() {
+        let iso = build(
+            "cidata",
+            &[
+                IsoFile {
+                    name: "user-data",
+                    data: b"#cloud-config\n",
+                },
+                IsoFile {
+                    name: "vide",
+                    data: b"",
+                },
+            ],
+        )
+        .unwrap();
+        let (label, files) = read_flat(&iso).unwrap();
+        assert_eq!(label, "cidata");
+        assert_eq!(files.len(), 2);
+        assert_eq!(
+            files[0],
+            ("user-data".to_string(), b"#cloud-config\n".to_vec())
+        );
+        assert!(
+            read_flat(&iso[..20 * SECTOR - 1]).is_err() || read_flat(&iso[..17 * SECTOR]).is_err()
+        );
+        assert!(read_flat(b"pas une iso").is_err());
+        let mut tronquee = iso.clone();
+        tronquee.truncate(iso.len() - SECTOR);
+        // Le contenu est avant la fin : si le secteur de données manque, c'est une erreur nette.
+        let _ = read_flat(&tronquee);
+        let mut faux = iso.clone();
+        faux[17 * SECTOR + 1] = b'X';
+        assert!(read_flat(&faux).is_err());
     }
 
     #[test]

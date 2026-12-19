@@ -264,9 +264,9 @@ pub(crate) struct SnapInfo {
 }
 
 fn snap_info(spec: &VmSpec) -> SnapInfo {
-    let blocker = if !spec.cdroms.is_empty() {
-        Some("instantanés à chaud indisponibles avec un lecteur de CD-ROM (installation en cours : éjectez les ISO)".to_string())
-    } else if matches!(spec.gpu, GpuSpec::Virgl { .. }) {
+    // Les lecteurs de CD-ROM AHCI sont sauvegardés (état du HBA et des ports, étape 16h) : leurs
+    // ISO sont des fichiers de l'hôte que `fv-core` ramène avec l'instantané.
+    let blocker = if matches!(spec.gpu, GpuSpec::Virgl { .. }) {
         Some("instantanés à chaud indisponibles avec le GPU 3D (virtio-gpu 3D : état du moteur de rendu non sauvegardable) ; repassez l'écran en 2D".to_string())
     } else if spec.disk.is_some() {
         Some("instantanés à chaud indisponibles avec un disque virtio-blk (seul NVMe est pris en charge)".to_string())

@@ -22,6 +22,22 @@ import Testing
         #expect(SnapshotLogic.takeDescription(running: false, stopped: false) == nil)
     }
 
+    @Test func textesNeutresEtLinux() {
+        // Aucun texte commun à Linux et Windows ne cite Windows (étape 16h).
+        let communs = [
+            SnapshotLogic.takeDescription(running: true, stopped: false)!,
+            SnapshotLogic.restoreConfirmation(running: true, isLive: true),
+            SnapshotLogic.diskOnlyConfirmation,
+        ]
+        for t in communs { #expect(!t.contains("Windows"), "\(t)") }
+        #expect(SnapshotLogic.shutdownOfferButton(linux: true) == "Arrêter la VM et prendre l'instantané")
+        #expect(SnapshotLogic.shutdownOfferButton(linux: false).contains("Windows"))
+        #expect(SnapshotLogic.shutdownOfferExplanation(linux: true).hasPrefix("Linux"))
+        let note = SnapshotLogic.cloneLinuxNote
+        #expect(note.contains("nom d'hôte") && note.contains("MAC") && note.contains("mot de passe"))
+        #expect(!note.contains("TPM") && !note.contains("SID"))
+    }
+
     @Test func restaurationBloquee() {
         // À froid sur VM en marche : bloqué ; à chaud sur VM en marche ou arrêtée : permis.
         #expect(SnapshotLogic.restoreBlock(running: true, stopped: false, isLive: false, diskPresent: true) != nil)

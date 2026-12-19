@@ -763,15 +763,71 @@ impl PciDevice for Ahci {
     fn state_name(&self) -> &'static str {
         "ahci"
     }
+    /// État du HBA et de chaque port (registres, dernier « sens » SCSI) : les commandes sont
+    /// exécutées de façon synchrone dans le vCPU, aucune n'est en vol quand la machine est en
+    /// pause. Le contenu des ISO n'est pas sauvegardé (fichiers de l'hôte) ; seule leur taille est
+    /// vérifiée au chargement, pour ne pas reprendre un état sur un autre média.
     fn save_state(&self, w: &mut SnapWriter) {
         w.u32(self.ports.len() as u32);
+        w.u32(self.ghc);
+        w.bool(self.intx_disabled);
+        for p in &self.ports {
+            w.u64(p.cd.as_ref().map_or(0, |c| c.blocks));
+            w.u64(p.clb);
+            w.u64(p.fb);
+            for v in [
+                p.is, p.ie, p.cmd, p.tfd, p.sig, p.ssts, p.sctl, p.serr, p.ci,
+            ] {
+                w.u32(v);
+            }
+            w.u8(p.sense.key);
+            w.u8(p.sense.asc);
+            w.u8(p.sense.ascq);
+        }
     }
     fn load_state(&mut self, r: &mut SnapReader) -> SnapResult<()> {
         let n = r.u32()? as usize;
         if n != self.ports.len() {
             return crate::snap::err("AHCI : nombre de lecteurs différent");
         }
+        let ghc = r.u32()?;
+        let intx_disabled = r.bool()?;
+        // Tout est lu avant d'être appliqué : un état tronqué ne laisse rien à moitié changé.
+        let mut loaded = Vec::with_capacity(n);
+        for (i, p) in self.ports.iter().enumerate() {
+            let blocks = r.u64()?;
+            let have = p.cd.as_ref().map_or(0, |c| c.blocks);
+            if blocks != have {
+                return crate::snap::err(format!(
+                    "AHCI : le CD-ROM du port {i} n'est plus le même ({blocks} blocs enregistrés, {have} maintenant)"
+                ));
+            }
+            let (clb, fb) = (r.u64()?, r.u64()?);
+            let mut v = [0u32; 9];
+            for x in &mut v {
+                *x = r.u32()?;
+            }
+            let sense = Sense {
+                key: r.u8()?,
+                asc: r.u8()?,
+                ascq: r.u8()?,
+            };
+            loaded.push((clb, fb, v, sense));
+        }
+        self.ghc = ghc;
+        self.intx_disabled = intx_disabled;
+        for (p, (clb, fb, v, sense)) in self.ports.iter_mut().zip(loaded) {
+            p.clb = clb;
+            p.fb = fb;
+            [
+                p.is, p.ie, p.cmd, p.tfd, p.sig, p.ssts, p.sctl, p.serr, p.ci,
+            ] = v;
+            p.sense = sense;
+        }
         Ok(())
+    }
+    fn restore_irq(&mut self) {
+        self.refresh_irq();
     }
     fn config(&self) -> &ConfigSpace {
         &self.cfg
@@ -913,6 +969,59 @@ mod tests {
         let mut b = [0u8; 4];
         assert!(mem.read(CLB + 4, &mut b));
         u32::from_le_bytes(b)
+    }
+
+    #[test]
+    fn etat_sauvegarde_et_restaure_aller_retour() {
+        let (mut a, mem, line) = setup(4);
+        start(&mut a);
+        // Une lecture hors limites laisse un « sens » SCSI et une interruption en attente.
+        let cdb = cdb(&[0x28, 0, 0, 0, 0, 99, 0, 0, 1, 0]).unwrap();
+        issue(&mut a, &mem, 0xA0, 0, Some(cdb), 2048);
+        let mut w = SnapWriter::new();
+        a.save_state(&mut w);
+        let bytes = w.into_bytes();
+        // Une machine neuve (même ISO), puis l'état rechargé : mêmes registres, même ligne d'IRQ.
+        let (mut b, _, line_b) = setup(4);
+        let mut r = SnapReader::new(&bytes);
+        b.load_state(&mut r).unwrap();
+        r.finish("ahci").unwrap();
+        b.restore_irq();
+        for off in [
+            REG_GHC,
+            REG_IS,
+            PORT_BASE + P_CLB,
+            PORT_BASE + P_FB,
+            PORT_BASE + P_IS,
+            PORT_BASE + P_IE,
+            PORT_BASE + P_CMD,
+            PORT_BASE + P_TFD,
+            PORT_BASE + P_SIG,
+            PORT_BASE + P_SSTS,
+            PORT_BASE + P_CI,
+        ] {
+            assert_eq!(rd(&mut a, off), rd(&mut b, off), "registre {off:#x}");
+        }
+        assert_eq!(
+            line.0.load(Ordering::SeqCst),
+            line_b.0.load(Ordering::SeqCst),
+            "ligne d'interruption ré-affirmée"
+        );
+        assert_eq!(a.ports[0].sense.key, b.ports[0].sense.key);
+        assert_ne!(b.ports[0].sense.key, 0, "le sens SCSI survit");
+        // Un autre média, un autre nombre de lecteurs ou un état tronqué sont refusés.
+        let (mut c, _, _) = setup(8);
+        let e = c.load_state(&mut SnapReader::new(&bytes)).unwrap_err();
+        assert!(e.0.contains("n'est plus le même"), "{e}");
+        assert!(b
+            .load_state(&mut SnapReader::new(&bytes[..bytes.len() - 3]))
+            .is_err());
+        let mut deux = Ahci::new(
+            vec![Cd::new(iso(4)).unwrap(), Cd::new(iso(4)).unwrap()],
+            mem,
+            Arc::new(Line(AtomicBool::new(false))),
+        );
+        assert!(deux.load_state(&mut SnapReader::new(&bytes)).is_err());
     }
 
     #[test]

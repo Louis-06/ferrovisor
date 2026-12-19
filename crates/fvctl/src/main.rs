@@ -962,7 +962,7 @@ enum SnapshotCommand {
         name: String,
         #[arg(long, default_value = "")]
         description: String,
-        /// Si l'instantané à chaud est impossible (ou pour l'éviter) : arrête Windows
+        /// Si l'instantané à chaud est impossible (ou pour l'éviter) : arrête la VM
         /// proprement, prend un instantané à froid
         #[arg(long)]
         shutdown: bool,
@@ -976,7 +976,7 @@ enum SnapshotCommand {
         /// Restaure aussi la configuration (mémoire, vCPU…) de l'instantané
         #[arg(long)]
         restore_config: bool,
-        /// Instantané à chaud : ne restaure QUE le disque (VM arrêtée requise) ; Windows
+        /// Instantané à chaud : ne restaure QUE le disque (VM arrêtée requise) ; l'invité
         /// redémarre comme après une coupure de courant. Sans cette option, un instantané avec
         /// mémoire n'est jamais restauré à moitié : si la mémoire ne peut pas être rechargée,
         /// la commande échoue sans rien modifier.
@@ -5896,7 +5896,7 @@ fn run_snapshot(
                 Ok(s) => s,
                 Err(CoreError::LiveUnsupported(m)) => {
                     eprintln!("fvctl : {m}");
-                    eprintln!("Relancez avec --shutdown pour arrêter Windows puis prendre un instantané à froid.");
+                    eprintln!("Relancez avec --shutdown pour arrêter la VM puis prendre un instantané à froid.");
                     return Ok(ExitCode::from(1));
                 }
                 Err(e) => return Err(e),
@@ -5923,7 +5923,7 @@ fn run_snapshot(
         } => {
             if !yes {
                 let extra = if disk_only {
-                    " Seul le disque est restauré : Windows redémarrera comme après une coupure de courant."
+                    " Seul le disque est restauré : l'invité redémarrera comme après une coupure de courant."
                 } else {
                     ""
                 };
@@ -5961,7 +5961,7 @@ fn run_snapshot(
                     "VM « {vm} » revenue à l'instantané « {} »{}.",
                     out.snapshot.name,
                     if out.resumed_memory {
-                        " (mémoire rechargée, Windows n'a pas redémarré)"
+                        " (mémoire rechargée, le système n'a pas redémarré)"
                     } else {
                         ""
                     }
@@ -6883,18 +6883,29 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             } else {
                 println!("VM « {vm} » clonée sous « {new_name} ».");
                 if info.config.is_linux() {
-                    if fv_config::VmBundle::at(&info.path).cidata_iso().is_file() {
-                        println!(
-                            "Au premier démarrage, le clone reçoit un nouvel identifiant machine, \
-                             des clés SSH neuves et (média cidata neuf, sans mot de passe) le nom \
-                             d'hôte « {new_name} » ; le compte et son mot de passe sont ceux de \
-                             l'original."
-                        );
-                    } else {
-                        println!(
+                    let b = fv_config::VmBundle::at(&info.path);
+                    match fv_config::CloneIdentityRequest::read(&b.clone_identity_request()) {
+                        Some(r) => {
+                            println!(
+                                "Au premier démarrage, le clone prend le nom d'hôte « {} », un \
+                                 nouvel identifiant machine{} ; le compte et son mot de passe sont \
+                                 ceux de l'original.",
+                                r.hostname,
+                                if r.ssh_keys || b.cidata_iso().is_file() {
+                                    " et de nouvelles clés SSH"
+                                } else {
+                                    ""
+                                }
+                            );
+                            println!(
+                                "(appliqué par l'agent invité : sans agent, ou avec un agent \
+                                 ancien, mettez-le à jour avec `fvctl agent {new_name} update`)"
+                            );
+                        }
+                        None => println!(
                             "Le clone garde le nom de machine et l'identifiant machine de \
                              l'original : changez-les si les deux VM se côtoient sur un même réseau."
-                        );
+                        ),
                     }
                 } else {
                     println!(

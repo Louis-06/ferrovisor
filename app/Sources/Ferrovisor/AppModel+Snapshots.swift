@@ -57,9 +57,9 @@ extension AppModel {
             })
     }
 
-    /// Repli : arrête Windows proprement, instantané à froid, puis redémarre la VM.
+    /// Repli : arrête la VM proprement, instantané à froid, puis redémarre la VM.
     func takeSnapshotAfterShutdown(_ offer: ShutdownOffer) async {
-        await runLong(offer.vm, "Arrêt de Windows…") { progress in
+        await runLong(offer.vm, "Arrêt de la VM…") { progress in
             _ = try await service.takeSnapshotAfterShutdown(
                 offer.vm, snapshotName: offer.snapshotName, description: offer.description, restart: true,
                 progress: progress)

@@ -7,6 +7,7 @@ struct SnapshotsWindow: View {
     let name: String
 
     private var vm: VmInfo? { model.vms.first { $0.name == name } }
+    private var isLinux: Bool { vm?.isLinux ?? false }
     private var running: Bool { vm?.state == .running }
     private var stopped: Bool { vm?.state == .stopped }
     private var busy: String? { model.pending[name] }
@@ -80,7 +81,7 @@ struct SnapshotsWindow: View {
         ) { offer in
             // Le disque seul exige une VM arrêtée ; aucun bouton par défaut : choix explicite.
             if !running {
-                Button("Restaurer le disque seul (Windows redémarrera)", role: .destructive) {
+                Button("Restaurer le disque seul (le système redémarrera)", role: .destructive) {
                     Task { await model.restoreSnapshot(offer.target, diskOnly: true) }
                 }
             }
@@ -106,11 +107,11 @@ struct SnapshotsWindow: View {
                 get: { ui.shutdownOffer?.vm == name }, set: { if !$0 { ui.shutdownOffer = nil } }),
             titleVisibility: .visible, presenting: ui.shutdownOffer
         ) { offer in
-            Button("Arrêter Windows et prendre l'instantané") {
+            Button(SnapshotLogic.shutdownOfferButton(linux: isLinux)) {
                 Task { await model.takeSnapshotAfterShutdown(offer) }
             }
         } message: { offer in
-            Text("\(offer.reason)\nWindows sera arrêté proprement, l'instantané pris à froid, puis la VM redémarrée.")
+            Text("\(offer.reason)\n\(SnapshotLogic.shutdownOfferExplanation(linux: isLinux))")
         }
         .task {
             while !Task.isCancelled {

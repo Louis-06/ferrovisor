@@ -9,6 +9,7 @@ struct CloneSheet: View {
         @Bindable var ui = model.cloneUI
         let source = ui.source ?? ""
         let valid = SnapshotLogic.isValidVMName(ui.newName.trimmingCharacters(in: .whitespaces))
+        let isLinux = model.vms.first { $0.name == source }?.isLinux ?? false
         return VStack(alignment: .leading, spacing: 14) {
             Text("Cloner « \(source) »").font(.title2.bold())
             Text("Copie instantanée (APFS) : le clone ne prend presque aucune place au départ.")
@@ -20,15 +21,20 @@ struct CloneSheet: View {
                         .font(.caption).foregroundStyle(.red)
                 }
                 Toggle("Garder les instantanés", isOn: $ui.keepSnapshots)
-                Toggle("Réinitialiser le TPM", isOn: $ui.freshTPM)
-                if ui.freshTPM {
-                    Label(SnapshotLogic.freshTpmWarning, systemImage: "exclamationmark.triangle")
-                        .font(.caption).foregroundStyle(.orange)
+                if isLinux {
+                    // Linux : pas de TPM, mais une identité à renouveler (nom d'hôte, clés, MAC).
+                    Text(SnapshotLogic.cloneLinuxNote).font(.caption).foregroundStyle(.secondary)
                 } else {
-                    Text("Clone identique : le TPM est copié (aucune clé de récupération à saisir).")
-                        .font(.caption).foregroundStyle(.secondary)
+                    Toggle("Réinitialiser le TPM", isOn: $ui.freshTPM)
+                    if ui.freshTPM {
+                        Label(SnapshotLogic.freshTpmWarning, systemImage: "exclamationmark.triangle")
+                            .font(.caption).foregroundStyle(.orange)
+                    } else {
+                        Text("Clone identique : le TPM est copié (aucune clé de récupération à saisir).")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Text(SnapshotLogic.cloneDuplicateNote).font(.caption).foregroundStyle(.secondary)
                 }
-                Text(SnapshotLogic.cloneDuplicateNote).font(.caption).foregroundStyle(.secondary)
             }
             .formStyle(.grouped)
             if let error = ui.error {

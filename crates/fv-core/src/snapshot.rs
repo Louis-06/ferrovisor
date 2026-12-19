@@ -23,6 +23,8 @@ use crate::{CoreError, Manager, Progress, ProgressFn, StartOptions};
 const META: &str = "meta.json";
 const BACKUP_DIR: &str = ".restore-backup";
 const COMMITTED: &str = "committed";
+/// Posé dans `.restore-backup/` quand les médias (`cidata`, demande d'identité) ont été mis de côté.
+const MEDIA_TOUCHED: &str = "media-touched";
 const CURRENT: &str = "current";
 const MAX_NAME_CHARS: usize = 100;
 const MAX_DESCRIPTION_CHARS: usize = 1000;
@@ -49,6 +51,19 @@ pub struct SnapshotHardware {
     pub tools_media: bool,
 }
 
+/// Médias et fichiers de la VM capturés avec l'instantané, hors disque, UEFI, TPM et configuration
+/// (étape 16h). Absent des instantanés plus anciens : leur restauration ne touche pas à ces fichiers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotMedia {
+    /// Un média `cidata` (première configuration d'une VM Linux cloud) était branché : le disque
+    /// de l'instantané en a encore besoin, il revient avec lui.
+    #[serde(default)]
+    pub cidata: bool,
+    /// Une demande d'identité de clone (`clone-identity.json`) n'était pas encore appliquée.
+    #[serde(default)]
+    pub clone_identity: bool,
+}
+
 /// Métadonnées d'un instantané (`meta.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -69,6 +84,9 @@ pub struct Snapshot {
     pub ferrovisor_version: String,
     #[serde(default)]
     pub hardware: Option<SnapshotHardware>,
+    /// Médias capturés (voir [`SnapshotMedia`]) ; `None` : instantané d'avant l'étape 16h.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<SnapshotMedia>,
 }
 
 /// Un instantané tel que présenté à l'utilisateur.
@@ -90,7 +108,7 @@ pub struct RestoreOptions {
     /// Restaure aussi `config.json` (mémoire, vCPU, etc.) ; le nom et l'identité sont gardés.
     pub restore_config: bool,
     /// VM arrêtée + instantané à chaud : démarre la VM et recharge la mémoire (sinon : retour
-    /// du disque seulement, Windows démarre à froid comme après une coupure de courant).
+    /// du disque seulement, l'invité démarre à froid comme après une coupure de courant).
     pub resume_memory: bool,
 }
 
@@ -119,6 +137,7 @@ pub(crate) enum RestoreStep {
     Backup,
     Efi,
     Tpm,
+    Media,
     Config,
     Disk,
 }
@@ -327,7 +346,39 @@ fn copy_state_files(bundle: &VmBundle, dir: &Path) -> Result<(), CoreError> {
     }
     fs::copy(bundle.config_path(), dir.join("config.json"))
         .map_err(|e| io_err("copie de config.json".into(), e))?;
+    // Médias de première configuration d'une VM Linux (étape 16h) : le disque d'un instantané
+    // pris avant la fin du premier démarrage a encore besoin de son média `cidata` (sinon
+    // cloud-init ne trouverait plus de source de données et le compte ne serait jamais créé), et
+    // celui d'un clone d'une demande d'identité pas encore appliquée.
+    for (src, name) in MEDIA_FILES.map(|(f, n)| (f(bundle), n)) {
+        if src.is_file() {
+            clone_file(&src, &dir.join(name))
+                .map_err(|e| io_err(format!("copie de {}", src.display()), e))?;
+        }
+    }
     Ok(())
+}
+
+/// Fichiers de média capturés par les instantanés : (chemin dans le bundle, nom dans l'instantané).
+type MediaFile = (fn(&VmBundle) -> std::path::PathBuf, &'static str);
+const MEDIA_FILES: [MediaFile; 2] = [
+    (VmBundle::cidata_iso, "cidata.iso"),
+    (VmBundle::clone_identity_request, "clone-identity.json"),
+];
+
+/// Ce que le dossier `dir` d'un instantané contient comme médias.
+fn media_of(dir: &Path) -> SnapshotMedia {
+    SnapshotMedia {
+        cidata: dir.join("cidata.iso").is_file(),
+        clone_identity: dir.join("clone-identity.json").is_file(),
+    }
+}
+
+/// Une installation automatique d'une VM Linux est-elle en cours ? Son média de réponses
+/// (`answers.iso`, qui contient le hachage du mot de passe et qui est effacé à la fin) ne peut pas
+/// entrer dans un instantané : un retour en arrière ne pourrait plus la poursuivre.
+fn unattended_install_running(config: &VmConfig) -> bool {
+    config.is_linux() && config.unattended && config.install_iso.is_some()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -362,6 +413,11 @@ fn rollback(bundle: &VmBundle, backup: &Path) -> Result<(), CoreError> {
             fs::copy(&saved_config, bundle.config_path()).map(|_| ()),
             "configuration",
         );
+    }
+    if backup.join(MEDIA_TOUCHED).exists() {
+        for (path, name) in MEDIA_FILES.map(|(f, n)| (f(bundle), n)) {
+            keep(move_back(&backup.join(name), &path), name);
+        }
     }
     match first_err {
         None => {
@@ -483,6 +539,15 @@ fn restore_cold_inner(
             fs::rename(bundle.tpm_dir(), backup.join("tpm"))?;
         }
         fs::copy(bundle.config_path(), backup.join("config.json"))?;
+        // Médias (instantané récent) : mis de côté, puis remplacés par ceux de l'instantané.
+        if meta.media.is_some() {
+            fs::write(backup.join(MEDIA_TOUCHED), "")?;
+            for (path, name) in MEDIA_FILES.map(|(f, n)| (f(bundle), n)) {
+                if path.exists() {
+                    fs::rename(&path, backup.join(name))?;
+                }
+            }
+        }
         if keep_backup {
             clone_file(&active_disk_path(bundle), &backup.join(DISK_BACKUP))?;
         }
@@ -500,6 +565,21 @@ fn restore_cold_inner(
         hook(RestoreStep::Tpm)?;
         clone_tree(&snap_tpm, &bundle.tpm_dir())
             .map_err(|e| io_err("restauration de l'état du TPM".into(), e))?;
+        hook(RestoreStep::Media)?;
+        if meta.media.is_some() {
+            for (path, name) in MEDIA_FILES.map(|(f, n)| (f(bundle), n)) {
+                let snap = dir.join(name);
+                if snap.is_file() {
+                    clone_file(&snap, &path)
+                        .map_err(|e| io_err(format!("restauration de {name}"), e))?;
+                }
+            }
+            // Le disque restauré refera sa première configuration si le média est revenu : la
+            // preuve que l'invité l'avait terminée ne vaut plus.
+            if dir.join("cidata.iso").is_file() {
+                let _ = fs::remove_file(bundle.provisioned_marker());
+            }
+        }
         hook(RestoreStep::Config)?;
         if let Some(c) = &new_config {
             bundle.save(c)?;
@@ -614,6 +694,13 @@ impl Manager {
             return Err(CoreError::SnapshotExists(snap_name));
         }
         let config = bundle.load()?;
+        if unattended_install_running(&config) {
+            return Err(CoreError::Snapshot(
+                "l'installation automatique de Linux est en cours : attendez qu'elle soit \
+                 terminée (ou annulez-la) avant de prendre un instantané"
+                    .into(),
+            ));
+        }
         let meta = match self.backend.status(&bundle) {
             VmState::Stopped => {
                 self.take_cold(&bundle, &config, &snap_name, description, progress)?
@@ -633,6 +720,7 @@ impl Manager {
         Ok(meta)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn new_meta(
         &self,
         bundle: &VmBundle,
@@ -641,6 +729,7 @@ impl Manager {
         description: &str,
         kind: SnapshotKind,
         hardware: SnapshotHardware,
+        media: SnapshotMedia,
     ) -> Snapshot {
         Snapshot {
             disk_snapshot: id.clone(),
@@ -653,6 +742,7 @@ impl Manager {
             vm_state: kind == SnapshotKind::Live,
             ferrovisor_version: env!("CARGO_PKG_VERSION").to_string(),
             hardware: Some(hardware),
+            media: Some(media),
         }
     }
 
@@ -685,6 +775,7 @@ impl Manager {
             description,
             SnapshotKind::Cold,
             hardware_of(config, config.tools_media),
+            media_of(&tmp),
         );
         self.finish_snapshot_dir(bundle, &tmp, &meta)?;
         Ok(meta)
@@ -733,7 +824,7 @@ impl Manager {
         if let Err(why) = self.backend.live_snapshot_support(bundle) {
             return Err(CoreError::LiveUnsupported(format!(
                 "l'instantané avec la mémoire est impossible sur cette VM ({why}) ; \
-                 arrêtez Windows puis prenez un instantané à froid"
+                 arrêtez la VM puis prenez un instantané à froid"
             )));
         }
         let state = self.backend.vm_run_state(bundle)?;
@@ -770,7 +861,7 @@ impl Manager {
                 return Err(match e {
                     BackendError::LiveSnapshotBlocked(m) => CoreError::LiveUnsupported(format!(
                         "l'instantané avec la mémoire est impossible sur cette VM ({m}) ; \
-                         arrêtez Windows puis prenez un instantané à froid"
+                         arrêtez la VM puis prenez un instantané à froid"
                     )),
                     other => other.into(),
                 });
@@ -783,6 +874,7 @@ impl Manager {
             description,
             SnapshotKind::Live,
             hardware_of(config, tools_attached),
+            media_of(&tmp),
         );
         self.finish_snapshot_dir(bundle, &tmp, &meta)?;
         Ok(meta)
@@ -801,7 +893,7 @@ impl Manager {
         let bundle = self.existing_bundle(name)?;
         validate_snapshot_name(snap_name)?;
         if self.backend.status(&bundle) != VmState::Stopped {
-            progress(Progress::new("Arrêt de Windows", None));
+            progress(Progress::new("Arrêt de la VM", None));
             self.stop(name, true)?;
         }
         let meta = self.take_snapshot(name, snap_name, description, progress)?;
@@ -894,7 +986,7 @@ impl Manager {
         let refuse = |why: String| {
             CoreError::MemoryNotRestorable(format!(
                 "{why} : impossible de recharger la mémoire de l'instantané « {} ». Rien n'a été \
-                 modifié. Pour ne restaurer que le disque (Windows redémarrera comme après une \
+                 modifié. Pour ne restaurer que le disque (l'invité redémarrera comme après une \
                  coupure de courant), demandez explicitement la restauration « disque seul »",
                 meta.name
             ))
@@ -984,7 +1076,7 @@ impl Manager {
             write_current(bundle, Some(&meta.id));
             if meta.kind == SnapshotKind::Live {
                 out.warning = Some(
-                    "disque seul : la mémoire de l'instantané n'a pas été rechargée, Windows \
+                    "disque seul : la mémoire de l'instantané n'a pas été rechargée, l'invité \
                      démarrera comme après une coupure de courant"
                         .into(),
                 );
@@ -1007,7 +1099,7 @@ impl Manager {
                 Err(CoreError::MemoryNotRestorable(format!(
                     "{why}. La VM est arrêtée et son disque, son UEFI, son TPM et sa \
                      configuration sont revenus à l'état d'avant la restauration. Pour ne \
-                     restaurer que le disque (Windows redémarrera comme après une coupure de \
+                     restaurer que le disque (l'invité redémarrera comme après une coupure de \
                      courant), demandez explicitement la restauration « disque seul »"
                 )))
             }
@@ -1048,6 +1140,8 @@ impl Manager {
                     .live_snapshot_delete(&bundle, &meta.disk_snapshot)?;
             }
         }
+        // Le média `cidata` copié contient un hachage salé : écrasé comme à son détachement.
+        crate::wipe_and_remove(&bundle.snapshot_dir(&meta.id).join("cidata.iso"));
         fs::remove_dir_all(bundle.snapshot_dir(&meta.id))
             .map_err(|e| io_err("suppression du dossier de l'instantané".into(), e))?;
         // Les enfants héritent du parent de l'instantané supprimé.
@@ -1208,7 +1302,7 @@ mod tests {
         fake.fail("live_save_blocked");
         let e = m.take_snapshot("w", "x", "", &noop).unwrap_err();
         assert!(
-            matches!(e, CoreError::LiveUnsupported(ref s) if s.contains("arrêtez Windows")),
+            matches!(e, CoreError::LiveUnsupported(ref s) if s.contains("arrêtez la VM")),
             "{e}"
         );
         assert!(!fake.is_paused(), "VM reprise");
@@ -1320,6 +1414,7 @@ mod tests {
             RestoreStep::Backup,
             RestoreStep::Efi,
             RestoreStep::Tpm,
+            RestoreStep::Media,
             RestoreStep::Config,
             RestoreStep::Disk,
         ] {
@@ -1355,6 +1450,117 @@ mod tests {
                 .unwrap();
             assert_eq!(state(&b), ["v1", "v1", "v1"]);
         }
+    }
+
+    /// Fait de la VM `b` une VM Linux d'image cloud.
+    fn en_linux(b: &VmBundle) {
+        let mut c = b.load().unwrap();
+        c.os = fv_config::GuestOs::Linux;
+        c.linux = Some(fv_config::LinuxConfig {
+            distro: fv_config::LinuxDistro::Ubuntu,
+            source: fv_config::LinuxSource::CloudImage,
+            username: Some("louis".into()),
+            desktop: fv_config::LinuxDesktop::None,
+        });
+        b.save(&c).unwrap();
+    }
+
+    #[test]
+    fn instantane_a_froid_linux_garde_le_media_cidata_et_la_demande_d_identite() {
+        let (_d, m, fake, b) = setup();
+        en_linux(&b);
+        fake.set_state(&b, "v1");
+        fs::write(b.cidata_iso(), "cidata-v1").unwrap();
+        fs::create_dir_all(b.run_dir()).unwrap();
+        let ident = fv_config::CloneIdentityRequest {
+            hostname: "copie".into(),
+            machine_id: true,
+            ssh_keys: false,
+        };
+        ident.write(&b.clone_identity_request()).unwrap();
+        let avant = m.take_snapshot("w", "avant-config", "", &noop).unwrap();
+        assert_eq!(
+            avant.media,
+            Some(SnapshotMedia {
+                cidata: true,
+                clone_identity: true
+            })
+        );
+        let dir = b.snapshot_dir(&avant.id);
+        assert_eq!(read(dir.join("cidata.iso")), "cidata-v1");
+        // Première configuration terminée : média détaché, demande appliquée, disque modifié.
+        fake.set_state(&b, "v2");
+        fs::remove_file(b.cidata_iso()).unwrap();
+        fs::remove_file(b.clone_identity_request()).unwrap();
+        fs::write(b.provisioned_marker(), "").unwrap();
+        let apres = m.take_snapshot("w", "apres-config", "", &noop).unwrap();
+        assert_eq!(
+            apres.media,
+            Some(SnapshotMedia {
+                cidata: false,
+                clone_identity: false
+            })
+        );
+        assert!(!b.snapshot_dir(&apres.id).join("cidata.iso").exists());
+        // Retour avant la configuration : le média, la demande d'identité reviennent, et la
+        // preuve de fin de configuration est retirée (cloud-init va tout refaire).
+        m.restore_snapshot("w", &avant.id, RestoreOptions::default(), &noop)
+            .unwrap();
+        assert_eq!(state(&b), ["v1", "v1", "v1"]);
+        assert_eq!(read(b.cidata_iso()), "cidata-v1");
+        assert_eq!(
+            fv_config::CloneIdentityRequest::read(&b.clone_identity_request()),
+            Some(ident)
+        );
+        assert!(!b.provisioned_marker().exists());
+        // Retour après la configuration : plus de média (l'invité n'en a plus besoin) ni de demande.
+        m.restore_snapshot("w", &apres.id, RestoreOptions::default(), &noop)
+            .unwrap();
+        assert_eq!(state(&b), ["v2", "v2", "v2"]);
+        assert!(!b.cidata_iso().exists() && !b.clone_identity_request().exists());
+        // Suppression : le dossier de l'instantané et sa copie du média disparaissent.
+        m.delete_snapshot("w", &avant.id).unwrap();
+        assert!(!dir.exists());
+        // Les instantanés pris sont toujours la liste attendue.
+        assert_eq!(m.snapshots("w").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn instantane_ancien_sans_information_de_media_ne_touche_pas_aux_medias() {
+        let (_d, m, fake, b) = setup();
+        en_linux(&b);
+        fake.set_state(&b, "v1");
+        let s = m.take_snapshot("w", "ancien", "", &noop).unwrap();
+        // Simule un instantané d'avant l'étape 16h : pas de champ `media`.
+        let mut meta = s.clone();
+        meta.media = None;
+        write_meta(&b.snapshot_dir(&s.id), &meta).unwrap();
+        let raw = fs::read_to_string(b.snapshot_dir(&s.id).join(META)).unwrap();
+        assert!(!raw.contains("\"media\""), "champ absent du JSON");
+        fake.set_state(&b, "v2");
+        fs::write(b.cidata_iso(), "courant").unwrap();
+        m.restore_snapshot("w", &s.id, RestoreOptions::default(), &noop)
+            .unwrap();
+        assert_eq!(state(&b), ["v1", "v1", "v1"]);
+        assert_eq!(read(b.cidata_iso()), "courant", "média courant conservé");
+    }
+
+    #[test]
+    fn pas_d_instantane_pendant_l_installation_automatique_de_linux() {
+        let (_d, m, fake, b) = setup();
+        en_linux(&b);
+        fake.set_state(&b, "v1");
+        let mut c = b.load().unwrap();
+        c.unattended = true;
+        c.install_iso = Some(PathBuf::from("/tmp/debian.iso"));
+        b.save(&c).unwrap();
+        let e = m.take_snapshot("w", "trop-tot", "", &noop).unwrap_err();
+        assert!(e.to_string().contains("installation automatique"), "{e}");
+        assert!(m.snapshots("w").unwrap().is_empty());
+        // Installation terminée (ISO éjectée) : possible.
+        c.install_iso = None;
+        b.save(&c).unwrap();
+        m.take_snapshot("w", "apres", "", &noop).unwrap();
     }
 
     #[test]

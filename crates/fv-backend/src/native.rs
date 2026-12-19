@@ -39,6 +39,14 @@ const LIVE_SNAPSHOT_3D_UNSUPPORTED: &str = "les instantanés avec la mémoire ne
     charge avec l'accélération 3D (l'état du moteur de rendu de l'hôte ne peut pas être \
     sauvegardé) : repassez l'affichage en 2D (display.gpu = virtio), ou faites un instantané \
     à froid (VM éteinte)";
+/// Raison affichée quand un instantané avec la mémoire est demandé sur une VM Linux lancée avec la
+/// 3D expérimentale (étape 16g : Venus par `virglrenderer`, état du moteur de rendu non
+/// sauvegardable).
+const LIVE_SNAPSHOT_LINUX_3D_UNSUPPORTED: &str =
+    "les instantanés avec la mémoire ne sont pas pris \
+    en charge quand la 3D expérimentale de Linux est active (FV_EXPERIMENTAL_LINUX_3D : l'état du \
+    moteur de rendu de l'hôte ne peut pas être sauvegardé) : redémarrez la VM sans cette variable, \
+    ou faites un instantané à froid (VM éteinte)";
 /// Délai d'une sauvegarde ou d'un chargement d'état (écriture de toute la RAM).
 const LIVE_STATE_TIMEOUT: Duration = Duration::from_secs(300);
 const START_TIMEOUT: Duration = Duration::from_secs(10);
@@ -212,6 +220,11 @@ pub fn build_vmm_args(
     build_vmm_args_with_media(config, bundle, code, vars, share, None)
 }
 
+/// La 3D expérimentale de Linux (étape 16g) est-elle demandée par l'environnement ?
+pub fn linux_3d_requested() -> bool {
+    std::env::var_os("FV_EXPERIMENTAL_LINUX_3D").is_some_and(|v| !v.is_empty())
+}
+
 /// Écran et hasard d'un invité Linux : virtio-gpu 2D (défaut) ou, pour l'essai 16g seulement,
 /// virtio-gpu 3D (`--gpu virgl` : Venus par `virglrenderer`, fenêtre de blobs comme pour Windows).
 fn linux_gpu_args(config: &VmConfig, gpu3d: bool) -> Vec<String> {
@@ -298,8 +311,7 @@ pub fn build_vmm_args_with_media(
     if config.is_linux() {
         // Essai 16g (EXPÉRIMENTAL, désactivé par défaut) : `FV_EXPERIMENTAL_LINUX_3D=1` donne à un
         // Linux le virtio-gpu 3D (Venus) de `fv-vmm`, avec la pile 3D du QEMU 3D.
-        let gpu3d =
-            has_disk && std::env::var_os("FV_EXPERIMENTAL_LINUX_3D").is_some_and(|v| !v.is_empty());
+        let gpu3d = has_disk && linux_3d_requested();
         args.extend(linux_gpu_args(config, gpu3d));
     }
     // Canal de l'agent invité (Windows et Linux) : port virtio-série nommé comme sous QEMU, relié
@@ -414,6 +426,42 @@ impl NativeBackend {
                 )
             })?;
         Ok((dir.join(FIRMWARE_CODE), dir.join(FIRMWARE_VARS)))
+    }
+
+    /// Cœur de `live_snapshot_support` ; `env_3d` : la 3D de Linux est demandée par l'environnement.
+    fn live_support(&self, bundle: &VmBundle, env_3d: bool) -> Result<(), String> {
+        let config = bundle.load().map_err(|e| e.to_string())?;
+        if config.is_windows()
+            && bundle.raw_disk_path().is_file()
+            && config.display.gpu == fv_config::GpuMode::Virgl
+        {
+            return Err(LIVE_SNAPSHOT_3D_UNSUPPORTED.into());
+        }
+        if config.is_linux() {
+            // VM en marche : ce qu'elle utilise (marqueur du démarrage) ; arrêtée : ce que le
+            // prochain démarrage utiliserait (restauration d'un instantané à chaud).
+            let three_d = if self.status(bundle) == VmState::Running {
+                bundle.linux_3d_marker().is_file()
+            } else {
+                bundle.raw_disk_path().is_file() && env_3d
+            };
+            if three_d {
+                return Err(LIVE_SNAPSHOT_LINUX_3D_UNSUPPORTED.into());
+            }
+        }
+        // Windows : comportement historique, pas d'instantané avec un CD-ROM branché (installation
+        // en cours). Linux : le lecteur AHCI est sauvegardé (étape 16h).
+        if config.is_windows() {
+            let tools = tools_iso_for(bundle, &config).filter(|p| p.is_file());
+            if !cdrom_images(&config, bundle, tools.as_deref()).is_empty() {
+                return Err(
+                    "un média CD-ROM est branché (ISO d'installation, média des outils) : \
+                    terminez l'installation et éjectez-le avant l'instantané avec la mémoire"
+                        .into(),
+                );
+            }
+        }
+        Ok(())
     }
 
     fn check_socket(bundle: &VmBundle) -> Result<(), BackendError> {
@@ -737,6 +785,12 @@ impl Backend for NativeBackend {
         Self::clean_run_dir(bundle);
         crate::process::reset_session_markers(bundle);
         let config = bundle.load()?;
+        // Ce que cette séance utilise réellement (3D expérimentale de Linux) : lu plus tard par
+        // `live_snapshot_support`, qui ne doit pas dépendre de l'environnement de l'appelant.
+        let _ = fs::remove_file(bundle.linux_3d_marker());
+        if config.is_linux() && bundle.raw_disk_path().is_file() && linux_3d_requested() {
+            let _ = fs::write(bundle.linux_3d_marker(), "");
+        }
         // Dossier partagé / transfert : smb.conf, mot de passe et compte Samba (comme sous QEMU).
         let share = crate::sharing::prepare_for_vm(bundle, &config);
         let (vmm, mut args) = self.command(bundle, share.as_ref())?;
@@ -864,14 +918,7 @@ impl Backend for NativeBackend {
     }
 
     fn live_snapshot_support(&self, bundle: &VmBundle) -> Result<(), String> {
-        let config = bundle.load().map_err(|e| e.to_string())?;
-        if config.is_windows()
-            && bundle.raw_disk_path().is_file()
-            && config.display.gpu == fv_config::GpuMode::Virgl
-        {
-            return Err(LIVE_SNAPSHOT_3D_UNSUPPORTED.into());
-        }
-        Ok(())
+        self.live_support(bundle, linux_3d_requested())
     }
 
     fn vm_pause(&self, bundle: &VmBundle) -> Result<(), BackendError> {
@@ -1152,6 +1199,50 @@ mod tests {
         bundle.save(&cfg).unwrap();
         let why = be.live_snapshot_support(&bundle).unwrap_err();
         assert!(why.contains("3D") && why.contains("2D"), "{why}");
+    }
+
+    #[test]
+    fn instantane_a_chaud_linux_refuse_la_3d_et_accepte_le_cdrom() {
+        let d = tempfile::tempdir().unwrap();
+        let bundle = VmBundle::at(d.path().join("t.fvm"));
+        let cfg = VmConfig::new_linux("t", fv_config::LinuxConfig::default());
+        fs::create_dir_all(bundle.run_dir()).unwrap();
+        fs::write(bundle.raw_disk_path(), b"x").unwrap();
+        bundle.save(&cfg).unwrap();
+        let be = NativeBackend::new();
+        // Média cidata branché (premier démarrage) : sauvegardable.
+        fs::write(bundle.cidata_iso(), b"iso").unwrap();
+        assert!(be.live_support(&bundle, false).is_ok());
+        // VM arrêtée : l'environnement décide (prochain démarrage).
+        let why = be.live_support(&bundle, true).unwrap_err();
+        assert!(
+            why.contains("FV_EXPERIMENTAL_LINUX_3D") && why.contains("à froid"),
+            "{why}"
+        );
+        assert!(be.live_support(&bundle, false).is_ok());
+        // VM en marche : le marqueur du démarrage décide, pas l'environnement.
+        fs::write(bundle.vmm_pid_file(), std::process::id().to_string()).unwrap();
+        assert_eq!(be.status(&bundle), VmState::Running);
+        assert!(be.live_support(&bundle, true).is_ok(), "démarrée en 2D");
+        fs::write(bundle.linux_3d_marker(), b"").unwrap();
+        assert!(be.live_support(&bundle, false).is_err(), "démarrée en 3D");
+    }
+
+    #[test]
+    fn instantane_a_chaud_windows_refuse_toujours_un_cdrom() {
+        let d = tempfile::tempdir().unwrap();
+        let bundle = VmBundle::at(d.path().join("t.fvm"));
+        let mut cfg = VmConfig::new("t");
+        cfg.os = GuestOs::Windows11Arm;
+        cfg.install_iso = Some(PathBuf::from("/tmp/win.iso"));
+        fs::create_dir_all(bundle.root()).unwrap();
+        bundle.save(&cfg).unwrap();
+        let be = NativeBackend::new();
+        let why = be.live_snapshot_support(&bundle).unwrap_err();
+        assert!(why.contains("CD-ROM"), "{why}");
+        cfg.install_iso = None;
+        bundle.save(&cfg).unwrap();
+        assert!(be.live_snapshot_support(&bundle).is_ok());
     }
 
     #[test]
