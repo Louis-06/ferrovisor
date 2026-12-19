@@ -120,7 +120,7 @@ pub fn stack_problem(prefix: Option<&std::path::Path>) -> Option<String> {
     ] {
         if !prefix.join(rel).is_file() {
             return Some(format!(
-                "pile 3D incomplète : {} est absent de {} (scripts/build-qemu-3d-d3d.sh).",
+                "pile 3D incomplète : {} est absent de {} (scripts/build-3d-stack.sh ou scripts/package-3d-stack.sh).",
                 rel,
                 prefix.display()
             ));

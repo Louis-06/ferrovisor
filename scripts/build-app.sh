@@ -62,6 +62,18 @@ if [ -d target/guest/viogpu3d-arm64 ]; then
 else
   echo "avertissement : target/guest/viogpu3d-arm64 absent, l'app n'embarquera pas le pilote 3D" >&2
 fi
+# Pile 3D (étape 17c), FACULTATIVE : rien n'est embarqué par défaut (≈ 58 Mio). FV_APP_3D=<préfixe> copie ce préfixe dans
+# Contents/Resources/3d ; il doit venir de scripts/package-3d-stack.sh (ou build-3d-stack.sh) : sans QEMU, install names en @rpath.
+if [ -n "${FV_APP_3D:-}" ]; then
+  [ -f "$FV_APP_3D/lib/libvirglrenderer.1.dylib" ] && [ -f "$FV_APP_3D/libexec/virgl_render_server" ] \
+    || { echo "FV_APP_3D ($FV_APP_3D) n'est pas une pile 3D (scripts/package-3d-stack.sh)" >&2; exit 1; }
+  [ -z "$(find "$FV_APP_3D" -iname '*qemu*' | head -1)" ] \
+    || { echo "FV_APP_3D ($FV_APP_3D) contient des fichiers qemu : refus (scripts/package-3d-stack.sh <cible>)" >&2; exit 1; }
+  mkdir -p "$APP/Contents/Resources/3d"
+  cp -R "$FV_APP_3D/." "$APP/Contents/Resources/3d/"
+  rm -f "$APP/Contents/Resources/3d/.fv-3d-stack"
+  echo "pile 3D embarquée : $FV_APP_3D -> Contents/Resources/3d ($(du -sh "$APP/Contents/Resources/3d" | cut -f1))"
+fi
 # Assistant réseau privilégié (étape 15e) : binaire (signé ad hoc) et scripts d'installation,
 # embarqués pour le bouton « Installer l'assistant réseau… » (demande de mot de passe de macOS).
 if [ -x target/release/fv-net-helper ] && nm target/release/fv-net-helper 2>/dev/null | grep -q fvv_open; then

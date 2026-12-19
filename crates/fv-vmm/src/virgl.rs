@@ -1,8 +1,9 @@
 //! Liaison dynamique avec `libvirglrenderer` (jalon 10h : virtio-gpu 3D).
 //!
 //! La bibliothèque n'est **jamais liée** à `fv-vmm` : elle est chargée à l'exécution par `dlopen`
-//! depuis le préfixe 3D de Ferrovisor (`~/.ferrovisor/3d/lib`, repli `~/.ferrovisor/qemu-3d-next/lib`, construit par
-//! `scripts/build-qemu-3d-d3d.sh`). Sans elle, `fv-vmm` se construit et tourne en 2D ; seule
+//! depuis le préfixe 3D de Ferrovisor (`Resources/3d` de l'app, `FV_3D_PREFIX`, `~/.ferrovisor/3d`, repli
+//! `~/.ferrovisor/qemu-3d-next`), construit par `scripts/build-3d-stack.sh` ou extrait d'une pile existante par
+//! `scripts/package-3d-stack.sh` (install names en `@rpath` : le préfixe peut être déplacé). Sans elle, `fv-vmm` se construit et tourne en 2D ; seule
 //! l'option `--gpu virgl` échoue, avec un message explicite.
 //!
 //! Modèle d'usage (comme `hw/display/virtio-gpu-virgl.c` de QEMU, mais **sans moteur GL** :
@@ -147,9 +148,9 @@ static LOADED: OnceLock<Result<Loaded, String>> = OnceLock::new();
 static INIT: Mutex<bool> = Mutex::new(false);
 static CALLBACKS: OnceLock<usize> = OnceLock::new();
 
-/// Préfixes candidats de la pile 3D : `FV_VMM_3D_PREFIX`, `FV_3D_PREFIX`, `~/.ferrovisor/3d`, puis
-/// repli provisoire sur l'ancien emplacement `qemu-3d-next` (étape 17a ; en pratique le backend
-/// passe toujours `--3d-prefix`).
+/// Préfixes candidats de la pile 3D : `FV_VMM_3D_PREFIX`, `FV_3D_PREFIX`, `Resources/3d` de l'app (relatif à
+/// l'exécutable : `../Resources/3d`), `~/.ferrovisor/3d`, puis repli sur l'ancien emplacement `qemu-3d-next` (en
+/// pratique le backend passe toujours `--3d-prefix`). Même ordre que `fv_backend::host3d`.
 pub fn candidate_prefixes() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(p) = std::env::var_os("FV_VMM_3D_PREFIX").filter(|p| !p.is_empty()) {
@@ -157,6 +158,13 @@ pub fn candidate_prefixes() -> Vec<PathBuf> {
     }
     if let Some(p) = std::env::var_os("FV_3D_PREFIX").filter(|p| !p.is_empty()) {
         v.push(PathBuf::from(p));
+    }
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+    {
+        v.push(dir.join("../Resources/3d"));
+        v.push(dir.join("../Resources/qemu-3d"));
     }
     if let Some(h) = std::env::var_os("HOME").map(PathBuf::from) {
         v.push(h.join(".ferrovisor/3d"));
@@ -248,12 +256,15 @@ fn set_environment(prefix: &Path) {
     set_default("NPT_DXGI_LIBRARY_PATH", dxmt.clone());
     set_default("NPT_D3D12_LIBRARY_PATH", dxmt);
     set_default("RENDER_SERVER_EXEC_PATH", p("libexec/virgl_render_server"));
-    // Venus : le serveur de rendu charge libMoltenVK.dylib par son nom nu (Homebrew core).
+    // Venus (Vulkan) : le serveur de rendu charge libMoltenVK.dylib par son nom nu. Facultatif : Direct3D 11
+    // (Neptune/DXMT) n'en a pas besoin (17c). On cherche d'abord dans le préfixe (copie livrée avec
+    // `package-3d-stack.sh --with-moltenvk`), puis dans Homebrew. Sans MoltenVK, Venus est simplement indisponible.
     let mut fb = std::env::var("DYLD_FALLBACK_LIBRARY_PATH").unwrap_or_default();
     if !fb.is_empty() {
         fb.push(':');
     }
-    fb.push_str("/opt/homebrew/lib:/usr/local/lib");
+    fb.push_str(&p("lib"));
+    fb.push_str(":/opt/homebrew/lib:/usr/local/lib");
     std::env::set_var("DYLD_FALLBACK_LIBRARY_PATH", fb);
 }
 
@@ -263,8 +274,9 @@ pub fn api(explicit: Option<&Path>) -> Result<Virgl, String> {
         .get_or_init(|| {
             let prefix = find_prefix(explicit).ok_or_else(|| {
                 "pile 3D introuvable (lib/libvirglrenderer.1.dylib et libexec/virgl_render_server) : \
-                 construisez-la avec scripts/build-qemu-3d-d3d.sh ou indiquez --3d-prefix / \
-                 FV_VMM_3D_PREFIX"
+                 construisez-la avec scripts/build-3d-stack.sh, ou extrayez-la d'une pile existante avec \
+                 scripts/package-3d-stack.sh, puis indiquez --3d-prefix / FV_VMM_3D_PREFIX / FV_3D_PREFIX \
+                 (ou placez-la dans ~/.ferrovisor/3d)"
                     .to_string()
             })?;
             load(&prefix)

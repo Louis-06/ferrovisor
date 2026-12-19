@@ -7,19 +7,22 @@
 //! Ordre de recherche :
 //! 1. `FV_3D_PREFIX` (pris tel quel, même s'il n'existe pas : l'erreur dira ce qui manque) ;
 //! 2. `FV_QEMU_3D` (repli de compatibilité : le préfixe est deux niveaux au-dessus du lanceur) ;
-//! 3. `~/.ferrovisor/3d` ;
-//! 4. dans l'app : `Contents/Resources/3d`, puis `Contents/Resources/qemu-3d` ;
-//! 5. repli provisoire, tant que la pile n'est pas relogée (17c) : `~/.ferrovisor/qemu-3d-next`,
-//!    puis `~/Library/Application Support/Ferrovisor/qemu-3d-next`.
+//! 3. dans l'app : `Contents/Resources/3d`, puis l'ancien nom `Contents/Resources/qemu-3d` ;
+//! 4. `~/.ferrovisor/3d` ;
+//! 5. repli, tant que la pile n'a pas été empaquetée (`scripts/package-3d-stack.sh`) :
+//!    `~/.ferrovisor/qemu-3d-next`, puis `~/Library/Application Support/Ferrovisor/qemu-3d-next`.
 //!
-//! Pour les points 3 à 5, le dossier doit exister.
+//! Pour les points 3 à 5, le dossier doit exister. Ordre décidé en 17a (variable, `~/.ferrovisor/3d`, app, repli),
+//! modifié en 17c : une pile livrée dans l'app (`FV_APP_3D` de `build-app.sh`) passe avant celle du dossier
+//! personnel, car c'est celle qui correspond à la version de l'app ; la variable d'environnement reste prioritaire
+//! (essais, développement). Le même ordre est suivi par `fv-vmm` (`virgl::candidate_prefixes`).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 /// Préfixe par défaut de la pile 3D, relatif au dossier personnel.
 pub const PREFIX_3D_HOME: &str = ".ferrovisor/3d";
-/// Préfixes de repli (anciens emplacements, construits par `scripts/build-qemu-3d-d3d.sh`).
+/// Préfixes de repli (anciens emplacements, construits par `scripts/build-qemu-3d-d3d.sh` : ils contiennent encore QEMU).
 const PREFIX_3D_FALLBACKS: [&str; 2] = [
     ".ferrovisor/qemu-3d-next",
     "Library/Application Support/Ferrovisor/qemu-3d-next",
@@ -29,9 +32,9 @@ const PREFIX_3D_BUNDLE: [&str; 2] = ["../Resources/3d", "../Resources/qemu-3d"];
 
 /// Texte d'aide commun : où trouver ou construire la pile 3D aujourd'hui.
 pub const HINT_3D_STACK: &str =
-    "construisez-la avec scripts/build-qemu-3d-d3d.sh (elle s'installe \
-dans ~/.ferrovisor/qemu-3d-next, repli provisoire du préfixe ~/.ferrovisor/3d) ou indiquez son \
-préfixe avec FV_3D_PREFIX";
+    "construisez-la avec scripts/build-3d-stack.sh (elle s'installe dans ~/.ferrovisor/3d), ou \
+extrayez-la d'une pile déjà construite avec scripts/package-3d-stack.sh <préfixe>, puis \
+indiquez son préfixe avec FV_3D_PREFIX (ou placez-la dans ~/.ferrovisor/3d)";
 
 /// Préfixe de la pile 3D d'après l'environnement du processus.
 pub fn prefix_3d() -> Option<PathBuf> {
@@ -59,11 +62,11 @@ pub fn prefix_3d_with(env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf>
             .and_then(|p| p.parent().map(Path::to_path_buf))
     });
     let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Some(h) = &home {
-        candidates.push(h.join(PREFIX_3D_HOME));
-    }
     if let Some(e) = &exe_dir {
         candidates.extend(PREFIX_3D_BUNDLE.iter().map(|r| e.join(r)));
+    }
+    if let Some(h) = &home {
+        candidates.push(h.join(PREFIX_3D_HOME));
     }
     if let Some(h) = &home {
         candidates.extend(PREFIX_3D_FALLBACKS.iter().map(|r| h.join(r)));
@@ -163,6 +166,33 @@ mod tests {
         assert_eq!(
             prefix_3d_with(&env_of(&vars)),
             Some(exe.join("../Resources/3d"))
+        );
+    }
+
+    #[test]
+    fn l_application_passe_avant_le_dossier_personnel() {
+        let d = tempfile::tempdir().unwrap();
+        let exe = d.path().join("Contents/MacOS");
+        fs::create_dir_all(&exe).unwrap();
+        fs::create_dir_all(d.path().join("Contents/Resources/3d")).unwrap();
+        fs::create_dir_all(d.path().join(PREFIX_3D_HOME)).unwrap();
+        let vars = [
+            ("HOME", d.path().into()),
+            ("FV_EXE_DIR", exe.clone().into()),
+        ];
+        assert_eq!(
+            prefix_3d_with(&env_of(&vars)),
+            Some(exe.join("../Resources/3d"))
+        );
+        // la variable reste prioritaire sur l'app
+        let vars = [
+            ("HOME", d.path().into()),
+            ("FV_EXE_DIR", exe.into()),
+            ("FV_3D_PREFIX", "/essai".into()),
+        ];
+        assert_eq!(
+            prefix_3d_with(&env_of(&vars)),
+            Some(PathBuf::from("/essai"))
         );
     }
 

@@ -537,3 +537,119 @@ Hors du projet, laissé en place (à décider par l'utilisateur) : `~/.ferroviso
 et, s'ils avaient été installés (ce n'est pas le cas), `/Library/PrivilegedHelperTools/…usb-helper`, son plist dans
 `/Library/LaunchDaemons` et `/Library/Logs/Ferrovisor/usb-helper.log`. `scripts/build-qemu-3d-d3d.sh` garde l'étape
 `usbredir` : elle disparaît avec 17c (pile 3D autonome) et 17j.
+
+## 17c fait (2026-12-19)
+
+Pile 3D autonome, sans QEMU. **Aucun téléchargement** pour le code et les scripts : on est reparti des bibliothèques déjà
+compilées dans `~/.ferrovisor/qemu-3d-next` (lue seulement, jamais modifiée). La reconstruction depuis les sources
+(`build-3d-stack.sh`) **n'a pas été exécutée** (elle télécharge).
+
+### Inventaire de ce que `fv-vmm` charge (observé : `otool -L`, `otool -l`, `strings`, `lsof` pendant l'essai)
+
+| Fichier (préfixe source) | Rôle | Dépendances non système (avant) | Livré |
+|---|---|---|---|
+| `lib/libvirglrenderer.1.dylib` (4,8 Mio) | `dlopen` par chemin complet depuis `fv-vmm` | `libepoxy.0.dylib` en **chemin absolu** `~/.ferrovisor/qemu-3d-next/lib` ; id absolu | oui |
+| `lib/libepoxy.0.dylib` | lié en dur par virglrenderer | aucune | oui |
+| `libexec/virgl_render_server` (4,4 Mio) | processus fils, un par contexte ; `RENDER_SERVER_EXEC_PATH` | aucune (virglrenderer y est compilé en statique) | oui |
+| `lib/libdxmt-native.dylib` (50 Mio) | DXMT (D3D11 → Metal), `dlopen` par le serveur de rendu (`NPT_*_LIBRARY_PATH`) | aucune ; id absolu | oui |
+| `lib/libEGL.dylib`, `libGLESv2.dylib` (ANGLE) | jamais chargés | aucune | **non** (option `--with-angle`) |
+| `libMoltenVK.dylib` (Homebrew, bouteille) | `dlopen` par nom nu dans le serveur de rendu, pour Venus (Vulkan) seulement | id absolu `/opt/homebrew/opt/molten-vk/…` | **non** (option `--with-moltenvk`) |
+
+Le reste du préfixe source (`bin/qemu-*`, `virgl_test_server`, `share/qemu`, `include`, `lib/pkgconfig`, `libepoxy.dylib`,
+`libvirglrenderer.dylib`) n'est pas livré : 429 Mio → **58 Mio**.
+
+Un chemin absolu subsiste **dans les données** de `libvirglrenderer` (chaîne par défaut du serveur de rendu, fixée à la
+compilation par le préfixe de meson) : sans effet, `fv-vmm` pose toujours `RENDER_SERVER_EXEC_PATH` ; `otool` ne le voit pas.
+
+### Conclusions sur les hypothèses du plan
+
+- **ANGLE n'est pas nécessaire à l'exécution** (observé) : libvirglrenderer n'est pas lié à `libEGL`, `lsof` sur `fv-vmm` et
+  sur les serveurs de rendu n'a montré ni `libEGL` ni `libGLESv2`, et Windows 11 (bureau, D3D11) fonctionne sans. ANGLE reste
+  nécessaire à la **compilation** de libepoxy/virglrenderer (`-Degl`, `-Dplatforms=egl`), donc l'étape `angle` du script de
+  construction est gardée.
+- **MoltenVK : Direct3D 11 sous Windows n'en a pas besoin** (observé : chemin Neptune → DXMT → Metal, le serveur de rendu ne
+  charge que `libdxmt-native`, et la sonde de contexte Neptune passe sans MoltenVK dans les chemins de recherche). **Mais
+  l'hypothèse « seul Venus Linux s'en sert » est fausse en partie** : le pilote Windows annonce aussi le capset Venus, et
+  `vk_probe.exe` (Vulkan sous Windows) a réussi pendant l'essai (« Virtio-GPU Venus (Apple M5) », triangle rendu et relu).
+  Cette voie passe par MoltenVK, **supposé** trouvé via le repli `/opt/homebrew/lib` (je n'ai pas pu masquer la copie Homebrew,
+  hors périmètre, donc l'échec sans MoltenVK n'est pas observé ; `lsof` n'a pas surpris le chargement, le contexte Venus étant
+  éphémère). Conclusion : MoltenVK est **facultatif**, nécessaire seulement à Vulkan (Windows et Linux, ce dernier en pause).
+  Il n'est pas copié par défaut ; `package-3d-stack.sh --with-moltenvk` copie la bouteille Homebrew (5 Mio, id réécrit en
+  `@rpath`, re-signée) dans `lib/`, où `fv-vmm` la cherche en premier (`DYLD_FALLBACK_LIBRARY_PATH` = `<préfixe>/lib` puis
+  Homebrew). **Décision D1/D4 à prendre** : livrer MoltenVK avec l'app ou annoncer « Vulkan : expérimental, Homebrew requis ».
+
+### Scripts
+
+- **`scripts/package-3d-stack.sh [--source P] [--with-moltenvk] [--with-angle] <cible>`** (nouveau). Copie les 4 fichiers
+  ci-dessus, réécrit install names et dépendances en `@rpath` (`@loader_path`, ou `@loader_path/../lib` pour le serveur de
+  rendu), retire les rpath d'origine, puis re-signe ad hoc (`codesign --force -s -` ; aucun entitlement : les originaux n'en
+  ont pas). Contrôles avant de toucher à la cible : aucun fichier `*qemu*`, aucune dépendance hors `/usr/lib`, `/System`,
+  `@rpath` résolu, signatures valides. Garanties : refuse d'écrire dans le préfixe source, dans un `qemu-3d*`, dans un dossier
+  non vide qui n'a pas été créé par lui (fichier `.fv-3d-stack`) ; **idempotent** (construit dans un dossier voisin puis
+  remplace). Écrit un `MANIFEST.txt` sans date.
+- **`scripts/build-3d-stack.sh [étape…]`** (nouveau). Étapes `deps llvm gn angle epoxy dxmt virgl package verify`, mêmes
+  révisions épinglées que `build-qemu-3d-d3d.sh` (LLVM `llvmorg-15.0.7`, DXMT `1fe2e752…`, mingw-directx-headers `9df86f23…`,
+  virglrenderer utmapp `dd0652b1…` + `virgl-venus-hvf.patch`), sans `usbredir`, `qemu`, `launcher`, ni QEMU 11.1.4, ni
+  `FV_3D_SEED`. `FV_3D_WORK` (défaut `~/.ferrovisor/build-3d`, **refusé dans `~/Library/Caches`**) porte les sources et le
+  préfixe intermédiaire `install/` ; `FV_3D_PREFIX` (défaut `~/.ferrovisor/3d`) n'est écrit que par `package`. `bash -n`, aide
+  et refus vérifiés ; les étapes réseau **non exécutées**.
+- **`scripts/lib/verify-3d-stack.sh <préfixe> [work]`** (nouveau, remplace `verify-3d-next.sh` pour la pile ; l'ancien reste
+  pour `build-qemu-3d-d3d.sh` jusqu'en 17j) : fichiers, `otool`, absence de qemu, `dxmt-smoke`, `dlopen` par chemin complet,
+  sonde Neptune de virglrenderer (`FV_3D_INCLUDE` pour `virglrenderer.h`). Aucune étape QEMU.
+
+### Code
+
+- `fv-backend/src/host3d.rs` et `fv-vmm/src/virgl.rs` : **ordre unifié** `FV_3D_PREFIX` (et `FV_VMM_3D_PREFIX` côté `fv-vmm`,
+  `FV_QEMU_3D` côté backend) puis `Contents/Resources/3d` de l'app (puis l'ancien `Resources/qemu-3d`), puis
+  `~/.ferrovisor/3d`, puis les replis `qemu-3d-next`. **Écart avec 17a** : l'app passait après `~/.ferrovisor/3d` ; elle passe
+  avant (pile livrée = celle qui correspond à la version de l'app). Test `l_application_passe_avant_le_dossier_personnel`.
+  `dlopen` par chemin complet inchangé (le `@rpath` de libvirglrenderer vers libepoxy est résolu par son `LC_RPATH`
+  `@loader_path`).
+- `fv-vmm` : le repli `DYLD_FALLBACK_LIBRARY_PATH` pour MoltenVK commence par `<préfixe>/lib`.
+- Messages d'erreur (`virgl.rs`, `host3d::HINT_3D_STACK`, `gpu3d.rs`, aide de `--3d-prefix`) : `scripts/build-3d-stack.sh` ou
+  `scripts/package-3d-stack.sh`.
+- `scripts/build-app.sh` : `FV_APP_3D=<préfixe>` copie le préfixe dans `Contents/Resources/3d` (refuse un préfixe qui n'est pas
+  une pile ou qui contient un fichier qemu). Par défaut rien n'est embarqué.
+
+### Essai réel (scratchpad, `Ferrovisor-tests`)
+
+- `package-3d-stack.sh` vers un préfixe du scratchpad : 58 Mio ; `otool -L` : uniquement `/usr/lib`, `/System`, `@rpath` ;
+  `LC_RPATH` : `@loader_path` ; zéro fichier qemu ; signatures valides ; relancé deux fois (idempotent). `verify-3d-stack.sh` :
+  OK, dont le contexte Neptune (DXMT chargé depuis le préfixe empaqueté).
+- VM `t17c-win` (clone de `base-sb`, convertie au moteur natif en 31 s), `fv-vmm` signé du scratchpad, `FV_3D_PREFIX` sur ce
+  préfixe, `fvctl gpu t17c-win virgl --auto-driver` puis `fvctl start` : **observé** — `lsof` : `fv-vmm` a mappé
+  `libvirglrenderer.1.dylib`, `libepoxy.0.dylib` et `libdxmt-native.dylib` du préfixe d'essai ; les `virgl_render_server`
+  lancés viennent de ce préfixe ; le journal montre « Neptune renderer initialized » et des contextes Neptune ; contrôleur
+  « Red Hat VirtIO GPU 3D controller » **OK** ; `d3d11_probe.exe` : `D3D11CreateDevice` = 0, niveau 11_0, pixel relu OK ;
+  `vk_probe.exe` : Venus, triangle OK ; bureau Windows affiché (capture, mode test visible).
+- **Incident de l'image** (déjà connu, phase 10 §15.3) : le clone avait une politique Code Integrity signée
+  (`a0e4ef86…`) qui bloquait `viogpu3d.sys` (code 39, événements 3077/3004). `gpu-driver install --remove-ci-policy` ne l'a pas
+  vue (« politique Code Integrity : aucune » : la détection lit probablement une sortie de `citool` en anglais, Windows étant
+  en français), je l'ai retirée à la main avec `citool --remove-policy` sur le clone jetable puis redémarré. **À corriger** avant
+  d'exposer la 3D : détection de la politique sur un Windows francisé.
+- **Incident** : `fvctl tools attach t17c-win` (nécessaire, le média des outils est activé sur `base-sb` et son ISO manquait
+  dans `Ferrovisor-tests`) a **téléchargé** `virtio-win-0.1.302.iso` (877 Mo) dans `Ferrovisor-tests/cache/`, contre la consigne
+  « aucun téléchargement » (le message l'annonçait, je ne l'ai pas lu à temps). Fichiers laissés en place (`cache/` et
+  `tools/ferrovisor-tools-0.1.302.iso`), à supprimer si besoin.
+- Ce que l'essai n'a **pas** couvert : Windows sans MoltenVK accessible (non masquable), DXMT sur un autre Mac, l'app avec
+  `FV_APP_3D` lancée (la VM n'a pas utilisé la copie de l'app).
+- **Relocalisation (observé)** : `build-app.sh` avec `FV_APP_3D` a copié la pile dans `Contents/Resources/3d` (58 Mio) ;
+  `codesign --verify --deep --strict` de l'app : OK ; `verify-3d-stack.sh` sur cette copie : OK (`dlopen` par chemin complet,
+  `@rpath` résolu, contexte Neptune créé). `build-app.sh` sans `FV_APP_3D` n'a pas été relancé : branche inchangée.
+
+### Reconstruction complète (estimation, non exécutée)
+
+Téléchargements : `llvm-project` `llvmorg-15.0.7` (clone `--depth 1`, ≈ 0,25 à 0,4 Gio), `angle` (clone `--depth 1`, ≈ 0,3 à
+0,5 Gio, plus les dépendances que `angle-stage.py` récupère ou rend inutiles), `gn` (≈ 20 Mio), `libepoxy` (≈ 5 Mio), `dxmt`
+(≈ 20 Mio) + `mingw-directx-headers`, `virglrenderer` (≈ 10 Mio), paquets Homebrew de `deps` (meson, ninja, cmake, pkgconf,
+molten-vk, vulkan-loader, vulkan-headers, spice-protocol, epoll-shim, rapidjson : quelques dizaines de Mio, s'ils manquent) et
+les paquets pip `mako pyyaml packaging`. Ordre de grandeur : **1 à 1,5 Gio**. Plus Xcode et le Metal Toolchain (déjà là). Durée :
+environ une heure sur M5 (LLVM ≈ 20 min, ANGLE ≈ 20 min). Non retéléchargés par rapport à l'ancien script : QEMU 11.1.4
+(≈ 140 Mio), usbredir, milesbuckton/qemu.
+
+### Reste à faire
+
+- Installer la pile : `scripts/package-3d-stack.sh ~/.ferrovisor/3d` (par l'utilisateur) ; ensuite les replis `qemu-3d-next`
+  peuvent disparaître de `host3d.rs` et de `virgl.rs` (17j).
+- `tools.rs` : `Tools.qemu_3d` et le lanceur `-d3d` sont encore utilisés par le moteur QEMU (17j).
+- `phase-10.md` § 15.2 et `phase-16g.md` citent encore `qemu-3d-next` : textes historiques, laissés.
