@@ -260,6 +260,12 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
                 "--bootargs" => a.bootargs = Some(val("--bootargs")?),
                 "--trace" => a.trace = true,
                 "--paused" => a.paused = true,
+                // Restauration d'un instantané à chaud : le compteur virtuel de l'invité reprend
+                // à la valeur sauvegardée au lieu de rattraper le temps écoulé (voir vmsnap.rs).
+                // Lu une fois, ici, avant tout fil : réglage du processus.
+                "--restore-clock-frozen" => {
+                    std::env::set_var("FV_VMM_RESTORE_CLOCK_FROZEN", "1");
+                }
                 "--rtc-localtime" => a.rtc_localtime = true,
                 "--rng" => a.rng = true,
                 "--timeout" => {

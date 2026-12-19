@@ -1034,6 +1034,35 @@ impl Manager {
         Ok(())
     }
 
+    /// Linux, après le rechargement de la mémoire : l'horloge monotone de l'invité reprend à la
+    /// valeur sauvegardée (elle ne rattrape pas le temps écoulé : voir `--restore-clock-frozen`),
+    /// donc l'heure murale retarde de la durée de l'absence. L'agent la remet à l'heure de l'hôte.
+    /// Au mieux : sans agent (ou agent ancien, qui ignore le message), chrony / timesyncd
+    /// corrigent plus tard. Attend l'agent au plus 15 s (il se ré-annonce juste après la reprise).
+    fn sync_linux_clock(&self, bundle: &VmBundle) {
+        if !bundle.load().is_ok_and(|c| c.is_linux()) || !bundle.agent_socket().exists() {
+            return;
+        }
+        let link = crate::agent::AgentLink::connect(bundle, |_| {});
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while link.agent_info().is_none() && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        if link.agent_info().is_some() {
+            let unix_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
+            if let Err(e) = link.sync_clock(unix_ms) {
+                tracing::warn!(%e, "horloge de l'invité non remise à l'heure");
+            }
+            // Laisse partir le message avant de fermer le lien.
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        } else {
+            tracing::warn!("agent absent après la restauration : horloge de l'invité non remise");
+        }
+        link.close();
+    }
+
     /// Démarre la VM en pause avec le matériel de l'instantané puis charge la mémoire (processus
     /// neuf : seul cas où le chargement de la mémoire est fiable). Sur échec, la VM est coupée.
     fn reload_memory(
@@ -1109,6 +1138,7 @@ impl Manager {
         }
         match self.reload_memory(bundle, meta, progress) {
             Ok(()) => {
+                self.sync_linux_clock(bundle);
                 let _ = remove_any(&bundle.snapshots_dir().join(BACKUP_DIR));
                 write_current(bundle, Some(&meta.id));
                 out.resumed_memory = true;

@@ -64,6 +64,7 @@ pub fn run() -> i32 {
     session::start();
     crate::share::start();
     crate::provision::start();
+    crate::netcfg::start();
     let mut waiting_logged = false;
     loop {
         let Some(path) = port::find() else {
@@ -204,6 +205,7 @@ pub fn dispatch(msg: &HostMessage, tx: &SyncSender<GuestMessage>) {
             send(tx, GuestMessage::Info(info));
         }
         HostMessage::Shutdown { reboot } => shutdown(*reboot),
+        HostMessage::SyncClock { unix_ms } => sync_clock(*unix_ms),
         HostMessage::Diagnose => send(
             tx,
             GuestMessage::Diagnostics {
@@ -239,6 +241,47 @@ fn gpu_unsupported(id: u64) -> GuestMessage {
 
 /// `systemctl poweroff|reboot` ; repli sur `shutdown`. Lancé dans un fil : la réponse de l'hôte
 /// (qui n'en attend pas) ne dépend pas de la fin de la commande.
+/// Remet l'horloge murale à l'heure de l'hôte (après une restauration d'instantané à chaud).
+/// Sans effet sous une seconde d'écart ; les erreurs sont journalisées, jamais fatales.
+fn sync_clock(unix_ms: u64) {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY : `now` est une structure valide écrite par le noyau.
+    if unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut now) } != 0 {
+        log("WARN", "horloge : lecture impossible");
+        return;
+    }
+    let local_ms = now.tv_sec as i128 * 1000 + (now.tv_nsec / 1_000_000) as i128;
+    let diff = unix_ms as i128 - local_ms;
+    if diff.abs() < 1000 {
+        return;
+    }
+    let target = libc::timespec {
+        tv_sec: (unix_ms / 1000) as _,
+        tv_nsec: ((unix_ms % 1000) * 1_000_000) as _,
+    };
+    // SAFETY : `target` est une structure valide, lue seulement par le noyau.
+    if unsafe { libc::clock_settime(libc::CLOCK_REALTIME, &target) } == 0 {
+        log(
+            "INFO",
+            &format!(
+                "horloge remise à l'heure de l'hôte (écart {} s)",
+                diff / 1000
+            ),
+        );
+    } else {
+        log(
+            "WARN",
+            &format!(
+                "horloge : clock_settime refusé ({})",
+                std::io::Error::last_os_error()
+            ),
+        );
+    }
+}
+
 fn shutdown(reboot: bool) {
     let (verb, flag) = if reboot {
         ("reboot", "-r")

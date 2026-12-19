@@ -184,6 +184,11 @@ pub fn mentions_ci_block(wevtutil_output: &str) -> bool {
 /// `secureboot`, `fichiers`, `pnputil`…) ou `verification`.
 pub fn explain_failure(vm: &str, step: &str, message: &str, ci_block: bool) -> String {
     match step {
+        "politique-ci-redemarrage" => format!(
+            "La politique Code Integrity est retirée mais Windows la garde jusqu'au redémarrage \
+             ({message}) : redémarrez Windows puis relancez fvctl agent {vm} gpu-driver install \
+             --testsigning."
+        ),
         "politique-ci" => format!(
             "Une politique Code Integrity de Windows refuse les pilotes de test ({message}). Rien \
              n'a été modifié. Pour la retirer (VM jetable seulement) : fvctl agent {vm} gpu-driver \

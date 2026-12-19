@@ -405,6 +405,11 @@ impl AgentLink {
         self.send(&HostMessage::Shutdown { reboot })
     }
 
+    /// Linux : remet l'horloge murale de l'invité à `unix_ms` (après une restauration à chaud).
+    pub fn sync_clock(&self, unix_ms: u64) -> Result<(), AgentError> {
+        self.send(&HostMessage::SyncClock { unix_ms })
+    }
+
     pub fn request_resolution(&self, width: u32, height: u32) -> Result<(), AgentError> {
         self.send(&HostMessage::SetResolution { width, height })
     }

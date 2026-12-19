@@ -73,6 +73,9 @@ struct Machine {
     out: Arc<Mutex<Vec<u8>>>,
     stream: UnixStream,
     vars: PathBuf,
+    /// Journal complet de la console depuis le tout premier octet (`--serial-log`) : la socket ne
+    /// reçoit que ce qui est émis après la connexion du test.
+    log: PathBuf,
 }
 
 impl Machine {
@@ -81,6 +84,7 @@ impl Machine {
         let vars = dir.join("vars.fd");
         std::fs::copy(fw.join(VARS), &vars).unwrap();
         let sock = dir.join("serial.sock");
+        let log = dir.join("serial.log");
         let started = Instant::now();
         let child = Command::new(vmm)
             .arg("--code")
@@ -90,6 +94,8 @@ impl Machine {
             .args(["--memory", "1024", "--serial"])
             .arg(format!("unix:{}", sock.display()))
             .args(["--timeout", "120"])
+            .arg("--serial-log")
+            .arg(&log)
             .args(extra)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -123,6 +129,46 @@ impl Machine {
             out,
             stream,
             vars,
+            log,
+        }
+    }
+
+    /// Attend que `needle` figure dans le journal complet de la console (depuis le démarrage du
+    /// firmware, y compris ce qui a été émis avant la connexion du test à la socket). Attente
+    /// généreuse (machine très chargée) plutôt qu'une lecture à un instant donné : le texte arrive
+    /// de façon asynchrone.
+    fn wait_in_log(&mut self, needle: &str, timeout: Duration) {
+        let end = Instant::now() + timeout;
+        loop {
+            let raw = std::fs::read(&self.log).unwrap_or_default();
+            let mut text = String::new();
+            let mut it = raw.iter().copied().peekable();
+            while let Some(b) = it.next() {
+                if b == 0x1b {
+                    if it.peek() == Some(&b'[') {
+                        it.next();
+                        for c in it.by_ref() {
+                            if c.is_ascii_alphabetic() {
+                                break;
+                            }
+                        }
+                    } else {
+                        it.next();
+                    }
+                } else {
+                    text.push(b as char);
+                }
+            }
+            if text.contains(needle) {
+                return;
+            }
+            assert!(
+                Instant::now() < end,
+                "« {needle} » absent du journal de la console après {} s :\n{}",
+                timeout.as_secs(),
+                &text[text.len().saturating_sub(1500)..]
+            );
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
 
@@ -252,7 +298,9 @@ fn edk2_atteint_le_shell_uefi() {
     assert!(t_shell < Duration::from_secs(30));
     let text = m.text_from(0);
     assert!(text.contains("UEFI Interactive Shell"), "{text}");
-    assert!(text.contains("UEFI firmware"));
+    // Émis par le firmware au tout début du démarrage : lu dans le journal complet, avec attente
+    // (échec observé une fois sous forte charge : lecture instantanée du tampon de la socket).
+    m.wait_in_log("UEFI firmware", Duration::from_secs(60));
 
     // Commandes dans le shell : la carte mémoire UEFI (RAM de l'invité) et l'horloge PL031.
     let mark = m.len();

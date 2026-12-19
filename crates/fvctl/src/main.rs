@@ -4143,6 +4143,33 @@ fn run_agent(
                     )
                 }
             };
+            // Retrait demandé : on vérifie d'abord que l'agent lit bien les politiques (un agent
+            // antérieur à la détection répond « aucune » sans rien avoir lu).
+            if remove_ci_policy && act == GpuDriverAction::Install {
+                match link.gpu_driver_with_options(GpuDriverAction::Status, None, false, false) {
+                    Ok(r) if !r.status.ci_read => {
+                        let msg = format!(
+                            "L'agent ne lit pas les politiques Code Integrity (agent plus ancien que \
+                             la détection, ou sortie de citool illisible ; fichiers .cip actifs : {}). \
+                             Rien n'a été modifié. Mettez l'agent à jour : fvctl agent {vm} update",
+                            if r.status.ci_files.is_empty() {
+                                "aucun lu".to_string()
+                            } else {
+                                r.status.ci_files.join(", ")
+                            }
+                        );
+                        return report(
+                            false,
+                            json!({ "ok": false, "step": "politique-ci", "message": msg }),
+                            msg,
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        return report(false, json!({ "error": e.to_string() }), e.to_string())
+                    }
+                }
+            }
             match link.gpu_driver_with_options(act, None, testsigning, remove_ci_policy) {
                 Ok(r) => {
                     if r.ok && act != GpuDriverAction::Status {
@@ -4150,7 +4177,10 @@ fn run_agent(
                             manager.set_gpu_driver_installed(vm, act == GpuDriverAction::Install);
                     }
                     let st = &r.status;
-                    let ci = if st.ci_policies.is_empty() {
+                    let ci = if !st.ci_read {
+                        "non lue (agent ancien ou citool illisible : fvctl agent <vm> update)"
+                            .to_string()
+                    } else if st.ci_policies.is_empty() {
                         "aucune".to_string()
                     } else {
                         st.ci_policies
@@ -4175,9 +4205,12 @@ fn run_agent(
                         "testsigning": st.testsigning, "secure_boot": st.secure_boot,
                         "certificate": st.certificate, "published_name": st.published_name,
                         "adapter": st.adapter,
-                        "ci_policies": st.ci_policies.iter().map(|p| json!({"id": p.id, "name": p.name, "signed": p.signed})).collect::<Vec<_>>(),
+                        "ci_read": st.ci_read, "ci_files": st.ci_files,
+                        "ci_policies": st.ci_policies.iter().map(|p| json!({"id": p.id, "name": p.name, "signed": p.signed, "on_disk": p.on_disk})).collect::<Vec<_>>(),
                     });
-                    if r.ok && reboot && act != GpuDriverAction::Status {
+                    // Politique CI retirée : le redémarrage est la suite attendue (puis relancer).
+                    let ci_reboot = r.step == "politique-ci-redemarrage";
+                    if (r.ok || ci_reboot) && reboot && act != GpuDriverAction::Status {
                         let _ = link.shutdown(true);
                     }
                     report(r.ok, detail, text)

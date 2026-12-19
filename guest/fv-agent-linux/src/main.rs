@@ -18,6 +18,7 @@ mod exec;
 mod identity;
 mod install;
 mod log;
+mod netcfg;
 mod port;
 mod provision;
 mod regional;

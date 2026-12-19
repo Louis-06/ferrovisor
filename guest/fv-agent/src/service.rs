@@ -284,6 +284,7 @@ fn kind(msg: &HostMessage) -> &'static str {
         HostMessage::UnmountFolder { .. } => "unmount_folder",
         HostMessage::FetchFiles { .. } => "fetch_files",
         HostMessage::SetIdentity { .. } => "set_identity",
+        HostMessage::SyncClock { .. } => "sync_clock",
     }
 }
 

@@ -799,6 +799,12 @@ impl Backend for NativeBackend {
         if opts.paused {
             // Restauration d'un instantané à chaud : la machine attend `fv-load-state` puis `cont`.
             args.push("--paused".into());
+            if bundle.load()?.is_linux() {
+                // Linux : l'horloge monotone ne doit pas sauter de la durée écoulée depuis
+                // l'instantané (systemd tue alors ses services sur « Watchdog timeout » et l'arrêt
+                // reste bloqué : étape 18a) ; l'heure murale est remise juste par l'agent.
+                args.push("--restore-clock-frozen".into());
+            }
         }
         if bundle.load()?.is_windows() {
             // Windows lit le RTC comme une heure locale (`base=localtime`).

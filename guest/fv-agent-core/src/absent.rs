@@ -26,6 +26,7 @@ pub fn session_unavailable(msg: &HostMessage, absent: &str) -> Option<Vec<GuestM
         | HostMessage::Exec { .. }
         | HostMessage::Info
         | HostMessage::SetIdentity { .. }
+        | HostMessage::SyncClock { .. }
         | HostMessage::ClipboardSharing { .. }
         | HostMessage::GpuDriverFile { .. }
         | HostMessage::GpuDriver { .. } => return None,

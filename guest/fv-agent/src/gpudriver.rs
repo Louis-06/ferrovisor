@@ -29,7 +29,7 @@ use crate::logic::{
     gpu_driver_file_allowed, hex, parse_published_name, parse_secure_boot, parse_testsigning,
 };
 use crate::win::log;
-use fv_agent_proto::parse_ci_policies;
+use fv_agent_proto::parse_ci_policies_checked;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CERT_CN: &str = "Ferrovisor Test Signing (phase 7a)";
@@ -206,6 +206,26 @@ fn run_cmd(program: &str, args: &[&str]) -> (i32, String) {
     }
 }
 
+/// Fichiers `*.cip` du dossier des politiques actives (indépendant de la langue de Windows).
+/// Diagnostic seulement : le dossier contient aussi les politiques du système, et une politique
+/// signée peut vivre sur la partition EFI sans y figurer.
+fn list_cip_files() -> Vec<String> {
+    let dir = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join(r"System32\CodeIntegrity\CiPolicies\Active");
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .map(|d| {
+            d.filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.to_ascii_lowercase().ends_with(".cip"))
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
 fn decode(raw: &[u8]) -> String {
     match std::str::from_utf8(raw) {
         Ok(s) => s.to_string(),
@@ -253,9 +273,19 @@ fn read_status() -> GpuDriverStatus {
             "Get-CimInstance Win32_VideoController | Where-Object { $_.PNPDeviceID -like 'PCI\\VEN_1AF4*' } | ForEach-Object { $_.Name + ' | ' + $_.Status + ' | ' + $_.ConfigManagerErrorCode + ' | ' + $_.DriverVersion }",
         ],
     );
+    // `--json` : les clés et les valeurs du JSON ne sont pas traduites (seul le texte sans
+    // `--json` l'est). Sortie illisible : on ne conclut pas à « aucune politique » (`ci_read`).
     let (_, ci) = run_cmd("citool.exe", &["--list-policies", "--json"]);
+    let ci_parsed = parse_ci_policies_checked(&ci);
+    let ci_files = if ci_parsed.is_none() {
+        list_cip_files()
+    } else {
+        Vec::new()
+    };
     GpuDriverStatus {
-        ci_policies: parse_ci_policies(&ci),
+        ci_read: ci_parsed.is_some(),
+        ci_policies: ci_parsed.unwrap_or_default(),
+        ci_files,
         testsigning: parse_testsigning(&bcd),
         secure_boot: parse_secure_boot(&sb),
         certificate: store.contains(CERT_CN),
@@ -346,6 +376,33 @@ fn install(
     // le chargement de viogpu3d.sys (événements 3077 / 3004, erreur 39) même en mode test. Elle
     // n'est retirée que sur demande explicite de l'hôte, jamais en silence.
     let mut ci_notes = String::new();
+    let mut ci_reboot_pending = false;
+    if !status.ci_read {
+        // Lecture de citool impossible : on n'affirme rien. Le retrait demandé ne peut pas
+        // s'appuyer sur une liste ; sans demande, l'installation continue et la vérification
+        // finale (événements Code Integrity) dira si une politique refuse le pilote.
+        if remove_ci_policy {
+            return result(
+                id,
+                false,
+                "politique-ci",
+                format!(
+                    "impossible de lire les politiques Code Integrity (citool.exe --list-policies \
+                     --json illisible ; fichiers .cip actifs : {}). Rien n'a été modifié.",
+                    if status.ci_files.is_empty() {
+                        "aucun lu".to_string()
+                    } else {
+                        status.ci_files.join(", ")
+                    }
+                ),
+                false,
+                status,
+            );
+        }
+        ci_notes = " Politiques Code Integrity non lues (citool illisible) : non vérifiées avant \
+                    l'installation."
+            .to_string();
+    }
     if !status.ci_policies.is_empty() {
         let list = status
             .ci_policies
@@ -371,6 +428,11 @@ fn install(
             );
         }
         for p in &status.ci_policies {
+            if !p.on_disk {
+                // Déjà retirée (essai précédent) : toujours appliquée jusqu'au redémarrage, et
+                // citool répondrait 0x80070490 « introuvable ».
+                continue;
+            }
             let (code, out) = run_cmd("citool.exe", &["--remove-policy", &format!("{{{}}}", p.id)]);
             if code != 0 {
                 return fail(
@@ -384,6 +446,11 @@ fn install(
                 );
             }
         }
+        // Observé (Windows 11 26300, politique signée) : après `citool --remove-policy`, la
+        // politique reste appliquée jusqu'au redémarrage et Windows refuse alors le catalogue du
+        // pilote (« éditeur … non approuvé »). Installer maintenant échouerait : on prépare le
+        // reste (mode test, certificats) puis on demande le redémarrage.
+        ci_reboot_pending = true;
         ci_notes = format!(
             " Politique Code Integrity retirée à votre demande : {list} (effet complet au \
              redémarrage)."
@@ -421,6 +488,20 @@ fn install(
                 format!("certutil -addstore {store} : code {code} : {}", out.trim()),
             );
         }
+    }
+    if ci_reboot_pending {
+        return result(
+            id,
+            false,
+            "politique-ci-redemarrage",
+            format!(
+                "la politique Code Integrity est retirée du disque mais reste appliquée jusqu'au \
+                 redémarrage de Windows ; mode test et certificat sont prêts. Redémarrez Windows \
+                 (--reboot), puis relancez la même commande pour installer le pilote.{ci_notes}"
+            ),
+            true,
+            read_status(),
+        );
     }
     // 4. Sauvegarde du service de résolution 2D (virtio-win), pour le retour au 2D.
     backup_2d_service();

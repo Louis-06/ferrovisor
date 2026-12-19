@@ -179,6 +179,14 @@ pub enum HostMessage {
         sha256: String,
         size: u64,
     },
+    /// Remet l'horloge murale (CLOCK_REALTIME) de l'invité Linux à `unix_ms` (millisecondes
+    /// depuis 1970). Envoyé par l'hôte après la restauration d'un instantané à chaud : l'horloge
+    /// monotone de l'invité n'avance pas pendant l'absence (sinon `systemd` croit ses services
+    /// bloqués et les tue, étape 18a), donc l'heure murale retarde de la durée écoulée. L'agent
+    /// n'applique l'heure que si l'écart dépasse une seconde. Sans réponse.
+    SyncClock {
+        unix_ms: u64,
+    },
     /// Mode Cohérence (phase 6a) : `enabled` masque la barre des tâches de Windows et règle la
     /// zone de travail sur `work_area` (pixels de l'écran Windows) ; la liste des fenêtres est
     /// alors suivie et envoyée (`WindowsUpdate`). **Bail** : l'hôte renvoie ce message à
@@ -315,6 +323,17 @@ pub struct GpuDriverStatus {
     /// événements 3077 / 3004).
     #[serde(default)]
     pub ci_policies: Vec<CiPolicy>,
+    /// `citool` a répondu et sa sortie a été comprise : `ci_policies` vide veut alors dire
+    /// « aucune politique ». Faux : sortie illisible (outil absent, version inconnue) **ou agent
+    /// plus ancien que ce champ** (le champ manque dans son compte rendu) : l'absence de politique
+    /// n'est pas établie. C'était la cause de « politique Code Integrity : aucune » affiché pour
+    /// une image dont l'agent était antérieur à la détection (étape 18a).
+    #[serde(default)]
+    pub ci_read: bool,
+    /// Fichiers `*.cip` du dossier `CodeIntegrity\CiPolicies\Active` (indépendant de la langue),
+    /// lus quand `citool` est illisible, pour le diagnostic seulement.
+    #[serde(default)]
+    pub ci_files: Vec<String>,
 }
 
 /// Politique Code Integrity de l'invité, vue par `citool`.
@@ -324,19 +343,36 @@ pub struct CiPolicy {
     pub id: String,
     pub name: String,
     pub signed: bool,
+    /// Le fichier de la politique est encore sur le disque (`IsOnDisk`). Faux alors que la
+    /// politique reste appliquée : elle a déjà été retirée et ne disparaît qu'au redémarrage de
+    /// Windows (`citool --remove-policy` répondrait 0x80070490 « introuvable »).
+    #[serde(default = "vrai")]
+    pub on_disk: bool,
+}
+
+fn vrai() -> bool {
+    true
 }
 
 /// Lit la sortie de `citool.exe --list-policies --json` : les politiques **appliquées**
 /// (`IsEnforced`), qui ne sont pas des politiques du système (`IsSystemPolicy`) et ne sont pas en
-/// mode audit (une politique en audit journalise sans bloquer). Sortie illisible : liste vide.
+/// mode audit (une politique en audit journalise sans bloquer). Sortie illisible : liste vide
+/// (utiliser [`parse_ci_policies_checked`] pour distinguer « aucune » de « illisible »).
 pub fn parse_ci_policies(citool_json: &str) -> Vec<CiPolicy> {
+    parse_ci_policies_checked(citool_json).unwrap_or_default()
+}
+
+/// Comme [`parse_ci_policies`], mais `None` si la sortie n'est pas un JSON de `citool` (le JSON
+/// est indépendant de la langue de Windows : seul le texte sans `--json` est traduit). Du texte
+/// avant le JSON (bannière) ou après (erreur sur stderr ajoutée à la sortie) est ignoré.
+pub fn parse_ci_policies_checked(citool_json: &str) -> Option<Vec<CiPolicy>> {
     // Le JSON peut être précédé de texte (bannière) : on part de la première accolade.
-    let Some(start) = citool_json.find('{') else {
-        return Vec::new();
-    };
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(&citool_json[start..]) else {
-        return Vec::new();
-    };
+    let start = citool_json.find('{')?;
+    let v = serde_json::Deserializer::from_str(&citool_json[start..])
+        .into_iter::<serde_json::Value>()
+        .next()?
+        .ok()?;
+    let list = v.get("Policies")?.as_array()?;
     let flag = |p: &serde_json::Value, k: &str| p.get(k).and_then(|b| b.as_bool()).unwrap_or(false);
     let text = |p: &serde_json::Value, k: &str| {
         p.get(k)
@@ -345,27 +381,25 @@ pub fn parse_ci_policies(citool_json: &str) -> Vec<CiPolicy> {
             .trim_matches(|c| c == '{' || c == '}')
             .to_string()
     };
-    v.get("Policies")
-        .and_then(|p| p.as_array())
-        .map(|list| {
-            list.iter()
-                .filter(|p| flag(p, "IsEnforced") && !flag(p, "IsSystemPolicy"))
-                .filter(|p| {
-                    !p.get("PolicyOptions")
-                        .and_then(|o| o.as_array())
-                        .is_some_and(|o| {
-                            o.iter()
-                                .any(|x| x.as_str().is_some_and(|s| s == "Enabled:Audit Mode"))
-                        })
-                })
-                .map(|p| CiPolicy {
-                    id: text(p, "PolicyID"),
-                    name: text(p, "FriendlyName"),
-                    signed: flag(p, "IsSignedPolicy"),
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    Some(
+        list.iter()
+            .filter(|p| flag(p, "IsEnforced") && !flag(p, "IsSystemPolicy"))
+            .filter(|p| {
+                !p.get("PolicyOptions")
+                    .and_then(|o| o.as_array())
+                    .is_some_and(|o| {
+                        o.iter()
+                            .any(|x| x.as_str().is_some_and(|s| s == "Enabled:Audit Mode"))
+                    })
+            })
+            .map(|p| CiPolicy {
+                id: text(p, "PolicyID"),
+                name: text(p, "FriendlyName"),
+                signed: flag(p, "IsSignedPolicy"),
+                on_disk: p.get("IsOnDisk").and_then(|b| b.as_bool()).unwrap_or(true),
+            })
+            .collect(),
+    )
 }
 
 /// Rectangle en pixels de l'écran Windows (origine en haut à gauche).
@@ -1030,6 +1064,9 @@ mod tests {
             sha256: "ab".repeat(32),
             size: 1_234_567,
         });
+        aller_retour(HostMessage::SyncClock {
+            unix_ms: 1_797_700_000_123,
+        });
         aller_retour(HostMessage::ExportFiles {
             id: "0123456789abcdef".into(),
             source: ExportSource::Clipboard(42),
@@ -1208,9 +1245,16 @@ mod tests {
                     id: "a0e4ef86-0000-0000-0000-000000000000".into(),
                     name: "Ferrovisor drivers (signée)".into(),
                     signed: true,
+                    on_disk: false,
                 }],
+                ci_read: true,
+                ci_files: vec!["{A0E4EF86-0000-0000-0000-000000000000}.cip".into()],
             },
         });
+        // Un compte rendu d'agent ancien (sans `ci_read`) est lu comme « non établi ».
+        let ancien: GpuDriverStatus =
+            serde_json::from_str(r#"{"testsigning":true,"certificate":true}"#).unwrap();
+        assert!(!ancien.ci_read && ancien.ci_policies.is_empty());
         aller_retour(GuestMessage::LaunchResult {
             ok: false,
             message: "introuvable".into(),
@@ -1667,13 +1711,33 @@ mod tests {
             vec![CiPolicy {
                 id: "A0E4EF86-1111-2222-3333-444444444444".into(),
                 name: "Ferrovisor drivers (signée)".into(),
-                signed: true
+                signed: true,
+                on_disk: true
             }]
         );
+        // Politique déjà retirée du disque mais encore appliquée (avant redémarrage).
+        let retiree = r#"{"Policies":[{"PolicyID":"a0e4","FriendlyName":"X","IsSystemPolicy":false,"IsSignedPolicy":true,"IsOnDisk":false,"IsEnforced":true}]}"#;
+        assert!(!parse_ci_policies(retiree)[0].on_disk);
         // Bannière avant le JSON, sortie vide ou illisible : jamais d'erreur.
         assert_eq!(parse_ci_policies(&format!("Microsoft CiTool\n{json}")), l);
         assert!(parse_ci_policies("").is_empty());
         assert!(parse_ci_policies("{ pas du json").is_empty());
         assert!(parse_ci_policies(r#"{"Policies":[]}"#).is_empty());
+        // « aucune » (lue) et « illisible » se distinguent ; texte traduit (sans --json) : illisible.
+        assert_eq!(
+            parse_ci_policies_checked(r#"{"Policies":[]}"#),
+            Some(vec![])
+        );
+        assert_eq!(parse_ci_policies_checked(""), None);
+        assert_eq!(parse_ci_policies_checked("{ pas du json"), None);
+        assert_eq!(
+            parse_ci_policies_checked("Stratégie :\n    ID de stratégie : a0e4ef86"),
+            None
+        );
+        // Une erreur de stderr ajoutée après le JSON ne le rend pas illisible.
+        assert_eq!(
+            parse_ci_policies(&format!("{json}\nAvertissement : {{x}}")),
+            l
+        );
     }
 }

@@ -13,6 +13,10 @@
 //!   redémarrage) ; l'arrêt venu de l'hôte n'y change rien, la preuve est dans le journal ;
 //! - `result=fail` : [`InstallPhase::Failed`] ;
 //! - VM en marche depuis plus de [`TIMEOUT_SECS`] sans résultat : [`InstallPhase::TimedOut`] ;
+//! - VM en marche, dernière chose affichée sur la console = une question ou une erreur de
+//!   l'installateur (debconf, d-i, anaconda, subiquity : [`detect_question`]) et console muette
+//!   depuis [`STALL_SECS`] : [`InstallPhase::Failed`] sans résultat, avec la question dans le
+//!   message (étape 18a : avant, l'installation restait « en cours » jusqu'à 2 h) ;
 //! - VM arrêtée sans résultat : [`InstallPhase::Pending`] (jamais lancée, ou interrompue).
 
 use std::io::{Read, Seek, SeekFrom};
@@ -30,6 +34,20 @@ pub const TIMEOUT_SECS: u64 = 2 * 60 * 60;
 /// Silence de la console série au-delà duquel on prévient qu'une question ou une erreur attend
 /// peut-être à l'écran (l'installateur ne l'annonce pas lui-même : réseau coupé, par exemple).
 pub const SILENCE_SECS: u64 = 10 * 60;
+
+/// Silence minimal de la console, avec une question de l'installateur affichée en dernier, pour
+/// la signaler dans le texte de progression (l'utilisateur peut y répondre à l'écran).
+pub const QUESTION_HINT_SECS: u64 = 3 * 60;
+
+/// Silence de la console, avec une question ou une erreur de l'installateur affichée en dernier,
+/// au-delà duquel l'installation est déclarée en échec ([`InstallPhase::Failed`]). Justification :
+/// une question bloque indéfiniment et n'écrit plus rien ; mais une ligne ressemblant à une
+/// question peut apparaître dans un journal de paquets avant une étape longue et muette
+/// (mises à jour d'Ubuntu : plusieurs minutes sans sortie, observé en 16f). 20 min est bien
+/// au-dessus de ces silences, bien en dessous des 2 h du délai général, et laisse le temps de
+/// répondre à l'écran. Une console muette **sans** question reconnue ne déclenche rien avant
+/// [`TIMEOUT_SECS`] : on ne devine pas un blocage sans indice.
+pub const STALL_SECS: u64 = 20 * 60;
 
 /// État persistant (sans aucun secret).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -76,6 +94,70 @@ pub struct Serial {
     /// Dernière étape annoncée (`start`, `partition`, `agent`).
     pub stage: Option<String>,
     pub result: Option<SerialResult>,
+    /// Question ou erreur de l'installateur affichée en dernier sur la console, si reconnue.
+    pub question: Option<String>,
+    /// Secondes depuis la dernière écriture du journal (0 : inconnu).
+    pub silent_secs: u64,
+}
+
+impl Serial {
+    /// Console bloquée : question ou erreur en dernier, muette depuis [`STALL_SECS`], sans résultat.
+    pub fn stalled(&self) -> bool {
+        self.result.is_none() && self.question.is_some() && self.silent_secs >= STALL_SECS
+    }
+}
+
+/// Motifs de questions et d'erreurs des installateurs (comparés en minuscules). Chaque motif est
+/// tiré de la sortie texte de l'installateur sur console série :
+/// - subiquity (Ubuntu) : `Continue with autoinstall? (yes|no)` ;
+/// - debian-installer / debconf (Debian, Kali) : boutons `<Go Back>` / `<Continue>` de l'interface
+///   texte, `Installation step failed` ;
+/// - anaconda en mode texte (Fedora) : `Please make your choice from above`, `Press ENTER to
+///   continue` ;
+/// - invites génériques : `[Y/n]`, `[yes/no]`…
+const QUESTION_PATTERNS: &[&str] = &[
+    "continue with autoinstall?",
+    "<go back>",
+    "<continue>",
+    "installation step failed",
+    "an installation step failed",
+    "please make your choice from above",
+    "press enter to continue",
+    "press <enter> to continue",
+    "(yes|no)",
+    "[yes/no]",
+    "(yes/no)",
+    "[y/n]",
+    "(y/n)",
+];
+
+/// Nombre de lignes non vides, en fin de journal, où chercher la question : l'installateur peut
+/// afficher un écran de plusieurs lignes (titre, texte, boutons).
+const QUESTION_TAIL_LINES: usize = 12;
+
+/// Cherche, en fin d'un extrait de console, une question ou une erreur de l'installateur : renvoie
+/// la ligne concernée (nettoyée, 120 caractères au plus). Ne regarde que les dernières lignes :
+/// une question plus ancienne, suivie d'autres sorties, a reçu sa réponse.
+pub fn detect_question(text: &str) -> Option<String> {
+    // Seule la fin compte (les séquences VT100 sont retirées avant l'analyse).
+    let start = text.len().saturating_sub(8192);
+    let start = (start..=text.len())
+        .find(|i| text.is_char_boundary(*i))
+        .unwrap_or(text.len());
+    let clean = fv_backend::native::strip_vt100(&text.as_bytes()[start..]);
+    let lines: Vec<&str> = clean
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let tail = &lines[lines.len().saturating_sub(QUESTION_TAIL_LINES)..];
+    tail.iter().rev().find_map(|l| {
+        let low = l.to_lowercase();
+        QUESTION_PATTERNS
+            .iter()
+            .any(|p| low.contains(p))
+            .then(|| l.chars().take(120).collect::<String>())
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,6 +192,7 @@ pub fn parse_serial(text: &str) -> Serial {
             }
         }
     }
+    s.question = detect_question(text);
     s
 }
 
@@ -124,7 +207,9 @@ pub fn read_serial(bundle: &VmBundle) -> Serial {
     if f.seek(SeekFrom::Start(from)).is_err() || f.take(1 << 20).read_to_end(&mut buf).is_err() {
         return Serial::default();
     }
-    parse_serial(&String::from_utf8_lossy(&buf))
+    let mut s = parse_serial(&String::from_utf8_lossy(&buf));
+    s.silent_secs = serial_silence(bundle);
+    s
 }
 
 /// L'installation automatique Linux est-elle le sujet de cette VM ?
@@ -154,6 +239,7 @@ pub fn phase_from(
         (_, Some(SerialResult::Failed(_))) => InstallPhase::Failed,
         (VmState::Stopped, Some(SerialResult::Ok)) => InstallPhase::Finalizing,
         (VmState::Stopped, None) => InstallPhase::Pending,
+        (_, None) if serial.stalled() => InstallPhase::Failed,
         (_, _) if timed_out(state, now) => InstallPhase::TimedOut,
         _ => InstallPhase::Installing,
     }
@@ -208,7 +294,16 @@ pub fn progress_label(config: &VmConfig, bundle: &VmBundle, phase: InstallPhase)
     Some(match phase {
         InstallPhase::Installing => {
             let (l, pct) = stage_label(serial.stage.as_deref());
-            let hint = silence_hint(serial_silence(bundle)).unwrap_or_default();
+            let hint = match &serial.question {
+                Some(q) if serial.silent_secs >= QUESTION_HINT_SECS => format!(
+                    " ; l'installateur attend peut-être une réponse (« {q} ») depuis {} min : \
+                     répondez à l'écran de la VM, sinon l'installation sera déclarée en échec \
+                     après {} min de silence",
+                    serial.silent_secs / 60,
+                    STALL_SECS / 60
+                ),
+                _ => silence_hint(serial.silent_secs).unwrap_or_default(),
+            };
             format!("installation automatique de {who} : {l}, environ {pct} %{elapsed}{hint}")
         }
         InstallPhase::Pending => format!(
@@ -220,6 +315,13 @@ pub fn progress_label(config: &VmConfig, bundle: &VmBundle, phase: InstallPhase)
              redémarrage"
                 .to_string()
         }
+        InstallPhase::Failed if serial.result.is_none() => format!(
+            "l'installation de {who} est bloquée : l'installateur attend une réponse (« {} ») et \
+             la console est muette depuis {} min : journal série conservé (fvctl install NOM log), \
+             reprise possible par fvctl install NOM retry ou en manuel (fvctl install NOM manual)",
+            serial.question.as_deref().unwrap_or("question inconnue"),
+            serial.silent_secs / 60
+        ),
         InstallPhase::Failed => format!(
             "l'installation de {who} a échoué ({}) : journal série conservé (fvctl install NOM \
              log), reprise possible par fvctl install NOM retry ou en manuel (fvctl install NOM \
@@ -251,6 +353,91 @@ mod tests {
     }
 
     #[test]
+    fn questions_des_installateurs_sur_la_console() {
+        // subiquity (Ubuntu) : la confirmation de l'autoinstall.
+        let ubuntu = "[  OK  ] Reached target multi-user.target\r\nsubiquity/Early/apply_autoinstall_config\r\n\
+                      Continue with autoinstall? (yes|no)\r\n";
+        assert_eq!(
+            detect_question(ubuntu).as_deref(),
+            Some("Continue with autoinstall? (yes|no)")
+        );
+        // debian-installer, interface texte (newt) avec séquences VT100.
+        let debian = "\x1b[0;1;37;44m Choose language \x1b[0m\r\nLanguage:\r\n\x1b[1m<Go Back>\x1b[0m  \x1b[1m<Continue>\x1b[0m\r\n";
+        assert!(detect_question(debian).unwrap().contains("<Go Back>"));
+        let derreur = "Running /bin/check-missing-firmware\nInstallation step failed\n";
+        assert_eq!(
+            detect_question(derreur).as_deref(),
+            Some("Installation step failed")
+        );
+        // anaconda en mode texte (Fedora).
+        let fedora = "Installation\n 1) [x] Language\nPlease make your choice from above ['q' to quit | 'b' to begin installation | 'r' to refresh]: ";
+        assert!(detect_question(fedora)
+            .unwrap()
+            .starts_with("Please make your choice"));
+        assert!(detect_question("Proceed? [Y/n] ").is_some());
+        // Journal normal : aucune question.
+        let normal = "[    2.1] virtio_net virtio0 eth0\nFVINSTALL: stage=partition\nSelecting previously unselected package libc6.\nUnpacking libc6 (2.41) ...\n";
+        assert_eq!(detect_question(normal), None);
+        assert_eq!(detect_question(""), None);
+        // Question ancienne suivie de beaucoup d'autre sortie : elle a reçu sa réponse.
+        let mut vieux = String::from("Continue? [Y/n]\n");
+        for i in 0..40 {
+            vieux.push_str(&format!("Setting up paquet{i} ...\n"));
+        }
+        assert_eq!(detect_question(&vieux), None);
+        // Caractères multi-octets coupés par la fenêtre de 8 Kio : pas de panique.
+        let long = format!("{}Continue? [Y/n]\n", "é".repeat(9000));
+        assert!(detect_question(&long).is_some());
+        // Le texte est repris par parse_serial.
+        assert!(parse_serial(ubuntu).question.is_some());
+    }
+
+    #[test]
+    fn question_et_silence_prolongee_font_echouer() {
+        let st = LinuxInstallState {
+            started_at: Some(1000),
+            ..LinuxInstallState::new("ubuntu", "u")
+        };
+        let run = VmState::Running;
+        let bloque = |silent| Serial {
+            question: Some("Continue with autoinstall? (yes|no)".into()),
+            silent_secs: silent,
+            ..Default::default()
+        };
+        // Question affichée mais silence court : l'installation est encore « en cours ».
+        assert_eq!(
+            phase_from(bloque(STALL_SECS - 1), Some(&st), &run, 2000),
+            InstallPhase::Installing
+        );
+        // Silence prolongé : échec, sans attendre les 2 h.
+        assert!(bloque(STALL_SECS).stalled());
+        assert_eq!(
+            phase_from(bloque(STALL_SECS), Some(&st), &run, 2000),
+            InstallPhase::Failed
+        );
+        // Silence long sans question reconnue : aucun jugement avant le délai général.
+        let muet = Serial {
+            silent_secs: 5 * STALL_SECS,
+            ..Default::default()
+        };
+        assert_eq!(
+            phase_from(muet, Some(&st), &run, 2000),
+            InstallPhase::Installing
+        );
+        // VM arrêtée : interrompue (reprise au prochain démarrage), pas en échec.
+        assert_eq!(
+            phase_from(bloque(STALL_SECS), Some(&st), &VmState::Stopped, 2000),
+            InstallPhase::Pending
+        );
+        // Un résultat de l'installateur l'emporte.
+        let fini = Serial {
+            result: Some(SerialResult::Ok),
+            ..bloque(STALL_SECS)
+        };
+        assert!(!fini.stalled());
+    }
+
+    #[test]
     fn analyse_du_journal_serie() {
         let t = "[    0.000] Linux version 6\r\nFVINSTALL: stage=start\r\nbruit\nFVINSTALL: stage=agent\nFVINSTALL: result=ok\n";
         let s = parse_serial(t);
@@ -271,12 +458,12 @@ mod tests {
             ..LinuxInstallState::new("debian", "d")
         };
         let ok = Serial {
-            stage: None,
             result: Some(SerialResult::Ok),
+            ..Default::default()
         };
         let ko = Serial {
-            stage: None,
             result: Some(SerialResult::Failed("fail".into())),
+            ..Default::default()
         };
         let none = Serial::default();
         let run = VmState::Running;

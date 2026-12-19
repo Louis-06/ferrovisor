@@ -1,16 +1,39 @@
 # Feuille de route
 
-Décidée le 2026-12-16, dans cet ordre. L'USB est abandonné (les appareils pilotés par macOS exigent une
+Décidée le 2026-12-16 (état mis à jour le 2026-12-19). L'USB est abandonné (les appareils pilotés par macOS exigent une
 autorisation qu'Apple réserve aux développeurs inscrits).
 
-## 1. Secure Boot sous le moteur natif (phase 13, en cours)
+## État au 2026-12-19
 
-Fonctionne déjà techniquement ; retrait des garde-fous qui renvoyaient Secure Boot vers QEMU.
+| Chantier | État | Référence |
+|---|---|---|
+| Moteur natif `fv-vmm` (Hypervisor.framework), Windows 11 ARM | fait | phases 10 à 12 |
+| Secure Boot sous le moteur natif | **fait** (phase 13) : VM Windows installée et démarrée avec clés Ferrovisor, conversion sans perte, pas de coût mesurable à l'installation | `docs/phase-13.md` |
+| Réseau avancé | fait (étapes 15a à 15g) ; reste à valider par l'utilisateur : pont sur un adaptateur Ethernet USB, tunnels avec les vrais `cloudflared` et `tailscale` | `docs/guide-reseau.md` |
+| VM Linux (Ubuntu, Fedora, Debian, Kali) | **fait** (étapes 16a à 16h) : images cloud, installation depuis une ISO, agent, bureau, partage, clones et instantanés | `docs/phase-16*.md` |
+| QEMU retiré | **fait** (étape 17j) : un seul moteur, plus de `qemu-system-*` ni de `qemu-img` ; une ancienne VM reste convertible (`fvctl convert-backend`) | `docs/plan-retrait-qemu.md` |
+| Petits défauts connus | corrigés ou documentés (étape 18a) | `docs/phase-18a.md` |
+| Accélération 3D Windows | **expérimentale** : pilote viogpu3d signé par un certificat de test, mode test de Windows, incompatible avec Secure Boot ; pile 3D autonome (17c) | `docs/phase-7a.md`, `docs/phase-10.md` |
+| Accélération 3D Linux | **en pause** : Venus fonctionne hors écran mais n'accélère pas le bureau (MoltenVK, Zink impossible) ; la voie utile est virgl via ANGLE, gros chantier non lancé | `docs/phase-16g.md` |
 
-## 2. Accélération 3D
+## Prochain chantier : empaquetage v1
 
-Aujourd'hui expérimentale : pilote viogpu3d signé par un certificat de test, mode test de Windows,
-incompatible avec Secure Boot. Chercher une solution utilisable au quotidien.
+Livrer une application que l'on installe sans toucher au dépôt :
+
+- app `Ferrovisor.app` complète (`scripts/build-app.sh`) : `fv-vmm` signé avec l'entitlement hyperviseur, relais d'agent,
+  démon réseau, agents invités (Windows, Linux), paquet du pilote 3D et pile 3D (`scripts/package-3d-stack.sh`) ;
+- firmware de production (EDK2 avec Secure Boot) livré avec l'app, plus d'installation manuelle sous `~/.ferrovisor` ;
+- signature et distribution (image disque, notarisation si un compte développeur est disponible) ;
+- installation de l'assistant réseau privilégié sur demande, désinstallation propre ;
+- première exécution : vérification de l'environnement (`fvctl doctor`), téléchargements (ISO virtio-win, images Linux)
+  annoncés et vérifiés ;
+- la migration des anciennes VM QEMU reste dans la v1 (décision D7), puis sera retirée.
+
+## Reste à valider par l'utilisateur
+
+- Secure Boot : un cycle complet sur la VM Windows réelle de l'utilisateur.
+- 3D Windows : usage quotidien, résolution au tout premier démarrage (voir `docs/phase-18a.md`, défaut 2).
+- Réseau : pont USB, tunnels.
 
 ## 3. Réseau avancé (façon VMware Workstation Pro) : terminé (étapes 15a à 15g)
 
@@ -37,7 +60,7 @@ Conception : `docs/conception-reseau.md`.
 À prévoir : le mode pont et les adaptateurs Ethernet USB exigent un petit service privilégié sur le Mac
 (installation avec l'accord de l'utilisateur).
 
-## 4. VM Linux
+## 4. VM Linux : fait (étapes 16a à 16h)
 
 Conception : `docs/conception-linux.md`. Distributions : Ubuntu, Fedora, Debian et **Kali Linux**.
 
