@@ -1,4 +1,10 @@
-//! Résolution des outils externes (qemu, qemu-img, swtpm, firmware).
+//! Résolution des outils externes.
+//!
+//! Deux familles (étape 17a du retrait de QEMU) :
+//! - **outils hôte communs**, utilisés par le moteur natif : `swtpm`, firmware Ferrovisor, pile 3D
+//!   (préfixe, voir [`crate::host3d`]), Samba (`sharing.rs`) ;
+//! - **outils QEMU**, réservés aux VM QEMU existantes : `qemu-system-aarch64`, `qemu-img`,
+//!   firmware EDK2 de Homebrew, QEMU 3D et QEMU usbredir. Ils disparaîtront en 17j.
 //!
 //! Ordre : variable d'environnement, puis `$PATH`, puis `/opt/homebrew`.
 
@@ -16,9 +22,14 @@ const FIRMWARE_VARS: &str = "edk2-arm-vars.fd";
 /// Résultat brut de la découverte (chaque outil peut être absent).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Tools {
+    // --- Outils hôte communs ---
+    pub swtpm: Option<PathBuf>,
+    /// Firmware Ferrovisor (Secure Boot, phase 8) : `scripts/build-firmware.sh`. Facultatif.
+    pub ferrovisor_firmware: Option<fv_secureboot::FerrovisorFirmware>,
+    // --- Outils QEMU (VM QEMU existantes seulement) ---
     pub qemu: Option<PathBuf>,
     pub qemu_img: Option<PathBuf>,
-    pub swtpm: Option<PathBuf>,
+    /// Firmware EDK2 de Homebrew (VM QEMU sans firmware Ferrovisor).
     pub firmware_code: Option<PathBuf>,
     pub firmware_vars: Option<PathBuf>,
     /// QEMU 3D (phase 7a : virglrenderer + ANGLE, Venus), facultatif : `scripts/build-qemu-3d.sh`.
@@ -26,8 +37,6 @@ pub struct Tools {
     /// QEMU avec usbredir (phase 9b) : `scripts/build-qemu-3d-d3d.sh` dans `~/.ferrovisor/qemu-3d-usb`.
     /// Facultatif : utilisé par les VM qui capturent des appareils USB avec pilote macOS.
     pub qemu_usb: Option<PathBuf>,
-    /// Firmware Ferrovisor (Secure Boot, phase 8) : `scripts/build-firmware.sh`. Facultatif.
-    pub ferrovisor_firmware: Option<fv_secureboot::FerrovisorFirmware>,
 }
 
 /// Outils tous présents.
@@ -252,8 +261,16 @@ pub struct DoctorCheck {
 }
 
 /// Diagnostic de l'environnement.
+///
+/// Équivaut à [`doctor_with`] avec les outils QEMU exigés.
 pub fn doctor() -> Vec<DoctorCheck> {
-    let mut checks = doctor_for(&Tools::discover());
+    doctor_with(true)
+}
+
+/// Diagnostic de l'environnement. `need_qemu` : au moins une VM tourne sous QEMU ; sinon les outils
+/// QEMU sont seulement signalés (jamais exigés).
+pub fn doctor_with(need_qemu: bool) -> Vec<DoctorCheck> {
+    let mut checks = doctor_for(&Tools::discover(), need_qemu);
     // Assistant USB privilégié (phase 9b) : facultatif, jamais bloquant.
     let state = fv_usb_proto::client::probe();
     checks.push(DoctorCheck {
@@ -267,38 +284,70 @@ pub fn doctor() -> Vec<DoctorCheck> {
     checks
 }
 
-fn doctor_for(t: &Tools) -> Vec<DoctorCheck> {
+fn doctor_for(t: &Tools, need_qemu: bool) -> Vec<DoctorCheck> {
     let check = |name: &str, path: &Option<PathBuf>, hint: &str| DoctorCheck {
         name: name.to_string(),
         ok: path.is_some(),
         path: path.clone(),
         hint: path.is_none().then(|| hint.to_string()),
     };
+    // Outil QEMU : exigé seulement s'il reste des VM QEMU, sinon signalé sans échec.
+    let qemu_check = |name: &str, path: &Option<PathBuf>, hint: &str| {
+        let mut c = check(name, path, hint);
+        if !need_qemu {
+            c.ok = true;
+            c.hint = path
+                .is_none()
+                .then(|| "inutile : aucune VM n'utilise QEMU".to_string());
+        }
+        c
+    };
+    let prefix_3d = crate::host3d::prefix_3d();
     vec![
-        check(
-            "qemu-system-aarch64",
-            &t.qemu,
-            "installer QEMU : brew install qemu (ou définir FV_QEMU)",
-        ),
-        check(
-            "qemu-img",
-            &t.qemu_img,
-            "fourni avec QEMU : brew install qemu (ou définir FV_QEMU_IMG)",
-        ),
         check(
             "swtpm",
             &t.swtpm,
             "installer swtpm : brew install swtpm (ou définir FV_SWTPM)",
         ),
-        check(
+        DoctorCheck {
+            name: "firmware Ferrovisor (Secure Boot, facultatif)".into(),
+            // facultatif : seul Secure Boot l'exige ; ne fait pas échouer le diagnostic
+            ok: true,
+            path: t.ferrovisor_firmware.as_ref().map(|f| f.code.clone()),
+            hint: t.ferrovisor_firmware.is_none().then(|| {
+                "non construit : scripts/build-firmware.sh (nécessaire pour Secure Boot)".into()
+            }),
+        },
+        DoctorCheck {
+            name: "pile 3D (facultatif)".into(),
+            ok: true,
+            path: prefix_3d.clone(),
+            hint: prefix_3d.is_none().then(|| {
+                format!(
+                    "absente : {} (nécessaire à l'accélération 3D)",
+                    crate::host3d::HINT_3D_STACK
+                )
+            }),
+        },
+        qemu_check(
+            "qemu-system-aarch64",
+            &t.qemu,
+            "installer QEMU : brew install qemu (ou définir FV_QEMU) ; requis par les VM QEMU existantes",
+        ),
+        qemu_check(
+            "qemu-img",
+            &t.qemu_img,
+            "fourni avec QEMU : brew install qemu (ou définir FV_QEMU_IMG) ; requis par les VM QEMU existantes",
+        ),
+        qemu_check(
             FIRMWARE_CODE,
             &t.firmware_code,
-            "firmware EDK2 introuvable : brew install qemu (ou définir FV_FIRMWARE_DIR)",
+            "firmware EDK2 introuvable : brew install qemu (ou définir FV_FIRMWARE_DIR) ; requis par les VM QEMU existantes",
         ),
-        check(
+        qemu_check(
             FIRMWARE_VARS,
             &t.firmware_vars,
-            "gabarit de variables UEFI introuvable : brew install qemu (ou définir FV_FIRMWARE_DIR)",
+            "gabarit de variables UEFI introuvable : brew install qemu (ou définir FV_FIRMWARE_DIR) ; requis par les VM QEMU existantes",
         ),
         DoctorCheck {
             name: "QEMU usbredir (USB capturé, facultatif)".into(),
@@ -309,15 +358,6 @@ fn doctor_for(t: &Tools) -> Vec<DoctorCheck> {
                  scripts/build-qemu-3d-d3d.sh usbredir qemu launcher (nécessaire pour capturer des appareils \
                  avec pilote macOS)"
                     .into()
-            }),
-        },
-        DoctorCheck {
-            name: "firmware Ferrovisor (Secure Boot, facultatif)".into(),
-            // facultatif : seul Secure Boot l'exige ; ne fait pas échouer le diagnostic
-            ok: true,
-            path: t.ferrovisor_firmware.as_ref().map(|f| f.code.clone()),
-            hint: t.ferrovisor_firmware.is_none().then(|| {
-                "non construit : scripts/build-firmware.sh (nécessaire pour Secure Boot)".into()
             }),
         },
     ]
@@ -423,13 +463,33 @@ mod tests {
 
     #[test]
     fn doctor_signale_les_manques() {
-        let checks = doctor_for(&Tools::default());
-        assert_eq!(checks.len(), 7);
+        let checks = doctor_for(&Tools::default(), true);
+        assert_eq!(checks.len(), 8);
         assert!(checks
             .iter()
             .filter(|c| !c.name.contains("facultatif"))
             .all(|c| !c.ok && c.hint.is_some()));
         let err = Tools::default().resolve().unwrap_err().to_string();
         assert!(err.contains("swtpm"));
+    }
+
+    #[test]
+    fn doctor_sans_vm_qemu_n_exige_plus_qemu() {
+        let checks = doctor_for(&Tools::default(), false);
+        let get = |n: &str| checks.iter().find(|c| c.name == n).unwrap();
+        for n in [
+            "qemu-system-aarch64",
+            "qemu-img",
+            FIRMWARE_CODE,
+            FIRMWARE_VARS,
+        ] {
+            assert!(get(n).ok, "{n} ne doit pas être exigé");
+            assert!(get(n).hint.as_deref().unwrap().contains("aucune VM"));
+        }
+        // swtpm reste exigé
+        assert!(!get("swtpm").ok);
+        // avec des VM QEMU, ils sont exigés
+        let checks = doctor_for(&Tools::default(), true);
+        assert!(!checks.iter().find(|c| c.name == "qemu-img").unwrap().ok);
     }
 }

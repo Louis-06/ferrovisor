@@ -841,7 +841,8 @@ impl FvManager {
     }
 
     pub fn doctor(&self) -> Vec<ToolCheck> {
-        fv_core::doctor()
+        self.manager
+            .doctor()
             .into_iter()
             .map(|c| ToolCheck {
                 name: c.name,

@@ -437,3 +437,39 @@ courtes ; les essais réels longs sont regroupés dans la liste de fin (section 
 
 Protocoles repris de QEMU mais **codés en Rust chez nous** (ce n'est pas du QEMU) : `fw_cfg`, pflash, QMP, extensions VNC, `virtio-*`,
 NVMe, AHCI, PL011, PL031, GICv3, ACPI.
+
+## 17a fait (2026-12-19)
+
+Refactor sans changement de comportement. Le moteur natif (`native.rs`) n'importe plus rien de `qemu.rs`.
+
+Ce qui a bougé :
+
+- **`fv-backend/src/common.rs`** (nouveau) : `AGENT_PORT_NAME`, `RELAY_BINARY`, `relay_binary`, `build_relay_args`,
+  `build_swtpm_args`, `shell_quote`, `hostmem_mib`, sortis de `qemu.rs` (qui les réimporte). `native.rs` et `sharing.rs`
+  les prennent dans `common`. Les réexports publics de `fv-backend` sont inchangés.
+- **`fv-backend/src/host3d.rs`** (nouveau) : recherche du **préfixe** de la pile 3D, sans lanceur QEMU. Ordre :
+  `FV_3D_PREFIX` (pris tel quel) ; `FV_QEMU_3D` (compatibilité, préfixe deux niveaux au-dessus du lanceur) ;
+  `~/.ferrovisor/3d` ; `Contents/Resources/3d` puis `qemu-3d` dans l'app ; repli provisoire
+  `~/.ferrovisor/qemu-3d-next` puis `~/Library/Application Support/Ferrovisor/qemu-3d-next` (dossier existant requis).
+  `HINT_3D_STACK` donne l'indication exacte pour construire ou trouver la pile aujourd'hui. 7 tests : variable, défaut,
+  priorité du défaut sur le repli, les deux replis, `FV_QEMU_3D`, app, absence.
+- **`tools.rs`** : structure organisée en outils hôte communs (`swtpm`, firmware Ferrovisor, pile 3D) et outils QEMU
+  (`qemu`, `qemu-img`, EDK2 Homebrew, QEMU 3D, usbredir). Le diagnostic devient `doctor_with(need_qemu)` ; les outils QEMU
+  ne sont plus **exigés** quand aucune VM n'est en QEMU (signalés « inutile : aucune VM n'utilise QEMU »), et une ligne
+  « pile 3D (facultatif) » apparaît. `Manager::doctor()` (fv-core) calcule `need_qemu` d'après les `config.json` ;
+  `fvctl doctor` et `FerrovisorKit.doctor()` (FFI, donc le bandeau « Outils manquants ») l'utilisent. Aucune signature FFI
+  n'a changé (pas de régénération Swift).
+- **`native.rs`** : la pile 3D vient de `host3d::prefix_3d()` (plus de déduction depuis le lanceur) ; `--3d-prefix` reçoit
+  ce préfixe ; messages sans « QEMU 3D » ni « --backend qemu ». `fv-core/src/gpu3d.rs` : `stack_problem` prend un préfixe.
+  `fvctl gpu … virgl` : avertissement basé sur le préfixe. `fv-vmm` : défauts `FV_3D_PREFIX`, `~/.ferrovisor/3d`, repli
+  `qemu-3d-next` (le backend passe de toute façon `--3d-prefix`).
+
+Ce qui reste (à faire dans les étapes suivantes) :
+
+- `rg -i qemu native.rs` : uniquement des commentaires, plus `bundle.agent_qemu_socket()` et le champ `RunningVm.qemu_pid`
+  (noms d'API du bundle et du trait, renommés en 17i).
+- `crash.rs` (branche `qemu-system-aarch64:`, `qemu.log`) : 17i. `Tools.qemu_3d` et le lanceur `-d3d` : encore utilisés par
+  `qemu.rs` jusqu'en 17j. Le script `build-qemu-3d-d3d.sh` construit toujours la pile dans `qemu-3d-next` : 17c.
+- Message de `fv-vmm/src/virgl.rs` (`build-qemu-3d-d3d.sh`) : 17c. `AutoBackend`, `BackendKind::Qemu`, `convert-backend` :
+  17e à 17h. Une bundle illisible n'est pas vue par `Manager::doctor()` (ignorée par `list()`), alors qu'`AutoBackend`
+  l'enverrait vers QEMU : sans conséquence pour le diagnostic.

@@ -2,8 +2,10 @@
 //! `fv-vmm` (phase 10), choisis par VM (`AutoBackend`).
 
 mod auto;
+mod common;
 pub mod crash;
 mod error;
+pub mod host3d;
 pub mod native;
 mod native_snapshot;
 pub mod netcards;
@@ -21,14 +23,12 @@ mod unattend;
 pub mod usb;
 
 pub use auto::AutoBackend;
+pub use common::{build_relay_args, build_swtpm_args, relay_binary, shell_quote};
 pub use error::BackendError;
 pub use native::NativeBackend;
-pub use qemu::{
-    build_qemu_args, build_qemu_args_with_share, build_relay_args, build_swtpm_args,
-    missing_for_qemu, relay_binary, shell_quote, QemuBackend,
-};
+pub use qemu::{build_qemu_args, build_qemu_args_with_share, missing_for_qemu, QemuBackend};
 pub use qmp::{qmp_execute, qmp_execute_with, QmpClient};
-pub use tools::{doctor, DoctorCheck, ResolvedTools, Tools};
+pub use tools::{doctor, doctor_with, DoctorCheck, ResolvedTools, Tools};
 pub use unattend::{applies_to as unattend_applies, autounattend_xml, remove_unattend};
 
 use std::path::Path;

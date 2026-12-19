@@ -6716,12 +6716,10 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                         return Ok(ExitCode::SUCCESS);
                     }
                     manager.set_display_gpu(&name, g)?;
-                    if g == fv_core::GpuMode::Virgl
-                        && fv_backend::Tools::discover().qemu_3d.is_none()
-                    {
+                    if g == fv_core::GpuMode::Virgl && fv_backend::host3d::prefix_3d().is_none() {
                         eprintln!(
-                            "Attention : QEMU 3D introuvable (scripts/build-qemu-3d.sh, ou \
-                             FV_QEMU_3D=<lanceur qemu-system-aarch64-d3d>) : la VM ne démarrera pas en 3D."
+                            "Attention : pile 3D introuvable ({}) : la VM ne démarrera pas en 3D.",
+                            fv_backend::host3d::HINT_3D_STACK
                         );
                     }
                     g
@@ -6990,7 +6988,7 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
         } => return run_usb(&manager, &args, unmount, allow_apple, force, json_out),
         Command::Agent { vm, command } => return run_agent(&manager, &vm, command, json_out),
         Command::Doctor => {
-            let checks = fv_core::doctor();
+            let checks = manager.doctor();
             let all_ok = checks.iter().all(|c| c.ok);
             if json_out {
                 print_json(&json!({ "ok": all_ok, "checks": checks }));

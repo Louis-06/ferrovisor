@@ -858,6 +858,19 @@ impl Manager {
         })
     }
 
+    /// Diagnostic des outils de l'hôte. Les outils QEMU ne sont exigés que s'il reste au moins une
+    /// VM QEMU (étape 17a du retrait de QEMU) ; sinon ils sont seulement signalés.
+    pub fn doctor(&self) -> Vec<DoctorCheck> {
+        let need_qemu = self
+            .list()
+            .map(|vms| {
+                vms.iter()
+                    .any(|v| v.config.backend == fv_config::BackendKind::Qemu)
+            })
+            .unwrap_or(true);
+        fv_backend::doctor_with(need_qemu)
+    }
+
     /// Liste les VM, triées par nom.
     pub fn list(&self) -> Result<Vec<VmInfo>, CoreError> {
         let entries = match fs::read_dir(&self.root) {

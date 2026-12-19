@@ -9,6 +9,10 @@ use std::time::{Duration, Instant};
 use fv_config::{DisplayFrontend, GpuMode, GuestOs, VmBundle, VmConfig};
 use tracing::{debug, info, warn};
 
+use crate::common::{
+    build_relay_args, build_swtpm_args, hostmem_mib, relay_binary, shell_quote, AGENT_PORT_NAME,
+    RELAY_BINARY,
+};
 use crate::process::{
     pid_alive, read_pid, signal, spawn_detached, stop_timeout_message, tail, wait_gone,
     wait_gone_with_grace,
@@ -42,11 +46,8 @@ const TOOLS_CD: &str = "fvtools-cd";
 /// et la tablette, 3 pour les outils (le port qu'ils prenaient déjà au démarrage) ; les CD
 /// d'installation et unattend (3 et 4) ne coexistent pas avec le média des outils.
 const TOOLS_USB_PORT: &str = "3";
-/// Nom du port virtio-série de l'agent invité.
-pub const AGENT_PORT_NAME: &str = "io.github.ferrovisor.agent.0";
 /// QEMU est client du relais d'agent et retente la connexion toutes les `n` ms.
 const AGENT_RECONNECT_MS: u32 = 1000;
-const RELAY_BINARY: &str = "fv-agent-relay";
 const RELAY_START_TIMEOUT: Duration = Duration::from_secs(5);
 const DEVICE_DELETED_TIMEOUT: Duration = Duration::from_secs(5);
 const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(60);
@@ -85,51 +86,6 @@ fn usb_add_error(e: &BackendError) -> BackendError {
 /// Échappe une valeur pour les options QEMU `clé=valeur,...` (la virgule se double).
 fn esc(p: &Path) -> String {
     p.to_string_lossy().replace(',', ",,")
-}
-
-/// Binaire du relais d'agent : `FV_AGENT_RELAY`, sinon à côté de l'exécutable courant (fvctl,
-/// `Ferrovisor.app/Contents/MacOS`) ou un cran au-dessus (binaires de test dans `deps/`).
-pub fn relay_binary() -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    let is_exe = |p: &PathBuf| {
-        p.metadata()
-            .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-            .unwrap_or(false)
-    };
-    if let Some(p) = std::env::var_os("FV_AGENT_RELAY").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(p));
-    }
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    let found = [Some(dir), dir.parent()]
-        .into_iter()
-        .flatten()
-        .map(|d| d.join(RELAY_BINARY))
-        .find(is_exe);
-    found
-}
-
-/// Ligne de commande du relais d'agent (fonction pure).
-pub fn build_relay_args(bundle: &VmBundle) -> Vec<String> {
-    vec![bundle.root().to_string_lossy().into_owned()]
-}
-
-/// Construit les arguments de `swtpm` (fonction pure).
-pub fn build_swtpm_args(bundle: &VmBundle) -> Vec<String> {
-    let p = |p: PathBuf| p.to_string_lossy().into_owned();
-    vec![
-        "socket".into(),
-        "--tpm2".into(),
-        "--tpmstate".into(),
-        format!("dir={}", p(bundle.tpm_dir())),
-        "--ctrl".into(),
-        format!("type=unixio,path={}", p(bundle.tpm_socket())),
-        "--log".into(),
-        format!("file={}", p(bundle.swtpm_log())),
-        "--pid".into(),
-        format!("file={}", p(bundle.swtpm_pid_file())),
-        "--terminate".into(),
-    ]
 }
 
 /// Construit les arguments de `qemu-system-aarch64` (fonction pure).
@@ -380,15 +336,6 @@ pub fn missing_for_qemu(config: &VmConfig) -> Vec<String> {
     v
 }
 
-/// Taille de la fenêtre mémoire des blobs 3D (`hostmem`, BAR de `virtio-gpu-gl`) pour une VM de
-/// `memory_mib` Mio : toujours 4 Gio. 1 Gio et 2 Gio ne suffisent pas : l'écran de connexion à
-/// 3840x2400 et DWM épuisent la fenêtre (RESOURCE_CREATE_BLOB refusé, erreur 0x1200, écran
-/// inactif), mesuré sur win11-test (4 Gio de RAM). Ce n'est qu'un espace d'adressage : la mémoire
-/// n'est consommée qu'à l'usage, indépendamment de la RAM de la VM.
-pub fn hostmem_mib(_memory_mib: u64) -> u64 {
-    4096
-}
-
 /// Argument `-device` du contrôleur xHCI : `p2`/`p3` seulement s'ils diffèrent du défaut de QEMU
 /// (le matériel des VM existantes ne change pas).
 pub fn xhci_device_arg(config: &VmConfig) -> String {
@@ -432,18 +379,6 @@ pub fn gpu_device_arg(config: &VmConfig) -> String {
                 "virtio-gpu-gl-pci,xres=3840,yres=2400,blob=on,hostmem={hostmem},venus=on{neptune}"
             )
         }
-    }
-}
-
-/// Met entre apostrophes un argument s'il contient des caractères spéciaux pour le shell.
-pub fn shell_quote(s: &str) -> String {
-    let safe = !s.is_empty()
-        && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-_./:=,@+%".contains(c));
-    if safe {
-        s.to_string()
-    } else {
-        format!("'{}'", s.replace('\'', r"'\''"))
     }
 }
 

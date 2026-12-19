@@ -17,7 +17,7 @@ use std::process::{Command, Stdio};
 
 use fv_config::{SharedFolder, VmBundle, VmConfig};
 
-use crate::qemu::shell_quote;
+use crate::common::shell_quote;
 use crate::BackendError;
 
 /// Adresse de l'hôte vue de l'invité pour SMB (la même que celle de `smb=` de QEMU).

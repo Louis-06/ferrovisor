@@ -161,11 +161,14 @@ pub fn missing_for_native(config: &VmConfig) -> Vec<String> {
     if tools.swtpm.is_none() && config.is_windows() {
         v.push("swtpm (brew install swtpm)".to_string());
     }
-    if crate::qemu::relay_binary().is_none() {
+    if crate::common::relay_binary().is_none() {
         v.push("fv-agent-relay".to_string());
     }
-    if config.display.gpu == fv_config::GpuMode::Virgl && tools.qemu_3d.is_none() {
-        v.push("pile 3D (scripts/build-qemu-3d-d3d.sh) : la VM est en 3D".to_string());
+    if config.display.gpu == fv_config::GpuMode::Virgl && crate::host3d::prefix_3d().is_none() {
+        v.push(format!(
+            "pile 3D ({}) : la VM est en 3D",
+            crate::host3d::HINT_3D_STACK
+        ));
     }
     v
 }
@@ -235,7 +238,7 @@ fn linux_gpu_args(config: &VmConfig, gpu3d: bool) -> Vec<String> {
     if gpu3d {
         a.extend([
             "--hostmem".into(),
-            crate::qemu::hostmem_mib(config.memory_mib).to_string(),
+            crate::common::hostmem_mib(config.memory_mib).to_string(),
         ]);
     }
     a.extend([
@@ -301,7 +304,7 @@ pub fn build_vmm_args_with_media(
                 "--gpu".into(),
                 "virgl".into(),
                 "--hostmem".into(),
-                crate::qemu::hostmem_mib(config.memory_mib).to_string(),
+                crate::common::hostmem_mib(config.memory_mib).to_string(),
             ]),
         }
     }
@@ -310,7 +313,7 @@ pub fn build_vmm_args_with_media(
     // Taille de départ raisonnable (l'app la change ensuite par l'EDID, comme pour Windows).
     if config.is_linux() {
         // Essai 16g (EXPÉRIMENTAL, désactivé par défaut) : `FV_EXPERIMENTAL_LINUX_3D=1` donne à un
-        // Linux le virtio-gpu 3D (Venus) de `fv-vmm`, avec la pile 3D du QEMU 3D.
+        // Linux le virtio-gpu 3D (Venus) de `fv-vmm`, avec la pile 3D (préfixe, `host3d`).
         let gpu3d = has_disk && linux_3d_requested();
         args.extend(linux_gpu_args(config, gpu3d));
     }
@@ -321,7 +324,7 @@ pub fn build_vmm_args_with_media(
         "--agent-socket".into(),
         s(&bundle.agent_qemu_socket()),
         "--agent-port".into(),
-        crate::qemu::AGENT_PORT_NAME.into(),
+        crate::common::AGENT_PORT_NAME.into(),
     ]);
     if config.is_windows() {
         // TPM 2.0 : interface CRB relayée vers le swtpm de la VM (même état `tpm/` que QEMU).
@@ -536,10 +539,10 @@ impl NativeBackend {
 
     /// Lance le relais d'agent (suivant le pid de `fv-vmm`) et attend ses deux sockets.
     fn start_relay(bundle: &VmBundle) -> Result<(), BackendError> {
-        let bin = crate::qemu::relay_binary()
+        let bin = crate::common::relay_binary()
             .ok_or_else(|| BackendError::MissingTools("fv-agent-relay".into()))?;
         let mut cmd = Command::new(bin);
-        cmd.args(crate::qemu::build_relay_args(bundle));
+        cmd.args(crate::common::build_relay_args(bundle));
         cmd.arg("--native");
         cmd.current_dir(bundle.root());
         let mut child = spawn_detached(cmd, &bundle.agent_relay_log())?;
@@ -573,7 +576,7 @@ impl NativeBackend {
         fs::create_dir_all(bundle.tpm_dir())
             .map_err(|e| BackendError::io("création du dossier tpm", e))?;
         let mut cmd = Command::new(swtpm);
-        cmd.args(crate::qemu::build_swtpm_args(bundle));
+        cmd.args(crate::common::build_swtpm_args(bundle));
         cmd.current_dir(bundle.root());
         let mut child = spawn_detached(cmd, &bundle.swtpm_log())?;
         let start = Instant::now();
@@ -640,7 +643,7 @@ impl NativeBackend {
                 return Err(BackendError::MissingTools(format!(
                     "le firmware {} ne sait pas lire un lecteur de CD-ROM AHCI (installation depuis \
                      une ISO, média des outils) : reconstruisez-le avec scripts/build-firmware.sh \
-                     (pile AHCI ajoutée en phase 12), ou utilisez QEMU (--backend qemu)",
+                     (pile AHCI ajoutée en phase 12)",
                     dir.display()
                 )));
             }
@@ -654,21 +657,17 @@ impl NativeBackend {
             tools_iso.as_deref(),
         );
         if args.iter().any(|a| a == "virgl") {
-            // Pile 3D (libvirglrenderer, serveur de rendu, DXMT) : celle du QEMU 3D, dont le
-            // préfixe est deux niveaux au-dessus du lanceur (`<préfixe>/bin/…`). Erreur claire
-            // si elle est absente (la VM peut être repassée en 2D).
-            let launcher = crate::tools::Tools::discover().qemu_3d.ok_or_else(|| {
-                BackendError::MissingTools(
+            // Pile 3D (libvirglrenderer, serveur de rendu, DXMT) : un préfixe (`FV_3D_PREFIX`,
+            // `~/.ferrovisor/3d`, repli provisoire sur l'ancien emplacement). Erreur claire si
+            // elle est absente (la VM peut être repassée en 2D).
+            let prefix = crate::host3d::prefix_3d().ok_or_else(|| {
+                BackendError::MissingTools(format!(
                     "pile 3D introuvable : elle est nécessaire à l'accélération 3D (expérimental). \
-                     Construisez-la avec scripts/build-qemu-3d-d3d.sh (installée dans \
-                     ~/.ferrovisor/qemu-3d-next) ou indiquez son lanceur avec FV_QEMU_3D ; \
-                     sinon repassez la VM en 2D."
-                        .into(),
-                )
+                     {} ; sinon repassez la VM en 2D.",
+                    crate::host3d::HINT_3D_STACK
+                ))
             })?;
-            if let Some(prefix) = launcher.parent().and_then(Path::parent) {
-                args.extend(["--3d-prefix".into(), prefix.to_string_lossy().into_owned()]);
-            }
+            args.extend(["--3d-prefix".into(), prefix.to_string_lossy().into_owned()]);
         }
         Ok((self.vmm()?, args))
     }
@@ -1289,7 +1288,7 @@ mod tests {
         let i = a.iter().position(|x| x == "--gpu").unwrap();
         assert_eq!(a[i + 1], "virgl");
         let j = a.iter().position(|x| x == "--hostmem").unwrap();
-        assert_eq!(a[j + 1], crate::qemu::hostmem_mib(8192).to_string());
+        assert_eq!(a[j + 1], crate::common::hostmem_mib(8192).to_string());
     }
 
     #[test]
@@ -1306,7 +1305,7 @@ mod tests {
         let a = linux_gpu_args(&cfg, true);
         assert_eq!(a[..2], ["--gpu", "virgl"]);
         let j = a.iter().position(|x| x == "--hostmem").unwrap();
-        assert_eq!(a[j + 1], crate::qemu::hostmem_mib(8192).to_string());
+        assert_eq!(a[j + 1], crate::common::hostmem_mib(8192).to_string());
         assert!(a.contains(&"1920x1080".to_string()));
         assert!(a.contains(&"--rng".to_string()));
     }
@@ -1391,7 +1390,7 @@ mod tests {
         assert!(args.contains(&"--rng".to_string()));
         assert_eq!(get(&args, "--cdrom"), "/iso/alpine.iso");
         assert!(args.contains(&"--net".to_string()), "réseau pour Linux");
-        assert_eq!(get(&args, "--agent-port"), crate::qemu::AGENT_PORT_NAME);
+        assert_eq!(get(&args, "--agent-port"), crate::common::AGENT_PORT_NAME);
         for absent in ["--tpm", "--rtc-localtime"] {
             assert!(!args.contains(&absent.to_string()), "{absent}");
         }

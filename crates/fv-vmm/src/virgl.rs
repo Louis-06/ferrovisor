@@ -1,7 +1,7 @@
 //! Liaison dynamique avec `libvirglrenderer` (jalon 10h : virtio-gpu 3D).
 //!
 //! La bibliothèque n'est **jamais liée** à `fv-vmm` : elle est chargée à l'exécution par `dlopen`
-//! depuis le préfixe 3D de Ferrovisor (`~/.ferrovisor/qemu-3d-next/lib`, construit par
+//! depuis le préfixe 3D de Ferrovisor (`~/.ferrovisor/3d/lib`, repli `~/.ferrovisor/qemu-3d-next/lib`, construit par
 //! `scripts/build-qemu-3d-d3d.sh`). Sans elle, `fv-vmm` se construit et tourne en 2D ; seule
 //! l'option `--gpu virgl` échoue, avec un message explicite.
 //!
@@ -147,13 +147,19 @@ static LOADED: OnceLock<Result<Loaded, String>> = OnceLock::new();
 static INIT: Mutex<bool> = Mutex::new(false);
 static CALLBACKS: OnceLock<usize> = OnceLock::new();
 
-/// Préfixes candidats de la pile 3D (même ordre que le backend QEMU).
+/// Préfixes candidats de la pile 3D : `FV_VMM_3D_PREFIX`, `FV_3D_PREFIX`, `~/.ferrovisor/3d`, puis
+/// repli provisoire sur l'ancien emplacement `qemu-3d-next` (étape 17a ; en pratique le backend
+/// passe toujours `--3d-prefix`).
 pub fn candidate_prefixes() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(p) = std::env::var_os("FV_VMM_3D_PREFIX").filter(|p| !p.is_empty()) {
         v.push(PathBuf::from(p));
     }
+    if let Some(p) = std::env::var_os("FV_3D_PREFIX").filter(|p| !p.is_empty()) {
+        v.push(PathBuf::from(p));
+    }
     if let Some(h) = std::env::var_os("HOME").map(PathBuf::from) {
+        v.push(h.join(".ferrovisor/3d"));
         v.push(h.join(".ferrovisor/qemu-3d-next"));
         v.push(h.join("Library/Application Support/Ferrovisor/qemu-3d-next"));
     }

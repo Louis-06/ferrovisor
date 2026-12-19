@@ -105,17 +105,15 @@ pub fn phase_of(config: &VmConfig, bundle: &VmBundle, state: &VmState) -> Gpu3dP
 }
 
 /// Problème de la pile 3D de l'hôte (message lisible), `None` si elle est utilisable.
-/// `launcher` : lanceur du QEMU 3D ; son préfixe porte libvirglrenderer et le serveur de rendu,
-/// que le moteur natif charge aussi (`--3d-prefix`).
-pub fn stack_problem(launcher: Option<&std::path::Path>) -> Option<String> {
-    let Some(launcher) = launcher else {
-        return Some(
-            "pile 3D introuvable : construisez-la avec scripts/build-qemu-3d-d3d.sh (installée \
-             dans ~/.ferrovisor/qemu-3d-next) ou indiquez son lanceur avec FV_QEMU_3D."
-                .to_string(),
-        );
+/// `prefix` : préfixe de la pile (voir `fv_backend::host3d`) ; il porte libvirglrenderer et le
+/// serveur de rendu, que le moteur natif charge (`--3d-prefix`).
+pub fn stack_problem(prefix: Option<&std::path::Path>) -> Option<String> {
+    let Some(prefix) = prefix else {
+        return Some(format!(
+            "pile 3D introuvable : {}.",
+            fv_backend::host3d::HINT_3D_STACK
+        ));
     };
-    let prefix = launcher.parent().and_then(std::path::Path::parent)?;
     for rel in [
         "lib/libvirglrenderer.1.dylib",
         "libexec/virgl_render_server",
@@ -133,7 +131,7 @@ pub fn stack_problem(launcher: Option<&std::path::Path>) -> Option<String> {
 
 /// Tout ce qui manque sur l'hôte pour la 3D : pile de rendu et paquet du pilote. `None` : prêt.
 pub fn host_problem() -> Option<String> {
-    if let Some(p) = stack_problem(fv_backend::Tools::discover().qemu_3d.as_deref()) {
+    if let Some(p) = stack_problem(fv_backend::host3d::prefix_3d().as_deref()) {
         return Some(p);
     }
     if fv_backend::tools_media::find_gpu_driver_dir().is_none() {
@@ -959,19 +957,16 @@ mod tests {
 
     #[test]
     fn pile_3d_absente_ou_incomplete() {
-        assert!(stack_problem(None).unwrap().contains("build-qemu-3d-d3d"));
+        assert!(stack_problem(None).unwrap().contains("FV_3D_PREFIX"));
         let d = tempfile::tempdir().unwrap();
-        let launcher = d.path().join("bin/qemu-system-aarch64-d3d");
-        fs::create_dir_all(launcher.parent().unwrap()).unwrap();
-        fs::write(&launcher, "x").unwrap();
-        assert!(stack_problem(Some(&launcher))
+        assert!(stack_problem(Some(d.path()))
             .unwrap()
             .contains("incomplète"));
         fs::create_dir_all(d.path().join("lib")).unwrap();
         fs::create_dir_all(d.path().join("libexec")).unwrap();
         fs::write(d.path().join("lib/libvirglrenderer.1.dylib"), "x").unwrap();
         fs::write(d.path().join("libexec/virgl_render_server"), "x").unwrap();
-        assert_eq!(stack_problem(Some(&launcher)), None);
+        assert_eq!(stack_problem(Some(d.path())), None);
     }
 
     #[test]
