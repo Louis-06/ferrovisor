@@ -604,6 +604,9 @@ impl NativeBackend {
         crate::netcards::detach_all(bundle);
         Self::kill_relay(bundle);
         Self::kill_swtpm(bundle);
+        // Assistants Samba détachés (samba-dcerpcd, rpcd_*) de cette VM : à l'arrêt comme au
+        // démarrage (restes d'un arrêt brutal), seulement ceux dont le `--configfile` est son smb.conf.
+        crate::sharing::stop_share_processes(bundle);
         let _ = fs::remove_file(bundle.tpm_socket());
         let _ = fs::remove_file(bundle.swtpm_pid_file());
         let _ = fs::remove_file(bundle.agent_socket());

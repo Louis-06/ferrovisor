@@ -17,6 +17,7 @@ pub mod portfwd;
 pub mod proto;
 pub mod secret;
 pub mod shaping;
+pub mod smbreap;
 pub mod switch;
 pub mod testkit;
 pub mod testproxy;

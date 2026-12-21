@@ -3114,12 +3114,26 @@ fn run_net_helper(command: NetHelperCommand, json_out: bool) -> Result<ExitCode,
                     bin.display()
                 )));
             }
-            let cmd = format!(
-                "sudo {} --binary {}{}",
-                q(&scripts.join("install-net-helper.sh")),
-                q(&bin),
-                if no_sandbox { " --no-sandbox" } else { "" }
-            );
+            // SAFETY: lecture de l'uid, sans effet de bord.
+            let uid = unsafe { libc::getuid() };
+            // Programme Rust (sans shell) s'il est livré ; sinon le script d'origine, en repli.
+            // L'uid est toujours explicite : plus de dépendance à SUDO_UID.
+            let setup = bin_dir.join("fv-net-helper-setup");
+            let cmd = if setup.is_file() {
+                format!(
+                    "sudo {} install --binary {} --uid {uid}{}",
+                    q(&setup),
+                    q(&bin),
+                    if no_sandbox { " --no-sandbox" } else { "" }
+                )
+            } else {
+                format!(
+                    "sudo {} --binary {} --uid {uid}{}",
+                    q(&scripts.join("install-net-helper.sh")),
+                    q(&bin),
+                    if no_sandbox { " --no-sandbox" } else { "" }
+                )
+            };
             if json_out {
                 print_json(&serde_json::json!({ "command": cmd }));
             } else {
@@ -3129,14 +3143,23 @@ fn run_net_helper(command: NetHelperCommand, json_out: bool) -> Result<ExitCode,
             }
         }
         NetHelperCommand::UninstallCommand { purge_logs } => {
-            let Some((scripts, _)) = net_helper_dirs() else {
+            let Some((scripts, bin_dir)) = net_helper_dirs() else {
                 return Err(CoreError::Network("scripts introuvables".into()));
             };
-            let cmd = format!(
-                "sudo {}{}",
-                q(&scripts.join("uninstall-net-helper.sh")),
-                if purge_logs { " --purge-logs" } else { "" }
-            );
+            let setup = bin_dir.join("fv-net-helper-setup");
+            let cmd = if setup.is_file() {
+                format!(
+                    "sudo {} uninstall{}",
+                    q(&setup),
+                    if purge_logs { " --purge-logs" } else { "" }
+                )
+            } else {
+                format!(
+                    "sudo {}{}",
+                    q(&scripts.join("uninstall-net-helper.sh")),
+                    if purge_logs { " --purge-logs" } else { "" }
+                )
+            };
             if json_out {
                 print_json(&serde_json::json!({ "command": cmd }));
             } else {

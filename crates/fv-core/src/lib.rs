@@ -1665,6 +1665,7 @@ impl Manager {
                     .collect()
             })
             .unwrap_or_default();
+        fv_backend::sharing::stop_share_processes(&bundle);
         fv_backend::sharing::remove_sock_dirs(&bundle);
         fs::remove_dir_all(bundle.root()).map_err(|e| CoreError::Io {
             context: format!("suppression de {}", bundle.root().display()),

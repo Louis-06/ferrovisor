@@ -49,10 +49,14 @@ L'agent Windows demande aussi [llvm-mingw](https://github.com/mstorsjo/llvm-ming
 
 ```sh
 scripts/build-firmware.sh         # firmware UEFI, compilé depuis les sources d'EDK2 (long)
-scripts/build-vmm.sh --install    # moteur natif, copié dans ~/.ferrovisor/bin
-scripts/build-app.sh              # agents et application : build/Ferrovisor.app
+cargo xtask vmm --install         # moteur natif, copié dans ~/.ferrovisor/bin
+cargo xtask app                   # agents et application : build/Ferrovisor.app
 open build/Ferrovisor.app
 ```
+
+La construction est en Rust (`xtask/`, alias `cargo xtask`) : `app`, `vmm [--install]`, `guest-win`, `guest-linux`,
+`net-helper`, `verify [APP]` (contrôles ELF, PE et Mach-O) et `manifest DOSSIER`. Les anciens `scripts/build-*.sh`
+restent et appellent simplement `cargo xtask …`. Détails : `docs/phase-19d.md`.
 
 Cette procédure n'a pas encore été vérifiée sur un Mac vierge : signalez ce qui manque.
 

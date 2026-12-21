@@ -13,6 +13,29 @@ use fv_config::{SharedFolder, VmBundle};
 
 const SMBCLIENT: &str = "/opt/homebrew/bin/smbclient";
 
+/// À la fin du test (même en échec), arrête les assistants Samba (`samba-dcerpcd`, `rpcd_*`) que
+/// `smbd` a lancés pour le dossier temporaire du test, puis vérifie qu'il n'en reste aucun : sans
+/// cela ils survivent (parent 1) et s'accumulent à chaque `cargo test`. Déclaré après le dossier
+/// temporaire, il est détruit avant lui.
+struct ReapGuard(std::path::PathBuf);
+
+impl ReapGuard {
+    fn new(conf: std::path::PathBuf) -> Self {
+        Self(conf)
+    }
+}
+
+impl Drop for ReapGuard {
+    fn drop(&mut self) {
+        let r = fv_net::smbreap::reap_share_processes(&self.0, std::time::Duration::from_secs(5));
+        eprintln!("processus Samba arrêtés en fin de test : {r:?}");
+        let left = fv_net::smbreap::find_share_processes(&self.0);
+        if !std::thread::panicking() {
+            assert!(left.is_empty(), "processus Samba restants : {left:?}");
+        }
+    }
+}
+
 /// Relaie chaque connexion vers un `smbd` dont stdin/stdout est la socket, dans sa propre
 /// session (comme libslirp : `setsid`).
 fn serve(listener: TcpListener, smbd_cmd: Vec<String>) {
@@ -98,6 +121,7 @@ fn smbd_via_relais_avec_signature() {
     };
     let (launch, creds) = sharing::prepare(&bundle, Some(&folder), &tools).expect("prepare");
     let layout = ShareLayout::new(&bundle);
+    let _reap = ReapGuard::new(layout.conf());
     assert!(
         launch.smbd_command.contains("-s"),
         "{}",
@@ -205,6 +229,7 @@ fn partage_de_transfert_en_lecture_seule() {
     // Aucun dossier partagé : le transfert existe quand même.
     let (_, creds) = sharing::prepare(&bundle, None, &tools).expect("prepare");
     let layout = ShareLayout::new(&bundle);
+    let _reap = ReapGuard::new(layout.conf());
     let conf = fs::read_to_string(layout.conf()).unwrap();
     assert!(conf.contains("[FerrovisorTransfer]") && !conf.contains("[Mac]"));
 
@@ -333,6 +358,7 @@ fn boite_d_envoi_en_ecriture() {
     };
     let (_, creds) = sharing::prepare(&bundle, Some(&folder), &tools).expect("prepare");
     let layout = ShareLayout::new(&bundle);
+    let _reap = ReapGuard::new(layout.conf());
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();

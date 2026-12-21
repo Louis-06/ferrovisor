@@ -336,6 +336,8 @@ Rapport estimé = (retrait de dépendance ou de surface d'attaque) / effort. Cha
   appels de `cargo xtask` puis sont supprimés après une période de recouvrement ; (4) `install-net-helper.sh`/`uninstall-net-helper.sh` (root,
   livrés) sont remplacés par un sous-programme Rust de `fv-net-helper` (sans shell) et l'app utilise ce programme.
 
+**19d fait (2026-12-21)** : voir `docs/phase-19d.md`. `cargo xtask` (app, vmm, guest-win, guest-linux, net-helper, verify, manifest), scripts réduits à `exec cargo xtask …` ; app identique à celle de `build-app.sh` (mêmes fichiers, droits et SHA-256 hors signature, plus `fv-net-helper-setup`) ; contrôles ELF/PE/Mach-O par `object`, testés sur de faux binaires. `install/uninstall-net-helper.sh` remplacés par `fv-net-helper-setup` (Rust, sans shell, `--dry-run`), scripts gardés en repli ; installation réelle en root **à essayer par l'utilisateur** (section 4 du document). Corrige aussi la fuite de `samba-dcerpcd`/`rpcd_*` à l'arrêt d'une VM.
+
 ### 19e. virtio-fs natif pour Linux — L
 
 - Périphérique virtio-fs + serveur FUSE en Rust dans `fv-vmm` (module `dev/virtio_fs.rs`, racine ouverte une fois, `openat` relatif), option

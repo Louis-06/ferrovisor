@@ -129,6 +129,16 @@ public enum NetHelperLogic {
         shellQuote(script) + (purgeLogs ? " --purge-logs" : "")
     }
 
+    /// Commande de l'installateur Rust (`fv-net-helper-setup`, sans shell, étape 19d) : le même
+    /// résultat que `installCommand`, avec `--uid` toujours explicite.
+    public static func setupInstallCommand(setup: String, binary: String, uid: UInt32, noSandbox: Bool = false) -> String {
+        "\(shellQuote(setup)) install --binary \(shellQuote(binary)) --uid \(uid)" + (noSandbox ? " --no-sandbox" : "")
+    }
+
+    public static func setupUninstallCommand(setup: String, purgeLogs: Bool = false) -> String {
+        "\(shellQuote(setup)) uninstall" + (purgeLogs ? " --purge-logs" : "")
+    }
+
     /// Source AppleScript qui lance `command` avec la demande de mot de passe d'administrateur de
     /// macOS (l'utilisateur le tape lui-même dans la fenêtre du système).
     public static func appleScript(forShellCommand command: String, prompt: String) -> String {

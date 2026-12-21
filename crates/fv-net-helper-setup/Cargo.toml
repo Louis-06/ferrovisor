@@ -1,0 +1,25 @@
+[package]
+name = "fv-net-helper-setup"
+description = "Installateur et désinstallateur (root, sans shell) de l'assistant réseau fv-net-helper : remplace install-net-helper.sh et uninstall-net-helper.sh (étape 19d)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "fv_net_helper_setup"
+path = "src/lib.rs"
+
+[[bin]]
+name = "fv-net-helper-setup"
+path = "src/main.rs"
+
+# Dépendances volontairement minimales : ce programme tourne en root. Aucune ne charge de
+# bibliothèque dynamique hors du système (pas de CoreFoundation, pas de vmnet).
+[dependencies]
+fv-net-proto.workspace = true
+libc.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

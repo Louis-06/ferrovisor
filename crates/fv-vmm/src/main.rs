@@ -506,6 +506,25 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
         };
         drop(vnc);
         drop(qmp);
+        // `smbd` (enfant direct) s'arrête avec ses sockets, mais ses assistants `samba-dcerpcd` et
+        // `rpcd_*` se détachent : on arrête ceux de cette VM, et d'elle seule (étape 19d).
+        for g in &args.guestfwd {
+            let conf = fv_net::nat::split_command(&g.command)
+                .ok()
+                .and_then(|argv| {
+                    fv_net::smbreap::conf_of_command(&argv).map(std::path::PathBuf::from)
+                });
+            if let Some(conf) = conf {
+                let r =
+                    fv_net::smbreap::reap_share_processes(&conf, std::time::Duration::from_secs(2));
+                if r != Default::default() {
+                    eprintln!(
+                        "fv-vmm : processus Samba de la VM arrêtés ({} SIGTERM, {} SIGKILL)",
+                        r.terminated, r.killed
+                    );
+                }
+            }
+        }
         if let Some(p) = &args.pid_file {
             let _ = std::fs::remove_file(p);
         }

@@ -1,0 +1,83 @@
+//! `cargo xtask verify [APP]` : contrôle les artefacts déjà construits, sans rien construire.
+
+use std::fs;
+use std::path::Path;
+
+use crate::checks;
+use crate::util::*;
+
+fn step(label: &str, r: Res<String>, failures: &mut Vec<String>) {
+    match r {
+        Ok(m) => println!("OK     {label} : {m}"),
+        Err(e) => {
+            println!("ÉCHEC  {label} : {e}");
+            failures.push(label.to_string());
+        }
+    }
+}
+
+fn read(p: &Path) -> Res<Vec<u8>> {
+    fs::read(p).map_err(|e| format!("{} illisible ({e}) : à construire d'abord", p.display()))
+}
+
+pub fn run(args: &[&str]) -> Res<()> {
+    let r = root();
+    let mut failures = Vec::new();
+    step(
+        "agent Windows (DLL importées)",
+        read(&r.join("target/guest/fv-agent.exe"))
+            .and_then(|d| checks::check_pe_allowed_dlls(&d))
+            .map(|d| format!("{} DLL, toutes système", d.len())),
+        &mut failures,
+    );
+    step(
+        "agent Linux (ELF AArch64 statique)",
+        read(&r.join("target/guest/fv-agent-linux"))
+            .and_then(|d| checks::check_elf_static_aarch64(&d))
+            .map(|()| "statique, AArch64".into()),
+        &mut failures,
+    );
+    step(
+        "assistant réseau (Mach-O arm64, bibliothèques système, shim vmnet)",
+        read(&r.join("target/release/fv-net-helper"))
+            .and_then(|d| checks::check_net_helper_macho(&d))
+            .map(|()| "conforme".into()),
+        &mut failures,
+    );
+    let vmm = r.join("target/signed/fv-vmm");
+    step(
+        "fv-vmm (entitlement hyperviseur)",
+        if fv_macos::codesign::has_entitlement(&vmm, "com.apple.security.hypervisor") {
+            Ok("présent".into())
+        } else {
+            Err(format!("absent de {}", vmm.display()))
+        },
+        &mut failures,
+    );
+    if let Some(app) = args.first() {
+        let app = Path::new(app);
+        step(
+            "signature de l'app (codesign --verify --deep --strict)",
+            if quiet_ok(
+                command("/usr/bin/codesign")
+                    .args(["--verify", "--deep", "--strict"])
+                    .arg(app),
+            ) {
+                Ok("valide".into())
+            } else {
+                Err(format!("{} : signature invalide", app.display()))
+            },
+            &mut failures,
+        );
+    }
+    if failures.is_empty() {
+        println!("Tous les contrôles sont passés.");
+        Ok(())
+    } else {
+        Err(format!(
+            "{} contrôle(s) en échec : {}",
+            failures.len(),
+            failures.join(", ")
+        ))
+    }
+}

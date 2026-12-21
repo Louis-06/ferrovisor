@@ -12,6 +12,8 @@ members = [
     "crates/fv-macos",
     "crates/fv-net",
     "crates/fv-net-helper",
+    "crates/fv-net-helper-setup",
+    "xtask",
     "crates/fv-net-proto",
     "crates/fv-secureboot",
     "crates/fv-vmm",

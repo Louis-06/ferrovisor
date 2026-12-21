@@ -14,6 +14,7 @@ use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use fv_config::{SharedFolder, VmBundle, VmConfig};
 
@@ -502,6 +503,26 @@ fn ensure_sock_dirs(layout: &ShareLayout) -> Result<(), BackendError> {
         mkdir_private(&root.join(d), 0o700)?;
     }
     Ok(())
+}
+
+/// Arrête les processus Samba de cette VM (`smbd`, `samba-dcerpcd`, `rpcd_*`) dont le
+/// `--configfile` est exactement son `smb.conf`. `smbd` lance à la demande `samba-dcerpcd` et les
+/// `rpcd_*` (nécessaires à la liste des partages côté Windows) ; ils se détachent (parent 1) et
+/// survivent à l'arrêt de la VM : à appeler à l'arrêt, au démarrage (restes d'un arrêt brutal) et à
+/// la suppression. Aucun autre processus n'est touché (voir `fv_net::smbreap`).
+pub fn stop_share_processes(bundle: &VmBundle) -> fv_net::smbreap::Reaped {
+    let r = fv_net::smbreap::reap_share_processes(
+        &ShareLayout::new(bundle).conf(),
+        Duration::from_secs(3),
+    );
+    if r != Default::default() {
+        tracing::info!(
+            terminated = r.terminated,
+            killed = r.killed,
+            "processus Samba de la VM arrêtés"
+        );
+    }
+    r
 }
 
 /// Retire les dossiers d'exécution courts d'une VM supprimée (voir [`ensure_sock_dirs`]).

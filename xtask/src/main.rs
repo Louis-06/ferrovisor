@@ -1,0 +1,54 @@
+//! `cargo xtask` : construction de Ferrovisor en Rust (étape 19d du plan « Rust maximum »).
+//!
+//! Remplace l'orchestration shell de `scripts/build-app.sh`, `build-vmm.sh`, `build-guest.sh`,
+//! `build-guest-linux.sh` et `build-net-helper.sh` (qui appellent désormais `cargo xtask …`).
+//! Restent des appels de programmes : `cargo`, `swift build`, `uniffi-bindgen`, `codesign`
+//! (outils de construction ou d'Apple), `rustup target list`. Les contrôles ELF, PE et Mach-O
+//! passent par la crate `object`.
+
+mod app;
+mod checks;
+mod guest;
+mod nethelper;
+mod util;
+mod verify;
+mod vmm;
+
+use std::process::ExitCode;
+
+const USAGE: &str = "usage : cargo xtask <commande>
+
+  app [--compare-manifest]  construit l'app (FV_APP_OUT : autre dossier de sortie, FV_APP_3D : pile 3D)
+  vmm [--install]           construit et signe fv-vmm (CARGO_PROFILE=debug|release) ; --install le copie
+                            dans ~/.ferrovisor/bin
+  guest-win                 agent invité Windows ARM64 (FV_LLVM_MINGW : racine de llvm-mingw)
+  guest-linux               agent invité Linux (statique AArch64/musl)
+  net-helper                assistant réseau privilégié et son installateur (signature ad hoc)
+  verify [APP]              contrôle les artefacts déjà construits (ELF, PE, Mach-O, signatures)
+  manifest DOSSIER          liste fichiers, droits et SHA-256 d'une app (comparaison de constructions)";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let rest: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
+    let r = match args.first().map(String::as_str) {
+        Some("app") => app::run(&rest),
+        Some("vmm") => vmm::run(&rest),
+        Some("guest-win") => guest::windows(),
+        Some("guest-linux") => guest::linux(),
+        Some("net-helper") => nethelper::run(),
+        Some("verify") => verify::run(&rest),
+        Some("manifest") => app::manifest_cmd(&rest),
+        Some("help" | "--help" | "-h") | None => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Some(o) => Err(format!("commande inconnue : {o}\n\n{USAGE}")),
+    };
+    match r {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("xtask : {e}");
+            ExitCode::FAILURE
+        }
+    }
+}

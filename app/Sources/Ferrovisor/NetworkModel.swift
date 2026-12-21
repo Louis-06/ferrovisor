@@ -150,6 +150,16 @@ extension AppModel {
         return (s, b)
     }
 
+    /// Installateur Rust embarqué (`fv-net-helper-setup`, étape 19d), s'il est bien dans l'app. Les
+    /// scripts shell restent livrés en repli (app construite sans lui).
+    private func netHelperSetup() -> String? {
+        guard let res = Bundle.main.resourceURL?.path else { return nil }
+        let p = res + "/net-helper/fv-net-helper-setup"
+        guard NetHelperLogic.isInside(p, bundleResources: res), FileManager.default.isExecutableFile(atPath: p)
+        else { return nil }
+        return p
+    }
+
     /// Lance `command` avec la demande de mot de passe administrateur de macOS : c'est l'utilisateur
     /// qui le tape, dans la fenêtre du système ; Ferrovisor ne le voit pas.
     private func runAsAdministrator(_ command: String, prompt: String) async -> (ok: Bool, output: String) {
@@ -181,7 +191,12 @@ extension AppModel {
         }
         ui.helperBusy = true
         defer { ui.helperBusy = false }
-        let cmd = NetHelperLogic.installCommand(script: r.script, binary: r.binary, uid: getuid())
+        let cmd: String
+        if let setup = netHelperSetup() {
+            cmd = NetHelperLogic.setupInstallCommand(setup: setup, binary: r.binary, uid: getuid())
+        } else {
+            cmd = NetHelperLogic.installCommand(script: r.script, binary: r.binary, uid: getuid())
+        }
         let res = await runAsAdministrator(cmd, prompt: "Ferrovisor installe l'assistant réseau (ponts et hôte seul).")
         ui.helperMessage = res.ok ? res.output : "Installation non effectuée : \(res.output)"
         await loadNetHelper()
@@ -195,9 +210,10 @@ extension AppModel {
         }
         ui.helperBusy = true
         defer { ui.helperBusy = false }
-        let res = await runAsAdministrator(
-            NetHelperLogic.uninstallCommand(script: r.script),
-            prompt: "Ferrovisor retire l'assistant réseau.")
+        let cmd =
+            netHelperSetup().map { NetHelperLogic.setupUninstallCommand(setup: $0) }
+            ?? NetHelperLogic.uninstallCommand(script: r.script)
+        let res = await runAsAdministrator(cmd, prompt: "Ferrovisor retire l'assistant réseau.")
         ui.helperMessage = res.ok ? res.output : "Retrait non effectué : \(res.output)"
         await loadNetHelper()
     }

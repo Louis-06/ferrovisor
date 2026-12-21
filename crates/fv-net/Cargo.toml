@@ -27,3 +27,8 @@ serde_json.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[[test]]
+name = "smbreap"
+path = "tests/smbreap.rs"
+harness = false

@@ -953,6 +953,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fv-net-helper-setup"
+version = "0.1.0"
+dependencies = [
+ "fv-net-proto",
+ "libc",
+ "sha2 0.10.9",
+ "tempfile",
+]
+
+[[package]]
 name = "fv-net-proto"
 version = "0.1.0"
 dependencies = [
@@ -1333,6 +1343,15 @@ checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
  "libm",
+]
+
+[[package]]
+name = "object"
+version = "0.39.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2e5a6c098c7a3b6547378093f5cc30bc54fd361ce711e05293a5cc589562739b"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]
@@ -2664,6 +2683,17 @@ dependencies = [
  "signature",
  "spki",
  "tls_codec",
+]
+
+[[package]]
+name = "xtask"
+version = "0.1.0"
+dependencies = [
+ "fv-macos",
+ "fv-net-helper-setup",
+ "object",
+ "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]

@@ -1,0 +1,18 @@
+[package]
+name = "xtask"
+description = "Orchestration de la construction de Ferrovisor (`cargo xtask …`) : remplace build-app.sh, build-vmm.sh, build-guest*.sh et build-net-helper.sh (étape 19d)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+fv-macos.workspace = true
+# Lecture des en-têtes ELF, PE et Mach-O (remplace `od`, `objdump`, `file`, `otool`, `nm`).
+object = { version = "0.39", default-features = false, features = ["read_core", "std", "elf", "pe", "macho"] }
+sha2.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]
+fv-net-helper-setup = { path = "../crates/fv-net-helper-setup" }

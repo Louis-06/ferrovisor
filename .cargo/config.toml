@@ -4,3 +4,7 @@
 [target.aarch64-unknown-linux-musl]
 linker = "rust-lld"
 rustflags = ["-C", "target-feature=+crt-static", "-C", "strip=symbols", "-C", "opt-level=s"]
+
+# Étape 19d : `cargo xtask <commande>` (app, vmm, guest-win, guest-linux, net-helper, verify).
+[alias]
+xtask = "run --quiet --package xtask --"

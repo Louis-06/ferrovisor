@@ -107,6 +107,16 @@ import Testing
         #expect(NetHelperLogic.uninstallCommand(script: "/a b/u.sh", purgeLogs: true) == "'/a b/u.sh' --purge-logs")
     }
 
+    @Test func commandeDeLInstallateurRust() {
+        let setup = "/Applications/Ferrovisor.app/Contents/Resources/net-helper/fv-net-helper-setup"
+        let cmd = NetHelperLogic.setupInstallCommand(
+            setup: setup, binary: "/Applications/it's/fv-net-helper", uid: 501)
+        #expect(cmd == "'\(setup)' install --binary '/Applications/it'\\''s/fv-net-helper' --uid 501")
+        #expect(NetHelperLogic.setupInstallCommand(setup: "/a", binary: "/b", uid: 7, noSandbox: true).hasSuffix("--uid 7 --no-sandbox"))
+        #expect(NetHelperLogic.setupUninstallCommand(setup: "/a b/s", purgeLogs: true) == "'/a b/s' uninstall --purge-logs")
+        #expect(NetHelperLogic.setupUninstallCommand(setup: "/a") == "'/a' uninstall")
+    }
+
     @Test func seulsLesFichiersDuBundleSontLances() {
         let res = "/Applications/Ferrovisor.app/Contents/Resources"
         #expect(NetHelperLogic.isInside(res + "/net-helper/install-net-helper.sh", bundleResources: res))
