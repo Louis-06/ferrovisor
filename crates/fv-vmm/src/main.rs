@@ -42,6 +42,9 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
   --hostmem MIB         fenêtre de mémoire partagée du GPU 3D (puissance de 2, défaut 4096)
   --gpu-size LxH        taille annoncée au démarrage avec --gpu virtio (défaut 3840x2400)
   --rng                 générateur aléatoire virtio-rng (/dev/hwrng de Linux)
+  --share TAG=DOSSIER[,ro][,uid=N][,gid=N]
+                        dossier partagé virtio-fs (Linux : mount -t virtiofs TAG ...), répétable ;
+                        l'invité voit uid:gid (1000 par défaut), jamais rien hors de DOSSIER
   --input               clavier et tablette virtio-input
   --vnc unix:CHEMIN     serveur VNC (RFB 3.8) de l'écran et des entrées, sur un socket Unix
   --qmp CHEMIN          socket de contrôle (QMP : system_powerdown, system_reset, quit,
@@ -99,6 +102,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
         paused: bool,
         rtc_localtime: bool,
         rng: bool,
+        shares: Vec<fv_vmm::dev::virtio_fs::ShareSpec>,
         timeout: Option<u64>,
     }
 
@@ -138,6 +142,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             paused: false,
             rtc_localtime: false,
             rng: false,
+            shares: Vec::new(),
             timeout: None,
         };
         while let Some(k) = it.next() {
@@ -268,6 +273,9 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
                 }
                 "--rtc-localtime" => a.rtc_localtime = true,
                 "--rng" => a.rng = true,
+                "--share" => a
+                    .shares
+                    .push(fv_vmm::dev::virtio_fs::ShareSpec::parse(&val("--share")?)?),
                 "--timeout" => {
                     a.timeout = Some(
                         val("--timeout")?
@@ -416,6 +424,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             paused: args.paused,
             rtc_localtime: args.rtc_localtime,
             rng: args.rng,
+            shares: args.shares,
         };
         let code = loop {
             let vm = match Vm::new(&spec) {

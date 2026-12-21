@@ -44,6 +44,7 @@ pub fn hello() -> GuestMessage {
         user: sysinfo::user_name(),
         agent_build: agent_build().to_string(),
         os: "linux".to_string(),
+        features: crate::share::features(),
     }
 }
 

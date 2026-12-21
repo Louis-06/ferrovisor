@@ -56,11 +56,13 @@ pub fn session_unavailable(msg: &HostMessage, absent: &str) -> Option<Vec<GuestM
                 message: absent.into(),
             }]
         }
-        HostMessage::MountFolder { name, .. } => vec![GuestMessage::MountResult {
-            ok: false,
-            letter: name.clone(),
-            message: absent.into(),
-        }],
+        HostMessage::MountFolder { name, .. } | HostMessage::MountVirtiofs { name, .. } => {
+            vec![GuestMessage::MountResult {
+                ok: false,
+                letter: name.clone(),
+                message: absent.into(),
+            }]
+        }
         HostMessage::UnmountFolder { name } => vec![GuestMessage::MountResult {
             ok: false,
             letter: name.clone(),
@@ -72,10 +74,12 @@ pub fn session_unavailable(msg: &HostMessage, absent: &str) -> Option<Vec<GuestM
             message: absent.into(),
             items: Vec::new(),
         }],
-        HostMessage::MountTransfer { .. } => vec![GuestMessage::TransferResult {
-            ok: false,
-            message: absent.into(),
-        }],
+        HostMessage::MountTransfer { .. } | HostMessage::MountTransferVirtiofs { .. } => {
+            vec![GuestMessage::TransferResult {
+                ok: false,
+                message: absent.into(),
+            }]
+        }
         HostMessage::DropFiles { id, .. } => vec![GuestMessage::DropResult {
             id: id.clone(),
             ok: false,

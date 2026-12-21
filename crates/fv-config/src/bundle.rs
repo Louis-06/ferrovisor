@@ -182,6 +182,16 @@ impl VmBundle {
     pub fn share_active_marker(&self) -> PathBuf {
         self.run_dir().join("share.active")
     }
+    /// Marqueur écrit au démarrage du moteur quand les dossiers partagés passent par virtio-fs
+    /// (VM Linux, étape 19e) : une ligne `étiquette<TAB>lecture-seule<TAB>chemin` par périphérique.
+    pub fn virtiofs_active_marker(&self) -> PathBuf {
+        self.run_dir().join("virtiofs.active")
+    }
+    /// Marqueur durable : le dernier `Hello` de l'agent Linux annonçait `virtiofs` (agent à jour et
+    /// noyau capable). Sert au réglage « auto » des dossiers partagés ; absent : CIFS comme avant.
+    pub fn virtiofs_support_marker(&self) -> PathBuf {
+        self.root.join("linux-virtiofs")
+    }
     /// Marqueur posé par le relais d'agent dès que l'agent de l'invité s'annonce (`hello`) : preuve
     /// que `Installer.cmd` a installé l'agent pendant cette séance (installation automatique,
     /// phase 12b). Retiré au démarrage de la VM, jamais à son arrêt.

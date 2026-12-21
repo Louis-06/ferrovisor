@@ -1,0 +1,205 @@
+//! Périphérique virtio-fs (type 26, étape 19e) : dossiers partagés des invités Linux, sans Samba ni
+//! `virtiofsd`. Spécification virtio 1.2, § 5.11.
+//!
+//! - Configuration : `tag[36]` (texte UTF-8 complété par des NUL) puis `num_request_queues` (u32).
+//! - Files : 0 = `hiprio` (les `FORGET` et `INTERRUPT`), 1.. = files de requêtes (une seule ici).
+//! - Chaque requête est une chaîne : tampons lisibles (`fuse_in_header`, arguments, données
+//!   d'écriture) puis tampons inscriptibles (`fuse_out_header`, corps de la réponse, données lues).
+//!   Le serveur FUSE (`fuse_server.rs`) fait le travail ; ici, seulement le transport, avec une
+//!   lecture bornée des descripteurs de l'invité (jamais fiables).
+//!
+//! Le noyau de l'invité monte avec `mount -t virtiofs <tag> <point>`.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use super::fuse_server::{FsConfig, FuseServer, MAX_REQUEST};
+use super::virtio::{Io, VirtioBackend, VirtioCore, VirtioPci};
+use crate::bus::IrqLine;
+use crate::mem::GuestMemory;
+use crate::msi::MsiSink;
+use crate::snap::{SnapReader, SnapResult, SnapWriter};
+
+/// Type de périphérique virtio pour le système de fichiers partagé.
+pub const DEVICE_TYPE_FS: u16 = 26;
+/// Taille du champ `tag` de la configuration.
+pub const TAG_LEN: usize = 36;
+const HIPRIO: usize = 0;
+const REQUEST: usize = 1;
+
+/// Un dossier partagé demandé en ligne de commande : `--share tag=dossier[,ro][,uid=N][,gid=N]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShareSpec {
+    pub tag: String,
+    pub path: PathBuf,
+    pub readonly: bool,
+    pub uid: u32,
+    pub gid: u32,
+}
+
+impl ShareSpec {
+    /// Analyse `tag=dossier[,ro][,uid=N][,gid=N]`. Les options se lisent depuis la fin : une
+    /// virgule dans le chemin du dossier reste donc possible.
+    pub fn parse(s: &str) -> Result<Self, String> {
+        let (tag, mut rest) = s
+            .split_once('=')
+            .ok_or_else(|| format!("--share « {s} » : attendu tag=dossier[,ro]"))?;
+        check_tag(tag)?;
+        let (mut readonly, mut uid, mut gid) = (false, 1000u32, 1000u32);
+        #[allow(clippy::while_let_loop)]
+        loop {
+            let Some((head, last)) = rest.rsplit_once(',') else {
+                break;
+            };
+            if last == "ro" {
+                readonly = true;
+            } else if last == "rw" {
+                readonly = false;
+            } else if let Some(v) = last.strip_prefix("uid=") {
+                uid = v
+                    .parse()
+                    .map_err(|_| format!("--share : uid « {v} » invalide"))?;
+            } else if let Some(v) = last.strip_prefix("gid=") {
+                gid = v
+                    .parse()
+                    .map_err(|_| format!("--share : gid « {v} » invalide"))?;
+            } else {
+                break;
+            }
+            rest = head;
+        }
+        if rest.is_empty() {
+            return Err("--share : dossier vide".into());
+        }
+        Ok(Self {
+            tag: tag.to_string(),
+            path: PathBuf::from(rest),
+            readonly,
+            uid,
+            gid,
+        })
+    }
+
+    /// Texte équivalent, pour la ligne de commande de `fv-vmm`.
+    pub fn to_arg(&self) -> String {
+        format!(
+            "{}={}{},uid={},gid={}",
+            self.tag,
+            self.path.display(),
+            if self.readonly { ",ro" } else { "" },
+            self.uid,
+            self.gid
+        )
+    }
+}
+
+/// Étiquette valable : 1 à 36 octets, ASCII visible, sans `=`, `,` ni `/`.
+pub fn check_tag(tag: &str) -> Result<(), String> {
+    if tag.is_empty() || tag.len() > TAG_LEN {
+        return Err(format!(
+            "étiquette « {tag} » : 1 à {TAG_LEN} octets attendus"
+        ));
+    }
+    if !tag
+        .bytes()
+        .all(|b| b.is_ascii_graphic() && b != b'=' && b != b',' && b != b'/')
+    {
+        return Err(format!("étiquette « {tag} » : caractères non permis"));
+    }
+    Ok(())
+}
+
+pub struct VirtioFs {
+    cfg: [u8; TAG_LEN + 4],
+    server: FuseServer,
+}
+
+impl VirtioFs {
+    pub fn new(tag: &str, server: FuseServer) -> Result<Self, String> {
+        check_tag(tag)?;
+        let mut cfg = [0u8; TAG_LEN + 4];
+        cfg[..tag.len()].copy_from_slice(tag.as_bytes());
+        cfg[TAG_LEN..].copy_from_slice(&1u32.to_le_bytes());
+        Ok(Self { cfg, server })
+    }
+
+    /// Traite une chaîne : lit la requête (bornée), exécute, écrit la réponse, rend la chaîne.
+    fn serve(&mut self, io: &mut Io, q: usize) {
+        while let Some(chain) = io.pop(q) {
+            let req = io.read_chain_max(&chain, MAX_REQUEST);
+            let room = chain.writable_len();
+            let written = match self.server.handle(&req, room) {
+                Some(reply) => io.write_chain(&chain, &reply),
+                None => 0,
+            };
+            io.complete(q, &chain, written as u32);
+        }
+    }
+}
+
+impl VirtioBackend for VirtioFs {
+    fn features(&self) -> u64 {
+        0
+    }
+    fn num_queues(&self) -> usize {
+        2
+    }
+    fn config_read(&self, off: u64, size: usize) -> u64 {
+        let mut v = 0u64;
+        for i in 0..size.min(8) {
+            let b = usize::try_from(off)
+                .ok()
+                .and_then(|o| o.checked_add(i))
+                .and_then(|p| self.cfg.get(p))
+                .copied()
+                .unwrap_or(0);
+            v |= u64::from(b) << (8 * i);
+        }
+        v
+    }
+    fn notify(&mut self, io: &mut Io, q: usize) {
+        if q == HIPRIO || q == REQUEST {
+            self.serve(io, q);
+        }
+    }
+    fn reset(&mut self) {
+        self.server.reset();
+    }
+    fn state_version(&self) -> u32 {
+        1
+    }
+    fn save_state(&self, w: &mut SnapWriter) {
+        self.server.save_state(w);
+    }
+    fn load_state(&mut self, r: &mut SnapReader) -> SnapResult<()> {
+        self.server.load_state(r)
+    }
+}
+
+/// Construit un périphérique PCI virtio-fs pour `spec`.
+pub fn new_virtio_fs(
+    mem: Arc<GuestMemory>,
+    irq: Arc<dyn IrqLine>,
+    msi: Arc<dyn MsiSink>,
+    spec: &ShareSpec,
+) -> Result<VirtioPci, String> {
+    let server = FuseServer::new(
+        &spec.path,
+        FsConfig {
+            readonly: spec.readonly,
+            uid: spec.uid,
+            gid: spec.gid,
+        },
+    )
+    .map_err(|e| format!("dossier partagé {} : {e}", spec.path.display()))?;
+    let dev = VirtioFs::new(&spec.tag, server)?;
+    let (pci, _core) = VirtioPci::new(
+        DEVICE_TYPE_FS,
+        0x01_8000,
+        VirtioCore::new(mem, irq, Box::new(dev)).with_msix(msi),
+    );
+    Ok(pci)
+}
+
+#[cfg(test)]
+mod tests;

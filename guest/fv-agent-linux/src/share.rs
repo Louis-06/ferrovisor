@@ -5,6 +5,11 @@
 //!   ligne de commande visible dans `ps`). Emplacement : `/media/ferrovisor-<nom>` (voir
 //!   `docs/phase-16e.md` : GNOME Fichiers et Thunar listent les montages sous `/media`).
 //!   Propriétaire : l'utilisateur principal de l'invité, accès réservé à lui (0700/0600).
+//! - **virtio-fs (étape 19e)** : si l'hôte envoie `MountVirtiofs`, le dossier est monté par
+//!   `mount -t virtiofs <étiquette>` (appel système, sans réseau ni mot de passe) au même
+//!   point. Les transferts utilisent alors les étiquettes `fvtransfer` / `fvoutbox`. Le `Hello`
+//!   annonce la fonction `virtiofs` seulement si le noyau la gère (compilée ou module présent) : sans
+//!   elle, l'hôte reste en CIFS (réglage `cifs` ou `auto`).
 //! - **Persistance** : la demande (dont le mot de passe, fichier root 0600 dans `/etc/ferrovisor`)
 //!   est gardée pour remonter le dossier à chaque démarrage sans attendre l'hôte, en tâche de fond
 //!   (jamais bloquant pour le démarrage ni l'arrêt). L'hôte la remplace ou l'efface à chaque connexion.
@@ -107,6 +112,14 @@ pub fn main_user() -> Option<Account> {
 pub fn valid_share_name(n: &str) -> bool {
     !n.is_empty()
         && n.len() <= 32
+        && n.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// Étiquette virtio-fs acceptée (celles de l'hôte : `fvshare`, `fvtransfer`, `fvoutbox`).
+pub fn valid_tag(n: &str) -> bool {
+    !n.is_empty()
+        && n.len() <= 36
         && n.chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
@@ -242,6 +255,116 @@ fn sys_mount(_: &str, _: &str, _: &Path, _: bool, _: &str) -> std::io::Result<()
     Err(std::io::Error::from_raw_os_error(libc::ENOSYS))
 }
 
+/// Monte le périphérique virtio-fs `tag` sur `target` (appel système `mount`, type `virtiofs`).
+#[cfg(target_os = "linux")]
+fn sys_mount_virtiofs(tag: &str, target: &Path, ro: bool) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let src = CString::new(tag)?;
+    let tgt = CString::new(target.as_os_str().as_bytes())?;
+    let fs_type = CString::new("virtiofs")?;
+    let mut flags = libc::MS_NOSUID | libc::MS_NODEV;
+    if ro {
+        flags |= libc::MS_RDONLY;
+    }
+    // SAFETY: chaînes C valides et terminées pendant l'appel ; pas de données de montage.
+    let r = unsafe {
+        libc::mount(
+            src.as_ptr(),
+            tgt.as_ptr(),
+            fs_type.as_ptr(),
+            flags,
+            std::ptr::null(),
+        )
+    };
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn sys_mount_virtiofs(_: &str, _: &Path, _: bool) -> std::io::Result<()> {
+    Err(std::io::Error::from_raw_os_error(libc::ENOSYS))
+}
+
+/// Le noyau gère-t-il virtiofs ? Compilé dans le noyau, déjà chargé, ou module présent.
+/// `release` : `uname -r`.
+pub fn kernel_has_virtiofs(proc_filesystems: &str, release: &str, root: &Path) -> bool {
+    if proc_filesystems
+        .lines()
+        .any(|l| l.split_whitespace().last() == Some("virtiofs"))
+    {
+        return true;
+    }
+    if release.is_empty() || release.contains('/') {
+        return false;
+    }
+    for base in ["lib/modules", "usr/lib/modules"] {
+        let dir = root.join(base).join(release);
+        if fs::read_to_string(dir.join("modules.builtin"))
+            .is_ok_and(|t| t.lines().any(|l| l.ends_with("fs/fuse/virtiofs.ko")))
+        {
+            return true;
+        }
+        for ext in ["ko", "ko.xz", "ko.zst", "ko.gz"] {
+            if dir
+                .join("kernel/fs/fuse")
+                .join(format!("virtiofs.{ext}"))
+                .is_file()
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Fonctions annoncées à l'hôte dans le `Hello` : `virtiofs` si le noyau le gère.
+pub fn features() -> Vec<String> {
+    let release = fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+    let filesystems = fs::read_to_string("/proc/filesystems").unwrap_or_default();
+    if kernel_has_virtiofs(&filesystems, release.trim(), Path::new("/")) {
+        vec![fv_agent_proto::FEATURE_VIRTIOFS.to_string()]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Monte en virtio-fs, avec une seconde chance après `modprobe virtiofs` si le noyau ne connaît
+/// pas encore le type.
+fn mount_virtiofs_with_modprobe(tag: &str, target: &Path, ro: bool) -> Result<(), String> {
+    match sys_mount_virtiofs(tag, target, ro) {
+        Ok(()) => Ok(()),
+        Err(e) if e.raw_os_error() == Some(libc::ENODEV) => {
+            for dir in ["/usr/sbin", "/sbin", "/usr/bin", "/bin"] {
+                let p = Path::new(dir).join("modprobe");
+                if p.is_file() {
+                    let _ = std::process::Command::new(p)
+                        .args(["-q", "virtiofs"])
+                        .status();
+                    break;
+                }
+            }
+            sys_mount_virtiofs(tag, target, ro).map_err(|e| explain_virtiofs(&e, tag))
+        }
+        Err(e) => Err(explain_virtiofs(&e, tag)),
+    }
+}
+
+fn explain_virtiofs(e: &std::io::Error, tag: &str) -> String {
+    match e.raw_os_error() {
+        Some(libc::ENODEV) => "le noyau n'a pas virtiofs : réglez les dossiers partagés de la VM \
+                               sur « cifs » (fvctl share backend)"
+            .into(),
+        Some(libc::EINVAL) | Some(libc::ENOENT) => format!(
+            "périphérique virtio-fs « {tag} » introuvable : redémarrez la VM pour l'activer"
+        ),
+        _ => e.to_string(),
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn sys_umount(target: &Path) -> std::io::Result<()> {
     use std::ffi::CString;
@@ -342,6 +465,9 @@ pub struct ShareCfg {
     pub password: String,
     pub name: String,
     pub read_only: bool,
+    /// Étiquette virtio-fs : si présente, le dossier est monté en virtiofs (unc, user et password
+    /// sont alors vides et sans objet).
+    pub virtiofs_tag: Option<String>,
 }
 
 impl std::fmt::Debug for ShareCfg {
@@ -350,16 +476,21 @@ impl std::fmt::Debug for ShareCfg {
             .field("unc", &self.unc)
             .field("name", &self.name)
             .field("read_only", &self.read_only)
+            .field("virtiofs_tag", &self.virtiofs_tag)
             .finish_non_exhaustive()
     }
 }
 
 impl ShareCfg {
     fn to_text(&self) -> String {
-        format!(
+        let mut t = format!(
             "unc={}\nuser={}\npassword={}\nname={}\nread_only={}\n",
             self.unc, self.user, self.password, self.name, self.read_only
-        )
+        );
+        if let Some(tag) = &self.virtiofs_tag {
+            t.push_str(&format!("virtiofs_tag={tag}\n"));
+        }
+        t
     }
 
     pub fn from_text(t: &str) -> Option<Self> {
@@ -373,16 +504,24 @@ impl ShareCfg {
             password: get("password")?.to_string(),
             name: get("name")?.to_string(),
             read_only: get("read_only")? == "true",
+            virtiofs_tag: get("virtiofs_tag").map(str::to_string),
         };
         c.check().ok()?;
         Some(c)
     }
 
     fn check(&self) -> Result<(), String> {
-        parse_unc(&self.unc).ok_or("chemin SMB invalide")?;
         if !valid_share_name(&self.name) {
             return Err("nom de dossier invalide".into());
         }
+        if let Some(tag) = &self.virtiofs_tag {
+            return if valid_tag(tag) {
+                Ok(())
+            } else {
+                Err("étiquette virtio-fs invalide".into())
+            };
+        }
+        parse_unc(&self.unc).ok_or("chemin SMB invalide")?;
         if self.user.is_empty()
             || self.user.chars().any(char::is_control)
             || self.user.contains([',', '='])
@@ -441,7 +580,6 @@ static GENERATION: AtomicU64 = AtomicU64::new(0);
 /// Monte (ou remonte) `c` pour `acc`. Idempotent : déjà monté avec le même mode, rien à faire.
 pub fn mount_folder(c: &ShareCfg, acc: &Account) -> Result<PathBuf, String> {
     c.check()?;
-    let (ip, share) = parse_unc(&c.unc).ok_or("chemin SMB invalide")?;
     let target = mount_point(&c.name);
     fs::DirBuilder::new()
         .recursive(true)
@@ -455,6 +593,11 @@ pub fn mount_folder(c: &ShareCfg, acc: &Account) -> Result<PathBuf, String> {
         // Mode différent (lecture seule changée) ou montage périmé : on remonte.
         sys_umount(&target).map_err(|e| format!("démontage de {} : {e}", target.display()))?;
     }
+    if let Some(tag) = &c.virtiofs_tag {
+        mount_virtiofs_with_modprobe(tag, &target, c.read_only)?;
+        return Ok(target);
+    }
+    let (ip, share) = parse_unc(&c.unc).ok_or("chemin SMB invalide")?;
     let data = cifs_data(&ip, &c.user, &c.password, acc, c.read_only, false);
     mount_with_modprobe(&ip, &share, &target, c.read_only, &data)?;
     Ok(target)
@@ -478,8 +621,10 @@ fn mounted_names() -> Vec<String> {
             let f: Vec<&str> = l.split(' ').collect();
             let mp = unescape_mountinfo(f.get(4)?);
             let n = mp.strip_prefix(&prefix)?;
-            (valid_share_name(n) && l.contains(" - cifs ") && fs::symlink_metadata(&mp).is_ok())
-                .then(|| n.to_string())
+            (valid_share_name(n)
+                && (l.contains(" - cifs ") || l.contains(" - virtiofs "))
+                && fs::symlink_metadata(&mp).is_ok())
+            .then(|| n.to_string())
         })
         .collect()
 }
@@ -569,9 +714,33 @@ pub fn handle_mount(
         password: password.expose().to_string(),
         name: name.to_string(),
         read_only,
+        virtiofs_tag: None,
     };
+    install_cfg(c, tx);
+}
+
+/// `MountVirtiofs` : même chose, par virtio-fs.
+pub fn handle_mount_virtiofs(
+    tag: &str,
+    name: &str,
+    read_only: bool,
+    tx: &SyncSender<GuestMessage>,
+) {
+    let c = ShareCfg {
+        unc: String::new(),
+        user: String::new(),
+        password: String::new(),
+        name: name.to_string(),
+        read_only,
+        virtiofs_tag: Some(tag.to_string()),
+    };
+    install_cfg(c, tx);
+}
+
+fn install_cfg(c: ShareCfg, tx: &SyncSender<GuestMessage>) {
+    let name = c.name.clone();
     if let Err(e) = c.check() {
-        let _ = tx.try_send(result(name, Err(e)));
+        let _ = tx.try_send(result(&name, Err(e)));
         return;
     }
     let previous = current()
@@ -637,10 +806,17 @@ pub fn handle_unmount(name: &str, tx: &SyncSender<GuestMessage>) {
 // ---- identifiants de transfert ------------------------------------------------------------
 
 #[derive(Clone)]
-struct TransferCreds {
-    ip: String,
-    user: String,
-    password: String,
+enum TransferCreds {
+    Cifs {
+        ip: String,
+        user: String,
+        password: String,
+    },
+    /// virtio-fs : étiquettes du partage de transfert (lecture) et de la boîte d'envoi.
+    Virtiofs {
+        transfer_tag: String,
+        outbox_tag: String,
+    },
 }
 
 fn transfer_creds() -> &'static Mutex<Option<TransferCreds>> {
@@ -659,11 +835,12 @@ pub fn handle_transfer(unc: &str, user: &str, password: &Secret, tx: &SyncSender
     });
     let msg = match ok {
         Some((ip, _)) => {
-            *transfer_creds().lock().unwrap_or_else(|p| p.into_inner()) = Some(TransferCreds {
-                ip,
-                user: user.to_string(),
-                password: password.expose().to_string(),
-            });
+            *transfer_creds().lock().unwrap_or_else(|p| p.into_inner()) =
+                Some(TransferCreds::Cifs {
+                    ip,
+                    user: user.to_string(),
+                    password: password.expose().to_string(),
+                });
             GuestMessage::TransferResult {
                 ok: true,
                 message: "transferts prêts".into(),
@@ -673,6 +850,31 @@ pub fn handle_transfer(unc: &str, user: &str, password: &Secret, tx: &SyncSender
             ok: false,
             message: "demande de connexion invalide".into(),
         },
+    };
+    let _ = tx.try_send(msg);
+}
+
+/// `MountTransferVirtiofs` : mémorise les étiquettes ; montées à la demande, le temps d'un transfert.
+pub fn handle_transfer_virtiofs(
+    transfer_tag: &str,
+    outbox_tag: &str,
+    tx: &SyncSender<GuestMessage>,
+) {
+    let msg = if valid_tag(transfer_tag) && valid_tag(outbox_tag) {
+        *transfer_creds().lock().unwrap_or_else(|p| p.into_inner()) =
+            Some(TransferCreds::Virtiofs {
+                transfer_tag: transfer_tag.to_string(),
+                outbox_tag: outbox_tag.to_string(),
+            });
+        GuestMessage::TransferResult {
+            ok: true,
+            message: "transferts prêts (virtio-fs)".into(),
+        }
+    } else {
+        GuestMessage::TransferResult {
+            ok: false,
+            message: "étiquettes virtio-fs invalides".into(),
+        }
     };
     let _ = tx.try_send(msg);
 }
@@ -941,8 +1143,23 @@ fn temp_mount(share: &str, ro: bool, acc: &Account) -> Result<TempMount, String>
     let m = TempMount {
         target: target.clone(),
     };
-    let data = cifs_data(&c.ip, &c.user, &c.password, acc, ro, true);
-    mount_with_modprobe(&c.ip, share, &target, ro, &data)?;
+    match &c {
+        TransferCreds::Cifs { ip, user, password } => {
+            let data = cifs_data(ip, user, password, acc, ro, true);
+            mount_with_modprobe(ip, share, &target, ro, &data)?;
+        }
+        TransferCreds::Virtiofs {
+            transfer_tag,
+            outbox_tag,
+        } => {
+            let tag = if share == TRANSFER_SHARE {
+                transfer_tag
+            } else {
+                outbox_tag
+            };
+            mount_virtiofs_with_modprobe(tag, &target, ro)?;
+        }
+    }
     Ok(m)
 }
 
@@ -1171,6 +1388,15 @@ pub fn handle(msg: &HostMessage, tx: &SyncSender<GuestMessage>) -> bool {
             name,
             read_only,
         } => handle_mount(unc, user, password, name, *read_only, tx),
+        HostMessage::MountVirtiofs {
+            tag,
+            name,
+            read_only,
+        } => handle_mount_virtiofs(tag, name, *read_only, tx),
+        HostMessage::MountTransferVirtiofs {
+            transfer_tag,
+            outbox_tag,
+        } => handle_transfer_virtiofs(transfer_tag, outbox_tag, tx),
         HostMessage::UnmountFolder { name } => handle_unmount(name, tx),
         HostMessage::MountTransfer {
             unc,
@@ -1345,12 +1571,70 @@ mod tests {
             password: "Abc123".into(),
             name: "Mac".into(),
             read_only: true,
+            virtiofs_tag: None,
         };
         assert_eq!(ShareCfg::from_text(&c.to_text()), Some(c.clone()));
         assert!(!format!("{c:?}").contains("Abc123"));
         assert_eq!(ShareCfg::from_text("unc=\\\\evil\\x\n"), None);
         let bad = c.to_text().replace("name=Mac", "name=../..");
         assert_eq!(ShareCfg::from_text(&bad), None);
+    }
+
+    #[test]
+    fn configuration_virtiofs_memorisee_et_compatible() {
+        let c = ShareCfg {
+            unc: String::new(),
+            user: String::new(),
+            password: String::new(),
+            name: "Mac".into(),
+            read_only: false,
+            virtiofs_tag: Some("fvshare".into()),
+        };
+        assert!(c.check().is_ok());
+        assert_eq!(ShareCfg::from_text(&c.to_text()), Some(c.clone()));
+        // Une configuration CIFS d'avant 19e (sans étiquette) se relit comme avant.
+        let old = "unc=\\\\10.0.2.4\\Mac\nuser=louis\npassword=x\nname=Mac\nread_only=false\n";
+        let o = ShareCfg::from_text(old).unwrap();
+        assert_eq!(o.virtiofs_tag, None);
+        // Étiquette hostile refusée.
+        let bad = c.to_text().replace("fvshare", "../x");
+        assert_eq!(ShareCfg::from_text(&bad), None);
+        assert!(valid_tag("fvtransfer") && valid_tag("a-b_2"));
+        for t in ["", "a b", "a/b", "a=b", &"x".repeat(37)] {
+            assert!(!valid_tag(t), "{t:?}");
+        }
+    }
+
+    #[test]
+    fn noyau_avec_ou_sans_virtiofs() {
+        let td = tempfile::tempdir().unwrap();
+        let root = td.path();
+        // Ni liste de systèmes de fichiers, ni module.
+        assert!(!kernel_has_virtiofs("nodev\tproc\n\text4\n", "6.8.0", root));
+        // Déjà chargé / compilé : visible dans /proc/filesystems.
+        assert!(kernel_has_virtiofs("nodev\tvirtiofs\n", "6.8.0", root));
+        assert!(!kernel_has_virtiofs("nodev\tvirtiofs-not\n", "6.8.0", root));
+        // Module sur disque, quelle que soit la compression.
+        for ext in ["ko", "ko.xz", "ko.zst"] {
+            let d = root.join("lib/modules/6.8.0/kernel/fs/fuse");
+            fs::create_dir_all(&d).unwrap();
+            assert!(!kernel_has_virtiofs("", "6.8.0", root));
+            fs::write(d.join(format!("virtiofs.{ext}")), "").unwrap();
+            assert!(kernel_has_virtiofs("", "6.8.0", root), "{ext}");
+            fs::remove_file(d.join(format!("virtiofs.{ext}"))).unwrap();
+        }
+        // Compilé dans le noyau : modules.builtin.
+        let d = root.join("usr/lib/modules/6.9.0");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(
+            d.join("modules.builtin"),
+            "kernel/fs/fuse/fuse.ko\nkernel/fs/fuse/virtiofs.ko\n",
+        )
+        .unwrap();
+        assert!(kernel_has_virtiofs("", "6.9.0", root));
+        // Version hostile : jamais de chemin hors de /lib/modules.
+        assert!(!kernel_has_virtiofs("", "../../x", root));
+        assert!(!kernel_has_virtiofs("", "", root));
     }
 
     #[test]

@@ -281,6 +281,8 @@ fn kind(msg: &HostMessage) -> &'static str {
         HostMessage::Info => "info",
         HostMessage::ClipboardSharing { .. } => "clipboard_sharing",
         HostMessage::MountFolder { .. } => "mount_folder",
+        HostMessage::MountVirtiofs { .. } => "mount_virtiofs",
+        HostMessage::MountTransferVirtiofs { .. } => "mount_transfer_virtiofs",
         HostMessage::UnmountFolder { .. } => "unmount_folder",
         HostMessage::FetchFiles { .. } => "fetch_files",
         HostMessage::SetIdentity { .. } => "set_identity",

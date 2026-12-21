@@ -318,6 +318,7 @@ pub(crate) fn hello_for(user: String) -> GuestMessage {
             user,
             agent_build: agent_build().to_string(),
             os: "windows".to_string(),
+            features: Vec::new(),
         }
     }
 }
@@ -816,6 +817,8 @@ fn handle_line(line: &str) {
         // Messages propres à l'agent Linux (16e) : sans objet sous Windows.
         Ok(
             HostMessage::MountFolder { .. }
+            | HostMessage::MountVirtiofs { .. }
+            | HostMessage::MountTransferVirtiofs { .. }
             | HostMessage::UnmountFolder { .. }
             | HostMessage::FetchFiles { .. }
             | HostMessage::SetIdentity { .. }

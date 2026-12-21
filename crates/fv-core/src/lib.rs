@@ -318,6 +318,9 @@ pub struct ShareState {
     pub drive_letter: char,
     /// Le moteur a été lancé avec la redirection SMB (VM en marche).
     pub forwarded: bool,
+    /// Le moteur tourne avec virtio-fs (VM Linux) : pas de Samba pour cette VM.
+    #[serde(default)]
+    pub virtiofs: bool,
     pub running: bool,
 }
 
@@ -1573,7 +1576,9 @@ impl Manager {
             path: path.to_path_buf(),
             read_only,
         };
-        let samba = fv_backend::sharing::SambaTools::locate();
+        // VM Linux en virtio-fs : aucun Samba, le dossier est servi par `fv-vmm`.
+        let virtiofs = fv_backend::sharing::linux_uses_virtiofs(&bundle, &config);
+        let samba = fv_backend::sharing::SambaTools::locate().filter(|_| !virtiofs);
         if samba.is_some() {
             // Valide aussi le chemin (caractères refusés) avant de persister.
             fv_backend::sharing::write_conf(
@@ -1586,7 +1591,47 @@ impl Manager {
             config.sharing.folders = vec![folder];
             bundle.save(&config)?;
         }
-        self.share_change(bundle, samba.is_none())
+        self.share_change(bundle, samba.is_none() && !virtiofs)
+    }
+
+    /// Linux : choisit la pile des dossiers partagés (`auto`, `virtiofs`, `cifs`) et, au besoin, le
+    /// propriétaire présenté par virtio-fs. Effectif au prochain démarrage de la VM.
+    pub fn set_linux_share_backend(
+        &self,
+        name: &str,
+        backend: fv_config::LinuxShareBackend,
+        guest_uid: Option<u32>,
+        guest_gid: Option<u32>,
+    ) -> Result<ShareChange, CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        let mut config = bundle.load()?;
+        if !config.is_linux() {
+            return Err(CoreError::BackendChoice(
+                "la pile des dossiers partagés ne concerne que les VM Linux".into(),
+            ));
+        }
+        let before = (
+            config.sharing.linux_backend,
+            config.sharing.guest_uid,
+            config.sharing.guest_gid,
+        );
+        config.sharing.linux_backend = backend;
+        if let Some(u) = guest_uid {
+            config.sharing.guest_uid = u;
+        }
+        if let Some(g) = guest_gid {
+            config.sharing.guest_gid = g;
+        }
+        if before
+            != (
+                config.sharing.linux_backend,
+                config.sharing.guest_uid,
+                config.sharing.guest_gid,
+            )
+        {
+            bundle.save(&config)?;
+        }
+        self.share_change(bundle, false)
     }
 
     /// Retire le dossier partagé (persisté).
@@ -1599,7 +1644,9 @@ impl Manager {
         }
         // Le `smb.conf` ne doit plus exposer l'ancien dossier (smbd le relit à chaque connexion) ;
         // le partage de transfert reste.
-        if fv_backend::sharing::SambaTools::locate().is_some() {
+        if fv_backend::sharing::SambaTools::locate().is_some()
+            && !fv_backend::sharing::linux_uses_virtiofs(&bundle, &config)
+        {
             match fv_backend::sharing::current_user() {
                 Ok(user) => {
                     if let Err(e) = fv_backend::sharing::write_conf(&bundle, None, &user) {
@@ -1622,8 +1669,14 @@ impl Manager {
             self.backend.status(&bundle),
             VmState::Running | VmState::Starting
         );
-        let restart_needed =
-            running && config.sharing.folder().is_some() && !bundle.share_active_marker().exists();
+        // virtio-fs : le chemin et le mode du dossier sont figés au démarrage du moteur.
+        let restart_needed = running
+            && config.sharing.folder().is_some()
+            && if bundle.virtiofs_active_marker().exists() {
+                !fv_backend::sharing::virtiofs_folder_current(&bundle, &config)
+            } else {
+                !bundle.share_active_marker().exists()
+            };
         Ok(ShareChange {
             info: self.info(bundle)?,
             restart_needed,
@@ -1641,6 +1694,7 @@ impl Manager {
             folder: st.folder,
             drive_letter: st.drive_letter,
             forwarded: st.forwarded,
+            virtiofs: st.virtiofs,
             running: matches!(
                 self.backend.status(&bundle),
                 VmState::Running | VmState::Starting

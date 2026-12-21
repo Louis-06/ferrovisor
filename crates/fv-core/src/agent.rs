@@ -73,11 +73,18 @@ pub struct AgentInfo {
     /// Famille du système de l'invité : `windows` ou `linux` (un agent antérieur à 16c ne
     /// l'annonce pas : Windows).
     pub os: String,
+    /// Fonctions annoncées par l'agent (`virtiofs`…), vide chez un agent plus ancien.
+    pub features: Vec<String>,
 }
 
 impl AgentInfo {
     pub fn is_linux(&self) -> bool {
         self.os == "linux"
+    }
+
+    /// L'agent annonce-t-il cette fonction ?
+    pub fn has_feature(&self, name: &str) -> bool {
+        self.features.iter().any(|f| f == name)
     }
 }
 
@@ -998,6 +1005,21 @@ impl Inner {
         }
     }
 
+    /// Linux démarré avec virtio-fs (étape 19e) : les dossiers avec lesquels le moteur tourne.
+    fn virtiofs_shares(&self) -> Option<Vec<fv_backend::sharing::FsShare>> {
+        if !self.is_linux() {
+            return None;
+        }
+        fv_backend::sharing::virtiofs_active(self.bundle.as_ref()?)
+    }
+
+    /// L'agent annonce-t-il virtio-fs (agent à jour et noyau capable) ?
+    fn agent_has_virtiofs(&self) -> bool {
+        lock(&self.info)
+            .as_ref()
+            .is_some_and(|i| i.has_feature(fv_agent_proto::FEATURE_VIRTIOFS))
+    }
+
     fn mount_share(&self) -> Result<bool, AgentError> {
         let Some(bundle) = &self.bundle else {
             return Ok(false);
@@ -1005,6 +1027,36 @@ impl Inner {
         let Ok(config) = bundle.load() else {
             return Ok(false);
         };
+        // Linux en virtio-fs : pas de Samba, pas de mot de passe ; seul compte ce qu'a le moteur.
+        if let Some(shares) = self.virtiofs_shares() {
+            let Some(folder) = config.sharing.folder() else {
+                self.send(&HostMessage::UnmountFolder {
+                    name: String::new(),
+                })?;
+                return Ok(false);
+            };
+            let Some(started) = shares
+                .iter()
+                .find(|s| s.tag == fv_backend::sharing::FS_TAG_FOLDER)
+            else {
+                // Dossier ajouté depuis le démarrage : le périphérique n'existe pas encore.
+                return Ok(false);
+            };
+            if !self.agent_has_virtiofs() {
+                warn!(
+                    "dossier partagé : l'agent de l'invité ou son noyau ne gère pas virtio-fs \
+                     (mettez l'agent à jour, ou réglez la pile sur « cifs »)"
+                );
+                return Ok(false);
+            }
+            return self
+                .send(&HostMessage::MountVirtiofs {
+                    tag: started.tag.clone(),
+                    name: folder.name.clone(),
+                    read_only: started.read_only,
+                })
+                .map(|()| true);
+        }
         let Some(req) = fv_backend::sharing::mount_request(bundle, &config) else {
             // Linux : plus de dossier configuré, l'agent démonte et oublie celui qu'il garde.
             if self.is_linux() && config.sharing.folder().is_none() {
@@ -1042,6 +1094,20 @@ impl Inner {
         let Some(bundle) = &self.bundle else {
             return Ok(false);
         };
+        if let Some(shares) = self.virtiofs_shares() {
+            let has = |t: &str| shares.iter().any(|s| s.tag == t);
+            if !(has(fv_backend::sharing::FS_TAG_TRANSFER)
+                && has(fv_backend::sharing::FS_TAG_OUTBOX))
+                || !self.agent_has_virtiofs()
+            {
+                return Ok(false);
+            }
+            self.send(&HostMessage::MountTransferVirtiofs {
+                transfer_tag: fv_backend::sharing::FS_TAG_TRANSFER.into(),
+                outbox_tag: fv_backend::sharing::FS_TAG_OUTBOX.into(),
+            })?;
+            return Ok(true);
+        }
         let Ok(req) = fv_backend::sharing::transfer_request(bundle) else {
             return Ok(false);
         };
@@ -1065,6 +1131,12 @@ impl Inner {
         if lock(&self.info).is_none() {
             return Err("l'agent invité n'est pas connecté".into());
         }
+        if self.virtiofs_shares().is_some() {
+            // Linux en virtio-fs : le transfert passe par les périphériques du moteur.
+            return self.agent_has_virtiofs().then_some(()).ok_or_else(|| {
+                "l'agent de l'invité ne gère pas virtio-fs : mettez-le à jour".into()
+            });
+        }
         fv_backend::sharing::transfer_request(bundle).map(|_| ())
     }
 
@@ -1072,6 +1144,9 @@ impl Inner {
     /// contient la boîte d'envoi (VM démarrée avec une version antérieure : à redémarrer).
     fn export_availability(&self) -> Result<(), String> {
         self.drop_availability()?;
+        if self.virtiofs_shares().is_some() {
+            return Ok(());
+        }
         let bundle = self.bundle.as_ref().expect("drop_availability a vérifié");
         let conf = std::fs::read_to_string(fv_backend::sharing::ShareLayout::new(bundle).conf())
             .unwrap_or_default();
@@ -1195,6 +1270,7 @@ impl Inner {
                 user,
                 agent_build,
                 os,
+                features,
             } => {
                 let info = AgentInfo {
                     agent_version,
@@ -1203,7 +1279,18 @@ impl Inner {
                     user,
                     agent_build,
                     os: if os.is_empty() { "windows".into() } else { os },
+                    features,
                 };
+                // Étape 19e : mémorise si l'agent Linux (et son noyau) gère virtio-fs ; le réglage
+                // « auto » des dossiers partagés s'en sert au prochain démarrage de la VM.
+                if info.is_linux() {
+                    if let Some(bundle) = &self.bundle {
+                        fv_backend::sharing::record_virtiofs_support(
+                            bundle,
+                            info.has_feature(fv_agent_proto::FEATURE_VIRTIOFS),
+                        );
+                    }
+                }
                 // Un Hello répété (réponse à notre Hello) ne ré-annonce pas un agent identique.
                 let changed = lock(&self.info).replace(info.clone()).as_ref() != Some(&info);
                 if changed {
@@ -1512,6 +1599,7 @@ mod tests {
             user: "u".into(),
             agent_build: String::new(),
             os: String::new(),
+            features: Vec::new(),
         }
     }
 

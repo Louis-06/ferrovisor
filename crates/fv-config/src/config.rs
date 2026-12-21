@@ -472,6 +472,63 @@ pub struct SharingConfig {
     /// Lettre du lecteur monté dans l'invité.
     #[serde(default = "default_drive_letter")]
     pub drive_letter: char,
+    /// Invité Linux : pile des dossiers partagés (étape 19e). Absent : `auto`.
+    #[serde(default, skip_serializing_if = "LinuxShareBackend::is_auto")]
+    pub linux_backend: LinuxShareBackend,
+    /// Propriétaire présenté à l'invité Linux par virtio-fs (l'utilisateur principal de l'invité
+    /// est 1000 sur Ubuntu, Debian, Fedora et Kali).
+    #[serde(default = "default_guest_id")]
+    pub guest_uid: u32,
+    #[serde(default = "default_guest_id")]
+    pub guest_gid: u32,
+}
+
+fn default_guest_id() -> u32 {
+    1000
+}
+
+/// Pile des dossiers partagés d'une VM Linux native.
+///
+/// - `auto` (défaut, VM existantes comprises) : virtio-fs si l'agent de l'invité a annoncé qu'il le
+///   gère (et son noyau aussi), sinon CIFS par Samba comme avant : aucune VM n'est cassée par la
+///   mise à jour, et le passage à virtio-fs se fait tout seul après la mise à jour de l'agent.
+/// - `virtiofs` : toujours virtio-fs (pas de Samba pour cette VM).
+/// - `cifs` : toujours CIFS par Samba (repli, ou noyau sans virtiofs).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LinuxShareBackend {
+    #[default]
+    Auto,
+    Virtiofs,
+    Cifs,
+}
+
+impl LinuxShareBackend {
+    pub fn is_auto(&self) -> bool {
+        *self == Self::Auto
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Virtiofs => "virtiofs",
+            Self::Cifs => "cifs",
+        }
+    }
+}
+
+impl std::str::FromStr for LinuxShareBackend {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s {
+            "auto" => Ok(Self::Auto),
+            "virtiofs" => Ok(Self::Virtiofs),
+            "cifs" => Ok(Self::Cifs),
+            other => Err(format!(
+                "pile « {other} » inconnue : auto, virtiofs ou cifs attendu"
+            )),
+        }
+    }
 }
 
 impl SharingConfig {
@@ -491,6 +548,9 @@ impl Default for SharingConfig {
             clipboard: true,
             folders: Vec::new(),
             drive_letter: DEFAULT_DRIVE_LETTER,
+            linux_backend: LinuxShareBackend::Auto,
+            guest_uid: 1000,
+            guest_gid: 1000,
         }
     }
 }
@@ -640,6 +700,8 @@ impl VmConfig {
         let mut c = Self::new(name);
         c.os = GuestOs::Linux;
         c.linux = Some(linux);
+        // Étape 19e : les VM Linux neuves partagent leurs dossiers par virtio-fs (pas de Samba).
+        c.sharing.linux_backend = LinuxShareBackend::Virtiofs;
         c
     }
 

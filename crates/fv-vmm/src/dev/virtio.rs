@@ -190,6 +190,25 @@ impl Io<'_> {
         out
     }
 
+    /// Comme [`Io::read_chain`], mais ne lit jamais plus de `max` octets (requêtes d'un invité
+    /// non fiable : les longueurs de descripteurs peuvent mentir).
+    pub fn read_chain_max(&self, chain: &Chain, max: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        for d in chain.readable() {
+            let n = (d.len as usize).min(max - out.len());
+            if n == 0 {
+                break;
+            }
+            let at = out.len();
+            out.resize(at + n, 0);
+            if !self.mem.read(d.addr, &mut out[at..]) {
+                out.truncate(at);
+                break;
+            }
+        }
+        out
+    }
+
     /// Écrit `data` dans les descripteurs inscriptibles ; renvoie le nombre d'octets écrits.
     pub fn write_chain(&self, chain: &Chain, data: &[u8]) -> usize {
         let mut at = 0;
@@ -839,6 +858,7 @@ impl PciDevice for VirtioPci {
             3 => "virtio-console",
             16 => "virtio-gpu",
             18 => "virtio-input",
+            26 => "virtio-fs",
             _ => "virtio",
         }
     }

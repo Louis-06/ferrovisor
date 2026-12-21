@@ -416,7 +416,7 @@ enum Command {
         #[command(subcommand)]
         command: InstallCommand,
     },
-    /// Dossier du Mac partagé avec la VM (Windows : lecteur Z: ; Linux : /media/ferrovisor-Mac), via Samba
+    /// Dossier du Mac partagé avec la VM (Windows : lecteur Z:, via Samba ; Linux : /media/ferrovisor-Mac, via virtio-fs ou Samba)
     Share {
         vm: String,
         #[command(subcommand)]
@@ -1002,6 +1002,18 @@ enum ShareCommand {
     Mount,
     /// Linux : démonte le dossier dans l'invité (le réglage de la VM est conservé)
     Unmount,
+    /// Linux : pile des dossiers partagés, `auto` (virtio-fs si l'agent et le noyau le gèrent, sinon
+    /// CIFS par Samba), `virtiofs` ou `cifs` (repli). Actif au prochain démarrage de la VM
+    Backend {
+        /// auto, virtiofs ou cifs (sans valeur : affiche le réglage)
+        backend: Option<String>,
+        /// Propriétaire présenté par virtio-fs (l'utilisateur de l'invité ; 1000 par défaut)
+        #[arg(long)]
+        guest_uid: Option<u32>,
+        /// Groupe présenté par virtio-fs (1000 par défaut)
+        #[arg(long)]
+        guest_gid: Option<u32>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -5235,6 +5247,64 @@ fn run_share(
                 }
             }
         }
+        ShareCommand::Backend {
+            backend,
+            guest_uid,
+            guest_gid,
+        } => {
+            if !is_linux_vm(manager, vm) {
+                eprintln!("backend : réservé aux VM Linux (Windows : toujours Samba)");
+                return Ok(ExitCode::from(1));
+            }
+            if let Some(b) = backend {
+                let b: fv_config::LinuxShareBackend = match b.parse() {
+                    Ok(b) => b,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return Ok(ExitCode::from(2));
+                    }
+                };
+                manager.set_linux_share_backend(vm, b, guest_uid, guest_gid)?;
+            } else if guest_uid.is_some() || guest_gid.is_some() {
+                let b = manager.get(vm)?.config.sharing.linux_backend;
+                manager.set_linux_share_backend(vm, b, guest_uid, guest_gid)?;
+            }
+            let info = manager.get(vm)?;
+            let bundle = fv_config::VmBundle::at(&info.path);
+            let cfg = &info.config.sharing;
+            let effective = if fv_backend::sharing::linux_uses_virtiofs(&bundle, &info.config) {
+                "virtiofs"
+            } else {
+                "cifs"
+            };
+            if json_out {
+                print_json(&json!({
+                    "backend": cfg.linux_backend.as_str(),
+                    "effective": effective,
+                    "guest_uid": cfg.guest_uid,
+                    "guest_gid": cfg.guest_gid,
+                    "agent_virtiofs": bundle.virtiofs_support_marker().exists(),
+                    "running_virtiofs": bundle.virtiofs_active_marker().exists(),
+                }));
+            } else {
+                println!(
+                    "Pile des dossiers partagés de « {vm} » : {} (au prochain démarrage : {effective})",
+                    cfg.linux_backend.as_str()
+                );
+                println!(
+                    "Propriétaire présenté par virtio-fs : {}:{}",
+                    cfg.guest_uid, cfg.guest_gid
+                );
+                println!(
+                    "Agent de l'invité avec virtio-fs : {}",
+                    if bundle.virtiofs_support_marker().exists() {
+                        "oui"
+                    } else {
+                        "non annoncé (mettez l'agent à jour : fvctl agent <vm> update)"
+                    }
+                );
+            }
+        }
         ShareCommand::Mount | ShareCommand::Unmount => {
             if !is_linux_vm(manager, vm) {
                 eprintln!(
@@ -5294,7 +5364,12 @@ fn run_share(
                             if f.read_only { " (lecture seule)" } else { "" },
                         );
                         if st.running {
-                            println!("Redirection SMB dans {engine} : {}", yn(st.forwarded));
+                            let stack = if st.virtiofs {
+                                "Périphérique virtio-fs"
+                            } else {
+                                "Redirection SMB"
+                            };
+                            println!("{stack} dans {engine} : {}", yn(st.forwarded));
                             if !st.forwarded {
                                 println!("  (redémarrez la VM pour activer le partage)");
                             }

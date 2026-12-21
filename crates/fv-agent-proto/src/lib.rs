@@ -10,6 +10,9 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// Longueur maximale d'une ligne (octets, hors saut de ligne) : 8 Mio.
 pub const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
 /// Nom du port virtio-série côté invité (`\\.\Global\<nom>`).
+/// Fonction `Hello.features` : l'agent Linux sait monter virtio-fs et son noyau le gère (19e).
+pub const FEATURE_VIRTIOFS: &str = "virtiofs";
+
 pub const PORT_NAME: &str = "io.github.ferrovisor.agent.0";
 
 /// Chaîne secrète (mot de passe) : sérialisée comme une chaîne ordinaire, mais jamais affichée
@@ -89,6 +92,22 @@ pub enum HostMessage {
         name: String,
         #[serde(default)]
         read_only: bool,
+    },
+    /// Linux (étape 19e) : monte le dossier partagé par virtio-fs (`mount -t virtiofs <tag>`) sous
+    /// `/media/ferrovisor-<name>`, sans réseau ni mot de passe. N'est envoyé qu'à un agent qui
+    /// annonce la fonction `virtiofs` dans son `Hello`. Même réponse que `MountFolder`.
+    MountVirtiofs {
+        tag: String,
+        name: String,
+        #[serde(default)]
+        read_only: bool,
+    },
+    /// Linux (étape 19e) : les transferts (glisser-déposer, presse-papiers de fichiers, fichiers de
+    /// l'invité vers le Mac) passent par virtio-fs : `transfer_tag` (lecture) et `outbox_tag`
+    /// (écriture) sont montés le temps d'un transfert. Réponse : `TransferResult`.
+    MountTransferVirtiofs {
+        transfer_tag: String,
+        outbox_tag: String,
     },
     /// Linux : démonte `name` et l'oublie (`name` vide : tout dossier monté par Ferrovisor).
     /// Réponse : `MountResult`.
@@ -547,6 +566,10 @@ pub enum GuestMessage {
         /// l'étape 16c : Windows).
         #[serde(default)]
         os: String,
+        /// Fonctions de l'agent (étape 19e) : `virtiofs` si l'agent sait monter virtio-fs **et**
+        /// que le noyau de l'invité le gère. Absent chez un agent plus ancien.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        features: Vec<String>,
     },
     Pong {
         id: u64,
@@ -1412,6 +1435,25 @@ mod tests {
             user: "louis".into(),
             agent_build: "cd".repeat(32),
             os: "windows".into(),
+            features: Vec::new(),
+        });
+        aller_retour(GuestMessage::Hello {
+            agent_version: "0.2.0".into(),
+            os_version: "Ubuntu".into(),
+            hostname: "vm".into(),
+            user: "u".into(),
+            agent_build: "ab".repeat(32),
+            os: "linux".into(),
+            features: vec![FEATURE_VIRTIOFS.into()],
+        });
+        aller_retour(HostMessage::MountVirtiofs {
+            tag: "fvshare".into(),
+            name: "Mac".into(),
+            read_only: true,
+        });
+        aller_retour(HostMessage::MountTransferVirtiofs {
+            transfer_tag: "fvtransfer".into(),
+            outbox_tag: "fvoutbox".into(),
         });
         aller_retour(HostMessage::Info);
         aller_retour(GuestMessage::Info(GuestInfo {

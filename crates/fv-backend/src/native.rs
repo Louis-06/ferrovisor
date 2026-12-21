@@ -320,6 +320,15 @@ pub fn build_vmm_args_with_media(
         "--agent-port".into(),
         crate::common::AGENT_PORT_NAME.into(),
     ]);
+    // Linux : dossiers partagés (utilisateur, transfert, boîte d'envoi) par virtio-fs, sans Samba.
+    if crate::sharing::linux_uses_virtiofs(bundle, config) {
+        for sh in crate::sharing::virtiofs_shares(bundle, config) {
+            args.extend([
+                "--share".into(),
+                sh.vmm_arg(config.sharing.guest_uid, config.sharing.guest_gid),
+            ]);
+        }
+    }
     if config.is_windows() {
         // TPM 2.0 : interface CRB relayée vers le swtpm de la VM (état dans `tpm/`).
         args.extend(["--tpm".into(), s(&bundle.tpm_socket())]);
@@ -617,6 +626,7 @@ impl NativeBackend {
         let _ = fs::remove_file(bundle.vnc_socket());
         let _ = fs::remove_file(bundle.qmp_socket());
         let _ = fs::remove_file(bundle.share_active_marker());
+        let _ = fs::remove_file(bundle.virtiofs_active_marker());
     }
 
     fn command(
@@ -789,6 +799,10 @@ impl Backend for NativeBackend {
         }
         // Dossier partagé / transfert : smb.conf, mot de passe et compte Samba.
         let share = crate::sharing::prepare_for_vm(bundle, &config);
+        let virtiofs = crate::sharing::linux_uses_virtiofs(bundle, &config);
+        if virtiofs {
+            crate::sharing::ensure_virtiofs_dirs(bundle)?;
+        }
         let (vmm, mut args) = self.command(bundle, share.as_ref())?;
         // Cartes `fv-netd` : sockets créés avant le lancement du VMM (qui s'y connecte).
         crate::netcards::attach_all(bundle, &config, &bundle.vmm_pid_file(), share.as_ref())
@@ -845,6 +859,13 @@ impl Backend for NativeBackend {
         if share.is_some() {
             // Les liens d'agent ne montent le partage que si la redirection SMB est active.
             let _ = fs::write(bundle.share_active_marker(), "");
+        }
+        if virtiofs {
+            // Ce avec quoi le moteur vient d'être lancé (chemins et modes figés jusqu'à l'arrêt).
+            crate::sharing::write_virtiofs_marker(
+                bundle,
+                &crate::sharing::virtiofs_shares(bundle, &config),
+            );
         }
         info!(pid, "VM native démarrée");
         Ok(RunningVm {
@@ -1032,12 +1053,18 @@ impl Backend for NativeBackend {
         // Simulation : n'écrit rien (pas de smb.conf ni de compte Samba).
         let config = bundle.load()?;
         let share = match crate::sharing::SambaTools::locate() {
-            Some(t) if config.is_windows() || config.is_linux() => Some(ShareLaunch {
-                smbd_command: crate::sharing::smbd_command(
-                    &t,
-                    &crate::sharing::ShareLayout::new(bundle),
-                ),
-            }),
+            Some(t)
+                if config.is_windows()
+                    || (config.is_linux()
+                        && !crate::sharing::linux_uses_virtiofs(bundle, &config)) =>
+            {
+                Some(ShareLaunch {
+                    smbd_command: crate::sharing::smbd_command(
+                        &t,
+                        &crate::sharing::ShareLayout::new(bundle),
+                    ),
+                })
+            }
             _ => None,
         };
         let (vmm, args) = self.command(bundle, share.as_ref())?;
@@ -1397,6 +1424,46 @@ mod tests {
         for absent in ["--tpm", "--rtc-localtime"] {
             assert!(!args.contains(&absent.to_string()), "{absent}");
         }
+    }
+
+    #[test]
+    fn linux_virtiofs_ajoute_les_peripheriques_et_pas_samba() {
+        let d = tempfile::tempdir().unwrap();
+        let b = VmBundle::at(d.path().join("VMs/l.fvm"));
+        let share = d.path().join("dossier");
+        fs::create_dir_all(&share).unwrap();
+        let code = Path::new("/c");
+        let vars = Path::new("/v");
+        let mut cfg = VmConfig::new_linux("l", fv_config::LinuxConfig::default());
+        cfg.sharing.folders = vec![fv_config::SharedFolder {
+            name: "Mac".into(),
+            path: share.clone(),
+            read_only: false,
+        }];
+        let shares = |a: &[String]| -> Vec<String> {
+            a.windows(2)
+                .filter(|w| w[0] == "--share")
+                .map(|w| w[1].clone())
+                .collect()
+        };
+        // Pile imposée à CIFS (ou VM existante sans agent à jour) : aucun périphérique.
+        cfg.sharing.linux_backend = fv_config::LinuxShareBackend::Cifs;
+        assert!(shares(&build_vmm_args(&cfg, &b, code, vars, None)).is_empty());
+        cfg.sharing.linux_backend = fv_config::LinuxShareBackend::Auto;
+        assert!(shares(&build_vmm_args(&cfg, &b, code, vars, None)).is_empty());
+        // virtio-fs : dossier, transfert, boîte d'envoi ; propriétaire configuré ; jamais de smbd.
+        cfg.sharing.linux_backend = fv_config::LinuxShareBackend::Virtiofs;
+        cfg.sharing.guest_uid = 1234;
+        let args = build_vmm_args(&cfg, &b, code, vars, None);
+        let v = shares(&args);
+        assert_eq!(v.len(), 3, "{v:?}");
+        assert_eq!(
+            v[0],
+            format!("fvshare={},uid=1234,gid=1000", share.display())
+        );
+        assert!(v[1].starts_with("fvtransfer=") && v[1].contains(",ro,"));
+        assert!(v[2].starts_with("fvoutbox=") && !v[2].contains(",ro"));
+        assert!(!args.iter().any(|a| a.contains("guestfwd")));
     }
 
     #[test]

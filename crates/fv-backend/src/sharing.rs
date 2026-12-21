@@ -614,6 +614,10 @@ pub fn prepare(
 /// Toute indisponibilité (Samba absent, dossier disparu…) est journalisée et la VM démarre
 /// sans partage ; un dossier partagé invalide ne prive pas du transfert.
 pub fn prepare_for_vm(bundle: &VmBundle, config: &VmConfig) -> Option<ShareLaunch> {
+    // VM Linux en virtio-fs : pas de Samba du tout (aucun `smbd`, aucun mot de passe).
+    if linux_uses_virtiofs(bundle, config) {
+        return None;
+    }
     let Some(tools) = SambaTools::locate() else {
         tracing::warn!("{}", SAMBA_MISSING);
         return None;
@@ -635,6 +639,153 @@ pub fn prepare_for_vm(bundle: &VmBundle, config: &VmConfig) -> Option<ShareLaunc
             tracing::warn!("partage de transfert indisponible : {e}");
             None
         }
+    }
+}
+
+// ---- virtio-fs (VM Linux natives, étape 19e) ------------------------------------------------
+
+/// Étiquette virtio-fs du dossier partagé de l'utilisateur.
+pub const FS_TAG_FOLDER: &str = "fvshare";
+/// Étiquette virtio-fs du partage de transfert (glisser-déposer : Mac vers invité, lecture seule).
+pub const FS_TAG_TRANSFER: &str = "fvtransfer";
+/// Étiquette virtio-fs de la boîte d'envoi (fichiers de l'invité vers le Mac).
+pub const FS_TAG_OUTBOX: &str = "fvoutbox";
+
+/// Un périphérique virtio-fs à brancher à une VM Linux.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FsShare {
+    pub tag: String,
+    pub path: PathBuf,
+    pub read_only: bool,
+}
+
+impl FsShare {
+    /// Argument `--share` de `fv-vmm`.
+    pub fn vmm_arg(&self, uid: u32, gid: u32) -> String {
+        format!(
+            "{}={}{},uid={uid},gid={gid}",
+            self.tag,
+            self.path.display(),
+            if self.read_only { ",ro" } else { "" }
+        )
+    }
+}
+
+/// Cette VM Linux utilise-t-elle virtio-fs (et non Samba) pour ses dossiers partagés ?
+///
+/// `virtiofs` et `cifs` sont impératifs ; `auto` (défaut) choisit virtio-fs seulement si le dernier
+/// `Hello` de l'agent annonçait la fonction (agent à jour, noyau capable) : une VM existante dont
+/// l'agent est ancien continue donc en CIFS sans rien changer.
+pub fn linux_uses_virtiofs(bundle: &VmBundle, config: &VmConfig) -> bool {
+    use fv_config::LinuxShareBackend as B;
+    if !config.is_linux() {
+        return false;
+    }
+    match config.sharing.linux_backend {
+        B::Virtiofs => true,
+        B::Cifs => false,
+        B::Auto => bundle.virtiofs_support_marker().exists(),
+    }
+}
+
+/// Mémorise (ou oublie) que l'agent Linux de la VM gère virtio-fs. Appelé à chaque `Hello`.
+pub fn record_virtiofs_support(bundle: &VmBundle, supported: bool) {
+    let p = bundle.virtiofs_support_marker();
+    if supported {
+        if !p.exists() {
+            let _ = fs::write(&p, "");
+        }
+    } else {
+        let _ = fs::remove_file(&p);
+    }
+}
+
+/// Dossiers à brancher en virtio-fs au démarrage d'une VM Linux : le dossier de l'utilisateur (s'il
+/// existe et est valide) puis les deux dossiers de transfert. Fonction pure : voir
+/// [`ensure_virtiofs_dirs`] pour créer ces derniers.
+pub fn virtiofs_shares(bundle: &VmBundle, config: &VmConfig) -> Vec<FsShare> {
+    let layout = ShareLayout::new(bundle);
+    let mut v = Vec::new();
+    if let Some(f) = config.sharing.folder() {
+        match validate_folder(&f.path) {
+            Ok(()) => v.push(FsShare {
+                tag: FS_TAG_FOLDER.into(),
+                path: f.path.clone(),
+                read_only: f.read_only,
+            }),
+            Err(e) => tracing::warn!("dossier partagé indisponible : {e}"),
+        }
+    }
+    v.push(FsShare {
+        tag: FS_TAG_TRANSFER.into(),
+        path: layout.transfer_dir(),
+        read_only: true,
+    });
+    v.push(FsShare {
+        tag: FS_TAG_OUTBOX.into(),
+        path: layout.outbox_dir(),
+        read_only: false,
+    });
+    v
+}
+
+/// Crée (droits 0700) les dossiers de transfert et de boîte d'envoi avant le démarrage du moteur.
+pub fn ensure_virtiofs_dirs(bundle: &VmBundle) -> Result<(), BackendError> {
+    let layout = ShareLayout::new(bundle);
+    mkdir_private(layout.root(), 0o700)?;
+    mkdir_private(&layout.transfer_dir(), 0o700)?;
+    mkdir_private(&layout.outbox_dir(), 0o700)
+}
+
+/// Écrit le marqueur « virtio-fs actif » : ce avec quoi le moteur a réellement été lancé.
+pub fn write_virtiofs_marker(bundle: &VmBundle, shares: &[FsShare]) {
+    let text: String = shares
+        .iter()
+        .map(|s| {
+            format!(
+                "{}\t{}\t{}\n",
+                s.tag,
+                if s.read_only { "ro" } else { "rw" },
+                s.path.display()
+            )
+        })
+        .collect();
+    let path = bundle.virtiofs_active_marker();
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let _ = fs::write(path, text);
+}
+
+/// Dossiers virtio-fs avec lesquels la VM en marche a été lancée (`None` : pas en mode virtio-fs).
+pub fn virtiofs_active(bundle: &VmBundle) -> Option<Vec<FsShare>> {
+    let text = fs::read_to_string(bundle.virtiofs_active_marker()).ok()?;
+    Some(
+        text.lines()
+            .filter_map(|l| {
+                let mut f = l.splitn(3, '\t');
+                let (tag, mode, path) = (f.next()?, f.next()?, f.next()?);
+                Some(FsShare {
+                    tag: tag.to_string(),
+                    path: PathBuf::from(path),
+                    read_only: mode == "ro",
+                })
+            })
+            .collect(),
+    )
+}
+
+/// Le dossier partagé configuré est-il celui avec lequel la VM en marche a été lancée ? (virtio-fs :
+/// le chemin et le mode sont figés au démarrage.)
+pub fn virtiofs_folder_current(bundle: &VmBundle, config: &VmConfig) -> bool {
+    let Some(active) = virtiofs_active(bundle) else {
+        return false;
+    };
+    let started = active.iter().find(|s| s.tag == FS_TAG_FOLDER);
+    match (config.sharing.folder(), started) {
+        (None, None) => true,
+        (Some(f), Some(s)) => f.path == s.path && f.read_only == s.read_only,
+        _ => false,
     }
 }
 
@@ -737,6 +888,8 @@ pub struct ShareStatus {
     pub drive_letter: char,
     /// Moteur en marche avec la redirection SMB (marqueur présent).
     pub forwarded: bool,
+    /// Le moteur tourne avec des périphériques virtio-fs (VM Linux, étape 19e) et non avec Samba.
+    pub virtiofs: bool,
 }
 
 pub fn status(bundle: &VmBundle, config: &VmConfig) -> ShareStatus {
@@ -744,7 +897,12 @@ pub fn status(bundle: &VmBundle, config: &VmConfig) -> ShareStatus {
         samba_installed: SambaTools::locate().is_some(),
         folder: config.sharing.folder().cloned(),
         drive_letter: config.sharing.drive_letter,
-        forwarded: bundle.share_active_marker().exists(),
+        forwarded: if bundle.virtiofs_active_marker().exists() {
+            virtiofs_folder_current(bundle, config)
+        } else {
+            bundle.share_active_marker().exists()
+        },
+        virtiofs: bundle.virtiofs_active_marker().exists(),
     }
 }
 
@@ -1095,5 +1253,96 @@ mod tests {
         assert!(validate_folder(Path::new("/")).is_err());
         assert!(validate_folder(Path::new("/n/existe/pas")).is_err());
         assert!(validate_folder(&std::env::temp_dir()).is_ok());
+    }
+
+    // ---- virtio-fs (étape 19e) -------------------------------------------------------------
+
+    fn linux_config(backend: fv_config::LinuxShareBackend) -> VmConfig {
+        let mut c = VmConfig::new_linux("t", fv_config::LinuxConfig::default());
+        c.sharing.linux_backend = backend;
+        c
+    }
+
+    #[test]
+    fn pile_linux_auto_depend_de_l_agent_et_les_vm_windows_restent_samba() {
+        use fv_config::LinuxShareBackend as B;
+        let d = tempfile::tempdir().unwrap();
+        let b = VmBundle::at(d.path().join("l.fvm"));
+        fs::create_dir_all(b.root()).unwrap();
+        // Auto sans agent à jour : CIFS (VM existante inchangée).
+        assert!(!linux_uses_virtiofs(&b, &linux_config(B::Auto)));
+        record_virtiofs_support(&b, true);
+        assert!(linux_uses_virtiofs(&b, &linux_config(B::Auto)));
+        // Réglages impératifs : indépendants de l'agent.
+        assert!(linux_uses_virtiofs(&b, &linux_config(B::Virtiofs)));
+        assert!(!linux_uses_virtiofs(&b, &linux_config(B::Cifs)));
+        // L'agent n'annonce plus la fonction (noyau changé) : retour au repli.
+        record_virtiofs_support(&b, false);
+        assert!(!linux_uses_virtiofs(&b, &linux_config(B::Auto)));
+        // Windows : jamais.
+        let mut w = VmConfig::new("w");
+        w.sharing.linux_backend = B::Virtiofs;
+        assert!(!linux_uses_virtiofs(&b, &w));
+    }
+
+    #[test]
+    fn arguments_virtiofs_et_marqueur_de_lancement() {
+        let d = tempfile::tempdir().unwrap();
+        let b = VmBundle::at(d.path().join("l.fvm"));
+        fs::create_dir_all(b.root()).unwrap();
+        let share = d.path().join("Mes, dossiers");
+        fs::create_dir_all(&share).unwrap();
+        let mut c = linux_config(fv_config::LinuxShareBackend::Virtiofs);
+        c.sharing.folders = vec![SharedFolder {
+            name: "Mac".into(),
+            path: share.clone(),
+            read_only: true,
+        }];
+        let v = virtiofs_shares(&b, &c);
+        let tags: Vec<_> = v.iter().map(|s| (s.tag.as_str(), s.read_only)).collect();
+        assert_eq!(
+            tags,
+            [
+                (FS_TAG_FOLDER, true),
+                (FS_TAG_TRANSFER, true),
+                (FS_TAG_OUTBOX, false)
+            ]
+        );
+        assert!(v[0].vmm_arg(1000, 1001).ends_with(",ro,uid=1000,gid=1001"));
+        assert!(v[0].vmm_arg(1000, 1001).starts_with("fvshare="));
+        // Le dossier de transfert n'est jamais le dossier de l'utilisateur.
+        assert_ne!(v[1].path, v[0].path);
+        assert!(v[1].path.starts_with(b.shares_dir()) && v[2].path.starts_with(b.shares_dir()));
+        // Marqueur : relu à l'identique (même chemin avec virgule), jamais présent avant.
+        assert!(virtiofs_active(&b).is_none() && !status(&b, &c).forwarded);
+        write_virtiofs_marker(&b, &v);
+        assert_eq!(virtiofs_active(&b), Some(v.clone()));
+        let st = status(&b, &c);
+        assert!(st.virtiofs && st.forwarded);
+        // Dossier changé depuis le lancement : redémarrage nécessaire.
+        c.sharing.folders[0].read_only = false;
+        assert!(!virtiofs_folder_current(&b, &c));
+        assert!(!status(&b, &c).forwarded);
+        c.sharing.folders.clear();
+        assert!(!virtiofs_folder_current(&b, &c));
+        // Sans dossier au lancement ni maintenant : cohérent.
+        write_virtiofs_marker(&b, &virtiofs_shares(&b, &c));
+        assert!(virtiofs_folder_current(&b, &c));
+    }
+
+    #[test]
+    fn virtiofs_ne_lance_pas_samba() {
+        let d = tempfile::tempdir().unwrap();
+        let b = VmBundle::at(d.path().join("l.fvm"));
+        fs::create_dir_all(b.root()).unwrap();
+        let c = linux_config(fv_config::LinuxShareBackend::Virtiofs);
+        assert!(prepare_for_vm(&b, &c).is_none());
+        assert!(!b.shares_dir().join("smb.conf").exists());
+        ensure_virtiofs_dirs(&b).unwrap();
+        let l = ShareLayout::new(&b);
+        for p in [l.transfer_dir(), l.outbox_dir()] {
+            let mode = fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "{p:?}");
+        }
     }
 }

@@ -83,6 +83,8 @@ pub struct VmSpec {
     pub rtc_localtime: bool,
     /// Générateur aléatoire virtio-rng (Linux : `/dev/hwrng`, entropie dès le démarrage).
     pub rng: bool,
+    /// Dossiers partagés virtio-fs (Linux) : un périphérique par entrée.
+    pub shares: Vec<crate::dev::virtio_fs::ShareSpec>,
 }
 
 /// Carte graphique de la machine.
@@ -302,6 +304,17 @@ fn snap_info(spec: &VmSpec) -> SnapInfo {
         format!("{desc};rng=1")
     } else {
         desc
+    };
+    // Dossiers partagés virtio-fs : étiquettes et modes (VM historiques inchangées).
+    let desc = if spec.shares.is_empty() {
+        desc
+    } else {
+        let v: Vec<String> = spec
+            .shares
+            .iter()
+            .map(|s| format!("{}{}", s.tag, if s.readonly { ":ro" } else { ":rw" }))
+            .collect();
+        format!("{desc};shares=[{}]", v.join(","))
     };
     // Cartes `fv-netd` : ajoutées à la description seulement s'il y en a (VM historiques inchangées).
     let desc = if spec.socket_nets.is_empty() {
@@ -852,6 +865,20 @@ impl Vm {
                     irq,
                     Arc::new(GicMsi),
                 )));
+            }
+            for share in &spec.shares {
+                let mut h = host.lock().unwrap();
+                let irq = Arc::new(IntxLine {
+                    lines: intx.clone(),
+                    slot: h.next_slot(),
+                });
+                let dev = crate::dev::virtio_fs::new_virtio_fs(
+                    mem.clone(),
+                    irq,
+                    Arc::new(GicMsi),
+                    share,
+                )?;
+                h.add_device(Box::new(dev));
             }
             if spec.net {
                 let mut h = host.lock().unwrap();
