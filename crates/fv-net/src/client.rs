@@ -50,7 +50,7 @@ fn is_exe(p: &Path) -> bool {
 }
 
 /// Binaire `fv-netd` : `FV_NETD`, à côté de l'exécutable courant (app, fvctl) ou un cran au-dessus
-/// (binaires de test), sinon `~/.ferrovisor/bin`.
+/// (binaires de test), puis `~/.ferrovisor/bin` (`FV_DEV_DIR`).
 pub fn daemon_binary() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("FV_NETD").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(p));
@@ -64,8 +64,8 @@ pub fn daemon_binary() -> Option<PathBuf> {
             }
         }
     }
-    if let Some(h) = std::env::var_os("HOME") {
-        c.push(PathBuf::from(h).join(".ferrovisor/bin").join(DAEMON_BINARY));
+    if let Some(d) = crate::dev_dir() {
+        c.push(d.join("bin").join(DAEMON_BINARY));
     }
     c.into_iter().find(|p| is_exe(p))
 }

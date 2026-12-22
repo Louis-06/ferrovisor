@@ -12,6 +12,7 @@ fv-macos.workspace = true
 # Lecture des en-têtes ELF, PE et Mach-O (remplace `od`, `objdump`, `file`, `otool`, `nm`).
 object = { version = "0.39", default-features = false, features = ["read_core", "std", "elf", "pe", "macho"] }
 sha2.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
 
 [dev-dependencies]

@@ -57,6 +57,11 @@ impl Tools {
     }
 }
 
+/// Dossier de développement (`FV_DEV_DIR`, sinon `~/.ferrovisor`) d'après l'environnement donné.
+pub(crate) fn dev_dir_in(env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    fv_net::dev_dir_from(env("FV_DEV_DIR"), env("HOME"))
+}
+
 /// `fv-tpmd` : à côté de l'exécutable (app, fvctl), un cran au-dessus (binaires de test), puis
 /// `~/.ferrovisor/bin/fv-tpmd`.
 fn tpmd_candidates(
@@ -70,8 +75,8 @@ fn tpmd_candidates(
             cands.push(up.join(TPMD_NAME));
         }
     }
-    if let Some(home) = env("HOME").filter(|h| !h.is_empty()) {
-        cands.push(PathBuf::from(home).join(".ferrovisor/bin").join(TPMD_NAME));
+    if let Some(d) = dev_dir_in(env) {
+        cands.push(d.join("bin").join(TPMD_NAME));
     }
     cands.into_iter().find(|p| is_executable(p))
 }
@@ -83,8 +88,8 @@ fn swtpm_candidates(
     path_dirs: &[PathBuf],
 ) -> Option<PathBuf> {
     let mut cands: Vec<PathBuf> = Vec::new();
-    if let Some(home) = env("HOME").filter(|h| !h.is_empty()) {
-        cands.push(PathBuf::from(home).join(".ferrovisor/bin/swtpm"));
+    if let Some(d) = dev_dir_in(env) {
+        cands.push(d.join("bin/swtpm"));
     }
     if let Some(res) = env("FV_RESOURCES_DIR")
         .filter(|v| !v.is_empty())
@@ -154,6 +159,16 @@ pub struct HostProbe {
     /// Samba (repli facultatif, `windows_backend = samba`).
     pub samba: Option<PathBuf>,
     pub prefix_3d: Option<PathBuf>,
+    /// Démon réseau `fv-netd`.
+    pub netd: Option<PathBuf>,
+    /// Relais du canal de l'agent invité.
+    pub relay: Option<PathBuf>,
+    /// Agent invité Windows (`fv-agent.exe`).
+    pub agent_windows: Option<PathBuf>,
+    /// Agent invité Linux (`fv-agent-linux`).
+    pub agent_linux: Option<PathBuf>,
+    /// Paquet du pilote graphique 3D de Windows.
+    pub gpu_driver: Option<PathBuf>,
 }
 
 impl HostProbe {
@@ -166,6 +181,11 @@ impl HostProbe {
             smbd: crate::sharing::smbd_rust_binary(),
             samba: crate::sharing::SambaTools::locate().map(|t| t.smbd),
             prefix_3d: crate::host3d::prefix_3d(),
+            netd: fv_net::client::daemon_binary(),
+            relay: crate::common::relay_binary(),
+            agent_windows: crate::tools_media::find_agent_exe(),
+            agent_linux: crate::tools_media::find_linux_agent(),
+            gpu_driver: crate::tools_media::find_gpu_driver_dir(),
         }
     }
 }
@@ -193,12 +213,14 @@ fn doctor_for(h: &HostProbe, ctx: &DoctorContext) -> Vec<DoctorCheck> {
         check(
             "fv-vmm",
             &h.vmm,
-            "moteur natif introuvable : scripts/build-vmm.sh (installé dans ~/.ferrovisor/bin) ou FV_VMM",
+            "moteur natif introuvable : il est livré dans l'app (Contents/MacOS) ; en développement, \
+             scripts/build-vmm.sh (installé dans ~/.ferrovisor/bin) ou FV_VMM",
         ),
         check(
             "firmware Ferrovisor",
             &h.firmware,
-            "non construit : scripts/build-firmware.sh (installé dans ~/.ferrovisor/firmware)",
+            "introuvable : il est livré dans l'app (Contents/Resources/firmware) ; en développement, \
+             scripts/build-firmware.sh (installé dans ~/.ferrovisor/firmware)",
         ),
         check(
             "fv-tpmd",
@@ -208,8 +230,32 @@ fn doctor_for(h: &HostProbe, ctx: &DoctorContext) -> Vec<DoctorCheck> {
         check(
             "fv-smbd",
             &h.smbd,
-            "serveur SMB introuvable : cargo build --release -p fv-smbd (ou cargo xtask app) ; \
-             FV_SMBD pour un autre emplacement",
+            "serveur SMB introuvable : il est livré dans l'app (Contents/MacOS) ; en développement, \
+             cargo build --release -p fv-smbd (ou cargo xtask app) ; FV_SMBD pour un autre emplacement",
+        ),
+        check(
+            "fv-netd",
+            &h.netd,
+            "démon réseau introuvable : il est livré dans l'app (Contents/MacOS) ; en développement, \
+             cargo build --release -p fv-net (ou cargo xtask app) ; FV_NETD pour un autre emplacement",
+        ),
+        check(
+            "relais d'agent",
+            &h.relay,
+            "fv-agent-relay introuvable : il est livré dans l'app (Contents/MacOS) ; en développement, \
+             cargo build --release -p fv-agent-relay ; FV_AGENT_RELAY pour un autre emplacement",
+        ),
+        check(
+            "agent invité Windows",
+            &h.agent_windows,
+            "fv-agent.exe introuvable : il est livré dans l'app (Contents/Resources) ; en développement, \
+             cargo xtask guest-win ; FV_AGENT_EXE pour un autre emplacement",
+        ),
+        check(
+            "agent invité Linux",
+            &h.agent_linux,
+            "fv-agent-linux introuvable : il est livré dans l'app (Contents/Resources) ; en développement, \
+             cargo xtask guest-linux ; FV_AGENT_LINUX pour un autre emplacement",
         ),
     ];
     // Samba n'est plus exigé : seulement signalé quand il est là (repli `windows_backend = samba`).
@@ -234,16 +280,30 @@ fn doctor_for(h: &HostProbe, ctx: &DoctorContext) -> Vec<DoctorCheck> {
             });
         }
     }
-    if ctx.uses_3d {
-        v.push(check(
-            "pile 3D",
-            &h.prefix_3d,
-            &format!(
-                "absente : {} (une VM utilise la 3D)",
-                crate::host3d::HINT_3D_STACK
-            ),
-        ));
-    }
+    // Pile 3D et pilote graphique 3D de Windows : exigés seulement si une VM utilise la 3D ;
+    // sinon simple information quand ils manquent (le bandeau « outils manquants » reste muet).
+    let optional = |name: &str, path: &Option<PathBuf>, hint: String| {
+        let mut c = check(name, path, &hint);
+        if !ctx.uses_3d {
+            c.ok = true;
+        }
+        c
+    };
+    v.push(optional(
+        "pile 3D",
+        &h.prefix_3d,
+        format!(
+            "absente : {} (exigée par les VM en 3D)",
+            crate::host3d::HINT_3D_STACK
+        ),
+    ));
+    v.push(optional(
+        "pilote 3D de Windows",
+        &h.gpu_driver,
+        "paquet viogpu3d-arm64 introuvable : il est livré dans l'app (Contents/Resources) ; \
+         en développement, scripts/build-viogpu3d.sh ; FV_GPU_DRIVER_DIR (exigé par les VM Windows en 3D)"
+            .to_string(),
+    ));
     if ctx.legacy_vms > 0 {
         v.push(DoctorCheck {
             name: format!("VM à migrer : {}", ctx.legacy_vms),
@@ -446,9 +506,25 @@ mod tests {
         let names: Vec<&str> = checks.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(
             names,
-            ["fv-vmm", "firmware Ferrovisor", "fv-tpmd", "fv-smbd"]
+            [
+                "fv-vmm",
+                "firmware Ferrovisor",
+                "fv-tpmd",
+                "fv-smbd",
+                "fv-netd",
+                "relais d'agent",
+                "agent invité Windows",
+                "agent invité Linux",
+                "pile 3D",
+                "pilote 3D de Windows",
+            ]
         );
-        assert!(checks.iter().all(|c| !c.ok && c.hint.is_some()));
+        // Tout manque : les composants de base sont exigés, la 3D reste facultative sans VM 3D.
+        for c in &checks {
+            let facultatif = c.name == "pile 3D" || c.name == "pilote 3D de Windows";
+            assert_eq!(c.ok, facultatif, "{}", c.name);
+            assert!(c.hint.is_some(), "{}", c.name);
+        }
         let texte = format!("{checks:?}").to_lowercase();
         assert!(!texte.contains("qemu"), "{texte}");
         // Tout présent : tout est en ordre.
@@ -458,8 +534,11 @@ mod tests {
             firmware: p("/x/fw"),
             tpm: p("/x/fv-tpmd"),
             smbd: p("/x/fv-smbd"),
-            samba: None,
-            prefix_3d: None,
+            netd: p("/x/fv-netd"),
+            relay: p("/x/fv-agent-relay"),
+            agent_windows: p("/x/fv-agent.exe"),
+            agent_linux: p("/x/fv-agent-linux"),
+            ..HostProbe::default()
         };
         assert!(doctor_for(&h, &DoctorContext::default())
             .iter()
@@ -470,7 +549,10 @@ mod tests {
     fn doctor_pile_3d_seulement_si_une_vm_l_utilise() {
         let h = HostProbe::default();
         let sans = doctor_for(&h, &DoctorContext::default());
-        assert!(sans.iter().all(|c| c.name != "pile 3D"));
+        assert!(
+            sans.iter().find(|c| c.name == "pile 3D").unwrap().ok,
+            "facultative sans VM 3D"
+        );
         let avec = doctor_for(
             &h,
             &DoctorContext {
@@ -505,9 +587,12 @@ mod tests {
             vmm: p.clone(),
             firmware: p.clone(),
             tpm: p.clone(),
-            smbd: p,
-            samba: None,
-            prefix_3d: None,
+            smbd: p.clone(),
+            netd: p.clone(),
+            relay: p.clone(),
+            agent_windows: p.clone(),
+            agent_linux: p,
+            ..HostProbe::default()
         };
         let checks = doctor_for(&h, &ctx);
         let c = checks.last().unwrap();

@@ -7,7 +7,9 @@
 //! passent par la crate `object`.
 
 mod app;
+mod appcheck;
 mod checks;
+mod dmg;
 mod guest;
 mod nethelper;
 mod tpm;
@@ -19,7 +21,11 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage : cargo xtask <commande>
 
-  app [--compare-manifest]  construit l'app (FV_APP_OUT : autre dossier de sortie, FV_APP_3D : pile 3D)
+  app                       construit l'app (FV_APP_OUT : autre dossier de sortie, FV_APP_3D : pile 3D,
+                            FV_APP_FIRMWARE : firmware de production)
+  dmg                       construit l'app complète dans dist/ puis Ferrovisor-<version>-arm64.dmg
+                            (hdiutil), affiche sa taille et son SHA-256 ; `dmg --no-build` : à partir de
+                            l'app déjà présente dans dist/
   vmm [--install]           construit et signe fv-vmm (CARGO_PROFILE=debug|release) ; --install le copie
                             dans ~/.ferrovisor/bin
   tpm [--install] [--with-swtpm]
@@ -29,7 +35,8 @@ const USAGE: &str = "usage : cargo xtask <commande>
   guest-win                 agent invité Windows ARM64 (FV_LLVM_MINGW : racine de llvm-mingw)
   guest-linux               agent invité Linux (statique AArch64/musl)
   net-helper                assistant réseau privilégié et son installateur (signature ad hoc)
-  verify [APP]              contrôle les artefacts déjà construits (ELF, PE, Mach-O, signatures)
+  verify [APP]              contrôle les artefacts déjà construits (ELF, PE, Mach-O, signatures) et
+                            l'app empaquetée (APP, sinon dist/dmg/Ferrovisor.app si elle existe)
   manifest DOSSIER          liste fichiers, droits et SHA-256 d'une app (comparaison de constructions)";
 
 fn main() -> ExitCode {
@@ -42,6 +49,7 @@ fn main() -> ExitCode {
         Some("guest-win") => guest::windows(),
         Some("guest-linux") => guest::linux(),
         Some("net-helper") => nethelper::run(),
+        Some("dmg") => dmg::run(&rest),
         Some("verify") => verify::run(&rest),
         Some("manifest") => app::manifest_cmd(&rest),
         Some("help" | "--help" | "-h") | None => {

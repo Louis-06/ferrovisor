@@ -3,7 +3,8 @@
 > [!WARNING]
 > **Version alpha : projet non finalisé.** Des fonctions manquent, d'autres peuvent casser, et le format des VM
 > peut changer sans conversion. N'y mettez rien d'important sans sauvegarde, et ne l'utilisez pas pour contenir
-> du code hostile. Aucune application prête à l'emploi n'est publiée : il faut la compiler.
+> du code hostile. Aucune application prête à l'emploi n'est publiée : il faut la compiler (ou en faire une image disque
+> avec `cargo xtask dmg`, voir « Installer »).
 >
 > *Alpha software, not finished. Expect bugs and breaking changes. The documentation is in French.*
 
@@ -33,6 +34,15 @@ La suite est dans la [feuille de route](docs/ROADMAP.md).
 Tout est développé et essayé sur **une seule machine** : un Mac M5 sous macOS 27. Les autres puces et versions
 n'ont pas été essayées.
 
+## Installer (image disque)
+
+`cargo xtask dmg` produit `dist/Ferrovisor-<version>-arm64.dmg` (app autonome : moteur, TPM, firmware, pile 3D, agents ;
+signature ad hoc, pas de notarisation). Glissez `Ferrovisor.app` dans Applications ; au premier lancement, clic droit >
+Ouvrir (ou Réglages Système > Confidentialité et sécurité > « Ouvrir quand même »). L'app vérifie son environnement
+(`fvctl doctor`), ne télécharge jamais sans accord, et n'installe l'assistant réseau privilégié que sur demande.
+`fvctl` est dans l'app (`Contents/MacOS/fvctl`) : lien `sudo ln -sf /Applications/Ferrovisor.app/Contents/MacOS/fvctl
+/usr/local/bin/fvctl`. Détails, ordre de découverte des composants et limites : `docs/phase-22a.md`.
+
 ## Compiler
 
 Il faut un Mac Apple Silicon, les Command Line Tools de Xcode et [Homebrew](https://brew.sh).
@@ -56,7 +66,7 @@ open build/Ferrovisor.app
 ```
 
 La construction est en Rust (`xtask/`, alias `cargo xtask`) : `app`, `vmm [--install]`, `tpm [--install] [--with-swtpm]`, `guest-win`, `guest-linux`,
-`net-helper`, `verify [APP]` (contrôles ELF, PE et Mach-O) et `manifest DOSSIER`. Les anciens `scripts/build-*.sh`
+`net-helper`, `dmg` (image disque), `verify [APP]` (contrôles ELF, PE, Mach-O et app empaquetée) et `manifest DOSSIER`. Les anciens `scripts/build-*.sh`
 restent et appellent simplement `cargo xtask …`. Détails : `docs/phase-19d.md`. Le TPM n'est plus pris dans Homebrew :
 `cargo xtask tpm --install` compile `libtpms` et OpenSSL (sources épinglées et vérifiées) dans `~/.ferrovisor/build-tpm`, les lie
 en statique dans `fv-tpmd` (démon Rust, qui ne dépend que des bibliothèques du système) et l'installe dans

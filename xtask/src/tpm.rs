@@ -605,6 +605,36 @@ fn build_swtpm(d: &Dirs, libtpms_a: &Path) -> Res<PathBuf> {
 
 /// Compile `fv-tpmd` (release) en le liant aux archives construites ci-dessus. `FV_TPM_REQUIRE=1` :
 /// sans elles, la compilation échoue au lieu de produire un démon vide.
+/// Recompile `fv-tpmd` à partir des bibliothèques statiques déjà construites, sans rien écrire hors
+/// de `target/` (le dossier de travail est seulement lu). Sans ces bibliothèques : construction
+/// complète (`cargo xtask tpm`). Utilisé par `cargo xtask app`.
+pub fn build_tpmd_readonly() -> Res<()> {
+    let work = std::env::var_os("FV_TPM_WORK")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".ferrovisor/build-tpm"))
+        });
+    let ready = work.as_ref().is_some_and(|w| {
+        w.join("out/libtpms.a").is_file() && w.join("openssl-root/lib/libcrypto.a").is_file()
+    });
+    let Some(work) = work.filter(|_| ready) else {
+        return run(&[]);
+    };
+    let mut c = cargo();
+    c.args(["build", "--release", "-p", "fv-tpmd"])
+        .env("FV_TPM_WORK", &work)
+        .env("FV_TPM_REQUIRE", "1");
+    crate::util::run(&mut c)?;
+    let exe = root().join("target/release/fv-tpmd");
+    verify_tpmd(&exe)?;
+    println!(
+        "OK : {} (libtpms et OpenSSL déjà construits)",
+        exe.display()
+    );
+    Ok(())
+}
+
 fn build_tpmd(d: &Dirs) -> Res<PathBuf> {
     println!("==> fv-tpmd (Rust, libtpms et OpenSSL statiques)");
     crate::util::run(

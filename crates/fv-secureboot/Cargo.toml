@@ -9,6 +9,7 @@ rust-version.workspace = true
 [dependencies]
 fv-catalog.workspace = true
 fv-config.workspace = true
+fv-net.workspace = true
 rand_core = { version = "0.6", features = ["getrandom"] }
 rsa = { version = "0.9", features = ["sha2"] }
 serde.workspace = true

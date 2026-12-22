@@ -6,7 +6,7 @@ use std::path::Path;
 use crate::checks;
 use crate::util::*;
 
-fn step(label: &str, r: Res<String>, failures: &mut Vec<String>) {
+pub fn step(label: &str, r: Res<String>, failures: &mut Vec<String>) {
     match r {
         Ok(m) => println!("OK     {label} : {m}"),
         Err(e) => {
@@ -72,8 +72,12 @@ pub fn run(args: &[&str]) -> Res<()> {
         },
         &mut failures,
     );
-    if let Some(app) = args.first() {
-        let app = Path::new(app);
+    let default_app = r.join("dist/dmg/Ferrovisor.app");
+    let app_arg: Option<&Path> = match args.first() {
+        Some(a) => Some(Path::new(a)),
+        None => default_app.is_dir().then_some(default_app.as_path()),
+    };
+    if let Some(app) = app_arg {
         step(
             "signature de l'app (codesign --verify --deep --strict)",
             if quiet_ok(
@@ -87,6 +91,7 @@ pub fn run(args: &[&str]) -> Res<()> {
             },
             &mut failures,
         );
+        crate::appcheck::audit(app, &mut failures);
     }
     if failures.is_empty() {
         println!("Tous les contrôles sont passés.");

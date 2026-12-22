@@ -7295,7 +7295,34 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Lancé par un lien (`/usr/local/bin/fvctl` -> `Ferrovisor.app/Contents/MacOS/fvctl`), macOS
+/// indique le chemin du lien comme exécutable courant : les composants de l'app (`fv-vmm`, firmware,
+/// agents…) ne seraient pas trouvés. On se relance donc une fois avec le vrai chemin.
+fn reexec_through_real_path() {
+    use std::os::unix::process::CommandExt;
+    if std::env::var_os("FV_FVCTL_REEXEC").is_some() {
+        // Déjà relancé : on ne passe pas la variable aux programmes lancés ensuite.
+        std::env::remove_var("FV_FVCTL_REEXEC");
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Ok(real) = exe.canonicalize() else {
+        return;
+    };
+    if real == exe {
+        return;
+    }
+    let err = std::process::Command::new(&real)
+        .args(std::env::args_os().skip(1))
+        .env("FV_FVCTL_REEXEC", "1")
+        .exec();
+    eprintln!("fvctl : relance impossible ({err}), composants de l'app peut-être introuvables");
+}
+
 fn main() -> ExitCode {
+    reexec_through_real_path();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

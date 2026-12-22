@@ -7,10 +7,58 @@ use std::path::{Path, PathBuf};
 use crate::util::*;
 use crate::{checks, guest};
 
+/// Entitlement hyperviseur de `fv-vmm` (le seul binaire qui en a besoin).
+const VMM_ENTITLEMENTS: &str = "crates/fv-vmm/hypervisor.entitlements";
+
+/// Version de Ferrovisor : `[workspace.package] version` du `Cargo.toml` racine.
+pub fn workspace_version() -> Res<String> {
+    let text =
+        fs::read_to_string(root().join("Cargo.toml")).map_err(ctx("lecture de Cargo.toml"))?;
+    parse_workspace_version(&text)
+}
+
+fn parse_workspace_version(text: &str) -> Res<String> {
+    let mut in_pkg = false;
+    for l in text.lines() {
+        let l = l.trim();
+        if l.starts_with('[') {
+            in_pkg = l == "[workspace.package]";
+        } else if in_pkg {
+            if let Some(v) = l.strip_prefix("version") {
+                let v = v.trim_start().strip_prefix('=').unwrap_or("").trim();
+                return Ok(v.trim_matches('"').to_string());
+            }
+        }
+    }
+    Err("version introuvable dans [workspace.package] de Cargo.toml".into())
+}
+
+/// Emplacement de l'app construite : `FV_APP_OUT` (absolu, ou relatif au dépôt), sinon
+/// `build/Ferrovisor.app`.
+pub fn app_output() -> PathBuf {
+    match std::env::var_os("FV_APP_OUT") {
+        Some(p) if !p.is_empty() => {
+            let p = PathBuf::from(p);
+            if p.is_absolute() {
+                p
+            } else {
+                root().join(p)
+            }
+        }
+        _ => root().join("build/Ferrovisor.app"),
+    }
+}
+
 pub fn run(args: &[&str]) -> Res<()> {
     if let Some(o) = args.first() {
         return Err(format!("option inconnue : {o}"));
     }
+    build(false, &app_output()).map(|_| ())
+}
+
+/// Construit l'app dans `app`. `complete` : exige tous les composants (firmware, pile 3D, pilote 3D,
+/// assistant réseau) au lieu de seulement avertir (utilisé par `cargo xtask dmg`).
+pub fn build(complete: bool, app: &Path) -> Res<PathBuf> {
     let r = root();
 
     println!("==> Agent invité Windows");
@@ -21,7 +69,11 @@ pub fn run(args: &[&str]) -> Res<()> {
     // TPM de Ferrovisor (étape 19l) : libtpms et OpenSSL statiques, puis `target/release/fv-tpmd`
     // (échoue plutôt que d'embarquer un démon sans TPM).
     println!("==> TPM (fv-tpmd)");
-    crate::tpm::run(&[])?;
+    crate::tpm::build_tpmd_readonly()?;
+
+    // Moteur natif : construit et signé (entitlement hyperviseur) dans target/signed/fv-vmm.
+    println!("==> Moteur natif (fv-vmm)");
+    crate::vmm::run(&[])?;
 
     println!("==> Compilation du cœur Rust");
     crate::util::run(cargo().args([
@@ -41,6 +93,8 @@ pub fn run(args: &[&str]) -> Res<()> {
         "fv-net-helper-setup",
         "-p",
         "fv-smbd",
+        "-p",
+        "fvctl",
     ]))?;
 
     println!("==> Génération des bindings Swift");
@@ -94,18 +148,7 @@ pub fn run(args: &[&str]) -> Res<()> {
     crate::util::run(command("swift").args(["build", "-c", "release", "--package-path", "app"]))?;
 
     println!("==> Assemblage de l'application");
-    // FV_APP_OUT : autre emplacement de sortie (ne touche pas à une app en cours d'exécution).
-    let app: PathBuf = match std::env::var_os("FV_APP_OUT") {
-        Some(p) if !p.is_empty() => {
-            let p = PathBuf::from(p);
-            if p.is_absolute() {
-                p
-            } else {
-                r.join(p)
-            }
-        }
-        _ => r.join("build/Ferrovisor.app"),
-    };
+    let app = app.to_path_buf();
     let _ = fs::remove_dir_all(&app);
     for d in ["Contents/MacOS", "Contents/Resources", "Contents/Helpers"] {
         fs::create_dir_all(app.join(d)).map_err(ctx(format!("création de {d}")))?;
@@ -129,6 +172,14 @@ pub fn run(args: &[&str]) -> Res<()> {
         &rel.join("fv-agent-relay"),
         &app.join("Contents/MacOS/fv-agent-relay"),
     )?;
+    // Moteur natif (étape 22a) : signé avec l'entitlement hyperviseur ; `fv-vmm` est cherché à côté
+    // de l'exécutable (`FV_VMM` pour un autre emplacement). Re-signé dans l'app, plus bas.
+    copy_file(
+        &r.join("target/signed/fv-vmm"),
+        &app.join("Contents/MacOS/fv-vmm"),
+    )?;
+    // Outil en ligne de commande (`fvctl`) : même dossier, donc mêmes composants que l'app.
+    copy_file(&rel.join("fvctl"), &app.join("Contents/MacOS/fvctl"))?;
     // Démon réseau (étape 15a) : lancé à la demande par le cœur, trouvé à côté de l'exécutable.
     copy_file(&rel.join("fv-netd"), &app.join("Contents/MacOS/fv-netd"))?;
     // Serveur SMB de Ferrovisor (étape 19k) : lancé par le relais `guestfwd` du moteur, trouvé à
@@ -174,12 +225,23 @@ pub fn run(args: &[&str]) -> Res<()> {
             "avertissement : target/guest/viogpu3d-arm64 absent, l'app n'embarquera pas le pilote 3D"
         );
     }
-    embed_3d_stack(&app)?;
-    embed_net_helper(&app, &r)?;
-    copy_file(
-        &r.join("app/Resources/Info.plist"),
-        &app.join("Contents/Info.plist"),
-    )?;
+    embed_firmware(&app, complete)?;
+    embed_3d_stack(&app, complete)?;
+    embed_net_helper(&app, &r, complete)?;
+    if complete && !app.join("Contents/Resources/viogpu3d-arm64").is_dir() {
+        return Err(
+            "paquet du pilote 3D (target/guest/viogpu3d-arm64) absent : scripts/build-viogpu3d.sh"
+                .into(),
+        );
+    }
+    let version = workspace_version()?;
+    let plist = fs::read_to_string(r.join("app/Resources/Info.plist"))
+        .map_err(ctx("lecture de Info.plist"))?;
+    fs::write(
+        app.join("Contents/Info.plist"),
+        plist_with_version(&plist, &version)?,
+    )
+    .map_err(ctx("écriture de Info.plist"))?;
 
     println!("==> Signature ad-hoc");
     sign_adhoc(&app.join("Contents/MacOS/fv-agent-relay"), true, None)?;
@@ -187,6 +249,14 @@ pub fn run(args: &[&str]) -> Res<()> {
     sign_adhoc(&app.join("Contents/MacOS/fv-smbd"), true, None)?;
     sign_adhoc(&app.join("Contents/MacOS/fv-tpmd"), true, None)?;
     sign_adhoc(&app.join("Contents/Helpers/FerrovisorAppProxy"), true, None)?;
+    sign_adhoc(&app.join("Contents/MacOS/fvctl"), true, None)?;
+    // `fv-vmm` : seul binaire avec l'entitlement hyperviseur, sans « hardened runtime » (il charge
+    // la pile 3D, des bibliothèques ad hoc, par dlopen).
+    sign_adhoc(
+        &app.join("Contents/MacOS/fv-vmm"),
+        false,
+        Some(&r.join(VMM_ENTITLEMENTS)),
+    )?;
     sign_adhoc(&app, true, Some(&r.join("app/Ferrovisor.entitlements")))?;
 
     codesign(&[
@@ -207,9 +277,29 @@ pub fn run(args: &[&str]) -> Res<()> {
     if !is_executable(&app.join("Contents/Helpers/FerrovisorAppProxy")) {
         return Err("relais du Dock absent de l'application".into());
     }
+    if !fv_macos::codesign::has_entitlement(
+        &app.join("Contents/MacOS/fv-vmm"),
+        "com.apple.security.hypervisor",
+    ) {
+        return Err("fv-vmm de l'app : entitlement hyperviseur absent".into());
+    }
     let abs = fs::canonicalize(&app).unwrap_or(app);
     println!("Application prête : {}", abs.display());
-    Ok(())
+    Ok(abs)
+}
+
+/// Remplace la version de l'app (`CFBundleShortVersionString`) dans le modèle d'Info.plist.
+pub fn plist_with_version(plist: &str, version: &str) -> Res<String> {
+    let key = "<key>CFBundleShortVersionString</key><string>";
+    let start = plist
+        .find(key)
+        .ok_or("Info.plist : CFBundleShortVersionString absent")?
+        + key.len();
+    let end = start
+        + plist[start..]
+            .find("</string>")
+            .ok_or("Info.plist : valeur de version mal formée")?;
+    Ok(format!("{}{}{}", &plist[..start], version, &plist[end..]))
 }
 
 /// `sed 's|^\([[:space:]]*\)header "fv_ffiFFI.h"|&\n\1header "fv_display.h"|'` : ajoute, sous
@@ -232,20 +322,101 @@ pub fn add_display_header(modulemap: &str) -> String {
     out
 }
 
-/// Pile 3D (étape 17c), FACULTATIVE : rien n'est embarqué par défaut (≈ 58 Mio).
-/// `FV_APP_3D=<préfixe>` copie ce préfixe dans `Contents/Resources/3d`.
-fn embed_3d_stack(app: &Path) -> Res<()> {
-    let Some(prefix) = std::env::var_os("FV_APP_3D").filter(|p| !p.is_empty()) else {
-        return Ok(());
+/// Firmware EDK2 de production (Secure Boot, TPM, lecteur de CD-ROM AHCI), copié en lecture seule
+/// dans `Contents/Resources/firmware` : `FV_APP_FIRMWARE=<dossier>`, sinon `~/.ferrovisor/firmware`
+/// (installé par `scripts/build-firmware.sh`). Les empreintes de `manifest.json` sont vérifiées :
+/// le firmware d'une VM déjà créée doit rester identique octet pour octet.
+fn embed_firmware(app: &Path, complete: bool) -> Res<()> {
+    let src = match std::env::var_os("FV_APP_FIRMWARE").filter(|p| !p.is_empty()) {
+        Some(p) => PathBuf::from(p),
+        None => PathBuf::from(std::env::var_os("HOME").ok_or("HOME non défini")?)
+            .join(".ferrovisor/firmware"),
     };
-    let prefix = PathBuf::from(prefix);
+    let names = [
+        "ferrovisor-aarch64-code.fd",
+        "ferrovisor-aarch64-vars.fd",
+        "manifest.json",
+    ];
+    if !names.iter().all(|n| src.join(n).is_file()) {
+        let msg = format!(
+            "firmware de production absent de {} : scripts/build-firmware.sh (ou FV_APP_FIRMWARE)",
+            src.display()
+        );
+        if complete {
+            return Err(msg);
+        }
+        eprintln!("avertissement : {msg} ; l'app ne l'embarquera pas");
+        return Ok(());
+    }
+    check_firmware_manifest(&src)?;
+    let dst = app.join("Contents/Resources/firmware");
+    fs::create_dir_all(&dst).map_err(ctx("création de firmware"))?;
+    for n in names {
+        let to = dst.join(n);
+        copy_file(&src.join(n), &to)?;
+        fs::set_permissions(&to, fs::Permissions::from_mode(0o444))
+            .map_err(ctx("droits du firmware"))?;
+    }
+    println!(
+        "firmware embarqué : {} -> Contents/Resources/firmware",
+        src.display()
+    );
+    Ok(())
+}
+
+/// Contrôle `manifest.json` d'un dossier de firmware : Secure Boot, lecteur AHCI, empreintes.
+pub fn check_firmware_manifest(dir: &Path) -> Res<()> {
+    let text = fs::read_to_string(dir.join("manifest.json")).map_err(ctx("manifest.json"))?;
+    let m: serde_json::Value = serde_json::from_str(&text).map_err(ctx("manifest.json"))?;
+    if m["secure_boot"] != serde_json::Value::Bool(true) {
+        return Err("firmware : Secure Boot absent du manifeste (variante de test ?)".into());
+    }
+    if m["cdrom_ahci"] != serde_json::Value::Bool(true) {
+        return Err("firmware : lecteur de CD-ROM AHCI absent du manifeste".into());
+    }
+    for (key, file) in [
+        ("code_sha256", "ferrovisor-aarch64-code.fd"),
+        ("vars_sha256", "ferrovisor-aarch64-vars.fd"),
+    ] {
+        let want = m[key].as_str().unwrap_or("");
+        let got = sha256_file(&dir.join(file))?;
+        if want != got {
+            return Err(format!(
+                "firmware : {file} ne correspond pas à {key} du manifeste"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Pile 3D (étape 17c, 22a) : copiée dans `Contents/Resources/3d` depuis `FV_APP_3D=<préfixe>`, sinon
+/// `~/.ferrovisor/3d` (≈ 58 Mio). `FV_APP_3D=aucune` : sans pile 3D (déconseillé).
+fn embed_3d_stack(app: &Path, complete: bool) -> Res<()> {
+    let explicit = std::env::var_os("FV_APP_3D").filter(|p| !p.is_empty());
+    if explicit.as_deref().is_some_and(|p| p == "aucune") {
+        if complete {
+            return Err("FV_APP_3D=aucune : la livraison complète exige la pile 3D".into());
+        }
+        return Ok(());
+    }
+    let prefix = match explicit {
+        Some(p) => PathBuf::from(p),
+        None => {
+            PathBuf::from(std::env::var_os("HOME").ok_or("HOME non défini")?).join(".ferrovisor/3d")
+        }
+    };
     let shown = prefix.display();
     if !(prefix.join("lib/libvirglrenderer.1.dylib").is_file()
         && prefix.join("libexec/virgl_render_server").is_file())
     {
-        return Err(format!(
-            "FV_APP_3D ({shown}) n'est pas une pile 3D (scripts/package-3d-stack.sh)"
-        ));
+        let msg = format!(
+            "pile 3D absente ou incomplète ({shown}) : scripts/build-3d-stack.sh ou FV_APP_3D"
+        );
+        if complete || std::env::var_os("FV_APP_3D").is_some() {
+            return Err(msg);
+        }
+        eprintln!("avertissement : {msg} ; l'app ne l'embarquera pas");
+        return Ok(());
     }
     if tree_has_qemu(&prefix)? {
         return Err(format!(
@@ -279,9 +450,12 @@ fn tree_has_qemu(dir: &Path) -> Res<bool> {
 /// Assistant réseau privilégié (étape 15e) : binaire (signé ad hoc), installateur Rust (étape 19d)
 /// et scripts d'installation en repli, embarqués pour le bouton « Installer l'assistant réseau… »
 /// (demande de mot de passe de macOS).
-fn embed_net_helper(app: &Path, r: &Path) -> Res<()> {
+fn embed_net_helper(app: &Path, r: &Path, complete: bool) -> Res<()> {
     let bin = r.join("target/release/fv-net-helper");
     let built = is_executable(&bin) && fs::read(&bin).is_ok_and(|d| checks::has_vmnet_symbol(&d));
+    if !built && complete {
+        return Err("assistant réseau non construit : cargo xtask net-helper".into());
+    }
     if !built {
         eprintln!(
             "avertissement : assistant réseau non construit (cargo xtask net-helper), l'app ne pourra pas l'installer"
@@ -295,6 +469,8 @@ fn embed_net_helper(app: &Path, r: &Path) -> Res<()> {
     let setup = r.join("target/release/fv-net-helper-setup");
     if is_executable(&setup) {
         copy_file(&setup, &dir.join("fv-net-helper-setup"))?;
+    } else if complete {
+        return Err("fv-net-helper-setup non construit : cargo xtask net-helper".into());
     } else {
         eprintln!(
             "avertissement : fv-net-helper-setup non construit, l'app utilisera les scripts shell"
@@ -385,6 +561,19 @@ mod tests {
             ),
             "{m:?}"
         );
+    }
+
+    #[test]
+    fn version_de_l_espace_de_travail_et_de_l_info_plist() {
+        let t = "[workspace]\nresolver = \"2\"\n[workspace.package]\nversion = \"1.0.0-alpha.1\"\nedition = \"2021\"\n";
+        assert_eq!(parse_workspace_version(t).unwrap(), "1.0.0-alpha.1");
+        assert!(parse_workspace_version("[package]\nversion = \"2\"\n").is_err());
+        let p = "<dict><key>CFBundleShortVersionString</key><string>0.1.0</string></dict>";
+        assert_eq!(
+            plist_with_version(p, "1.0.0-alpha.1").unwrap(),
+            "<dict><key>CFBundleShortVersionString</key><string>1.0.0-alpha.1</string></dict>"
+        );
+        assert!(plist_with_version("<dict/>", "1").is_err());
     }
 
     #[test]

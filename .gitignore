@@ -6,3 +6,4 @@ build/
 app/.build/
 app/Sources/FerrovisorFFI/include/
 app/Sources/FerrovisorKit/Generated/
+dist/

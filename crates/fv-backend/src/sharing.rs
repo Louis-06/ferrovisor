@@ -688,8 +688,8 @@ pub fn smbd_rust_binary() -> Option<PathBuf> {
             }
         }
     }
-    if let Some(home) = std::env::var_os("HOME") {
-        cands.push(PathBuf::from(home).join(".ferrovisor/bin/fv-smbd"));
+    if let Some(d) = fv_net::dev_dir() {
+        cands.push(d.join("bin/fv-smbd"));
     }
     cands.into_iter().find(|p| is_exe(p))
 }

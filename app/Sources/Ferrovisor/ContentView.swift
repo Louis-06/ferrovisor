@@ -61,7 +61,13 @@ struct ContentView: View {
 
 struct MissingToolsBanner: View {
     let tools: [ToolCheck]
-    private var command: String { missingToolsCommand(missing: tools) }
+    /// App installée (ni `build/`, ni dossier de développement) : les composants sont livrés dans
+    /// l'app, les scripts de construction du dépôt n'existent pas chez l'utilisateur.
+    private var installed: Bool {
+        let path = Bundle.main.bundlePath
+        return path.hasSuffix(".app") && !path.contains("/build/")
+    }
+    private var command: String { installed ? "" : missingToolsCommand(missing: tools) }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -71,6 +77,9 @@ struct MissingToolsBanner: View {
                     .fontWeight(.semibold)
                 if !command.isEmpty {
                     Text(command).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                } else if installed {
+                    Text("Cette installation est incomplète : réinstallez Ferrovisor depuis l'image disque (détail : « fvctl doctor »).")
+                        .font(.callout)
                 }
             }
             Spacer()

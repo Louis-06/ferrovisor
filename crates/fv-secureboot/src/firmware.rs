@@ -35,15 +35,22 @@ pub struct FerrovisorFirmware {
     pub manifest: Option<FirmwareManifest>,
 }
 
-/// Dossiers où chercher, dans l'ordre : `$FV_FIRMWARE_DIR`, `~/.ferrovisor/firmware`,
+/// Dossiers où chercher, dans l'ordre : `$FV_FIRMWARE_DIR`, le firmware embarqué dans l'app
+/// (`Contents/Resources/firmware`), `~/.ferrovisor/firmware` (`$FV_DEV_DIR/firmware`), puis
 /// `<données>/firmware`.
 pub fn search_dirs() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(d) = std::env::var_os("FV_FIRMWARE_DIR").filter(|d| !d.is_empty()) {
         v.push(PathBuf::from(d));
     }
-    if let Some(h) = std::env::var_os("HOME") {
-        v.push(Path::new(&h).join(".ferrovisor/firmware"));
+    if let Some(res) = std::env::current_exe()
+        .ok()
+        .and_then(|e| Some(e.parent()?.parent()?.join("Resources/firmware")))
+    {
+        v.push(res);
+    }
+    if let Some(d) = fv_net::dev_dir() {
+        v.push(d.join("firmware"));
     }
     v.push(fv_config::data_root().join("firmware"));
     v

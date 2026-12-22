@@ -90,8 +90,8 @@ pub fn vmm_binary() -> Option<PathBuf> {
             }
         }
     }
-    if let Some(home) = std::env::var_os("HOME") {
-        cands.push(PathBuf::from(home).join(".ferrovisor/bin").join(VMM_BINARY));
+    if let Some(d) = fv_net::dev_dir() {
+        cands.push(d.join("bin").join(VMM_BINARY));
     }
     // Préfère un binaire portant l'entitlement (le `target/debug/fv-vmm` de cargo n'en a pas) ;
     // à défaut le premier exécutable, pour que l'erreur du framework (HV_DENIED) soit explicite.
@@ -110,25 +110,42 @@ pub fn has_hypervisor_entitlement(path: &Path) -> bool {
 }
 
 /// Dossier du firmware du VMM natif : `FV_VMM_FIRMWARE_DIR`, sinon la variante « shell » de test
-/// (`~/.ferrovisor/firmware-shell`, jalon 10a), sinon le firmware Ferrovisor de production.
+/// (`~/.ferrovisor/firmware-shell`, jalon 10a), sinon le firmware Ferrovisor de production (celui
+/// de l'app d'abord).
 pub fn native_firmware_dir() -> Option<PathBuf> {
     native_firmware_dir_for(false)
 }
 
+/// `Contents/Resources/firmware` de l'app qui contient l'exécutable courant (`None` hors d'une app
+/// ou sans firmware embarqué).
+pub fn bundled_firmware_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let d = exe.parent()?.parent()?.join("Resources/firmware");
+    (d.join(FIRMWARE_CODE).is_file() && d.join(FIRMWARE_VARS).is_file()).then_some(d)
+}
+
 /// Comme [`native_firmware_dir`] ; `production` : préfère le firmware Ferrovisor de production
 /// (VM avec disque ou ISO : le firmware « shell » ne sait pas démarrer Windows).
+///
+/// Ordre (production) : `FV_VMM_FIRMWARE_DIR`, firmware embarqué dans l'app
+/// (`Contents/Resources/firmware`), puis `<dev>/firmware` (`~/.ferrovisor`, ou `FV_DEV_DIR`), puis
+/// `<dev>/firmware-shell`. Hors production, la variante « shell » de test passe en premier. Le
+/// dossier ne fournit que le code et le modèle de variables : le `vars.fd` d'une VM existante n'est
+/// jamais réécrit (voir `prepare`).
 pub fn native_firmware_dir_for(production: bool) -> Option<PathBuf> {
     let has = |d: &Path| d.join(FIRMWARE_CODE).is_file() && d.join(FIRMWARE_VARS).is_file();
     if let Some(d) = std::env::var_os("FV_VMM_FIRMWARE_DIR").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(d));
     }
-    let home = PathBuf::from(std::env::var_os("HOME")?);
-    let order: [&str; 2] = if production {
-        [".ferrovisor/firmware", ".ferrovisor/firmware-shell"]
+    let dev = fv_net::dev_dir();
+    let dev_prod = dev.as_ref().map(|d| d.join("firmware"));
+    let dev_shell = dev.as_ref().map(|d| d.join("firmware-shell"));
+    let order: Vec<Option<PathBuf>> = if production {
+        vec![bundled_firmware_dir(), dev_prod, dev_shell]
     } else {
-        [".ferrovisor/firmware-shell", ".ferrovisor/firmware"]
+        vec![dev_shell, bundled_firmware_dir(), dev_prod]
     };
-    order.iter().map(|r| home.join(r)).find(|d| has(d))
+    order.into_iter().flatten().find(|d| has(d))
 }
 
 /// Ce qui manque sur cette machine pour démarrer la VM sous le moteur natif (vide : tout est là).
@@ -439,8 +456,8 @@ impl NativeBackend {
     fn vmm(&self) -> Result<PathBuf, BackendError> {
         self.vmm.clone().or_else(vmm_binary).ok_or_else(|| {
             BackendError::MissingTools(
-                "fv-vmm introuvable : construisez-le avec scripts/build-vmm.sh (installé dans \
-                 ~/.ferrovisor/bin) ou indiquez-le avec FV_VMM"
+                "fv-vmm introuvable : il est livré dans l'app (Contents/MacOS) ; en développement, \
+                 scripts/build-vmm.sh (installé dans ~/.ferrovisor/bin) ou FV_VMM"
                     .into(),
             )
         })
@@ -453,9 +470,9 @@ impl NativeBackend {
             .or_else(|| native_firmware_dir_for(production))
             .ok_or_else(|| {
                 BackendError::MissingTools(
-                    "firmware du VMM natif introuvable : FV_FW_FLAVOR=shell \
-                     FV_FW_PREFIX=~/.ferrovisor/firmware-shell scripts/build-firmware.sh, ou \
-                     FV_VMM_FIRMWARE_DIR"
+                    "firmware du VMM natif introuvable : il est livré dans l'app \
+                     (Contents/Resources/firmware) ; en développement, scripts/build-firmware.sh \
+                     (installé dans ~/.ferrovisor/firmware) ou FV_VMM_FIRMWARE_DIR"
                         .into(),
                 )
             })?;

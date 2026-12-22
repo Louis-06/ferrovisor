@@ -231,8 +231,8 @@ pub fn candidate_prefixes() -> Vec<PathBuf> {
     {
         v.push(dir.join("../Resources/3d"));
     }
-    if let Some(h) = std::env::var_os("HOME").map(PathBuf::from) {
-        v.push(h.join(".ferrovisor/3d"));
+    if let Some(d) = fv_net::dev_dir() {
+        v.push(d.join("3d"));
     }
     v
 }

@@ -32,17 +32,18 @@ autorisation qu'Apple réserve aux développeurs inscrits).
   (écriture Windows vers Mac : 65 Mo/s avant, 400 Mo/s après), copie Z: vers C: de Windows (3 Mo/s avant, 250 Mo/s après, TCP du NAT).
   Voir `docs/phase-21a.md`.
 
-## Prochain chantier : empaquetage v1
+## Empaquetage v1 : étape 22a faite (préversion `1.0.0-alpha.1`)
 
-Livrer une application que l'on installe sans toucher au dépôt :
+`cargo xtask dmg` construit `Ferrovisor.app` autonome (moteur `fv-vmm` signé avec l'entitlement hyperviseur, TPM, `fv-smbd`,
+`fv-netd`, relais d'agent, `fvctl`, agents invités, pilote 3D, firmware de production, pile 3D, assistant réseau) puis
+`dist/Ferrovisor-<version>-arm64.dmg`. Les composants de l'app passent avant `~/.ferrovisor` (`FV_DEV_DIR` pour le masquer),
+`cargo xtask verify` contrôle l'app (signatures, dépendances, qemu, firmware). Voir `docs/phase-22a.md`.
 
-- app `Ferrovisor.app` complète (`scripts/build-app.sh`) : `fv-vmm` signé avec l'entitlement hyperviseur, relais d'agent,
-  démon réseau, agents invités (Windows, Linux), paquet du pilote 3D et pile 3D (`scripts/package-3d-stack.sh`) ;
-- firmware de production (EDK2 avec Secure Boot) livré avec l'app, plus d'installation manuelle sous `~/.ferrovisor` ;
-- signature et distribution (image disque, notarisation si un compte développeur est disponible) ;
-- installation de l'assistant réseau privilégié sur demande, désinstallation propre ;
-- première exécution : vérification de l'environnement (`fvctl doctor`), téléchargements (ISO virtio-win, images Linux)
-  annoncés et vérifiés ;
+Reste pour la v1 finale :
+
+- choisir le numéro « 1.0.0 » et sortir de l'alpha après les grands tests de l'utilisateur sur l'installation complète ;
+- notarisation et signature « Developer ID » si un compte développeur est disponible ;
+- essai de l'image disque sur un Mac vierge ;
 - la migration des anciennes VM QEMU reste dans la v1 (décision D7), puis sera retirée.
 
 ## Reste à valider par l'utilisateur

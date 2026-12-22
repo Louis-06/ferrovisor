@@ -6,7 +6,7 @@
 //! Ordre de recherche :
 //! 1. `FV_3D_PREFIX` (pris tel quel, même s'il n'existe pas : l'erreur dira ce qui manque) ;
 //! 2. dans l'app : `Contents/Resources/3d` (pile livrée avec la version de l'app) ;
-//! 3. `~/.ferrovisor/3d`.
+//! 3. `~/.ferrovisor/3d` (`$FV_DEV_DIR/3d` si `FV_DEV_DIR` est défini : repli de développement).
 //!
 //! Pour les points 2 et 3, le dossier doit exister. Le même ordre est suivi par `fv-vmm`
 //! (`virgl::candidate_prefixes`).
@@ -14,14 +14,15 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-/// Préfixe par défaut de la pile 3D, relatif au dossier personnel.
+/// Préfixe de développement de la pile 3D, relatif au dossier personnel (`FV_DEV_DIR/3d` s'il est défini).
 pub const PREFIX_3D_HOME: &str = ".ferrovisor/3d";
 /// Dossier dans l'app (`Contents/Resources`), relatif au dossier de l'exécutable.
 const PREFIX_3D_BUNDLE: &str = "../Resources/3d";
 
 /// Texte d'aide commun : où trouver ou construire la pile 3D aujourd'hui.
 pub const HINT_3D_STACK: &str =
-    "construisez-la avec scripts/build-3d-stack.sh (elle s'installe dans ~/.ferrovisor/3d), ou \
+    "elle est livrée dans l'app (Contents/Resources/3d) ; en développement, construisez-la avec \
+scripts/build-3d-stack.sh (elle s'installe dans ~/.ferrovisor/3d), ou \
 extrayez-la d'une pile déjà construite avec scripts/package-3d-stack.sh <préfixe>, puis \
 indiquez son préfixe avec FV_3D_PREFIX (ou placez-la dans ~/.ferrovisor/3d)";
 
@@ -36,7 +37,7 @@ pub fn prefix_3d_with(env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf>
     if let Some(p) = non_empty("FV_3D_PREFIX") {
         return Some(p);
     }
-    let home = non_empty("HOME");
+    let dev = fv_net::dev_dir_from(env("FV_DEV_DIR"), env("HOME"));
     let exe_dir = non_empty("FV_EXE_DIR").or_else(|| {
         std::env::current_exe()
             .ok()
@@ -46,8 +47,8 @@ pub fn prefix_3d_with(env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf>
     if let Some(e) = &exe_dir {
         candidates.push(e.join(PREFIX_3D_BUNDLE));
     }
-    if let Some(h) = &home {
-        candidates.push(h.join(PREFIX_3D_HOME));
+    if let Some(d) = &dev {
+        candidates.push(d.join("3d"));
     }
     candidates.into_iter().find(|p| p.is_dir())
 }
