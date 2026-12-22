@@ -187,6 +187,7 @@ fn session_complete() {
 
     src.close();
     assert!(src.is_closed());
+    drop(src);
     server.join().unwrap();
 }
 
@@ -331,7 +332,8 @@ fn run_char_test(leds: Option<u8>, chars: &str) -> Vec<(u32, bool)> {
             "{c:?}"
         );
     }
-    src.close();
+    // Les descripteurs doivent être fermés avant d'attendre la fin de lecture du serveur.
+    drop(src);
     server.join().unwrap()
 }
 
@@ -476,7 +478,7 @@ fn demande_de_taille_acceptee_puis_nouvelle_taille() {
     go_tx.send(0).unwrap();
     wait_until("refus compté", || src.resize_refusals() == 1);
     assert_eq!(src.size_state(), (1280, 700, 1));
-    src.close();
+    drop(src);
     server.join().unwrap();
 }
 
@@ -495,6 +497,6 @@ fn demande_de_taille_sans_extended_desktop_size() {
     let src = VncSource::connect(&path).unwrap();
     assert!(!src.supports_resize());
     assert!(src.request_desktop_size(1024, 768).is_err());
-    src.close();
+    drop(src);
     server.join().unwrap();
 }

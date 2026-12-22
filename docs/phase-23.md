@@ -130,3 +130,17 @@ fichiers passe toujours par `~/Ferrovisor`.
 dépôts par `fvctl` sur le Bureau, sans écraser l'existant, et repli sans Bureau.
 **Non vérifié :** l'affichage du curseur et du message dans l'app, à la souris ; GNOME (Ubuntu, Debian, Fedora), qui
 n'affiche pas toujours les fichiers du Bureau.
+
+## 23g : dépôt refusé après une mise à jour de l'agent (« identifiants non reçus »)
+
+**Constat.** Au premier démarrage de Kali avec une nouvelle version de l'app, tout dépôt est refusé. L'app envoie la
+demande de partage à la connexion, puis met l'agent à jour ; l'agent relancé 2 s plus tard a tout oublié, et l'app ne
+redemandait pas avant 10 s. Comme plus aucun `Hello` ne suivait, la demande était perdue jusqu'au redémarrage de la VM.
+
+**Correction** (`crates/fv-core/src/agent.rs`). Un `Hello` différent (empreinte, utilisateur) refait les demandes aussitôt ;
+une demande retenue par le délai de 10 s part à la fin de ce délai. Cela vaut pour Windows et Linux. Test ajouté, qui
+échoue sans la correction.
+
+**Vérifié** sur un clone de Kali, un seul lien ouvert, agent relancé 2 à 3 s après la demande : ancienne version, aucune
+nouvelle demande ; nouvelle version, demande refaite à la fin du délai. Le dépôt par `fvctl` réussit.
+**Non vérifié :** le geste à la souris dans l'app, juste après une mise à jour de l'agent.

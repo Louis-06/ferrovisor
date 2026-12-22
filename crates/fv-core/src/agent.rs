@@ -292,6 +292,11 @@ struct Inner {
     /// Dernières demandes de montage envoyées par ce lien (anti-rafale, voir [`mount_due`]).
     mount_sent: Mutex<Option<Instant>>,
     transfer_sent: Mutex<Option<Instant>>,
+    /// Demandes retenues par l'anti-rafale : elles partent à la fin du délai (le Hello pouvait
+    /// venir d'un agent relancé, qui a tout oublié).
+    mount_held: AtomicBool,
+    transfer_held: AtomicBool,
+    mount_interval_ms: AtomicU64,
     /// Dépôts préparés : identifiant → instant de l'accusé de l'agent (`DropResult`). Un dépôt
     /// accusé est supprimé après `drop_margin` (l'Explorateur peut copier longtemps).
     drops: Mutex<HashMap<String, Option<Instant>>>,
@@ -353,6 +358,9 @@ impl AgentLink {
             last_transfer: Mutex::new(None),
             mount_sent: Mutex::new(None),
             transfer_sent: Mutex::new(None),
+            mount_held: AtomicBool::new(false),
+            transfer_held: AtomicBool::new(false),
+            mount_interval_ms: AtomicU64::new(MOUNT_MIN_INTERVAL.as_millis() as u64),
             drops: Mutex::new(HashMap::new()),
             drop_margin_ms: AtomicU64::new(fv_backend::transfer::DROP_MARGIN.as_millis() as u64),
             update_wait: Mutex::new(None),
@@ -1141,6 +1149,37 @@ impl Inner {
         Ok(true)
     }
 
+    /// Les Hello arrivent en rafale (un par lien qui se connecte au relais, plus les réponses de
+    /// l'agent à chacun) : une demande au plus par type toutes les `MOUNT_MIN_INTERVAL` et par
+    /// lien. `true` si elle peut partir ; sinon elle est retenue jusqu'à la fin du délai.
+    fn mount_allowed(&self, sent: &Mutex<Option<Instant>>, held: &AtomicBool) -> bool {
+        let min = Duration::from_millis(self.mount_interval_ms.load(Ordering::SeqCst));
+        let due = mount_due(&mut lock(sent), Instant::now(), min);
+        held.store(!due, Ordering::SeqCst);
+        due
+    }
+
+    fn request_mount(&self) {
+        if self.mount_allowed(&self.mount_sent, &self.mount_held) {
+            match self.mount_share() {
+                Ok(true) => {}
+                Ok(false) => *lock(&self.mount_sent) = None,
+                Err(e) => warn!("montage du dossier partagé non demandé : {e}"),
+            }
+        }
+    }
+
+    /// Partage de transfert du glisser-déposer : idem, toujours présent.
+    fn request_transfer(&self) {
+        if self.mount_allowed(&self.transfer_sent, &self.transfer_held) {
+            match self.mount_transfer() {
+                Ok(true) => {}
+                Ok(false) => *lock(&self.transfer_sent) = None,
+                Err(e) => warn!("connexion au partage de transfert non demandée : {e}"),
+            }
+        }
+    }
+
     fn is_linux(&self) -> bool {
         lock(&self.info).as_ref().is_some_and(AgentInfo::is_linux)
     }
@@ -1252,6 +1291,12 @@ impl Inner {
         let mut buf = vec![0u8; 64 * 1024];
         while !self.closed.load(Ordering::SeqCst) {
             self.reap_drops();
+            if self.mount_held.load(Ordering::SeqCst) {
+                self.request_mount();
+            }
+            if self.transfer_held.load(Ordering::SeqCst) {
+                self.request_transfer();
+            }
             match stream.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
@@ -1279,6 +1324,8 @@ impl Inner {
         *lock(&self.last_transfer) = None;
         *lock(&self.mount_sent) = None;
         *lock(&self.transfer_sent) = None;
+        self.mount_held.store(false, Ordering::SeqCst);
+        self.transfer_held.store(false, Ordering::SeqCst);
         info!("canal agent fermé");
         if was_connected && !self.closed.load(Ordering::SeqCst) {
             self.emit(AgentEvent::Disconnected);
@@ -1320,34 +1367,16 @@ impl Inner {
                 if changed {
                     self.emit(AgentEvent::Connected(info));
                 }
+                // Agent différent (mis à jour, ou session ouverte) : il ne sait rien des demandes
+                // déjà envoyées, on les refait sans attendre.
+                if changed {
+                    *lock(&self.mount_sent) = None;
+                    *lock(&self.transfer_sent) = None;
+                }
                 // À chaque Hello (même répété : l'agent a pu redémarrer) : monter le dossier
-                // partagé. Idempotent côté agent.
-                // Les Hello arrivent en rafale (un par lien qui se connecte au relais, plus les
-                // réponses de l'agent à chacun) : une demande par type au plus toutes les
-                // `MOUNT_MIN_INTERVAL` et par lien.
-                if mount_due(
-                    &mut lock(&self.mount_sent),
-                    Instant::now(),
-                    MOUNT_MIN_INTERVAL,
-                ) {
-                    match self.mount_share() {
-                        Ok(true) => {}
-                        Ok(false) => *lock(&self.mount_sent) = None,
-                        Err(e) => warn!("montage du dossier partagé non demandé : {e}"),
-                    }
-                }
-                // Partage de transfert du glisser-déposer : idem, toujours présent.
-                if mount_due(
-                    &mut lock(&self.transfer_sent),
-                    Instant::now(),
-                    MOUNT_MIN_INTERVAL,
-                ) {
-                    match self.mount_transfer() {
-                        Ok(true) => {}
-                        Ok(false) => *lock(&self.transfer_sent) = None,
-                        Err(e) => warn!("connexion au partage de transfert non demandée : {e}"),
-                    }
-                }
+                // partagé et connecter le partage de transfert. Idempotent côté agent.
+                self.request_mount();
+                self.request_transfer();
             }
             GuestMessage::Pong { id } => self.emit(AgentEvent::Pong(id)),
             GuestMessage::ClipboardChanged { text } => self.emit(AgentEvent::Clipboard(text)),
@@ -2250,6 +2279,70 @@ mod tests {
         }
         assert!(!on_disk.exists(), "dépôt supprimé après la marge");
         assert!(src.exists(), "la source n'est jamais touchée");
+        link.close();
+    }
+
+    /// Agent relancé juste après la première demande (mise à jour au démarrage de la VM, ou simple
+    /// relance) : il a oublié le partage, la demande doit lui être refaite.
+    #[test]
+    fn agent_relance_recoit_a_nouveau_la_demande_de_transfert() {
+        use fv_backend::sharing::ShareLayout;
+        let dir = tempfile::Builder::new().prefix("fr").tempdir().unwrap();
+        let bundle = VmBundle::at(dir.path().join("v.fvm"));
+        bundle.create(&fv_config::VmConfig::new("v")).unwrap();
+        let layout = ShareLayout::new(&bundle);
+        fs::create_dir_all(layout.root()).unwrap();
+        fs::write(layout.password_file(), "abcdefghijklmnopqrstuvwx").unwrap();
+        fs::write(bundle.share_active_marker(), "").unwrap();
+        let listener = UnixListener::bind(bundle.agent_socket()).unwrap();
+        let link = AgentLink::connect(&bundle, |_| {});
+        let (mut sock, _) = listener.accept().unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut reader = BufReader::new(sock.try_clone().unwrap());
+        let mut transfer = |what: &str| {
+            let m = read_msg(&mut reader);
+            assert!(matches!(m, HostMessage::MountTransfer { .. }), "{what}");
+        };
+        let hello = |build: &str| match guest_hello() {
+            GuestMessage::Hello {
+                agent_version,
+                os_version,
+                hostname,
+                user,
+                os,
+                features,
+                ..
+            } => GuestMessage::Hello {
+                agent_version,
+                os_version,
+                hostname,
+                user,
+                agent_build: build.into(),
+                os,
+                features,
+            },
+            m => m,
+        };
+        assert!(matches!(
+            read_msg(&mut BufReader::with_capacity(1, sock.try_clone().unwrap())),
+            HostMessage::Hello { .. }
+        ));
+        write_msg(&mut sock, &hello("aa"));
+        transfer("première demande");
+        // Mis à jour : autre empreinte, demande immédiate malgré les 10 s.
+        write_msg(&mut sock, &hello("bb"));
+        transfer("agent mis à jour");
+        // Même agent relancé : la demande retenue part à la fin du délai, une seule fois.
+        link.inner.mount_interval_ms.store(400, Ordering::SeqCst);
+        let t = Instant::now();
+        write_msg(&mut sock, &hello("bb"));
+        write_msg(&mut sock, &hello("bb"));
+        transfer("agent relancé");
+        assert!(t.elapsed() < Duration::from_secs(3));
+        sock.set_read_timeout(Some(Duration::from_millis(900)))
+            .unwrap();
+        let mut b = [0u8; 1];
+        assert!(sock.read(&mut b).is_err(), "pas de demande de plus");
         link.close();
     }
 
