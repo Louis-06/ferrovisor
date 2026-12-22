@@ -18,7 +18,7 @@ pub fn legacy_tag(native: bool) -> Option<&'static str> {
 }
 
 /// Bandeau de la fiche d'une VM « à migrer » : pourquoi elle ne démarre pas et quoi faire.
-pub const LEGACY_BANNER: &str = "Cette VM utilise l'ancien moteur, que Ferrovisor ne démarre plus. Convertissez-la au moteur natif (section Moteur) : l'ancien disque est conservé jusqu'à votre validation.";
+pub const LEGACY_BANNER: &str = "Cette VM utilise l'ancien moteur, que Ferrovisor ne démarre plus. Convertissez-la au moteur natif : l'ancien disque est conservé jusqu'à votre validation.";
 
 /// Texte de la section « Moteur » de la fiche.
 pub fn engine_section_text(native: bool) -> &'static str {

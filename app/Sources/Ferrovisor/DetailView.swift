@@ -2,6 +2,26 @@ import AppKit
 import FerrovisorKit
 import SwiftUI
 
+/// Onglets de la fiche d'une VM. Seul l'onglet affiché existe : ses relevés périodiques s'arrêtent
+/// dès qu'on le quitte.
+enum DetailTab: String, CaseIterable {
+    case summary = "Résumé"
+    case display = "Écran et son"
+    case network = "Réseau"
+    case sharing = "Partage"
+    case advanced = "Avancé"
+
+    var icon: String {
+        switch self {
+        case .summary: "info.circle"
+        case .display: "display"
+        case .network: "network"
+        case .sharing: "folder"
+        case .advanced: "gearshape"
+        }
+    }
+}
+
 struct DetailView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
@@ -11,8 +31,10 @@ struct DetailView: View {
     @State private var confirmingSecureBootCut = false
     @State private var confirmingRevert = false
     @State private var confirmingDiscard = false
+    @State private var confirmingForceStop = false
 
     private var busyLabel: String? { model.pending[vm.name] }
+    private var idle: Bool { busyLabel == nil }
     /// Opération en cours, ou étape de l'installation automatique de Windows.
     private var bannerLabel: String? {
         busyLabel ?? InstallProgress.label(vm.installPhase, detail: vm.installDetail) ?? vm.gpu3dLabel
@@ -23,53 +45,143 @@ struct DetailView: View {
     private var isRunning: Bool { vm.state == .running }
 
     var body: some View {
-        @Bindable var model = model
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 14) {
                 header
                 if !vm.engineNative { legacyBanner }
                 if let stop = UnexpectedStop.notice(for: vm) {
                     unexpectedStopBanner(stop)
                 }
-                if let label = bannerLabel {
-                    HStack(spacing: 10) {
-                        if InstallProgress.needsRecovery(vm.installPhase), busyLabel == nil {
-                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                        } else if let f = model.progress[vm.name] {
-                            ProgressView(value: f).frame(width: 140)
-                        } else {
-                            ProgressView().controlSize(.small)
-                        }
-                        Text(label)
-                        if InstallProgress.needsRecovery(vm.installPhase), busyLabel == nil {
-                            Spacer()
-                            Button("Reprendre") { Task { await model.retryInstall(vm.name) } }
-                            Button("Installer à la main") {
-                                Task { await model.revertInstallToManual(vm.name) }
-                            }
-                        }
-                    }
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                if let label = bannerLabel { progressBanner(label) }
+                tabBar
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 16)
+            .padding(.bottom, 12)
+            Divider()
+            Form { tabContent }
+                .formStyle(.grouped)
+                .lineLimit(1)
+                // Une fiche neuve par VM et par onglet : saisies et défilement ne passent pas de l'une à l'autre.
+                .id("\(vm.name)-\(model.detailTab.rawValue)")
+        }
+        .onChange(of: vm.name) { fetchResult = nil }
+        .task(id: "\(vm.name)-\(vm.state)-\(vm.secureBoot)") { await model.refreshSecureBoot(vm.name) }
+        .task(id: "\(vm.name)-\(vm.state)-\(vm.engineNative)-\(vm.hasConversionBackup)") {
+            await model.refreshConversionBackup(vm.name)
+        }
+        .task(id: "nics-\(vm.name)-\(vm.state)") {
+            await model.loadNetworks()
+            await model.loadNics(vm.name)
+        }
+        .modifier(MachineDialogs(vm: vm, confirmingForceStop: $confirmingForceStop))
+        .modifier(EngineDialogs(
+            vm: vm, backup: backup, confirmingRevert: $confirmingRevert, confirmingDiscard: $confirmingDiscard))
+        .modifier(Gpu3dDialogs(
+            vm: vm, confirmingSecureBootCut: $confirmingSecureBootCut,
+            confirmingDriverInstall: $confirmingDriverInstall, confirmingGpuDisable: $confirmingGpuDisable))
+    }
+
+    // MARK: En-tête
+
+    private var header: some View {
+        HStack(spacing: 14) {
+            VmIcon(vm: vm, size: 44)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(vm.name).font(.title2.bold()).lineLimit(1).truncationMode(.middle)
+                HStack(spacing: 6) {
+                    Circle().fill(vm.state.color).frame(width: 8, height: 8)
+                    Text(vm.state.label).foregroundStyle(.secondary).lineLimit(1)
                 }
-                specs
-                actions
             }
-            .padding(24)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            Spacer(minLength: 12)
+            mainButtons
         }
-        .confirmationDialog(
-            "Supprimer « \(vm.name) » ?",
-            isPresented: $model.confirmingDelete,
-            titleVisibility: .visible
-        ) {
-            Button("Supprimer définitivement", role: .destructive) {
-                Task { await model.delete(vm.name) }
+    }
+
+    /// Une seule action mise en avant selon l'état : démarrer, ou revenir à l'écran.
+    private var mainButtons: some View {
+        HStack(spacing: 8) {
+            if isRunning || vm.state == .stopping {
+                Menu {
+                    Button("Éteindre proprement") { Task { await model.stop(vm.name, force: false) } }
+                    Divider()
+                    Button("Forcer l'arrêt…", role: .destructive) { confirmingForceStop = true }
+                } label: {
+                    Label("Arrêter", systemImage: "stop.fill")
+                } primaryAction: {
+                    Task { await model.stop(vm.name, force: false) }
+                }
+                .help("Éteindre la VM proprement ; la flèche propose de forcer l'arrêt")
+                .disabled(!idle || !isRunning)
+                Button {
+                    openWindow(id: "display", value: vm.name)
+                } label: {
+                    Label("Afficher l'écran", systemImage: "display")
+                }
+                .buttonStyle(.borderedProminent)
+                .help("Ouvrir la fenêtre de l'écran de la VM")
+                .disabled(!isRunning)
+            } else {
+                Button {
+                    Task {
+                        if await model.start(vm.name) { openWindow(id: "display", value: vm.name) }
+                    }
+                } label: {
+                    Label("Démarrer", systemImage: "play.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                .help(
+                    vm.engineNative
+                        ? "Démarrer la VM"
+                        : "VM à migrer : convertissez-la d'abord au moteur natif (onglet Avancé)"
+                )
+                .disabled(!idle || !isStopped || !vm.engineNative)
             }
-        } message: {
-            Text("La VM et son disque seront supprimés. Cette action est irréversible.")
         }
+        .controlSize(.large)
+        .labelStyle(.titleAndIcon)
+        .fixedSize()
+    }
+
+    private var tabBar: some View {
+        @Bindable var model = model
+        return Picker("Rubrique", selection: $model.detailTab) {
+            ForEach(DetailTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        // ⌘1 à ⌘5, seulement quand cette fenêtre est active (jamais pris à l'écran d'une VM).
+        .background {
+            ForEach(Array(DetailTab.allCases.enumerated()), id: \.element) { i, tab in
+                Button(tab.rawValue) { model.detailTab = tab }
+                    .keyboardShortcut(KeyEquivalent(Character("\(i + 1)")), modifiers: .command)
+            }
+            .opacity(0)
+            .accessibilityHidden(true)
+        }
+    }
+
+    private func progressBanner(_ label: String) -> some View {
+        let recovery = InstallProgress.needsRecovery(vm.installPhase) && idle
+        return HStack(spacing: 10) {
+            if recovery {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            } else if let f = model.progress[vm.name] {
+                ProgressView(value: f).frame(width: 140)
+            } else {
+                ProgressView().controlSize(.small)
+            }
+            Text(label)
+            if recovery {
+                Spacer()
+                Button("Reprendre") { Task { await model.retryInstall(vm.name) } }
+                Button("Installer à la main") { Task { await model.revertInstallToManual(vm.name) } }
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
     }
 
     /// VM de l'ancien moteur : ne démarre plus, la conversion est la seule voie (jamais de repli).
@@ -122,63 +234,45 @@ struct DetailView: View {
         .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
     }
 
-    private var header: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "desktopcomputer").font(.system(size: 34)).foregroundStyle(Color.rust)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(vm.name).font(.largeTitle.bold())
-                HStack(spacing: 6) {
-                    Circle().fill(vm.state.color).frame(width: 10, height: 10)
-                    Text(vm.state.label).foregroundStyle(.secondary)
-                }
-            }
+    // MARK: Onglets
+
+    @ViewBuilder private var tabContent: some View {
+        switch model.detailTab {
+        case .summary: summaryTab
+        case .display:
+            DisplaySettingsSection(vm: vm, idle: idle)
+            if vm.isLinux { linuxGpu3d(idle: idle) } else { gpu3d(idle: idle) }
+            audioSection
+        case .network:
+            networkSection(idle: idle)
+                .modifier(NetworkTasks(vm: vm))
+            TunnelsSection(
+                vm: vm.name, running: isRunning,
+                hasNics: !(model.networkUI.nics[vm.name] ?? []).isEmpty)
+        case .sharing:
+            clipboardSection
+            sharing(idle: idle)
+            if vm.isLinux { guestFiles }
+        case .advanced:
+            secureBootSection(idle: idle)
+            if !vm.engineNative || backup != nil { engineSection(idle: idle) }
+            technicalSection
         }
     }
 
-    /// Carte son : matériel de la VM, donc modifiable seulement VM arrêtée.
-    private func audioSection(idle: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Toggle(
-                "Son (haut-parleurs du Mac)",
-                isOn: Binding(
-                    get: { vm.audio },
-                    set: { on in Task { await model.setAudio(vm.name, on) } })
-            )
-            .disabled(!idle || !isStopped)
-            if !isStopped {
-                Text("Modifiable VM arrêtée.").font(.caption).foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    private var specs: some View {
-        Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 8) {
+    @ViewBuilder private var summaryTab: some View {
+        Section("Machine") {
             row("Système", vm.linuxDistro.map { "Linux · \($0)" } ?? vm.os)
-            row("vCPU", "\(vm.cpus)")
-            row("Mémoire", "\(vm.memoryMib / 1024) Gio (\(vm.memoryMib) Mio)")
+            row("Processeur", "\(vm.cpus) cœurs")
+            row("Mémoire", "\(vm.memoryMib / 1024) Gio")
             row("Disque", "\(vm.diskGib) Gio")
-            row("Moteur", engineLabel(native: vm.engineNative))
-            if let b = backup { row("Conversion", engineBackupLine(backup: b)) }
-            row("Écran", "Fenêtre Ferrovisor")
-            row(
-                "Clavier",
-                vm.keyboardMode == .translate
-                    ? (vm.isLinux
-                        ? "Traduction des caractères (clavier français)"
-                        : "Traduction des caractères (Windows Français)")
-                    : "Positions physiques")
-            row("ISO attachée", vm.installIso.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "Aucune")
-            if !vm.isLinux {
-                row("Outils Ferrovisor", vm.toolsAttached ? "Média attaché (lecteur FV_TOOLS)" : "Non attaché")
-            }
-            row("Firmware", firmwareText)
-            row("Agent", agentText)
+            if isRunning, !addresses.isEmpty { row("Adresse IP", addresses.joined(separator: ", ")) }
+        }
+        Section("État") {
+            row("Agent Ferrovisor", agentText)
             if vm.isLinux, let g = linuxDetails {
                 row("Distribution", "\(g.distro) · noyau \(g.kernel)")
                 row("Nom d'hôte", g.hostname)
-                ForEach(g.interfaces, id: \.name) { n in
-                    row("Carte \(n.name)", (n.ipv4 + n.ipv6).joined(separator: ", "))
-                }
             }
             if vm.isLinux, isRunning, model.agents[vm.name]?.info != nil {
                 ForEach(
@@ -192,22 +286,112 @@ struct DetailView: View {
             } else if vm.isLinux, let d = vm.linuxDesktop {
                 row("Bureau", "\(d == "xfce" ? "Xfce" : "GNOME") (installé au premier démarrage)")
             }
+        }
+        if vm.installIso != nil || !vm.isLinux { mediaSection }
+        Section("Sauvegarde et copie") {
+            LabeledContent("Instantanés") {
+                Button("Gérer…") { openWindow(id: "snapshots", value: vm.name) }
+                    .help("Prendre un instantané, revenir à un état précédent")
+            }
+            LabeledContent("Copie de la machine") {
+                Button("Cloner…") { model.cloneUI.start(source: vm.name, existing: model.vms.map(\.name)) }
+                    .help("Copie instantanée de la VM (arrêtée)")
+                    .disabled(!idle || !isStopped)
+            }
+        }
+        Section {
+            HStack {
+                Button("Afficher dans le Finder") { model.revealInFinder(vm.name) }
+                Spacer()
+                Button("Supprimer…", role: .destructive) { model.confirmingDelete = true }
+                    .help("VM arrêtée seulement")
+                    .disabled(!idle || !isStopped)
+            }
+        }
+    }
+
+    /// ISO d'installation et, sous Windows, média des pilotes et de l'agent.
+    private var mediaSection: some View {
+        Section("Médias") {
+            if let iso = vm.installIso {
+                LabeledContent("Image ISO") {
+                    HStack {
+                        Text(URL(fileURLWithPath: iso).lastPathComponent).truncationMode(.middle)
+                        Button("Éjecter") { Task { await model.eject(vm.name) } }
+                            .help("VM arrêtée seulement")
+                            .disabled(!idle || !isStopped)
+                    }
+                }
+            }
+            if !vm.isLinux {
+                let locked = InstallProgress.locksToolsMedia(vm.installPhase)
+                LabeledContent("Outils Ferrovisor") {
+                    if vm.toolsAttached {
+                        Button("Retirer le média") { Task { await model.detachTools(vm.name) } }
+                            .disabled(!idle || locked)
+                    } else {
+                        Button("Installer…") { Task { await model.attachTools(vm.name) } }
+                            .help("Attache le média FV_TOOLS (pilotes réseau et virtio), même VM en cours")
+                            .disabled(!idle || locked)
+                    }
+                }
+                if vm.toolsAttached || model.toolsHint[vm.name] != nil {
+                    Text(AppModel.toolsHintText).font(.callout).foregroundStyle(.secondary).fullText()
+                }
+            }
+        }
+    }
+
+    /// Carte son : matériel de la VM, donc modifiable seulement VM arrêtée.
+    private var audioSection: some View {
+        Section("Son") {
+            Toggle(
+                "Haut-parleurs du Mac",
+                isOn: Binding(
+                    get: { vm.audio },
+                    set: { on in Task { await model.setAudio(vm.name, on) } })
+            )
+            .disabled(!idle || !isStopped)
+            if !isStopped {
+                Text("Modifiable VM arrêtée.").font(.callout).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var clipboardSection: some View {
+        Section("Presse-papiers") {
+            Toggle(
+                "Partager le presse-papiers",
+                isOn: Binding(
+                    get: { vm.clipboardSharing },
+                    set: { on in Task { await model.setClipboardSharing(vm.name, on) } })
+            )
+            .help("Copier-coller entre le Mac et la VM (nécessite l'agent Ferrovisor)")
+        }
+    }
+
+    private var technicalSection: some View {
+        Section("Détails techniques") {
+            row("Moteur", engineLabel(native: vm.engineNative))
+            if let b = backup { row("Conversion", engineBackupLine(backup: b)) }
+            row("Firmware", firmwareText)
+            row(
+                "Clavier",
+                vm.keyboardMode == .translate
+                    ? (vm.isLinux
+                        ? "Traduction des caractères (clavier français)"
+                        : "Traduction des caractères (Windows Français)")
+                    : "Positions physiques")
+            ForEach(linuxDetails?.interfaces ?? [], id: \.name) { n in
+                row("Carte \(n.name)", (n.ipv4 + n.ipv6).joined(separator: ", "))
+            }
             row("Identifiant", vm.id)
         }
     }
 
-    /// « 2560×1600 (Retina, ajusté à la fenêtre) » quand l'écran est ouvert, sinon les réglages.
-    private var displayText: String {
-        DisplayGeometry.summary(
-            size: isRunning ? model.displaySizes[vm.name] : nil,
-            auto: vm.displayResize == .auto, retina: vm.displayRetina,
-            fixedSize: displayTarget.fixedSize, scalePercent: displayTarget.scalePercent)
-    }
-
-    private var displayTarget: DisplaySettingsLogic.Target {
-        DisplaySettingsLogic.target(
-            fixedWidth: vm.displayFixedWidth, fixedHeight: vm.displayFixedHeight,
-            scalePercent: vm.displayScalePercent)
+    /// Adresses des cartes de la VM, telles que le réseau de Ferrovisor les a distribuées.
+    private var addresses: [String] {
+        (model.networkUI.nics[vm.name] ?? []).compactMap(\.ip).filter { !$0.isEmpty }
     }
 
     /// « Ferrovisor (edk2-stable…) · Secure Boot actif » ou « EDK2 de Homebrew · Secure Boot inactif ».
@@ -224,8 +408,7 @@ struct DetailView: View {
     private func secureBootSection(idle: Bool) -> some View {
         let info = model.secureBoot[vm.name]
         let missingFirmware = info.map { !$0.firmwareAvailable } ?? false
-        return VStack(alignment: .leading, spacing: 6) {
-            Text("Secure Boot").font(.headline)
+        return Section("Secure Boot") {
             Toggle(
                 "Démarrage sécurisé (Secure Boot)",
                 isOn: Binding(
@@ -261,7 +444,6 @@ struct DetailView: View {
                 Label(n, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             }
         }
-        .task(id: "\(vm.name)-\(vm.state)-\(vm.secureBoot)") { await model.refreshSecureBoot(vm.name) }
     }
 
     private var linuxDetails: GuestDetails? {
@@ -279,8 +461,7 @@ struct DetailView: View {
     /// plus récent). Texte honnête : expérimental, pas d'instantané avec la mémoire, désactivé par défaut.
     private func linuxGpu3d(idle: Bool) -> some View {
         let unavailable = model.gpu3dLinuxUnavailableReason
-        return VStack(alignment: .leading, spacing: 6) {
-            Text("Accélération 3D (expérimental)").font(.headline)
+        return Section("Accélération 3D (expérimental)") {
             Toggle(
                 "Activer l'accélération 3D",
                 isOn: Binding(
@@ -320,8 +501,7 @@ struct DetailView: View {
         let unavailable = model.gpu3dUnavailableReason
         let driverLine = Gpu3dFlow.driverLine(
             gpu3d: vm.displayGpu3d, driverInstalled: vm.gpuDriverInstalled, phase: vm.gpu3dPhase)
-        return VStack(alignment: .leading, spacing: 6) {
-            Text("Accélération 3D (expérimental)").font(.headline)
+        return Section("Accélération 3D (expérimental)") {
             Toggle(
                 "Activer l'accélération 3D",
                 isOn: Binding(
@@ -401,50 +581,6 @@ struct DetailView: View {
                 }
             }
         }
-        .confirmationDialog(
-            Gpu3dFlow.secureBootDialogTitle, isPresented: $confirmingSecureBootCut, titleVisibility: .visible
-        ) {
-            Button(Gpu3dFlow.secureBootDialogConfirm) {
-                Task { await model.enableGpu3d(vm.name, cutSecureBoot: true) }
-            }
-        } message: {
-            Text(Gpu3dFlow.secureBootDialogMessage)
-        }
-        .confirmationDialog(
-            "Réinstaller le pilote 3D dans « \(vm.name) » ?", isPresented: $confirmingDriverInstall,
-            titleVisibility: .visible
-        ) {
-            Button("Activer le mode test et réinstaller") {
-                Task { await model.installGpuDriver(vm.name, testsigning: true) }
-            }
-        } message: {
-            Text(
-                "Windows redémarrera. Le certificat de test est ajouté aux autorités de confiance de Windows "
-                    + "et le mode test (filigrane « Mode test ») reste actif.")
-        }
-        .confirmationDialog(
-            Gpu3dFlow.uninstallDialogTitle, isPresented: $confirmingGpuDisable, titleVisibility: .visible
-        ) {
-            Button(Gpu3dFlow.uninstallDialogConfirm) {
-                Task { await model.disableGpu3d(vm.name) }
-            }
-        } message: {
-            Text(Gpu3dFlow.uninstallDialogMessage(running: isRunning))
-        }
-        .confirmationDialog(
-            Gpu3dFlow.restoreSecureBootTitle,
-            isPresented: Binding(
-                get: { model.secureBootOffer == vm.name },
-                set: { if !$0 { model.secureBootOffer = nil } }),
-            titleVisibility: .visible
-        ) {
-            Button(Gpu3dFlow.restoreSecureBootConfirm) {
-                Task { await model.restoreSecureBoot(vm.name) }
-            }
-            Button("Laisser coupé", role: .cancel) { model.secureBootOffer = nil }
-        } message: {
-            Text(Gpu3dFlow.restoreSecureBootMessage)
-        }
     }
 
     /// Section « Réseau » : une ligne par carte (menu du réseau, retrait) ; VM arrêtée pour modifier.
@@ -452,8 +588,7 @@ struct DetailView: View {
         let nics = model.networkUI.nics[vm.name] ?? []
         let block = networkNicEditBlock(running: isRunning, stopped: isStopped)
         let editable = idle && block == nil
-        return VStack(alignment: .leading, spacing: 6) {
-            Text("Réseau").font(.headline)
+        return Section("Cartes réseau") {
             if nics.isEmpty {
                 Text(networkLegacyNotice()).font(.callout).foregroundStyle(.secondary).fullText()
                 Button {
@@ -519,52 +654,11 @@ struct DetailView: View {
             }
             if let block, !nics.isEmpty { Text(block).font(.callout).foregroundStyle(.secondary).fullText() }
         }
-        .task(id: "\(vm.name)-\(vm.state)") {
-            await model.loadNetworks()
-            await model.loadNics(vm.name)
-        }
-        // Statistiques en direct : une fois par seconde tant que la VM tourne et que la fiche est affichée.
-        .task(id: "stats-\(vm.name)-\(vm.state)") {
-            guard isRunning || vm.state == .starting else {
-                model.networkUI.stats[vm.name] = nil
-                return
-            }
-            var tick = 0
-            while !Task.isCancelled {
-                await model.refreshStats(vm.name)
-                // L'adresse arrive quelques secondes après le démarrage : relecture chaque seconde
-                // tant qu'une carte n'en a pas, toutes les 5 s ensuite (bail renouvelé, changé).
-                if networkShouldReloadNics(tick: Int64(tick), nics: model.networkUI.nics[vm.name] ?? [], vmActive: true) {
-                    await model.loadNics(vm.name)
-                }
-                tick += 1
-                try? await Task.sleep(for: .seconds(1))
-            }
-        }
-        .sheet(item: Binding(
-            get: { model.networkUI.firewallTarget?.vm == vm.name && model.networkUI.sheetOrigin == .standard ? model.networkUI.firewallTarget : nil },
-            set: { model.networkUI.firewallTarget = $0 }
-        )) { _ in
-            FirewallSheet().environment(model)
-        }
-        .sheet(item: Binding(
-            get: { model.networkUI.shapeTarget?.vm == vm.name && model.networkUI.sheetOrigin == .standard ? model.networkUI.shapeTarget : nil },
-            set: { model.networkUI.shapeTarget = $0 }
-        )) { _ in
-            ShapeSheet().environment(model)
-        }
-        .sheet(item: Binding(
-            get: { model.networkUI.egressTarget?.vm == vm.name && model.networkUI.sheetOrigin == .standard ? model.networkUI.egressTarget : nil },
-            set: { model.networkUI.egressTarget = $0 }
-        )) { _ in
-            ProxySheet().environment(model)
-        }
     }
 
     /// Section « Moteur » : conversion explicite d'une VM « à migrer » vers le natif, validation ou annulation.
     private func engineSection(idle: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Moteur").font(.headline)
+        Section("Moteur") {
             Text(
                 engineSectionText(native: vm.engineNative)
             )
@@ -595,35 +689,11 @@ struct DetailView: View {
                 }
             }
         }
-        .task(id: "\(vm.name)-\(vm.state)-\(vm.engineNative)-\(vm.hasConversionBackup)") {
-            await model.refreshConversionBackup(vm.name)
-        }
-        .confirmationDialog(
-            "Annuler la conversion de « \(vm.name) » ?", isPresented: $confirmingRevert,
-            titleVisibility: .visible
-        ) {
-            Button("Annuler la conversion", role: .destructive) {
-                Task { await model.revertConversion(vm.name) }
-            }
-        } message: {
-            Text(engineRevertMessage())
-        }
-        .confirmationDialog(
-            "Valider la conversion de « \(vm.name) » ?", isPresented: $confirmingDiscard,
-            titleVisibility: .visible
-        ) {
-            Button("Supprimer l'ancien disque", role: .destructive) {
-                Task { await model.discardConversionBackup(vm.name) }
-            }
-        } message: {
-            Text(backup.map { engineDiscardMessage(backup: $0) } ?? "")
-        }
     }
 
     /// Section « Partage » : dossier du Mac monté comme lecteur dans Windows (via l'agent).
     private func sharing(idle: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Partage").font(.headline)
+        Section("Dossier partagé") {
             Toggle(
                 "Partager un dossier du Mac",
                 isOn: Binding(
@@ -671,8 +741,7 @@ struct DetailView: View {
     @State private var fetchResult: String?
 
     private var guestFiles: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Fichiers de la VM").font(.headline)
+        Section("Fichiers de la VM") {
             Text("Glisser des fichiers du Mac sur l'écran de la VM les copie sur son bureau (sans bureau : dans ~/Ferrovisor).")
                 .foregroundStyle(.secondary).fullText()
             Button {
@@ -727,159 +796,201 @@ struct DetailView: View {
         return m.ok ? "Monté sur \(m.letter): (\(m.message))" : "Échec du montage : \(m.message)"
     }
 
-    private func row(_ title: String, _ value: String) -> some View {
-        GridRow {
-            Text(title).foregroundStyle(.secondary)
-            Text(value).textSelection(.enabled)
-        }
-    }
-
-    /// Ligne colorée selon l'état (orange : à regarder).
-    private func row(_ title: String, _ value: String, tone: LinuxDesktopLogic.Tone) -> some View {
-        GridRow {
-            Text(title).foregroundStyle(.secondary)
+    private func row(
+        _ title: String, _ value: String, tone: LinuxDesktopLogic.Tone? = nil
+    ) -> some View {
+        LabeledContent(title) {
             Text(value)
-                .foregroundStyle(tone == .warning ? Color.orange : Color.primary)
+                .foregroundStyle(tone == .warning ? Color.orange : Color.secondary)
                 .textSelection(.enabled)
+                .fullText()
+                .multilineTextAlignment(.trailing)
         }
     }
+}
 
-    private var actions: some View {
-        let idle = busyLabel == nil
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 12) {
-                ControlGroup {
-                    Button {
-                        Task {
-                            if await model.start(vm.name) {
-                                openWindow(id: "display", value: vm.name)
-                            }
-                        }
-                    } label: {
-                        Label("Démarrer", systemImage: "play.fill")
-                    }
-                    .help(
-                        vm.engineNative
-                            ? "Démarrer la VM"
-                            : "VM à migrer : convertissez-la d'abord au moteur natif (section Moteur)"
-                    )
-                    .disabled(!idle || !isStopped || !vm.engineNative)
+/// Suppression et arrêt forcé.
+private struct MachineDialogs: ViewModifier {
+    @Environment(AppModel.self) private var model
+    let vm: VmInfo
+    @Binding var confirmingForceStop: Bool
 
-                    Button {
-                        Task { await model.stop(vm.name, force: false) }
-                    } label: {
-                        Label("Arrêter", systemImage: "stop.fill")
-                    }
-                    .help("Éteindre la VM proprement (ACPI)")
-                    .disabled(!idle || !isRunning)
-
-                    Button {
-                        Task { await model.stop(vm.name, force: true) }
-                    } label: {
-                        Label("Forcer l'arrêt", systemImage: "bolt.fill")
-                    }
-                    .help("Couper la VM immédiatement, sans prévenir l'invité")
-                    .disabled(!idle || !isRunning)
-                }
-                .fixedSize()
-
-                Button {
-                    openWindow(id: "display", value: vm.name)
-                } label: {
-                    Label("Afficher l'écran", systemImage: "display")
-                }
-                .help("Ouvrir la fenêtre de l'écran de la VM")
-                .disabled(!isRunning)
+    func body(content: Content) -> some View {
+        @Bindable var model = model
+        return content
+        .confirmationDialog(
+            "Supprimer « \(vm.name) » ?", isPresented: $model.confirmingDelete, titleVisibility: .visible
+        ) {
+            Button("Supprimer définitivement", role: .destructive) {
+                Task { await model.delete(vm.name) }
             }
-
-            HStack(spacing: 12) {
-                Button {
-                    Task { await model.eject(vm.name) }
-                } label: {
-                    Label("Éjecter l'ISO", systemImage: "eject.fill")
-                }
-                .disabled(!idle || !isStopped || vm.installIso == nil)
-
-                if !vm.isLinux {
-                    Button {
-                        Task { await model.attachTools(vm.name) }
-                    } label: {
-                        Label("Installer les outils Ferrovisor", systemImage: "wrench.and.screwdriver")
-                    }
-                    .help("Attache le média FV_TOOLS (pilotes réseau et virtio), même VM en cours")
-                    .disabled(!idle || vm.toolsAttached || InstallProgress.locksToolsMedia(vm.installPhase))
-
-                    Button {
-                        Task { await model.detachTools(vm.name) }
-                    } label: {
-                        Label("Retirer le média des outils", systemImage: "eject")
-                    }
-                    .disabled(!idle || !vm.toolsAttached || InstallProgress.locksToolsMedia(vm.installPhase))
-                }
+        } message: {
+            Text("La VM et son disque seront supprimés. Cette action est irréversible.")
+        }
+        .confirmationDialog(
+            "Forcer l'arrêt de « \(vm.name) » ?", isPresented: $confirmingForceStop, titleVisibility: .visible
+        ) {
+            Button("Forcer l'arrêt", role: .destructive) {
+                Task { await model.stop(vm.name, force: true) }
             }
+        } message: {
+            Text("La VM est coupée comme si on débranchait l'ordinateur : le travail non enregistré est perdu.")
+        }
+    }
+}
 
-            Toggle(
-                "Partager le presse-papiers",
-                isOn: Binding(
-                    get: { vm.clipboardSharing },
-                    set: { on in Task { await model.setClipboardSharing(vm.name, on) } })
-            )
-            .help("Copier-coller du texte entre le Mac et Windows (nécessite l'agent Ferrovisor)")
+/// Fin d'une conversion de moteur : annulation ou validation.
+private struct EngineDialogs: ViewModifier {
+    @Environment(AppModel.self) private var model
+    let vm: VmInfo
+    let backup: ConversionBackupInfo?
+    @Binding var confirmingRevert: Bool
+    @Binding var confirmingDiscard: Bool
 
-            HStack(spacing: 12) {
-                Button {
-                    openWindow(id: "snapshots", value: vm.name)
-                } label: {
-                    Label("Instantanés…", systemImage: "camera")
-                }
-                .help("Prendre un instantané, revenir à un état précédent")
-
-                Button {
-                    model.cloneUI.start(source: vm.name, existing: model.vms.map(\.name))
-                } label: {
-                    Label("Cloner…", systemImage: "square.on.square")
-                }
-                .help("Copie instantanée de la VM (arrêtée)")
-                .disabled(!idle || !isStopped)
+    func body(content: Content) -> some View {
+        content
+        .confirmationDialog(
+            "Annuler la conversion de « \(vm.name) » ?", isPresented: $confirmingRevert,
+            titleVisibility: .visible
+        ) {
+            Button("Annuler la conversion", role: .destructive) {
+                Task { await model.revertConversion(vm.name) }
             }
-
-            engineSection(idle: idle)
-            networkSection(idle: idle)
-            TunnelsSection(
-                vm: vm.name, running: isRunning,
-                hasNics: !(model.networkUI.nics[vm.name] ?? []).isEmpty)
-            DisplaySettingsSection(vm: vm, idle: idle)
-            audioSection(idle: idle)
-            secureBootSection(idle: idle)
-            if !vm.isLinux {
-                gpu3d(idle: idle)
-            } else {
-                linuxGpu3d(idle: idle)
+        } message: {
+            Text(engineRevertMessage())
+        }
+        .confirmationDialog(
+            "Valider la conversion de « \(vm.name) » ?", isPresented: $confirmingDiscard,
+            titleVisibility: .visible
+        ) {
+            Button("Supprimer l'ancien disque", role: .destructive) {
+                Task { await model.discardConversionBackup(vm.name) }
             }
-            sharing(idle: idle)
-            if vm.isLinux { guestFiles }
+        } message: {
+            Text(backup.map { engineDiscardMessage(backup: $0) } ?? "")
+        }
+    }
+}
 
-            if vm.toolsAttached || model.toolsHint[vm.name] != nil {
-                Label(AppModel.toolsHintText, systemImage: "info.circle")
-                    .foregroundStyle(.secondary).fullText()
+/// Confirmations de l'accélération 3D de Windows. Portées par la fiche entière : la proposition de
+/// réactiver Secure Boot peut arriver pendant qu'un autre onglet est affiché.
+private struct Gpu3dDialogs: ViewModifier {
+    @Environment(AppModel.self) private var model
+    let vm: VmInfo
+    @Binding var confirmingSecureBootCut: Bool
+    @Binding var confirmingDriverInstall: Bool
+    @Binding var confirmingGpuDisable: Bool
+
+    func body(content: Content) -> some View {
+        content
+        .confirmationDialog(
+            Gpu3dFlow.secureBootDialogTitle, isPresented: $confirmingSecureBootCut, titleVisibility: .visible
+        ) {
+            Button(Gpu3dFlow.secureBootDialogConfirm) {
+                Task { await model.enableGpu3d(vm.name, cutSecureBoot: true) }
             }
+        } message: {
+            Text(Gpu3dFlow.secureBootDialogMessage)
+        }
+        .confirmationDialog(
+            "Réinstaller le pilote 3D dans « \(vm.name) » ?", isPresented: $confirmingDriverInstall,
+            titleVisibility: .visible
+        ) {
+            Button("Activer le mode test et réinstaller") {
+                Task { await model.installGpuDriver(vm.name, testsigning: true) }
+            }
+        } message: {
+            Text(
+                "Windows redémarrera. Le certificat de test est ajouté aux autorités de confiance de Windows "
+                    + "et le mode test (filigrane « Mode test ») reste actif.")
+        }
+        .confirmationDialog(
+            Gpu3dFlow.uninstallDialogTitle, isPresented: $confirmingGpuDisable, titleVisibility: .visible
+        ) {
+            Button(Gpu3dFlow.uninstallDialogConfirm) {
+                Task { await model.disableGpu3d(vm.name) }
+            }
+        } message: {
+            Text(Gpu3dFlow.uninstallDialogMessage(running: vm.state == .running))
+        }
+        .confirmationDialog(
+            Gpu3dFlow.restoreSecureBootTitle,
+            isPresented: Binding(
+                get: { model.secureBootOffer == vm.name },
+                set: { if !$0 { model.secureBootOffer = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button(Gpu3dFlow.restoreSecureBootConfirm) {
+                Task { await model.restoreSecureBoot(vm.name) }
+            }
+            Button("Laisser coupé", role: .cancel) { model.secureBootOffer = nil }
+        } message: {
+            Text(Gpu3dFlow.restoreSecureBootMessage)
+        }
+    }
+}
 
-            HStack(spacing: 12) {
-                Button {
-                    model.revealInFinder(vm.name)
-                } label: {
-                    Label("Afficher dans le Finder", systemImage: "folder")
-                }
+/// Relevés et feuilles de l'onglet Réseau.
+private struct NetworkTasks: ViewModifier {
+    @Environment(AppModel.self) private var model
+    let vm: VmInfo
+    private var isRunning: Bool { vm.state == .running }
 
-                Button(role: .destructive) {
-                    model.confirmingDelete = true
-                } label: {
-                    Label("Supprimer", systemImage: "trash")
+    func body(content: Content) -> some View {
+        content
+        // Statistiques en direct : une fois par seconde tant que la VM tourne et que la fiche est affichée.
+        .task(id: "stats-\(vm.name)-\(vm.state)") {
+            guard isRunning || vm.state == .starting else {
+                model.networkUI.stats[vm.name] = nil
+                return
+            }
+            var tick = 0
+            while !Task.isCancelled {
+                await model.refreshStats(vm.name)
+                // L'adresse arrive quelques secondes après le démarrage : relecture chaque seconde
+                // tant qu'une carte n'en a pas, toutes les 5 s ensuite (bail renouvelé, changé).
+                if networkShouldReloadNics(tick: Int64(tick), nics: model.networkUI.nics[vm.name] ?? [], vmActive: true) {
+                    await model.loadNics(vm.name)
                 }
-                .disabled(!idle || !isStopped)
+                tick += 1
+                try? await Task.sleep(for: .seconds(1))
             }
         }
-        .lineLimit(1)
+        .sheet(item: Binding(
+            get: { model.networkUI.firewallTarget?.vm == vm.name && model.networkUI.sheetOrigin == .standard ? model.networkUI.firewallTarget : nil },
+            set: { model.networkUI.firewallTarget = $0 }
+        )) { _ in
+            FirewallSheet().environment(model)
+        }
+        .sheet(item: Binding(
+            get: { model.networkUI.shapeTarget?.vm == vm.name && model.networkUI.sheetOrigin == .standard ? model.networkUI.shapeTarget : nil },
+            set: { model.networkUI.shapeTarget = $0 }
+        )) { _ in
+            ShapeSheet().environment(model)
+        }
+        .sheet(item: Binding(
+            get: { model.networkUI.egressTarget?.vm == vm.name && model.networkUI.sheetOrigin == .standard ? model.networkUI.egressTarget : nil },
+            set: { model.networkUI.egressTarget = $0 }
+        )) { _ in
+            ProxySheet().environment(model)
+        }
+    }
+}
+
+/// Icône d'une VM selon son système.
+struct VmIcon: View {
+    let vm: VmInfo
+    let size: CGFloat
+
+    var body: some View {
+        Image(systemName: vm.isLinux ? "terminal.fill" : "macwindow")
+            .font(.system(size: size * 0.48, weight: .medium))
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background(
+                (vm.isLinux ? Color.rust : Color.blue).gradient,
+                in: RoundedRectangle(cornerRadius: size * 0.24))
+            .accessibilityHidden(true)
     }
 }
 

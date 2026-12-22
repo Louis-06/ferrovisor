@@ -34,11 +34,8 @@ final class TunnelUI {
 extension AppModel {
     func loadTunnels(_ vm: String) async {
         let ui = tunnelUI
-        do {
-            ui.tunnels[vm] = try await service.tunnels(vm: vm)
-        } catch {
-            ui.tunnels[vm] = []
-        }
+        let list = (try? await service.tunnels(vm: vm)) ?? []
+        if ui.tunnels[vm] != list { ui.tunnels[vm] = list }
     }
 
     func loadTunnelTools() async {

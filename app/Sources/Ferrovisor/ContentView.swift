@@ -17,12 +17,15 @@ struct ContentView: View {
             } detail: {
                 if let vm = model.selectedVM {
                     DetailView(vm: vm)
-                } else {
-                    ContentUnavailableView(
-                        "Aucune VM sélectionnée",
-                        systemImage: "desktopcomputer",
-                        description: Text("Sélectionnez une machine virtuelle ou créez-en une avec « + ».")
-                    )
+                } else if model.loaded {
+                    ContentUnavailableView {
+                        Label("Aucune machine virtuelle", systemImage: "desktopcomputer")
+                    } description: {
+                        Text("Créez une machine Windows 11 ou Linux pour commencer.")
+                    } actions: {
+                        Button("Nouvelle machine virtuelle…") { model.openNewVM() }
+                            .buttonStyle(.borderedProminent)
+                    }
                 }
             }
         }
@@ -49,8 +52,8 @@ struct ContentView: View {
             message: { Text(model.errorMessage ?? "") }
         )
         // Rafraîchissement toutes les 2 s tant que la fenêtre est visible.
+        .task { await model.loadDoctor() }
         .task {
-            await model.loadDoctor()
             while !Task.isCancelled {
                 await model.refresh()
                 try? await Task.sleep(for: .seconds(2))
@@ -124,29 +127,22 @@ struct SidebarView: View {
         @Bindable var model = model
         List(selection: $model.selection) {
             ForEach(model.vms, id: \.name) { vm in
-                HStack(spacing: 10) {
-                    Circle().fill(vm.state.color).frame(width: 10, height: 10)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(vm.name).fontWeight(.medium)
-                        if let tag = engineLegacyTag(native: vm.engineNative) {
-                            Text("\(vm.os) · \(tag)").font(.caption).foregroundStyle(.orange)
-                        } else {
-                            Text(vm.os).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                .tag(vm.name)
-                .contextMenu {
-                    Button("Instantanés…") { openWindow(id: "snapshots", value: vm.name) }
-                    Button("Cloner…") {
-                        model.cloneUI.start(source: vm.name, existing: model.vms.map(\.name))
-                    }
-                    .disabled(vm.state != .stopped || model.pending[vm.name] != nil)
-                }
+                SidebarRow(vm: vm, busy: model.pending[vm.name] != nil).tag(vm.name)
+            }
+        }
+        // Clic droit, et double-clic : ouvrir l'écran, ou démarrer une VM arrêtée.
+        .contextMenu(forSelectionType: String.self) { names in
+            if let vm = vm(names) { menu(vm) }
+        } primaryAction: { names in
+            guard let vm = vm(names) else { return }
+            if vm.state == .running {
+                openWindow(id: "display", value: vm.name)
+            } else if canStart(vm) {
+                start(vm)
             }
         }
         .overlay {
-            if model.vms.isEmpty {
+            if model.loaded, model.vms.isEmpty {
                 Text("Aucune VM").foregroundStyle(.secondary)
             }
         }
@@ -158,5 +154,66 @@ struct SidebarView: View {
                 .help("Nouvelle machine virtuelle (⌘N)")
             }
         }
+    }
+
+    private func vm(_ names: Set<String>) -> VmInfo? {
+        names.first.flatMap { n in model.vms.first { $0.name == n } }
+    }
+
+    private func canStart(_ vm: VmInfo) -> Bool {
+        vm.state == .stopped && vm.engineNative && model.pending[vm.name] == nil
+    }
+
+    private func start(_ vm: VmInfo) {
+        Task {
+            if await model.start(vm.name) { openWindow(id: "display", value: vm.name) }
+        }
+    }
+
+    @ViewBuilder private func menu(_ vm: VmInfo) -> some View {
+        let idle = model.pending[vm.name] == nil
+        if vm.state == .running {
+            Button("Afficher l'écran") { openWindow(id: "display", value: vm.name) }
+            Button("Arrêter") { Task { await model.stop(vm.name, force: false) } }
+                .disabled(!idle)
+        } else {
+            Button("Démarrer") { start(vm) }.disabled(!canStart(vm))
+        }
+        Divider()
+        Button("Instantanés…") { openWindow(id: "snapshots", value: vm.name) }
+        Button("Cloner…") {
+            model.cloneUI.start(source: vm.name, existing: model.vms.map(\.name))
+        }
+        .disabled(vm.state != .stopped || !idle)
+        Divider()
+        Button("Afficher dans le Finder") { model.revealInFinder(vm.name) }
+    }
+}
+
+/// Une VM de la liste : icône du système, nom, état.
+private struct SidebarRow: View {
+    let vm: VmInfo
+    let busy: Bool
+
+    var body: some View {
+        HStack(spacing: 10) {
+            VmIcon(vm: vm, size: 28)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(vm.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                if let tag = engineLegacyTag(native: vm.engineNative) {
+                    Text(tag).font(.caption).foregroundStyle(.orange)
+                } else {
+                    Text(vm.state.label).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 4)
+            if busy {
+                ProgressView().controlSize(.small)
+            } else if vm.state != .stopped {
+                Circle().fill(vm.state.color).frame(width: 8, height: 8)
+            }
+        }
+        .padding(.vertical, 3)
+        .accessibilityElement(children: .combine)
     }
 }

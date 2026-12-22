@@ -109,7 +109,8 @@ final class NetworkUI {
 extension AppModel {
     func loadNetworks() async {
         do {
-            networkUI.networks = try await service.networks()
+            let list = try await service.networks()
+            if networkUI.networks != list { networkUI.networks = list }
             networkUI.listError = nil
             if let sel = networkUI.selected, !networkUI.networks.contains(where: { $0.name == sel }) {
                 networkUI.selected = nil
@@ -284,7 +285,9 @@ extension AppModel {
     }
 
     func loadNics(_ vm: String) async {
-        do { networkUI.nics[vm] = try await service.vmNics(vm) } catch { networkUI.nics[vm] = nil }
+        let nics = try? await service.vmNics(vm)
+        // Relevé périodique : rien n'est redessiné si rien n'a changé.
+        if networkUI.nics[vm] != nics { networkUI.nics[vm] = nics }
     }
 
     func loadAllNics() async {
@@ -339,7 +342,8 @@ extension AppModel {
 
     /// Un échantillon de statistiques ; vide si la VM n'est pas connectée au démon.
     func refreshStats(_ vm: String) async {
-        networkUI.stats[vm] = (try? await service.nicStats(vm)) ?? []
+        let stats = (try? await service.nicStats(vm)) ?? []
+        if networkUI.stats[vm] != stats { networkUI.stats[vm] = stats }
     }
 
     func openFirewall(_ vm: String, index: UInt32) async {

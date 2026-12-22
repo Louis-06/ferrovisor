@@ -9,8 +9,13 @@ final class AppModel {
     var selection: String?
     /// Opérations en cours, par nom de VM (texte affiché avec l'indicateur de progression).
     var pending: [String: String] = [:]
-    /// Samba (Homebrew) installé : nécessaire au dossier partagé.
-    var sambaInstalled = true
+    /// Première lecture de la liste faite (avant : ni « Aucune VM », ni fiche vide).
+    private(set) var loaded = false
+    /// Onglet affiché de la fiche, gardé en passant d'une VM à l'autre.
+    var detailTab = DetailTab.summary
+    /// Ce que cette installation sait faire : relevé hors du fil de l'interface.
+    private(set) var support = HostSupport()
+    var sambaInstalled: Bool { support.sharing }
     /// Avertissement sur le dossier partagé (Samba absent, redémarrage nécessaire), par VM.
     var shareHint: [String: String] = [:]
     /// Message d'aide affiché après l'attache du média des outils, par nom de VM.
@@ -116,19 +121,25 @@ final class AppModel {
     var selectedVM: VmInfo? { vms.first { $0.name == selection } }
 
     func loadDoctor() async {
+        async let support = service.hostSupport()
         toolChecks = await service.doctor()
+        self.support = await support
     }
 
     func refresh() async {
         do {
             let list = try await service.list()
-            vms = list
-            sambaInstalled = service.sambaInstalled()
+            // Une affectation redessine tout ce qui lit la liste, même identique.
+            if vms != list { vms = list }
+            if !loaded { loaded = true }
             syncAgents()
             finishInstallations(list)
             driveGpu3d(list)
             if let sel = selection, !list.contains(where: { $0.name == sel }) {
                 selection = nil
+            }
+            if selection == nil {
+                selection = (list.first { $0.state == .running } ?? list.first)?.name
             }
         } catch {
             errorMessage = message(for: error)
@@ -269,8 +280,8 @@ final class AppModel {
     // MARK: Accélération 3D (expérimental)
 
     /// Pourquoi la 3D est indisponible (pile 3D absente), `nil` si possible.
-    var gpu3dUnavailableReason: String? { service.gpu3dUnavailableReason() }
-    var gpu3dLinuxUnavailableReason: String? { service.gpu3dLinuxUnavailableReason() }
+    var gpu3dUnavailableReason: String? { support.gpu3dUnavailable }
+    var gpu3dLinuxUnavailableReason: String? { support.gpu3dLinuxUnavailable }
 
     /// Active ou coupe la 3D expérimentale d'une VM Linux (étape 20c : OpenGL par virgl, Vulkan par
     /// Venus ; VM arrêtée, effet au prochain démarrage ; aucun pilote à installer).
@@ -284,7 +295,7 @@ final class AppModel {
     var secureBoot: [String: SecureBootInfo] = [:]
 
     func refreshSecureBoot(_ name: String) async {
-        if let info = try? await service.secureBootInfo(name) { secureBoot[name] = info }
+        if let info = try? await service.secureBootInfo(name), secureBoot[name] != info { secureBoot[name] = info }
     }
 
     /// Active ou coupe Secure Boot (VM arrêtée) ; refusé par le cœur si la 3D est utilisée.

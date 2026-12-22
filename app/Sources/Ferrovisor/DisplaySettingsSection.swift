@@ -42,8 +42,7 @@ struct DisplaySettingsSection: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Écran").font(.headline)
+        Section("Écran") {
             Picker(
                 "Résolution",
                 selection: Binding(
@@ -65,6 +64,7 @@ struct DisplaySettingsSection: View {
             }
             .pickerStyle(.segmented)
             .disabled(!idle)
+            .onAppear { fillCustom() }
 
             if fixed {
                 Picker(
@@ -133,9 +133,7 @@ struct DisplaySettingsSection: View {
                     fixed: fixed, running: isRunning, gpu3d: vm.displayGpu3d, isLinux: vm.isLinux)
             )
             .font(.callout).foregroundStyle(.secondary).fullText()
-            .lineLimit(3)
         }
-        .onAppear { fillCustom() }
     }
 
     private func fillCustom() {

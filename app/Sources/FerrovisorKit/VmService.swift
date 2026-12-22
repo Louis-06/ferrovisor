@@ -85,7 +85,15 @@ public final class VmService: Sendable {
     }
 
     /// Samba (Homebrew) est-il installé ?
-    public func sambaInstalled() -> Bool { manager.sambaInstalled() }
+    /// Contrôles de l'installation (lectures de disque : jamais sur le fil de l'interface).
+    public func hostSupport() async -> HostSupport {
+        await Task.detached { [manager] in
+            HostSupport(
+                sharing: manager.sambaInstalled(),
+                gpu3dUnavailable: manager.gpu3dUnavailableReason(),
+                gpu3dLinuxUnavailable: manager.gpu3dLinuxUnavailableReason())
+        }.value
+    }
 
     /// Règle le suivi de la taille de la fenêtre Écran (persisté).
     public func setDisplayResize(_ name: String, _ mode: DisplayResize) async throws {
@@ -166,12 +174,6 @@ public final class VmService: Sendable {
             try manager.setSecureBoot(name: name, enabled: enabled)
         }.value
     }
-
-    /// Pourquoi la 3D est indisponible sur ce Mac (`nil` : pile 3D présente).
-    public func gpu3dUnavailableReason() -> String? { manager.gpu3dUnavailableReason() }
-
-    /// Idem pour une VM Linux (étape 20c) : seule la pile de rendu est requise.
-    public func gpu3dLinuxUnavailableReason() -> String? { manager.gpu3dLinuxUnavailableReason() }
 
     // MARK: Réseaux (étape 15a)
 
@@ -621,4 +623,19 @@ public func message(for error: Error) -> String {
         }
     }
     return error.localizedDescription
+}
+
+/// Ce que cette installation sait faire.
+public struct HostSupport: Equatable, Sendable {
+    /// Serveur de dossiers partagés présent.
+    public var sharing: Bool
+    /// Pourquoi la 3D est indisponible (pile 3D absente), `nil` si possible.
+    public var gpu3dUnavailable: String?
+    public var gpu3dLinuxUnavailable: String?
+
+    public init(sharing: Bool = true, gpu3dUnavailable: String? = nil, gpu3dLinuxUnavailable: String? = nil) {
+        self.sharing = sharing
+        self.gpu3dUnavailable = gpu3dUnavailable
+        self.gpu3dLinuxUnavailable = gpu3dLinuxUnavailable
+    }
 }

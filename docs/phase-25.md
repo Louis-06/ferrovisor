@@ -42,6 +42,7 @@ services locaux du Mac, dossiers `.fvm` d'autrui à traiter comme des programmes
 - La fiche d'une VM était une seule longue page. Elle a maintenant un en-tête fixe (état, action principale) et cinq
   onglets : Résumé, Écran et son, Réseau, Partage, Avancé (⌘1 à ⌘5).
 - Seul l'onglet affiché existe : les relevés à la seconde du réseau et des tunnels s'arrêtent quand on le quitte.
+- Les outils des tunnels, rarement réglés, sont repliés.
 - Barre latérale : icône du système, état, clic droit (démarrer, écran, arrêter, instantanés, cloner) et double-clic.
 - Une VM est toujours sélectionnée au lancement ; l'arrêt forcé demande confirmation.
 - Fluidité : la liste n'est redessinée que si elle a changé, les contrôles de l'installation (partage, 3D) ne se font

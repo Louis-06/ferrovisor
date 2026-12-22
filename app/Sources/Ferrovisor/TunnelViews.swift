@@ -11,38 +11,43 @@ struct TunnelsSection: View {
     var body: some View {
         let ui = model.tunnelUI
         let list = ui.tunnels[vm] ?? []
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Tunnels").font(.headline)
+        Section("Tunnels") {
             Text(
                 "Rend un service de la VM joignable de l'extérieur, avec des outils que vous installez vous-même (Ferrovisor ne télécharge ni n'installe rien)."
             )
-            .font(.callout).foregroundStyle(.secondary)
-            .lineLimit(3)
-            if !hasNics {
-                Text("Les tunnels exigent le réseau de Ferrovisor : ajoutez d'abord une carte à cette VM (section Réseau).")
-                    .font(.callout).foregroundStyle(.secondary)
+            .font(.callout).foregroundStyle(.secondary).fullText()
+            .task(id: "\(vm)-\(running)") {
+                await model.loadTunnelTools()
+                await model.loadTunnels(vm)
             }
-            ForEach(ui.tools, id: \.name) { tool in
-                HStack(spacing: 8) {
-                    Text("\(tool.name) : \(tool.path ?? "—") (\(tunnelToolSourceText(tool: tool)))")
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                        .textSelection(.enabled)
-                    Spacer()
-                    Button(tunnelToolChooseTitle(tool: tool)) { Task { await model.chooseTunnelTool(tool.name) } }
-                        .controlSize(.small)
-                    if tool.configured {
-                        Button("Détection automatique") { Task { await model.setTunnelToolPath(tool.name, path: nil) } }
-                            .controlSize(.small)
+            .task(id: "poll-\(vm)-\(running)") {
+                var tick = 0
+                while !Task.isCancelled {
+                    if tunnelShouldReload(tick: Int64(tick), tunnels: model.tunnelUI.tunnels[vm] ?? []) {
+                        await model.loadTunnels(vm)
                     }
-                }
-                if let m = tunnelToolMissingText(tool: tool) {
-                    Label(m, systemImage: "exclamationmark.triangle")
-                        .font(.caption).foregroundStyle(tool.path == nil ? .orange : .secondary)
-                        .lineLimit(3).textSelection(.enabled)
+                    tick += 1
+                    try? await Task.sleep(for: .seconds(1))
                 }
             }
-            if let e = ui.toolError { Text(e).font(.caption).foregroundStyle(.red).textSelection(.enabled) }
-            Text(tunnelToolPathNote()).font(.caption).foregroundStyle(.secondary)
+            .sheet(
+                isPresented: Binding(
+                    get: { model.tunnelUI.addTarget == vm },
+                    set: { if !$0 { model.tunnelUI.addTarget = nil } })
+            ) {
+                TunnelAddSheet(vm: vm).environment(model)
+            }
+            .sheet(
+                item: Binding(
+                    get: { model.tunnelUI.logTarget?.vm == vm ? model.tunnelUI.logTarget : nil },
+                    set: { model.tunnelUI.logTarget = $0 })
+            ) { _ in
+                TunnelLogSheet().environment(model)
+            }
+            if !hasNics {
+                Text("Les tunnels exigent le réseau de Ferrovisor : ajoutez d'abord une carte à cette VM, ci-dessus.")
+                    .font(.callout).foregroundStyle(.secondary).fullText()
+            }
             ForEach(list, id: \.id) { t in
                 TunnelRow(t: t, multipleNics: (model.networkUI.nics[vm]?.count ?? 0) > 1)
             }
@@ -54,34 +59,34 @@ struct TunnelsSection: View {
                 }
                 .disabled(!hasNics)
             }
-        }
-        .task(id: "\(vm)-\(running)") {
-            await model.loadTunnelTools()
-            await model.loadTunnels(vm)
-        }
-        .task(id: "poll-\(vm)-\(running)") {
-            var tick = 0
-            while !Task.isCancelled {
-                if tunnelShouldReload(tick: Int64(tick), tunnels: model.tunnelUI.tunnels[vm] ?? []) {
-                    await model.loadTunnels(vm)
+            // Réglage rare : replié pour laisser la place aux tunnels.
+            DisclosureGroup("Outils (\(ui.tools.filter { $0.path != nil }.count) sur \(ui.tools.count) trouvés)") {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(ui.tools, id: \.name) { tool in
+                        HStack(spacing: 8) {
+                            Text("\(tool.name) : \(tool.path ?? "—") (\(tunnelToolSourceText(tool: tool)))")
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                                .textSelection(.enabled)
+                            Spacer()
+                            Button(tunnelToolChooseTitle(tool: tool)) { Task { await model.chooseTunnelTool(tool.name) } }
+                                .controlSize(.small)
+                            if tool.configured {
+                                Button("Détection automatique") { Task { await model.setTunnelToolPath(tool.name, path: nil) } }
+                                    .controlSize(.small)
+                            }
+                        }
+                        if let m = tunnelToolMissingText(tool: tool) {
+                            Label(m, systemImage: "exclamationmark.triangle")
+                                .font(.caption).foregroundStyle(tool.path == nil ? .orange : .secondary)
+                                .fullText().textSelection(.enabled)
+                        }
+                    }
+                    if let e = ui.toolError { Text(e).font(.caption).foregroundStyle(.red).textSelection(.enabled) }
+                    Text(tunnelToolPathNote()).font(.caption).foregroundStyle(.secondary).fullText()
                 }
-                tick += 1
-                try? await Task.sleep(for: .seconds(1))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 4)
             }
-        }
-        .sheet(
-            isPresented: Binding(
-                get: { model.tunnelUI.addTarget == vm },
-                set: { if !$0 { model.tunnelUI.addTarget = nil } })
-        ) {
-            TunnelAddSheet(vm: vm).environment(model)
-        }
-        .sheet(
-            item: Binding(
-                get: { model.tunnelUI.logTarget?.vm == vm ? model.tunnelUI.logTarget : nil },
-                set: { model.tunnelUI.logTarget = $0 })
-        ) { _ in
-            TunnelLogSheet().environment(model)
         }
     }
 }
