@@ -719,30 +719,69 @@ fn skip_initial_setup(user: &str) {
         return;
     };
     let f: Vec<&str> = line.split(':').collect();
-    let (Some(uid), Some(gid), Some(home)) = (
+    let (Some(uid), Some(gid), Some(&home)) = (
         f.get(2).and_then(|v| v.parse::<u32>().ok()),
         f.get(3).and_then(|v| v.parse::<u32>().ok()),
         f.get(5),
     ) else {
         return;
     };
-    let dir = Path::new(home).join(".config");
-    if fs::create_dir_all(&dir).is_ok() {
-        let file = dir.join("gnome-initial-setup-done");
-        if fs::write(&file, "yes\n").is_ok() {
-            for p in [&dir, &file] {
-                if let Ok(c) = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()) {
-                    // SAFETY: chemin C valide ; les identifiants viennent de /etc/passwd.
-                    unsafe { libc::chown(c.as_ptr(), uid, gid) };
-                }
-            }
-        }
-    }
+    let acc = crate::share::Account {
+        name: user.to_string(),
+        uid,
+        gid,
+        home: home.into(),
+    };
+    mark_initial_setup_done(acc);
+}
+
+/// Écrit le marqueur sous l'identité de l'utilisateur : un lien placé dans son dossier personnel
+/// ne donne aucun droit de plus que les siens, et aucun `chown` n'est nécessaire.
+fn mark_initial_setup_done(acc: crate::share::Account) {
+    // Fil jetable : le changement d'identité est irréversible.
+    let _ = std::thread::spawn(move || -> std::io::Result<()> {
+        crate::share::become_user(&acc)?;
+        let dir = acc.home.join(".config");
+        fs::create_dir_all(&dir)?;
+        // `create_new` : ni lien suivi, ni fichier existant réécrit.
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dir.join("gnome-initial-setup-done"))?;
+        std::io::Write::write_all(&mut f, b"yes\n")
+    })
+    .join();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marqueur_gnome_sans_suivre_de_lien() {
+        let home = tempfile::tempdir().unwrap();
+        let acc = crate::share::Account {
+            name: "moi".into(),
+            // SAFETY: appels sans argument.
+            uid: unsafe { libc::getuid() },
+            gid: unsafe { libc::getgid() },
+            home: home.path().into(),
+        };
+        // Sous Linux sans root, `setgroups` est refusé : le test se limite alors à l'absence
+        // d'écriture. Sur le Mac, le changement d'identité est sans effet.
+        let marker = home.path().join(".config/gnome-initial-setup-done");
+        if cfg!(not(target_os = "linux")) {
+            mark_initial_setup_done(acc.clone());
+            assert_eq!(fs::read_to_string(&marker).unwrap(), "yes\n");
+            fs::remove_file(&marker).unwrap();
+        } else {
+            fs::create_dir_all(home.path().join(".config")).unwrap();
+        }
+        let target = home.path().join("cible");
+        std::os::unix::fs::symlink(&target, &marker).unwrap();
+        mark_initial_setup_done(acc);
+        assert!(!target.exists(), "le lien ne doit pas être suivi");
+    }
 
     #[test]
     fn etat_aller_retour_et_defaut() {

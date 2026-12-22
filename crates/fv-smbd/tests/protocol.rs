@@ -34,6 +34,10 @@ impl Env {
     }
 
     fn with(gmac: bool, dialects: &[u16], algs: &[u16]) -> Self {
+        Self::with_listed(gmac, dialects, algs, fv_smbd::server::MAX_LISTED)
+    }
+
+    fn with_listed(gmac: bool, dialects: &[u16], algs: &[u16], max_listed: usize) -> Self {
         let dir = tempfile::tempdir().unwrap();
         // Les dossiers sont canoniques (sous /private sur macOS) pour comparer des chemins.
         let root = fs::canonicalize(dir.path()).unwrap();
@@ -67,6 +71,7 @@ impl Env {
         a.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
         let mut server = Server::new(cfg, PW.to_string());
         server.set_prefer_gmac(gmac);
+        server.set_max_listed(max_listed);
         let srv = std::thread::spawn(move || {
             let mut rd = &b;
             let mut wr = &b;
@@ -1425,4 +1430,32 @@ fn negociation_smb1_multi_protocole_de_windows() {
     assert_eq!(c.login(USER, PW, true, false), 0);
     drop(c);
     h.join().unwrap();
+}
+
+/// Le total des entrées de listage gardées par session est borné ; un listage entièrement lu est
+/// libéré pour faire de la place, sans que le client le voie.
+#[test]
+fn listages_bornes_par_session() {
+    // Deux dossiers ouverts de 12 entrées (« . », « .. » et 10 fichiers) pour un plafond de 20.
+    let mut e = Env::with_listed(false, &[0x0311], &[2, 1], 20);
+    for i in 0..10 {
+        fs::write(e.share.join(format!("f{i}")), b"").unwrap();
+    }
+    e.login();
+    let a = fid_of(&e.c.create("", READ, 1, 1).body, 64);
+    let b = fid_of(&e.c.create("", READ, 1, 1).body, 64);
+    // Lecture partielle (une entrée) : la liste reste due au client.
+    assert_eq!(e.c.query_directory(a, 37, 0x02, "*", 65536).status, 0);
+    assert_eq!(
+        e.c.query_directory(b, 37, 0, "*", 65536).status,
+        status::INSUFFICIENT_RESOURCES
+    );
+    // A lu jusqu'au bout : la place est reprise, et A répond toujours « plus de fichiers ».
+    assert_eq!(e.c.query_directory(a, 37, 0, "*", 65536).status, 0);
+    assert_eq!(e.c.query_directory(b, 37, 0, "*", 65536).status, 0);
+    assert_eq!(
+        e.c.query_directory(a, 37, 0, "*", 65536).status,
+        status::NO_MORE_FILES
+    );
+    e.finish();
 }

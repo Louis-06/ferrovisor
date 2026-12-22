@@ -16,7 +16,7 @@
 //!   changé (équivalent du correctif `qemu-fv-scanout.patch`).
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
@@ -24,8 +24,8 @@ use std::time::{Duration, Instant};
 use super::virtio::{BarHook, Chain, Io, VirtioBackend, VirtioCore, VirtioPci};
 use super::virtio_gpu::{
     format_layout, GpuHandle, Hdr, Shared, VirtioGpu, FLAG_FENCE, FLAG_INFO_RING_IDX, HDR_LEN,
-    RESP_ERR_INVALID_CONTEXT_ID, RESP_ERR_INVALID_PARAMETER, RESP_ERR_INVALID_RESOURCE_ID,
-    RESP_ERR_UNSPEC, RESP_OK_NODATA,
+    MAX_SIZE, RESP_ERR_INVALID_CONTEXT_ID, RESP_ERR_INVALID_PARAMETER,
+    RESP_ERR_INVALID_RESOURCE_ID, RESP_ERR_OUT_OF_MEMORY, RESP_ERR_UNSPEC, RESP_OK_NODATA,
 };
 use super::virtio_gpu_gl::{
     ctx_id_valid, global_fence_retires, parse_attach_backing, parse_create_3d, parse_set_scanout,
@@ -93,26 +93,133 @@ const MAX_BLOB_SIZE: u64 = 4 << 30;
 const MAX_BLOBS: usize = 16384;
 /// Contextes maximaux hors moteur OpenGL (Windows : quelques-uns en pratique).
 const MAX_CTX_NO_GL: usize = 256;
+/// Octets de commandes reçues et pas encore exécutées avant de laisser la suite dans la file
+/// (deux soumissions maximales ; une de plus peut déjà être engagée).
+const MAX_QUEUED_BYTES: usize = 2 * MAX_SUBMIT;
+/// Morceaux (`iovec`) par blob et cumulés sur toute la machine, supports `vrend` compris
+/// (64 Mio de tableaux ; 16 Gio en pages de 4 Kio).
+const MAX_BLOB_IOV: usize = 1 << 20;
+const MAX_TOTAL_IOV: usize = 1 << 22;
 /// Bits de `virgl_renderer_resource_create_blob_args.blob_mem`.
+const BLOB_MEM_GUEST: u32 = 1;
 const BLOB_MEM_HOST3D: u32 = 2;
+
+/// Total des blobs alloués côté hôte : deux fois la fenêtre hostmem (les blobs mappés y tiennent,
+/// autant restent non mappés), sans dépasser la moitié de la RAM du Mac, avec au moins la fenêtre.
+fn host_blob_budget(hostmem: u64, ram: u64) -> u64 {
+    hostmem.saturating_mul(2).min((ram / 2).max(hostmem))
+}
+
+/// RAM physique du Mac (8 Gio supposés si elle est illisible).
+fn host_ram() -> u64 {
+    let mut v = 0u64;
+    let mut len = std::mem::size_of::<u64>();
+    // SAFETY: nom terminé par un zéro, tampon de 8 octets de taille annoncée.
+    let r = unsafe {
+        libc::sysctlbyname(
+            c"hw.memsize".as_ptr(),
+            (&mut v as *mut u64).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if r == 0 {
+        v
+    } else {
+        8 << 30
+    }
+}
+
+/// Ce que l'invité a en vol : commandes non répondues et octets non encore exécutés.
+#[derive(Default)]
+struct Flight {
+    cmds: AtomicUsize,
+    bytes: AtomicUsize,
+    cursors: AtomicUsize,
+    /// Des chaînes attendent dans la file de commandes.
+    stalled: AtomicBool,
+}
+
+impl Flight {
+    fn full(&self, max_cmds: usize) -> bool {
+        self.cmds.load(Ordering::SeqCst) >= max_cmds
+            || self.bytes.load(Ordering::SeqCst) >= MAX_QUEUED_BYTES
+    }
+}
+
+/// Jeton d'une commande ou d'une forme de curseur : sa destruction rend le compte, quel que soit
+/// le chemin (réponse remise, réinitialisation, fin de machine).
+struct Ticket {
+    flight: Arc<Flight>,
+    bytes: usize,
+    cursor: bool,
+}
+
+impl Ticket {
+    fn cmd(flight: &Arc<Flight>, bytes: usize) -> Self {
+        flight.cmds.fetch_add(1, Ordering::SeqCst);
+        flight.bytes.fetch_add(bytes, Ordering::SeqCst);
+        Self {
+            flight: flight.clone(),
+            bytes,
+            cursor: false,
+        }
+    }
+
+    fn cursor(flight: &Arc<Flight>) -> Self {
+        flight.cursors.fetch_add(1, Ordering::SeqCst);
+        Self {
+            flight: flight.clone(),
+            bytes: 0,
+            cursor: true,
+        }
+    }
+
+    /// La commande a été exécutée : son tampon est libéré.
+    fn free_bytes(&mut self) {
+        self.flight.bytes.fetch_sub(self.bytes, Ordering::SeqCst);
+        self.bytes = 0;
+    }
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        self.free_bytes();
+        let n = if self.cursor {
+            &self.flight.cursors
+        } else {
+            &self.flight.cmds
+        };
+        n.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 enum Msg {
     Cmd {
         epoch: u64,
         chain: Chain,
         cmd: Vec<u8>,
+        ticket: Ticket,
     },
     /// Commande de la file du curseur (déjà acquittée : elle n'a pas de réponse).
-    Cursor(Vec<u8>),
+    Cursor(Vec<u8>, Ticket),
     Fence(FenceEvent),
     Reset,
     Quit,
 }
 
 struct Done {
+    /// Rendu quand la réponse est remise à l'invité.
+    _ticket: Ticket,
     epoch: u64,
     chain: Chain,
     resp: Vec<u8>,
+}
+
+/// Le blob demandé tient-il dans le budget ?
+fn blob_fits(used: u64, size: u64, budget: u64) -> bool {
+    used.saturating_add(size) <= budget
 }
 
 /// Transport : ne fait que passer les commandes au fil de travail et rendre ses réponses.
@@ -122,6 +229,35 @@ struct Front {
     done: Arc<Mutex<Vec<Done>>>,
     epoch: Arc<AtomicU64>,
     num_capsets: u32,
+    flight: Arc<Flight>,
+}
+
+impl Front {
+    /// Transmet les commandes au fil de travail, dans la limite de ce qui peut être en vol (une
+    /// file entière) ; la suite reste dans la file et repart à la prochaine réponse.
+    fn submit_queue(&mut self, io: &mut Io) {
+        let epoch = self.epoch.load(Ordering::Acquire);
+        let max = io.queue_size(0);
+        loop {
+            if self.flight.full(max) {
+                // Drapeau posé avant de relire les comptes : pas de réveil perdu.
+                self.flight.stalled.store(true, Ordering::SeqCst);
+                if self.flight.full(max) {
+                    return;
+                }
+            }
+            self.flight.stalled.store(false, Ordering::SeqCst);
+            let Some(chain) = io.pop(0) else { return };
+            let cmd = io.read_chain(&chain);
+            let ticket = Ticket::cmd(&self.flight, cmd.len());
+            let _ = self.tx.send(Msg::Cmd {
+                epoch,
+                chain,
+                cmd,
+                ticket,
+            });
+        }
+    }
 }
 
 impl VirtioBackend for Front {
@@ -156,18 +292,16 @@ impl VirtioBackend for Front {
 
     fn notify(&mut self, io: &mut Io, q: usize) {
         match q {
-            0 => {
-                let epoch = self.epoch.load(Ordering::Acquire);
-                while let Some(chain) = io.pop(0) {
-                    let cmd = io.read_chain(&chain);
-                    let _ = self.tx.send(Msg::Cmd { epoch, chain, cmd });
-                }
-            }
+            0 => self.submit_queue(io),
             1 => {
                 // Curseur : pas de réponse ; le fil de travail lit la forme (il a les ressources).
                 while let Some(chain) = io.pop(1) {
-                    let cmd = io.read_chain(&chain);
-                    let _ = self.tx.send(Msg::Cursor(cmd));
+                    // Fil de travail en retard : la forme est abandonnée plutôt qu'accumulée.
+                    if self.flight.cursors.load(Ordering::SeqCst) < io.queue_size(1) {
+                        let cmd = io.read_chain_max(&chain, 64);
+                        let ticket = Ticket::cursor(&self.flight);
+                        let _ = self.tx.send(Msg::Cursor(cmd, ticket));
+                    }
                     io.complete(1, &chain, 0);
                 }
             }
@@ -185,9 +319,13 @@ impl VirtioBackend for Front {
             let n = io.write_chain(&d.chain, &d.resp);
             io.complete(0, &d.chain, n as u32);
         }
+        if self.flight.stalled.load(Ordering::SeqCst) {
+            self.submit_queue(io);
+        }
     }
 
     fn reset(&mut self) {
+        self.flight.stalled.store(false, Ordering::SeqCst);
         self.epoch.fetch_add(1, Ordering::AcqRel);
         self.done.lock().unwrap().clear();
         let _ = self.tx.send(Msg::Reset);
@@ -203,6 +341,8 @@ impl Drop for Front {
 /// Ressource de type blob connue du moteur.
 struct BlobRes {
     size: u64,
+    /// Mémoire allouée côté hôte (hors blobs faits des seules pages de l'invité).
+    host: bool,
     /// Décalage où elle est mappée dans la fenêtre hostmem.
     mapped: Option<u64>,
     /// Pages de l'invité passées au moteur (doivent vivre autant que la ressource).
@@ -215,6 +355,7 @@ unsafe impl Send for BlobRes {}
 
 /// Réponse en attente de la clôture `(ctx, ring, fence_id)`.
 struct Pending {
+    ticket: Ticket,
     ctx: u32,
     ring: u32,
     fence_id: u64,
@@ -275,11 +416,21 @@ struct BlobScanout {
     layout: [usize; 3],
 }
 
+/// Écran : au plus la plus grande taille demandable (8192 × 8192), comme les autres chemins.
+fn scanout_size_ok(w: u32, h: u32) -> bool {
+    w <= MAX_SIZE.0 && h <= MAX_SIZE.1
+}
+
 /// Fil de travail de la machine courante : le moteur de rendu est global au processus, une
 /// nouvelle machine (redémarrage de l'invité) attend la fin de la précédente.
 static ACTIVE: Mutex<Option<(Sender<Msg>, std::thread::JoinHandle<()>)>> = Mutex::new(None);
 
 struct Worker {
+    flight: Arc<Flight>,
+    /// Jeton de la commande en cours, repris par sa réponse ou sa clôture.
+    ticket: Option<Ticket>,
+    /// Plafond des blobs alloués côté hôte (`host_blob_budget`).
+    blob_budget: u64,
     api: Virgl,
     gpu: VirtioGpu,
     mem: Arc<GuestMemory>,
@@ -399,8 +550,17 @@ impl Worker {
     /// Traite un message ; `true` : fin de la machine.
     fn handle(&mut self, m: Msg) -> bool {
         match m {
-            Msg::Cmd { epoch, chain, cmd } => self.command(epoch, chain, &cmd),
-            Msg::Cursor(cmd) => self.cursor(&cmd),
+            Msg::Cmd {
+                epoch,
+                chain,
+                cmd,
+                mut ticket,
+            } => {
+                ticket.free_bytes();
+                self.ticket = Some(ticket);
+                self.command(epoch, chain, &cmd);
+            }
+            Msg::Cursor(cmd, _ticket) => self.cursor(&cmd),
             Msg::Fence(e) => self.retire(e),
             Msg::Reset => self.reset(),
             Msg::Quit => return true,
@@ -461,7 +621,8 @@ impl Worker {
 
     /// Rend à l'invité les réponses prêtes (réveille le transport, hors de tout verrou).
     fn flush(&self) {
-        if self.done.lock().unwrap().is_empty() {
+        // `stalled` : une réinitialisation rend des jetons sans produire de réponse.
+        if self.done.lock().unwrap().is_empty() && !self.flight.stalled.load(Ordering::SeqCst) {
             return;
         }
         if let Some(core) = self.core.get().and_then(Weak::upgrade) {
@@ -469,13 +630,18 @@ impl Worker {
         }
     }
 
-    fn finish(&mut self, epoch: u64, chain: Chain, resp: Vec<u8>) {
+    fn finish(&mut self, ticket: Ticket, epoch: u64, chain: Chain, resp: Vec<u8>) {
         if self.ring.enabled() {
             let kind = le32(&resp, 0).unwrap_or(0);
             let fence = le64(&resp, 8).unwrap_or(0);
             self.ring.record("resp", kind, 0, 0, fence, 0);
         }
-        self.done.lock().unwrap().push(Done { epoch, chain, resp });
+        self.done.lock().unwrap().push(Done {
+            _ticket: ticket,
+            epoch,
+            chain,
+            resp,
+        });
     }
 
     fn retire(&mut self, e: FenceEvent) {
@@ -493,7 +659,7 @@ impl Worker {
             };
             if done {
                 let p = self.pending.remove(i);
-                self.finish(p.epoch, p.chain, p.resp);
+                self.finish(p.ticket, p.epoch, p.chain, p.resp);
             } else {
                 i += 1;
             }
@@ -562,7 +728,7 @@ impl Worker {
                 ctx: 0,
                 ring: 0,
             };
-            self.finish(epoch, chain, bad.response(RESP_ERR_UNSPEC, &[]));
+            self.reply(epoch, chain, bad.response(RESP_ERR_UNSPEC, &[]));
             return;
         };
         let body = &cmd[HDR_LEN..];
@@ -679,11 +845,18 @@ impl Worker {
         {
             return;
         }
-        self.finish(epoch, chain, resp);
+        self.reply(epoch, chain, resp);
+    }
+
+    /// Réponse immédiate à la commande en cours.
+    fn reply(&mut self, epoch: u64, chain: Chain, resp: Vec<u8>) {
+        if let Some(t) = self.ticket.take() {
+            self.finish(t, epoch, chain, resp);
+        }
     }
 
     fn finish_2d(&mut self, epoch: u64, chain: Chain, resp: Vec<u8>, _h: &Hdr) {
-        self.finish(epoch, chain, resp);
+        self.reply(epoch, chain, resp);
     }
 
     /// Crée la clôture d'une commande ; `true` si la réponse est différée jusqu'à son retrait.
@@ -700,7 +873,11 @@ impl Worker {
                 eprintln!("[fv-vmm] gpu3d : clôture globale {} refusée ({r})", h.fence);
                 return false;
             }
+            let Some(ticket) = self.ticket.take() else {
+                return false;
+            };
             self.pending.push(Pending {
+                ticket,
                 ctx: h.ctx,
                 ring: u32::MAX,
                 fence_id: h.fence,
@@ -732,7 +909,11 @@ impl Worker {
             );
             return false;
         }
+        let Some(ticket) = self.ticket.take() else {
+            return false;
+        };
         self.pending.push(Pending {
+            ticket,
             ctx: h.ctx,
             ring,
             fence_id: h.fence,
@@ -803,7 +984,7 @@ impl Worker {
         while i < self.pending.len() {
             if self.pending[i].ctx == ctx {
                 let p = self.pending.remove(i);
-                self.finish(p.epoch, p.chain, p.resp);
+                self.finish(p.ticket, p.epoch, p.chain, p.resp);
             } else {
                 i += 1;
             }
@@ -938,11 +1119,22 @@ impl Worker {
         if size == 0 || size > MAX_BLOB_SIZE || self.res.len() >= MAX_BLOBS {
             return RESP_ERR_INVALID_PARAMETER;
         }
+        let host = mem != BLOB_MEM_GUEST;
+        if host && !blob_fits(self.host_blob_bytes(), size, self.blob_budget) {
+            eprintln!(
+                "[fv-vmm] gpu3d : blob {id} de {size:#x} octets refusé (budget de {:#x} atteint)",
+                self.blob_budget
+            );
+            return RESP_ERR_OUT_OF_MEMORY;
+        }
         let mut iov = Vec::new();
         if mem != BLOB_MEM_HOST3D {
             let n = n as usize;
-            if b.len() < 32 + 16 * n {
+            if n > MAX_BLOB_IOV || b.len() < 32 + 16 * n {
                 return RESP_ERR_INVALID_PARAMETER;
+            }
+            if self.iov_count() + n > MAX_TOTAL_IOV {
+                return RESP_ERR_OUT_OF_MEMORY;
             }
             for i in 0..n {
                 let o = 32 + 16 * i;
@@ -988,11 +1180,23 @@ impl Worker {
             id,
             BlobRes {
                 size,
+                host,
                 mapped: None,
                 _iov: iov,
             },
         );
         RESP_OK_NODATA
+    }
+
+    /// Octets des blobs alloués côté hôte (recomptés : justes après destruction et remise à zéro).
+    fn host_blob_bytes(&self) -> u64 {
+        self.res.values().filter(|b| b.host).map(|b| b.size).sum()
+    }
+
+    /// `iovec` retenus : blobs et supports `vrend`.
+    fn iov_count(&self) -> usize {
+        self.res.values().map(|b| b._iov.len()).sum::<usize>()
+            + self.vbacking.values().map(|b| b.0.len()).sum::<usize>()
     }
 
     fn map_blob(&mut self, b: &[u8]) -> (u32, Vec<u8>) {
@@ -1096,7 +1300,8 @@ impl Worker {
         let Some(layout) = format_layout(format) else {
             return RESP_ERR_INVALID_PARAMETER;
         };
-        let rect_ok = u64::from(x) + u64::from(w) <= u64::from(fw)
+        let rect_ok = scanout_size_ok(w, hh)
+            && u64::from(x) + u64::from(w) <= u64::from(fw)
             && u64::from(y) + u64::from(hh) <= u64::from(fh);
         let need = u64::from(offset)
             + u64::from(stride) * (u64::from(y) + u64::from(hh) - 1)
@@ -1240,6 +1445,9 @@ impl Worker {
         }
         if self.vbacking.contains_key(&id) {
             return RESP_ERR_UNSPEC;
+        }
+        if self.iov_count() + entries.len() > MAX_TOTAL_IOV {
+            return RESP_ERR_OUT_OF_MEMORY;
         }
         let mut iov = Vec::with_capacity(entries.len());
         let mut total = 0u64;
@@ -1415,7 +1623,7 @@ impl Worker {
         };
         let within = u64::from(x) + u64::from(w) <= u64::from(a.width)
             && u64::from(y) + u64::from(h) <= u64::from(a.height);
-        if a.target != 2 || w == 0 || h == 0 || !within || w > 8192 || h > 8192 {
+        if a.target != 2 || w == 0 || h == 0 || !within || !scanout_size_ok(w, h) {
             return RESP_ERR_INVALID_PARAMETER;
         }
         self.scan = None;
@@ -1599,7 +1807,9 @@ pub fn new_gpu3d(
     let (tx, rx) = channel();
     let done = Arc::new(Mutex::new(Vec::new()));
     let epoch = Arc::new(AtomicU64::new(0));
+    let flight = Arc::new(Flight::default());
     let front = Front {
+        flight: flight.clone(),
         shared: shared.clone(),
         tx: tx.clone(),
         done: done.clone(),
@@ -1633,6 +1843,9 @@ pub fn new_gpu3d(
     let weak: Arc<OnceLock<Weak<Mutex<VirtioCore>>>> = Arc::new(OnceLock::new());
     let _ = weak.set(Arc::downgrade(&core.0));
     let worker = Worker {
+        flight,
+        ticket: None,
+        blob_budget: host_blob_budget(hostmem_size, host_ram()),
         api,
         gpu: VirtioGpu::state(shared, mem.clone()),
         mem,
@@ -1661,4 +1874,106 @@ pub fn new_gpu3d(
         .map_err(|e| format!("fil du GPU 3D : {e}"))?;
     *ACTIVE.lock().unwrap() = Some((tx, th));
     Ok((pci, handle))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::virtio::testutil::*;
+    use super::*;
+
+    #[allow(clippy::type_complexity)] // banc d'essai : les quatre bouts du transport
+    fn front() -> (Rig, Receiver<Msg>, Arc<Mutex<Vec<Done>>>, Arc<Flight>) {
+        let (tx, rx) = channel();
+        let done = Arc::new(Mutex::new(Vec::new()));
+        let flight = Arc::new(Flight::default());
+        let f = Front {
+            shared: Shared::new(640, 480),
+            tx,
+            done: done.clone(),
+            epoch: Arc::new(AtomicU64::new(0)),
+            num_capsets: 0,
+            flight: flight.clone(),
+        };
+        (Rig::new(Box::new(f)), rx, done, flight)
+    }
+
+    /// Publie `n` fois la même chaîne et fixe l'index disponible à `idx`.
+    fn offer(r: &mut Rig, q: usize, idx: u16) {
+        r.post(
+            q,
+            &[(q_data(q), 24, false), (q_data(q) + 0x100, 24, true)],
+            0,
+        );
+        for slot in 0..64u64 {
+            r.mem.write_u16(q_avail(q) + 4 + 2 * slot, 0);
+        }
+        r.mem.write_u16(q_avail(q) + 2, idx);
+        r.kick(q);
+    }
+
+    #[test]
+    fn commandes_en_vol_bornees_a_la_file() {
+        let (mut r, rx, done, flight) = front();
+        // La file de test compte 64 entrées.
+        offer(&mut r, 0, 64);
+        let mut got: Vec<Msg> = rx.try_iter().collect();
+        assert_eq!(got.len(), 64);
+        // L'invité republie sans attendre les réponses : rien de plus n'est pris.
+        r.mem.write_u16(q_avail(0) + 2, 128);
+        r.kick(0);
+        assert!(rx.try_recv().is_err());
+        assert!(flight.stalled.load(Ordering::SeqCst));
+        // Une réponse remise libère une place.
+        let Msg::Cmd {
+            epoch,
+            chain,
+            mut ticket,
+            ..
+        } = got.pop().unwrap()
+        else {
+            panic!("commande attendue");
+        };
+        ticket.free_bytes();
+        done.lock().unwrap().push(Done {
+            _ticket: ticket,
+            epoch,
+            chain,
+            resp: vec![0; 24],
+        });
+        r.core.lock().unwrap().poll();
+        assert_eq!(rx.try_iter().count(), 1);
+        drop(got);
+    }
+
+    #[test]
+    fn index_disponible_incoherent_ignore() {
+        let (mut r, rx, _done, _flight) = front();
+        offer(&mut r, 0, 65);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn curseur_borne_quand_le_fil_de_travail_est_en_retard() {
+        let (mut r, rx, _done, flight) = front();
+        offer(&mut r, 1, 64);
+        r.mem.write_u16(q_avail(1) + 2, 128);
+        r.kick(1);
+        assert_eq!(flight.cursors.load(Ordering::SeqCst), 64);
+        assert_eq!(rx.try_iter().count(), 64);
+        assert_eq!(flight.cursors.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn budget_des_blobs_et_taille_d_ecran() {
+        const G: u64 = 1 << 30;
+        assert_eq!(host_blob_budget(4 * G, 8 * G), 4 * G);
+        assert_eq!(host_blob_budget(4 * G, 16 * G), 8 * G);
+        assert_eq!(host_blob_budget(4 * G, 128 * G), 8 * G);
+        assert!(blob_fits(7 * G, G, 8 * G));
+        assert!(!blob_fits(7 * G, G + 1, 8 * G));
+        assert!(!blob_fits(u64::MAX, 1, 8 * G));
+        assert!(scanout_size_ok(8192, 8192));
+        assert!(!scanout_size_ok(8193, 1) && !scanout_size_ok(1, 8193));
+        assert!(host_ram() >= G);
+    }
 }

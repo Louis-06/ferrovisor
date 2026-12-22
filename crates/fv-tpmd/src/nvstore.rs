@@ -42,8 +42,8 @@ pub const MAX_STATE_SIZE: usize = 16 << 20;
 /// `FILENAME_MAX` de macOS et marge de swtpm (`TPM_FILENAME_MAX`).
 const FILENAME_MAX: usize = 1024;
 const TPM_FILENAME_MAX: usize = 20;
-/// Mode par défaut des fichiers d'état (swtpm : 0640).
-pub const DEFAULT_MODE: u32 = 0o640;
+/// Mode par défaut des fichiers d'état (plus strict que swtpm, qui met 0640).
+pub const DEFAULT_MODE: u32 = 0o600;
 
 /// Écrit un TLV : étiquette u16, longueur u32 (gros-boutiste), valeur.
 fn tlv(tag: u16, value: &[u8]) -> Vec<u8> {
@@ -174,7 +174,7 @@ pub struct NvDir {
 }
 
 impl NvDir {
-    /// `mode` : bits de permission des fichiers créés (défaut 0640, comme swtpm).
+    /// `mode` : bits de permission des fichiers créés (défaut 0600).
     pub fn new(dir: &Path, mode: Option<u32>) -> Result<Self, String> {
         let len = dir.as_os_str().len();
         if len == 0 {
@@ -301,7 +301,7 @@ impl DirLock {
             .write(true)
             .create(true)
             .truncate(true)
-            .mode(0o660)
+            .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW)
             .open(dir.join(".lock"))
             .map_err(|e| format!("verrou : {e}"))?;
@@ -427,7 +427,7 @@ mod tests {
             .permissions()
             .mode()
             & 0o777;
-        assert_eq!(mode & !0o640, 0, "pas plus de droits que 0640 : {mode:o}");
+        assert_eq!(mode & !0o600, 0, "pas plus de droits que 0600 : {mode:o}");
         assert_eq!(nv.state_size("permall").unwrap(), Some(21));
         assert_eq!(nv.state_size("savestate").unwrap(), None);
         nv.delete("permall", true).unwrap();

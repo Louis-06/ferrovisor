@@ -123,6 +123,52 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const IDLE_TCP: Duration = Duration::from_secs(600);
 const IDLE_UDP: Duration = Duration::from_secs(60);
 
+// Plafonds par carte : une VM ne doit pas épuiser les descripteurs, fils et processus du démon au
+// détriment des autres. Au-delà : RST (TCP, Samba) ou abandon (UDP, ping).
+/// Flux TCP simultanés (connexions en cours comprises).
+const MAX_TCP_PER_CARD: usize = 4096;
+/// Flux UDP simultanés (ils expirent après [`IDLE_UDP`]).
+const MAX_UDP_PER_CARD: usize = 2048;
+/// Pings relayés en attente de réponse (un fil chacun, 2 s au plus).
+const MAX_PINGS_PER_CARD: usize = 64;
+/// Processus de redirection (`smbd`) vivants.
+const MAX_SMBD_PER_CARD: usize = 32;
+
+#[derive(Clone, Copy)]
+struct Limits {
+    tcp: usize,
+    udp: usize,
+    pings: usize,
+    smbd: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            tcp: MAX_TCP_PER_CARD,
+            udp: MAX_UDP_PER_CARD,
+            pings: MAX_PINGS_PER_CARD,
+            smbd: MAX_SMBD_PER_CARD,
+        }
+    }
+}
+
+/// Jetons en cours d'une carte : chaque clone de l'`Arc` détenu par un fil compte pour un.
+type Slots = HashMap<Mac, Arc<()>>;
+
+/// Prend un jeton pour la carte, `None` si `max` sont déjà détenus.
+fn take_slot(slots: &mut Slots, card: Mac, max: usize) -> Option<Arc<()>> {
+    let s = slots.entry(card).or_default();
+    (Arc::strong_count(s) - 1 < max).then(|| s.clone())
+}
+
+/// Destinations jamais relayées vers l'hôte : « ce réseau » (0/8), boucle locale, lien-local,
+/// multicast, réservé (240/4) et diffusion. Sans ce refus, une VM joindrait directement les services
+/// en 127.0.0.1 du Mac ; le seul chemin voulu vers eux est l'adresse de la passerelle.
+fn forbidden_dst(ip: Ipv4Addr) -> bool {
+    ip.octets()[0] == 0 || ip.is_loopback() || ip.is_link_local() || ip.octets()[0] >= 224
+}
+
 // ---- TCP ------------------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -451,9 +497,28 @@ pub fn split_command(line: &str) -> Result<Vec<String>, String> {
     Ok(args)
 }
 
+/// Accepte la connexion venant de `expected` et ferme les autres : n'importe quel processus du Mac
+/// peut se connecter à l'écoute éphémère avant nous, et parlerait alors à la VM à la place de smbd
+/// (ou à smbd à la place de la VM).
+fn accept_from(
+    listener: &std::net::TcpListener,
+    expected: std::net::SocketAddr,
+) -> std::io::Result<TcpStream> {
+    for _ in 0..16 {
+        let (s, peer) = listener.accept()?;
+        if peer == expected {
+            return Ok(s);
+        }
+    }
+    Err(std::io::Error::other(
+        "connexions étrangères sur la boucle locale",
+    ))
+}
+
 /// Lance `command` avec une extrémité d'une paire de sockets pour entrée et sortie ; renvoie
-/// l'autre extrémité (non bloquante). Le processus est attendu par un fil (pas de zombie).
-fn spawn_command_stream(command: &str) -> std::io::Result<TcpStream> {
+/// l'autre extrémité (non bloquante). Le processus est attendu par un fil (pas de zombie), qui
+/// rend alors le jeton `slot`.
+fn spawn_command_stream(command: &str, slot: Arc<()>) -> std::io::Result<TcpStream> {
     use std::net::TcpListener;
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
@@ -462,7 +527,7 @@ fn spawn_command_stream(command: &str) -> std::io::Result<TcpStream> {
     // (« get_remote_hostname failed - Invalid argument »).
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let ours = TcpStream::connect(listener.local_addr()?)?;
-    let (theirs, _) = listener.accept()?;
+    let theirs = accept_from(&listener, ours.local_addr()?)?;
     drop(listener);
     let _ = ours.set_nodelay(true);
     let _ = theirs.set_nodelay(true);
@@ -483,6 +548,7 @@ fn spawn_command_stream(command: &str) -> std::io::Result<TcpStream> {
         .name("guestfwd-wait".into())
         .spawn(move || {
             let _ = child.wait();
+            drop(slot);
         });
     ours.set_nonblocking(true)?;
     let one: libc::c_int = 1;
@@ -507,8 +573,14 @@ pub struct Nat {
     dhcp: Option<DhcpHandler>,
     /// Adresse MAC de chaque invité vu (apprise des trames reçues) : destinataire des réponses.
     hosts: HashMap<Ipv4Addr, Mac>,
-    /// MAC source de la trame en cours de traitement.
+    /// MAC source de la trame en cours de traitement (destinataire des réponses).
     cur_mac: Mac,
+    /// Carte d'où vient la trame : elle seule décide de la sortie imposée, du `smbd` joignable et
+    /// des plafonds, quelle que soit la MAC annoncée.
+    cur_card: Mac,
+    limits: Limits,
+    pings: Slots,
+    smbd: Slots,
     backlog: usize,
     out: FrameQueue,
     /// Appelé après dépôt de trames pour réveiller la remise à l'invité.
@@ -536,6 +608,10 @@ impl Nat {
             dhcp: None,
             hosts: HashMap::new(),
             cur_mac: [0; 6],
+            cur_card: [0; 6],
+            limits: Limits::default(),
+            pings: Slots::new(),
+            smbd: Slots::new(),
             backlog: 0,
             out,
             notify,
@@ -607,6 +683,12 @@ impl Nat {
                 }
             }
         }
+    }
+
+    /// Oublie les flux d'une carte retirée, sans rien lui envoyer.
+    pub fn forget_card(&mut self, mac: &Mac) {
+        self.tcp.retain(|_, f| f.owner != *mac);
+        self.udp.retain(|_, u| u.owner != *mac);
     }
 
     /// Destination réelle d'un flux de l'invité et sortie à utiliser. `None` : le flux n'a pas de
@@ -721,10 +803,17 @@ impl Nat {
     // -- Trames de l'invité -------------------------------------------------------------------
 
     pub fn handle_guest_frame(&mut self, frame: &[u8]) {
+        self.handle_guest_frame_from(frame, None);
+    }
+
+    /// Comme [`Nat::handle_guest_frame`], pour une trame reçue sur le port de la carte `card`.
+    /// `None` (mode `user`, un seul invité) : la carte est désignée par la MAC source.
+    pub fn handle_guest_frame_from(&mut self, frame: &[u8], card: Option<Mac>) {
         if frame.len() < 14 {
             return;
         }
         self.cur_mac = eth_src(frame).unwrap_or([0; 6]);
+        self.cur_card = card.unwrap_or(self.cur_mac);
         match be16(frame, 12) {
             ETH_ARP => self.handle_arp(frame),
             ETH_IP => {
@@ -788,10 +877,10 @@ impl Nat {
             self.send_echo_reply(ip.src, ip.dst, id, seq, &p[8..]);
             return;
         }
-        if self.cfg.in_subnet(ip.dst) {
-            return; // adresse locale sans propriétaire ici : ni relais ni réponse
+        if forbidden_dst(ip.dst) || self.cfg.in_subnet(ip.dst) {
+            return; // destination interdite ou locale sans propriétaire : ni relais ni réponse
         }
-        let eg = self.egress.get(&self.cur_mac).cloned();
+        let eg = self.egress.get(&self.cur_card).cloned();
         let (gip, dst, tx, src, data) = (
             ip.src,
             self.map_dst(ip.dst),
@@ -805,6 +894,9 @@ impl Nat {
                 return;
             }
         }
+        let Some(slot) = take_slot(&mut self.pings, self.cur_card, self.limits.pings) else {
+            return;
+        };
         // Un fil par ping : le noyau (socket ICMP « datagramme ») fait le travail.
         let _ = std::thread::Builder::new()
             .name("slirp-ping".into())
@@ -814,6 +906,7 @@ impl Nat {
                     Some(e) => e.ping(dst, id, seq, &data),
                     None => host_ping(dst, id, seq, &data),
                 };
+                drop(slot);
                 if let Some(d) = reply {
                     let _ = tx.send(PingReply {
                         gip,
@@ -865,16 +958,22 @@ impl Nat {
             }
             return;
         }
-        let o = ip.dst.octets();
-        if ip.dst == Ipv4Addr::BROADCAST || o[0] >= 224 || ip.dst == self.cfg.broadcast {
-            return; // diffusion et multicast : non relayés
+        if forbidden_dst(ip.dst) || ip.dst == self.cfg.broadcast {
+            return; // diffusion, multicast, boucle locale, etc. : non relayés
         }
         if self.cfg.in_subnet(ip.dst) && !self.cfg.is_gateway_addr(ip.dst) {
             return; // adresse locale sans propriétaire ici
         }
         let key = (ip.src, sport, ip.dst, dport);
+        if self.udp.get(&key).is_some_and(|f| f.owner != self.cur_card) {
+            return; // flux d'une autre carte (adresse IP usurpée)
+        }
         if !self.udp.contains_key(&key) {
-            let eg0 = self.egress.get(&self.cur_mac).cloned();
+            let card = self.cur_card;
+            if self.udp.values().filter(|u| u.owner == card).count() >= self.limits.udp {
+                return;
+            }
+            let eg0 = self.egress.get(&card).cloned();
             let Some((real, eg)) = self.route(&eg0, ip.dst, dport) else {
                 return;
             };
@@ -908,7 +1007,7 @@ impl Nat {
                     created: Instant::now(),
                     up: 0,
                     down: 0,
-                    owner: self.cur_mac,
+                    owner: card,
                     via_egress,
                 },
             );
@@ -1010,6 +1109,9 @@ impl Nat {
         let (seq, ack, flags, wnd) = (be32(t, 4), be32(t, 8), t[13], u32::from(be16(t, 14)));
         let payload = &t[doff..];
 
+        if self.tcp.get(&key).is_some_and(|f| f.owner != self.cur_card) {
+            return; // flux d'une autre carte (adresse IP usurpée) : ni touché ni répondu
+        }
         if flags & F_RST != 0 {
             self.tcp.remove(&key);
             return;
@@ -1047,11 +1149,17 @@ impl Nat {
                     }
                 }
             }
-            let src_mac = self.cur_mac;
+            let src_mac = self.cur_card;
             let eg0 = self.egress.get(&src_mac).cloned();
             let guestfwd_hit = self.guestfwd.iter().any(|g| {
                 g.ip == ip.dst && g.port == key.dport && g.owner.map_or(true, |o| o == src_mac)
             });
+            if (!guestfwd_hit && forbidden_dst(ip.dst))
+                || self.tcp.values().filter(|f| f.owner == src_mac).count() >= self.limits.tcp
+            {
+                self.send_rst_for(&key, seq, ack, flags, payload.len());
+                return;
+            }
             let routed = if guestfwd_hit {
                 Some((self.map_dst(ip.dst), None))
             } else {
@@ -1068,7 +1176,11 @@ impl Nat {
                 .find(|g| {
                     g.ip == ip.dst && g.port == key.dport && g.owner.map_or(true, |o| o == src_mac)
                 })
-                .map(|g| spawn_command_stream(&g.command));
+                .map(|g| {
+                    take_slot(&mut self.smbd, src_mac, self.limits.smbd)
+                        .ok_or_else(|| std::io::Error::other("trop de processus pour cette carte"))
+                        .and_then(|slot| spawn_command_stream(&g.command, slot))
+                });
             if fwd.is_none() && self.cfg.in_subnet(ip.dst) && !self.cfg.is_gateway_addr(ip.dst) {
                 // Adresse locale sans service : refus immédiat.
                 self.send_rst_for(&key, seq, ack, flags, payload.len());
@@ -1828,8 +1940,8 @@ mod tests {
         let (mut s, q) = new_nat();
         // Deux invités, même port source, même destination : deux flux distincts.
         for (mac, ip, msg) in [(A_MAC, A_IP, "A"), (B_MAC, B_IP, "B")] {
-            let udp = build_udp(ip, Ipv4Addr::LOCALHOST, 40000, port, msg.as_bytes());
-            s.handle_guest_frame(&from_guest(mac, ip, Ipv4Addr::LOCALHOST, PROTO_UDP, &udp));
+            let udp = build_udp(ip, GW, 40000, port, msg.as_bytes());
+            s.handle_guest_frame(&from_guest(mac, ip, GW, PROTO_UDP, &udp));
             let mut b = [0u8; 64];
             let (n, from) = srv.recv_from(&mut b).unwrap();
             assert_eq!(&b[..n], msg.as_bytes());
@@ -1843,7 +1955,7 @@ mod tests {
             );
             assert_eq!(&r[0][0..6], &mac);
             let ip4 = parse_ip(&r[0]).unwrap();
-            assert_eq!((ip4.src, ip4.dst), (Ipv4Addr::LOCALHOST, ip));
+            assert_eq!((ip4.src, ip4.dst), (GW, ip));
             assert_eq!(&ip4.payload[8..], format!("re{msg}").as_bytes());
             assert_eq!(l4_checksum(ip4.src, ip4.dst, PROTO_UDP, ip4.payload), 0);
         }
@@ -1892,7 +2004,7 @@ mod tests {
             s.poll_once(None, 10);
         };
         let (gsport, gisn) = (50000u16, 1000u32);
-        let lo = Ipv4Addr::LOCALHOST;
+        let lo = GW;
         s.handle_guest_frame(&from_guest(
             A_MAC,
             A_IP,
@@ -1964,7 +2076,7 @@ mod tests {
         s.handle_guest_frame(&from_guest(
             A_MAC,
             A_IP,
-            Ipv4Addr::LOCALHOST,
+            GW,
             PROTO_TCP,
             &tcp_seg(50001, port, 7, 0, F_SYN, &[]),
         ));
@@ -2035,7 +2147,7 @@ mod tests {
         let argv = split_command(&line).unwrap();
         assert_eq!(argv[0], "/bin/echo");
         assert!(argv.contains(&";".to_string()));
-        let mut s = spawn_command_stream(&line).unwrap();
+        let mut s = spawn_command_stream(&line, Arc::new(())).unwrap();
         let mut got = Vec::new();
         let t = Instant::now();
         let mut buf = [0u8; 256];
@@ -2136,7 +2248,7 @@ mod tests {
     fn mode_debit_negocie_l_echelle_de_fenetre() {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
-        let lo = Ipv4Addr::LOCALHOST;
+        let lo = GW;
         let (mut s, q) = new_fast();
         s.handle_guest_frame(&from_guest(
             A_MAC,
@@ -2274,7 +2386,7 @@ mod tests {
     fn ack_de_fenetre_pas_un_ack_en_double_et_pas_de_tempete() {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
-        let lo = Ipv4Addr::LOCALHOST;
+        let lo = GW;
         let (mut s, q) = new_nat();
         let (gsport, gisn) = (50400u16, 700u32);
         let send = |s: &mut Nat, seq: u32, ack: u32, wnd: u16| {
@@ -2339,5 +2451,125 @@ mod tests {
             n1,
             "pas de nouvelle retransmission pendant la récupération"
         );
+    }
+
+    fn ping(mac: Mac, ip: Ipv4Addr, dst: Ipv4Addr) -> Vec<u8> {
+        from_guest(mac, ip, dst, PROTO_ICMP, &[8, 0, 0, 0, 0, 1, 0, 1])
+    }
+
+    fn syn(mac: Mac, ip: Ipv4Addr, dst: Ipv4Addr, sport: u16, dport: u16) -> Vec<u8> {
+        let seg = tcp_seg(sport, dport, 7, 0, F_SYN, &[]);
+        from_guest(mac, ip, dst, PROTO_TCP, &seg)
+    }
+
+    #[test]
+    fn destinations_interdites_refusees_avant_tout_socket() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        for dst in [
+            "127.0.0.1",
+            "127.1.2.3",
+            "0.0.0.0",
+            "0.1.2.3",
+            "169.254.1.1",
+            "224.0.0.1",
+            "240.0.0.1",
+            "255.255.255.255",
+        ] {
+            let dst: Ipv4Addr = dst.parse().unwrap();
+            let (mut s, q) = new_nat();
+            s.handle_guest_frame(&syn(A_MAC, A_IP, dst, 50000, port));
+            assert!(s.tcp.is_empty(), "{dst}");
+            assert_ne!(tcp_of(&take(&q)[0]).2 & F_RST, 0, "{dst}");
+            let udp = build_udp(A_IP, dst, 40000, port, b"x");
+            s.handle_guest_frame(&from_guest(A_MAC, A_IP, dst, PROTO_UDP, &udp));
+            assert!(s.udp.is_empty(), "{dst}");
+            s.handle_guest_frame(&ping(A_MAC, A_IP, dst));
+            assert!(s.pings.is_empty(), "{dst}");
+        }
+        // La passerelle reste le chemin voulu vers le Mac.
+        let (mut s, _q) = new_nat();
+        s.handle_guest_frame(&syn(A_MAC, A_IP, GW, 50000, port));
+        assert_eq!(s.tcp.len(), 1);
+    }
+
+    #[test]
+    fn la_carte_decide_de_la_redirection_pas_la_mac_annoncee() {
+        let (mut s, q) = new_nat();
+        s.add_guestfwd(GuestFwd {
+            ip: SMB,
+            port: 445,
+            command: "/bin/cat".into(),
+            owner: Some(A_MAC),
+        });
+        // La carte B se fait passer pour A : pas de smbd de A.
+        s.handle_guest_frame_from(&syn(A_MAC, A_IP, SMB, 50000, 445), Some(B_MAC));
+        assert!(s.tcp.is_empty());
+        assert_ne!(tcp_of(&take(&q)[0]).2 & F_RST, 0);
+        // La carte A avec une MAC changée garde le sien, et la réponse va à cette MAC.
+        let other = [0x02, 0, 0, 0, 0, 0x77];
+        s.handle_guest_frame_from(&syn(other, A_IP, SMB, 50001, 445), Some(A_MAC));
+        assert_eq!(s.tcp.values().next().unwrap().owner, A_MAC);
+        // Un RST de B avec l'adresse de A ne touche pas le flux.
+        let rst = tcp_seg(50001, 445, 8, 0, F_RST, &[]);
+        s.handle_guest_frame_from(&from_guest(B_MAC, A_IP, SMB, PROTO_TCP, &rst), Some(B_MAC));
+        assert_eq!(s.tcp.len(), 1);
+        s.forget_card(&A_MAC);
+        assert!(s.tcp.is_empty());
+    }
+
+    #[test]
+    fn plafonds_par_carte() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (mut s, q) = new_nat();
+        s.limits = Limits {
+            tcp: 2,
+            udp: 2,
+            pings: 2,
+            smbd: 1,
+        };
+        for sport in 50000..50003 {
+            s.handle_guest_frame(&syn(A_MAC, A_IP, GW, sport, port));
+        }
+        assert_eq!(s.tcp.len(), 2);
+        assert_ne!(tcp_of(&take(&q)[0]).2 & F_RST, 0);
+        for sport in 40000..40003 {
+            let udp = build_udp(A_IP, GW, sport, port, b"x");
+            s.handle_guest_frame(&from_guest(A_MAC, A_IP, GW, PROTO_UDP, &udp));
+        }
+        assert_eq!(s.udp.len(), 2);
+        // Pings : jetons déjà détenus, aucun fil de plus (et rien n'est émis sur le réseau).
+        let held: Vec<_> = (0..2)
+            .map(|_| take_slot(&mut s.pings, A_MAC, 2).unwrap())
+            .collect();
+        s.handle_guest_frame(&ping(A_MAC, A_IP, Ipv4Addr::new(192, 0, 2, 1)));
+        assert_eq!(Arc::strong_count(&s.pings[&A_MAC]), 3);
+        drop(held);
+        // smbd : un seul processus pour A ; B n'est pas gênée.
+        s.add_guestfwd(GuestFwd {
+            ip: SMB,
+            port: 445,
+            command: "/bin/cat".into(),
+            owner: None,
+        });
+        s.limits.tcp = 100;
+        s.handle_guest_frame(&syn(A_MAC, A_IP, SMB, 51000, 445));
+        assert!(take(&q).is_empty());
+        s.handle_guest_frame(&syn(A_MAC, A_IP, SMB, 51001, 445));
+        assert_ne!(tcp_of(&take(&q)[0]).2 & F_RST, 0);
+        s.handle_guest_frame(&syn(B_MAC, B_IP, SMB, 51002, 445));
+        assert!(take(&q).is_empty());
+        assert_eq!(s.tcp.len(), 4);
+    }
+
+    #[test]
+    fn une_connexion_etrangere_est_ecartee() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _intrus = TcpStream::connect(addr).unwrap();
+        let ours = TcpStream::connect(addr).unwrap();
+        let got = accept_from(&listener, ours.local_addr().unwrap()).unwrap();
+        assert_eq!(got.peer_addr().unwrap(), ours.local_addr().unwrap());
     }
 }

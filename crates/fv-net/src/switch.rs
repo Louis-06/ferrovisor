@@ -16,6 +16,12 @@ pub enum Node {
 
 /// Durée de vie d'une entrée apprise (secondes).
 pub const AGING_SECS: u64 = 300;
+/// Intervalle entre deux purges des entrées vieillies (secondes).
+const PURGE_SECS: u64 = 10;
+/// Adresses apprises au plus par port de carte ; au-delà, la plus ancienne du port est oubliée.
+pub const MAX_MACS_PER_PORT: usize = 64;
+/// Même plafond pour le port relié au réseau physique, derrière lequel vivent bien plus de machines.
+pub const MAX_MACS_UPLINK: usize = 4096;
 
 #[derive(Default)]
 pub struct Switch {
@@ -23,6 +29,9 @@ pub struct Switch {
     gateway: Option<Mac>,
     /// MAC -> (nœud, dernière vue, statique).
     table: HashMap<Mac, (Node, u64, bool)>,
+    /// Plafonds différents de [`MAX_MACS_PER_PORT`].
+    limits: HashMap<PortId, usize>,
+    last_purge: u64,
 }
 
 impl Switch {
@@ -40,8 +49,27 @@ impl Switch {
         }
     }
 
+    /// Change le nombre d'adresses apprises au plus derrière ce port.
+    pub fn set_limit(&mut self, p: PortId, max: usize) {
+        self.limits.insert(p, max);
+    }
+
+    /// Fait de la place derrière le port avant d'y apprendre une nouvelle adresse.
+    fn make_room(&mut self, node: Node) {
+        let Node::Port(p) = node else { return };
+        let max = self.limits.get(&p).copied().unwrap_or(MAX_MACS_PER_PORT);
+        let learned = self.table.iter().filter(|(_, e)| e.0 == node && !e.2);
+        if learned.clone().count() < max {
+            return;
+        }
+        if let Some(old) = learned.min_by_key(|(_, e)| e.1).map(|(m, _)| *m) {
+            self.table.remove(&old);
+        }
+    }
+
     pub fn remove_port(&mut self, p: PortId) {
         self.ports.remove(&p);
+        self.limits.remove(&p);
         self.table.retain(|_, (n, _, _)| *n != Node::Port(p));
     }
 
@@ -79,17 +107,23 @@ impl Switch {
         // Apprentissage (jamais de l'adresse de la passerelle, ni de multicast).
         if let Node::Port(_) = from {
             if !is_multicast(&src) && Some(src) != self.gateway {
-                match self.table.get_mut(&src) {
-                    Some(e) if e.2 => {}
-                    Some(e) => *e = (from, now, false),
-                    None => {
+                match self.table.get(&src).copied() {
+                    Some((_, _, true)) => {}
+                    known => {
+                        if known.map_or(true, |(n, _, _)| n != from) {
+                            self.make_room(from);
+                        }
                         self.table.insert(src, (from, now, false));
                     }
                 }
             }
         }
-        self.table
-            .retain(|_, (_, seen, st)| *st || now.saturating_sub(*seen) <= AGING_SECS);
+        let alive =
+            |(_, seen, st): &(Node, u64, bool)| *st || now.saturating_sub(*seen) <= AGING_SECS;
+        if now.saturating_sub(self.last_purge) >= PURGE_SECS {
+            self.last_purge = now;
+            self.table.retain(|_, e| alive(e));
+        }
         if is_multicast(&dst) {
             return self.flood(from, true);
         }
@@ -100,7 +134,7 @@ impl Switch {
                 vec![Node::Gateway]
             };
         }
-        match self.table.get(&dst) {
+        match self.table.get(&dst).filter(|e| alive(e)) {
             Some((n, _, _)) if *n == from => vec![],
             Some((n, _, _)) => vec![*n],
             None => self.flood(from, false),
@@ -216,5 +250,37 @@ mod tests {
             .forward(Node::Port(1), &frame([0xff; 6], B), 0)
             .is_empty());
         assert_eq!(s1.lookup(&B), None);
+    }
+
+    #[test]
+    fn table_bornee_par_port_et_purge_periodique() {
+        let mut s = Switch::new(None);
+        s.add_port(1, Some(A));
+        s.add_port(2, Some(B));
+        for i in 0..1000u16 {
+            let [h, l] = i.to_be_bytes();
+            s.forward(
+                Node::Port(2),
+                &frame(A, [2, 0, 0, 0, h, l]),
+                u64::from(i / 100),
+            );
+        }
+        assert_eq!(s.table.len(), 2 + MAX_MACS_PER_PORT);
+        // La dernière vue est connue, les adresses statiques restent.
+        assert_eq!(s.lookup(&[2, 0, 0, 0, 3, 231]), Some(Node::Port(2)));
+        assert_eq!(s.lookup(&B), Some(Node::Port(2)));
+        // Entre deux purges, une entrée vieillie reste en table mais n'est plus suivie.
+        let mut s = Switch::new(None);
+        for p in 1..=3 {
+            s.add_port(p, None);
+        }
+        s.forward(Node::Port(1), &frame(B, A), 0);
+        s.forward(Node::Port(2), &frame(C, B), AGING_SECS);
+        let t = AGING_SECS + 1;
+        assert_eq!(
+            s.forward(Node::Port(2), &frame(A, B), t),
+            vec![Node::Port(1), Node::Port(3)]
+        );
+        assert_eq!(s.lookup(&A), Some(Node::Port(1)), "pas encore purgée");
     }
 }

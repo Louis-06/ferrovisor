@@ -19,6 +19,7 @@ use windows_sys::Win32::Devices::Display::{
     QueryDisplayConfig, DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO,
     DISPLAYCONFIG_PATH_INFO, QDC_ONLY_ACTIVE_PATHS,
 };
+use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Foundation::{
     GetLastError, GlobalFree, ERROR_ALREADY_EXISTS, HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT,
     LUID, WPARAM,
@@ -29,7 +30,12 @@ use windows_sys::Win32::Graphics::Gdi::{
     DISP_CHANGE_SUCCESSFUL, DM_BITSPERPEL, DM_DISPLAYFREQUENCY, DM_PELSHEIGHT, DM_PELSWIDTH,
     ENUM_CURRENT_SETTINGS,
 };
-use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAG_OVERLAPPED, OPEN_EXISTING};
+use windows_sys::Win32::Security::Authorization::SE_KERNEL_OBJECT;
+use windows_sys::Win32::Security::OWNER_SECURITY_INFORMATION;
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, SECURITY_IDENTIFICATION,
+    SECURITY_SQOS_PRESENT,
+};
 use windows_sys::Win32::System::DataExchange::{
     AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData,
     GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard,
@@ -55,8 +61,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::io::{read_lines, write_all, Event, Io};
 use crate::logic::{
-    dpi_index, dpi_percent, dpi_relative, dpi_triplet, needs_rotation, to_crlf, to_lf, EchoGuard,
-    PIPE_NAME,
+    dpi_index, dpi_percent, dpi_relative, dpi_triplet, needs_rotation, proprietaire_sur, to_crlf,
+    to_lf, EchoGuard, PIPE_CLIENT_ACCESS, PIPE_NAME,
 };
 
 const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -64,8 +70,6 @@ const LOG_LIMIT: u64 = 1024 * 1024;
 const WM_CLIPBOARD_SET: u32 = WM_APP + 1;
 const WM_CLIPBOARD_PUT_FILES: u32 = WM_APP + 2;
 const WM_CLIPBOARD_INITIAL: u32 = WM_APP + 3;
-const GENERIC_READ: u32 = 0x8000_0000;
-const GENERIC_WRITE: u32 = 0x4000_0000;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Empreinte SHA-256 de l'exécutable **tel qu'au lancement du processus** (calculée une fois, au
@@ -115,26 +119,29 @@ pub(crate) fn set_role(role: Role) {
     ROLE.store(role as u8, Ordering::SeqCst);
 }
 
-/// Journal d'un rôle (crée le dossier).
+/// Journal d'un rôle. Le dossier de l'assistant est créé ici ; celui du service est créé et
+/// vérifié par le service seul (`prive`), jamais par l'assistant.
 pub(crate) fn log_path_for(role: Role) -> Option<PathBuf> {
-    let (var, file) = match role {
-        Role::Assistant => ("LOCALAPPDATA", "agent.log"),
-        Role::Service => ("ProgramData", "service.log"),
-    };
-    let dir = PathBuf::from(std::env::var_os(var)?).join("Ferrovisor");
-    std::fs::create_dir_all(&dir).ok()?;
-    Some(dir.join(file))
+    match role {
+        Role::Assistant => {
+            let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Ferrovisor");
+            std::fs::create_dir_all(&dir).ok()?;
+            Some(dir.join("agent.log"))
+        }
+        Role::Service => Some(crate::prive::racine().join("service.log")),
+    }
 }
 
 /// Journal du processus courant.
 pub(crate) fn log_path() -> Option<&'static PathBuf> {
     static PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
     PATH.get_or_init(|| {
-        log_path_for(if ROLE.load(Ordering::SeqCst) == Role::Service as u8 {
-            Role::Service
-        } else {
-            Role::Assistant
-        })
+        if ROLE.load(Ordering::SeqCst) != Role::Service as u8 {
+            return log_path_for(Role::Assistant);
+        }
+        // Jamais de journal dans un dossier non sûr.
+        crate::prive::preparer_racine().ok()?;
+        log_path_for(Role::Service)
     })
     .as_ref()
 }
@@ -190,7 +197,15 @@ pub(crate) fn send_log(level: LogLevel, text: &str) {
     });
 }
 
-/// Ouvre le tube du service. Erreur : code Windows (2 = service absent ou pas prêt).
+/// Le tube ouvert a-t-il été créé par le service ? Son propriétaire est SYSTEM (ou les
+/// Administrateurs pour un agent antérieur), ce qu'un programme de l'utilisateur ne peut imiter.
+fn pipe_from_service(h: HANDLE) -> bool {
+    crate::prive::sddl_de(h, SE_KERNEL_OBJECT, OWNER_SECURITY_INFORMATION)
+        .is_ok_and(|s| proprietaire_sur(&s))
+}
+
+/// Ouvre le tube du service. Erreur : code Windows (2 = service absent ou pas prêt, 1307 = tube
+/// d'un autre programme).
 fn open_pipe() -> Result<Io, u32> {
     let path = wide(PIPE_NAME);
     for _ in 0..2 {
@@ -198,16 +213,22 @@ fn open_pipe() -> Result<Io, u32> {
         let h = unsafe {
             CreateFileW(
                 path.as_ptr(),
-                GENERIC_READ | GENERIC_WRITE,
+                PIPE_CLIENT_ACCESS,
                 0,
                 null(),
                 OPEN_EXISTING,
-                FILE_FLAG_OVERLAPPED,
+                // Le serveur peut nous identifier, jamais agir à notre place.
+                FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
                 null_mut(),
             )
         };
         if h != INVALID_HANDLE_VALUE {
-            return Ok(Io(h));
+            let io = Io(h);
+            return if pipe_from_service(h) {
+                Ok(io)
+            } else {
+                Err(1307)
+            };
         }
         // SAFETY: lecture du dernier code d'erreur du thread.
         let err = unsafe { GetLastError() };

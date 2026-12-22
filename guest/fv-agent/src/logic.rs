@@ -12,8 +12,122 @@ use fv_agent_proto::{GuestMessage, HostMessage, Margins, Rect, Size, WindowInfo,
 pub const SERVICE_NAME: &str = "FerrovisorAgent";
 /// Tube nommé entre le service et l'assistant de session (une ligne JSON par message).
 pub const PIPE_NAME: &str = r"\\.\pipe\FerrovisorAgent";
-/// ACL du tube : contrôle total pour SYSTEM, lecture/écriture pour les utilisateurs interactifs.
-pub const PIPE_SDDL: &str = "D:(A;;GA;;;SY)(A;;GRGW;;;IU)";
+/// ACL du tube : contrôle total pour SYSTEM, lecture/écriture pour les utilisateurs interactifs,
+/// **sans** `FILE_CREATE_PIPE_INSTANCE` (0x4, compris dans `GW`) : ils ne peuvent pas créer leur
+/// propre instance du tube.
+pub const PIPE_SDDL: &str = "O:SYD:(A;;GA;;;SY)(A;;0x12019b;;;IU)";
+/// Droits demandés par l'assistant à l'ouverture du tube (`GENERIC_WRITE` demanderait 0x4).
+pub const PIPE_CLIENT_ACCESS: u32 = 0x0012_019B;
+
+/// Dossier privé : SYSTEM et Administrateurs seuls, sans héritage du parent.
+pub const DOSSIER_PRIVE_SDDL: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+/// `%ProgramData%\Ferrovisor` : en plus, lecture pour les utilisateurs (le diagnostic de
+/// l'assistant lit `service.log`).
+pub const DOSSIER_RACINE_SDDL: &str =
+    "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
+
+/// Ce qu'on exige d'un objet avant que SYSTEM s'y fie.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Regle {
+    /// ACL protégée, aucun droit pour d'autres que SYSTEM et les Administrateurs.
+    DossierPrive,
+    /// ACL protégée ; les utilisateurs peuvent seulement lire.
+    Racine,
+    /// Personne d'autre que SYSTEM et les Administrateurs ne peut le modifier.
+    Fichier,
+}
+
+fn sid_de_confiance(sid: &str) -> bool {
+    matches!(sid, "SY" | "BA" | "S-1-5-18" | "S-1-5-32-544")
+}
+
+/// Propriétaire (`O:…`) SYSTEM ou Administrateurs.
+pub fn proprietaire_sur(sddl: &str) -> bool {
+    let Some(reste) = sddl.strip_prefix("O:") else {
+        return false;
+    };
+    let fin = ["G:", "D:", "S:"]
+        .iter()
+        .filter_map(|m| reste.find(m))
+        .min()
+        .unwrap_or(reste.len());
+    sid_de_confiance(&reste[..fin])
+}
+
+/// Droits SDDL (hexadécimal ou suite de codes à deux lettres) ; `None` si illisible.
+fn droits_sddl(texte: &str) -> Option<u32> {
+    if let Some(hexa) = texte.strip_prefix("0x") {
+        return u32::from_str_radix(hexa, 16).ok();
+    }
+    if !texte.is_ascii() || texte.len() % 2 != 0 {
+        return None;
+    }
+    texte.as_bytes().chunks(2).try_fold(0u32, |acc, code| {
+        let v = match code {
+            b"GA" => 0x1000_0000,
+            b"GR" => 0x8000_0000,
+            b"GW" => 0x4000_0000,
+            b"GX" => 0x2000_0000,
+            b"RC" => 0x2_0000,
+            b"SD" => 0x1_0000,
+            b"WD" => 0x4_0000,
+            b"WO" => 0x8_0000,
+            b"FA" => 0x1F_01FF,
+            b"FR" => 0x12_0089,
+            b"FW" => 0x12_0116,
+            b"FX" => 0x12_00A0,
+            b"CC" => 0x1,
+            b"DC" => 0x2,
+            b"LC" => 0x4,
+            b"SW" => 0x8,
+            b"RP" => 0x10,
+            b"WP" => 0x20,
+            b"DT" => 0x40,
+            b"LO" => 0x80,
+            b"CR" => 0x100,
+            _ => return None,
+        };
+        Some(acc | v)
+    })
+}
+
+/// Vérifie un descripteur de sécurité (SDDL, propriétaire et DACL). Tout ce qui n'est pas compris
+/// est refusé.
+pub fn sddl_sur(sddl: &str, regle: Regle) -> bool {
+    /// Écrire, ajouter, attributs, supprimer, changer l'ACL ou le propriétaire.
+    const MODIFIE: u32 = 0x500D_0156;
+    if !proprietaire_sur(sddl) {
+        return false;
+    }
+    let Some((_, dacl)) = sddl.split_once("D:") else {
+        return false;
+    };
+    let (drapeaux, aces) = dacl.split_at(dacl.find('(').unwrap_or(dacl.len()));
+    if drapeaux.contains("NO_ACCESS_CONTROL")
+        || (regle != Regle::Fichier && !drapeaux.contains('P'))
+    {
+        return false;
+    }
+    aces.split_terminator(')').all(|ace| {
+        let champs: Vec<&str> = ace.trim_start_matches('(').split(';').collect();
+        let &[genre, _, droits, _, _, sid] = champs.as_slice() else {
+            return false;
+        };
+        match genre {
+            "D" => true,
+            "A" if sid_de_confiance(sid) => true,
+            "A" => {
+                let lecture = droits_sddl(droits).is_some_and(|d| d & MODIFIE == 0);
+                match regle {
+                    Regle::DossierPrive => false,
+                    Regle::Racine => sid == "BU" && lecture,
+                    Regle::Fichier => lecture,
+                }
+            }
+            _ => false,
+        }
+    })
+}
 /// Délai par section du diagnostic.
 pub const DIAG_SECTION_TIMEOUT: Duration = Duration::from_secs(3);
 /// Délai laissé à l'assistant pour répondre au `Diagnose` relayé par le service.
@@ -2327,17 +2441,16 @@ mod tests {
 
     #[test]
     fn sddl_du_tube() {
-        assert_eq!(PIPE_SDDL, "D:(A;;GA;;;SY)(A;;GRGW;;;IU)");
-        // DACL seule : SYSTEM en accès générique total, utilisateurs interactifs en lecture/écriture.
+        assert_eq!(PIPE_SDDL, "O:SYD:(A;;GA;;;SY)(A;;0x12019b;;;IU)");
+        // Propriétaire SYSTEM (vérifié par l'assistant), SYSTEM en accès total, utilisateurs
+        // interactifs en lecture/écriture sans création d'instance.
         let aces: Vec<&str> = PIPE_SDDL
-            .strip_prefix("D:")
+            .strip_prefix("O:SYD:")
             .unwrap()
             .split(')')
             .filter(|a| !a.is_empty())
             .collect();
-        assert_eq!(aces, ["(A;;GA;;;SY", "(A;;GRGW;;;IU"]);
-        assert_eq!(PIPE_NAME, r"\\.\pipe\FerrovisorAgent");
-        assert_eq!(SERVICE_NAME, "FerrovisorAgent");
+        assert_eq!(aces, ["(A;;GA;;;SY", "(A;;0x12019b;;;IU"]);
     }
 
     fn mount() -> HostMessage {
@@ -3924,5 +4037,47 @@ mod tests {
         assert!(c.iter().any(|a| a.contains(&"VIDEOCONLOCK")));
         // Les valeurs sont écrites avant d'activer le plan.
         assert_eq!(c.last().unwrap(), &["/setactive", "SCHEME_CURRENT"]);
+    }
+}
+
+#[cfg(test)]
+mod tests_droits {
+    use super::*;
+
+    #[test]
+    fn dossiers_et_fichiers_de_confiance() {
+        use Regle::{DossierPrive, Fichier, Racine};
+        assert!(sddl_sur(DOSSIER_PRIVE_SDDL, DossierPrive));
+        assert!(sddl_sur(DOSSIER_RACINE_SDDL, Racine));
+        // La racine laisse lire : trop large pour un dossier privé.
+        assert!(!sddl_sur(DOSSIER_RACINE_SDDL, DossierPrive));
+        // Autre propriétaire, ACL héritée, droit d'écriture, ACL absente ou inconnue.
+        let user = "O:S-1-5-21-1-2-3-1001D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+        assert!(!sddl_sur(user, DossierPrive) && !sddl_sur(user, Fichier));
+        let herite = "O:BAD:AI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;0x1200a9;;;BU)\
+                      (A;CIID;DCLCRPCR;;;BU)";
+        assert!(!sddl_sur(herite, Racine));
+        let large = "O:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BU)";
+        assert!(!sddl_sur(large, Racine) && !sddl_sur(large, Fichier));
+        assert!(!sddl_sur("O:BAD:NO_ACCESS_CONTROL", Fichier));
+        assert!(!sddl_sur("O:BA", Fichier));
+        assert!(!sddl_sur("O:BAD:(XA;;FA;;;BU;(x))", Fichier));
+        assert!(!sddl_sur("O:BAD:(A;;ZZ;;;BU)", Fichier));
+        // Sauvegarde 2D laissée par un ancien agent : reprise.
+        let ancien = "O:BAD:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;0x1200a9;;;BU)";
+        assert!(sddl_sur(ancien, Fichier));
+        // La même, dans un dossier précréé par un utilisateur (il garde le contrôle total).
+        let piege = "O:BAD:AI(A;ID;FA;;;SY)(A;ID;FA;;;S-1-5-21-1-2-3-1001)";
+        assert!(!sddl_sur(piege, Fichier));
+        assert!(proprietaire_sur("O:SY") && !proprietaire_sur("O:S-1-5-21-1-2-3-1001"));
+    }
+
+    #[test]
+    fn tube_sans_creation_d_instance() {
+        assert_eq!(PIPE_CLIENT_ACCESS & 0x4, 0);
+        // FILE_GENERIC_READ | FILE_GENERIC_WRITE, moins FILE_CREATE_PIPE_INSTANCE.
+        assert_eq!(PIPE_CLIENT_ACCESS, (0x12_0089 | 0x12_0116) & !0x4);
+        assert!(PIPE_SDDL.contains(&format!("(A;;{PIPE_CLIENT_ACCESS:#x};;;IU)")));
+        assert!(proprietaire_sur(PIPE_SDDL));
     }
 }

@@ -19,7 +19,7 @@ use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -51,6 +51,12 @@ const Q_PORT_TX: usize = 2 * PORT_ID as usize + 3;
 
 /// Octets lus du socket et pas encore remis à l'invité avant de cesser de lire (contre-pression).
 const MAX_INCOMING: usize = 1 << 20;
+/// Octets et messages de l'invité pas encore écrits sur le socket : au-delà, les chaînes restent
+/// dans la file d'émission (la dernière chaîne acceptée peut dépasser le plafond d'elle-même).
+const MAX_OUTGOING: usize = 4 << 20;
+const MAX_OUTGOING_MSGS: usize = 1024;
+/// Messages de contrôle en attente d'un tampon de l'invité.
+const MAX_CONTROL: usize = 64;
 
 /// État partagé entre le périphérique et le fil du socket.
 struct Shared {
@@ -62,9 +68,28 @@ struct Shared {
     connected: AtomicBool,
     /// Envoi vers le fil d'écriture.
     out: Mutex<Sender<Vec<u8>>>,
+    /// Octets et messages confiés au fil d'écriture et pas encore écrits.
+    out_bytes: AtomicUsize,
+    out_msgs: AtomicUsize,
+    /// Des chaînes attendent dans la file d'émission du port.
+    stalled: AtomicBool,
     /// Flux courant (pour l'arrêt de l'écriture à la déconnexion).
     stream: Mutex<Option<UnixStream>>,
     stop: AtomicBool,
+}
+
+impl Shared {
+    fn out_full(&self) -> bool {
+        self.out_bytes.load(Ordering::SeqCst) >= MAX_OUTGOING
+            || self.out_msgs.load(Ordering::SeqCst) >= MAX_OUTGOING_MSGS
+    }
+
+    /// Un message a été écrit (ou abandonné) ; vrai s'il faut réveiller le périphérique.
+    fn written(&self, len: usize) -> bool {
+        self.out_bytes.fetch_sub(len, Ordering::SeqCst);
+        self.out_msgs.fetch_sub(1, Ordering::SeqCst);
+        !self.out_full() && self.stalled.swap(false, Ordering::SeqCst)
+    }
 }
 
 pub struct VirtioConsole {
@@ -161,14 +186,34 @@ impl VirtioConsole {
     fn pump(&mut self, io: &mut Io) {
         self.sync_host_state();
         self.flush_control(io);
+        // Des tampons viennent peut-être de libérer de la place pour les commandes en attente.
+        self.drain_control_tx(io);
+        self.flush_control(io);
         self.deliver_data(io);
+        // Reprise après contre-pression (ou après restauration d'un instantané).
+        self.drain_tx(io);
     }
 
     fn drain_tx(&mut self, io: &mut Io) {
-        while let Some(chain) = io.pop(Q_PORT_TX) {
-            if self.shared.connected.load(Ordering::Acquire) {
+        loop {
+            let connected = self.shared.connected.load(Ordering::Acquire);
+            if connected && self.shared.out_full() {
+                // Drapeau posé avant de relire les comptes : pas de réveil perdu.
+                self.shared.stalled.store(true, Ordering::SeqCst);
+                if self.shared.out_full() {
+                    break;
+                }
+            }
+            let Some(chain) = io.pop(Q_PORT_TX) else {
+                break;
+            };
+            if connected {
                 let data = io.read_chain(&chain);
                 if !data.is_empty() {
+                    self.shared
+                        .out_bytes
+                        .fetch_add(data.len(), Ordering::SeqCst);
+                    self.shared.out_msgs.fetch_add(1, Ordering::SeqCst);
                     let _ = self.shared.out.lock().unwrap().send(data);
                 }
             }
@@ -176,9 +221,14 @@ impl VirtioConsole {
         }
     }
 
+    /// Tant que l'invité ne fournit pas de tampons pour les réponses, ses commandes attendent
+    /// dans leur file.
     fn drain_control_tx(&mut self, io: &mut Io) {
-        while let Some(chain) = io.pop(Q_CTRL_TX) {
-            let msg = io.read_chain(&chain);
+        while self.control.len() < MAX_CONTROL {
+            let Some(chain) = io.pop(Q_CTRL_TX) else {
+                break;
+            };
+            let msg = io.read_chain_max(&chain, 16);
             self.handle_control(&msg);
             io.complete(Q_CTRL_TX, &chain, 0);
         }
@@ -206,10 +256,7 @@ impl VirtioBackend for VirtioConsole {
 
     fn notify(&mut self, io: &mut Io, q: usize) {
         match q {
-            Q_CTRL_TX => {
-                self.drain_control_tx(io);
-                self.pump(io);
-            }
+            Q_CTRL_TX => self.pump(io),
             Q_CTRL_RX | Q_PORT_RX => self.pump(io),
             Q_PORT_TX => self.drain_tx(io),
             _ => {
@@ -247,6 +294,9 @@ impl VirtioBackend for VirtioConsole {
     fn load_state(&mut self, r: &mut SnapReader) -> SnapResult<()> {
         let n = r.u32()? as usize;
         self.control.clear();
+        if n > 4 * MAX_CONTROL {
+            return crate::snap::err("virtio-console : trop de messages de contrôle");
+        }
         for _ in 0..n {
             self.control.push_back(r.bytes()?.to_vec());
         }
@@ -271,6 +321,8 @@ impl ConsoleHandle {
     }
     pub fn stop(&self) {
         self.shared.stop.store(true, Ordering::SeqCst);
+        // Message vide : réveille le fil d'écriture pour qu'il se termine et lâche le cœur.
+        let _ = self.shared.out.lock().unwrap().send(Vec::new());
         if let Some(s) = self.shared.stream.lock().unwrap().take() {
             let _ = s.shutdown(std::net::Shutdown::Both);
         }
@@ -283,19 +335,31 @@ impl Drop for ConsoleHandle {
     }
 }
 
-fn writer_thread(shared: Arc<Shared>, rx: Receiver<Vec<u8>>) {
+/// Écrit un message sur le flux courant (abandonné s'il n'y en a pas).
+fn write_out(shared: &Shared, data: &[u8]) {
+    let stream = shared
+        .stream
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|s| s.try_clone().ok());
+    let Some(mut s) = stream else { return };
+    let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
+    if s.write_all(data).is_err() {
+        // Client lent ou parti : on coupe, le fil de lecture se reconnecte.
+        let _ = s.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+fn writer_thread(shared: Arc<Shared>, rx: Receiver<Vec<u8>>, core: VirtioHandle) {
     for data in rx {
-        let stream = shared
-            .stream
-            .lock()
-            .unwrap()
-            .as_ref()
-            .and_then(|s| s.try_clone().ok());
-        let Some(mut s) = stream else { continue };
-        let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
-        if s.write_all(&data).is_err() {
-            // Client lent ou parti : on coupe, le fil de lecture se reconnecte.
-            let _ = s.shutdown(std::net::Shutdown::Both);
+        if shared.stop.load(Ordering::SeqCst) {
+            break;
+        }
+        write_out(&shared, &data);
+        // Aucun verrou tenu ici : `poll` prend celui du cœur.
+        if shared.written(data.len()) {
+            core.poll();
         }
     }
 }
@@ -352,6 +416,9 @@ pub fn new_console(
         incoming: Mutex::new(VecDeque::new()),
         connected: AtomicBool::new(false),
         out: Mutex::new(tx),
+        out_bytes: AtomicUsize::new(0),
+        out_msgs: AtomicUsize::new(0),
+        stalled: AtomicBool::new(false),
         stream: Mutex::new(None),
         stop: AtomicBool::new(false),
     });
@@ -369,10 +436,10 @@ pub fn new_console(
         0x07_8000,
         VirtioCore::new(mem, irq, Box::new(backend)).with_msix(msi),
     );
-    let s = shared.clone();
+    let (s, c) = (shared.clone(), core.clone());
     std::thread::Builder::new()
         .name("vconsole-write".into())
-        .spawn(move || writer_thread(s, rx))
+        .spawn(move || writer_thread(s, rx, c))
         .expect("fil d'écriture");
     let (s, c) = (shared.clone(), core);
     std::thread::Builder::new()
@@ -399,6 +466,9 @@ mod tests {
             incoming: Mutex::new(VecDeque::new()),
             connected: AtomicBool::new(false),
             out: Mutex::new(tx),
+            out_bytes: AtomicUsize::new(0),
+            out_msgs: AtomicUsize::new(0),
+            stalled: AtomicBool::new(false),
             stream: Mutex::new(None),
             stop: AtomicBool::new(false),
         });
@@ -499,6 +569,57 @@ mod tests {
         let mut b = [0u8; 5];
         r.mem.read(q_data(Q_PORT_RX), &mut b);
         assert_eq!(&b, b"ping\n");
+    }
+
+    #[test]
+    fn emission_en_contre_pression_puis_reprise() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut r, _l, shared) = setup(d.path());
+        let (otx, orx) = channel();
+        *shared.out.lock().unwrap() = otx;
+        shared.connected.store(true, Ordering::Release);
+        // Le consommateur n'avance pas : au plafond, la chaîne reste dans la file.
+        shared
+            .out_msgs
+            .store(MAX_OUTGOING_MSGS - 1, Ordering::SeqCst);
+        r.mem.write(q_data(Q_PORT_TX), b"ab");
+        r.post(Q_PORT_TX, &[(q_data(Q_PORT_TX), 1, false)], 0);
+        r.post(Q_PORT_TX, &[(q_data(Q_PORT_TX) + 1, 1, false)], 1);
+        r.kick(Q_PORT_TX);
+        assert_eq!(orx.try_recv().unwrap(), b"a");
+        assert!(orx.try_recv().is_err());
+        assert_eq!(r.take_used(Q_PORT_TX), vec![(0, 0)]);
+        // Il avance : le réveil reprend la chaîne laissée.
+        assert!(shared.written(1));
+        r.core.lock().unwrap().poll();
+        assert_eq!(orx.try_recv().unwrap(), b"b");
+        assert_eq!(r.take_used(Q_PORT_TX), vec![(1, 0)]);
+        // Même chose en octets.
+        shared.written(1);
+        shared.out_bytes.store(MAX_OUTGOING, Ordering::SeqCst);
+        r.post(Q_PORT_TX, &[(q_data(Q_PORT_TX), 1, false)], 2);
+        r.kick(Q_PORT_TX);
+        assert!(orx.try_recv().is_err());
+        assert!(r.take_used(Q_PORT_TX).is_empty());
+    }
+
+    #[test]
+    fn controle_borne_sans_tampon_de_reception() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut r, _l, shared) = setup(d.path());
+        r.mem
+            .write(q_data(Q_CTRL_TX), &control_msg(0, EV_DEVICE_READY, 1, &[]));
+        // 3 × 40 commandes, chacune appelant une réponse, sans jamais de tampon pour la lire.
+        for _ in 0..3 {
+            for i in 0..40u16 {
+                r.post(Q_CTRL_TX, &[(q_data(Q_CTRL_TX), 8, false)], i);
+            }
+            r.kick(Q_CTRL_TX);
+        }
+        assert_eq!(r.take_used(Q_CTRL_TX).len(), MAX_CONTROL);
+        let mut sw = SnapWriter::new();
+        r.core.lock().unwrap().save_state(&mut sw);
+        drop(shared);
     }
 
     #[test]

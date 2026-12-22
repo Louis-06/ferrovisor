@@ -28,6 +28,9 @@ pub const MAX_PREAUTH_FRAME: usize = 64 * 1024;
 pub const MAX_SESSIONS: usize = 8;
 pub const MAX_TREES: usize = 16;
 pub const MAX_OPENS: usize = 2048;
+/// Entrées de listage gardées en mémoire au plus par session, tous dossiers ouverts confondus
+/// (environ 200 octets chacune) : deux dossiers de la taille maximale.
+pub const MAX_LISTED: usize = 2 * fsops::MAX_DIR_ENTRIES;
 /// Crédits accordés au plus par réponse.
 pub const MAX_GRANT: u16 = 256;
 /// Fenêtre de crédits maximale détenue par le client (requêtes de 1 Mio = 16 crédits en parallèle).
@@ -148,6 +151,7 @@ pub struct Server {
     next_session: u64,
     pub(crate) opens: HashMap<u64, Open>,
     pub(crate) next_open: u64,
+    pub(crate) max_listed: usize,
     logon_failures: u32,
     pub terminate: bool,
     pub(crate) log: Log,
@@ -190,10 +194,16 @@ impl Server {
             next_session: 0x0000_0001_0000_0000 | u64::from(std::process::id()),
             opens: HashMap::new(),
             next_open: 1,
+            max_listed: MAX_LISTED,
             logon_failures: 0,
             terminate: false,
             log,
         }
+    }
+
+    /// Abaisse [`MAX_LISTED`] (essais).
+    pub fn set_max_listed(&mut self, n: usize) {
+        self.max_listed = n;
     }
 
     /// Une session est-elle authentifiée ?

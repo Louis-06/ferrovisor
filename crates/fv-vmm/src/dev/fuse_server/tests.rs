@@ -712,6 +712,24 @@ fn liens_symboliques_et_durs() {
 }
 
 #[test]
+fn mode_de_la_racine_non_modifiable() {
+    let mut fx = mk(false);
+    let before = fs::metadata(&fx.share).unwrap().mode() & 0o7777;
+    let chmod = |fx: &mut Fx, id: u64, mode: u32| {
+        fx.call(
+            op::SETATTR,
+            id,
+            &setattr_body(FATTR_MODE, 0, 0, mode, (0, 0, 0, 0)),
+        )
+        .0
+    };
+    assert_eq!(chmod(&mut fx, ROOT_ID, before ^ 0o007), lx::EPERM);
+    assert_eq!(fs::metadata(&fx.share).unwrap().mode() & 0o7777, before);
+    // Le même mode (copie avec préservation) passe.
+    assert_eq!(chmod(&mut fx, ROOT_ID, before), 0);
+}
+
+#[test]
 fn setattr_mode_taille_dates() {
     let mut fx = mk(false);
     let (ent, fh) = fx.create(ROOT_ID, "f", 0o644).unwrap();

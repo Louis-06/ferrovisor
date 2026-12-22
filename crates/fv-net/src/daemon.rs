@@ -23,11 +23,11 @@ use crate::egress::{EgressConfig, Secret};
 use crate::firewall::{Direction, Firewall, FirewallConfig};
 use crate::gateway::Gateway;
 use crate::nat::{host_resolver, GuestFwd};
-use crate::pkt::{mac_to_string, parse_mac, Mac};
+use crate::pkt::{be16, eth_src, ip4, mac_to_string, parse_ip, parse_mac, Mac, ETH_ARP};
 use crate::proto::*;
 use crate::shaping::ShapeConfig;
 use crate::shaping::{Fate, Lane, Shaper};
-use crate::switch::{Node, PortId, Switch};
+use crate::switch::{Node, PortId, Switch, MAX_MACS_UPLINK};
 use crate::tunnel::{CardView, TunnelHub};
 use crate::uplink::{HelperUplinks, Uplink, UplinkProvider, UplinkSpec, UplinkStatus};
 
@@ -300,6 +300,44 @@ pub struct Netd {
     tunnels: Arc<TunnelHub>,
 }
 
+/// La trame émise par la carte `own` usurpe-t-elle une identité ? La décision part du port
+/// d'entrée, jamais de la MAC annoncée.
+/// - `strict` (sortie imposée ou pare-feu actif) : MAC source et émetteur ARP sont ceux de la carte, et
+///   l'adresse IP source n'est pas celle du bail actif d'une autre carte ;
+/// - sinon la MAC peut changer (`macchanger`), mais jamais pour celle de la passerelle ou d'une autre
+///   carte connectée. L'usurpation ARP y reste possible, comme sur un vrai réseau local : c'est un
+///   usage voulu (labos de sécurité entre ses propres VM).
+fn spoofed(
+    frame: &[u8],
+    own: Mac,
+    strict: bool,
+    gateway: Option<Mac>,
+    mut others: impl Iterator<Item = (Mac, Option<Ipv4Addr>)>,
+) -> bool {
+    let Some(src) = eth_src(frame) else {
+        return false;
+    };
+    let arp = (frame.len() >= 42 && be16(frame, 12) == ETH_ARP).then(|| {
+        (
+            <Mac>::try_from(&frame[22..28]).unwrap_or(src),
+            ip4(frame, 28),
+        )
+    });
+    let macs = [Some(src), arp.map(|a| a.0)];
+    let macs = macs.into_iter().flatten();
+    if strict && macs.clone().any(|m| m != own) {
+        return true;
+    }
+    if macs.clone().any(|m| m != own && Some(m) == gateway) {
+        return true;
+    }
+    let ip = arp.map(|a| a.1).or_else(|| parse_ip(frame).map(|i| i.src));
+    let ip = ip.filter(|i| !i.is_unspecified());
+    others.any(|(mac, lease)| {
+        mac != own && (macs.clone().any(|m| m == mac) || (strict && ip.is_some() && lease == ip))
+    })
+}
+
 /// Remet une trame à une carte, après son état de lien et son pare-feu entrant. Une capture voit
 /// aussi les trames perdues ici (pare-feu, câble), marquées comme telles.
 fn deliver(st: &mut NetState, hub: &CaptureHub, net: &str, port: PortId, frame: &[u8]) {
@@ -352,7 +390,10 @@ fn route_from_port(
         match d {
             Node::Port(UPLINK_PORT) => st.uplink_send(frame),
             Node::Port(q) => deliver(st, hub, name, q, frame),
-            Node::Gateway => st.gateway.handle_frame(frame, now),
+            Node::Gateway => {
+                let card = st.cards.get(&id).map(|c| c.mac);
+                st.gateway.handle_frame_from(frame, card, now);
+            }
         }
     }
     deliver_gateway_out(st, hub, name, now);
@@ -510,11 +551,21 @@ fn data_loop(
                         card.learned_ip = Some(ip);
                     }
                 }
-                // Câble débranché, puis pare-feu sortant de la carte, puis lien dégradé.
+                // Câble débranché, puis usurpation et pare-feu sortant de la carte, puis lien dégradé.
+                let (own, strict) = (card.mac, card.egress.is_some() || card.fw.is_active());
+                let gw = (!st.gateway.is_passive()).then(|| st.gateway.mac());
+                let others = st
+                    .cards
+                    .values()
+                    .map(|c| (c.mac, st.gateway.lease_ip(&c.mac, now)));
+                let forged = spoofed(frame, own, strict, gw, others);
+                let Some(card) = st.cards.get_mut(id) else {
+                    break;
+                };
                 let mut verdict = if !card.link_up {
                     card.drops_link += 1;
                     Verdict::Cable
-                } else if card.fw.is_active() && !card.fw.check(Direction::Out, frame) {
+                } else if forged || (card.fw.is_active() && !card.fw.check(Direction::Out, frame)) {
                     Verdict::Firewall
                 } else {
                     Verdict::Pass
@@ -981,6 +1032,7 @@ impl Netd {
                     up.info.mtu
                 ));
                 st.switch.add_port(UPLINK_PORT, None);
+                st.switch.set_limit(UPLINK_PORT, MAX_MACS_UPLINK);
                 st.uplink = Some(UplinkRt {
                     up,
                     rx_frames: 0,
@@ -1981,5 +2033,41 @@ mod tests {
             persisted_leases(dir.path(), "partage")[0].mac,
             "52:54:00:00:00:0a"
         );
+    }
+
+    #[test]
+    fn usurpation_jugee_par_la_carte_d_entree() {
+        const A: Mac = [0x52, 0x54, 0, 0, 0, 1];
+        const B: Mac = [0x52, 0x54, 0, 0, 0, 2];
+        const NEW: Mac = [2, 0, 0, 0, 0, 9];
+        const GWM: Mac = [0x52, 0x55, 10, 0, 2, 2];
+        let ia = Ipv4Addr::new(10, 0, 2, 20);
+        let ib = Ipv4Addr::new(10, 0, 2, 21);
+        let ipf = |mac: Mac, ip: Ipv4Addr| {
+            crate::pkt::build_ip_frame(GWM, mac, 1, ip, Ipv4Addr::new(1, 1, 1, 1), 17, &[0; 8])
+        };
+        let arp = |eth: Mac, sha: Mac, ip: Ipv4Addr| {
+            let mut f = crate::pkt::build_arp_reply(sha, ip, [0xff; 6], [0; 4]);
+            f[6..12].copy_from_slice(&eth);
+            f
+        };
+        let others = || [(A, Some(ia)), (B, Some(ib))].into_iter();
+        let check = |f: Vec<u8>, strict| spoofed(&f, A, strict, Some(GWM), others());
+        assert!(!check(ipf(A, ia), true));
+        assert!(!check(arp(A, A, ia), true));
+        // MAC changée : permise seulement sans restriction.
+        assert!(!check(ipf(NEW, ia), false));
+        assert!(!check(arp(NEW, NEW, ia), false));
+        assert!(check(ipf(NEW, ia), true));
+        assert!(check(arp(A, NEW, ia), true));
+        // MAC d'une autre carte ou de la passerelle : toujours refusée.
+        for f in [ipf(B, ia), ipf(GWM, ia), arp(A, B, ia)] {
+            assert!(check(f, false));
+        }
+        // IP d'une autre carte (usurpation ARP d'un labo) : refusée seulement sous restriction.
+        for f in [ipf(A, ib), arp(A, A, ib)] {
+            assert!(!check(f.clone(), false));
+            assert!(check(f, true));
+        }
     }
 }

@@ -19,6 +19,9 @@ pub struct ProxyOpts {
     pub port: Option<u16>,
     /// Les lignes du journal sont aussi écrites sur la sortie standard.
     pub echo: bool,
+    /// Un `CONNECT` SOCKS5 vers cette adresse aboutit sur 127.0.0.1 : le NAT refuse la boucle
+    /// locale comme destination d'une VM.
+    pub alias: Option<Ipv4Addr>,
 }
 
 pub struct TestProxy {
@@ -168,7 +171,11 @@ fn socks5(ctx: &Ctx, mut c: TcpStream) -> std::io::Result<()> {
     match h[1] {
         1 => {
             ctx.note(format!("SOCKS5 CONNECT {dst}{who}"));
-            match TcpStream::connect_timeout(&SocketAddr::V4(dst), Duration::from_secs(5)) {
+            let mut real = dst;
+            if Some(*dst.ip()) == ctx.opts.alias {
+                real.set_ip(Ipv4Addr::LOCALHOST);
+            }
+            match TcpStream::connect_timeout(&SocketAddr::V4(real), Duration::from_secs(5)) {
                 Ok(up) => {
                     c.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])?;
                     c.set_read_timeout(None)?;

@@ -2,7 +2,8 @@
 //! (LocalSystem). Phase 7a, intégration.
 //!
 //! 1. `GpuDriverFile { name, offset, data_b64 }` : les fichiers du paquet (liste fermée,
-//!    `logic::GPU_DRIVER_FILES`) s'écrivent dans `%ProgramData%\Ferrovisor\viogpu3d`.
+//!    `logic::GPU_DRIVER_FILES`) s'écrivent dans `%ProgramData%\Ferrovisor\viogpu3d`, dossier privé
+//!    (`prive`), comme la sauvegarde 2D.
 //! 2. `GpuDriver { action, files, testsigning }` :
 //!    - `status` : lit l'état (mode test, Secure Boot, certificat, pilote publié, adaptateur) ;
 //!    - `install` : vérifie taille et SHA-256 des fichiers, installe le certificat de test (Root +
@@ -13,7 +14,7 @@
 //!      mode test si demandé.
 //!      Le redémarrage de Windows est laissé à l'hôte (`reboot_required`).
 
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -28,6 +29,7 @@ use sha2::{Digest, Sha256};
 use crate::logic::{
     gpu_driver_file_allowed, hex, parse_published_name, parse_secure_boot, parse_testsigning,
 };
+use crate::prive::{self, fichier_sur, DOSSIER_2D, FICHIERS_2D};
 use crate::win::log;
 use fv_agent_proto::parse_ci_policies_checked;
 
@@ -45,18 +47,8 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn data_dir() -> PathBuf {
-    let base = std::env::var_os("ProgramData")
-        .map_or_else(|| PathBuf::from(r"C:\ProgramData"), PathBuf::from);
-    base.join("Ferrovisor")
-}
-
-fn pkg_dir() -> PathBuf {
-    data_dir().join("viogpu3d")
-}
-
-fn backup_dir() -> PathBuf {
-    data_dir().join("viogpu2d")
+fn pkg_dir() -> Result<PathBuf, String> {
+    prive::sous_dossier("viogpu3d")
 }
 
 fn program_dir() -> PathBuf {
@@ -182,10 +174,14 @@ fn on_chunk(name: &str, offset: u64, data_b64: &str) -> Result<(), String> {
     let data = base64_decode(data_b64).map_err(|e| e.to_string())?;
     let mut guard = lock(&RECEIVING);
     if offset == 0 {
-        let dir = pkg_dir();
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| format!("création de {} impossible : {e}", dir.display()))?;
-        let f = File::create(dir.join(name))
+        let path = pkg_dir()?.join(name);
+        // Toujours un fichier neuf (le précédent a pu être fermé par `RECEIVING`).
+        *guard = None;
+        let _ = std::fs::remove_file(&path);
+        let f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
             .map_err(|e| format!("création de {name} impossible : {e}"))?;
         *guard = Some((name.to_string(), 0, f));
     }
@@ -338,7 +334,10 @@ fn install(
     testsigning: bool,
     remove_ci_policy: bool,
 ) -> GuestMessage {
-    let dir = pkg_dir();
+    let dir = match pkg_dir() {
+        Ok(d) => d,
+        Err(m) => return fail(id, "fichiers", m),
+    };
     // 1. Fichiers : tous présents, taille et empreinte conformes, les cinq indispensables compris.
     for needed in [
         "viogpu3d.sys",
@@ -563,11 +562,12 @@ fn tail(s: &str) -> String {
 }
 
 fn backup_2d_service() {
-    let (src, dst) = (program_dir(), backup_dir());
-    if std::fs::create_dir_all(&dst).is_err() {
-        return;
-    }
-    for name in ["vgpusrv.exe", "viogpuap.exe"] {
+    let src = program_dir();
+    let dst = match prive::sous_dossier(DOSSIER_2D) {
+        Ok(d) => d,
+        Err(m) => return log("WARN", &format!("sauvegarde 2D impossible : {m}")),
+    };
+    for name in FICHIERS_2D {
         let target = dst.join(name);
         // Ne jamais écraser une sauvegarde par un exécutable 3D : on ne sauvegarde qu'une fois.
         if !target.exists() && src.join(name).is_file() {
@@ -616,7 +616,9 @@ fn uninstall(id: u64, testsigning: bool) -> GuestMessage {
         }
         notes.push("mode test désactivé".into());
     }
-    let _ = std::fs::remove_dir_all(pkg_dir());
+    if let Ok(dir) = pkg_dir() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
     result(
         id,
         true,
@@ -628,10 +630,15 @@ fn uninstall(id: u64, testsigning: bool) -> GuestMessage {
 }
 
 fn restore_2d_service(notes: &mut Vec<String>) {
-    let (bak, dst) = (backup_dir(), program_dir());
-    if !["vgpusrv.exe", "viogpuap.exe"]
+    let dst = program_dir();
+    let bak = match prive::sous_dossier(DOSSIER_2D) {
+        Ok(d) => d,
+        Err(m) => return notes.push(format!("sauvegarde 2D illisible : {m}")),
+    };
+    // Un fichier d'un autre propriétaire, ou modifiable par d'autres, n'est jamais exécuté.
+    if !FICHIERS_2D
         .iter()
-        .all(|n| bak.join(n).is_file())
+        .all(|n| fichier_sur(&bak.join(n)).is_some())
     {
         return;
     }
@@ -639,7 +646,7 @@ fn restore_2d_service(notes: &mut Vec<String>) {
     let _ = run_cmd("taskkill.exe", &["/IM", "viogpuap.exe", "/F"]);
     std::thread::sleep(std::time::Duration::from_secs(3));
     let _ = std::fs::create_dir_all(&dst);
-    for name in ["vgpusrv.exe", "viogpuap.exe"] {
+    for name in FICHIERS_2D {
         let _ = std::fs::copy(bak.join(name), dst.join(name));
     }
     let bin = format!("\"{}\"", dst.join("vgpusrv.exe").display());

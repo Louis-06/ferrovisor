@@ -228,7 +228,7 @@ pub fn parse(args: &[String]) -> Result<Action, String> {
     let Some(c) = ctrl else {
         return Err("--ctrl type=unixio,path=… est obligatoire".into());
     };
-    let (mut ty, mut path, mut mode, mut cterm) = (None, None, 0o770, false);
+    let (mut ty, mut path, mut mode, mut cterm) = (None, None, 0o600, false);
     for (k, v) in parse_kv(&c)? {
         match k.as_str() {
             "type" => ty = Some(need_value(&k, v)?),
@@ -361,7 +361,7 @@ mod tests {
             s.ctrl,
             Some(CtrlSpec {
                 path: "/v/run/tpm.sock".into(),
-                mode: 0o770,
+                mode: 0o600,
                 terminate: false
             })
         );

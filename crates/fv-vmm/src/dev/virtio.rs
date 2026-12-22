@@ -119,12 +119,15 @@ impl Io<'_> {
             return None;
         }
         let avail_idx = self.mem.read_u16(queue.avail + 2)?;
-        if queue.last_avail == avail_idx {
+        let size = queue.size.max(1);
+        // Plus d'entrées disponibles que la file n'en contient : index incohérent, la file ne sert
+        // plus rien tant que le pilote ne l'a pas remis d'aplomb (ou réinitialisé).
+        let waiting = avail_idx.wrapping_sub(queue.last_avail);
+        if waiting == 0 || waiting > size {
             return None;
         }
         // Les entrées de l'anneau ne se lisent qu'après l'index (le pilote les écrit avant).
         fence(Ordering::Acquire);
-        let size = queue.size.max(1);
         let slot = u64::from(queue.last_avail % size);
         let head = self.mem.read_u16(queue.avail + 4 + 2 * slot)?;
         queue.last_avail = queue.last_avail.wrapping_add(1);
@@ -152,6 +155,11 @@ impl Io<'_> {
             idx = next;
         }
         Some(Chain { head, descs })
+    }
+
+    /// Taille de la file `q` choisie par le pilote.
+    pub fn queue_size(&self, q: usize) -> usize {
+        self.queues.get(q).map_or(1, |x| usize::from(x.size.max(1)))
     }
 
     /// Rend la chaîne à l'invité : `written` octets écrits dans ses descripteurs inscriptibles.

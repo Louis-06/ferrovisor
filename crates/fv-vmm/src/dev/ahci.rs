@@ -112,22 +112,25 @@ impl Cd {
         })
     }
 
-    fn read(&self, lba: u64, count: u64, out: &mut Vec<u8>) -> bool {
+    /// Zone du fichier occupée par `count` blocs à partir de `lba` ; `None` hors du disque. Les
+    /// octets sont lus par blocs au moment du transfert : rien n'est alloué à cette taille.
+    fn extent(&self, lba: u64, count: u64) -> Option<(Arc<File>, u64, u64)> {
         if lba >= self.blocks || count > self.blocks - lba {
-            return false;
+            return None;
         }
-        let start = out.len();
-        out.resize(start + (count * CD_SECTOR) as usize, 0);
-        self.file
-            .read_exact_at(&mut out[start..], lba * CD_SECTOR)
-            .is_ok()
+        Some((self.file.clone(), lba * CD_SECTOR, count * CD_SECTOR))
     }
 }
+
+/// Taille maximale d'un tampon de transfert.
+const CHUNK: usize = 1 << 20;
 
 /// Résultat de l'exécution d'une commande.
 struct Outcome {
     /// Octets à transférer vers l'invité.
     data: Vec<u8>,
+    /// Ou bien zone du disque à transférer : fichier, décalage, longueur (bornée par le PRDT).
+    disc: Option<(Arc<File>, u64, usize)>,
     /// Statut ATA et registre d'erreur du FIS D2H final.
     status: u8,
     error: u8,
@@ -139,6 +142,7 @@ impl Outcome {
     fn ok(data: Vec<u8>, pio: bool) -> Self {
         Self {
             data,
+            disc: None,
             status: ST_READY,
             error: 0,
             pio,
@@ -147,6 +151,7 @@ impl Outcome {
     fn abort() -> Self {
         Self {
             data: Vec::new(),
+            disc: None,
             status: ST_READY | ST_ERR,
             error: 0x04,
             pio: false,
@@ -458,7 +463,7 @@ impl Ahci {
         let capacity: usize = prds.iter().map(|p| p.1).sum();
         let is_command = cfis[0] == 0x27 && cfis[1] & 0x80 != 0;
         let features = cfis[3];
-        let out = if !is_command {
+        let mut out = if !is_command {
             // FIS de contrôle (SRST) : remise à zéro logicielle du lecteur.
             if cfis[0] == 0x27 && cfis[15] & 0x04 != 0 {
                 self.ports[n].dev_reset();
@@ -470,23 +475,46 @@ impl Ahci {
             self.ata_command(n, cfis[2], features, &acmd, capacity)
         };
         // Transfert vers la mémoire de l'invité, PRD par PRD.
+        let total = out.disc.as_ref().map_or(out.data.len(), |d| d.2);
         let mut done = 0usize;
         let mut prd_irq = false;
-        for (dba, len, irq) in &prds {
-            if done >= out.data.len() {
+        let mut buf = Vec::new();
+        let mut unreadable = false;
+        'prd: for (dba, len, irq) in &prds {
+            if done >= total {
                 break;
             }
-            let take = (*len).min(out.data.len() - done);
-            self.write_gpa(*dba, &out.data[done..done + take]);
+            let take = (*len).min(total - done);
+            if let Some((file, at, _)) = &out.disc {
+                let mut k = 0;
+                while k < take {
+                    buf.resize((take - k).min(CHUNK), 0);
+                    if file
+                        .read_exact_at(&mut buf, at + (done + k) as u64)
+                        .is_err()
+                    {
+                        unreadable = true;
+                        break 'prd;
+                    }
+                    self.write_gpa(dba.wrapping_add(k as u64), &buf);
+                    k += buf.len();
+                }
+            } else {
+                self.write_gpa(*dba, &out.data[done..done + take]);
+            }
             done += take;
             prd_irq |= *irq;
+        }
+        if unreadable {
+            let failed = self.check_condition(n, SK_ILLEGAL, 0x21, 0);
+            (out.status, out.error) = (failed.status, failed.error);
         }
         self.write_gpa(clb + 32 * slot as u64 + 4, &(done as u32).to_le_bytes());
         // FIS reçus : PIO Setup (0x20) et D2H Register (0x40).
         let p = &mut self.ports[n];
         let mut is = IS_DHRS;
         if fre && fb != 0 {
-            if out.pio && !out.data.is_empty() {
+            if out.pio && total != 0 {
                 let mut f = [0u8; 20];
                 f[0] = 0x5f;
                 f[1] = 1 << 6 | 1 << 5; // I, D (vers l'hôte)
@@ -505,7 +533,7 @@ impl Ahci {
             f[12] = 3;
             self.mem.write(fb + 0x40, &f);
         }
-        if out.pio && !out.data.is_empty() {
+        if out.pio && total != 0 {
             is |= IS_PSS;
         }
         if prd_irq {
@@ -554,6 +582,7 @@ impl Ahci {
         self.ports[n].sense = Sense { key, asc, ascq };
         Outcome {
             data: Vec::new(),
+            disc: None,
             status: ST_READY | ST_ERR,
             error: key << 4,
             pio: false,
@@ -630,16 +659,17 @@ impl Ahci {
                 } else {
                     u64::from(u32::from_be_bytes([cdb[6], cdb[7], cdb[8], cdb[9]]))
                 };
-                let mut d = Vec::new();
-                let ok = self.ports[n]
-                    .cd
-                    .as_ref()
-                    .is_some_and(|c| count == 0 || c.read(lba, count, &mut d));
-                if ok {
-                    reply(self, d, usize::MAX)
-                } else {
+                if count == 0 {
+                    return reply(self, Vec::new(), 0);
+                }
+                match self.ports[n].cd.as_ref().and_then(|c| c.extent(lba, count)) {
+                    Some((file, at, len)) => {
+                        let mut out = reply(self, Vec::new(), 0);
+                        out.disc = Some((file, at, len.min(cap as u64) as usize));
+                        out
+                    }
                     // LOGICAL BLOCK ADDRESS OUT OF RANGE
-                    self.check_condition(n, SK_ILLEGAL, 0x21, 0)
+                    None => self.check_condition(n, SK_ILLEGAL, 0x21, 0),
                 }
             }
             // READ TOC/PMA/ATIP
@@ -1022,6 +1052,24 @@ mod tests {
             Arc::new(Line(AtomicBool::new(false))),
         );
         assert!(deux.load_state(&mut SnapReader::new(&bytes)).is_err());
+    }
+
+    #[test]
+    fn lecture_bornee_par_le_prdt_et_en_plusieurs_blocs() {
+        let mem = Arc::new(GuestMemory::new(RAM, 4 << 20).unwrap());
+        let line = Arc::new(Line(AtomicBool::new(false)));
+        let mut a = Ahci::new(vec![Cd::new(iso(1200)).unwrap()], mem.clone(), line.clone());
+        start(&mut a);
+        // READ (12) de tout le disque (2,3 Mio) dans un tampon de 1,5 Mio.
+        let c = cdb(&[0xa8, 0, 0, 0, 0, 0, 0, 0, 0x04, 0xb0]).unwrap();
+        let len = 3 << 19;
+        assert_eq!(issue(&mut a, &mem, 0xa0, 1, Some(c), len), len as u32);
+        let mut b = [0u8; 8];
+        // Secteur 700 : au-delà du premier bloc de 1 Mio.
+        assert!(mem.read(BUF + 700 * CD_SECTOR, &mut b));
+        assert_eq!(u64::from_le_bytes(b), 700);
+        assert!(mem.read(BUF + len as u64, &mut b));
+        assert_eq!(b, [0; 8], "rien après le tampon");
     }
 
     #[test]

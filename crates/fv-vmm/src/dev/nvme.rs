@@ -1079,7 +1079,14 @@ impl Inner {
         if list & 7 != 0 {
             return Err(SC_PRP_OFFSET);
         }
+        // Pages de liste que la longueur justifie (511 entrées utiles par page, plus une première
+        // page entamée) : une chaîne qui boucle sur elle-même s'arrête là.
+        let mut pages = rem.div_ceil(PAGE as usize) / (PAGE as usize / 8 - 1) + 2;
         'pages: loop {
+            if pages == 0 {
+                return Err(SC_DATA_TRANSFER);
+            }
+            pages -= 1;
             let n = ((PAGE - (list & (PAGE - 1))) / 8) as usize;
             for i in 0..n {
                 let Some(entry) = self.mem.read_u64(list + i as u64 * 8) else {
@@ -1431,6 +1438,20 @@ mod tests {
         assert_eq!(
             r.io(8, cmd(0x02, 9, 1, BUF, BUF + 0x1004, 0, 0, 15)) & 0xff,
             SC_PRP_OFFSET
+        );
+    }
+
+    #[test]
+    fn prp_liste_qui_boucle_refusee() {
+        let mut r = rig(false, 512, 4096);
+        r.enable();
+        r.io_queues(0);
+        // Une entrée seule en fin de page, qui se désigne elle-même comme liste suivante.
+        let list = RAM + 0x40_0ff8;
+        r.mem.write(list, &list.to_le_bytes());
+        assert_eq!(
+            r.io(0, cmd(0x02, 1, 1, BUF, list, 0, 0, 255)) & 0xff,
+            SC_DATA_TRANSFER
         );
     }
 

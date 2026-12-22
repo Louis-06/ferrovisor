@@ -11,7 +11,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -32,11 +32,15 @@ const CTRL_OK: u8 = 0;
 const STATUS_LINK_UP: u16 = 1;
 /// `virtio_net_hdr_v1` : flags, gso_type, hdr_len, gso_size, csum_start, csum_offset, num_buffers.
 const HDR_LEN: usize = 12;
+/// Plus grande trame émise acceptée : 64 Kio et l'en-tête Ethernet (avec étiquette VLAN).
+const MAX_FRAME: usize = 65536 + 18;
+/// Trames de l'invité en attente du fil NAT (comme la file de réception) ; au-delà, perdues.
+const TX_QUEUE: usize = 2048;
 
 /// Où partent les trames émises par l'invité.
 enum Tx {
     /// NAT utilisateur historique : canal + réveil du fil `slirp`.
-    Nat(Sender<Vec<u8>>, Mutex<UnixStream>),
+    Nat(SyncSender<Vec<u8>>, Mutex<UnixStream>),
     /// Réseau `fv-netd` : socket datagramme Unix (une trame par datagramme).
     Socket(UnixDatagram),
 }
@@ -151,11 +155,12 @@ impl VirtioNet {
     fn drain_tx(&mut self, io: &mut Io) {
         let mut sent = false;
         while let Some(chain) = io.pop(1) {
-            let data = io.read_chain(&chain);
-            if data.len() > HDR_LEN {
+            // Un octet de plus que le maximum, pour reconnaître les trames trop longues.
+            let data = io.read_chain_max(&chain, HDR_LEN + MAX_FRAME + 1);
+            if data.len() > HDR_LEN && data.len() <= HDR_LEN + MAX_FRAME {
                 match &self.tx {
                     Tx::Nat(tx, _) => {
-                        let _ = tx.send(data[HDR_LEN..].to_vec());
+                        let _ = tx.try_send(data[HDR_LEN..].to_vec());
                         sent = true;
                     }
                     Tx::Socket(s) => send_frame(s, &data[HDR_LEN..]),
@@ -230,7 +235,7 @@ pub fn new_net(
     guestfwd: Vec<slirp::GuestFwd>,
 ) -> (VirtioPci, NetHandle) {
     let rx: FrameQueue = Arc::new(Mutex::new(VecDeque::new()));
-    let (tx, tx_rx) = channel();
+    let (tx, tx_rx) = sync_channel(TX_QUEUE);
     let (wake_a, wake_b) = UnixStream::pair().expect("socketpair");
     let backend = VirtioNet {
         rx: rx.clone(),
@@ -469,8 +474,6 @@ fn spawn_nat(
 mod tests {
     use super::super::virtio::testutil::*;
     use super::*;
-    use std::sync::mpsc::channel;
-
     #[test]
     fn option_net_socket() {
         let n = SocketNet::parse("socket=/r/a.d,mac=52:54:00:aa:bb:cc").unwrap();
@@ -496,7 +499,7 @@ mod tests {
     #[test]
     fn coupure_du_cable_bascule_status_et_leve_l_interruption() {
         let rx: FrameQueue = Arc::new(Mutex::new(VecDeque::new()));
-        let (tx, _tx_rx) = channel();
+        let (tx, _tx_rx) = sync_channel(TX_QUEUE);
         let (a, _b) = UnixStream::pair().unwrap();
         let link = link_state("test-lien", true);
         let backend = VirtioNet {
@@ -527,7 +530,7 @@ mod tests {
     #[test]
     fn file_de_controle_acquitte_les_commandes() {
         let rx: FrameQueue = Arc::new(Mutex::new(VecDeque::new()));
-        let (tx, _tx_rx) = channel();
+        let (tx, _tx_rx) = sync_channel(TX_QUEUE);
         let (a, _b) = UnixStream::pair().unwrap();
         let backend = VirtioNet {
             rx,
@@ -549,9 +552,33 @@ mod tests {
     }
 
     #[test]
+    fn emission_bornee_et_trame_trop_longue_refusee() {
+        let (tx, tx_rx) = sync_channel(1);
+        let (a, _b) = UnixStream::pair().unwrap();
+        let backend = VirtioNet {
+            rx: Arc::default(),
+            tx: Tx::Nat(tx, Mutex::new(a)),
+            mac: GUEST_MAC,
+            link: Arc::new(AtomicBool::new(true)),
+        };
+        let mut r = Rig::new(Box::new(backend));
+        let big = (HDR_LEN + MAX_FRAME + 1) as u32;
+        r.post(1, &[(q_data(1), big, false)], 0);
+        r.kick(1);
+        assert!(tx_rx.try_recv().is_err(), "trame trop longue");
+        assert_eq!(r.take_used(1), vec![(0, 0)]);
+        // File pleine : les trames en trop sont perdues, les tampons rendus, sans blocage.
+        r.post(1, &[(q_data(1), 64, false)], 1);
+        r.post(1, &[(q_data(1), 64, false)], 2);
+        r.kick(1);
+        assert_eq!(r.take_used(1), vec![(1, 0), (2, 0)]);
+        assert_eq!(tx_rx.try_iter().count(), 1);
+    }
+
+    #[test]
     fn configuration_emission_et_reception() {
         let rx: FrameQueue = Arc::new(Mutex::new(VecDeque::new()));
-        let (tx, tx_rx) = channel();
+        let (tx, tx_rx) = sync_channel(TX_QUEUE);
         let (a, mut b) = UnixStream::pair().unwrap();
         b.set_nonblocking(true).unwrap();
         let backend = VirtioNet {

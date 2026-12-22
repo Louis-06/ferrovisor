@@ -4,6 +4,7 @@
 //! adresse DMA à +0x10 (64 bits grand-boutiste). Le firmware s'en sert pour les options de
 //! plateforme, l'ordre de démarrage et, plus tard, les tables ACPI (`etc/table-loader`).
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -35,6 +36,9 @@ pub const FWCFG_SIZE: u64 = 0x18;
 /// Fonction appelée quand l'invité écrit (DMA) dans un fichier inscriptible ; reçoit tout le contenu
 /// du fichier après l'écriture.
 pub type FileWriter = Box<dyn FnMut(&[u8]) + Send>;
+
+/// Taille maximale d'un tampon de transfert DMA.
+const DMA_CHUNK: usize = 1 << 20;
 
 pub struct FwCfg {
     items: BTreeMap<u16, Vec<u8>>,
@@ -120,24 +124,24 @@ impl FwCfg {
         self.offset = 0;
     }
 
-    fn item(&self, key: u16) -> Option<Vec<u8>> {
+    fn item(&self, key: u16) -> Option<Cow<'_, [u8]>> {
         if key == FW_CFG_FILE_DIR {
-            Some(self.file_dir())
+            Some(Cow::Owned(self.file_dir()))
         } else {
-            self.items.get(&key).cloned()
+            self.items.get(&key).map(|v| Cow::Borrowed(v.as_slice()))
         }
     }
 
     /// Lit `n` octets de l'élément courant (zéros si l'élément n'existe pas ou est épuisé).
     fn read_bytes(&mut self, n: usize) -> Vec<u8> {
-        let item = self.item(self.selector);
         let mut out = vec![0u8; n];
-        if let Some(d) = item {
-            for (i, b) in out.iter_mut().enumerate() {
-                *b = d.get(self.offset + i).copied().unwrap_or(0);
+        if let Some(d) = self.item(self.selector) {
+            if let Some(rest) = d.get(self.offset..) {
+                let k = rest.len().min(n);
+                out[..k].copy_from_slice(&rest[..k]);
             }
         }
-        self.offset += n;
+        self.offset = self.offset.saturating_add(n);
         out
     }
 
@@ -157,18 +161,26 @@ impl FwCfg {
         let mut error = false;
         if ctl & DMA_READ != 0 {
             // Un élément inexistant se lit comme des zéros, sans erreur (comme QEMU).
-            let data = self.read_bytes(len);
-            if !self.mem.write(address, &data) {
-                error = true;
+            // Par blocs : `len` vient de l'invité (jusqu'à 4 Gio).
+            let (mut at, mut left) = (address, len);
+            while left > 0 {
+                let n = left.min(DMA_CHUNK);
+                let data = self.read_bytes(n);
+                if !self.mem.write(at, &data) {
+                    error = true;
+                    break;
+                }
+                at = at.wrapping_add(n as u64);
+                left -= n;
             }
         } else if ctl & DMA_SKIP != 0 {
-            self.offset += len;
+            self.offset = self.offset.saturating_add(len);
         } else if ctl & DMA_WRITE != 0 {
             // Seuls les fichiers déclarés inscriptibles acceptent une écriture ; l'écriture ne
             // peut pas déborder la taille du fichier.
             let sel = self.selector;
             let size = self.items.get(&sel).map_or(0, Vec::len);
-            if self.writers.contains_key(&sel) && self.offset + len <= size {
+            if self.writers.contains_key(&sel) && self.offset.saturating_add(len) <= size {
                 let mut data = vec![0u8; len];
                 if self.mem.read(address, &mut data) {
                     let off = self.offset;
@@ -338,6 +350,30 @@ mod tests {
         mem.read(dest, &mut b);
         assert_eq!(&b, b"2345");
         assert_eq!(mem.read_u32(access), Some(0));
+    }
+
+    #[test]
+    fn dma_lecture_en_plusieurs_blocs_et_longueur_enorme() {
+        let mem = Arc::new(GuestMemory::new(RAM, 4 << 20).unwrap());
+        let mut c = FwCfg::new(mem.clone());
+        let data: Vec<u8> = (0..3 * DMA_CHUNK / 2).map(|i| (i % 251) as u8).collect();
+        let sel = c.add_file("etc/gros", data.clone());
+        let access = RAM + 0x100;
+        let dest = RAM + 0x1000;
+        let read = |c: &mut FwCfg, len: u32| {
+            let ctl = (u32::from(sel) << 16) | DMA_SELECT | DMA_READ;
+            mem.write_u32(access, ctl.to_be());
+            mem.write(access + 4, &len.to_be_bytes());
+            mem.write(access + 8, &dest.to_be_bytes());
+            c.write(0x10, 8, access.swap_bytes());
+            mem.read_u32(access)
+        };
+        assert_eq!(read(&mut c, data.len() as u32), Some(0));
+        let mut back = vec![0; data.len()];
+        mem.read(dest, &mut back);
+        assert_eq!(back, data);
+        // 4 Gio demandés : erreur au premier bloc hors de la RAM, sans tout allouer.
+        assert_eq!(read(&mut c, u32::MAX), Some(DMA_ERROR.to_be()));
     }
 
     #[test]

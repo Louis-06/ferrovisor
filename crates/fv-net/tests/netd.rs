@@ -884,6 +884,8 @@ fn sortie_imposee_proxy_dns_coupure_et_interface() {
     // Serveur d'écho local : joint par la VM « à travers » le NAT, donc par le proxy.
     let echo = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let eport = echo.local_addr().unwrap().port();
+    // Adresse de documentation que le proxy de test mène à ce serveur.
+    let echo_ip = Ipv4Addr::new(192, 0, 2, 7);
     let accepted = Arc::new(std::sync::atomic::AtomicU32::new(0));
     let acc = accepted.clone();
     std::thread::spawn(move || {
@@ -903,6 +905,7 @@ fn sortie_imposee_proxy_dns_coupure_et_interface() {
     });
     let proxy = TestProxy::start(ProxyOpts {
         auth: Some(("louis".into(), "s3cret".into())),
+        alias: Some(echo_ip),
         ..Default::default()
     })
     .unwrap();
@@ -920,17 +923,9 @@ fn sortie_imposee_proxy_dns_coupure_et_interface() {
     let st = d.stats(None, Some("a"))[0].egress.clone().unwrap();
     assert!(st.ok, "{st:?}");
 
-    let handshake = |sport: u16| -> Option<(u32, u32)> {
+    let handshake_to = |sport: u16, dst: Ipv4Addr| -> Option<(u32, u32)> {
         let syn = fv_net::testkit::tcp_seg(sport, eport, 1000, 0, fv_net::nat::F_SYN, &[]);
-        a.send(&build_ip_frame(
-            gw,
-            a.mac,
-            4,
-            ia,
-            Ipv4Addr::LOCALHOST,
-            PROTO_TCP,
-            &syn,
-        ));
+        a.send(&build_ip_frame(gw, a.mac, 4, ia, dst, PROTO_TCP, &syn));
         let r = a.recv_until(|f| {
             parse_ip(f).is_some_and(|i| {
                 i.proto == PROTO_TCP
@@ -946,6 +941,7 @@ fn sortie_imposee_proxy_dns_coupure_et_interface() {
             None // RST
         }
     };
+    let handshake = |sport: u16| handshake_to(sport, echo_ip);
     // 1. Par le proxy : poignée de main, écho, journal du proxy.
     let (iss, _) = handshake(6001).expect("SYN-ACK par le proxy");
     let ack = fv_net::testkit::tcp_seg(
@@ -956,15 +952,7 @@ fn sortie_imposee_proxy_dns_coupure_et_interface() {
         fv_net::nat::F_ACK | fv_net::nat::F_PSH,
         b"salut",
     );
-    a.send(&build_ip_frame(
-        gw,
-        a.mac,
-        5,
-        ia,
-        Ipv4Addr::LOCALHOST,
-        PROTO_TCP,
-        &ack,
-    ));
+    a.send(&build_ip_frame(gw, a.mac, 5, ia, echo_ip, PROTO_TCP, &ack));
     let r = a
         .recv_until(|f| {
             parse_ip(f)
@@ -976,7 +964,7 @@ fn sortie_imposee_proxy_dns_coupure_et_interface() {
         proxy
             .log()
             .iter()
-            .any(|l| l.contains("CONNECT 127.0.0.1") && l.contains("user=louis")),
+            .any(|l| l.contains("CONNECT 192.0.2.7") && l.contains("user=louis")),
         "{:?}",
         proxy.log()
     );
@@ -1057,7 +1045,12 @@ fn sortie_imposee_proxy_dns_coupure_et_interface() {
     assert_eq!(accepted.load(std::sync::atomic::Ordering::Relaxed), before);
     d.set_egress("a", 0, EgressConfig::Default, None).unwrap();
     assert!(d.stats(None, Some("a"))[0].egress.is_none());
-    assert!(handshake(6004).is_some(), "sortie normale rétablie");
+    // Sans sortie imposée, le service du Mac se joint par l'adresse de la passerelle.
+    let mac_side = Ipv4Addr::new(10, 0, 2, 2);
+    assert!(
+        handshake_to(6004, mac_side).is_some(),
+        "sortie normale rétablie"
+    );
     d.shutdown();
 }
 

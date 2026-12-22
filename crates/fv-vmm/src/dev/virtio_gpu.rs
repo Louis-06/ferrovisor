@@ -59,6 +59,13 @@ pub const FB_SEGMENT_BYTES: u64 = 64 << 20;
 const MAX_DIM: u32 = 16384;
 /// Mémoire hôte maximale pour l'ensemble des ressources (comme `max_hostmem` de QEMU, relevé).
 const MAX_HOST_BYTES: u64 = 1 << 30;
+/// Ressources 2D simultanées (comme pour `vrend`).
+const MAX_2D_RESOURCES: usize = 16384;
+/// Morceaux de support par ressource : 4 Gio en pages de 4 Kio, bien plus que la plus grande
+/// ressource (1 Gio).
+const MAX_RES_ENTRIES: usize = 1 << 20;
+/// Morceaux de support cumulés (environ 100 Mio de mémoire hôte ; 16 Gio en pages de 4 Kio).
+const MAX_TOTAL_ENTRIES: usize = 1 << 22;
 /// Côté maximal d'un curseur (64 en pratique : seule taille annoncée par les pilotes virtio).
 const MAX_CURSOR: u32 = 256;
 /// Bornes d'une demande de redimensionnement.
@@ -448,7 +455,11 @@ impl VirtioGpu {
     pub(super) fn load_2d(&mut self, r: &mut SnapReader) -> SnapResult<()> {
         let n = r.u32()? as usize;
         let mut total = 0u64;
+        let mut entries = 0usize;
         self.resources.clear();
+        if n > MAX_2D_RESOURCES {
+            return crate::snap::err("virtio-gpu : trop de ressources");
+        }
         for _ in 0..n {
             let id = r.u32()?;
             let (width, height) = (r.u32()?, r.u32()?);
@@ -469,7 +480,11 @@ impl VirtioGpu {
                 return crate::snap::err("virtio-gpu : ressources trop grandes");
             }
             let nb = r.u32()? as usize;
-            let mut backing = Vec::with_capacity(nb.min(1 << 20));
+            entries = entries.saturating_add(nb);
+            if nb > MAX_RES_ENTRIES || entries > MAX_TOTAL_ENTRIES {
+                return crate::snap::err("virtio-gpu : support trop fragmenté");
+            }
+            let mut backing = Vec::with_capacity(nb);
             for _ in 0..nb {
                 backing.push((r.u64()?, r.u32()?));
             }
@@ -521,6 +536,16 @@ impl VirtioGpu {
 
     fn host_bytes(&self) -> u64 {
         self.resources.values().map(|r| r.pixels.len() as u64).sum()
+    }
+
+    /// Morceaux de support de toutes les ressources, sauf `except` (recompté : reste juste après
+    /// destruction, détachement, remise à zéro et chargement).
+    fn entries_except(&self, except: u32) -> usize {
+        self.resources
+            .iter()
+            .filter(|(id, _)| **id != except)
+            .map(|(_, r)| r.backing.len())
+            .sum()
     }
 
     fn resize_frame(&self, w: u32, h: u32) {
@@ -620,7 +645,7 @@ impl VirtioGpu {
             return RESP_ERR_INVALID_PARAMETER;
         }
         let bytes = u64::from(w) * u64::from(h) * 4;
-        if self.host_bytes() + bytes > MAX_HOST_BYTES {
+        if self.resources.len() >= MAX_2D_RESOURCES || self.host_bytes() + bytes > MAX_HOST_BYTES {
             return RESP_ERR_OUT_OF_MEMORY;
         }
         self.resources.insert(
@@ -665,7 +690,7 @@ impl VirtioGpu {
         let Some(res) = self.resources.get(&rid) else {
             return RESP_ERR_INVALID_RESOURCE_ID;
         };
-        if !r.within(res.width, res.height) {
+        if !r.within(res.width, res.height) || r.w > MAX_SIZE.0 || r.h > MAX_SIZE.1 {
             return RESP_ERR_INVALID_PARAMETER;
         }
         self.resize_frame(r.w, r.h);
@@ -745,12 +770,16 @@ impl VirtioGpu {
         let (Some(rid), Some(n)) = (le32(b, 0), le32(b, 4)) else {
             return RESP_ERR_INVALID_PARAMETER;
         };
+        let others = self.entries_except(rid);
         let Some(res) = self.resources.get_mut(&rid) else {
             return RESP_ERR_INVALID_RESOURCE_ID;
         };
         let n = n as usize;
-        if n == 0 || b.len() < 8 + n * 16 {
+        if n == 0 || n > MAX_RES_ENTRIES || b.len() < 8 + n * 16 {
             return RESP_ERR_INVALID_PARAMETER;
+        }
+        if others + n > MAX_TOTAL_ENTRIES {
+            return RESP_ERR_OUT_OF_MEMORY;
         }
         let mut entries = Vec::with_capacity(n);
         for i in 0..n {
@@ -1155,6 +1184,56 @@ mod tests {
         b.rig.mem.write(GUEST_FB, &img);
         assert_eq!(b.transfer(1, [0, 0, 4, 3], 0), RESP_OK_NODATA);
         assert_eq!(b.flush(1, [0, 0, 4, 3]), RESP_OK_NODATA);
+    }
+
+    #[test]
+    fn plafonds_de_ressources_et_de_support() {
+        let shared = Shared::new(640, 480);
+        let mem = Arc::new(GuestMemory::new(RAM, 1 << 20).unwrap());
+        let mut g = VirtioGpu::state(shared, mem);
+        let run = |g: &mut VirtioGpu, kind: u32, body: &[u8]| {
+            let mut c = hdr(kind, None);
+            c.extend_from_slice(body);
+            u32::from_le_bytes(g.handle_ctrl(&c)[0..4].try_into().unwrap())
+        };
+        let create = |g: &mut VirtioGpu, id: u32| {
+            run(g, CMD_RESOURCE_CREATE_2D, &u32s(&[id, FMT_BGRX, 1, 1]))
+        };
+        // `n` entrées (adresse et longueur nulles).
+        let attach = |g: &mut VirtioGpu, id: u32, n: usize| {
+            let mut body = u32s(&[id, n as u32]);
+            body.resize(8 + 16 * n, 0);
+            run(g, CMD_RESOURCE_ATTACH_BACKING, &body)
+        };
+        for id in 1..=MAX_2D_RESOURCES as u32 {
+            assert_eq!(create(&mut g, id), RESP_OK_NODATA);
+        }
+        let extra = MAX_2D_RESOURCES as u32 + 1;
+        assert_eq!(create(&mut g, extra), RESP_ERR_OUT_OF_MEMORY);
+        assert_eq!(
+            attach(&mut g, 1, MAX_RES_ENTRIES + 1),
+            RESP_ERR_INVALID_PARAMETER
+        );
+        let full = (MAX_TOTAL_ENTRIES / MAX_RES_ENTRIES) as u32;
+        for id in 1..=full {
+            assert_eq!(attach(&mut g, id, MAX_RES_ENTRIES), RESP_OK_NODATA);
+        }
+        assert_eq!(attach(&mut g, full + 1, 1), RESP_ERR_OUT_OF_MEMORY);
+        // Remplacer un support, le détacher ou détruire la ressource rend le compte.
+        assert_eq!(attach(&mut g, 1, MAX_RES_ENTRIES), RESP_OK_NODATA);
+        assert_eq!(
+            run(&mut g, CMD_RESOURCE_DETACH_BACKING, &u32s(&[1, 0])),
+            RESP_OK_NODATA
+        );
+        assert_eq!(attach(&mut g, full + 1, 1), RESP_OK_NODATA);
+        assert_eq!(
+            run(&mut g, CMD_RESOURCE_UNREF, &u32s(&[2, 0])),
+            RESP_OK_NODATA
+        );
+        assert_eq!(create(&mut g, extra), RESP_OK_NODATA);
+        g.reset_state();
+        assert_eq!(create(&mut g, 1), RESP_OK_NODATA);
+        assert_eq!(attach(&mut g, 1, MAX_RES_ENTRIES), RESP_OK_NODATA);
     }
 
     #[test]

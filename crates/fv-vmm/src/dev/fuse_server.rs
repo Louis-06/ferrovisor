@@ -931,7 +931,15 @@ impl FuseServer {
         let loc = self.locate(id)?;
         let node_key = self.nodes.get(&id).map(|n| n.dev_ino).ok_or(lx::ESTALE)?;
 
-        if valid & FATTR_MODE != 0 && !is_lnk(&loc.st) {
+        // Le mode de la racine partagée est celui du dossier choisi sur le Mac : l'invité ne le
+        // change pas (le redemander tel quel, comme `cp -a`, reste accepté).
+        if valid & FATTR_MODE != 0
+            && id == ROOT_ID
+            && mode & 0o1777 != u32::from(loc.st.st_mode) & 0o1777
+        {
+            return Err(lx::EPERM);
+        }
+        if valid & FATTR_MODE != 0 && id != ROOT_ID && !is_lnk(&loc.st) {
             // SAFETY: nom terminé par NUL ; `AT_SYMLINK_NOFOLLOW` : jamais le lien lui-même suivi.
             let r = unsafe {
                 libc::fchmodat(

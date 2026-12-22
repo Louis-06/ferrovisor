@@ -219,7 +219,10 @@ pub fn parse_template(s: &str) -> Option<&'static str> {
     }
 }
 
-const PRIVATE: [&str; 5] = [
+const PRIVATE: [&str; 8] = [
+    "0.0.0.0/8",
+    "100.64.0.0/10",
+    "198.18.0.0/15",
     "10.0.0.0/8",
     "172.16.0.0/12",
     "192.168.0.0/16",
@@ -731,6 +734,16 @@ mod tests {
         assert!(!out(&mut f, tcp("10.0.2.100", "172.20.0.1", 80)));
         assert!(!out(&mut f, udp("10.0.2.100", "169.254.1.1", 80)));
         assert!(!out(&mut f, udp("10.0.2.100", "224.0.0.251", 5353)));
+        // CGNAT (VPN type Tailscale), bancs d'essai et « ce réseau ».
+        for n in [
+            "100.64.0.1",
+            "100.127.255.254",
+            "198.18.0.1",
+            "198.19.0.1",
+            "0.1.2.3",
+        ] {
+            assert!(!out(&mut f, tcp("10.0.2.100", n, 80)), "{n}");
+        }
         // Entrant : réponses d'Internet et de la passerelle, pas des autres VM.
         let inn = |f: &mut Firewall, fr: Vec<u8>| f.check(Direction::In, &fr);
         assert!(inn(&mut f, tcp("93.184.216.34", "10.0.2.100", 50000)));

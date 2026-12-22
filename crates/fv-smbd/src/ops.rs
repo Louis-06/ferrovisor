@@ -155,6 +155,34 @@ impl Server {
         Ok(id)
     }
 
+    /// Vérifie qu'un nouveau listage de `n` entrées pour l'ouverture `id` tient dans le plafond de
+    /// sa session. Les listages entièrement lus des autres dossiers sont libérés d'abord (la liste
+    /// reste en place, vide : la requête suivante répond toujours « plus de fichiers »).
+    fn reserve_listing(&mut self, session: u64, id: u64, n: usize) -> R<()> {
+        let max = self.max_listed;
+        let mut others: Vec<&mut Listing> = self
+            .opens
+            .iter_mut()
+            .filter(|(i, o)| **i != id && o.session == session)
+            .filter_map(|(_, o)| o.listing.as_mut())
+            .collect();
+        let mut held: usize = others.iter().map(|l| l.entries.len()).sum();
+        for l in &mut others {
+            if held + n <= max {
+                break;
+            }
+            if l.pos >= l.entries.len() {
+                held -= l.entries.len();
+                l.entries = Vec::new();
+                l.pos = 0;
+            }
+        }
+        if held + n > max {
+            return Err(status::INSUFFICIENT_RESOURCES);
+        }
+        Ok(())
+    }
+
     // ---- CREATE --------------------------------------------------------------------------------
 
     pub(crate) fn op_create(&mut self, cx: &Cx, cc: &mut Cc, msg: &[u8], body: &[u8]) -> R<Reply> {
@@ -748,10 +776,14 @@ impl Server {
         let restart = flags & (0x01 | 0x10) != 0 || o.listing.is_none();
         let mut first = false;
         if restart {
+            o.listing = None; // l'ancienne liste ne compte plus
             let entries = fsops::read_dir(fd.as_raw_fd(), o.path.is_empty(), &Pattern::new(&pat))?;
-            o.listing = Some(Listing { entries, pos: 0 });
+            self.reserve_listing(cx.sid, id, entries.len())?;
             first = true;
+            let o = self.opens.get_mut(&id).ok_or(status::FILE_CLOSED)?;
+            o.listing = Some(Listing { entries, pos: 0 });
         }
+        let o = self.opens.get_mut(&id).ok_or(status::FILE_CLOSED)?;
         let l = o.listing.as_mut().ok_or(status::INVALID_PARAMETER)?;
         if flags & 0x04 != 0 {
             l.pos = l

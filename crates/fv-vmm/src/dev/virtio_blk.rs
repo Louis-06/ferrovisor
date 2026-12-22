@@ -85,6 +85,9 @@ pub struct VirtioBlk {
     config_generation: u8,
 }
 
+/// Taille maximale d'un tampon de transfert.
+const CHUNK: usize = 1 << 20;
+
 fn vendor_cap(cfg_type: u8, offset: u64, len: u64, extra: Option<u32>) -> Vec<u8> {
     let mut v = vec![
         0x09,
@@ -333,6 +336,10 @@ impl VirtioBlk {
             return;
         };
         let size = self.queue.size;
+        // Index incohérent (plus d'entrées que la file) : comme les autres périphériques virtio.
+        if avail_idx.wrapping_sub(self.queue.last_avail) > size {
+            return;
+        }
         let mut notified = false;
         while self.queue.last_avail != avail_idx {
             let slot = u64::from(self.queue.last_avail % size);
@@ -384,7 +391,7 @@ impl VirtioBlk {
         let mut total = written;
         if status_desc.flags & DESC_F_WRITE != 0 && status_desc.len >= 1 {
             self.mem.write(status_desc.addr, &[status]);
-            total += 1;
+            total = total.saturating_add(1);
         }
         total
     }
@@ -403,27 +410,33 @@ impl VirtioBlk {
                     return (S_IOERR, 0);
                 }
                 let mut written = 0u32;
+                // Par blocs : la longueur d'un descripteur vient de l'invité (jusqu'à 4 Gio).
+                let mut buf = Vec::new();
                 for d in data {
-                    let mut buf = vec![0u8; d.len as usize];
-                    if kind == T_IN {
-                        if d.flags & DESC_F_WRITE == 0
-                            || self.disk.read_exact_at(&mut buf, offset).is_err()
-                        {
-                            return (S_IOERR, written);
-                        }
-                        if !self.mem.write(d.addr, &buf) {
-                            return (S_IOERR, written);
-                        }
-                        written += d.len;
-                    } else {
-                        if d.flags & DESC_F_WRITE != 0
-                            || !self.mem.read(d.addr, &mut buf)
-                            || self.disk.write_all_at(&buf, offset).is_err()
-                        {
-                            return (S_IOERR, written);
-                        }
+                    if (d.flags & DESC_F_WRITE != 0) != (kind == T_IN) {
+                        return (S_IOERR, written);
                     }
-                    offset += u64::from(d.len);
+                    let mut at = 0u64;
+                    while at < u64::from(d.len) {
+                        let n = (u64::from(d.len) - at).min(CHUNK as u64) as usize;
+                        buf.resize(n, 0);
+                        let addr = d.addr.wrapping_add(at);
+                        let ok = if kind == T_IN {
+                            self.disk.read_exact_at(&mut buf, offset).is_ok()
+                                && self.mem.write(addr, &buf)
+                        } else {
+                            self.mem.read(addr, &mut buf)
+                                && self.disk.write_all_at(&buf, offset).is_ok()
+                        };
+                        if !ok {
+                            return (S_IOERR, written);
+                        }
+                        if kind == T_IN {
+                            written = written.saturating_add(n as u32);
+                        }
+                        offset += n as u64;
+                        at += n as u64;
+                    }
                 }
                 (S_OK, written)
             }
@@ -665,6 +678,36 @@ mod tests {
         assert_eq!(f.dev.bar_read(BAR, ISR_OFF, 1), 1);
         assert!(!f.irq.level());
         assert_eq!(f.dev.bar_read(BAR, ISR_OFF, 1), 0);
+    }
+
+    #[test]
+    fn descripteur_de_plusieurs_blocs_de_transfert() {
+        // 1,5 Mio en un seul descripteur, écrit puis relu.
+        const LEN: u32 = 3 << 19;
+        let mut f = setup(false);
+        // Disque de 2 Mio et mémoire invité de 8 Mio.
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&f.path)
+            .unwrap();
+        file.set_len(2 << 20).unwrap();
+        f.mem = Arc::new(GuestMemory::new(RAM, 8 << 20).unwrap());
+        f.dev = VirtioBlk::new(file, false, f.mem.clone(), f.irq.clone()).unwrap();
+        init(&mut f.dev);
+        let data: Vec<u8> = (0..LEN).map(|i| (i / 4096) as u8).collect();
+        f.mem.write(BUF + 0x100, &data);
+        submit(&f, 0, T_OUT, 0, LEN, 0);
+        notify(&mut f);
+        assert_eq!(status_of(&f, 0), S_OK);
+        f.mem.write(BUF + 0x100, &vec![0; LEN as usize]);
+        submit(&f, 1, T_IN, 0, LEN, DESC_F_WRITE);
+        notify(&mut f);
+        assert_eq!(status_of(&f, 1), S_OK);
+        let mut back = vec![0; LEN as usize];
+        // Le tampon de la seconde requête commence un emplacement plus loin.
+        f.mem.read(BUF + 0x1100, &mut back);
+        assert_eq!(back, data);
     }
 
     #[test]

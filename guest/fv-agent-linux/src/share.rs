@@ -885,7 +885,7 @@ pub fn handle_transfer_virtiofs(
 /// Donne au fil courant les droits de système de fichiers de `acc` (groupes compris). Irréversible
 /// pour ce fil, qui ne sert qu'à un transfert.
 #[cfg(target_os = "linux")]
-fn become_user(acc: &Account) -> std::io::Result<()> {
+pub(crate) fn become_user(acc: &Account) -> std::io::Result<()> {
     use std::ffi::CString;
     let cname = CString::new(acc.name.clone())?;
     let mut groups = vec![0 as libc::gid_t; 64];
@@ -912,7 +912,7 @@ fn become_user(acc: &Account) -> std::io::Result<()> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn become_user(_: &Account) -> std::io::Result<()> {
+pub(crate) fn become_user(_: &Account) -> std::io::Result<()> {
     Ok(())
 }
 

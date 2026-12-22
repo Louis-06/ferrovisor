@@ -56,8 +56,17 @@ impl Names for View<'_> {
             let by_vm = parse_mac(&l.mac)
                 .and_then(|m| self.gw.cards.get(&m))
                 .is_some_and(|n| n == label);
-            if (by_vm || l.hostname.as_deref() == Some(label)) && !v.contains(&l.ip) {
+            if by_vm && !v.contains(&l.ip) {
                 v.push(l.ip);
+            }
+        }
+        // Le nom de VM prime : le nom d'hôte demandé par un invité ne sert qu'à défaut, et jamais
+        // s'il reprend le nom d'une VM connectée.
+        if v.is_empty() && !self.gw.cards.values().any(|n| n == label) {
+            for l in d.active(self.gw.now) {
+                if l.hostname.as_deref() == Some(label) && !v.contains(&l.ip) {
+                    v.push(l.ip);
+                }
             }
         }
         v.sort();
@@ -68,7 +77,11 @@ impl Names for View<'_> {
         let l = d.active(self.gw.now).into_iter().find(|l| l.ip == ip)?;
         parse_mac(&l.mac)
             .and_then(|m| self.gw.cards.get(&m).cloned())
-            .or_else(|| l.hostname.clone())
+            .or_else(|| {
+                l.hostname
+                    .clone()
+                    .filter(|h| !self.gw.cards.values().any(|n| n == h))
+            })
     }
     fn owns(&self, ip: Ipv4Addr) -> bool {
         self.gw.addr.contains(ip)
@@ -168,6 +181,7 @@ impl Gateway {
         self.cards.remove(mac);
         if let Some(n) = &mut self.nat {
             n.remove_guestfwd_of(mac);
+            n.forget_card(mac);
         }
     }
 
@@ -361,6 +375,11 @@ impl Gateway {
 
     /// Traite une trame adressée à la passerelle ou diffusée.
     pub fn handle_frame(&mut self, frame: &[u8], now: u64) {
+        self.handle_frame_from(frame, None, now);
+    }
+
+    /// Comme [`Gateway::handle_frame`], pour une trame reçue sur le port de la carte `card`.
+    pub fn handle_frame_from(&mut self, frame: &[u8], card: Option<Mac>, now: u64) {
         if self.passive {
             return;
         }
@@ -410,12 +429,16 @@ impl Gateway {
             }
         }
         if let Some(n) = &mut self.nat {
-            n.handle_guest_frame(frame);
+            n.handle_guest_frame_from(frame, card);
         }
     }
 
     fn handle_dhcp(&mut self, src_mac: Mac, data: &[u8], now: u64) {
         let Some(d) = &mut self.dhcp else { return };
+        // Pas de bail demandé au nom d'une autre carte : `chaddr` doit être la MAC de la trame.
+        if data.get(28..34) != Some(&src_mac[..]) {
+            return;
+        }
         if let Some(r) = d.handle(data, now) {
             // Réponse unicast L2 vers le client (chaddr), IP de diffusion comme un vrai serveur.
             let to = if r.len() >= 34 {
@@ -684,5 +707,25 @@ mod tests {
         assert!(ask_dns(&mut g, A, ia, "example.com", 1).is_none());
         assert_eq!(g.active_leases(NOW).len(), 1);
         assert!(g.leases_dirty());
+    }
+
+    #[test]
+    fn le_nom_de_vm_prime_sur_le_nom_d_hote() {
+        let mut g = gw(NetKind::Internal, true);
+        g.add_card(A, "nas", vec![]);
+        g.add_card(B, "intrus", vec![]);
+        let ib = lease(&mut g, B, Some("nas"));
+        // « nas » n'a pas encore de bail : le nom d'hôte de l'autre VM reste ignoré.
+        assert!(g.resolve("nas", NOW).is_empty());
+        assert_eq!(View { gw: &g }.reverse(ib).as_deref(), Some("intrus"));
+        let ia = lease(&mut g, A, None);
+        assert_eq!(g.resolve("nas", NOW), vec![ia]);
+    }
+
+    #[test]
+    fn dhcp_chaddr_different_de_la_mac_source_ignore() {
+        let mut g = gw(NetKind::Internal, true);
+        g.handle_frame(&dhcp_frame(B, &request(1, A, 1, None, None)), NOW);
+        assert!(g.take_out().is_empty());
     }
 }

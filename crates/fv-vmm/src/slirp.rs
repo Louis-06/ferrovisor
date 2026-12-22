@@ -235,8 +235,9 @@ mod tests {
         srv.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let port = srv.local_addr().unwrap().port();
         let (mut s, q) = new_slirp();
-        let udp = build_udp(GUEST_IP, Ipv4Addr::LOCALHOST, 40000, port, b"question");
-        s.handle_guest_frame(&guest_ip(GUEST_IP, Ipv4Addr::LOCALHOST, PROTO_UDP, &udp));
+        // Le Mac se joint par l'adresse de la passerelle (127.0.0.1 direct est refusé).
+        let udp = build_udp(GUEST_IP, GATEWAY_IP, 40000, port, b"question");
+        s.handle_guest_frame(&guest_ip(GUEST_IP, GATEWAY_IP, PROTO_UDP, &udp));
         let mut b = [0u8; 64];
         let (n, from) = srv.recv_from(&mut b).unwrap();
         assert_eq!(&b[..n], b"question");
@@ -249,7 +250,7 @@ mod tests {
             |f| !f.is_empty(),
         );
         let ip = parse_ip(&r[0]).unwrap();
-        assert_eq!((ip.src, ip.dst), (Ipv4Addr::LOCALHOST, GUEST_IP));
+        assert_eq!((ip.src, ip.dst), (GATEWAY_IP, GUEST_IP));
         assert_eq!(&ip.payload[8..], b"reponse");
         assert_eq!(&r[0][0..6], &GUEST_MAC);
     }

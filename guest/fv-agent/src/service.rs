@@ -589,6 +589,8 @@ fn pipe_thread() {
     let ev = Event::new();
     let mut first = true;
     let mut last_err = 0;
+    // Instance refusée ou en erreur : réutilisée, pour que le nom du tube reste toujours à nous.
+    let mut spare: Option<Io> = None;
     while !stopping() {
         let flags = PIPE_ACCESS_DUPLEX
             | FILE_FLAG_OVERLAPPED
@@ -597,36 +599,49 @@ fn pipe_thread() {
             } else {
                 0
             };
-        // SAFETY: nom terminé par NUL ; attributs de sécurité valides pendant l'appel.
-        let h = unsafe {
-            CreateNamedPipeW(
-                name.as_ptr(),
-                flags,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                PIPE_UNLIMITED_INSTANCES,
-                64 * 1024,
-                64 * 1024,
-                0,
-                &sa,
-            )
-        };
-        if h == INVALID_HANDLE_VALUE {
-            // SAFETY: lecture du dernier code d'erreur du thread.
-            let e = unsafe { GetLastError() };
-            if e != last_err {
-                log("ERROR", &format!("création du tube impossible (code {e})"));
-                last_err = e;
+        let io = match spare.take() {
+            Some(io) => io,
+            None => {
+                // SAFETY: nom terminé par NUL ; attributs de sécurité valides pendant l'appel.
+                let h = unsafe {
+                    CreateNamedPipeW(
+                        name.as_ptr(),
+                        flags,
+                        PIPE_TYPE_BYTE
+                            | PIPE_READMODE_BYTE
+                            | PIPE_WAIT
+                            | PIPE_REJECT_REMOTE_CLIENTS,
+                        PIPE_UNLIMITED_INSTANCES,
+                        64 * 1024,
+                        64 * 1024,
+                        0,
+                        &sa,
+                    )
+                };
+                if h == INVALID_HANDLE_VALUE {
+                    // SAFETY: lecture du dernier code d'erreur du thread.
+                    let e = unsafe { GetLastError() };
+                    if e != last_err {
+                        log("ERROR", &format!("création du tube impossible (code {e})"));
+                        last_err = e;
+                    }
+                    sleep_unless_stopping(Duration::from_secs(2));
+                    continue;
+                }
+                first = false;
+                Io(h)
             }
-            sleep_unless_stopping(Duration::from_secs(2));
-            continue;
-        }
-        first = false;
-        let io = Io(h);
+        };
+        let h = io.0;
         match wait_for_client(h, &ev) {
             Ok(true) => {}
             Ok(false) => break,
             Err(e) => {
                 log("WARN", &format!("connexion au tube : code {e}"));
+                // SAFETY: handle de tube valide.
+                unsafe { DisconnectNamedPipe(h) };
+                spare = Some(io);
+                sleep_unless_stopping(Duration::from_millis(500));
                 continue;
             }
         }
@@ -644,6 +659,7 @@ fn pipe_thread() {
             );
             // SAFETY: handle de tube valide.
             unsafe { DisconnectNamedPipe(h) };
+            spare = Some(io);
             continue;
         }
         attach_assistant(io, session);
@@ -962,6 +978,12 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut *mut u16) {
 /// Point d'entrée de `fv-agent.exe --service`.
 pub fn run() {
     set_role(Role::Service);
+    // Dossier de données sûr avant la première ligne de journal.
+    // En cas d'échec, pas de journal (il est dans ce dossier) ; les opérations du pilote 3D
+    // rediront l'erreur.
+    if let Ok(notes) = crate::prive::preparer_racine() {
+        notes.iter().for_each(|n| log("WARN", n));
+    }
     // Empreinte de l'exécutable au lancement, avant toute mise à jour éventuelle.
     let _ = agent_build();
     std::panic::set_hook(Box::new(|info| log("ERROR", &format!("panique : {info}"))));

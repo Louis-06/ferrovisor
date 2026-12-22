@@ -161,14 +161,18 @@ fn recv_with_fds(fd: RawFd, buf: &mut [u8]) -> std::io::Result<(usize, Vec<Owned
     };
     let mut fds = Vec::new();
     // SAFETY: parcours des messages de contrôle écrits par le noyau dans `ctl` ; chaque entier est
-    // lu sans alignement exigé et dans la limite de `cmsg_len`.
+    // lu sans alignement exigé, dans la limite de `cmsg_len` et des octets reçus.
     unsafe {
+        // Message tronqué : `cmsg_len` garde la longueur d'origine, on s'arrête au tampon reçu.
+        let end = ctl.as_ptr() as usize + (msg.msg_controllen as usize).min(space);
         let mut c = libc::CMSG_FIRSTHDR(&msg);
         while !c.is_null() {
             let h = &*c;
             if h.cmsg_level == libc::SOL_SOCKET && h.cmsg_type == libc::SCM_RIGHTS {
-                let data = (h.cmsg_len as usize).saturating_sub(libc::CMSG_LEN(0) as usize);
                 let p = libc::CMSG_DATA(c) as *const i32;
+                let data = (h.cmsg_len as usize)
+                    .saturating_sub(libc::CMSG_LEN(0) as usize)
+                    .min(end.saturating_sub(p as usize));
                 for k in 0..data / std::mem::size_of::<i32>() {
                     let raw = std::ptr::read_unaligned(p.add(k));
                     if raw >= 0 {
