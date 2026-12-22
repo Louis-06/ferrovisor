@@ -1378,6 +1378,12 @@ impl Inner {
                 message,
             } => {
                 info!(ok, %letter, %message, "résultat du montage du dossier partagé");
+                // Échec : le prochain Hello redemande sans attendre `MOUNT_MIN_INTERVAL`. Au
+                // démarrage de Windows, le service répond « pas de session » puis l'assistant de la
+                // session s'annonce une fraction de seconde après : il doit recevoir la demande.
+                if !ok {
+                    *lock(&self.mount_sent) = None;
+                }
                 *lock(&self.last_mount) = Some(MountState {
                     ok,
                     letter: letter.clone(),
@@ -1391,6 +1397,10 @@ impl Inner {
             }
             GuestMessage::TransferResult { ok, message } => {
                 info!(ok, %message, "résultat de la connexion au partage de transfert");
+                // Même raison que pour `MountResult`.
+                if !ok {
+                    *lock(&self.transfer_sent) = None;
+                }
                 *lock(&self.last_transfer) = Some(TransferState {
                     ok,
                     message: message.clone(),
@@ -2146,6 +2156,25 @@ mod tests {
         // Redirection active : MountTransfer au Hello suivant, puis dépôt.
         fs::write(bundle.share_active_marker(), "").unwrap();
         write_msg(&mut sock, &guest_hello());
+        assert!(matches!(
+            read_msg(&mut reader),
+            HostMessage::MountTransfer { .. }
+        ));
+        // Démarrage de Windows : le service refuse (aucune session), puis l'assistant s'annonce
+        // aussitôt. Sans nouvelle demande, le glisser-déposer resterait impossible.
+        write_msg(
+            &mut sock,
+            &GuestMessage::TransferResult {
+                ok: false,
+                message: "aucune session".into(),
+            },
+        );
+        assert!(matches!(
+            recv(&rx),
+            AgentEvent::TransferResult { ok: false, .. }
+        ));
+        write_msg(&mut sock, &guest_hello());
+        sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         assert!(matches!(
             read_msg(&mut reader),
             HostMessage::MountTransfer { .. }

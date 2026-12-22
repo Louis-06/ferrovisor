@@ -74,3 +74,21 @@ car il ouvre un descripteur par connexion. La fonction existait dans `fv-fspass`
 
 **Non vérifié :** l'affichage des fenêtres sur le bureau du Mac en Cohérence (essai par `fvctl` seulement), et `fv-netd`
 au-delà de 256 connexions. Deux VM Windows en 3D à la fois saturent la mémoire d'un Mac de 16 Go.
+
+## 23d : glisser-déposer refusé après le démarrage (« MountTransfer non reçu »)
+
+**Constat.** Dépôt et collage de fichiers refusés sous Windows, alors que l'agent est connecté. Au démarrage, le service
+de l'agent répond avant l'ouverture de la session : l'app lui envoie `MountShare` et `MountTransfer`, il refuse (aucune
+session). L'assistant de la session s'annonce une seconde après, mais l'app n'envoyait qu'une demande par 10 s, et plus
+aucun `Hello` ne suivait. Le dossier partagé `Z:` était touché de la même façon. Les commandes `fvctl` masquaient le
+défaut : chacune ouvre un lien, donc provoque un nouveau `Hello`.
+
+**Correction** (`crates/fv-core/src/agent.rs`). Une réponse d'échec lève l'attente de 10 s : le `Hello` suivant renvoie la
+demande. Test ajouté, qui échoue sans la correction.
+
+**Vérifié** sur un clone, avec un seul lien ouvert dès le démarrage : avant, une seule demande, perdue ; après, une
+seconde demande arrive à l'assistant, le partage se connecte sans autre commande, et un dépôt par `fvctl` réussit.
+**Non vérifié :** le geste à la souris dans l'app.
+
+**À améliorer.** Si le dossier du Mac choisi pour le partage n'existe plus, Windows affiche seulement « partage
+introuvable (code 67) ».
