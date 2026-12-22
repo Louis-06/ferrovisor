@@ -117,6 +117,40 @@ pub fn personal_paths(app: &Path) -> Res<Vec<String>> {
     Ok(bad)
 }
 
+/// Composants construits à part, hors de ce dépôt (non reconstruits par `cargo xtask dmg`) : leurs
+/// chemins personnels éventuels sont signalés, sans faire échouer le contrôle. Le firmware est en
+/// plus figé par empreintes (une VM déjà créée doit le retrouver octet pour octet).
+const EXTERNAL_PARTS: &[&str] = &["Contents/Resources/3d/", "Contents/Resources/firmware/"];
+
+/// Fichiers de l'app dont les octets contiennent `home` (le dossier personnel de la machine qui
+/// construit, lu à l'exécution). Retourne (échecs, avertissements) : les composants de
+/// `EXTERNAL_PARTS` (pile 3D, firmware) sont seulement signalés.
+pub fn home_in_binaries(app: &Path, home: &str) -> Res<(Vec<String>, Vec<String>)> {
+    let (mut bad, mut warn) = (Vec::new(), Vec::new());
+    if home.len() < 2 {
+        return Ok((bad, warn));
+    }
+    let needle = home.as_bytes();
+    for r in list_files(app)? {
+        let p = app.join(&r);
+        let Ok(m) = fs::metadata(&p) else { continue };
+        if !m.is_file() {
+            continue;
+        }
+        let Ok(b) = fs::read(&p) else { continue };
+        if !b.windows(needle.len()).any(|w| w == needle) {
+            continue;
+        }
+        let name = r.display().to_string();
+        if EXTERNAL_PARTS.iter().any(|d| name.starts_with(d)) {
+            warn.push(name);
+        } else {
+            bad.push(name);
+        }
+    }
+    Ok((bad, warn))
+}
+
 // Chaque contrôle est un petit bloc dont les erreurs `?` deviennent un résultat de `step`.
 #[allow(clippy::redundant_closure_call)]
 pub fn audit(app: &Path, failures: &mut Vec<String>) {
@@ -256,6 +290,26 @@ pub fn audit(app: &Path, failures: &mut Vec<String>) {
         }),
         failures,
     );
+    // 6. Aucun exécutable ne contient le dossier personnel de la machine (valeur lue à l'exécution).
+    step(
+        "app : aucun dossier personnel dans les exécutables",
+        std::env::var("HOME")
+            .map_err(|_| "HOME non défini".to_string())
+            .and_then(|h| home_in_binaries(app, &h))
+            .and_then(|(bad, warn)| {
+                if !bad.is_empty() {
+                    Err(bad.join(", "))
+                } else if warn.is_empty() {
+                    Ok("aucun".into())
+                } else {
+                    Ok(format!(
+                        "AVERTISSEMENT : composants construits à part (pile 3D, firmware), chemins personnels encore présents dans {}",
+                        warn.join(", ")
+                    ))
+                }
+            }),
+        failures,
+    );
 }
 
 #[cfg(test)]
@@ -299,5 +353,27 @@ mod tests {
             personal_paths(d.path()).unwrap(),
             vec!["mal.txt".to_string()]
         );
+    }
+
+    #[test]
+    fn dossier_personnel_dans_les_binaires() {
+        let d = tempfile::tempdir().unwrap();
+        let home = "/Users/exemple-test";
+        fs::create_dir_all(d.path().join("Contents/MacOS")).unwrap();
+        fs::create_dir_all(d.path().join("Contents/Resources/3d")).unwrap();
+        fs::write(d.path().join("Contents/MacOS/propre"), b"\0abc\0").unwrap();
+        fs::write(
+            d.path().join("Contents/MacOS/sale"),
+            format!("\0{home}/x\0"),
+        )
+        .unwrap();
+        fs::write(
+            d.path().join("Contents/Resources/3d/lib"),
+            format!("\0{home}/y\0"),
+        )
+        .unwrap();
+        let (bad, warn) = home_in_binaries(d.path(), home).unwrap();
+        assert_eq!(bad, vec!["Contents/MacOS/sale".to_string()]);
+        assert_eq!(warn, vec!["Contents/Resources/3d/lib".to_string()]);
     }
 }

@@ -20,6 +20,30 @@ fn read(p: &Path) -> Res<Vec<u8>> {
     fs::read(p).map_err(|e| format!("{} illisible ({e}) : à construire d'abord", p.display()))
 }
 
+/// Nombre d'instructions AES (`aese`) du binaire. Le drapeau `--cfg aes_armv8` de
+/// `.cargo/config.toml` doit survivre aux options de construction reproductible (étape 22b) : sans
+/// lui, la signature SMB AES-CMAC est logicielle et 30 fois plus lente.
+pub fn aes_instructions(exe: &Path) -> Res<usize> {
+    read(exe)?;
+    let out = capture(command("/usr/bin/otool").arg("-tv").arg(exe))?;
+    let n = out
+        .lines()
+        .filter(|l| {
+            l.split_whitespace()
+                .nth(1)
+                .is_some_and(|m| m.starts_with("aese"))
+        })
+        .count();
+    if n == 0 {
+        Err(format!(
+            "aucune instruction aese dans {} : --cfg aes_armv8 perdu ?",
+            exe.display()
+        ))
+    } else {
+        Ok(n)
+    }
+}
+
 pub fn run(args: &[&str]) -> Res<()> {
     let r = root();
     let mut failures = Vec::new();
@@ -60,6 +84,12 @@ pub fn run(args: &[&str]) -> Res<()> {
             crate::tpm::check_tpmd_libs(&libs)
                 .map(|()| format!("{} bibliothèque(s) système", libs.len()))
         }),
+        &mut failures,
+    );
+    step(
+        "fv-smbd (instructions AES du processeur : --cfg aes_armv8 conservé)",
+        aes_instructions(&r.join("target/release/fv-smbd"))
+            .map(|n| format!("{n} instructions aese")),
         &mut failures,
     );
     let vmm = r.join("target/signed/fv-vmm");

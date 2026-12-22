@@ -145,7 +145,21 @@ pub fn build(complete: bool, app: &Path) -> Res<PathBuf> {
     fs::write(&modmap, patched).map_err(ctx("écriture de module.modulemap"))?;
 
     println!("==> Compilation Swift");
-    crate::util::run(command("swift").args(["build", "-c", "release", "--package-path", "app"]))?;
+    // Étape 22b : chemins du dépôt et du dossier personnel masqués dans les chemins de débogage et
+    // les messages (`-file-prefix-map`), symboles de débogage retirés de l'exécutable (`-Xlinker -S`).
+    let mut swift = command("swift");
+    swift.args(["build", "-c", "release", "--package-path", "app"]);
+    for (from, to) in crate::util::path_remaps() {
+        if to == "~" || to == "ferrovisor" {
+            swift
+                .arg("-Xswiftc")
+                .arg("-file-prefix-map")
+                .arg("-Xswiftc")
+                .arg(format!("{from}={to}"));
+        }
+    }
+    swift.args(["-Xlinker", "-S"]);
+    crate::util::run(&mut swift)?;
 
     println!("==> Assemblage de l'application");
     let app = app.to_path_buf();

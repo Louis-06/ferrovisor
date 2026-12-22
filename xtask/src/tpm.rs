@@ -249,15 +249,22 @@ fn jobs() -> usize {
     std::thread::available_parallelism().map_or(4, |n| n.get())
 }
 
+const OPENSSL_MARKER: &str = "chemins-neutres-22b";
+
 fn build_openssl(d: &Dirs) -> Res<()> {
     let root = d.openssl_root();
-    if root.join("lib/libcrypto.a").is_file() && root.join(".fv-ok").is_file() {
+    // Marqueur « chemins neutres » (étape 22b) : un OpenSSL construit avant, avec le dossier
+    // personnel dans OPENSSLDIR, est reconstruit.
+    let ok = fs::read_to_string(root.join(".fv-ok")).is_ok_and(|m| m.trim() == OPENSSL_MARKER);
+    if root.join("lib/libcrypto.a").is_file() && ok {
         println!("==> OpenSSL déjà construit");
         return Ok(());
     }
     println!("==> OpenSSL {OPENSSL_VERSION} (statique, libcrypto seule)");
     let src = d.openssl_src();
     let _ = fs::remove_dir_all(&root);
+    // Objets d'une construction antérieure (autres chemins gravés) : repartir de zéro.
+    let _ = command("make").current_dir(&src).arg("clean").output();
     crate::util::run(
         command("perl")
             .current_dir(&src)
@@ -276,8 +283,10 @@ fn build_openssl(d: &Dirs) -> Res<()> {
                 "no-comp",
                 "no-afalgeng",
             ])
-            .arg(format!("--prefix={}", root.display()))
-            .arg(format!("--openssldir={}/ssl", root.display())),
+            // Chemins neutres : OPENSSLDIR et MODULESDIR sont gravés dans libcrypto, donc dans
+            // `fv-tpmd` ; rien de personnel ne doit s'y retrouver. Installation dans un dossier
+            // d'étape (DESTDIR), puis copie dans `openssl-root`.
+            .args(["--prefix=/usr/local", "--openssldir=/etc/ssl"]),
     )?;
     crate::util::run(
         command("make")
@@ -285,8 +294,25 @@ fn build_openssl(d: &Dirs) -> Res<()> {
             .arg(format!("-j{}", jobs()))
             .arg("build_libs"),
     )?;
-    crate::util::run(command("make").current_dir(&src).arg("install_dev"))?;
-    fs::write(root.join(".fv-ok"), "").map_err(ctx("marqueur OpenSSL"))?;
+    let stage = d.work.join("openssl-stage");
+    let _ = fs::remove_dir_all(&stage);
+    crate::util::run(
+        command("make")
+            .current_dir(&src)
+            .arg("install_dev")
+            .arg(format!("DESTDIR={}", stage.display())),
+    )?;
+    for sub in ["lib", "include"] {
+        fs::create_dir_all(&root).map_err(ctx("création de openssl-root"))?;
+        crate::util::run(
+            command("cp")
+                .arg("-R")
+                .arg(stage.join("usr/local").join(sub))
+                .arg(&root),
+        )?;
+    }
+    let _ = fs::remove_dir_all(&stage);
+    fs::write(root.join(".fv-ok"), OPENSSL_MARKER).map_err(ctx("marqueur OpenSSL"))?;
     Ok(())
 }
 
@@ -616,7 +642,10 @@ pub fn build_tpmd_readonly() -> Res<()> {
             std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".ferrovisor/build-tpm"))
         });
     let ready = work.as_ref().is_some_and(|w| {
-        w.join("out/libtpms.a").is_file() && w.join("openssl-root/lib/libcrypto.a").is_file()
+        w.join("out/libtpms.a").is_file()
+            && w.join("openssl-root/lib/libcrypto.a").is_file()
+            && fs::read_to_string(w.join("openssl-root/.fv-ok"))
+                .is_ok_and(|m| m.trim() == OPENSSL_MARKER)
     });
     let Some(work) = work.filter(|_| ready) else {
         return run(&[]);

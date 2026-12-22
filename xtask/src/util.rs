@@ -43,9 +43,57 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
     c
 }
 
-/// `cargo` (celui qui a lancé xtask, sinon celui du PATH).
+/// `cargo` (celui qui a lancé xtask, sinon celui du PATH). Les constructions passent par
+/// `--config target.'cfg(all())'.rustflags=[...]` (étape 22b) : les drapeaux de `.cargo/config.toml`
+/// (`--cfg aes_armv8`, ceux de la cible musl) sont conservés, car cargo concatène les tableaux de
+/// plusieurs sources au lieu de les remplacer (ce que ferait `RUSTFLAGS`).
 pub fn cargo() -> Command {
-    command(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+    let mut c = command(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    if let Some(cfg) = remap_config(&path_remaps()) {
+        c.arg("--config").arg(cfg);
+    }
+    c
+}
+
+/// Paires (préfixe réel, remplacement) à masquer dans les binaires : calculées à l'exécution,
+/// du plus général au plus précis (rustc retient la dernière qui correspond).
+pub fn path_remaps() -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = Vec::new();
+    let mut add = |from: String, to: &str| {
+        if from.len() > 1 && !v.iter().any(|(f, _)| *f == from) {
+            v.push((from, to.to_string()));
+        }
+    };
+    let home = std::env::var("HOME").unwrap_or_default();
+    add(home.clone(), "~");
+    let cargo_home = std::env::var("CARGO_HOME")
+        .ok()
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| format!("{home}/.cargo"));
+    add(cargo_home, "cargo");
+    if let Ok(sysroot) = capture(command("rustc").args(["--print", "sysroot"])) {
+        add(sysroot.trim().to_string(), "rustc");
+    }
+    add(root().display().to_string(), "ferrovisor");
+    v
+}
+
+/// Valeur TOML de `--config` : `target.'cfg(all())'.rustflags=[...]` avec les `--remap-path-prefix`.
+pub fn remap_config(remaps: &[(String, String)]) -> Option<String> {
+    if remaps.is_empty() {
+        return None;
+    }
+    let items: Vec<String> = remaps
+        .iter()
+        .map(|(from, to)| {
+            let flag = format!("--remap-path-prefix={from}={to}");
+            format!("\"{}\"", flag.replace('\\', "\\\\").replace('"', "\\\""))
+        })
+        .collect();
+    Some(format!(
+        "target.'cfg(all())'.rustflags=[{}]",
+        items.join(", ")
+    ))
 }
 
 pub fn run(c: &mut Command) -> Res<()> {
@@ -166,4 +214,30 @@ pub fn file_size(p: &Path) -> Res<u64> {
     Ok(fs::metadata(p)
         .map_err(ctx(format!("{}", p.display())))?
         .len())
+}
+
+#[cfg(test)]
+mod remap_tests {
+    use super::*;
+
+    #[test]
+    fn config_cargo_des_remplacements() {
+        assert_eq!(remap_config(&[]), None);
+        let v = vec![
+            ("/h".to_string(), "~".to_string()),
+            ("/h/a b\"c".to_string(), "x".to_string()),
+        ];
+        assert_eq!(
+            remap_config(&v).unwrap(),
+            "target.'cfg(all())'.rustflags=[\"--remap-path-prefix=/h=~\", \"--remap-path-prefix=/h/a b\\\"c=x\"]"
+        );
+    }
+
+    #[test]
+    fn remplacements_calcules_a_l_execution() {
+        let v = path_remaps();
+        // La racine du dépôt est toujours masquée, et en dernier (rustc retient la dernière).
+        assert_eq!(v.last().unwrap().1, "ferrovisor");
+        assert_eq!(v.last().unwrap().0, root().display().to_string());
+    }
 }

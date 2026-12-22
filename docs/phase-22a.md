@@ -114,3 +114,29 @@ vers le dossier d'essai : `fvctl doctor` trouve tous les composants dans l'app ;
 `fv-vmm` de l'app, son agent répond (ping 54 ms), `fvctl agent t22-ubu update` installe l'agent de l'app (`1.0.0-alpha.1`),
 arrêt par l'agent, clone supprimé. Image disque : `hdiutil verify` valide, montage en lecture seule, `codesign --verify --deep
 --strict` valide sur l'app montée.
+
+## Reproductibilité : aucun chemin personnel (étape 22b)
+
+Avant cette étape, `strings` sur les exécutables de l'app montrait le dossier personnel de la machine qui construit (messages
+de panique, `file!()`, chemins de débogage Swift, `~/.cargo/registry/...`, chemin d'installation d'OpenSSL dans `fv-tpmd`).
+Maintenant :
+
+- **Rust** : `cargo()` de xtask ajoute `--config "target.'cfg(all())'.rustflags=[...]"` avec des `--remap-path-prefix` calculés à
+  l'exécution : `$HOME` devient `~`, `$CARGO_HOME` devient `cargo`, la toolchain (`rustc --print sysroot`) devient `rustc` et
+  la racine du dépôt devient `ferrovisor` (du plus général au plus précis : rustc retient le dernier qui correspond). Rien de
+  personnel n'est écrit dans le dépôt. On n'utilise pas `RUSTFLAGS` : il remplacerait les drapeaux de `.cargo/config.toml`. Les
+  tableaux de `--config` s'ajoutent à ceux du fichier, donc `--cfg aes_armv8` (macOS aarch64, signature SMB rapide) et les
+  drapeaux de la cible musl restent actifs. Cela couvre aussi les agents invités, `fv-vmm`, `fv-tpmd` et le cœur lié dans l'app Swift.
+- **Swift** : `swift build` reçoit `-Xswiftc -file-prefix-map` pour `$HOME` et la racine du dépôt, et `-Xlinker -S` (pas de
+  symboles de débogage dans l'exécutable).
+- **OpenSSL de `fv-tpmd`** : configuré avec `--prefix=/usr/local --openssldir=/etc/ssl` puis installé par `DESTDIR` dans un dossier
+  d'étape copié dans `openssl-root` (OPENSSLDIR et MODULESDIR sont gravés dans libcrypto). Le marqueur `.fv-ok` contient
+  `chemins-neutres-22b` : un OpenSSL construit avant est reconstruit au prochain `cargo xtask tpm` (et `cargo xtask dmg` le
+  déclenche, sans téléchargement : les sources sont déjà là).
+- **Contrôles** : `cargo xtask verify` échoue si un fichier de l'app contient la valeur de `$HOME` (lue à l'exécution) ; la pile 3D
+  (`Resources/3d`) et le firmware (`Resources/firmware`, construits à part et figé par empreintes) ne donnent qu'un
+  avertissement explicite. Il vérifie aussi que `fv-smbd` contient bien des instructions `aese` (donc que `aes_armv8` a survécu).
+
+Reste à faire pour ces deux composants : reconstruire la pile 3D (libdxmt/LLVM, virglrenderer) et le firmware EDK2 avec
+`-ffile-prefix-map` (ou depuis un dossier neutre). Le changement du firmware modifie ses empreintes : à faire avec une étape de
+migration des VM déjà créées.
