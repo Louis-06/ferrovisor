@@ -51,6 +51,46 @@ pub fn windows() -> Res<()> {
     // Empreinte annoncée par l'agent dans son Hello (agent_build) : calculée par l'agent lui-même
     // au lancement sur son propre fichier ; l'hôte compare avec celle de ce fichier.
     println!("SHA-256 : {}", sha256_file(&dst)?);
+    sondes_3d(&clang)
+}
+
+/// Sondes 3D et outil de construction de viogpu3d (crate `fv-3d-tools`, étape 19j) : mêmes outils
+/// que l'agent (cible gnullvm, éditeur de liens llvm-mingw), publiés dans `target/guest/3d/`.
+/// Les sondes Direct3D ont le droit d'importer `d3d11.dll` et `dxgi.dll` en plus.
+fn sondes_3d(clang: &Path) -> Res<()> {
+    let r = root();
+    let target = "aarch64-pc-windows-gnullvm";
+    println!("==> Compilation des sondes 3D et de l'outil viogpu3d (fv-3d-tools, {target})");
+    run(cargo()
+        .env("CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_LINKER", clang)
+        .args([
+            "build",
+            "--release",
+            "-p",
+            "fv-3d-tools",
+            "--target",
+            target,
+        ]))?;
+    let dir = r.join("target/guest/3d");
+    fs::create_dir_all(&dir).map_err(ctx("création de target/guest/3d"))?;
+    for (nom, plus) in [
+        ("d3d11_probe", &["d3d11.dll", "dxgi.dll"][..]),
+        ("d3d11_mapstress", &["d3d11.dll", "dxgi.dll"][..]),
+        ("vk_probe", &[][..]),
+        ("fv_build_viogpu3d", &[][..]),
+    ] {
+        let exe = r.join(format!("target/{target}/release/{nom}.exe"));
+        let data = fs::read(&exe).map_err(ctx(format!("lecture de {nom}.exe")))?;
+        let dlls = checks::check_pe_allowed_dlls_plus(&data, plus)
+            .map_err(|e| format!("{nom}.exe : {e}"))?;
+        let dst = dir.join(format!("{nom}.exe"));
+        copy_file(&exe, &dst)?;
+        println!(
+            "    {nom}.exe ({} octets) : {}",
+            file_size(&dst)?,
+            dlls.join(" ")
+        );
+    }
     Ok(())
 }
 

@@ -1,0 +1,10 @@
+[package]
+name = "fv-3d-hostprobes"
+description = "Sondes de la pile 3D sur le Mac, sans machine virtuelle (étape 19j) : DXMT et dlopen de virglrenderer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+libc.workspace = true

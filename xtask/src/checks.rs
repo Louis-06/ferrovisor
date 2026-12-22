@@ -114,11 +114,17 @@ pub fn pe_imported_dlls(data: &[u8]) -> Result<Vec<String>, String> {
 
 /// L'agent Windows n'importe que des DLL système de la liste. Renvoie les DLL importées.
 pub fn check_pe_allowed_dlls(data: &[u8]) -> Result<Vec<String>, String> {
+    check_pe_allowed_dlls_plus(data, &[])
+}
+
+/// Comme [`check_pe_allowed_dlls`], avec des DLL système supplémentaires permises (en minuscules) :
+/// les sondes 3D importent `d3d11.dll` et `dxgi.dll`.
+pub fn check_pe_allowed_dlls_plus(data: &[u8], plus: &[&str]) -> Result<Vec<String>, String> {
     let dlls = pe_imported_dlls(data)?;
     let bad: Vec<&str> = dlls
         .iter()
         .map(String::as_str)
-        .filter(|d| !dll_allowed(d))
+        .filter(|d| !dll_allowed(d) && !plus.contains(&d.to_ascii_lowercase().as_str()))
         .collect();
     if bad.is_empty() {
         Ok(dlls)
@@ -324,6 +330,20 @@ mod tests {
         let dlls = check_pe_allowed_dlls(&b).unwrap();
         assert_eq!(dlls.len(), 3);
         assert!(dlls.contains(&"KERNEL32.dll".to_string()));
+    }
+
+    #[test]
+    fn pe_dll_supplementaires_des_sondes_3d() {
+        let b = forge_pe(
+            pe::IMAGE_FILE_MACHINE_ARM64,
+            &["KERNEL32.dll", "D3D11.dll", "dxgi.dll"],
+        );
+        // Refusées par défaut, permises seulement quand la liste d'ajouts les nomme.
+        assert!(check_pe_allowed_dlls(&b).is_err());
+        let ok = check_pe_allowed_dlls_plus(&b, &["d3d11.dll", "dxgi.dll"]).unwrap();
+        assert_eq!(ok.len(), 3);
+        let e = check_pe_allowed_dlls_plus(&b, &["d3d11.dll"]).unwrap_err();
+        assert!(e.contains("dxgi.dll") && !e.contains("D3D11"), "{e}");
     }
 
     #[test]

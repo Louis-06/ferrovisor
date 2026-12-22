@@ -1,0 +1,27 @@
+[package]
+name = "fv-3d-tools"
+description = "Sondes 3D (Direct3D 11, Vulkan) et outil de construction du pilote viogpu3d pour Windows 11 ARM64"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "fv_3d_tools"
+
+# Pas de dépendance hors Windows : les programmes ne font quelque chose que dans l'invité.
+[target.'cfg(windows)'.dependencies]
+# Interface ICD de Vulkan : les fonctions viennent de l'ICD chargé à la main, sans chargeur Vulkan.
+ash = { version = "0.38", default-features = false, features = ["std"] }
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true

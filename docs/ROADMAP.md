@@ -97,6 +97,10 @@ Conception : `docs/conception-linux.md`. Distributions : Ubuntu, Fedora, Debian 
   remplacé par du Rust pur (blocs Objective-C écrits à la main, libdispatch en FFI) ; `build.rs` et `csrc/` sont
   supprimés. Testé sans root avec un faux vmnet ; l'installation avec `sudo` et l'essai de VM en pont/hôte seul restent
   à faire par l'utilisateur. Voir `docs/phase-19i.md`.
+- **PowerShell et sondes C portés en Rust : fait (étape 19j, 2026-12-22).** Le correctif « page hôte » et l'outil de
+  construction de viogpu3d (`fv_build_viogpu3d.exe`) remplacent les deux `.ps1` ; les sondes D3D11 (`d3d11_probe`,
+  `d3d11_mapstress`), Vulkan (`vk_probe`, crate `ash`) et les essais DXMT du Mac sont en Rust. Dans Windows 11 ARM, sorties
+  identiques octet pour octet à celles des sondes C. Reste en C : `virgl-neptune-probe.c`. Voir `docs/phase-19j.md`.
 - **Le maximum en Rust** : la logique, les services et les outils invités en Rust ; Swift limité à
   l'interface macOS.
 

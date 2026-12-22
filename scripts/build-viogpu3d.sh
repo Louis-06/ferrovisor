@@ -33,7 +33,10 @@ gx() { "$FVCTL" agent "$VM" exec "$@"; }     # exécution dans l'invité (LocalS
 "$FVCTL" agent "$VM" status >/dev/null || { echo "La VM $VM doit tourner avec l'agent (fvctl start $VM)." >&2; exit 1; }
 
 STAGE="$(mktemp -d)"
-cp "$ROOT/scripts/lib/guest-build-viogpu3d.ps1" "$ROOT/scripts/lib/guest-patch-viogpu3d-hostpage.ps1" "$STAGE/"
+# Outil de construction en Rust (étape 19j, remplace les deux scripts PowerShell) : cargo xtask guest-win
+BUILDER="$ROOT/target/guest/3d/fv_build_viogpu3d.exe"
+[ -f "$BUILDER" ] || { echo "Outil $BUILDER absent : cargo xtask guest-win" >&2; exit 1; }
+cp "$BUILDER" "$STAGE/"
 python3 - "$STAGE" "$PORT" <<'PY' &
 import http.server, os, sys
 root, port = sys.argv[1], int(sys.argv[2])
@@ -76,7 +79,7 @@ GIT='"C:\Program Files\Git\cmd\git.exe"'
 gx --timeout 1500 "mkdir C:\\fvsrc & cd /d C:\\fvsrc & if not exist build-viogpu3d $GIT clone --depth 1 https://github.com/utmapp/build-viogpu3d & if not exist viogpu-wddm ($GIT init viogpu-wddm & cd viogpu-wddm & $GIT remote add origin https://github.com/utmapp/viogpu-wddm & $GIT fetch --depth 1 origin $KMD_REV & $GIT checkout FETCH_HEAD & cd ..) & if not exist mesa ($GIT init mesa & cd mesa & $GIT remote add origin https://github.com/utmapp/mesa & $GIT fetch --depth 1 origin $UMD_REV & $GIT checkout FETCH_HEAD & cd ..)" >/dev/null
 
 echo "==> Construction ($ARCH) : plusieurs dizaines de minutes au premier passage"
-gx "curl.exe -s -o C:\\fvbuild\\guest-build.ps1 http://10.0.2.2:$PORT/guest-build-viogpu3d.ps1 & curl.exe -s -o C:\\fvbuild\\patch-hostpage.ps1 http://10.0.2.2:$PORT/guest-patch-viogpu3d-hostpage.ps1 & del /q C:\\fvbuild\\run.log 2>nul & set FV_ARCH=$ARCH& start \"\" /b cmd /c \"powershell -NoProfile -ExecutionPolicy Bypass -File C:\\fvbuild\\guest-build.ps1 > C:\\fvbuild\\run.log 2>&1 < NUL\"" >/dev/null
+gx "curl.exe -s -o C:\\fvbuild\\fv_build_viogpu3d.exe http://10.0.2.2:$PORT/fv_build_viogpu3d.exe & del /q C:\\fvbuild\\run.log 2>nul & set FV_ARCH=$ARCH& start \"\" /b cmd /c \"C:\\fvbuild\\fv_build_viogpu3d.exe > C:\\fvbuild\\run.log 2>&1 < NUL\"" >/dev/null
 until gx 'findstr /c:"EXIT=" C:\fvbuild\run.log' 2>/dev/null | grep -q "EXIT="; do sleep 20; done
 gx 'powershell -NoProfile -Command "Get-Content C:\fvbuild\run.log -Tail 15"'
 gx 'findstr /c:"EXIT=0" C:\fvbuild\run.log' | grep -q "EXIT=0" || { echo "Échec de la construction (voir C:\\fvbuild\\build-$ARCH.log dans l'invité)" >&2; exit 1; }

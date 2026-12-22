@@ -8,6 +8,10 @@
 set -uo pipefail
 PREFIX="$(cd "$1" && pwd -P)"; WORK="${2:-}"; HERE="$(cd "$(dirname "$0")" && pwd)"
 SCRATCH="${FV_3D_SCRATCH:-$(mktemp -d)}"; mkdir -p "$SCRATCH"
+# Sondes en Rust (étape 19j) : construites par cargo (crate fv-3d-hostprobes), plus de compilateur C pour elles.
+ROOT="$(cd "$HERE/../.." && pwd)"
+(cd "$ROOT" && cargo build -q --release -p fv-3d-hostprobes) || { echo "construction de fv-3d-hostprobes impossible" >&2; exit 1; }
+HOSTPROBES="${CARGO_TARGET_DIR:-$ROOT/target}/release"
 fail=0; ok() { echo "  OK   $*"; }; ko() { echo "  ECHEC $*"; fail=1; }
 rpaths() { otool -l "$1" | awk '/LC_RPATH/{r=1} r&&/ path /{print $2; r=0}'; }
 
@@ -46,21 +50,10 @@ else
 fi
 
 echo "[3] DXMT chargé comme le fait virglrenderer (dlopen + D3D11CreateDevice sur Metal)"
-cc -o "$SCRATCH/dxmt-smoke" "$HERE/dxmt-smoke.c" 2>&1 | head -5
-"$SCRATCH/dxmt-smoke" "$PREFIX/lib/libdxmt-native.dylib" && ok "dxmt-smoke" || ko "dxmt-smoke (code $?)"
+"$HOSTPROBES/dxmt_smoke" "$PREFIX/lib/libdxmt-native.dylib" && ok "dxmt-smoke" || ko "dxmt-smoke (code $?)"
 
 echo "[4] virglrenderer chargé par chemin complet depuis le préfixe (dlopen, @rpath résolu)"
-cat > "$SCRATCH/dl.c" <<'EOF'
-#include <dlfcn.h>
-#include <stdio.h>
-int main(int c, char **v) {
-    void *h = dlopen(v[1], RTLD_NOW | RTLD_LOCAL);
-    if (!h) { printf("dlopen KO : %s\n", dlerror()); return 1; }
-    printf("dlopen OK, virgl_renderer_init : %s\n", dlsym(h, "virgl_renderer_init") ? "présent" : "ABSENT");
-    return dlsym(h, "virgl_renderer_init") ? 0 : 1;
-}
-EOF
-cc -o "$SCRATCH/dl" "$SCRATCH/dl.c" && "$SCRATCH/dl" "$PREFIX/lib/libvirglrenderer.1.dylib" && ok "dlopen par chemin complet" || ko "dlopen"
+"$HOSTPROBES/dlopen_probe" "$PREFIX/lib/libvirglrenderer.1.dylib" && ok "dlopen par chemin complet" || ko "dlopen"
 
 echo "[5] virglrenderer + Neptune + DXMT sans VM (init Neptune, capset 7, contexte Neptune dans le serveur de rendu)"
 INC="${FV_3D_INCLUDE:-}"

@@ -394,6 +394,12 @@ root ; le critère 1 (essais réels avec `sudo`) reste à faire par l'utilisateu
 - Porter `guest-patch-viogpu3d-hostpage.ps1` et `guest-build-viogpu3d.ps1` en commandes de l'agent Rust ; porter les sondes 3D en Rust (`windows`, `ash`).
   À repousser tant que la 3D reste expérimentale.
 
+#### 19j fait
+
+Correctif et outil de construction de viogpu3d en Rust (`guest/fv-3d-tools`), sondes D3D11 et Vulkan en Rust (`windows`, `ash`),
+essais DXMT du Mac en Rust (`tools/fv-3d-hostprobes`), `build-3d-probes.sh` et les deux `.ps1` supprimés. Sorties des sondes
+identiques dans Windows 11 ARM. Reste en C : `scripts/lib/virgl-neptune-probe.c` (en-tête tiers). Détails : `docs/phase-19j.md`.
+
 ### 19k. Fichiers partagés pour Windows sans Samba — XL / dépend de la décision D1
 
 - Trois voies : (a) **WinFsp + viofs** (les pilotes virtio-win sont déjà là, WinFsp à compiler nous-mêmes) ; (b) serveur SMB en Rust ; (c) WebDAV en Rust.

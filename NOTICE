@@ -5,7 +5,7 @@ Distribué sous licence Apache-2.0 (voir LICENSE), à l'exception des correctifs
 tiers, qui suivent la licence du logiciel qu'ils modifient :
 
 - scripts/lib/virgl-venus-hvf.patch : virglrenderer, MIT
-- scripts/lib/guest-patch-viogpu3d-hostpage.ps1 : extraits du pilote viogpu3d (virtio-win), BSD-3-Clause
+- guest/fv-3d-tools/src/hostpage.rs : extraits du pilote viogpu3d (virtio-win), BSD-3-Clause
 
 Aucun binaire tiers n'est inclus dans ce dépôt. Les scripts et le programme téléchargent ou utilisent, à la
 demande, des logiciels qui gardent leur propre licence (EDK2, swtpm, Samba, virtio-win, virglrenderer,
