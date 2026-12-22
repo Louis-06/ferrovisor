@@ -1,7 +1,7 @@
 //! Résolution des outils externes de la machine hôte.
 //!
 //! Outils utilisés par le moteur natif : `swtpm` (TPM de Windows 11), firmware Ferrovisor, pile 3D
-//! (préfixe, voir [`crate::host3d`]), Samba (`sharing.rs`).
+//! (préfixe, voir [`crate::host3d`]), `fv-smbd` ou Samba (`sharing.rs`).
 //!
 //! Ordre pour `swtpm` (étape 19g) : `FV_SWTPM`, puis `~/.ferrovisor/bin/swtpm` (construit par
 //! `cargo xtask tpm --install`), puis les `Resources` de l'app (à côté de l'exécutable), puis
@@ -107,7 +107,10 @@ pub struct HostProbe {
     pub vmm: Option<PathBuf>,
     pub firmware: Option<PathBuf>,
     pub swtpm: Option<PathBuf>,
+    /// Serveur SMB de Ferrovisor (étape 19k) : exigé.
     pub smbd: Option<PathBuf>,
+    /// Samba (repli facultatif, `windows_backend = samba`).
+    pub samba: Option<PathBuf>,
     pub prefix_3d: Option<PathBuf>,
 }
 
@@ -118,7 +121,8 @@ impl HostProbe {
             vmm: crate::native::vmm_binary(),
             firmware: crate::native::native_firmware_dir_for(true),
             swtpm: Tools::discover().swtpm,
-            smbd: crate::sharing::SambaTools::locate().map(|t| t.smbd),
+            smbd: crate::sharing::smbd_rust_binary(),
+            samba: crate::sharing::SambaTools::locate().map(|t| t.smbd),
             prefix_3d: crate::host3d::prefix_3d(),
         }
     }
@@ -129,7 +133,7 @@ pub fn doctor() -> Vec<DoctorCheck> {
     doctor_with(&DoctorContext::default())
 }
 
-/// Diagnostic de l'environnement : `fv-vmm`, firmware Ferrovisor, `swtpm`, `smbd` (Samba), et la
+/// Diagnostic de l'environnement : `fv-vmm`, firmware Ferrovisor, `swtpm`, `fv-smbd`, et la
 /// pile 3D si une VM l'utilise. Aucun outil du moteur historique n'est listé ; s'il reste des VM
 /// « à migrer », une ligne d'information le dit.
 pub fn doctor_with(ctx: &DoctorContext) -> Vec<DoctorCheck> {
@@ -160,11 +164,21 @@ fn doctor_for(h: &HostProbe, ctx: &DoctorContext) -> Vec<DoctorCheck> {
             &format!("construire swtpm : {HINT_BUILD_SWTPM} (ou définir FV_SWTPM)"),
         ),
         check(
-            "smbd",
+            "fv-smbd",
             &h.smbd,
-            "installer Samba : brew install samba (dossier partagé)",
+            "serveur SMB introuvable : cargo build --release -p fv-smbd (ou cargo xtask app) ; \
+             FV_SMBD pour un autre emplacement",
         ),
     ];
+    // Samba n'est plus exigé : seulement signalé quand il est là (repli `windows_backend = samba`).
+    if let Some(p) = &h.samba {
+        v.push(DoctorCheck {
+            name: "Samba (repli facultatif)".into(),
+            ok: true,
+            path: Some(p.clone()),
+            hint: None,
+        });
+    }
     // Un `swtpm` de Homebrew fonctionne, mais c'est un binaire précompilé par un tiers : avertir.
     if let Some(c) = v.iter_mut().find(|c| c.name == "swtpm") {
         if c.path.as_deref().is_some_and(is_homebrew_swtpm) {
@@ -317,7 +331,7 @@ mod tests {
     fn doctor_liste_les_outils_du_moteur_natif_et_aucun_outil_qemu() {
         let checks = doctor_for(&HostProbe::default(), &DoctorContext::default());
         let names: Vec<&str> = checks.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(names, ["fv-vmm", "firmware Ferrovisor", "swtpm", "smbd"]);
+        assert_eq!(names, ["fv-vmm", "firmware Ferrovisor", "swtpm", "fv-smbd"]);
         assert!(checks.iter().all(|c| !c.ok && c.hint.is_some()));
         let texte = format!("{checks:?}").to_lowercase();
         assert!(!texte.contains("qemu"), "{texte}");
@@ -327,7 +341,8 @@ mod tests {
             vmm: p("/x/fv-vmm"),
             firmware: p("/x/fw"),
             swtpm: p("/x/swtpm"),
-            smbd: p("/x/smbd"),
+            smbd: p("/x/fv-smbd"),
+            samba: None,
             prefix_3d: None,
         };
         assert!(doctor_for(&h, &DoctorContext::default())
@@ -375,6 +390,7 @@ mod tests {
             firmware: p.clone(),
             swtpm: p.clone(),
             smbd: p,
+            samba: None,
             prefix_3d: None,
         };
         let checks = doctor_for(&h, &ctx);

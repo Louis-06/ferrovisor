@@ -395,6 +395,12 @@ Rapport estimé = (retrait de dépendance ou de surface d'attaque) / effort. Cha
   Faire d'abord un **essai de 2 jours** pour (a) et (c) avant de s'engager. **Critères** : un dossier partagé s'affiche dans l'Explorateur de Windows 11 ARM64,
   copie de 5 Gio sans erreur, glisser-déposer et boîte d'envoi fonctionnels, Samba désinstallable.
 
+#### 19k fait
+
+Voie (b) retenue : serveur SMB 3 en Rust (`fv-smbd`, avec `fv-fspass` commun à virtio-fs). Windows 11 ARM : Z: dans l'Explorateur,
+copies de 5 Gio sans erreur (SHA-256 identiques), glisser-déposer/boîte d'envoi, aucun Samba. Défaut `windows_backend = rust`,
+Samba en repli. Détails, limites et débits : `docs/phase-19k.md`.
+
 ### Étapes hors Rust à ne pas faire
 
 - TPM en Rust (§3.1), firmware UEFI en Rust, pile 3D en Rust, TLS sans `ring`, relais du Dock en Rust : coût élevé pour un gain nul ou négatif.

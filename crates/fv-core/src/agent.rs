@@ -2115,7 +2115,10 @@ mod tests {
         assert!(matches!(recv(&rx), AgentEvent::Connected(_)));
         // Agent là, mais moteur lancé sans redirection SMB : il faut redémarrer la VM.
         let e = link.prepare_drop(&input).unwrap_err().to_string();
-        assert!(e.contains("redémarrez") || e.contains("Samba"), "{e}");
+        assert!(
+            e.contains("redémarrez") || e.contains("Samba") || e.contains("fv-smbd"),
+            "{e}"
+        );
         assert!(!layout.transfer_dir().exists());
 
         // Redirection active : MountTransfer au Hello suivant, puis dépôt.

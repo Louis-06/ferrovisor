@@ -322,14 +322,17 @@ pub struct ShareChange {
     /// La VM tourne sans la redirection SMB du moteur : le partage ne sera actif qu'après un
     /// redémarrage de la VM (la ligne de commande du moteur ne change pas à chaud).
     pub restart_needed: bool,
-    /// Samba n'est pas installé : `brew install samba`.
+    /// Le serveur SMB de la VM est introuvable (Samba : `brew install samba` ; Rust : `fv-smbd`).
     pub samba_missing: bool,
 }
 
 /// État du partage d'une VM.
 #[derive(Debug, Clone, Serialize)]
 pub struct ShareState {
+    /// Un serveur SMB est disponible pour cette VM (`fv-smbd` ou Samba, selon le réglage).
     pub samba_installed: bool,
+    /// Serveur SMB de la VM : `rust`, `samba` ou `none` (virtio-fs).
+    pub server: String,
     pub folder: Option<fv_config::SharedFolder>,
     pub drive_letter: char,
     /// Le moteur a été lancé avec la redirection SMB (VM en marche).
@@ -611,9 +614,10 @@ fn install_cloud_disk(bundle: &VmBundle, c: &CloudSetup, disk_gib: u64) -> Resul
     })
 }
 
-/// Samba est-il installé (smbd et pdbedit de Homebrew) ?
+/// Un serveur SMB est-il disponible (`fv-smbd` de Ferrovisor, ou Samba de Homebrew) ?
 pub fn share_tools_present() -> bool {
-    fv_backend::sharing::SambaTools::locate().is_some()
+    fv_backend::sharing::smbd_rust_binary().is_some()
+        || fv_backend::sharing::SambaTools::locate().is_some()
 }
 
 /// Écrase de zéros puis supprime un fichier contenant un hachage (média `cidata`, média de
@@ -1656,8 +1660,16 @@ impl Manager {
         };
         // VM Linux en virtio-fs : aucun Samba, le dossier est servi par `fv-vmm`.
         let virtiofs = fv_backend::sharing::linux_uses_virtiofs(&bundle, &config);
-        let samba = fv_backend::sharing::SambaTools::locate().filter(|_| !virtiofs);
-        if samba.is_some() {
+        let rust = fv_backend::sharing::windows_uses_rust(&config);
+        let samba = fv_backend::sharing::SambaTools::locate().filter(|_| !virtiofs && !rust);
+        if rust {
+            // Valide aussi le chemin avant de persister ; `fv-smbd` relit ce fichier à chaque connexion.
+            fv_backend::sharing::write_rust_conf(
+                &bundle,
+                Some(&folder),
+                &fv_backend::sharing::current_user()?,
+            )?;
+        } else if samba.is_some() {
             // Valide aussi le chemin (caractères refusés) avant de persister.
             fv_backend::sharing::write_conf(
                 &bundle,
@@ -1669,7 +1681,52 @@ impl Manager {
             config.sharing.folders = vec![folder];
             bundle.save(&config)?;
         }
-        self.share_change(bundle, samba.is_none() && !virtiofs)
+        let missing = !virtiofs && !fv_backend::sharing::server_available(&config);
+        self.share_change(bundle, missing)
+    }
+
+    /// Windows : choisit le serveur SMB des dossiers partagés (`rust` ou `samba`). Effectif au
+    /// prochain démarrage de la VM (la redirection du moteur est figée au démarrage).
+    pub fn set_windows_share_backend(
+        &self,
+        name: &str,
+        backend: fv_config::WindowsShareBackend,
+    ) -> Result<ShareChange, CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        let mut config = bundle.load()?;
+        if config.is_linux() {
+            return Err(CoreError::BackendChoice(
+                "le serveur SMB de Windows ne concerne pas les VM Linux (voir « share backend »)"
+                    .into(),
+            ));
+        }
+        if config.sharing.windows_backend != backend {
+            config.sharing.windows_backend = backend;
+            bundle.save(&config)?;
+        }
+        // Prépare la configuration du serveur choisi pour la prochaine connexion.
+        if let Ok(user) = fv_backend::sharing::current_user() {
+            let folder = config.sharing.folder().cloned();
+            match backend {
+                fv_config::WindowsShareBackend::Rust => {
+                    let _ = fv_backend::sharing::write_rust_conf(&bundle, folder.as_ref(), &user);
+                }
+                fv_config::WindowsShareBackend::Samba => {
+                    if fv_backend::sharing::SambaTools::locate().is_some() {
+                        let _ = fv_backend::sharing::write_conf(&bundle, folder.as_ref(), &user);
+                    }
+                }
+            }
+        }
+        // La redirection SMB du moteur en marche reste celle du démarrage : redémarrage nécessaire.
+        let running = matches!(
+            self.backend.status(&bundle),
+            VmState::Running | VmState::Starting
+        );
+        let missing = !fv_backend::sharing::server_available(&config);
+        let mut ch = self.share_change(bundle, missing)?;
+        ch.restart_needed = running;
+        Ok(ch)
     }
 
     /// Linux : choisit la pile des dossiers partagés (`auto`, `virtiofs`, `cifs`) et, au besoin, le
@@ -1722,7 +1779,16 @@ impl Manager {
         }
         // Le `smb.conf` ne doit plus exposer l'ancien dossier (smbd le relit à chaque connexion) ;
         // le partage de transfert reste.
-        if fv_backend::sharing::SambaTools::locate().is_some()
+        if fv_backend::sharing::windows_uses_rust(&config) {
+            match fv_backend::sharing::current_user() {
+                Ok(user) => {
+                    if let Err(e) = fv_backend::sharing::write_rust_conf(&bundle, None, &user) {
+                        tracing::warn!("configuration de fv-smbd non régénérée : {e}");
+                    }
+                }
+                Err(e) => tracing::warn!("configuration de fv-smbd non régénérée : {e}"),
+            }
+        } else if fv_backend::sharing::SambaTools::locate().is_some()
             && !fv_backend::sharing::linux_uses_virtiofs(&bundle, &config)
         {
             match fv_backend::sharing::current_user() {
@@ -1769,6 +1835,7 @@ impl Manager {
         let st = fv_backend::sharing::status(&bundle, &config);
         Ok(ShareState {
             samba_installed: st.samba_installed,
+            server: st.server.to_string(),
             folder: st.folder,
             drive_letter: st.drive_letter,
             forwarded: st.forwarded,

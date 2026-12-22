@@ -575,6 +575,10 @@ pub struct SharingConfig {
     /// Invité Linux : pile des dossiers partagés (étape 19e). Absent : `auto`.
     #[serde(default, skip_serializing_if = "LinuxShareBackend::is_auto")]
     pub linux_backend: LinuxShareBackend,
+    /// Invité Windows : serveur SMB des dossiers partagés (étape 19k). Absent : le défaut
+    /// ([`WindowsShareBackend::default`]).
+    #[serde(default, skip_serializing_if = "WindowsShareBackend::is_default")]
+    pub windows_backend: WindowsShareBackend,
     /// Propriétaire présenté à l'invité Linux par virtio-fs (l'utilisateur principal de l'invité
     /// est 1000 sur Ubuntu, Debian, Fedora et Kali).
     #[serde(default = "default_guest_id")]
@@ -631,6 +635,52 @@ impl std::str::FromStr for LinuxShareBackend {
     }
 }
 
+/// Serveur SMB des dossiers partagés d'une VM Windows (étape 19k).
+///
+/// - `rust` : `fv-smbd`, notre serveur SMB 3 écrit en Rust (aucun Samba à installer).
+/// - `samba` : `smbd` de Samba (Homebrew), l'ancien comportement, gardé comme repli explicite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WindowsShareBackend {
+    Rust,
+    Samba,
+}
+
+impl Default for WindowsShareBackend {
+    fn default() -> Self {
+        DEFAULT_WINDOWS_BACKEND
+    }
+}
+
+/// Serveur utilisé quand rien n'est précisé.
+pub const DEFAULT_WINDOWS_BACKEND: WindowsShareBackend = WindowsShareBackend::Rust;
+
+impl WindowsShareBackend {
+    pub fn is_default(&self) -> bool {
+        *self == DEFAULT_WINDOWS_BACKEND
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Rust => "rust",
+            Self::Samba => "samba",
+        }
+    }
+}
+
+impl std::str::FromStr for WindowsShareBackend {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s {
+            "rust" => Ok(Self::Rust),
+            "samba" => Ok(Self::Samba),
+            other => Err(format!(
+                "serveur « {other} » inconnu : rust ou samba attendu"
+            )),
+        }
+    }
+}
+
 impl SharingConfig {
     /// Le dossier partagé géré (premier de la liste).
     pub fn folder(&self) -> Option<&SharedFolder> {
@@ -649,6 +699,7 @@ impl Default for SharingConfig {
             folders: Vec::new(),
             drive_letter: DEFAULT_DRIVE_LETTER,
             linux_backend: LinuxShareBackend::Auto,
+            windows_backend: WindowsShareBackend::default(),
             guest_uid: 1000,
             guest_gid: 1000,
         }

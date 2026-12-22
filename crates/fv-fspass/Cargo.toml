@@ -1,0 +1,13 @@
+[package]
+name = "fv-fspass"
+description = "Accès cloisonné à un dossier du Mac (openat + O_NOFOLLOW, identité dev/ino), commun à virtio-fs et au serveur SMB (étape 19k)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

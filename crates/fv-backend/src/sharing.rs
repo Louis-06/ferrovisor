@@ -1,5 +1,7 @@
-//! Dossiers partagés (phase 3a) : notre propre `smbd` (Samba de Homebrew), relayé vers l'invité
-//! par le `guestfwd` du réseau « user » (NAT du moteur).
+//! Dossiers partagés (phase 3a) : un serveur SMB relayé vers l'invité par le `guestfwd` du réseau
+//! (NAT du moteur). Deux serveurs au choix pour Windows (réglage `sharing.windows_backend`, étape
+//! 19k) : `fv-smbd`, notre serveur SMB 3 en Rust (aucun Samba à installer), ou `smbd` de Samba
+//! (Homebrew), gardé comme repli explicite.
 //!
 //! Le réseau utilisateur de référence (SLIRP) sait faire la même chose avec `smb=<dossier>` : il génère un `smb.conf` en
 //! accès invité dans un répertoire temporaire et enregistre
@@ -116,6 +118,10 @@ impl ShareLayout {
     }
     pub fn password_file(&self) -> PathBuf {
         self.root.join("password")
+    }
+    /// Configuration de `fv-smbd` (JSON), relue à chaque connexion.
+    pub fn rust_conf(&self) -> PathBuf {
+        self.root.join("fv-smbd.json")
     }
     /// Racine du partage de transfert : un sous-dossier `<id>` par glisser-déposer.
     pub fn transfer_dir(&self) -> PathBuf {
@@ -511,10 +517,12 @@ fn ensure_sock_dirs(layout: &ShareLayout) -> Result<(), BackendError> {
 /// survivent à l'arrêt de la VM : à appeler à l'arrêt, au démarrage (restes d'un arrêt brutal) et à
 /// la suppression. Aucun autre processus n'est touché (voir `fv_net::smbreap`).
 pub fn stop_share_processes(bundle: &VmBundle) -> fv_net::smbreap::Reaped {
-    let r = fv_net::smbreap::reap_share_processes(
-        &ShareLayout::new(bundle).conf(),
-        Duration::from_secs(3),
-    );
+    let layout = ShareLayout::new(bundle);
+    let mut r = fv_net::smbreap::reap_share_processes(&layout.conf(), Duration::from_secs(3));
+    // `fv-smbd` (Rust) : même règle, d'après son fichier de configuration.
+    let r2 = fv_net::smbreap::reap_share_processes(&layout.rust_conf(), Duration::from_secs(3));
+    r.terminated += r2.terminated;
+    r.killed += r2.killed;
     if r != Default::default() {
         tracing::info!(
             terminated = r.terminated,
@@ -618,6 +626,10 @@ pub fn prepare_for_vm(bundle: &VmBundle, config: &VmConfig) -> Option<ShareLaunc
     if linux_uses_virtiofs(bundle, config) {
         return None;
     }
+    // Windows avec notre serveur SMB en Rust : ni Samba ni `pdbedit`.
+    if windows_uses_rust(config) {
+        return prepare_rust_for_vm(bundle, config);
+    }
     let Some(tools) = SambaTools::locate() else {
         tracing::warn!("{}", SAMBA_MISSING);
         return None;
@@ -639,6 +651,176 @@ pub fn prepare_for_vm(bundle: &VmBundle, config: &VmConfig) -> Option<ShareLaunc
             tracing::warn!("partage de transfert indisponible : {e}");
             None
         }
+    }
+}
+
+// ---- serveur SMB en Rust (`fv-smbd`, étape 19k) -----------------------------------------------
+
+/// Cette VM utilise-t-elle `fv-smbd` (Rust) pour ses dossiers partagés ? Seuls les invités
+/// Windows et autres non-Linux (Linux : virtio-fs ou CIFS par Samba).
+pub fn windows_uses_rust(config: &VmConfig) -> bool {
+    !config.is_linux() && config.sharing.windows_backend == fv_config::WindowsShareBackend::Rust
+}
+
+/// Message d'aide quand `fv-smbd` est absent.
+pub const SMBD_RUST_MISSING: &str = "fv-smbd (serveur SMB de Ferrovisor) est introuvable : \
+    cargo build --release -p fv-smbd (ou cargo xtask app) ; le dossier partagé est indisponible, \
+    la VM démarre quand même.";
+
+/// Binaire `fv-smbd` : `FV_SMBD`, sinon à côté de l'exécutable courant (app, fvctl), un cran
+/// au-dessus (binaires de test), puis `~/.ferrovisor/bin`.
+pub fn smbd_rust_binary() -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let is_exe = |p: &Path| {
+        p.metadata()
+            .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    };
+    if let Some(p) = std::env::var_os("FV_SMBD").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(p));
+    }
+    let mut cands = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            cands.push(dir.join("fv-smbd"));
+            if let Some(up) = dir.parent() {
+                cands.push(up.join("fv-smbd"));
+            }
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        cands.push(PathBuf::from(home).join(".ferrovisor/bin/fv-smbd"));
+    }
+    cands.into_iter().find(|p| is_exe(p))
+}
+
+/// Contenu du fichier de configuration de `fv-smbd` : le dossier de l'utilisateur (s'il y en a un),
+/// le partage de transfert (lecture seule, caché) et la boîte d'envoi (écriture, cachée). Le mot de
+/// passe n'y figure pas : seul le chemin de son fichier (droits 0600).
+pub fn rust_conf_json(
+    layout: &ShareLayout,
+    folder: Option<&SharedFolder>,
+    user: &str,
+) -> Result<String, BackendError> {
+    validate_user(user)?;
+    let path_str = |p: &Path| -> Result<String, BackendError> {
+        p.to_str()
+            .map(str::to_string)
+            .ok_or_else(|| share_err(format!("chemin non UTF-8 : {}", p.display())))
+    };
+    let mut shares = Vec::new();
+    if let Some(f) = folder {
+        let name = validate_share_name(&f.name)?;
+        shares.push(serde_json::json!({
+            "name": name,
+            "path": path_str(&f.path)?,
+            "read_only": f.read_only,
+            "hidden": false,
+        }));
+    }
+    shares.push(serde_json::json!({
+        "name": TRANSFER_SHARE,
+        "path": path_str(&layout.transfer_dir())?,
+        "read_only": true,
+        "hidden": true,
+    }));
+    shares.push(serde_json::json!({
+        "name": OUTBOX_SHARE,
+        "path": path_str(&layout.outbox_dir())?,
+        "read_only": false,
+        "hidden": true,
+    }));
+    let v = serde_json::json!({
+        "user": user,
+        "password_file": path_str(&layout.password_file())?,
+        "shares": shares,
+        "log_dir": path_str(&layout.logs())?,
+    });
+    serde_json::to_string_pretty(&v).map_err(|e| share_err(format!("configuration fv-smbd : {e}")))
+}
+
+/// Écrit la configuration de `fv-smbd` pour le dossier configuré (rapide ; `fv-smbd` la relit à
+/// chaque connexion, comme `smbd` relit `smb.conf` : un changement de dossier ou de « lecture
+/// seule » s'applique même VM en marche).
+pub fn write_rust_conf(
+    bundle: &VmBundle,
+    folder: Option<&SharedFolder>,
+    user: &str,
+) -> Result<ShareLayout, BackendError> {
+    let layout = ShareLayout::new(bundle);
+    if let Some(folder) = folder {
+        validate_folder(&folder.path)?;
+    }
+    mkdir_private(layout.root(), 0o700)?;
+    for d in [layout.transfer_dir(), layout.outbox_dir(), layout.logs()] {
+        mkdir_private(&d, 0o700)?;
+    }
+    let json = rust_conf_json(&layout, folder, user)?;
+    let path = layout.rust_conf();
+    fs::write(&path, json)
+        .map_err(|e| BackendError::io(format!("écriture de {}", path.display()), e))?;
+    let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    Ok(layout)
+}
+
+/// Ligne de commande de `fv-smbd` lancée par le relais `guestfwd` (même forme que `smbd`, analysée
+/// par `split_command` : guillemets simples).
+pub fn smbd_rust_command(exe: &Path, layout: &ShareLayout) -> String {
+    format!(
+        "{} --config {}",
+        shell_quote(&exe.to_string_lossy()),
+        shell_quote(&layout.rust_conf().to_string_lossy()),
+    )
+}
+
+/// Prépare le partage `fv-smbd` : configuration, mot de passe (aucun compte à créer : le serveur
+/// l'utilise directement). Le dossier de l'utilisateur d'abord, puis, s'il est invalide, seulement
+/// le transfert.
+fn prepare_rust(
+    bundle: &VmBundle,
+    folder: Option<&SharedFolder>,
+    exe: &Path,
+) -> Result<(ShareLaunch, Credentials), BackendError> {
+    let user = current_user()?;
+    let layout = write_rust_conf(bundle, folder, &user)?;
+    let password = ensure_password(&layout)?;
+    Ok((
+        ShareLaunch {
+            smbd_command: smbd_rust_command(exe, &layout),
+        },
+        Credentials { user, password },
+    ))
+}
+
+fn prepare_rust_for_vm(bundle: &VmBundle, config: &VmConfig) -> Option<ShareLaunch> {
+    let Some(exe) = smbd_rust_binary() else {
+        tracing::warn!("{}", SMBD_RUST_MISSING);
+        return None;
+    };
+    let folder = config.sharing.folder();
+    match prepare_rust(bundle, folder, &exe) {
+        Ok((launch, _)) => return Some(launch),
+        Err(e) if folder.is_some() => tracing::warn!("dossier partagé indisponible : {e}"),
+        Err(e) => {
+            tracing::warn!("partage de transfert indisponible : {e}");
+            return None;
+        }
+    }
+    match prepare_rust(bundle, None, &exe) {
+        Ok((launch, _)) => Some(launch),
+        Err(e) => {
+            tracing::warn!("partage de transfert indisponible : {e}");
+            None
+        }
+    }
+}
+
+/// Un serveur SMB est-il disponible pour cette VM ? (`fv-smbd` pour Rust, Samba sinon.)
+pub fn server_available(config: &VmConfig) -> bool {
+    if windows_uses_rust(config) {
+        smbd_rust_binary().is_some()
+    } else {
+        SambaTools::locate().is_some()
     }
 }
 
@@ -861,7 +1043,13 @@ impl std::fmt::Debug for TransferRequest {
 /// (marqueur présent) et que le mot de passe existe ; sinon la raison, lisible.
 pub fn transfer_request(bundle: &VmBundle) -> Result<TransferRequest, String> {
     if !bundle.share_active_marker().exists() {
-        return Err(if SambaTools::locate().is_none() {
+        let rust = bundle
+            .load()
+            .map(|c| windows_uses_rust(&c))
+            .unwrap_or(false);
+        return Err(if rust && smbd_rust_binary().is_none() {
+            SMBD_RUST_MISSING.to_string()
+        } else if !rust && SambaTools::locate().is_none() {
             SAMBA_MISSING.to_string()
         } else {
             "la VM a été démarrée sans le partage de transfert : redémarrez-la \
@@ -883,7 +1071,10 @@ pub fn transfer_request(bundle: &VmBundle) -> Result<TransferRequest, String> {
 /// État du partage d'une VM (affichage).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShareStatus {
+    /// Un serveur SMB est disponible pour cette VM (`fv-smbd` ou Samba selon le réglage).
     pub samba_installed: bool,
+    /// Serveur SMB de la VM : `rust` ou `samba` (Windows) ; `none` pour virtio-fs.
+    pub server: &'static str,
     pub folder: Option<SharedFolder>,
     pub drive_letter: char,
     /// Moteur en marche avec la redirection SMB (marqueur présent).
@@ -893,8 +1084,16 @@ pub struct ShareStatus {
 }
 
 pub fn status(bundle: &VmBundle, config: &VmConfig) -> ShareStatus {
+    let server = if linux_uses_virtiofs(bundle, config) {
+        "none"
+    } else if windows_uses_rust(config) {
+        "rust"
+    } else {
+        "samba"
+    };
     ShareStatus {
-        samba_installed: SambaTools::locate().is_some(),
+        samba_installed: server_available(config),
+        server,
         folder: config.sharing.folder().cloned(),
         drive_letter: config.sharing.drive_letter,
         forwarded: if bundle.virtiofs_active_marker().exists() {
@@ -1091,6 +1290,53 @@ mod tests {
                 0o700
             );
         }
+    }
+
+    #[test]
+    fn conf_rust_ne_contient_jamais_le_mot_de_passe() {
+        let d = tempfile::tempdir().unwrap();
+        let b = VmBundle::at(d.path().join("v.fvm"));
+        let dossier = d.path().join("partage");
+        fs::create_dir_all(&dossier).unwrap();
+        let f = SharedFolder {
+            name: "Mac".into(),
+            path: dossier,
+            read_only: true,
+        };
+        let l = write_rust_conf(&b, Some(&f), "louis").unwrap();
+        let pw = ensure_password(&l).unwrap();
+        let json = fs::read_to_string(l.rust_conf()).unwrap();
+        assert!(!json.contains(&pw));
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["user"], "louis");
+        assert_eq!(v["password_file"], l.password_file().to_str().unwrap());
+        let shares = v["shares"].as_array().unwrap();
+        let names: Vec<_> = shares.iter().map(|s| s["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["Mac", "FerrovisorTransfer", "FerrovisorOutbox"]);
+        assert_eq!(shares[0]["read_only"], true);
+        assert_eq!(shares[1]["read_only"], true);
+        assert_eq!(shares[2]["read_only"], false);
+        assert_eq!(
+            fs::metadata(l.rust_conf()).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        // Sans dossier : seulement transfert et boîte d'envoi.
+        let l = write_rust_conf(&b, None, "louis").unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(l.rust_conf()).unwrap()).unwrap();
+        assert_eq!(v["shares"].as_array().unwrap().len(), 2);
+        // Ligne guestfwd : analysable, sans mot de passe.
+        let cmd = smbd_rust_command(Path::new("/x y/fv-smbd"), &l);
+        assert!(cmd.contains("--config") && !cmd.contains(&pw));
+    }
+
+    #[test]
+    fn reglage_windows_backend() {
+        assert_eq!(
+            "rust".parse::<fv_config::WindowsShareBackend>().unwrap(),
+            fv_config::WindowsShareBackend::Rust
+        );
+        assert!("smb".parse::<fv_config::WindowsShareBackend>().is_err());
     }
 
     #[test]

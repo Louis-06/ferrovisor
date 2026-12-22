@@ -7,6 +7,8 @@ members = [
     "crates/fv-backend",
     "crates/fv-catalog",
     "crates/fv-core",
+    "crates/fv-fspass",
+    "crates/fv-smbd",
     "crates/fv-helper-common",
     "crates/fv-image",
     "crates/fv-macos",
@@ -53,6 +55,7 @@ fv-backend = { path = "crates/fv-backend" }
 fv-catalog = { path = "crates/fv-catalog" }
 fv-core = { path = "crates/fv-core" }
 fv-display = { path = "crates/fv-display" }
+fv-fspass = { path = "crates/fv-fspass" }
 fv-helper-common = { path = "crates/fv-helper-common" }
 fv-image = { path = "crates/fv-image" }
 fv-macos = { path = "crates/fv-macos" }
@@ -89,4 +92,32 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.num-iter]
+opt-level = 3
+
+# Cryptographie du serveur SMB (AES-CMAC, MD4, SHA-512…) : rapide même en débogage (étape 19k).
+[profile.dev.package.aes]
+opt-level = 3
+
+[profile.dev.package.cmac]
+opt-level = 3
+
+[profile.dev.package.md4]
+opt-level = 3
+
+[profile.dev.package.md-5]
+opt-level = 3
+
+[profile.dev.package.ghash]
+opt-level = 3
+
+[profile.dev.package.polyval]
+opt-level = 3
+
+[profile.dev.package.cipher]
+opt-level = 3
+
+[profile.dev.package.ctr]
+opt-level = 3
+
+[profile.dev.package.hmac]
 opt-level = 3

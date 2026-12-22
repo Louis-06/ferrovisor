@@ -111,6 +111,11 @@ const BIG_WINDOW: usize = 1 << 20;
 const WS_SHIFT: u8 = 4;
 /// Segments lus de l'hôte par événement en mode débit.
 const READ_BURST: usize = 32;
+/// Octets non acquittés au plus vers l'invité : au-delà d'un flux de ce volume en vol, une rafale
+/// perdue coûte trop cher à rattraper (la fenêtre de l'invité peut atteindre 16 Mio).
+const SND_CAP: u32 = 1024 * 1024;
+/// Segments renvoyés d'un coup au délai de retransmission.
+const RECOVERY_SEGS: usize = 8;
 /// Trames en attente pour l'invité avant d'arrêter de lire les sockets de l'hôte.
 const MAX_OUT_FRAMES: usize = 512;
 const RTO: Duration = Duration::from_millis(300);
@@ -171,6 +176,17 @@ struct Tcp {
     /// Établissement par un proxy (étape 15d) : le fil auxiliaire écrit `K` (réussi) ou `F` dans le
     /// socket, au lieu du `POLLOUT` d'une connexion directe.
     proxied: bool,
+    /// ACK en double consécutifs (retransmission rapide, RFC 5681).
+    dup_acks: u32,
+    /// Segments retransmis (statistiques et diagnostic).
+    retx: u64,
+    /// Récupération de perte : jusqu'à ce numéro de séquence (inclus), chaque ACK partiel renvoie
+    /// la suite sans attendre le délai (NewReno).
+    recover: Option<u32>,
+    /// Prochain numéro de séquence à renvoyer pendant la récupération.
+    rexmit_nxt: u32,
+    /// Délais de retransmission consécutifs sans progrès (le délai double, au plus 8 fois).
+    backoff: u32,
 }
 
 impl Tcp {
@@ -469,6 +485,9 @@ pub struct Nat {
     /// Appelé après dépôt de trames pour réveiller la remise à l'invité.
     notify: Box<dyn Fn() + Send>,
     guestfwd: Vec<GuestFwd>,
+    last_debug: Instant,
+    /// Trames vers l'invité abandonnées faute de place dans la file (diagnostic).
+    dropped: u64,
     tcp: HashMap<TcpKey, Tcp>,
     udp: HashMap<UdpKey, Udp>,
     ip_id: u16,
@@ -492,6 +511,8 @@ impl Nat {
             out,
             notify,
             guestfwd: Vec::new(),
+            last_debug: Instant::now(),
+            dropped: 0,
             tcp: HashMap::new(),
             udp: HashMap::new(),
             ip_id: 1,
@@ -637,6 +658,8 @@ impl Nat {
         let mut q = self.out.lock().unwrap();
         if q.len() < MAX_OUT_FRAMES * 2 {
             q.push_back(frame);
+        } else {
+            self.dropped += 1;
         }
     }
 
@@ -1071,6 +1094,11 @@ impl Nat {
                             down: 0,
                             owner: src_mac,
                             proxied,
+                            dup_acks: 0,
+                            retx: 0,
+                            recover: None,
+                            rexmit_nxt: 0,
+                            backoff: 0,
                         },
                     );
                 }
@@ -1102,6 +1130,60 @@ impl Nat {
                 f.unacked.drain(..n);
                 f.snd_una = ack;
                 f.last_tx = Instant::now();
+                f.dup_acks = 0;
+                f.backoff = 0;
+                match f.recover {
+                    Some(r) if seq_diff(r, ack) > 0 && !f.unacked.is_empty() => {
+                        // ACK partiel en récupération : la perte continue. On renvoie la suite au
+                        // rythme des ACK (autant d'octets que d'acquittés, au moins 2 segments), jamais
+                        // plus que ce qui était en vol au moment du délai : pas d'effet boule de neige.
+                        if seq_diff(ack, f.rexmit_nxt) > 0 {
+                            f.rexmit_nxt = ack;
+                        }
+                        let seg = f.mss;
+                        let budget = (acked as usize).max(2 * seg);
+                        let until = seq_diff(r, f.rexmit_nxt).max(0) as usize;
+                        let off = seq_diff(f.rexmit_nxt, ack).max(0) as usize;
+                        let n = budget.min(until).min(f.unacked.len().saturating_sub(off));
+                        if n > 0 {
+                            let data: Vec<u8> =
+                                f.unacked.iter().skip(off).take(n).copied().collect();
+                            let (rcv, w, k, start) = (f.rcv_nxt, f.adv_window(), key, f.rexmit_nxt);
+                            f.rexmit_nxt = f.rexmit_nxt.wrapping_add(n as u32);
+                            f.retx += data.chunks(seg).count() as u64;
+                            f.guest_wnd = wnd << f.snd_shift;
+                            for (i, c) in data.chunks(seg).enumerate() {
+                                let sq = start.wrapping_add((i * seg) as u32);
+                                self.send_tcp(&k, F_ACK | F_PSH, sq, rcv, w, c, false);
+                            }
+                            return;
+                        }
+                    }
+                    Some(r) if seq_diff(r, ack) <= 0 => f.recover = None,
+                    _ => {}
+                }
+            } else if acked == 0
+                && payload.is_empty()
+                && flags & (F_SYN | F_FIN | F_RST) == 0
+                && !f.unacked.is_empty()
+            {
+                // ACK en double : un segment manque côté invité. Dès le troisième, on retransmet les
+                // premiers segments non acquittés sans attendre le délai (RFC 5681 §3.2).
+                f.dup_acks += 1;
+                if f.dup_acks == 3 {
+                    let seg = f.mss;
+                    let n = f.unacked.len().min(seg * 4);
+                    let data: Vec<u8> = f.unacked.iter().take(n).copied().collect();
+                    let (rcv, w, snd_una, k) = (f.rcv_nxt, f.adv_window(), f.snd_una, key);
+                    f.last_tx = Instant::now();
+                    f.retx += data.chunks(seg).count() as u64;
+                    f.guest_wnd = wnd << f.snd_shift;
+                    for (i, c) in data.chunks(seg).enumerate() {
+                        let seq = snd_una.wrapping_add((i * seg) as u32);
+                        self.send_tcp(&k, F_ACK | F_PSH, seq, rcv, w, c, false);
+                    }
+                    return;
+                }
             }
             f.guest_wnd = wnd << f.snd_shift;
         }
@@ -1166,7 +1248,7 @@ impl Nat {
                 }
                 TcpState::Established => {
                     let in_flight = seq_diff(f.snd_nxt, f.snd_una).max(0) as u32;
-                    if room_out && !f.host_eof && in_flight < f.guest_wnd {
+                    if room_out && !f.host_eof && in_flight < f.guest_wnd.min(SND_CAP) {
                         ev |= libc::POLLIN;
                     }
                     if !f.host_wbuf.is_empty() {
@@ -1349,7 +1431,9 @@ impl Nat {
                     return;
                 };
                 let in_flight = seq_diff(f.snd_nxt, f.snd_una).max(0) as usize;
-                let room = (f.guest_wnd as usize).saturating_sub(in_flight).min(f.mss);
+                let room = (f.guest_wnd.min(SND_CAP) as usize)
+                    .saturating_sub(in_flight)
+                    .min(f.mss);
                 if room == 0 {
                     break;
                 }
@@ -1407,6 +1491,27 @@ impl Nat {
                 self.cut_flows(|m| blocked.contains(m), Some(&eg));
             }
         }
+        if let Some(path) = std::env::var_os("FV_NAT_DEBUG") {
+            if now.duration_since(self.last_debug) >= Duration::from_secs(2) {
+                self.last_debug = now;
+                if let Ok(mut file) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                {
+                    use std::io::Write as _;
+                    for (k, f) in &self.tcp {
+                        let _ = writeln!(
+                            file,
+                            "{}:{} -> {}:{} una={} nxt={} unacked={} wnd={} wbuf={} rcv={} retx={} dup={} down={} up={} eof={} out={} dropped={}",
+                            k.gip, k.sport, k.dst, k.dport, f.snd_una, f.snd_nxt, f.unacked.len(),
+                            f.guest_wnd, f.host_wbuf.len(), f.rcv_nxt, f.retx, f.dup_acks, f.down,
+                            f.up, f.host_eof, self.out_len(), self.dropped
+                        );
+                    }
+                }
+            }
+        }
         let keys: Vec<TcpKey> = self.tcp.keys().copied().collect();
         for k in keys {
             let Some(f) = self.tcp.get_mut(&k) else {
@@ -1438,13 +1543,23 @@ impl Nat {
                 continue;
             }
             // Retransmission (lien sans perte, mais l'invité peut avoir manqué de tampons).
-            if now.duration_since(f.last_tx) >= RTO {
+            if now.duration_since(f.last_tx) >= RTO * (1 << f.backoff.min(3)) {
                 if !f.unacked.is_empty() {
-                    let n = f.unacked.len().min(f.mss);
+                    // Délai écoulé sans progrès : on renvoie une petite fenêtre (jusqu'à 16
+                    // segments) plutôt qu'un seul, sinon chaque perte d'une rafale coûte un délai.
+                    let seg = f.mss;
+                    let n = f.unacked.len().min(seg * RECOVERY_SEGS);
+                    f.recover = Some(f.snd_nxt);
+                    f.backoff += 1;
+                    f.rexmit_nxt = f.snd_una.wrapping_add(n as u32);
                     let data: Vec<u8> = f.unacked.iter().take(n).copied().collect();
-                    let (seq, rcv, w) = (f.snd_una, f.rcv_nxt, f.adv_window());
+                    let (rcv, w, snd_una) = (f.rcv_nxt, f.adv_window(), f.snd_una);
                     f.last_tx = now;
-                    self.send_tcp(&k, F_ACK | F_PSH, seq, rcv, w, &data, false);
+                    f.retx += data.chunks(seg).count() as u64;
+                    for (i, c) in data.chunks(seg).enumerate() {
+                        let seq = snd_una.wrapping_add((i * seg) as u32);
+                        self.send_tcp(&k, F_ACK | F_PSH, seq, rcv, w, c, false);
+                    }
                 } else if f.fin_sent && !f.fin_acked {
                     let (seq, rcv, w) = (f.snd_nxt.wrapping_sub(1), f.rcv_nxt, f.adv_window());
                     f.last_tx = now;
@@ -2008,10 +2123,10 @@ mod tests {
                 got += tcp_of(&f).3.len();
             }
         }
-        // 25 600 octets de fenêtre (une retransmission de 536 octets est tolérée) : sans l'échelle
+        // 25 600 octets de fenêtre (une retransmission de 8 segments de 536 octets est tolérée) : sans l'échelle
         // l'invité n'aurait annoncé que 100 octets.
         assert!(
-            (25_600..=26_200).contains(&got),
+            (25_600..=25_600 + 8 * 536).contains(&got),
             "limité par la fenêtre mise à l'échelle : {got}"
         );
         // Sans option d'échelle : 65535 d'origine, pas d'option dans le SYN-ACK.

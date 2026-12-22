@@ -5430,7 +5430,7 @@ fn run_share(
                          son redémarrage (la ligne de commande de {engine} ne change pas à chaud)."
                     );
                 } else if ch.info.state == fv_backend::VmState::Running {
-                    println!("smbd relit sa configuration à chaque connexion : pris en compte.");
+                    println!("Le serveur SMB relit sa configuration à chaque connexion : pris en compte.");
                 } else {
                     println!("Actif au prochain démarrage de la VM.");
                 }
@@ -5458,8 +5458,43 @@ fn run_share(
             guest_gid,
         } => {
             if !is_linux_vm(manager, vm) {
-                eprintln!("backend : réservé aux VM Linux (Windows : toujours Samba)");
-                return Ok(ExitCode::from(1));
+                // Windows : serveur SMB `rust` (fv-smbd) ou `samba` (repli).
+                if guest_uid.is_some() || guest_gid.is_some() {
+                    eprintln!("--guest-uid/--guest-gid : réservés aux VM Linux (virtio-fs)");
+                    return Ok(ExitCode::from(2));
+                }
+                if let Some(b) = backend {
+                    let b: fv_config::WindowsShareBackend = match b.parse() {
+                        Ok(b) => b,
+                        Err(e) => {
+                            eprintln!("{e}");
+                            return Ok(ExitCode::from(2));
+                        }
+                    };
+                    let ch = manager.set_windows_share_backend(vm, b)?;
+                    if ch.samba_missing {
+                        println!("{}", fv_core::SAMBA_MISSING);
+                    }
+                }
+                let info = manager.get(vm)?;
+                let cfg = &info.config.sharing;
+                let running = info.state == fv_backend::VmState::Running;
+                if json_out {
+                    print_json(&json!({
+                        "backend": cfg.windows_backend.as_str(),
+                        "default": fv_config::DEFAULT_WINDOWS_BACKEND.as_str(),
+                    }));
+                } else {
+                    println!(
+                        "Serveur SMB des dossiers partagés de « {vm} » : {} (rust = fv-smbd, \
+                         samba = smbd de Homebrew)",
+                        cfg.windows_backend.as_str()
+                    );
+                    if running {
+                        println!("Effectif au prochain démarrage de la VM.");
+                    }
+                }
+                return Ok(ExitCode::SUCCESS);
             }
             if let Some(b) = backend {
                 let b: fv_config::LinuxShareBackend = match b.parse() {
@@ -5529,6 +5564,8 @@ fn run_share(
             if json_out {
                 print_json(&json!({
                     "samba_installed": st.samba_installed,
+                    "server_available": st.samba_installed,
+                    "server": st.server,
                     "folder": st.folder,
                     "drive_letter": st.drive_letter.to_string(),
                     "running": st.running,
@@ -5540,8 +5577,15 @@ fn run_share(
                 }));
             } else {
                 let yn = |b: bool| if b { "oui" } else { "non" };
-                println!("Samba installé : {}", yn(st.samba_installed));
-                if !st.samba_installed {
+                let label = match st.server.as_str() {
+                    "rust" => "Serveur SMB Ferrovisor (fv-smbd) disponible",
+                    "none" => "Serveur SMB nécessaire",
+                    _ => "Samba installé",
+                };
+                if st.server != "none" {
+                    println!("{label} : {}", yn(st.samba_installed));
+                }
+                if !st.samba_installed && st.server != "none" {
                     println!("  {}", fv_core::SAMBA_MISSING);
                 }
                 if st.running {
@@ -5550,7 +5594,7 @@ fn run_share(
                     } else if st.samba_installed {
                         "indisponible (redémarrez la VM)"
                     } else {
-                        "indisponible (Samba absent)"
+                        "indisponible (serveur SMB absent)"
                     };
                     println!("Glisser-déposer (partage de transfert) : {availability}");
                     println!("Fichiers de Windows vers le Mac (boîte d'envoi) : {availability}");

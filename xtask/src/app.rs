@@ -34,6 +34,8 @@ pub fn run(args: &[&str]) -> Res<()> {
         "fv-net-helper",
         "-p",
         "fv-net-helper-setup",
+        "-p",
+        "fv-smbd",
     ]))?;
 
     println!("==> Génération des bindings Swift");
@@ -124,6 +126,9 @@ pub fn run(args: &[&str]) -> Res<()> {
     )?;
     // Démon réseau (étape 15a) : lancé à la demande par le cœur, trouvé à côté de l'exécutable.
     copy_file(&rel.join("fv-netd"), &app.join("Contents/MacOS/fv-netd"))?;
+    // Serveur SMB de Ferrovisor (étape 19k) : lancé par le relais `guestfwd` du moteur, trouvé à
+    // côté de l'exécutable (`FV_SMBD` pour un autre emplacement).
+    copy_file(&rel.join("fv-smbd"), &app.join("Contents/MacOS/fv-smbd"))?;
     // Relais du Dock de la Cohérence (phase 6b) : exécutable commun copié dans chaque bundle relais
     // généré à l'exécution (~/Library/Application Support/Ferrovisor/AppProxies).
     copy_file(
@@ -172,6 +177,7 @@ pub fn run(args: &[&str]) -> Res<()> {
     println!("==> Signature ad-hoc");
     sign_adhoc(&app.join("Contents/MacOS/fv-agent-relay"), true, None)?;
     sign_adhoc(&app.join("Contents/MacOS/fv-netd"), true, None)?;
+    sign_adhoc(&app.join("Contents/MacOS/fv-smbd"), true, None)?;
     sign_adhoc(&app.join("Contents/Helpers/FerrovisorAppProxy"), true, None)?;
     sign_adhoc(&app, true, Some(&r.join("app/Ferrovisor.entitlements")))?;
 
@@ -183,6 +189,9 @@ pub fn run(args: &[&str]) -> Res<()> {
     ])?;
     if !is_executable(&app.join("Contents/MacOS/fv-netd")) {
         return Err("fv-netd absent de l'application".into());
+    }
+    if !is_executable(&app.join("Contents/MacOS/fv-smbd")) {
+        return Err("fv-smbd absent de l'application".into());
     }
     if !is_executable(&app.join("Contents/Helpers/FerrovisorAppProxy")) {
         return Err("relais du Dock absent de l'application".into());

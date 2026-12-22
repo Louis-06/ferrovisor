@@ -607,7 +607,7 @@ struct DetailView: View {
                 Label(hint, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             }
             if !model.sambaInstalled {
-                Label("Samba n'est pas installé : brew install samba", systemImage: "info.circle")
+                Label("Serveur de dossiers partagés introuvable (fv-smbd ou Samba selon le réglage)", systemImage: "info.circle")
                     .foregroundStyle(.secondary)
             }
         }

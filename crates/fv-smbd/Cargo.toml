@@ -1,0 +1,35 @@
+[package]
+name = "fv-smbd"
+description = "Serveur SMB 3 écrit en Rust pour les dossiers partagés de Windows, sans Samba (étape 19k)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "fv_smbd"
+path = "src/lib.rs"
+
+[[bin]]
+name = "fv-smbd"
+path = "src/main.rs"
+
+[dependencies]
+fv-fspass.workspace = true
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+# Cryptographie RustCrypto (crates.io, compilée depuis les sources).
+aes = "0.8"
+cmac = "0.7"
+hmac = "0.12"
+md-5 = "0.10"
+md4 = "0.10"
+aes-gcm = "0.10"
+rc4 = "0.1"
+subtle = "2"
+unicode-normalization = "0.1"
+
+[dev-dependencies]
+tempfile.workspace = true

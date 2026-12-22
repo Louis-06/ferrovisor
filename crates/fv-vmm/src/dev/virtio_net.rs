@@ -121,6 +121,21 @@ impl VirtioNet {
             buf.extend_from_slice(frame);
             if chain.writable_len() < buf.len() {
                 // Tampon trop petit : la trame est abandonnée, le tampon rendu vide.
+                if let Some(p) = std::env::var_os("FV_NAT_DEBUG") {
+                    use std::io::Write as _;
+                    if let Ok(mut f) = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(p)
+                    {
+                        let _ = writeln!(
+                            f,
+                            "rx: trame de {} octets abandonnée (tampon de {})",
+                            buf.len(),
+                            chain.writable_len()
+                        );
+                    }
+                }
                 q.pop_front();
                 drop(q);
                 io.complete(0, &chain, 0);

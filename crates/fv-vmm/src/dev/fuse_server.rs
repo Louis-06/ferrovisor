@@ -32,8 +32,7 @@
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::ffi::OsStrExt;
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::path::Path;
 
 /// Numéro du nœud racine.
@@ -155,11 +154,7 @@ pub fn errno_to_linux(e: i32) -> i32 {
 }
 
 fn last_errno() -> i32 {
-    errno_to_linux(
-        std::io::Error::last_os_error()
-            .raw_os_error()
-            .unwrap_or(libc::EIO),
-    )
+    errno_to_linux(fv_fspass::last_errno())
 }
 
 // ---- codes d'opération FUSE ---------------------------------------------------------------
@@ -305,70 +300,32 @@ fn put64(v: &mut Vec<u8>, x: u64) {
     v.extend_from_slice(&x.to_le_bytes());
 }
 
-/// Nom d'un seul élément : ni vide, ni `.`/`..`, ni `/`, ni NUL, au plus 255 octets.
+/// Nom d'un seul élément : ni vide, ni `.`/`..`, ni `/`, ni NUL, au plus 255 octets (voir `fv-fspass`).
 pub fn valid_name(n: &[u8]) -> R<CString> {
-    if n.is_empty() || n == b"." || n == b".." {
-        return Err(lx::EINVAL);
-    }
-    if n.len() > NAME_MAX {
-        return Err(lx::ENAMETOOLONG);
-    }
-    if n.iter().any(|&c| c == b'/' || c == 0) {
-        return Err(lx::EINVAL);
-    }
-    CString::new(n).map_err(|_| lx::EINVAL)
+    fv_fspass::valid_name(n).map_err(|e| match e {
+        fv_fspass::NameError::Invalid => lx::EINVAL,
+        fv_fspass::NameError::TooLong => lx::ENAMETOOLONG,
+    })
 }
 
 // ---- appels système ------------------------------------------------------------------------
 
+// Primitives cloisonnées partagées avec le serveur SMB (`fv-fspass`) : seule la traduction des
+// `errno` de macOS vers Linux est propre à FUSE.
+
 fn sys_fstatat(dirfd: RawFd, name: &CStr) -> R<libc::stat> {
-    // SAFETY: `st` est une structure valide à remplir ; `name` est terminé par NUL.
-    unsafe {
-        let mut st: libc::stat = std::mem::zeroed();
-        if libc::fstatat(dirfd, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) != 0 {
-            return Err(last_errno());
-        }
-        Ok(st)
-    }
+    fv_fspass::fstatat(dirfd, name).map_err(errno_to_linux)
 }
 
 fn sys_fstat(fd: RawFd) -> R<libc::stat> {
-    // SAFETY: idem.
-    unsafe {
-        let mut st: libc::stat = std::mem::zeroed();
-        if libc::fstat(fd, &mut st) != 0 {
-            return Err(last_errno());
-        }
-        Ok(st)
-    }
+    fv_fspass::fstat(fd).map_err(errno_to_linux)
 }
 
 fn sys_openat(dirfd: RawFd, name: &CStr, flags: i32, mode: u32) -> R<OwnedFd> {
-    // SAFETY: `name` est terminé par NUL ; le descripteur rendu nous appartient.
-    unsafe {
-        let fd = libc::openat(dirfd, name.as_ptr(), flags, mode as libc::c_uint);
-        if fd < 0 {
-            return Err(last_errno());
-        }
-        Ok(OwnedFd::from_raw_fd(fd))
-    }
+    fv_fspass::openat(dirfd, name, flags, mode).map_err(errno_to_linux)
 }
 
-const DIR_FLAGS: i32 = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-
-fn key(st: &libc::stat) -> (u64, u64) {
-    (u64::from(st.st_dev as u32), st.st_ino)
-}
-
-fn is_dir(st: &libc::stat) -> bool {
-    st.st_mode & libc::S_IFMT == libc::S_IFDIR
-}
-fn is_reg(st: &libc::stat) -> bool {
-    st.st_mode & libc::S_IFMT == libc::S_IFREG
-}
-fn is_lnk(st: &libc::stat) -> bool {
-    st.st_mode & libc::S_IFMT == libc::S_IFLNK
-}
+use fv_fspass::{is_dir, is_lnk, is_reg, key, DIR_FLAGS};
 
 // ---- tables --------------------------------------------------------------------------------
 
@@ -448,43 +405,12 @@ pub struct FuseServer {
     initialized: bool,
 }
 
-/// Remonte au besoin la limite de descripteurs ouverts (256 par défaut sous macOS).
-fn raise_nofile_limit() {
-    // SAFETY: appels système sur une structure locale.
-    unsafe {
-        let mut rl: libc::rlimit = std::mem::zeroed();
-        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut rl) == 0 {
-            let want = 16384u64;
-            let hard = if rl.rlim_max == libc::RLIM_INFINITY {
-                want
-            } else {
-                rl.rlim_max
-            };
-            let target = want.min(hard);
-            if rl.rlim_cur < target {
-                rl.rlim_cur = target;
-                if libc::setrlimit(libc::RLIMIT_NOFILE, &rl) != 0 {
-                    // macOS refuse parfois plus que OPEN_MAX (10240).
-                    rl.rlim_cur = 10240.min(hard);
-                    let _ = libc::setrlimit(libc::RLIMIT_NOFILE, &rl);
-                }
-            }
-        }
-    }
-}
+use fv_fspass::raise_nofile_limit;
 
 impl FuseServer {
     /// Ouvre la racine du partage (une seule fois). `root` doit être un dossier.
     pub fn new(root: &Path, cfg: FsConfig) -> std::io::Result<Self> {
-        let c = CString::new(root.as_os_str().as_bytes())
-            .map_err(|_| std::io::Error::from_raw_os_error(libc::EINVAL))?;
-        // SAFETY: chemin terminé par NUL ; le descripteur est pris en charge par `OwnedFd`.
-        let fd = unsafe { libc::open(c.as_ptr(), DIR_FLAGS & !libc::O_NOFOLLOW) };
-        if fd < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        // SAFETY: `fd` vient d'être ouvert.
-        let root_fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        let root_fd = fv_fspass::open_root(root)?;
         let st = sys_fstat(root_fd.as_raw_fd()).map_err(std::io::Error::from_raw_os_error)?;
         raise_nofile_limit();
         let mut s = Self {

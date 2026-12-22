@@ -19,7 +19,7 @@ use fv_macos::proc::{self, ProcCmd};
 
 /// Noms d'exécutable de Samba visés (hors `rpcd_*`). Le `smbd` de Homebrew s'appelle
 /// `samba-dot-org-smbd`.
-const EXE_NAMES: &[&str] = &["smbd", "samba-dot-org-smbd", "samba-dcerpcd"];
+const EXE_NAMES: &[&str] = &["smbd", "samba-dot-org-smbd", "samba-dcerpcd", "fv-smbd"];
 
 /// Résultat d'un arrêt.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -58,11 +58,14 @@ fn same_path(a: &str, b: &Path) -> bool {
 fn argv_names_conf(argv: &[String], conf: &Path) -> bool {
     let mut it = argv.iter().skip(1).peekable();
     while let Some(a) = it.next() {
-        if let Some(v) = a.strip_prefix("--configfile=") {
+        if let Some(v) = a
+            .strip_prefix("--configfile=")
+            .or_else(|| a.strip_prefix("--config="))
+        {
             if same_path(v, conf) {
                 return true;
             }
-        } else if a == "--configfile" || a == "-s" {
+        } else if a == "--configfile" || a == "--config" || a == "-s" {
             if it.peek().is_some_and(|v| same_path(v, conf)) {
                 return true;
             }
@@ -145,9 +148,10 @@ pub fn reap_with(conf: &Path, grace: Duration, extra: &[&str]) -> Reaped {
     Reaped { terminated, killed }
 }
 
-/// Extrait le `smb.conf` d'une ligne `guestfwd` de `smbd` (`<smbd> -l <logs> -s <smb.conf>`).
+/// Extrait le fichier de configuration d'une ligne `guestfwd` : `smbd` de Samba
+/// (`<smbd> -l <logs> -s <smb.conf>`) ou `fv-smbd` (`<fv-smbd> --config <fv-smbd.json>`).
 pub fn conf_of_command(argv: &[String]) -> Option<&str> {
-    let i = argv.iter().position(|a| a == "-s")?;
+    let i = argv.iter().position(|a| a == "-s" || a == "--config")?;
     argv.get(i + 1)
         .map(String::as_str)
         .filter(|c| c.starts_with('/'))

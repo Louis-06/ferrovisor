@@ -77,6 +77,8 @@ Conception : `docs/conception-linux.md`. Distributions : Ubuntu, Fedora, Debian 
   `fv-vmm`. Le backend QEMU, ses scripts de construction et le correctif GPL ont été supprimés ; la v1
   n'a plus ni `qemu-system-*` ni `qemu-img`. Une ancienne VM `backend:"qemu"` reste lisible et « à migrer »
   (`fvctl convert-backend`, sans QEMU). Voir `docs/plan-retrait-qemu.md` (« 17j fait »).
+- **Dossiers partagés de Windows sans Samba : fait (étape 19k, 2026-12-22).** Serveur SMB 3 en Rust `fv-smbd`
+  (défaut `windows_backend = rust`, Samba en repli explicite). Voir `docs/phase-19k.md`.
 - **Le maximum en Rust** : la logique, les services et les outils invités en Rust ; Swift limité à
   l'interface macOS.
 
