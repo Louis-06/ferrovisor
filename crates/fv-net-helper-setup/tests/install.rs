@@ -246,7 +246,7 @@ fn binaire_invalide_refuse_sans_rien_modifier() {
                     "/usr/lib/libSystem.B.dylib",
                     "/System/Library/Frameworks/vmnet.framework/vmnet",
                 ],
-                &["_fvv_open"],
+                &["_vmnet_start_interface"],
             ),
         ),
         (
@@ -258,11 +258,11 @@ fn binaire_invalide_refuse_sans_rien_modifier() {
                     "/opt/homebrew/lib/libx.dylib",
                     "/System/Library/Frameworks/vmnet.framework/vmnet",
                 ],
-                &["_fvv_open"],
+                &["_vmnet_start_interface"],
             ),
         ),
         (
-            "sans shim",
+            "sans appel à vmnet",
             macho(
                 0x0100_000c,
                 2,

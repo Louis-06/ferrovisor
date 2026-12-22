@@ -128,7 +128,8 @@ pub fn check_pe_allowed_dlls(data: &[u8]) -> Result<Vec<String>, String> {
 }
 
 /// Mach-O arm64 de l'assistant réseau : aucune bibliothèque hors de `/usr/lib/` et `/System/`,
-/// shim vmnet (`fvv_open`) lié, `vmnet.framework` lié.
+/// appel à vmnet (`_vmnet_start_interface` importé), `vmnet.framework` lié, et plus aucun symbole de
+/// l'ancien shim C (`_fvv_*`, supprimé à l'étape 19i).
 pub fn check_net_helper_macho(data: &[u8]) -> Result<(), String> {
     let m = MachOFile64::<Endianness>::parse(data)
         .map_err(|e| format!("pas un exécutable Mach-O 64 bits : {e}"))?;
@@ -161,11 +162,13 @@ pub fn check_net_helper_macho(data: &[u8]) -> Result<(), String> {
             bad.join(" ")
         ));
     }
-    if !m
-        .symbols()
-        .any(|s| s.name().is_ok_and(|n| n == "_fvv_open"))
+    if m.symbols()
+        .any(|s| s.name().is_ok_and(|n| n.starts_with("_fvv_")))
     {
-        return Err("shim vmnet non lié".into());
+        return Err("symbole de l'ancien shim C (_fvv_*) encore présent".into());
+    }
+    if !has_vmnet_symbol(data) {
+        return Err("vmnet non appelé (_vmnet_start_interface absent)".into());
     }
     if !libs.iter().any(|l| l.contains("vmnet.framework")) {
         return Err("vmnet.framework non lié".into());
@@ -173,12 +176,12 @@ pub fn check_net_helper_macho(data: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Le binaire de l'assistant porte-t-il le shim vmnet (`fvv_open`) ? (Test de présence de
+/// Le binaire de l'assistant appelle-t-il vmnet (`_vmnet_start_interface`) ? (Test de présence de
 /// `build-app.sh`, qui lisait `nm`.)
-pub fn has_shim_symbol(data: &[u8]) -> bool {
+pub fn has_vmnet_symbol(data: &[u8]) -> bool {
     MachOFile64::<Endianness>::parse(data).is_ok_and(|m| {
         m.symbols()
-            .any(|s| s.name().is_ok_and(|n| n == "_fvv_open"))
+            .any(|s| s.name().is_ok_and(|n| n == "_vmnet_start_interface"))
     })
 }
 
@@ -380,7 +383,7 @@ mod tests {
     fn macho_assistant_correct_et_fautes() {
         let good = macho_forge::good_helper();
         check_net_helper_macho(&good).unwrap();
-        assert!(has_shim_symbol(&good));
+        assert!(has_vmnet_symbol(&good));
         let tierce = macho_forge::macho(
             0x0100_000c,
             2,
@@ -389,11 +392,21 @@ mod tests {
                 "/opt/homebrew/lib/libx.dylib",
                 "/System/Library/Frameworks/vmnet.framework/vmnet",
             ],
-            &["_fvv_open"],
+            &["_vmnet_start_interface"],
         );
         assert!(check_net_helper_macho(&tierce)
             .unwrap_err()
             .contains("dépendances dynamiques"));
+        // Un binaire qui porte encore le shim C est refusé.
+        let ancien = macho_forge::macho(
+            0x0100_000c,
+            2,
+            &["/System/Library/Frameworks/vmnet.framework/vmnet"],
+            &["_main", "_vmnet_start_interface", "_fvv_open"],
+        );
+        assert!(check_net_helper_macho(&ancien)
+            .unwrap_err()
+            .contains("ancien shim"));
         let sans_shim = macho_forge::macho(
             0x0100_000c,
             2,
@@ -402,13 +415,13 @@ mod tests {
         );
         assert!(check_net_helper_macho(&sans_shim)
             .unwrap_err()
-            .contains("shim"));
-        assert!(!has_shim_symbol(&sans_shim));
+            .contains("vmnet non appelé"));
+        assert!(!has_vmnet_symbol(&sans_shim));
         let x86 = macho_forge::macho(
             0x0100_0007,
             2,
             &["/usr/lib/libSystem.B.dylib"],
-            &["_fvv_open"],
+            &["_vmnet_start_interface"],
         );
         assert!(check_net_helper_macho(&x86).is_err());
         assert!(check_net_helper_macho(b"texte").is_err());

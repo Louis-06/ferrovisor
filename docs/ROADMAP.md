@@ -93,6 +93,10 @@ Conception : `docs/conception-linux.md`. Distributions : Ubuntu, Fedora, Debian 
   catalogue d'images, instantanés, résumé du moteur et bandeau d'outils manquants sont dans `fv-core` (`logic`),
   exposés par `fv-ffi` ; `fvctl doctor` propose la même commande d'installation. Le reste de la logique Swift
   (lots suivants) n'est pas commencé. Voir `docs/phase-19h.md`.
+- **Assistant réseau sans code C : construit, essais réels à faire (étape 19i, 2026-12-22).** Le shim C de vmnet est
+  remplacé par du Rust pur (blocs Objective-C écrits à la main, libdispatch en FFI) ; `build.rs` et `csrc/` sont
+  supprimés. Testé sans root avec un faux vmnet ; l'installation avec `sudo` et l'essai de VM en pont/hôte seul restent
+  à faire par l'utilisateur. Voir `docs/phase-19i.md`.
 - **Le maximum en Rust** : la logique, les services et les outils invités en Rust ; Swift limité à
   l'interface macOS.
 

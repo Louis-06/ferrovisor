@@ -10,7 +10,7 @@
 //!   symbolique n'est jamais suivi (refus) ; écriture atomique (fichier temporaire `O_EXCL` puis
 //!   `renameat`) ;
 //! * le binaire à installer est lu **une seule fois** en mémoire, vérifié (Mach-O arm64, aucune
-//!   bibliothèque hors du système, shim vmnet) puis écrit : ce qui est contrôlé est exactement ce
+//!   bibliothèque hors du système, appel à vmnet) puis écrit : ce qui est contrôlé est exactement ce
 //!   qui est installé, et l'empreinte SHA-256 du fichier installé est relue et comparée ;
 //! * `--dry-run` affiche les actions sans rien modifier (ni droits root, ni `launchctl`).
 

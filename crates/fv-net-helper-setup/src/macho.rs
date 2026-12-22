@@ -24,7 +24,7 @@ fn u32_at(b: &[u8], off: usize) -> Option<u32> {
 pub struct MachInfo {
     /// Chemins des bibliothèques liées (`otool -L`).
     pub dylibs: Vec<String>,
-    /// Noms des symboles de la table (`nm`), tels quels (`_fvv_open`).
+    /// Noms des symboles de la table (`nm`), tels quels (`_vmnet_start_interface`).
     pub symbols: Vec<String>,
 }
 
@@ -110,8 +110,8 @@ pub fn parse_arm64_executable(b: &[u8]) -> Result<MachInfo, String> {
 }
 
 /// Contrôles de l'installateur sur le binaire à installer (équivalents de `file`, `otool -L`,
-/// `nm` du script) : Mach-O arm64, aucune bibliothèque hors `/usr/lib/` et `/System/`, shim
-/// vmnet lié.
+/// `nm` du script) : Mach-O arm64, aucune bibliothèque hors `/usr/lib/` et `/System/`, appel à vmnet
+/// vmnet lié et appelé.
 pub fn verify_helper_binary(b: &[u8]) -> Result<(), String> {
     let info = parse_arm64_executable(b)?;
     let bad: Vec<&str> = info
@@ -126,8 +126,11 @@ pub fn verify_helper_binary(b: &[u8]) -> Result<(), String> {
             bad.join(" ")
         ));
     }
-    if !info.symbols.iter().any(|s| s == "_fvv_open") {
-        return Err("binaire construit sans le shim vmnet (cargo xtask net-helper)".into());
+    if !info.symbols.iter().any(|s| s == "_vmnet_start_interface") {
+        return Err(
+            "binaire sans appel à vmnet (_vmnet_start_interface absent ; cargo xtask net-helper)"
+                .into(),
+        );
     }
     if !info.dylibs.iter().any(|d| d.contains("vmnet.framework")) {
         return Err("vmnet.framework n'est pas lié".into());
@@ -190,7 +193,7 @@ pub mod forge {
         b
     }
 
-    /// Un assistant correct : arm64, vmnet et libSystem, `_fvv_open` présent.
+    /// Un assistant correct : arm64, vmnet et libSystem, `_vmnet_start_interface` importé.
     pub fn good_helper() -> Vec<u8> {
         macho(
             CPU_TYPE_ARM64,
@@ -199,7 +202,7 @@ pub mod forge {
                 "/usr/lib/libSystem.B.dylib",
                 "/System/Library/Frameworks/vmnet.framework/Versions/A/vmnet",
             ],
-            &["_main", "_fvv_open"],
+            &["_main", "_vmnet_start_interface"],
         )
     }
 }
@@ -214,7 +217,7 @@ mod tests {
         let b = good_helper();
         let i = parse_arm64_executable(&b).unwrap();
         assert_eq!(i.dylibs.len(), 2);
-        assert!(i.symbols.contains(&"_fvv_open".to_string()));
+        assert!(i.symbols.contains(&"_vmnet_start_interface".to_string()));
         verify_helper_binary(&b).unwrap();
     }
 
@@ -224,14 +227,14 @@ mod tests {
             0x0100_0007,
             MH_EXECUTE,
             &["/usr/lib/libSystem.B.dylib"],
-            &["_fvv_open"],
+            &["_vmnet_start_interface"],
         );
         assert!(verify_helper_binary(&x86).unwrap_err().contains("arm64"));
         let lib = macho(
             CPU_TYPE_ARM64,
             6,
             &["/usr/lib/libSystem.B.dylib"],
-            &["_fvv_open"],
+            &["_vmnet_start_interface"],
         );
         assert!(verify_helper_binary(&lib).is_err());
         // Binaire universel, ELF, script, vide.
@@ -258,7 +261,7 @@ mod tests {
                     lib,
                     "/System/Library/Frameworks/vmnet.framework/vmnet",
                 ],
-                &["_fvv_open"],
+                &["_vmnet_start_interface"],
             );
             let e = verify_helper_binary(&b).unwrap_err();
             assert!(e.contains("dépendances dynamiques refusées"), "{lib} : {e}");
@@ -266,7 +269,7 @@ mod tests {
     }
 
     #[test]
-    fn shim_vmnet_obligatoire() {
+    fn appel_vmnet_obligatoire() {
         let b = macho(
             CPU_TYPE_ARM64,
             MH_EXECUTE,
@@ -276,12 +279,14 @@ mod tests {
             ],
             &["_main"],
         );
-        assert!(verify_helper_binary(&b).unwrap_err().contains("shim vmnet"));
+        assert!(verify_helper_binary(&b)
+            .unwrap_err()
+            .contains("appel à vmnet"));
         let b = macho(
             CPU_TYPE_ARM64,
             MH_EXECUTE,
             &["/usr/lib/libSystem.B.dylib"],
-            &["_fvv_open"],
+            &["_vmnet_start_interface"],
         );
         assert!(verify_helper_binary(&b)
             .unwrap_err()

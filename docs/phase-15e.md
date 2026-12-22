@@ -51,7 +51,7 @@ l'appelant, **partagés avec l'assistant USB**, qui les réutilise désormais), 
 client), `crates/fv-net-helper` (démon : `server`, `relay`, `sys` + `csrc/shim.c`, `bpf`), `crates/fv-net/src/uplink.rs`
 (fournisseur d'interface, état, liste des interfaces physiques) et `daemon.rs` (port uplink du commutateur).
 
-### FFI vmnet : un shim C d'environ 200 lignes
+### FFI vmnet : un shim C d'environ 200 lignes (remplacé par du Rust pur à l'étape 19i, voir `docs/phase-19i.md`)
 
 L'API vmnet repose sur des blocs Objective-C. Les crates `block2`/`dispatch2` ne sont pas dans `Cargo.lock` : plutôt
 que d'en ajouter, `crates/fv-net-helper/csrc/shim.c` (compilé par `build.rs` avec le `cc` de Xcode, aucun téléchargement)

@@ -56,7 +56,7 @@ bad="$(otool -L "$STAGE/helper" | tail -n +2 | awk '{print $1}' | grep -v '^/usr
 [ -z "$bad" ] || die "dépendances dynamiques refusées (le démon root ne charge rien hors du système) : $bad"
 NEW_VERSION="$("$STAGE/helper" --version)" || die "le binaire ne répond pas à --version"
 case "$NEW_VERSION" in [0-9]*.[0-9]*.[0-9]*) ;; *) die "version illisible : $NEW_VERSION";; esac
-nm "$STAGE/helper" 2>/dev/null | grep -q fvv_open || die "binaire construit sans le shim vmnet (scripts/build-net-helper.sh)"
+nm "$STAGE/helper" 2>/dev/null | grep -q _vmnet_start_interface || die "binaire sans appel à vmnet (scripts/build-net-helper.sh)"
 codesign --force -s - "$STAGE/helper" >/dev/null 2>&1 || true
 
 OLD_VERSION=""

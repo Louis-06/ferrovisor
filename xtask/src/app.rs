@@ -270,7 +270,7 @@ fn tree_has_qemu(dir: &Path) -> Res<bool> {
 /// (demande de mot de passe de macOS).
 fn embed_net_helper(app: &Path, r: &Path) -> Res<()> {
     let bin = r.join("target/release/fv-net-helper");
-    let built = is_executable(&bin) && fs::read(&bin).is_ok_and(|d| checks::has_shim_symbol(&d));
+    let built = is_executable(&bin) && fs::read(&bin).is_ok_and(|d| checks::has_vmnet_symbol(&d));
     if !built {
         eprintln!(
             "avertissement : assistant réseau non construit (cargo xtask net-helper), l'app ne pourra pas l'installer"

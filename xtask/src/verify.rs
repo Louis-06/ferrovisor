@@ -38,7 +38,7 @@ pub fn run(args: &[&str]) -> Res<()> {
         &mut failures,
     );
     step(
-        "assistant réseau (Mach-O arm64, bibliothèques système, shim vmnet)",
+        "assistant réseau (Mach-O arm64, bibliothèques système, appel à vmnet)",
         read(&r.join("target/release/fv-net-helper"))
             .and_then(|d| checks::check_net_helper_macho(&d))
             .map(|()| "conforme".into()),

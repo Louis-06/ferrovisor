@@ -8,7 +8,7 @@ use crate::util::*;
 
 pub fn run() -> Res<()> {
     let r = root();
-    println!("==> fv-net-helper (Rust + shim C vmnet) et fv-net-helper-setup (installateur)");
+    println!("==> fv-net-helper (Rust pur, vmnet appelé directement) et fv-net-helper-setup (installateur)");
     cargo_build()?;
     let bin = r.join("target/release/fv-net-helper");
     println!("==> Vérifications");

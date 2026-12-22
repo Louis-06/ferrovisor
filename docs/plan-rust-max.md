@@ -384,6 +384,11 @@ Rapport estimé = (retrait de dépendance ou de surface d'attaque) / effort. Cha
   avec `sudo` fait par l'utilisateur ; (2) `nm`/`otool` : plus de code C compilé ; (3) la sandbox (`sandbox-exec`) accepte toujours le binaire.
   À faire seulement si « zéro C livré » est un objectif ferme.
 
+#### 19i fait (essais réels à faire)
+
+Shim C remplacé par `src/blocks.rs` et `src/vmnet.rs` ; `build.rs` et `csrc/` supprimés. Critères 2 et 3 vérifiés sans
+root ; le critère 1 (essais réels avec `sudo`) reste à faire par l'utilisateur. Voir `docs/phase-19i.md`.
+
 ### 19j. PowerShell et sondes C → Rust (agent / `xtask`) — S/M, gain minime
 
 - Porter `guest-patch-viogpu3d-hostpage.ps1` et `guest-build-viogpu3d.ps1` en commandes de l'agent Rust ; porter les sondes 3D en Rust (`windows`, `ash`).
