@@ -155,13 +155,24 @@ pub enum DragAnswer {
 /// Détection du glisser « hors de la vue » : l'utilisateur tient le bouton gauche enfoncé dans la
 /// vue de Windows et sort le pointeur. Une seule sonde par sortie ; après un refus (pas de glisser
 /// de fichiers dans Windows) une nouvelle sonde n'est possible qu'après être rentré dans la vue.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct DragOutState {
     pressed: bool,
     /// Séquence de la sonde en attente de réponse.
     probing: Option<u64>,
     probed_this_exit: bool,
+    /// Cohérence : instant de la sortie en cours, et de la dernière sonde décidée.
+    outside_since: Option<f64>,
+    probed_at: f64,
 }
+
+/// Cohérence : durée minimale hors des fenêtres Windows avant de sonder. Une fenêtre que l'on
+/// déplace suit le pointeur avec un léger retard : il en sort un instant sans que ce soit un glisser.
+pub const EXIT_DWELL: f64 = 0.08;
+/// Cohérence : durée maximale pendant laquelle le pointeur de Windows reste sur la sonde. L'agent
+/// répond bien plus vite s'il y a des fichiers ; au-delà, c'est une sélection ou une barre de
+/// défilement, qui doit continuer à suivre la souris.
+pub const PROBE_HOLD: f64 = 0.35;
 
 impl DragOutState {
     pub fn new() -> Self {
@@ -179,6 +190,7 @@ impl DragOutState {
     pub fn mouse_down(&mut self) {
         self.pressed = true;
         self.probed_this_exit = false;
+        self.outside_since = None;
     }
 
     /// Faut-il envoyer une sonde maintenant ? (`inside` : le pointeur est dans la vue.)
@@ -195,6 +207,28 @@ impl DragOutState {
         }
         self.probed_this_exit = true;
         true
+    }
+
+    /// Comme [`Self::mouse_dragged`] pour la Cohérence, où « dehors » est tout le reste de l'écran
+    /// du Mac : la sonde attend [`EXIT_DWELL`] hors des fenêtres.
+    pub fn mouse_dragged_at(&mut self, inside: bool, now: f64) -> bool {
+        if inside || !self.pressed {
+            self.outside_since = None;
+            return self.mouse_dragged(inside);
+        }
+        if now - *self.outside_since.get_or_insert(now) < EXIT_DWELL {
+            return false;
+        }
+        let probe = self.mouse_dragged(false);
+        if probe {
+            self.probed_at = now;
+        }
+        probe
+    }
+
+    /// Cohérence : le pointeur de Windows doit-il rester sur la sonde ? (voir [`PROBE_HOLD`])
+    pub fn holds_pointer(&self, now: f64) -> bool {
+        self.probing.is_some() && now - self.probed_at < PROBE_HOLD
     }
 
     pub fn probe_sent(&mut self, seq: u64) {
@@ -231,6 +265,32 @@ impl DragOutState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coherence_la_sonde_attend_une_vraie_sortie() {
+        let mut s = DragOutState::new();
+        assert!(!s.mouse_dragged_at(false, 0.0), "bouton relevé");
+        s.mouse_down();
+        assert!(!s.mouse_dragged_at(true, 1.0));
+        // Sortie d'un instant (fenêtre déplacée en retard), puis retour : pas de sonde.
+        assert!(!s.mouse_dragged_at(false, 1.01));
+        assert!(!s.mouse_dragged_at(false, 1.05));
+        assert!(!s.mouse_dragged_at(true, 1.06));
+        assert!(!s.mouse_dragged_at(false, 1.10), "le délai repart de zéro");
+        assert!(s.mouse_dragged_at(false, 1.20));
+        assert!(!s.holds_pointer(1.20), "sonde pas encore envoyée");
+        s.probe_sent(4);
+        assert!(s.holds_pointer(1.25));
+        assert!(
+            !s.mouse_dragged_at(false, 1.30),
+            "une seule sonde par sortie"
+        );
+        // Pas de réponse : le pointeur de Windows est rendu, la réponse tardive reste valable.
+        assert!(!s.holds_pointer(1.60));
+        assert_eq!(s.answered(4, true), DragAnswer::BeginSession);
+        s.session_started();
+        assert!(!s.mouse_dragged_at(false, 2.0));
+    }
 
     #[test]
     fn alerte_d_echec_d_export() {

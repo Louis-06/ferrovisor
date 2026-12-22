@@ -1,5 +1,6 @@
 import AppKit
 import FerrovisorKit
+import UniformTypeIdentifiers
 
 /// Un export de fichiers de Windows (presse-papiers ou glisser) : la copie dans la boîte d'envoi
 /// n'est demandée qu'une fois, à l'avance (petits volumes) ou à la première demande de données.
@@ -242,4 +243,29 @@ final class DragPromiseDelegate: NSObject, NSFilePromiseProviderDelegate, @unche
     }
 
     func operationQueue(for p: NSFilePromiseProvider) -> OperationQueue { queue }
+
+    /// Éléments de la session de glisser du Mac, un par fichier, en éventail autour de `location`.
+    @MainActor
+    func draggingItems(at location: CGPoint) -> [NSDraggingItem] {
+        coordinator.items.enumerated().map { i, entry in
+            let type = FileTransferFlow.fileType(name: entry.name, isDir: entry.isDir)
+            let provider = NSFilePromiseProvider(fileType: type, delegate: self)
+            provider.userInfo = i
+            let item = NSDraggingItem(pasteboardWriter: provider)
+            let shift = CGFloat(i) * 4
+            item.setDraggingFrame(
+                NSRect(x: location.x - 16 + shift, y: location.y - 16 - shift, width: 32, height: 32),
+                contents: NSWorkspace.shared.icon(for: UTType(type) ?? .data))
+            return item
+        }
+    }
+
+    /// Fin de la session : le Finder peut encore demander les fichiers un moment, puis on nettoie.
+    func discardLater() {
+        let coordinator = coordinator
+        Task.detached {
+            try? await Task.sleep(for: .seconds(120))
+            coordinator.cancelAndDiscard()
+        }
+    }
 }

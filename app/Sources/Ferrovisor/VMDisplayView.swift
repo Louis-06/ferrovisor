@@ -548,20 +548,7 @@ extension DisplayNSView: NSDraggingSource {
         let delegate = DragPromiseDelegate(coordinator: coordinator)
         dragPromises = delegate
         let location = convert(event.locationInWindow, from: nil)
-        let dragItems = items.enumerated().map { i, entry -> NSDraggingItem in
-            let provider = NSFilePromiseProvider(
-                fileType: FileTransferFlow.fileType(name: entry.name, isDir: entry.isDir),
-                delegate: delegate)
-            provider.userInfo = i
-            let item = NSDraggingItem(pasteboardWriter: provider)
-            let icon = NSWorkspace.shared.icon(
-                for: UTType(FileTransferFlow.fileType(name: entry.name, isDir: entry.isDir)) ?? .data)
-            item.setDraggingFrame(
-                NSRect(x: location.x - 16 + CGFloat(i) * 4, y: location.y - 16 - CGFloat(i) * 4, width: 32, height: 32),
-                contents: icon)
-            return item
-        }
-        beginDraggingSession(with: dragItems, event: event, source: self)
+        beginDraggingSession(with: delegate.draggingItems(at: location), event: event, source: self)
     }
 
     func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
@@ -571,11 +558,7 @@ extension DisplayNSView: NSDraggingSource {
         finishGuestDrag()
         guard let delegate = dragPromises else { return }
         dragPromises = nil
-        let coordinator = delegate.coordinator
-        Task.detached {
-            try? await Task.sleep(for: .seconds(120))
-            coordinator.cancelAndDiscard()
-        }
+        delegate.discardLater()
     }
 
     /// Fin du glisser côté invité : le pointeur retourne sur la cible de l'agent (là où le glisser

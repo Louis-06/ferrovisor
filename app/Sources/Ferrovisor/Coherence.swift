@@ -144,7 +144,8 @@ final class CoherenceView: NSView {
         fbLayer.minificationFilter = .nearest
         fbLayer.anchorPoint = .zero
         clipLayer.addSublayer(fbLayer)
-        registerForDraggedTypes([.fileURL])
+        registerForDraggedTypes(
+            [.fileURL] + NSFilePromiseReceiver.readableDraggedTypes.map { .init($0) })
     }
 
     @available(*, unavailable)
@@ -287,20 +288,41 @@ final class CoherenceView: NSView {
     }
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        controller.dropEntered(urls: urls(sender)) ? .copy : []
+        if sender.draggingSource is CoherenceView { return controller.dragOutReturned() ? .copy : [] }
+        return controller.dropEntered(urls: urls(sender)) ? .copy : []
     }
 
     override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        controller.dropMoved() ? .copy : []
+        if sender.draggingSource is CoherenceView { return controller.dragOutReturned() ? .copy : [] }
+        return controller.dropMoved() ? .copy : []
     }
 
-    override func draggingExited(_ sender: (any NSDraggingInfo)?) { controller.dropExited() }
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        if sender?.draggingSource is CoherenceView { return controller.dragOutLeftAgain() }
+        controller.dropExited()
+    }
 
-    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool { controller.dropMoved() }
+    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        if sender.draggingSource is CoherenceView { return controller.dragOutReturned() }
+        return controller.dropMoved()
+    }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        controller.dropPerform(urls: urls(sender))
+        if sender.draggingSource is CoherenceView { return controller.dragOutReturned() }
+        return controller.dropPerform(urls: urls(sender))
     }
+}
+
+// MARK: Glisser Windows → Mac
+
+extension CoherenceView: NSDraggingSource {
+    func draggingSession(
+        _ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext
+    ) -> NSDragOperation { .copy }
+
+    func draggingSession(
+        _ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation
+    ) { controller.dragOutEnded(dropped: !operation.isEmpty) }
 }
 
 extension ResizeCursorKind {
@@ -376,6 +398,20 @@ final class CoherenceController {
     @ObservationIgnored private var lastPointer = (x: Int32(0), y: Int32(0))
     @ObservationIgnored private var scrollAccumulator = (x: 0.0, y: 0.0)
     @ObservationIgnored private var dropAllowed = false
+    /// Glisser Windows → Mac : détection, vue de l'appui (source de la session du Mac) et cadre de sa
+    /// fenêtre à l'appui, sonde posée dans Windows.
+    @ObservationIgnored private var dragOut = DragOutState()
+    @ObservationIgnored private weak var dragOutView: CoherenceView?
+    @ObservationIgnored private var dragOutFrame = CGRect.zero
+    @ObservationIgnored private var dragOutSeq: UInt64 = 0
+    @ObservationIgnored private var dragOutProbe = WinPoint(x: 0, y: 0)
+    /// Session du Mac en cours : elle a pris la souris, Windows garde le bouton enfoncé.
+    @ObservationIgnored private var dragOutPromises: DragPromiseDelegate?
+    /// Le pointeur est revenu sur une fenêtre Windows pendant la session.
+    @ObservationIgnored private var dragOutInside = false
+    /// Relâchement du bouton de Windows en cours après la session (jeton : voir `dragOutRelease`).
+    @ObservationIgnored private var dragOutReleasing: Int?
+    @ObservationIgnored private var dragOutToken = 0
 
     private func now() -> Double { ProcessInfo.processInfo.systemUptime }
 
@@ -475,6 +511,8 @@ final class CoherenceController {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     self.keyboard?.releaseAll()
+                    // Dépôt dans une autre app : la fin de la session relâche le bouton elle-même.
+                    guard self.dragOutPromises == nil, self.dragOutReleasing == nil else { return }
                     self.send(self.pointer.releaseAll(x: self.lastPointer.x, y: self.lastPointer.y))
                     self.drag.reset()
                     self.stopDragRelay()
@@ -725,7 +763,7 @@ final class CoherenceController {
     private func configure(_ w: NSWindow, _ v: CoherenceView, _ s: WindowSpecInfo) {
         w.title = s.title
         w.level = nsLevel(s.level)
-        w.ignoresMouseEvents = s.ignoresMouse
+        w.ignoresMouseEvents = s.ignoresMouse || (dragOutPromises != nil && w is CoherencePanel)
         w.setFrame(s.cgFrame, display: false)
         if w.frame != s.cgFrame {
             // AppKit a déplacé ou rogné la fenêtre (barre des menus, écran) : le contenu et la
@@ -871,7 +909,17 @@ final class CoherenceController {
         } else if bit == nil, dragged {
             guard drag.acceptDrag(stamp: event.timestamp) else { return }
         }
+        guard dragOutPromises == nil else { return }
+        if dragOutReleasing != nil {
+            guard down else { return }
+            dragOutReleaseNow()
+        }
         let p = windowsPoint(of: event)
+        if bit == 1 {
+            if down { dragOutPressed(event) } else { dragOutCancel() }
+        }
+        let probe = dragged && bit == nil && dragOutShouldProbe()
+        if !probe, dragged, dragOut.holdsPointer(now: now()) { return }
         let steps: [PointerStepInfo]
         let tag: String
         if let bit {
@@ -893,6 +941,7 @@ final class CoherenceController {
             )
         }
         send(steps)
+        if probe { dragOutSendProbe(p) }
         if let bit, down {
             drag.press(bit: bit)
             startDragRelay()
@@ -1023,6 +1072,141 @@ final class CoherenceController {
         return true
     }
 
+    // MARK: Glisser Windows → Mac
+    //
+    // Même déroulement que dans l'Écran (`VMDisplayView`) : le pointeur sort avec un bouton tenu,
+    // l'agent pose sa cible sous le pointeur de Windows et répond s'il s'agit de fichiers, puis une
+    // session de glisser du Mac prend le relais. Ici « dehors » est tout ce qui n'est pas une fenêtre
+    // Windows : le bureau et les apps du Mac.
+
+    private func dragOutPressed(_ event: NSEvent) {
+        dragOut.mouseDown()
+        dragOutView = event.window?.contentView as? CoherenceView
+        dragOutFrame = event.window?.frame ?? .zero
+        agent?.onDragFiles = { [weak self] seq, items, _ in self?.dragOutAnswered(seq, items) }
+    }
+
+    /// Bouton relâché (ou mode quitté) avant que la session du Mac commence.
+    private func dragOutCancel() {
+        if let seq = dragOut.mouseUp() { agent?.dragFinish(seq: seq, dropped: false) }
+    }
+
+    /// Le pointeur est-il sur une fenêtre Windows ? Les menus, info-bulles et l'image que Windows
+    /// dessine sous le pointeur pendant un glisser ne comptent pas.
+    private func pointerOverWindows() -> Bool {
+        let at = NSEvent.mouseLocation
+        var number = NSWindow.windowNumber(at: at, belowWindowWithWindowNumber: 0)
+        for _ in 0..<windows.count {
+            guard let w = windows.values.first(where: { $0.windowNumber == number }) else { return false }
+            if w is CoherenceWindow { return true }
+            number = NSWindow.windowNumber(at: at, belowWindowWithWindowNumber: number)
+        }
+        return false
+    }
+
+    private func dragOutShouldProbe() -> Bool {
+        guard pointer.buttons() == 1, let window = dragOutView?.window else { return false }
+        // La fenêtre a bougé depuis l'appui : c'est elle que l'on déplace ou redimensionne.
+        let inside = window.frame != dragOutFrame || pointerOverWindows()
+        return dragOut.mouseDraggedAt(inside: inside, now: now())
+    }
+
+    private func dragOutSendProbe(_ p: WinPoint) {
+        guard let agent else { return }
+        dragOutSeq = agent.nextDragSeq()
+        guard agent.dragProbe(seq: dragOutSeq, x: Int(p.x), y: Int(p.y)) else { return }
+        dragOut.probeSent(seq: dragOutSeq)
+        dragOutProbe = p
+        Self.trace("glisser vers le Mac : sonde \(dragOutSeq) en (\(p.x), \(p.y))")
+    }
+
+    private func dragOutAnswered(_ seq: UInt64, _ items: [FileEntry]) {
+        Self.trace("glisser vers le Mac : réponse \(seq), \(items.count) élément(s)")
+        guard dragOut.answered(seq: seq, hasFiles: !items.isEmpty) == .beginSession else { return }
+        guard activated, let view = dragOutView, let window = view.window,
+            let coordinator = agent?.dragCoordinator(seq: seq, items: items)
+        else {
+            agent?.dragFinish(seq: seq, dropped: false)
+            return
+        }
+        // L'événement reçu peut venir d'une autre app (moniteur global) : AppKit en veut un de la
+        // fenêtre source.
+        let location = window.convertPoint(fromScreen: NSEvent.mouseLocation)
+        guard
+            let event = NSEvent.mouseEvent(
+                with: .leftMouseDragged, location: location, modifierFlags: [],
+                timestamp: now(), windowNumber: window.windowNumber, context: nil,
+                eventNumber: 0, clickCount: 1, pressure: 1)
+        else {
+            agent?.dragFinish(seq: seq, dropped: false)
+            return
+        }
+        dragOut.sessionStarted()
+        // La session prend la souris : le garde-fou du relais croirait le relâchement manqué.
+        drag.reset()
+        stopDragRelay()
+        dragOutInside = false
+        let promises = DragPromiseDelegate(coordinator: coordinator)
+        dragOutPromises = promises
+        for case let panel as CoherencePanel in windows.values { panel.ignoresMouseEvents = true }
+        view.beginDraggingSession(
+            with: promises.draggingItems(at: view.convert(location, from: nil)), event: event, source: view)
+    }
+
+    /// Retour sur une fenêtre Windows pendant la session : le glisser de Windows, toujours en cours,
+    /// suit de nouveau la souris, et c'est lui qui dépose (copie d'une fenêtre Windows à une autre).
+    func dragOutReturned() -> Bool {
+        guard dragOutPromises != nil else { return false }
+        dragOutInside = true
+        let p = layout.windowsPoint(forMac: NSEvent.mouseLocation)
+        send(pointer.moveTo(x: p.x, y: p.y, dragged: true))
+        return true
+    }
+
+    func dragOutLeftAgain() {
+        guard dragOutPromises != nil else { return }
+        dragOutInside = false
+        send(pointer.moveTo(x: dragOutProbe.x, y: dragOutProbe.y, dragged: true))
+    }
+
+    func dragOutEnded(dropped: Bool) {
+        guard let promises = dragOutPromises else { return }
+        dragOutPromises = nil
+        for s in specs {
+            if let panel = windows[s.id] as? CoherencePanel { panel.ignoresMouseEvents = s.ignoresMouse }
+        }
+        let inside = dragOutInside && dropped
+        Self.trace("glisser vers le Mac : fin, déposé=\(dropped) dans Windows=\(inside)")
+        // Le verdict part avant le relâchement du bouton dans Windows.
+        agent?.dragFinish(seq: dragOutSeq, dropped: dropped && !inside)
+        promises.discardLater()
+        dragOutRelease(at: inside ? WinPoint(x: lastPointer.x, y: lastPointer.y) : dragOutProbe)
+    }
+
+    /// Relâche le bouton de Windows sur `p`, un instant après y avoir ramené le pointeur ; répété un
+    /// peu plus tard, un bouton resté enfoncé étant pire que superflu.
+    private func dragOutRelease(at p: WinPoint) {
+        dragOutToken += 1
+        let token = dragOutToken
+        dragOutReleasing = token
+        send(pointer.moveTo(x: p.x, y: p.y, dragged: true))
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard let self, self.dragOutReleasing == token else { return }
+            self.send(self.pointer.release(bit: 1, x: p.x, y: p.y))
+            try? await Task.sleep(for: .milliseconds(300))
+            guard self.dragOutReleasing == token else { return }
+            self.send(self.pointer.moveTo(x: p.x, y: p.y, dragged: false))
+            self.dragOutReleasing = nil
+        }
+    }
+
+    private func dragOutReleaseNow() {
+        guard dragOutReleasing != nil else { return }
+        dragOutReleasing = nil
+        send(pointer.release(bit: 1, x: lastPointer.x, y: lastPointer.y))
+    }
+
     // MARK: Sortie
 
     /// Quitte la Cohérence : ferme les fenêtres, demande à l'agent de tout restaurer (barre des
@@ -1042,6 +1226,13 @@ final class CoherenceController {
         keyObservers = [:]
         keyboard?.releaseAll()
         keyboard = nil
+        dragOutCancel()
+        if let promises = dragOutPromises {
+            dragOutPromises = nil
+            agent?.dragFinish(seq: dragOutSeq, dropped: false)
+            promises.discardLater()
+        }
+        dragOutReleasing = nil
         send(pointer.releaseAll(x: lastPointer.x, y: lastPointer.y))
         drag.reset()
         stopDragRelay()
@@ -1061,6 +1252,7 @@ final class CoherenceController {
         agent?.onWindowIcon = nil
         agent?.onAppIcon = nil
         agent?.onCoherenceResult = nil
+        agent?.onDragFiles = nil
         displayModel?.resizer.setCoherence(nil, restoreSize: savedSize)
         if let w = hiddenList.first(where: { $0.title == name }) ?? hiddenList.first {
             w.makeKeyAndOrderFront(nil)

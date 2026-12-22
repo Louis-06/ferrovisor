@@ -92,3 +92,23 @@ seconde demande arrive à l'assistant, le partage se connecte sans autre command
 
 **À améliorer.** Si le dossier du Mac choisi pour le partage n'existe plus, Windows affiche seulement « partage
 introuvable (code 67) ».
+
+## 23e : fichiers de Windows vers le Mac
+
+**Cohérence.** Le glisser de Windows vers le Mac n'existait que dans la fenêtre de l'écran. Il est ajouté à la Cohérence :
+- « Dehors » est tout ce qui n'est pas une fenêtre Windows. Les menus et l'image dessinée par Windows sous le pointeur
+  ne comptent pas, et déplacer ou redimensionner une fenêtre n'est pas un glisser de fichier.
+- La sonde part après 80 ms dehors ; le pointeur de Windows y reste au plus 350 ms, pour ne pas gêner une sélection ou
+  une barre de défilement (`DragOutState`, Rust, testé).
+- Si le pointeur revient sur une fenêtre Windows, le glisser de Windows reprend et dépose lui-même.
+
+**Boîte d'envoi.** L'app la cherchait seulement dans l'ancien `smb.conf`. Sur une VM créée depuis `fv-smbd`, ce fichier
+n'existe pas : tout envoi de Windows vers le Mac était refusé (« démarrée avant l'existence de la boîte d'envoi »).
+Elle lit maintenant la configuration de `fv-smbd`, ou `smb.conf` à défaut.
+
+**Vérifié** sur un clone, souris pilotée par la connexion d'affichage, Cohérence activée par `fvctl` : fichier reconnu en
+0,17 s, exporté sur le Mac, et déposé par Windows quand la souris revient dans Windows.
+**Non vérifié :** le geste complet sur le bureau du Mac, dans l'app.
+
+**À revoir.** Juste après le démarrage, le premier accès de Windows au partage peut prendre une vingtaine de secondes.
+`fvctl agent … drag-test` échoue dans ce cas : la cible abandonne avant le glisser simulé.

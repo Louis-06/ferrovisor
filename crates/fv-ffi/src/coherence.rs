@@ -1179,6 +1179,14 @@ impl DragOutState {
     pub fn mouse_dragged(&self, inside: bool) -> bool {
         self.inner.lock().unwrap().mouse_dragged(inside)
     }
+    /// Cohérence : comme `mouse_dragged`, après un court délai hors des fenêtres.
+    pub fn mouse_dragged_at(&self, inside: bool, now: f64) -> bool {
+        self.inner.lock().unwrap().mouse_dragged_at(inside, now)
+    }
+    /// Cohérence : le pointeur de Windows doit rester sur la sonde.
+    pub fn holds_pointer(&self, now: f64) -> bool {
+        self.inner.lock().unwrap().holds_pointer(now)
+    }
     pub fn probe_sent(&self, seq: u64) {
         self.inner.lock().unwrap().probe_sent(seq);
     }

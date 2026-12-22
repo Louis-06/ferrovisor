@@ -1162,18 +1162,20 @@ impl Inner {
         fv_backend::sharing::transfer_request(bundle).map(|_| ())
     }
 
-    /// L'export est possible si le transfert l'est et que le `smb.conf` de la VM en marche
-    /// contient la boîte d'envoi (VM démarrée avec une version antérieure : à redémarrer).
+    /// L'export est possible si le transfert l'est et que la configuration du serveur SMB de la VM
+    /// (`fv-smbd`, ou l'ancien Samba) contient la boîte d'envoi (VM démarrée avec une version
+    /// antérieure : à redémarrer).
     fn export_availability(&self) -> Result<(), String> {
         self.drop_availability()?;
         if self.virtiofs_shares().is_some() {
             return Ok(());
         }
         let bundle = self.bundle.as_ref().expect("drop_availability a vérifié");
-        let conf = std::fs::read_to_string(fv_backend::sharing::ShareLayout::new(bundle).conf())
-            .unwrap_or_default();
-        let marker = format!("[{}]", fv_backend::sharing::OUTBOX_SHARE);
-        if !conf.contains(&marker) {
+        let layout = fv_backend::sharing::ShareLayout::new(bundle);
+        let has_outbox = [layout.rust_conf(), layout.conf()].iter().any(|p| {
+            std::fs::read_to_string(p).is_ok_and(|c| c.contains(fv_backend::sharing::OUTBOX_SHARE))
+        });
+        if !has_outbox {
             return Err(
                 "la VM a été démarrée avant l'existence de la boîte d'envoi : \
                         redémarrez-la pour copier des fichiers de Windows vers le Mac"
@@ -2287,6 +2289,11 @@ mod tests {
         let e = link.export_files(ExportSource::Clipboard(1)).unwrap_err();
         assert!(e.to_string().contains("boîte d'envoi"), "{e}");
         fs::write(layout.conf(), "[FerrovisorTransfer]\n[FerrovisorOutbox]\n").unwrap();
+        link.export_availability().unwrap();
+        // VM qui n'a jamais connu Samba : seule la configuration de `fv-smbd` existe.
+        fs::remove_file(layout.conf()).unwrap();
+        link.export_availability().unwrap_err();
+        fv_backend::sharing::write_rust_conf(&bundle, None, "essai").unwrap();
         link.export_availability().unwrap();
 
         // L'agent annonce des fichiers copiés.
