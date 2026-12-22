@@ -50,8 +50,6 @@ struct SnapshotsWindow: View {
                 Label(err, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
             }
             list
-            Text(snapshotDeleteConfirmation())
-                .font(.caption).foregroundStyle(.secondary)
         }
         .padding(20)
         .frame(minWidth: 620, minHeight: 380)

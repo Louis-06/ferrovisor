@@ -850,8 +850,8 @@ impl Manager {
     ) -> Result<Snapshot, CoreError> {
         if let Err(why) = self.backend.live_snapshot_support(bundle) {
             return Err(CoreError::LiveUnsupported(format!(
-                "l'instantané avec la mémoire est impossible sur cette VM ({why}) ; \
-                 arrêtez la VM puis prenez un instantané à froid"
+                "l'instantané avec la mémoire est impossible sur cette VM : {why}. \
+                 Arrêtez la VM puis prenez un instantané à froid"
             )));
         }
         let state = self.backend.vm_run_state(bundle)?;
@@ -887,8 +887,8 @@ impl Manager {
                 let _ = remove_any(&tmp);
                 return Err(match e {
                     BackendError::LiveSnapshotBlocked(m) => CoreError::LiveUnsupported(format!(
-                        "l'instantané avec la mémoire est impossible sur cette VM ({m}) ; \
-                         arrêtez la VM puis prenez un instantané à froid"
+                        "l'instantané avec la mémoire est impossible sur cette VM : {m}. \
+                 Arrêtez la VM puis prenez un instantané à froid"
                     )),
                     other => other.into(),
                 });
@@ -1356,7 +1356,7 @@ mod tests {
         fake.fail("live_save_blocked");
         let e = m.take_snapshot("w", "x", "", &noop).unwrap_err();
         assert!(
-            matches!(e, CoreError::LiveUnsupported(ref s) if s.contains("arrêtez la VM")),
+            matches!(e, CoreError::LiveUnsupported(ref s) if s.contains("Arrêtez la VM")),
             "{e}"
         );
         assert!(!fake.is_paused(), "VM reprise");

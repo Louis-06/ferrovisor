@@ -73,6 +73,16 @@ fn fail(message: String) -> GuestMessage {
 /// morceaux sont petits, seule la mise en place part sur son propre fil). `send` envoie un
 /// message à l'hôte.
 pub fn handle(msg: &HostMessage, send: fn(GuestMessage)) {
+    // Étape 23b : l'exécutable reçu est en cours de mise en place. Un second envoi (autre programme
+    // du Mac) rouvrirait et viderait ce fichier : il est ignoré, le résultat en cours vaut pour tous.
+    if *lock(&APPLYING)
+        && matches!(
+            msg,
+            HostMessage::UpdateAgentChunk { .. } | HostMessage::UpdateAgentCommit { .. }
+        )
+    {
+        return;
+    }
     match msg {
         HostMessage::UpdateAgentChunk { offset, data_b64 } => {
             if let Err(m) = on_chunk(*offset, data_b64) {

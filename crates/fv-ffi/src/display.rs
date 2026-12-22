@@ -389,6 +389,9 @@ mod tests {
         assert!(!unsafe { fv_display_acquire(h, f2.as_mut_ptr()) });
         assert!(!unsafe { fv_display_acquire(999_999, f2.as_mut_ptr()) });
         assert!(!unsafe { fv_display_acquire(h, std::ptr::null_mut()) });
+        // Le descripteur doit être fermé avant l'attente : vu une fois, le faux serveur n'a pas été
+        // réveillé par le seul `shutdown` et le test (avec ceux qui partagent son verrou) restait bloqué.
+        drop(session);
         server.join().unwrap();
     }
 

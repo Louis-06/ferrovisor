@@ -35,18 +35,8 @@ const SOCKET_PATH_MAX: usize = 103;
 /// Raison affichée quand un instantané avec la mémoire est demandé avec l'écran 3D actif (le
 /// moteur de rendu hôte, `virglrenderer`, n'a pas d'état sérialisable ; voir docs/phase-10.md
 /// §13.2).
-const LIVE_SNAPSHOT_3D_UNSUPPORTED: &str = "les instantanés avec la mémoire ne sont pas pris en \
-    charge avec l'accélération 3D (l'état du moteur de rendu de l'hôte ne peut pas être \
-    sauvegardé) : repassez l'affichage en 2D (display.gpu = virtio), ou faites un instantané \
-    à froid (VM éteinte)";
-/// Raison affichée quand un instantané avec la mémoire est demandé sur une VM Linux lancée avec la
-/// 3D expérimentale (étape 16g : Venus par `virglrenderer`, état du moteur de rendu non
-/// sauvegardable).
-const LIVE_SNAPSHOT_LINUX_3D_UNSUPPORTED: &str =
-    "les instantanés avec la mémoire ne sont pas pris \
-    en charge quand la 3D expérimentale de Linux est active (l'état du moteur de rendu de l'hôte ne \
-    peut pas être sauvegardé) : repassez l'affichage en 2D (fvctl gpu VM virtio, VM arrêtée, ou sans \
-    FV_EXPERIMENTAL_LINUX_3D), ou faites un instantané à froid (VM éteinte)";
+const LIVE_SNAPSHOT_3D_UNSUPPORTED: &str = "l'accélération 3D est active, et l'état de la carte \
+    graphique ne peut pas être sauvegardé";
 /// Délai d'une sauvegarde ou d'un chargement d'état (écriture de toute la RAM).
 const LIVE_STATE_TIMEOUT: Duration = Duration::from_secs(300);
 const START_TIMEOUT: Duration = Duration::from_secs(10);
@@ -497,7 +487,7 @@ impl NativeBackend {
                 bundle.raw_disk_path().is_file() && env_3d
             };
             if three_d {
-                return Err(LIVE_SNAPSHOT_LINUX_3D_UNSUPPORTED.into());
+                return Err(LIVE_SNAPSHOT_3D_UNSUPPORTED.into());
             }
         }
         // Windows : comportement historique, pas d'instantané avec un CD-ROM branché (installation
@@ -1292,7 +1282,7 @@ mod tests {
         cfg.display.gpu = fv_config::GpuMode::Virgl;
         bundle.save(&cfg).unwrap();
         let why = be.live_snapshot_support(&bundle).unwrap_err();
-        assert!(why.contains("3D") && why.contains("2D"), "{why}");
+        assert!(why.contains("3D est active"), "{why}");
     }
 
     #[test]
@@ -1309,10 +1299,7 @@ mod tests {
         assert!(be.live_support(&bundle, false).is_ok());
         // VM arrêtée : l'environnement décide (prochain démarrage).
         let why = be.live_support(&bundle, true).unwrap_err();
-        assert!(
-            why.contains("FV_EXPERIMENTAL_LINUX_3D") && why.contains("à froid"),
-            "{why}"
-        );
+        assert!(why.contains("3D est active"), "{why}");
         assert!(be.live_support(&bundle, false).is_ok());
         // VM en marche : le marqueur du démarrage décide, pas l'environnement.
         fs::write(bundle.vmm_pid_file(), std::process::id().to_string()).unwrap();

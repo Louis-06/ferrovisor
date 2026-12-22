@@ -1,6 +1,7 @@
 //! Façade haut niveau : créer, lister, démarrer, arrêter, supprimer des VM.
 
 pub mod agent;
+mod agent_update_lock;
 pub mod capture;
 mod clone;
 mod convert;

@@ -61,7 +61,7 @@ pub fn restore_confirmation(running: bool, is_live: bool) -> String {
 pub const DISK_ONLY_CONFIRMATION: &str = "Seul le disque sera restauré : le système redémarrera comme après une coupure de courant (la mémoire de l'instantané ne sera pas rechargée) et peut signaler un arrêt incorrect.";
 
 /// Texte de confirmation avant de supprimer un instantané.
-pub const DELETE_CONFIRMATION: &str = "L'instantané sera supprimé. qcow2 ne rend pas toujours la place tout de suite : elle est réutilisée par le disque.";
+pub const DELETE_CONFIRMATION: &str = "L'instantané sera supprimé. La place n'est pas toujours rendue tout de suite au Mac : le disque de la VM la réutilise.";
 
 /// Avertissement du clonage quand le TPM est réinitialisé.
 pub const FRESH_TPM_WARNING: &str = "Si Windows a activé le chiffrement de l'appareil (BitLocker), un TPM neuf lui fera demander la clé de récupération au premier démarrage.";

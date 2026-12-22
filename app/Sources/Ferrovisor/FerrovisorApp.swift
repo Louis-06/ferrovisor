@@ -87,11 +87,11 @@ struct MachineCommands: Commands {
 
     var body: some Commands {
         CommandMenu("Machine") {
-            Button("Arrêter Windows") {
+            Button("Arrêter la VM") {
                 if let n = model.menuTarget(focused: vmName) { Task { await model.shutdownWindows(n) } }
             }
             .disabled(!running)
-            Button("Redémarrer Windows") {
+            Button("Redémarrer la VM") {
                 if let n = model.menuTarget(focused: vmName) { model.rebootWindows(n) }
             }
             .disabled(!running || !agentConnected)

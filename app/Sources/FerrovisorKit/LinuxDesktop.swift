@@ -119,7 +119,7 @@ public enum LinuxDesktopLogic {
                     Line(label: "Presse-papiers", text: "indisponible dans cette session", tone: .warning))
             }
             var caps: [String] = []
-            caps.append(s.resize ? "suit la fenêtre" : "taille fixe")
+            caps.append(s.resize ? "taille réglable" : "taille fixe")
             if s.scale { caps.append("échelle réglable") }
             out.append(
                 Line(label: "Écran invité", text: "\(screenText(s)) (\(caps.joined(separator: ", ")))", tone: .info))

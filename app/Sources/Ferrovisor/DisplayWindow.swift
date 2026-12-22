@@ -222,7 +222,7 @@ struct DisplayWindow: View {
                 } label: {
                     Label("Affichage", systemImage: "display")
                 }
-                .help("Affichage : la résolution de Windows suit la fenêtre, en haute résolution")
+                .help("Affichage : la résolution de la VM suit la fenêtre, en haute résolution")
             }
         }
         .focusedSceneValue(\.vmName, name)

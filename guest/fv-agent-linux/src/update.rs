@@ -58,6 +58,16 @@ fn fail(out: &SyncSender<GuestMessage>, message: String) {
 }
 
 pub fn handle(msg: &HostMessage, out: &SyncSender<GuestMessage>) {
+    // Étape 23b : l'exécutable reçu est en cours de mise en place. Un second envoi (autre programme
+    // du Mac) rouvrirait et viderait ce fichier : il est ignoré, le résultat en cours vaut pour tous.
+    if *lock(&APPLYING)
+        && matches!(
+            msg,
+            HostMessage::UpdateAgentChunk { .. } | HostMessage::UpdateAgentCommit { .. }
+        )
+    {
+        return;
+    }
     match msg {
         HostMessage::UpdateAgentChunk { offset, data_b64 } => {
             if let Err(m) = on_chunk(*offset, data_b64) {

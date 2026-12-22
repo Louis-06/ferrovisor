@@ -19,6 +19,8 @@ use fv_agent_proto::{decode, encode, GuestMessage, HostMessage, LineSplitter, Lo
 use fv_config::VmBundle;
 use tracing::{debug, info, warn};
 
+use crate::agent_update_lock::{Acquired, UpdateLock};
+
 pub use fv_agent_proto::{
     ExportSource, FileItem, HostMessage as ToGuest, LogLevel as GuestLogLevel, Rect, Size,
     WindowInfo, WindowKind,
@@ -970,6 +972,21 @@ impl Inner {
             )));
         }
         let sha = fv_backend::tools_media::sha256_bytes(&data);
+        // L'app et `fvctl` peuvent vouloir mettre à jour le même agent au même instant.
+        let mut turn = match &self.bundle {
+            None => None,
+            Some(b) => match UpdateLock::acquire(&b.run_dir(), &sha, UPDATE_REPLY_TIMEOUT) {
+                Ok(Acquired::Go(l)) => Some(l),
+                Ok(Acquired::JustDone) => {
+                    return Ok("un autre programme vient d'installer cette version".into())
+                }
+                Err(e) => {
+                    return Err(AgentError::Update(format!(
+                        "une autre mise à jour de l'agent est en cours ({e})"
+                    )))
+                }
+            },
+        };
         info!(exe = %exe.display(), size = data.len(), %sha, "envoi de la mise à jour de l'agent");
         let (tx, rx) = std::sync::mpsc::channel();
         *lock(&self.update_wait) = Some(tx);
@@ -1000,7 +1017,12 @@ impl Inner {
         })();
         *lock(&self.update_wait) = None;
         match result? {
-            (true, message) => Ok(message),
+            (true, message) => {
+                if let Some(l) = &mut turn {
+                    l.done(&sha);
+                }
+                Ok(message)
+            }
             (false, message) => Err(AgentError::Update(message)),
         }
     }

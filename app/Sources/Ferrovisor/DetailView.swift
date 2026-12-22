@@ -219,9 +219,9 @@ struct DetailView: View {
             .disabled(!idle || !isStopped || (missingFirmware && !vm.secureBoot) || (vm.displayGpu3d && !vm.isLinux && !vm.secureBoot))
             .help("VM arrêtée. Bascule sur le firmware Ferrovisor et enrôle les clés (Ferrovisor + Microsoft).")
             Text(
-                "Windows vérifie les signatures du chargeur de démarrage. Les clés sont propres à "
-                    + "Ferrovisor (PK, KEK) ; les certificats officiels de Microsoft sont enrôlés dans KEK et db. "
-                    + "Incompatible avec la 3D expérimentale (mode test de Windows)."
+                "Le firmware vérifie les signatures du chargeur de démarrage. Les clés sont propres à "
+                    + "Ferrovisor (PK, KEK) ; les certificats officiels de Microsoft sont enrôlés dans KEK et db."
+                    + (vm.isLinux ? "" : " Incompatible avec la 3D expérimentale (mode test de Windows).")
             )
             .font(.callout).foregroundStyle(.secondary).fullText()
             if missingFirmware {
