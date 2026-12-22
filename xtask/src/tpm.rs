@@ -1,22 +1,26 @@
-//! `cargo xtask tpm [--install]` : construit `swtpm` (TPM 2.0 de Windows 11) depuis les sources
-//! (étape 19g du plan « Rust maximum »).
+//! `cargo xtask tpm [--install] [--with-swtpm]` : construit le TPM 2.0 virtuel de Windows 11.
+//!
+//! Depuis l'étape 19l, le TPM est `fv-tpmd` (crate `crates/fv-tpmd`) : un démon Rust qui lie
+//! `libtpms` et OpenSSL (`libcrypto`) en statique et parle le protocole de contrôle de swtpm. Il ne
+//! dépend plus que de `libSystem` : plus de glib, json-glib ni gettext de Homebrew. `swtpm` lui-même
+//! (étape 19g) n'est construit que sur demande (`--with-swtpm`), comme point de comparaison ou
+//! retour en arrière.
 //!
 //! Sources officielles, versions figées et vérifiées :
 //!   - `libtpms` : dépôt GitHub `stefanberger/libtpms`, étiquette + **commit** vérifié ;
-//!   - `swtpm`   : dépôt GitHub `stefanberger/swtpm`, étiquette + **commit** vérifié ;
 //!   - OpenSSL   : archive officielle (GitHub `openssl/openssl`, aussi publiée sur openssl.org),
-//!     **SHA-256** vérifié avant extraction.
+//!     **SHA-256** vérifié avant extraction ;
+//!   - `swtpm` (seulement avec `--with-swtpm`) : dépôt GitHub `stefanberger/swtpm`, étiquette +
+//!     **commit** vérifié.
 //!
-//! OpenSSL et `libtpms` sont compilés en bibliothèques statiques puis liés dans `swtpm` : aucun
-//! code précompilé de `libtpms` ni d'OpenSSL n'est livré ni chargé. Seules `glib` et `json-glib`
-//! (que `swtpm` utilise partout, y compris pour lire ses profils JSON) viennent encore de Homebrew,
-//! en liaison dynamique : les compiler exigerait meson, pcre2, libffi… (voir `docs/phase-19g.md`).
+//! OpenSSL et `libtpms` sont compilés en bibliothèques statiques (`out/libtpms.a`,
+//! `openssl-root/lib/libcrypto.a`) puis liées par le `build.rs` de `fv-tpmd` : aucun code précompilé
+//! de `libtpms` ni d'OpenSSL n'est livré ni chargé.
 //!
 //! Pourquoi pas `./configure` : `automake` n'est pas installé et les dépôts n'embarquent pas de
 //! `configure`. Les listes de sources viennent donc des `Makefile.am` amont (lus par un mini-analyseur
 //! qui évalue les conditions `if`/`else`/`endif`), et les drapeaux reproduisent ceux de `configure.ac`
-//! pour `--with-openssl --without-tpm1` (TPM 2.0 seul, `swtpm socket` seul : ni CUSE, ni
-//! `swtpm_setup`, ni `swtpm_localca`, donc ni gnutls ni libtasn1).
+//! pour `--with-openssl --without-tpm1` (TPM 2.0 seul).
 
 use std::collections::HashSet;
 use std::fs;
@@ -29,6 +33,7 @@ use crate::util::*;
 const LIBTPMS_URL: &str = "https://github.com/stefanberger/libtpms.git";
 const LIBTPMS_TAG: &str = "v0.10.3";
 const LIBTPMS_REV: &str = "e09759c53e2184f5a4865f21aa03ef7036e29bbb";
+const LIBTPMS_VERSION: (u32, u32, u32) = (0, 10, 3);
 
 const SWTPM_URL: &str = "https://github.com/stefanberger/swtpm.git";
 const SWTPM_TAG: &str = "v0.10.2";
@@ -69,9 +74,11 @@ impl Dirs {
 
 pub fn run(args: &[&str]) -> Res<()> {
     let mut install = false;
+    let mut with_swtpm = false;
     for a in args {
         match *a {
             "--install" => install = true,
+            "--with-swtpm" => with_swtpm = true,
             o => return Err(format!("option inconnue : {o}")),
         }
     }
@@ -94,55 +101,78 @@ pub fn run(args: &[&str]) -> Res<()> {
         return Err("FV_TPM_WORK : pas de ~/Library/Caches".into());
     }
     fs::create_dir_all(&dirs.work).map_err(ctx("création du dossier de travail"))?;
-    check_tools()?;
+    check_tools(with_swtpm)?;
     fetch_git(&dirs, "libtpms", LIBTPMS_URL, LIBTPMS_TAG, LIBTPMS_REV)?;
-    fetch_git(&dirs, "swtpm", SWTPM_URL, SWTPM_TAG, SWTPM_REV)?;
+    if with_swtpm {
+        fetch_git(&dirs, "swtpm", SWTPM_URL, SWTPM_TAG, SWTPM_REV)?;
+    }
     fetch_openssl(&dirs)?;
     build_openssl(&dirs)?;
     let libtpms_a = build_libtpms(&dirs)?;
-    let swtpm = build_swtpm(&dirs, &libtpms_a)?;
-    verify(&swtpm)?;
-    let manifest = manifest(&swtpm)?;
-    fs::write(dirs.out().join("swtpm.manifest.txt"), &manifest).map_err(ctx("manifeste"))?;
-    println!("OK : {}", swtpm.display());
+
+    // fv-tpmd : le TPM de Ferrovisor.
+    let tpmd = build_tpmd(&dirs)?;
+    verify_tpmd(&tpmd)?;
+    let tpmd_manifest = tpmd_manifest(&tpmd)?;
+    fs::write(dirs.out().join("fv-tpmd.manifest.txt"), &tpmd_manifest).map_err(ctx("manifeste"))?;
+    println!("OK : {}", tpmd.display());
+
+    // Ancien swtpm : seulement sur demande.
+    let swtpm = if with_swtpm {
+        let swtpm = build_swtpm(&dirs, &libtpms_a)?;
+        verify(&swtpm)?;
+        let manifest = manifest(&swtpm)?;
+        fs::write(dirs.out().join("swtpm.manifest.txt"), &manifest).map_err(ctx("manifeste"))?;
+        println!("OK : {}", swtpm.display());
+        Some((swtpm, manifest))
+    } else {
+        None
+    };
+
     if install {
         let bin = dirs.prefix.join("bin");
         fs::create_dir_all(&bin).map_err(ctx(format!("création de {}", bin.display())))?;
-        let dst = bin.join("swtpm");
-        // Copie puis renommage : un swtpm en marche n'est jamais écrasé en place.
-        let tmp = bin.join(".swtpm.nouveau");
-        copy_file(&swtpm, &tmp)?;
-        sign_adhoc(&tmp, false, None)?;
-        fs::rename(&tmp, &dst).map_err(ctx("installation de swtpm"))?;
-        fs::write(bin.join("swtpm.manifest.txt"), &manifest).map_err(ctx("manifeste"))?;
-        println!("installé : {}", dst.display());
+        install_binary(&tpmd, &bin, "fv-tpmd", &tpmd_manifest)?;
+        if let Some((swtpm, manifest)) = &swtpm {
+            install_binary(swtpm, &bin, "swtpm", manifest)?;
+        }
     }
     Ok(())
 }
 
-fn check_tools() -> Res<()> {
-    for t in [
-        "git",
-        "curl",
-        "perl",
-        "make",
-        "clang",
-        "ar",
-        "ranlib",
-        "tar",
-        "pkg-config",
-    ] {
+/// Copie puis renommage : un démon en marche n'est jamais écrasé en place.
+fn install_binary(src: &Path, bin: &Path, name: &str, manifest: &str) -> Res<()> {
+    let dst = bin.join(name);
+    let tmp = bin.join(format!(".{name}.nouveau"));
+    copy_file(src, &tmp)?;
+    sign_adhoc(&tmp, false, None)?;
+    fs::rename(&tmp, &dst).map_err(ctx(format!("installation de {name}")))?;
+    fs::write(bin.join(format!("{name}.manifest.txt")), manifest).map_err(ctx("manifeste"))?;
+    println!("installé : {}", dst.display());
+    Ok(())
+}
+
+fn check_tools(with_swtpm: bool) -> Res<()> {
+    let mut tools = vec![
+        "git", "curl", "perl", "make", "clang", "ar", "ranlib", "tar", "cargo",
+    ];
+    if with_swtpm {
+        tools.push("pkg-config");
+    }
+    for t in tools {
         if !quiet_ok(command("/usr/bin/env").args(["which", t])) {
             return Err(format!(
                 "outil de construction manquant : {t} (non installé automatiquement)"
             ));
         }
     }
-    for m in PKG_MODULES {
-        if !quiet_ok(command("pkg-config").args(["--exists", m])) {
-            return Err(format!(
-                "bibliothèque manquante pour pkg-config : {m} (swtpm l'utilise ; Homebrew)"
-            ));
+    if with_swtpm {
+        for m in PKG_MODULES {
+            if !quiet_ok(command("pkg-config").args(["--exists", m])) {
+                return Err(format!(
+                    "bibliothèque manquante pour pkg-config : {m} (swtpm l'utilise ; Homebrew)"
+                ));
+            }
         }
     }
     Ok(())
@@ -570,6 +600,94 @@ fn build_swtpm(d: &Dirs, libtpms_a: &Path) -> Res<PathBuf> {
 
 // ---------------------------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------------------------
+// fv-tpmd.
+
+/// Compile `fv-tpmd` (release) en le liant aux archives construites ci-dessus. `FV_TPM_REQUIRE=1` :
+/// sans elles, la compilation échoue au lieu de produire un démon vide.
+fn build_tpmd(d: &Dirs) -> Res<PathBuf> {
+    println!("==> fv-tpmd (Rust, libtpms et OpenSSL statiques)");
+    crate::util::run(
+        cargo()
+            .args(["build", "--release", "-p", "fv-tpmd"])
+            .env("FV_TPM_WORK", &d.work)
+            .env("FV_TPM_REQUIRE", "1"),
+    )?;
+    let exe = root().join("target/release/fv-tpmd");
+    if !is_executable(&exe) {
+        return Err(format!(
+            "{} introuvable après la compilation",
+            exe.display()
+        ));
+    }
+    Ok(exe)
+}
+
+/// Le démon ne doit dépendre que des bibliothèques du système (`libSystem`, `libiconv` de la
+/// bibliothèque standard de Rust) : ni Homebrew, ni `libtpms`/OpenSSL dynamiques.
+pub fn check_tpmd_libs(libs: &[String]) -> Res<()> {
+    if !libs.iter().any(|l| l.ends_with("/libSystem.B.dylib")) {
+        return Err("libSystem absente de la liste des bibliothèques chargées".into());
+    }
+    for l in libs {
+        let lower = l.to_lowercase();
+        if lower.contains("libtpms") || lower.contains("libcrypto") || lower.contains("libssl") {
+            return Err(format!(
+                "lien dynamique inattendu : {l} (libtpms et OpenSSL doivent être statiques)"
+            ));
+        }
+        if !(l.starts_with("/usr/lib/") || l.starts_with("/System/")) {
+            return Err(format!(
+                "bibliothèque hors système : {l} (fv-tpmd ne doit rien tirer de Homebrew)"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn verify_tpmd(bin: &Path) -> Res<()> {
+    println!("==> Vérification de fv-tpmd");
+    let libs = linked_libs(bin)?;
+    for l in &libs {
+        println!("    charge : {l}");
+    }
+    check_tpmd_libs(&libs)?;
+    let v = capture(command(bin).arg("--version"))?;
+    let want = format!(
+        "libtpms {}.{}.{}",
+        LIBTPMS_VERSION.0, LIBTPMS_VERSION.1, LIBTPMS_VERSION.2
+    );
+    if !v.contains(&want) {
+        return Err(format!(
+            "version inattendue : {} (attendu : {want})",
+            v.trim()
+        ));
+    }
+    println!("    {}", v.trim());
+    let caps = capture(command(bin).args(["socket", "--tpm2", "--print-capabilities"]))?;
+    if !caps.contains("tpm-2.0") {
+        return Err(format!("capacités inattendues : {}", caps.trim()));
+    }
+    codesign(&["--verify".as_ref(), "--strict".as_ref(), bin.as_os_str()])?;
+    Ok(())
+}
+
+fn tpmd_manifest(bin: &Path) -> Res<String> {
+    let mut t = String::new();
+    t.push_str("fv-tpmd construit par `cargo xtask tpm` (étape 19l)\n");
+    t.push_str(&format!("libtpms {LIBTPMS_TAG}  commit {LIBTPMS_REV}\n"));
+    t.push_str(&format!(
+        "OpenSSL {OPENSSL_VERSION}  sha256 {OPENSSL_SHA256}\n"
+    ));
+    t.push_str(&format!("taille du binaire : {} octets\n", file_size(bin)?));
+    t.push_str("liaison statique : libtpms, libcrypto (OpenSSL)\n");
+    t.push_str("liaison dynamique : bibliothèques du système seulement (aucune de Homebrew)\n");
+    for l in linked_libs(bin)? {
+        t.push_str(&format!("  charge {l}\n"));
+    }
+    Ok(t)
+}
+
 /// Bibliothèques chargées (`otool -L`), sans la première ligne (le nom du binaire).
 fn linked_libs(bin: &Path) -> Res<Vec<String>> {
     let out = capture(command("/usr/bin/otool").arg("-L").arg(bin))?;
@@ -667,7 +785,36 @@ mod tests {
     }
 
     #[test]
+    fn fv_tpmd_ne_depend_que_du_systeme() {
+        let ok = |l: &[&str]| check_tpmd_libs(&l.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert!(ok(&["/usr/lib/libiconv.2.dylib", "/usr/lib/libSystem.B.dylib"]).is_ok());
+        assert!(ok(&[
+            "/usr/lib/libSystem.B.dylib",
+            "/System/Library/Frameworks/Security.framework/Security"
+        ])
+        .is_ok());
+        // Homebrew, bibliothèques dynamiques de libtpms/OpenSSL, absence de libSystem : refus.
+        assert!(ok(&[
+            "/usr/lib/libSystem.B.dylib",
+            "/opt/homebrew/opt/glib/lib/libglib-2.0.0.dylib"
+        ])
+        .is_err());
+        assert!(ok(&["/usr/lib/libSystem.B.dylib", "/usr/lib/libcrypto.3.dylib"]).is_err());
+        assert!(ok(&[
+            "/usr/lib/libSystem.B.dylib",
+            "/usr/local/lib/libtpms.0.dylib"
+        ])
+        .is_err());
+        assert!(ok(&["/usr/lib/libiconv.2.dylib"]).is_err());
+        assert!(ok(&[]).is_err());
+    }
+
+    #[test]
     fn empreintes_et_versions_epinglees() {
+        assert!(LIBTPMS_TAG.ends_with(&format!(
+            "{}.{}.{}",
+            LIBTPMS_VERSION.0, LIBTPMS_VERSION.1, LIBTPMS_VERSION.2
+        )));
         // Un commit git complet (40 hexadécimaux), une empreinte SHA-256 complète (64).
         for r in [LIBTPMS_REV, SWTPM_REV] {
             assert!(r.len() == 40 && r.chars().all(|c| c.is_ascii_hexdigit()));

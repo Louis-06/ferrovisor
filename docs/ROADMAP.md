@@ -89,6 +89,9 @@ Conception : `docs/conception-linux.md`. Distributions : Ubuntu, Fedora, Debian 
   (`fvctl convert-backend`, sans QEMU). Voir `docs/plan-retrait-qemu.md` (« 17j fait »).
 - **Dossiers partagés de Windows sans Samba : fait (étape 19k, 2026-12-22).** Serveur SMB 3 en Rust `fv-smbd`
   (défaut `windows_backend = rust`, Samba en repli explicite). Voir `docs/phase-19k.md`.
+- **TPM sans glib : fait (étape 19l, 2026-12-22).** `fv-tpmd` (crate `crates/fv-tpmd`) remplace `swtpm` : démon Rust qui lie `libtpms`
+  et OpenSSL en statique et ne dépend que de `libSystem`. Même ligne de commande, même protocole, même état (relu dans les deux
+  sens avec l'ancien `swtpm`) ; l'app l'embarque (`Contents/MacOS`), l'ancien `swtpm` reste un repli (`FV_SWTPM`). Voir `docs/phase-19l.md`.
 - **Logique de l'app descendue en Rust, lots 1, 2 et 3 : faits (étape 19h, 2026-12-22).** Lot 1 : création Linux, tunnels, réseau,
   catalogue d'images, instantanés, résumé du moteur et bandeau d'outils manquants (`fvctl doctor` propose la même commande
   d'installation). Lot 2 : la topologie du réseau (graphe, disposition, règles d'action) est dans `fv-core` (`logic::topology*`),

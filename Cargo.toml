@@ -9,6 +9,7 @@ members = [
     "crates/fv-core",
     "crates/fv-fspass",
     "crates/fv-smbd",
+    "crates/fv-tpmd",
     "crates/fv-helper-common",
     "crates/fv-image",
     "crates/fv-macos",

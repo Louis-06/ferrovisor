@@ -19,7 +19,8 @@ centré sur Windows 11 ARM en invité, avec l'objectif d'une expérience intégr
 | Crate / dossier          | Langage | Rôle |
 |--------------------------|---------|------|
 | `crates/fv-config`       | Rust    | Modèle de configuration d'une VM, bundle `.fvm` sur disque |
-| `crates/fv-backend`      | Rust    | Trait `Backend`, moteur natif (pilote `fv-vmm`, swtpm, protocole de contrôle QMP, relais d'agent, Samba) |
+| `crates/fv-tpmd`         | Rust    | TPM 2.0 virtuel (libtpms + OpenSSL statiques), protocole de swtpm ; remplace swtpm |
+| `crates/fv-backend`      | Rust    | Trait `Backend`, moteur natif (pilote `fv-vmm`, TPM `fv-tpmd`, protocole de contrôle QMP, relais d'agent, Samba) |
 | `crates/fv-display`      | Rust    | Client RFB (VNC), framebuffer partagé, table de touches macOS → XT |
 | `crates/fv-core`         | Rust    | Façade haut niveau : créer/lister/démarrer/arrêter des VM, lien `AgentLink` vers l'agent invité |
 | `crates/fv-agent-relay`  | Rust    | Relais hôte du canal de l'agent (un processus par VM, multi-clients) ; logique dans `fv-backend::relay` |
@@ -39,12 +40,12 @@ config.json     configuration (fv-config)
 disk.raw        disque système (fichier brut creux) ; une ancienne VM « à migrer » a encore
                 disk.qcow2, lu seulement par `fvctl convert-backend` (fv-image, sans QEMU)
 efi-vars.fd     variables UEFI (copie du gabarit EDK2, 64 Mio)
-tpm/            état du TPM 2.0 émulé (swtpm)
+tpm/            état du TPM 2.0 émulé (format swtpm, lu par fv-tpmd)
 snapshots/      instantanés : <id>/{meta.json, efi-vars.fd, tpm/, config.json} ; le disque est cloné
                 (APFS) à côté, `current` = état courant
 run/            sockets et PID à l'exécution (qmp.sock, tpm.sock, vnc.sock, agent.sock,
                 agent-engine.sock, *.pid dont engine.pid et agent-relay.pid)
-logs/           journaux fv-vmm (vmm.log) / swtpm / relais d'agent
+logs/           journaux fv-vmm (vmm.log) / TPM (fv-tpmd) / relais d'agent
 conversion-backup/  sauvegarde d'une conversion de moteur (pour `--revert`)
 ```
 

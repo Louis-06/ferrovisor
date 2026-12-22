@@ -50,17 +50,18 @@ L'agent Windows demande aussi [llvm-mingw](https://github.com/mstorsjo/llvm-ming
 ```sh
 scripts/build-firmware.sh         # firmware UEFI, compilé depuis les sources d'EDK2 (long)
 cargo xtask vmm --install         # moteur natif, copié dans ~/.ferrovisor/bin
-cargo xtask tpm --install         # swtpm (TPM 2.0) : libtpms et OpenSSL compilés depuis les sources (long)
+cargo xtask tpm --install         # fv-tpmd (TPM 2.0) : libtpms et OpenSSL compilés depuis les sources (long)
 cargo xtask app                   # agents et application : build/Ferrovisor.app
 open build/Ferrovisor.app
 ```
 
-La construction est en Rust (`xtask/`, alias `cargo xtask`) : `app`, `vmm [--install]`, `tpm [--install]`, `guest-win`, `guest-linux`,
+La construction est en Rust (`xtask/`, alias `cargo xtask`) : `app`, `vmm [--install]`, `tpm [--install] [--with-swtpm]`, `guest-win`, `guest-linux`,
 `net-helper`, `verify [APP]` (contrôles ELF, PE et Mach-O) et `manifest DOSSIER`. Les anciens `scripts/build-*.sh`
-restent et appellent simplement `cargo xtask …`. Détails : `docs/phase-19d.md`. `swtpm` n'est plus pris dans Homebrew :
-`cargo xtask tpm --install` compile `libtpms` et OpenSSL (sources épinglées et vérifiées) dans `~/.ferrovisor/build-tpm`, puis
-installe `~/.ferrovisor/bin/swtpm` ; seules `glib` et `json-glib` restent liées dynamiquement à Homebrew
-(`docs/phase-19g.md`).
+restent et appellent simplement `cargo xtask …`. Détails : `docs/phase-19d.md`. Le TPM n'est plus pris dans Homebrew :
+`cargo xtask tpm --install` compile `libtpms` et OpenSSL (sources épinglées et vérifiées) dans `~/.ferrovisor/build-tpm`, les lie
+en statique dans `fv-tpmd` (démon Rust, qui ne dépend que des bibliothèques du système) et l'installe dans
+`~/.ferrovisor/bin/fv-tpmd` ; l'ancien `swtpm` (qui reste lié à `glib`) n'est construit que sur demande (`--with-swtpm`)
+(`docs/phase-19g.md`, `docs/phase-19l.md`).
 
 Cette procédure n'a pas encore été vérifiée sur un Mac vierge : signalez ce qui manque.
 

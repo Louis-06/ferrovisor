@@ -44,6 +44,24 @@ pub fn run(args: &[&str]) -> Res<()> {
             .map(|()| "conforme".into()),
         &mut failures,
     );
+    step(
+        "fv-tpmd (libtpms et OpenSSL statiques, bibliothèques système seulement)",
+        read(&r.join("target/release/fv-tpmd")).and_then(|_| {
+            let out = capture(
+                command("/usr/bin/otool")
+                    .arg("-L")
+                    .arg(r.join("target/release/fv-tpmd")),
+            )?;
+            let libs: Vec<String> = out
+                .lines()
+                .skip(1)
+                .filter_map(|l| l.split_whitespace().next().map(String::from))
+                .collect();
+            crate::tpm::check_tpmd_libs(&libs)
+                .map(|()| format!("{} bibliothèque(s) système", libs.len()))
+        }),
+        &mut failures,
+    );
     let vmm = r.join("target/signed/fv-vmm");
     step(
         "fv-vmm (entitlement hyperviseur)",

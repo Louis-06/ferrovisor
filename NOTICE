@@ -8,8 +8,13 @@ tiers, qui suivent la licence du logiciel qu'ils modifient :
 - guest/fv-3d-tools/src/hostpage.rs : extraits du pilote viogpu3d (virtio-win), BSD-3-Clause
 
 Aucun binaire tiers n'est inclus dans ce dépôt. Les scripts et le programme téléchargent ou utilisent, à la
-demande, des logiciels qui gardent leur propre licence (EDK2, swtpm, Samba, virtio-win, virglrenderer,
+demande, des logiciels qui gardent leur propre licence (EDK2, libtpms, OpenSSL, swtpm, Samba, virtio-win, virglrenderer,
 ANGLE, MoltenVK, images des distributions Linux). Les dépendances Rust sont listées dans Cargo.lock.
+
+Le TPM virtuel `fv-tpmd` (étape 19l) lie statiquement, à la compilation (`cargo xtask tpm`), deux logiciels dont les
+sources sont téléchargées et vérifiées (aucun code n'est copié dans ce dépôt) : libtpms (BSD-3-Clause, IBM et autres)
+et OpenSSL 3 (Apache-2.0). Il reprend de swtpm (BSD-3-Clause) seulement le protocole de contrôle (numéros de commandes de
+`tpm_ioctl.h`) et le format des fichiers d'état, par souci d'interopérabilité ; le code est écrit pour Ferrovisor.
 
 QEMU n'est plus utilisé ni distribué (étape 17j) : le correctif GPL-2.0-or-later qui le concernait a été supprimé.
 Ferrovisor reprend seulement des interfaces de QEMU décrites publiquement et nécessaires à l'interopérabilité

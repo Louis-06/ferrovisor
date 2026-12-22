@@ -1,0 +1,23 @@
+[package]
+name = "fv-tpmd"
+description = "TPM 2.0 virtuel de Ferrovisor : démon Rust qui lie libtpms (statique) et parle le protocole de contrôle de swtpm (étape 19l)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+build = "build.rs"
+
+[lib]
+name = "fv_tpmd"
+path = "src/lib.rs"
+
+[[bin]]
+name = "fv-tpmd"
+path = "src/main.rs"
+
+[dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+sha2.workspace = true

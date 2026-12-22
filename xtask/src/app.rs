@@ -18,6 +18,11 @@ pub fn run(args: &[&str]) -> Res<()> {
     println!("==> Agent invité Linux (aarch64-unknown-linux-musl)");
     guest::linux()?;
 
+    // TPM de Ferrovisor (étape 19l) : libtpms et OpenSSL statiques, puis `target/release/fv-tpmd`
+    // (échoue plutôt que d'embarquer un démon sans TPM).
+    println!("==> TPM (fv-tpmd)");
+    crate::tpm::run(&[])?;
+
     println!("==> Compilation du cœur Rust");
     crate::util::run(cargo().args([
         "build",
@@ -129,6 +134,8 @@ pub fn run(args: &[&str]) -> Res<()> {
     // Serveur SMB de Ferrovisor (étape 19k) : lancé par le relais `guestfwd` du moteur, trouvé à
     // côté de l'exécutable (`FV_SMBD` pour un autre emplacement).
     copy_file(&rel.join("fv-smbd"), &app.join("Contents/MacOS/fv-smbd"))?;
+    // TPM 2.0 de Windows 11 (étape 19l) : trouvé à côté de l'exécutable (`FV_TPMD` pour un autre).
+    copy_file(&rel.join("fv-tpmd"), &app.join("Contents/MacOS/fv-tpmd"))?;
     // Relais du Dock de la Cohérence (phase 6b) : exécutable commun copié dans chaque bundle relais
     // généré à l'exécution (~/Library/Application Support/Ferrovisor/AppProxies).
     copy_file(
@@ -178,6 +185,7 @@ pub fn run(args: &[&str]) -> Res<()> {
     sign_adhoc(&app.join("Contents/MacOS/fv-agent-relay"), true, None)?;
     sign_adhoc(&app.join("Contents/MacOS/fv-netd"), true, None)?;
     sign_adhoc(&app.join("Contents/MacOS/fv-smbd"), true, None)?;
+    sign_adhoc(&app.join("Contents/MacOS/fv-tpmd"), true, None)?;
     sign_adhoc(&app.join("Contents/Helpers/FerrovisorAppProxy"), true, None)?;
     sign_adhoc(&app, true, Some(&r.join("app/Ferrovisor.entitlements")))?;
 
@@ -192,6 +200,9 @@ pub fn run(args: &[&str]) -> Res<()> {
     }
     if !is_executable(&app.join("Contents/MacOS/fv-smbd")) {
         return Err("fv-smbd absent de l'application".into());
+    }
+    if !is_executable(&app.join("Contents/MacOS/fv-tpmd")) {
+        return Err("fv-tpmd absent de l'application".into());
     }
     if !is_executable(&app.join("Contents/Helpers/FerrovisorAppProxy")) {
         return Err("relais du Dock absent de l'application".into());

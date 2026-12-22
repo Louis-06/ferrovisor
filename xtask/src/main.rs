@@ -22,8 +22,10 @@ const USAGE: &str = "usage : cargo xtask <commande>
   app [--compare-manifest]  construit l'app (FV_APP_OUT : autre dossier de sortie, FV_APP_3D : pile 3D)
   vmm [--install]           construit et signe fv-vmm (CARGO_PROFILE=debug|release) ; --install le copie
                             dans ~/.ferrovisor/bin
-  tpm [--install]           construit swtpm (libtpms + OpenSSL statiques, sources épinglées) dans
-                            ~/.ferrovisor/build-tpm ; --install le copie dans ~/.ferrovisor/bin
+  tpm [--install] [--with-swtpm]
+                            construit fv-tpmd (TPM en Rust ; libtpms + OpenSSL statiques, sources
+                            épinglées) dans ~/.ferrovisor/build-tpm ; --install le copie dans
+                            ~/.ferrovisor/bin ; --with-swtpm construit aussi l'ancien swtpm
   guest-win                 agent invité Windows ARM64 (FV_LLVM_MINGW : racine de llvm-mingw)
   guest-linux               agent invité Linux (statique AArch64/musl)
   net-helper                assistant réseau privilégié et son installateur (signature ad hoc)

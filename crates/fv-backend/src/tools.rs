@@ -1,25 +1,31 @@
 //! Résolution des outils externes de la machine hôte.
 //!
-//! Outils utilisés par le moteur natif : `swtpm` (TPM de Windows 11), firmware Ferrovisor, pile 3D
-//! (préfixe, voir [`crate::host3d`]), `fv-smbd` ou Samba (`sharing.rs`).
+//! Outils utilisés par le moteur natif : le TPM de Windows 11 (`fv-tpmd`, ou l'ancien `swtpm` en
+//! repli), firmware Ferrovisor, pile 3D (préfixe, voir [`crate::host3d`]), `fv-smbd` ou Samba
+//! (`sharing.rs`).
 //!
-//! Ordre pour `swtpm` (étape 19g) : `FV_SWTPM`, puis `~/.ferrovisor/bin/swtpm` (construit par
-//! `cargo xtask tpm --install`), puis les `Resources` de l'app (à côté de l'exécutable), puis
-//! `$PATH`. Plus aucun repli silencieux vers `/opt/homebrew` : un `swtpm` de Homebrew trouvé dans
-//! le `$PATH` fonctionne encore, mais `fvctl doctor` le signale.
+//! Ordre pour le TPM (étape 19l) : `FV_SWTPM` (force l'ancien `swtpm`), `FV_TPMD`, puis `fv-tpmd`
+//! à côté de l'exécutable (app : `Contents/MacOS`) et un cran au-dessus (binaires de test), puis
+//! `~/.ferrovisor/bin/fv-tpmd` ; **ensuite seulement** l'ancien `swtpm` : `~/.ferrovisor/bin/swtpm`
+//! (étape 19g), `Resources` de l'app, `$PATH`. Plus aucun repli silencieux vers `/opt/homebrew` :
+//! un `swtpm` de Homebrew trouvé dans le `$PATH` fonctionne encore, mais `fvctl doctor` le signale.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-/// Commande qui construit et installe le `swtpm` de Ferrovisor.
-pub const HINT_BUILD_SWTPM: &str = "cargo xtask tpm --install";
+/// Commande qui construit et installe le TPM de Ferrovisor (`fv-tpmd`).
+pub const HINT_BUILD_TPM: &str = "cargo xtask tpm --install";
+
+/// Nom du démon TPM de Ferrovisor.
+pub const TPMD_NAME: &str = "fv-tpmd";
 
 /// Résultat brut de la découverte (chaque outil peut être absent).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Tools {
-    pub swtpm: Option<PathBuf>,
+    /// Programme du TPM : `fv-tpmd`, ou à défaut l'ancien `swtpm` (même ligne de commande).
+    pub tpm: Option<PathBuf>,
 }
 
 impl Tools {
@@ -30,17 +36,48 @@ impl Tools {
 
     /// Variante testable : `env` fournit les variables d'environnement.
     pub fn discover_with(env: &dyn Fn(&str) -> Option<OsString>) -> Self {
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().map(Path::to_path_buf));
+        Self::discover_in(env, exe_dir.as_deref())
+    }
+
+    /// Comme [`Tools::discover_with`], avec le dossier de l'exécutable courant donné.
+    pub fn discover_in(env: &dyn Fn(&str) -> Option<OsString>, exe_dir: Option<&Path>) -> Self {
         let path_dirs: Vec<PathBuf> = env("PATH")
             .map(|p| std::env::split_paths(&p).collect())
             .unwrap_or_default();
         let non_empty = |k: &str| env(k).filter(|v| !v.is_empty()).map(PathBuf::from);
         Self {
-            swtpm: non_empty("FV_SWTPM").or_else(|| swtpm_candidates(env, &path_dirs)),
+            tpm: non_empty("FV_SWTPM")
+                .or_else(|| non_empty("FV_TPMD"))
+                .or_else(|| tpmd_candidates(env, exe_dir))
+                .or_else(|| swtpm_candidates(env, &path_dirs)),
         }
     }
 }
 
-/// `~/.ferrovisor/bin/swtpm`, `<Resources>/swtpm` (app : `Contents/MacOS/../Resources`), puis `$PATH`.
+/// `fv-tpmd` : à côté de l'exécutable (app, fvctl), un cran au-dessus (binaires de test), puis
+/// `~/.ferrovisor/bin/fv-tpmd`.
+fn tpmd_candidates(
+    env: &dyn Fn(&str) -> Option<OsString>,
+    exe_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    let mut cands: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = exe_dir {
+        cands.push(dir.join(TPMD_NAME));
+        if let Some(up) = dir.parent() {
+            cands.push(up.join(TPMD_NAME));
+        }
+    }
+    if let Some(home) = env("HOME").filter(|h| !h.is_empty()) {
+        cands.push(PathBuf::from(home).join(".ferrovisor/bin").join(TPMD_NAME));
+    }
+    cands.into_iter().find(|p| is_executable(p))
+}
+
+/// Ancien `swtpm` (repli) : `~/.ferrovisor/bin/swtpm`, `<Resources>/swtpm` (app :
+/// `Contents/MacOS/../Resources`), puis `$PATH`.
 fn swtpm_candidates(
     env: &dyn Fn(&str) -> Option<OsString>,
     path_dirs: &[PathBuf],
@@ -60,11 +97,16 @@ fn swtpm_candidates(
     cands.into_iter().find(|p| is_executable(p))
 }
 
-/// `Contents/Resources` de l'app qui contient l'exécutable courant (`None` hors d'une app).
+/// `Contenu/Resources` de l'app qui contient l'exécutable courant (`None` hors d'une app).
 fn app_resources_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let res = exe.parent()?.parent()?.join("Resources");
     res.is_dir().then_some(res)
+}
+
+/// Ce programme TPM est-il `fv-tpmd` (et non l'ancien `swtpm`) ?
+pub fn is_tpmd(p: &Path) -> bool {
+    p.file_name().is_some_and(|n| n == TPMD_NAME)
 }
 
 /// Ce `swtpm` vient-il de Homebrew (bouteille précompilée par un tiers) ?
@@ -106,7 +148,7 @@ pub struct DoctorContext {
 pub struct HostProbe {
     pub vmm: Option<PathBuf>,
     pub firmware: Option<PathBuf>,
-    pub swtpm: Option<PathBuf>,
+    pub tpm: Option<PathBuf>,
     /// Serveur SMB de Ferrovisor (étape 19k) : exigé.
     pub smbd: Option<PathBuf>,
     /// Samba (repli facultatif, `windows_backend = samba`).
@@ -120,7 +162,7 @@ impl HostProbe {
         Self {
             vmm: crate::native::vmm_binary(),
             firmware: crate::native::native_firmware_dir_for(true),
-            swtpm: Tools::discover().swtpm,
+            tpm: Tools::discover().tpm,
             smbd: crate::sharing::smbd_rust_binary(),
             samba: crate::sharing::SambaTools::locate().map(|t| t.smbd),
             prefix_3d: crate::host3d::prefix_3d(),
@@ -133,7 +175,7 @@ pub fn doctor() -> Vec<DoctorCheck> {
     doctor_with(&DoctorContext::default())
 }
 
-/// Diagnostic de l'environnement : `fv-vmm`, firmware Ferrovisor, `swtpm`, `fv-smbd`, et la
+/// Diagnostic de l'environnement : `fv-vmm`, firmware Ferrovisor, `fv-tpmd`, `fv-smbd`, et la
 /// pile 3D si une VM l'utilise. Aucun outil du moteur historique n'est listé ; s'il reste des VM
 /// « à migrer », une ligne d'information le dit.
 pub fn doctor_with(ctx: &DoctorContext) -> Vec<DoctorCheck> {
@@ -159,9 +201,9 @@ fn doctor_for(h: &HostProbe, ctx: &DoctorContext) -> Vec<DoctorCheck> {
             "non construit : scripts/build-firmware.sh (installé dans ~/.ferrovisor/firmware)",
         ),
         check(
-            "swtpm",
-            &h.swtpm,
-            &format!("construire swtpm : {HINT_BUILD_SWTPM} (ou définir FV_SWTPM)"),
+            "fv-tpmd",
+            &h.tpm,
+            &format!("construire le TPM : {HINT_BUILD_TPM} (ou définir FV_TPMD)"),
         ),
         check(
             "fv-smbd",
@@ -179,12 +221,17 @@ fn doctor_for(h: &HostProbe, ctx: &DoctorContext) -> Vec<DoctorCheck> {
             hint: None,
         });
     }
-    // Un `swtpm` de Homebrew fonctionne, mais c'est un binaire précompilé par un tiers : avertir.
-    if let Some(c) = v.iter_mut().find(|c| c.name == "swtpm") {
-        if c.path.as_deref().is_some_and(is_homebrew_swtpm) {
-            c.hint = Some(format!(
-                "swtpm de Homebrew : lancer {HINT_BUILD_SWTPM} (binaire précompilé par un tiers)"
-            ));
+    // L'ancien `swtpm` fonctionne encore (même protocole, même état), mais dépend de glib : le
+    // dire. Celui de Homebrew est en plus un binaire précompilé par un tiers.
+    if let Some(c) = v.iter_mut().find(|c| c.name == "fv-tpmd") {
+        if let Some(p) = c.path.as_deref().filter(|p| !is_tpmd(p)) {
+            c.hint = Some(if is_homebrew_swtpm(p) {
+                format!(
+                    "swtpm de Homebrew : lancer {HINT_BUILD_TPM} (binaire précompilé par un tiers)"
+                )
+            } else {
+                format!("ancien swtpm (dépend de glib) : lancer {HINT_BUILD_TPM} pour installer fv-tpmd")
+            });
         }
     }
     if ctx.uses_3d {
@@ -219,7 +266,7 @@ fn brew_package(name: &str) -> Option<&'static str> {
 fn build_command(name: &str) -> Option<&'static str> {
     match name {
         "fv-vmm" => Some("scripts/build-vmm.sh"),
-        "swtpm" => Some(HINT_BUILD_SWTPM),
+        "fv-tpmd" => Some(HINT_BUILD_TPM),
         "firmware Ferrovisor" => Some("scripts/build-firmware.sh"),
         "pile 3D" => Some("scripts/build-3d-stack.sh"),
         _ => None,
@@ -259,105 +306,133 @@ mod tests {
         fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
+    fn env_of<'a>(vars: &'a [(&'a str, OsString)]) -> impl Fn(&str) -> Option<OsString> + 'a {
+        move |k| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone())
+    }
+
     #[test]
     fn surcharge_par_variable() {
         let d = tempfile::tempdir().unwrap();
         let swtpm = d.path().join("bin/swtpm");
+        let tpmd = d.path().join("bin/fv-tpmd");
         touch_exec(&swtpm);
-        let sw: OsString = swtpm.clone().into();
-        let env = |k: &str| match k {
-            "FV_SWTPM" => Some(sw.clone()),
-            "PATH" => Some("".into()),
-            _ => None,
-        };
-        assert_eq!(Tools::discover_with(&env).swtpm, Some(swtpm));
+        touch_exec(&tpmd);
+        // FV_SWTPM force l'ancien binaire, même si fv-tpmd existe.
+        let vars = [
+            ("FV_SWTPM", swtpm.clone().into()),
+            ("FV_TPMD", tpmd.clone().into()),
+            ("PATH", "".into()),
+        ];
+        assert_eq!(
+            Tools::discover_in(&env_of(&vars), None).tpm,
+            Some(swtpm.clone())
+        );
+        // FV_TPMD seul.
+        let vars = [("FV_TPMD", tpmd.clone().into()), ("PATH", "".into())];
+        assert_eq!(Tools::discover_in(&env_of(&vars), None).tpm, Some(tpmd));
     }
 
     #[test]
-    fn recherche_dans_path() {
+    fn recherche_de_l_ancien_swtpm_dans_path() {
         let d = tempfile::tempdir().unwrap();
         touch_exec(&d.path().join("swtpm"));
-        let path: OsString = d.path().into();
-        let env = |k: &str| (k == "PATH").then(|| path.clone());
-        let t = Tools::discover_with(&env);
-        assert_eq!(t.swtpm, Some(d.path().join("swtpm")));
+        let vars = [("PATH", d.path().into())];
+        let t = Tools::discover_in(&env_of(&vars), None);
+        assert_eq!(t.tpm, Some(d.path().join("swtpm")));
     }
 
     #[test]
-    fn ordre_variable_puis_ferrovisor_puis_resources_puis_path() {
+    fn ordre_variable_tpmd_puis_swtpm() {
         let d = tempfile::tempdir().unwrap();
         let home = d.path().join("home");
+        let exe_dir = d.path().join("app/Contents/MacOS");
         let res = d.path().join("res");
         let pathdir = d.path().join("pathdir");
-        let (h, r, p) = (
-            home.join(".ferrovisor/bin/swtpm"),
-            res.join("swtpm"),
+        let vars = [
+            ("HOME", home.clone().into()),
+            ("FV_RESOURCES_DIR", res.clone().into()),
+            ("PATH", pathdir.clone().into()),
+        ];
+        let env = env_of(&vars);
+        let find = || Tools::discover_in(&env, Some(&exe_dir)).tpm;
+        // Ancien swtpm seul : PATH, puis Resources, puis ~/.ferrovisor/bin/swtpm.
+        let (p, r, h) = (
             pathdir.join("swtpm"),
+            res.join("swtpm"),
+            home.join(".ferrovisor/bin/swtpm"),
         );
-        let env_var = d.path().join("env/swtpm");
-        let home_os: OsString = home.clone().into();
-        let res_os: OsString = res.clone().into();
-        let path_os: OsString = pathdir.clone().into();
-        let env_os: OsString = env_var.clone().into();
-        let with_env = std::cell::Cell::new(false);
-        let env = |k: &str| match k {
-            "HOME" => Some(home_os.clone()),
-            "FV_RESOURCES_DIR" => Some(res_os.clone()),
-            "PATH" => Some(path_os.clone()),
-            "FV_SWTPM" if with_env.get() => Some(env_os.clone()),
-            _ => None,
-        };
         touch_exec(&p);
-        assert_eq!(Tools::discover_with(&env).swtpm, Some(p.clone()));
+        assert_eq!(find(), Some(p.clone()));
         touch_exec(&r);
-        assert_eq!(Tools::discover_with(&env).swtpm, Some(r.clone()));
+        assert_eq!(find(), Some(r.clone()));
         touch_exec(&h);
-        assert_eq!(Tools::discover_with(&env).swtpm, Some(h.clone()));
-        with_env.set(true);
-        assert_eq!(Tools::discover_with(&env).swtpm, Some(env_var));
+        assert_eq!(find(), Some(h.clone()));
+        // fv-tpmd passe devant tous les swtpm : ~/.ferrovisor/bin, puis l'app.
+        let home_tpmd = home.join(".ferrovisor/bin/fv-tpmd");
+        touch_exec(&home_tpmd);
+        assert_eq!(find(), Some(home_tpmd.clone()));
+        let app_tpmd = exe_dir.join("fv-tpmd");
+        touch_exec(&app_tpmd);
+        assert_eq!(find(), Some(app_tpmd.clone()));
+        assert!(is_tpmd(&app_tpmd) && !is_tpmd(&h));
+        // Binaires de test : un cran au-dessus du dossier de l'exécutable.
+        let up = d.path().join("app/Contents/fv-tpmd");
+        fs::remove_file(&app_tpmd).unwrap();
+        touch_exec(&up);
+        assert_eq!(find(), Some(up));
     }
 
     #[test]
     fn plus_de_repli_silencieux_vers_homebrew() {
-        // Ni FV_SWTPM, ni ~/.ferrovisor, ni PATH : rien, même si /opt/homebrew/bin/swtpm existe.
+        // Ni variable, ni ~/.ferrovisor, ni PATH : rien, même si /opt/homebrew/bin/swtpm existe.
         let d = tempfile::tempdir().unwrap();
-        let home: OsString = d.path().into();
-        let env = |k: &str| match k {
-            "HOME" => Some(home.clone()),
-            "FV_RESOURCES_DIR" => Some(d.path().join("absent").into()),
-            "PATH" => Some("".into()),
-            _ => None,
-        };
-        assert_eq!(Tools::discover_with(&env).swtpm, None);
+        let vars = [
+            ("HOME", d.path().into()),
+            ("FV_RESOURCES_DIR", d.path().join("absent").into()),
+            ("PATH", "".into()),
+        ];
+        assert_eq!(Tools::discover_in(&env_of(&vars), None).tpm, None);
     }
 
     #[test]
-    fn doctor_swtpm_ne_conseille_plus_brew() {
+    fn doctor_tpm_ne_conseille_plus_brew() {
         let checks = doctor_for(&HostProbe::default(), &DoctorContext::default());
-        let c = checks.iter().find(|c| c.name == "swtpm").unwrap();
+        let c = checks.iter().find(|c| c.name == "fv-tpmd").unwrap();
         let hint = c.hint.as_deref().unwrap();
         assert!(hint.contains("cargo xtask tpm --install"), "{hint}");
         assert!(!hint.contains("brew"), "{hint}");
     }
 
     #[test]
-    fn doctor_avertit_pour_un_swtpm_de_homebrew() {
+    fn doctor_avertit_pour_un_ancien_swtpm() {
         let h = HostProbe {
-            swtpm: Some("/opt/homebrew/bin/swtpm".into()),
+            tpm: Some("/opt/homebrew/bin/swtpm".into()),
             ..HostProbe::default()
         };
         let checks = doctor_for(&h, &DoctorContext::default());
-        let c = checks.iter().find(|c| c.name == "swtpm").unwrap();
+        let c = checks.iter().find(|c| c.name == "fv-tpmd").unwrap();
         assert!(c.ok, "il fonctionne encore");
         let hint = c.hint.as_deref().unwrap();
         assert!(hint.contains("Homebrew") && hint.contains("cargo xtask tpm --install"));
-        // Celui de ~/.ferrovisor : aucun avertissement.
+        // L'ancien swtpm de ~/.ferrovisor : avertissement (glib), pas de mention de Homebrew.
         let h = HostProbe {
-            swtpm: Some("/Users/x/.ferrovisor/bin/swtpm".into()),
+            tpm: Some("/Users/x/.ferrovisor/bin/swtpm".into()),
             ..HostProbe::default()
         };
         let checks = doctor_for(&h, &DoctorContext::default());
-        let c = checks.iter().find(|c| c.name == "swtpm").unwrap();
+        let c = checks.iter().find(|c| c.name == "fv-tpmd").unwrap();
+        let hint = c.hint.as_deref().unwrap();
+        assert!(
+            c.ok && hint.contains("glib") && !hint.contains("Homebrew"),
+            "{hint}"
+        );
+        // fv-tpmd : aucun avertissement.
+        let h = HostProbe {
+            tpm: Some("/Users/x/.ferrovisor/bin/fv-tpmd".into()),
+            ..HostProbe::default()
+        };
+        let checks = doctor_for(&h, &DoctorContext::default());
+        let c = checks.iter().find(|c| c.name == "fv-tpmd").unwrap();
         assert!(c.ok && c.hint.is_none());
         assert!(is_homebrew_swtpm(Path::new(
             "/opt/homebrew/Cellar/swtpm/0.10.2_1/bin/swtpm"
@@ -369,7 +444,10 @@ mod tests {
     fn doctor_liste_les_outils_du_moteur_natif_et_aucun_outil_qemu() {
         let checks = doctor_for(&HostProbe::default(), &DoctorContext::default());
         let names: Vec<&str> = checks.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(names, ["fv-vmm", "firmware Ferrovisor", "swtpm", "fv-smbd"]);
+        assert_eq!(
+            names,
+            ["fv-vmm", "firmware Ferrovisor", "fv-tpmd", "fv-smbd"]
+        );
         assert!(checks.iter().all(|c| !c.ok && c.hint.is_some()));
         let texte = format!("{checks:?}").to_lowercase();
         assert!(!texte.contains("qemu"), "{texte}");
@@ -378,7 +456,7 @@ mod tests {
         let h = HostProbe {
             vmm: p("/x/fv-vmm"),
             firmware: p("/x/fw"),
-            swtpm: p("/x/swtpm"),
+            tpm: p("/x/fv-tpmd"),
             smbd: p("/x/fv-smbd"),
             samba: None,
             prefix_3d: None,
@@ -426,7 +504,7 @@ mod tests {
         let h = HostProbe {
             vmm: p.clone(),
             firmware: p.clone(),
-            swtpm: p.clone(),
+            tpm: p.clone(),
             smbd: p,
             samba: None,
             prefix_3d: None,
@@ -442,23 +520,29 @@ mod tests {
     fn commande_des_outils_manquants() {
         // Installable par Homebrew.
         assert_eq!(missing_tools_command(&["smbd"]), "brew install samba");
-        // Étape 19g : plus de `brew install swtpm`.
+        // Étape 19g : plus de `brew install` pour le TPM.
         assert_eq!(
-            missing_tools_command(&["swtpm", "smbd"]),
+            missing_tools_command(&["fv-tpmd", "smbd"]),
             "brew install samba ; cargo xtask tpm --install"
         );
-        assert!(!missing_tools_command(&["swtpm"]).contains("brew"));
+        assert!(!missing_tools_command(&["fv-tpmd"]).contains("brew"));
         // Outils construits par Ferrovisor.
         assert_eq!(
             missing_tools_command(&["fv-vmm", "firmware Ferrovisor"]),
             "scripts/build-vmm.sh ; scripts/build-firmware.sh"
         );
         assert_eq!(
-            missing_tools_command(&["swtpm", "pile 3D"]),
+            missing_tools_command(&["fv-tpmd", "pile 3D"]),
             "cargo xtask tpm --install ; scripts/build-3d-stack.sh"
         );
         // Aucun outil de l'ancien moteur n'est réclamé.
-        let tout = ["fv-vmm", "firmware Ferrovisor", "swtpm", "smbd", "pile 3D"];
+        let tout = [
+            "fv-vmm",
+            "firmware Ferrovisor",
+            "fv-tpmd",
+            "smbd",
+            "pile 3D",
+        ];
         assert!(!missing_tools_command(&tout).to_lowercase().contains("qemu"));
         assert_eq!(missing_tools_command::<&str>(&[]), "");
     }

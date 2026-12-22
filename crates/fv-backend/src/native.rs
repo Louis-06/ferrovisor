@@ -152,8 +152,8 @@ pub fn missing_for_native(config: &VmConfig) -> Vec<String> {
             }
         }
     }
-    if tools.swtpm.is_none() && config.is_windows() {
-        v.push("swtpm (cargo xtask tpm --install)".to_string());
+    if tools.tpm.is_none() && config.is_windows() {
+        v.push("fv-tpmd (cargo xtask tpm --install)".to_string());
     }
     if crate::common::relay_binary().is_none() {
         v.push("fv-agent-relay".to_string());
@@ -599,16 +599,20 @@ impl NativeBackend {
         }
     }
 
-    /// Lance swtpm (état dans `tpm/`) et attend son socket de contrôle.
+    /// Lance le TPM (`fv-tpmd`, ou l'ancien `swtpm` : même ligne de commande ; état dans `tpm/`)
+    /// et attend son socket de contrôle.
     fn start_swtpm(bundle: &VmBundle) -> Result<(), BackendError> {
-        let swtpm = crate::tools::Tools::discover().swtpm.ok_or_else(|| {
+        let tpm = crate::tools::Tools::discover().tpm.ok_or_else(|| {
             BackendError::MissingTools(
-                "swtpm (cargo xtask tpm --install : TPM 2.0 de Windows 11)".into(),
+                "fv-tpmd (cargo xtask tpm --install : TPM 2.0 de Windows 11)".into(),
             )
         })?;
+        let program = tpm
+            .file_name()
+            .map_or_else(|| "fv-tpmd".into(), |n| n.to_string_lossy().into_owned());
         fs::create_dir_all(bundle.tpm_dir())
             .map_err(|e| BackendError::io("création du dossier tpm", e))?;
-        let mut cmd = Command::new(swtpm);
+        let mut cmd = Command::new(tpm);
         cmd.args(crate::common::build_swtpm_args(bundle));
         cmd.current_dir(bundle.root());
         let mut child = spawn_detached(cmd, &bundle.swtpm_log())?;
@@ -619,7 +623,7 @@ impl NativeBackend {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(BackendError::CommandFailed {
-                    program: "swtpm".into(),
+                    program,
                     status: dead.map_or_else(|| "délai dépassé".into(), |s| s.to_string()),
                     stderr: tail(&bundle.swtpm_log(), 15),
                 });
@@ -630,7 +634,7 @@ impl NativeBackend {
     }
 
     fn kill_swtpm(bundle: &VmBundle) {
-        // swtpm se termine seul (--terminate) quand fv-vmm ferme le canal de contrôle.
+        // Le TPM se termine seul (--terminate) quand fv-vmm ferme le canal de contrôle.
         if let Some(pid) = read_pid(&bundle.swtpm_pid_file()).filter(|p| pid_alive(*p)) {
             if !wait_gone(pid, Duration::from_secs(3)) {
                 signal(pid, libc::SIGTERM);

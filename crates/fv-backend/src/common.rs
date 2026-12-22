@@ -38,7 +38,8 @@ pub fn build_relay_args(bundle: &VmBundle) -> Vec<String> {
     vec![bundle.root().to_string_lossy().into_owned()]
 }
 
-/// Construit les arguments de `swtpm` (fonction pure).
+/// Construit les arguments du TPM (fonction pure) : acceptés tels quels par `fv-tpmd` et par
+/// l'ancien `swtpm socket`.
 pub fn build_swtpm_args(bundle: &VmBundle) -> Vec<String> {
     let p = |p: PathBuf| p.to_string_lossy().into_owned();
     vec![

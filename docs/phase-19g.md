@@ -130,5 +130,7 @@ le premier essai. Le retour en arrière est possible : `FV_SWTPM=/opt/homebrew/b
 
 ## 9. Suite possible
 
+(Fait ensuite : étape 19l, `docs/phase-19l.md` : `fv-tpmd` remplace `swtpm` et supprime la dépendance à `glib`.)
+
 Supprimer `glib`/`json-glib` (voir section 4) ; lier `libtpms` dans `fv-vmm` (section 3.1 du plan) ; construction reproductible
 vérifiée (deux constructions, comparaison des binaires) ; reprise de `libtpms.a`/`libcrypto.a` pour un éventuel TPM intégré à `fv-vmm`.

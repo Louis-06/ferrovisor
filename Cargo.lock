@@ -1118,6 +1118,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fv-tpmd"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "sha2 0.10.9",
+ "tempfile",
+]
+
+[[package]]
 name = "fv-vmm"
 version = "0.1.0"
 dependencies = [
