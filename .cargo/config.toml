@@ -8,3 +8,9 @@ rustflags = ["-C", "target-feature=+crt-static", "-C", "strip=symbols", "-C", "o
 # Étape 19d : `cargo xtask <commande>` (app, vmm, guest-win, guest-linux, net-helper, verify).
 [alias]
 xtask = "run --quiet --package xtask --"
+
+# Étape 21a : le crate `aes` n'emploie les instructions AES du processeur (ARMv8) que si ce drapeau est
+# donné ; sans lui, le calcul est logiciel (signature SMB AES-CMAC de `fv-smbd` : 100 Mo/s au lieu de
+# plusieurs Go/s). Réservé au Mac Apple Silicon (le processeur M1 et suivants ont tous l'extension AES).
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))']
+rustflags = ["--cfg", "aes_armv8"]

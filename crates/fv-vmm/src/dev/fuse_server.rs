@@ -205,6 +205,8 @@ const FATTR_MTIME_NOW: u32 = 1 << 8;
 
 const FUSE_ASYNC_READ: u32 = 1 << 0;
 const FUSE_ATOMIC_O_TRUNC: u32 = 1 << 3;
+/// Écritures de plus d'une page par requête (sans lui, le noyau envoie une requête par page de 4 Kio).
+const FUSE_BIG_WRITES: u32 = 1 << 5;
 const FUSE_AUTO_INVAL_DATA: u32 = 1 << 12;
 const FUSE_DO_READDIRPLUS: u32 = 1 << 13;
 const FUSE_READDIRPLUS_AUTO: u32 = 1 << 14;
@@ -863,6 +865,7 @@ impl FuseServer {
         self.initialized = true;
         let want = FUSE_ASYNC_READ
             | FUSE_ATOMIC_O_TRUNC
+            | FUSE_BIG_WRITES
             | FUSE_AUTO_INVAL_DATA
             | FUSE_DO_READDIRPLUS
             | FUSE_READDIRPLUS_AUTO

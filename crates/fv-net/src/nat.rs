@@ -187,12 +187,41 @@ struct Tcp {
     rexmit_nxt: u32,
     /// Délais de retransmission consécutifs sans progrès (le délai double, au plus 8 fois).
     backoff: u32,
+    /// Fenêtre de congestion et seuil de démarrage lent (étape 21a) : la fenêtre annoncée par
+    /// Windows dépasse ce que sa pile absorbe vraiment (elle annonce 16 Mio puis ne peut plus
+    /// rien accepter) ; sans limite apprise des pertes, chaque rafale était perdue et seul le
+    /// délai de retransmission débloquait le flux.
+    cwnd: u32,
+    ssthresh: u32,
 }
 
 impl Tcp {
     /// Octets encore acceptés de l'invité.
     fn free(&self) -> usize {
         self.cap.saturating_sub(self.host_wbuf.len())
+    }
+    /// Octets au plus en vol vers l'invité : fenêtre de l'invité, plafond et fenêtre de congestion.
+    fn send_limit(&self) -> u32 {
+        self.guest_wnd.min(SND_CAP).min(self.cwnd)
+    }
+    /// Perte constatée : le seuil passe à la moitié de ce qui est en vol (au moins 2 segments).
+    fn on_loss(&mut self, timeout: bool) {
+        let flight = seq_diff(self.snd_nxt, self.snd_una).max(0) as u32;
+        let mss = self.mss as u32;
+        self.ssthresh = (flight / 2).max(2 * mss);
+        self.cwnd = if timeout { 2 * mss } else { self.ssthresh };
+    }
+    /// Octets acquittés hors récupération : démarrage lent puis croissance linéaire.
+    fn on_ack_progress(&mut self, acked: u32) {
+        let mss = self.mss as u32;
+        if self.cwnd < self.ssthresh {
+            self.cwnd = self.cwnd.saturating_add(acked.min(mss));
+        } else {
+            self.cwnd = self
+                .cwnd
+                .saturating_add((mss * mss / self.cwnd.max(1)).max(1));
+        }
+        self.cwnd = self.cwnd.min(SND_CAP);
     }
     /// Fenêtre à annoncer (déjà décalée de notre échelle).
     fn adv_window(&self) -> u16 {
@@ -1099,6 +1128,9 @@ impl Nat {
                             recover: None,
                             rexmit_nxt: 0,
                             backoff: 0,
+                            // Fenêtre initiale généreuse : le lien virtuel n'a ni délai ni file.
+                            cwnd: (10 * mss.clamp(100, MSS) as u32).max(32 * 1024),
+                            ssthresh: SND_CAP,
                         },
                     );
                 }
@@ -1132,6 +1164,9 @@ impl Nat {
                 f.last_tx = Instant::now();
                 f.dup_acks = 0;
                 f.backoff = 0;
+                if f.recover.is_none() {
+                    f.on_ack_progress(acked as u32);
+                }
                 match f.recover {
                     Some(r) if seq_diff(r, ack) > 0 && !f.unacked.is_empty() => {
                         // ACK partiel en récupération : la perte continue. On renvoie la suite au
@@ -1169,13 +1204,22 @@ impl Nat {
             {
                 // ACK en double : un segment manque côté invité. Dès le troisième, on retransmet les
                 // premiers segments non acquittés sans attendre le délai (RFC 5681 §3.2).
-                f.dup_acks += 1;
-                if f.dup_acks == 3 {
+                // Ne comptent pas (RFC 5681 §2) : un ACK qui change la fenêtre (mise à jour de
+                // fenêtre), ni ceux reçus pendant une récupération déjà en cours (NewReno) : les
+                // doublons renvoyés font répondre l'invité par d'autres ACK en double.
+                let window_same = wnd << f.snd_shift == f.guest_wnd;
+                if window_same && f.recover.is_none() {
+                    f.dup_acks += 1;
+                }
+                if window_same && f.recover.is_none() && f.dup_acks == 3 {
                     let seg = f.mss;
                     let n = f.unacked.len().min(seg * 4);
                     let data: Vec<u8> = f.unacked.iter().take(n).copied().collect();
                     let (rcv, w, snd_una, k) = (f.rcv_nxt, f.adv_window(), f.snd_una, key);
                     f.last_tx = Instant::now();
+                    f.on_loss(false);
+                    f.recover = Some(f.snd_nxt);
+                    f.rexmit_nxt = f.snd_una.wrapping_add(n as u32);
                     f.retx += data.chunks(seg).count() as u64;
                     f.guest_wnd = wnd << f.snd_shift;
                     for (i, c) in data.chunks(seg).enumerate() {
@@ -1248,7 +1292,7 @@ impl Nat {
                 }
                 TcpState::Established => {
                     let in_flight = seq_diff(f.snd_nxt, f.snd_una).max(0) as u32;
-                    if room_out && !f.host_eof && in_flight < f.guest_wnd.min(SND_CAP) {
+                    if room_out && !f.host_eof && in_flight < f.send_limit() {
                         ev |= libc::POLLIN;
                     }
                     if !f.host_wbuf.is_empty() {
@@ -1431,7 +1475,7 @@ impl Nat {
                     return;
                 };
                 let in_flight = seq_diff(f.snd_nxt, f.snd_una).max(0) as usize;
-                let room = (f.guest_wnd.min(SND_CAP) as usize)
+                let room = (f.send_limit() as usize)
                     .saturating_sub(in_flight)
                     .min(f.mss);
                 if room == 0 {
@@ -1549,6 +1593,7 @@ impl Nat {
                     // segments) plutôt qu'un seul, sinon chaque perte d'une rafale coûte un délai.
                     let seg = f.mss;
                     let n = f.unacked.len().min(seg * RECOVERY_SEGS);
+                    f.on_loss(true);
                     f.recover = Some(f.snd_nxt);
                     f.backoff += 1;
                     f.rexmit_nxt = f.snd_una.wrapping_add(n as u32);
@@ -1599,6 +1644,12 @@ impl Nat {
                     Err(std::sync::mpsc::TryRecvError::Empty) => break,
                     Err(_) => return,
                 }
+            }
+            // Les réponses aux trames de l'invité (ACK, retransmissions, fenêtre) partent tout de
+            // suite : avant, elles attendaient la fin du `poll` suivant (jusqu'à 20 ms), ce qui
+            // rythmait la récupération après une perte à un tour de 20 ms (étape 21a).
+            if !self.out.lock().unwrap().is_empty() {
+                (self.notify)();
             }
         }
     }
@@ -2214,5 +2265,79 @@ mod tests {
         let got = std::fs::read(&file).unwrap();
         assert_eq!(got.len(), total);
         assert!(got.iter().enumerate().all(|(i, b)| *b == (i % 251) as u8));
+    }
+
+    /// Étape 21a : un ACK qui ne fait que changer la fenêtre (Windows en envoie à chaque lecture de
+    /// l'application) n'est pas un ACK en double ; trois vrais ACK en double déclenchent une seule
+    /// retransmission rapide, les suivants (réponses de l'invité aux doublons) n'en déclenchent plus.
+    #[test]
+    fn ack_de_fenetre_pas_un_ack_en_double_et_pas_de_tempete() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let lo = Ipv4Addr::LOCALHOST;
+        let (mut s, q) = new_nat();
+        let (gsport, gisn) = (50400u16, 700u32);
+        let send = |s: &mut Nat, seq: u32, ack: u32, wnd: u16| {
+            let mut a = tcp_seg(gsport, port, seq, ack, F_ACK, &[]);
+            a[14..16].copy_from_slice(&wnd.to_be_bytes());
+            s.handle_guest_frame(&from_guest(A_MAC, A_IP, lo, PROTO_TCP, &a));
+        };
+        s.handle_guest_frame(&from_guest(
+            A_MAC,
+            A_IP,
+            lo,
+            PROTO_TCP,
+            &tcp_seg(gsport, port, gisn, 0, F_SYN, &[]),
+        ));
+        let (mut peer, _) = l.accept().unwrap();
+        let r = pump(
+            || {
+                s.poll_once(None, 10);
+            },
+            &q,
+            |f| !f.is_empty(),
+        );
+        let (iss, _, _, _) = tcp_of(&r[0]);
+        send(&mut s, gisn + 1, iss + 1, 30000);
+        // L'hôte envoie 8 segments.
+        peer.write_all(&vec![7u8; 8 * 1460]).unwrap();
+        let r = pump(
+            || {
+                s.poll_once(None, 10);
+            },
+            &q,
+            |f| f.len() >= 8,
+        );
+        assert!(r.len() >= 8);
+        let retx = |s: &Nat| s.tcp.values().next().unwrap().retx;
+        // Cinq mises à jour de fenêtre : aucune retransmission.
+        for w in [30100u16, 30200, 30300, 30400, 30500] {
+            send(&mut s, gisn + 1, iss + 1, w);
+        }
+        assert_eq!(
+            retx(&s),
+            0,
+            "des mises à jour de fenêtre ne sont pas des pertes"
+        );
+        // Trois vrais ACK en double (même fenêtre) : une retransmission rapide.
+        let cwnd0 = s.tcp.values().next().unwrap().cwnd;
+        for _ in 0..3 {
+            send(&mut s, gisn + 1, iss + 1, 30500);
+        }
+        let n1 = retx(&s);
+        assert!(n1 > 0, "retransmission rapide au troisième ACK en double");
+        assert!(
+            s.tcp.values().next().unwrap().cwnd < cwnd0,
+            "la fenêtre de congestion baisse après une perte"
+        );
+        // Les doublons renvoyés font répondre l'invité par d'autres ACK en double : pas de boucle.
+        for _ in 0..30 {
+            send(&mut s, gisn + 1, iss + 1, 30500);
+        }
+        assert_eq!(
+            retx(&s),
+            n1,
+            "pas de nouvelle retransmission pendant la récupération"
+        );
     }
 }

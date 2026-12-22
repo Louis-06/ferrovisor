@@ -391,8 +391,11 @@ fn init_negocie_version_et_taille() {
     assert_eq!(u32at(4), 31, "minor plafonné à 31");
     let flags = u32at(12);
     assert_ne!(flags & FUSE_DO_READDIRPLUS, 0);
+    // Sans cet accord, le noyau invité découpe toute écriture en requêtes de 4 Kio (étape 21a).
+    assert_ne!(flags & FUSE_BIG_WRITES, 0, "écritures groupées acceptées");
     let allowed = FUSE_ASYNC_READ
         | FUSE_ATOMIC_O_TRUNC
+        | FUSE_BIG_WRITES
         | FUSE_AUTO_INVAL_DATA
         | FUSE_DO_READDIRPLUS
         | FUSE_READDIRPLUS_AUTO

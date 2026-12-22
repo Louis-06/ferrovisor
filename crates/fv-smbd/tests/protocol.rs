@@ -339,6 +339,75 @@ fn ecriture_lecture_gros_fichier() {
     e.finish();
 }
 
+/// Mesure du débit (à lancer à la main : `cargo test --release -p fv-smbd --test protocol -- --ignored
+/// --nocapture debit`). Écriture et lecture de 512 Mio, en série (un seul message en vol), puis
+/// débit brut de la signature seule.
+#[test]
+#[ignore]
+fn debit_ecriture_lecture_et_signature() {
+    use std::time::Instant;
+    for gmac in [false, true] {
+        let mut e = Env::with(gmac, &[0x0311], &[2, 1]);
+        e.login();
+        let data = vec![0x5au8; 1 << 20];
+        let n = 512u64;
+        let r = e.c.create("debit.bin", RW, 5, 0x40);
+        let fid = fid_of(&r.body, 64);
+        let t = Instant::now();
+        for i in 0..n {
+            assert_eq!(e.c.write(fid, i << 20, &data).status, 0);
+        }
+        let w = t.elapsed().as_secs_f64();
+        let t = Instant::now();
+        for i in 0..n {
+            assert_eq!(e.c.read(fid, i << 20, 1 << 20).status, 0);
+        }
+        let r = t.elapsed().as_secs_f64();
+        e.c.close(fid);
+        println!(
+            "signature {} : écriture {:.0} Mo/s, lecture {:.0} Mo/s",
+            if gmac { "GMAC" } else { "CMAC" },
+            n as f64 / w,
+            n as f64 / r
+        );
+        e.finish();
+    }
+    let key = [7u8; 16];
+    let mut m = vec![0u8; (1 << 20) + 64];
+    {
+        use aes::cipher::{BlockEncrypt, KeyInit};
+        let c = aes::Aes128::new((&key).into());
+        let t = Instant::now();
+        let mut st = aes::Block::default();
+        for _ in 0..256 {
+            for b in m.chunks_exact(16) {
+                for i in 0..16 {
+                    st[i] ^= b[i];
+                }
+                c.encrypt_block(&mut st);
+            }
+        }
+        std::hint::black_box(st);
+        println!(
+            "CBC-MAC maison : {:.0} Mo/s",
+            256.0 / t.elapsed().as_secs_f64()
+        );
+    }
+    for alg in [SignAlg::AesCmac, SignAlg::AesGmac] {
+        let t = Instant::now();
+        for i in 0..256u64 {
+            m[0] = i as u8;
+            std::hint::black_box(fv_smbd::crypto::sign_message(
+                alg, &key, &m, i, false, false,
+            ));
+        }
+        println!(
+            "{alg:?} seul : {:.0} Mo/s",
+            256.0 / t.elapsed().as_secs_f64()
+        );
+    }
+}
+
 #[test]
 fn creation_dispositions_renommage_suppression() {
     let mut e = Env::new();

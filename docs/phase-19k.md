@@ -66,3 +66,6 @@ acquitte lentement quand il écrit sur son disque.
 ## Reste à faire
 
 Débit d'écriture de `fv-smbd`, GMAC par défaut après essai sur Windows, copie Z: vers C: (NAT/invité), verrous réels.
+
+Mise à jour (étape 21a, `docs/phase-21a.md`) : écriture Windows vers Mac 400 Mo/s (signature AES-CMAC matérielle), copie Z: vers C:
+250 Mo/s (récupération de pertes du NAT). Restent : requêtes en parallèle, verrous réels.

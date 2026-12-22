@@ -28,6 +28,9 @@ autorisation qu'Apple réserve aux développeurs inscrits).
   Voir `docs/phase-20b.md`.
 - **20c (fait)** : 3D Linux : virgl (OpenGL) intégré à `fv-vmm` à côté de Venus, bureau accéléré sur Kali et Ubuntu, interrupteur
   dans l'app et `fvctl gpu`, bornes de sécurité, journal de commandes pour le blocage de Venus. Voir `docs/phase-20c.md`.
+- **21a (fait)** : débit des dossiers partagés : virtio-fs (écriture 1 Gio : environ 250 Mo/s avant, 3 à 4 Go/s après), `fv-smbd`
+  (écriture Windows vers Mac : 65 Mo/s avant, 400 Mo/s après), copie Z: vers C: de Windows (3 Mo/s avant, 250 Mo/s après, TCP du NAT).
+  Voir `docs/phase-21a.md`.
 
 ## Prochain chantier : empaquetage v1
 
