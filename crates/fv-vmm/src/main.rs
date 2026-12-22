@@ -550,6 +550,10 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn main() -> std::process::ExitCode {
+    // Une app lancée par le Finder donne 256 descripteurs à ses enfants. La 3D de Windows en ouvre un
+    // par surface partagée : au-delà, plus aucune image ne se crée et le bureau devient noir. Fait
+    // avant tout le reste : les processus de rendu héritent de la limite.
+    fv_fspass::raise_nofile_limit();
     app::main()
 }
 

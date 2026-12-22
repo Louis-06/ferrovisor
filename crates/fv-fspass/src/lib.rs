@@ -191,6 +191,21 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     #[test]
+    fn la_limite_de_256_descripteurs_est_relevee() {
+        let lit = || unsafe {
+            let mut rl: libc::rlimit = std::mem::zeroed();
+            assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut rl), 0);
+            rl
+        };
+        // Comme un processus lancé par le Finder.
+        let mut rl = lit();
+        rl.rlim_cur = 256;
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &rl) }, 0);
+        raise_nofile_limit();
+        assert!(lit().rlim_cur >= 10240.min(rl.rlim_max));
+    }
+
+    #[test]
     fn noms_valides() {
         assert!(valid_name(b"a.txt").is_ok());
         assert_eq!(valid_name(b""), Err(NameError::Invalid));

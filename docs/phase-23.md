@@ -52,3 +52,25 @@ Limites observées :
 - Un jeu en plein écran sur le Mac fait passer toutes les autres apps en priorité basse : copies Windows à 20 à 51 Mo/s pendant ce
   temps, et un changement de résolution ignoré une fois par Kali (non reproduit ensuite).
 - Le mode Cohérence s'active et se désactive par `fvctl` ; son affichage n'a pas été contrôlé dans cette série.
+
+## 23c : écran noir en 3D quand l'app est lancée depuis le Finder
+
+**Constat.** Une VM Windows en 3D (`virgl`) devient noire à l'activation de la Cohérence, avec « l'agent Windows n'a pas
+répondu ». Une app lancée par le Finder donne 256 descripteurs de fichiers à ses enfants, et la 3D de Windows en ouvre
+un par surface partagée. À 256, `fv-vmm` ne peut plus créer de surface (`création du blob … : -1`) et les processus de
+rendu s'arrêtent en boucle. Les essais précédents partaient d'un terminal, dont la limite est bien plus haute.
+
+**Correction.** `fv-vmm` relève la limite au tout début de `main` (les processus de rendu en héritent) ; `fv-netd` aussi,
+car il ouvre un descripteur par connexion. La fonction existait dans `fv-fspass`, mais ne servait qu'aux dossiers partagés.
+
+**Mesures**, sur un clone, limite du lanceur fixée à 256 :
+
+| Version | Charge | Plus grand descripteur | Surfaces refusées | Arrêts du rendu | Agent |
+|---|---|---|---|---|---|
+| avant | 6 programmes | 255 | 8 | 3 | ne répond plus |
+| après | 6 programmes | 246 | 0 | 0 | répond |
+| après | 18 lancements | 302 | 0 | 0 | répond |
+| après | 18 lancements + Cohérence (`fvctl`) | 302 | 0 | 0 | répond |
+
+**Non vérifié :** l'affichage des fenêtres sur le bureau du Mac en Cohérence (essai par `fvctl` seulement), et `fv-netd`
+au-delà de 256 connexions. Deux VM Windows en 3D à la fois saturent la mémoire d'un Mac de 16 Go.

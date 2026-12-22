@@ -1040,6 +1040,7 @@ dependencies = [
 name = "fv-net"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "fv-fspass",
  "fv-macos",
  "fv-net-proto",
  "libc",

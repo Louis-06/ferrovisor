@@ -19,6 +19,7 @@ name = "fv-testproxy"
 path = "src/bin/fv-testproxy.rs"
 
 [dependencies]
+fv-fspass.workspace = true
 fv-net-proto.workspace = true
 fv-macos.workspace = true
 libc.workspace = true

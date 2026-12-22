@@ -2,6 +2,8 @@
 use std::path::PathBuf;
 
 fn main() {
+    // Un descripteur par connexion NAT : 256 (défaut d'une app lancée par le Finder) ne suffit pas.
+    fv_fspass::raise_nofile_limit();
     let mut home: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
