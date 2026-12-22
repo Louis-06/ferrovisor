@@ -260,6 +260,95 @@ pub enum ResizeMode {
     Fixed,
 }
 
+/// Résolution de l'écran de l'invité, en pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Resolution {
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Résolutions courantes proposées dans les réglages (l'app y ajoute les tailles de l'écran du
+/// Mac). 1366×768 est ramenée à 1360×768 (largeur multiple de 8, voir [`Resolution::normalize`]).
+pub const COMMON_RESOLUTIONS: [(u32, u32); 11] = [
+    (1280, 720),
+    (1280, 800),
+    (1366, 768),
+    (1440, 900),
+    (1600, 900),
+    (1680, 1050),
+    (1920, 1080),
+    (1920, 1200),
+    (2560, 1440),
+    (2560, 1600),
+    (3840, 2160),
+];
+
+/// Échelles de l'invité (en %) acceptées par les réglages.
+pub const GUEST_SCALES: [u32; 4] = [100, 125, 150, 200];
+
+/// Taille minimale d'un écran invité (comme la borne des demandes de l'app).
+pub const MIN_RESOLUTION: (u32, u32) = (640, 480);
+/// Côtés maximaux d'un écran invité.
+pub const MAX_RESOLUTION: (u32, u32) = (5120, 2880);
+/// Surface maximale (pixels) : celle de la taille de démarrage du virtio-gpu de `fv-vmm`
+/// (3840×2400 ; BAR0 de 64 Mio, voir `docs/phase-2c.md`).
+pub const MAX_RESOLUTION_PIXELS: u64 = 3840 * 2400;
+
+impl Resolution {
+    /// Lit `LARGEURxHAUTEUR` (`x`, `X` ou `×`), sans validation de bornes.
+    pub fn parse(s: &str) -> Option<Self> {
+        let (w, h) = s.trim().split_once(['x', 'X', '×'])?;
+        Some(Self {
+            width: w.trim().parse().ok()?,
+            height: h.trim().parse().ok()?,
+        })
+    }
+
+    /// Valide une résolution : bornes [640×480, 5120×2880], surface ≤ 3840×2400 (mémoire du
+    /// GPU virtio du moteur), largeur arrondie vers le bas à un multiple de 8 (exigence du
+    /// pilote Windows et du protocole de redimensionnement). Renvoie la résolution retenue
+    /// (éventuellement ajustée) ou la raison du refus.
+    pub fn normalize(width: u32, height: u32) -> Result<Self, String> {
+        let w = width / 8 * 8;
+        if w < MIN_RESOLUTION.0 || height < MIN_RESOLUTION.1 {
+            return Err(format!(
+                "résolution {width}x{height} trop petite (minimum {}x{})",
+                MIN_RESOLUTION.0, MIN_RESOLUTION.1
+            ));
+        }
+        if w > MAX_RESOLUTION.0 || height > MAX_RESOLUTION.1 {
+            return Err(format!(
+                "résolution {width}x{height} trop grande (maximum {}x{})",
+                MAX_RESOLUTION.0, MAX_RESOLUTION.1
+            ));
+        }
+        if u64::from(w) * u64::from(height) > MAX_RESOLUTION_PIXELS {
+            return Err(format!(
+                "résolution {width}x{height} au-delà de la mémoire du GPU virtuel \
+                 (maximum {MAX_RESOLUTION_PIXELS} pixels, soit 3840x2400)"
+            ));
+        }
+        Ok(Self { width: w, height })
+    }
+
+    /// Valide une échelle (en %) : 100, 125, 150 ou 200.
+    pub fn check_scale(percent: u32) -> Result<u32, String> {
+        if GUEST_SCALES.contains(&percent) {
+            Ok(percent)
+        } else {
+            Err(format!(
+                "échelle {percent} % non prise en charge (100, 125, 150 ou 200)"
+            ))
+        }
+    }
+}
+
+impl std::fmt::Display for Resolution {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}x{}", self.width, self.height)
+    }
+}
+
 /// Opération sur le pilote 3D (viogpu3d) que Ferrovisor doit mener dans Windows dès que l'agent
 /// est connecté (phase 14). Persistée dans la configuration : n'importe quel processus (app,
 /// `fvctl`) peut la reprendre, même après un redémarrage du Mac.
@@ -287,6 +376,15 @@ pub struct DisplayConfig {
     /// Suivi de la taille de la fenêtre (modifiable VM en marche).
     #[serde(default)]
     pub resize: ResizeMode,
+    /// Résolution imposée en mode `Fixed` (étape 20a) : annoncée au démarrage (EDID,
+    /// `display_info` du GPU virtio) et appliquée à chaud. `None` en mode `Fixed` : la
+    /// résolution de l'invité n'est pas touchée (comportement d'avant 20a).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed_resolution: Option<Resolution>,
+    /// Échelle de l'invité en % (100, 125, 150, 200) ; `None` : automatique (200 % en haute
+    /// résolution ajustée à la fenêtre, 100 % sinon).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale_percent: Option<u32>,
     /// Haute résolution : un pixel invité par pixel physique du Mac (Retina).
     #[serde(default = "default_true")]
     pub retina: bool,
@@ -317,6 +415,8 @@ impl Default for DisplayConfig {
             height: 1080,
             frontend: DisplayFrontend::default(),
             resize: ResizeMode::default(),
+            fixed_resolution: None,
+            scale_percent: None,
             retina: true,
             gpu: GpuMode::default(),
             gpu_driver_installed: false,
@@ -954,6 +1054,57 @@ mod tests {
         assert_eq!(serde_json::from_str::<VmConfig>(&s).unwrap(), c);
         assert_eq!(GpuMode::parse("3d"), Some(GpuMode::Virgl));
         assert_eq!(GpuMode::parse("x"), None);
+    }
+
+    #[test]
+    fn resolution_validation() {
+        assert_eq!(
+            Resolution::parse("1920x1080").unwrap().to_string(),
+            "1920x1080"
+        );
+        assert_eq!(Resolution::parse(" 1280 × 800 ").unwrap().height, 800);
+        assert!(Resolution::parse("1920").is_none() && Resolution::parse("ax1").is_none());
+        // Largeur ramenée à un multiple de 8.
+        let r = Resolution::normalize(1366, 768).unwrap();
+        assert_eq!((r.width, r.height), (1360, 768));
+        assert!(Resolution::normalize(1920, 1080).is_ok());
+        assert!(Resolution::normalize(3840, 2400).is_ok());
+        assert!(Resolution::normalize(639, 480).is_err());
+        assert!(Resolution::normalize(800, 479).is_err());
+        assert!(Resolution::normalize(5128, 1000).is_err());
+        assert!(Resolution::normalize(3840, 2401).is_err(), "surface");
+        assert!(Resolution::normalize(5120, 2880).is_err(), "surface");
+        for (w, h) in COMMON_RESOLUTIONS {
+            assert!(Resolution::normalize(w, h).is_ok(), "{w}x{h}");
+        }
+        assert_eq!(Resolution::check_scale(150), Ok(150));
+        assert!(Resolution::check_scale(110).is_err());
+    }
+
+    #[test]
+    fn affichage_ancienne_config_et_aller_retour() {
+        // Une config d'avant l'étape 20a : mode « fit » (auto), pas de résolution, échelle auto.
+        let old = r#"{"width":1920,"height":1080,"frontend":"app","resize":"auto","retina":true}"#;
+        let d: DisplayConfig = serde_json::from_str(old).unwrap();
+        assert_eq!(d.resize, ResizeMode::Auto);
+        assert_eq!((d.fixed_resolution, d.scale_percent), (None, None));
+        // Ancien mode « fixe » sans résolution : inchangé (résolution de l'invité non touchée).
+        let d: DisplayConfig = serde_json::from_str(&old.replace("auto", "fixed")).unwrap();
+        assert_eq!((d.resize, d.fixed_resolution), (ResizeMode::Fixed, None));
+        // Nouveaux champs : aller-retour, et rien d'écrit tant qu'ils sont vides.
+        let mut d = DisplayConfig::default();
+        assert!(!serde_json::to_string(&d)
+            .unwrap()
+            .contains("fixed_resolution"));
+        d.resize = ResizeMode::Fixed;
+        d.fixed_resolution = Some(Resolution {
+            width: 1280,
+            height: 800,
+        });
+        d.scale_percent = Some(150);
+        let back: DisplayConfig =
+            serde_json::from_str(&serde_json::to_string(&d).unwrap()).unwrap();
+        assert_eq!(back, d);
     }
 
     #[test]

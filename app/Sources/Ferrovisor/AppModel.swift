@@ -497,6 +497,20 @@ final class AppModel {
         await refresh()
     }
 
+    /// Réglages d'écran (mode, résolution fixe, échelle) : persistés, puis appliqués à chaud si la
+    /// VM tourne (la fenêtre Écran les reprend d'elle-même, le GPU virtio annonce la taille).
+    func updateDisplay(_ name: String, _ change: DisplayChange) async {
+        do {
+            try await service.updateDisplay(name, change)
+            if vms.first(where: { $0.name == name })?.state == .running {
+                try await service.applyDisplayLive(name)
+            }
+        } catch {
+            errorMessage = message(for: error)
+        }
+        await refresh()
+    }
+
     /// Haute résolution (Retina) : appliqué tout de suite, puis persisté.
     func setDisplayRetina(_ name: String, _ retina: Bool) async {
         displayModel(for: name).applySettings(resize: nil, retina: retina)

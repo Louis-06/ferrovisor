@@ -16,6 +16,9 @@ final class DisplayResizeController {
     private var display: VMDisplay?
     private var auto = true
     private var retina = true
+    /// Réglages d'écran de la VM (étape 20a) : résolution imposée (mode fixe) et échelle choisie.
+    private var fixedSize: PixelSize?
+    private var scaleOverride: Int?
     private var metrics: (points: CGSize, scale: CGFloat)?
     private var task: Task<Void, Never>?
     private var lastReported: PixelSize?
@@ -96,11 +99,20 @@ final class DisplayResizeController {
     }
 
     /// Réglages de la VM (menu « Affichage »).
-    func setSettings(auto: Bool, retina: Bool) {
-        guard auto != self.auto || retina != self.retina else { return }
-        note("réglages : mode \(auto ? "auto" : "fixe"), Retina \(retina)")
+    func setSettings(
+        auto: Bool, retina: Bool, fixedSize: PixelSize? = nil, scalePercent: Int? = nil
+    ) {
+        guard auto != self.auto || retina != self.retina || fixedSize != self.fixedSize
+            || scalePercent != self.scaleOverride
+        else { return }
+        note(
+            "réglages : mode \(auto ? "auto" : "fixe"), Retina \(retina), résolution fixe "
+                + "\(fixedSize.map { "\($0.width)x\($0.height)" } ?? "aucune"), échelle "
+                + "\(scalePercent.map { "\($0) %" } ?? "auto")")
         self.auto = auto
         self.retina = retina
+        self.fixedSize = fixedSize
+        self.scaleOverride = scalePercent
         refreshWanted()
     }
 
@@ -149,6 +161,12 @@ final class DisplayResizeController {
             planner.want(clampedDisplaySize(coherence.size), now: max(now(), coherenceNotBefore))
             return
         }
+        // Résolution fixe choisie dans les réglages : imposée telle quelle, la fenêtre met
+        // l'écran à l'échelle.
+        if !auto, let fixedSize {
+            planner.want(clampedDisplaySize(fixedSize), now: now())
+            return
+        }
         guard auto, let m = metrics, m.points.width > 0, m.points.height > 0 else {
             planner.clearWanted()
             return
@@ -171,7 +189,7 @@ final class DisplayResizeController {
         let action = driver.tick(
             now: now(), frame: frame, agentConnected: connected,
             failures: agent?.resolutionFailures ?? 0, virtioOnly: virtioOnly(),
-            allowsReduction: coherence == nil)
+            allowsReduction: coherence == nil && (auto || fixedSize == nil))
         // Un écran de l'invité éteint (veille) ignore les changements de résolution : une entrée
         // inoffensive (Maj, au plus une fois toutes les 10 s) le rallume avant chaque demande.
         if action != nil { display.wakeGuest() }
@@ -206,6 +224,10 @@ final class DisplayResizeController {
     private func pushScale(to agent: AgentModel?) {
         if let coherence, let agent {
             agent.setDesiredScale(coherence.scalePercent)
+            return
+        }
+        if let scaleOverride, let agent {
+            agent.setDesiredScale(scaleOverride)
             return
         }
         guard let agent, let m = metrics else { return }

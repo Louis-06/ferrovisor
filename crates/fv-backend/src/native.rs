@@ -222,6 +222,17 @@ pub fn linux_3d_requested() -> bool {
     std::env::var_os("FV_EXPERIMENTAL_LINUX_3D").is_some_and(|v| !v.is_empty())
 }
 
+/// Taille de départ du GPU virtio (`--gpu-size`) quand l'utilisateur impose une résolution
+/// (étape 20a : mode « fixe » avec résolution) : annoncée par l'EDID et `GET_DISPLAY_INFO`, donc
+/// déjà la bonne pour le firmware et le premier affichage. `None` : taille par défaut du moteur.
+pub fn boot_gpu_size(config: &VmConfig) -> Option<String> {
+    let d = &config.display;
+    match (d.resize, d.fixed_resolution) {
+        (fv_config::ResizeMode::Fixed, Some(r)) => Some(r.to_string()),
+        _ => None,
+    }
+}
+
 /// Écran et hasard d'un invité Linux : virtio-gpu 2D (défaut) ou, pour l'essai 16g seulement,
 /// virtio-gpu 3D (`--gpu virgl` : Venus par `virglrenderer`, fenêtre de blobs comme pour Windows).
 fn linux_gpu_args(config: &VmConfig, gpu3d: bool) -> Vec<String> {
@@ -237,7 +248,8 @@ fn linux_gpu_args(config: &VmConfig, gpu3d: bool) -> Vec<String> {
     }
     a.extend([
         "--gpu-size".into(),
-        format!("{}x{}", config.display.width, config.display.height),
+        boot_gpu_size(config)
+            .unwrap_or_else(|| format!("{}x{}", config.display.width, config.display.height)),
         "--rng".into(),
     ]);
     a
@@ -300,6 +312,12 @@ pub fn build_vmm_args_with_media(
                 "--hostmem".into(),
                 crate::common::hostmem_mib(config.memory_mib).to_string(),
             ]),
+        }
+    }
+    // Résolution imposée (étape 20a) : taille de départ du GPU de Windows (sinon 3840x2400).
+    if has_disk && config.is_windows() && config.install_iso.is_none() {
+        if let Some(size) = boot_gpu_size(config) {
+            args.extend(["--gpu-size".into(), size]);
         }
     }
     // Linux : virtio-gpu (pilote DRM `virtio_gpu` de tous les noyaux ; le firmware en tire aussi
@@ -914,6 +932,16 @@ impl Backend for NativeBackend {
         Self::qmp_call(bundle, "screendump", Some(&args)).map(|_| ())
     }
 
+    fn set_display_size(
+        &self,
+        bundle: &VmBundle,
+        width: u32,
+        height: u32,
+    ) -> Result<(), BackendError> {
+        let args = serde_json::json!({ "width": width, "height": height });
+        Self::qmp_call(bundle, "fv-resize", Some(&args)).map(|_| ())
+    }
+
     fn list_disk_snapshots(&self, bundle: &VmBundle) -> Result<Vec<DiskSnapshot>, BackendError> {
         Ok(crate::native_snapshot::list(bundle))
     }
@@ -1321,6 +1349,43 @@ mod tests {
         assert_eq!(a[i + 1], "virgl");
         let j = a.iter().position(|x| x == "--hostmem").unwrap();
         assert_eq!(a[j + 1], crate::common::hostmem_mib(8192).to_string());
+    }
+
+    #[test]
+    fn resolution_fixe_taille_de_depart_du_gpu() {
+        let d = tempfile::tempdir().unwrap();
+        let bundle = VmBundle::at(d.path().join("t.fvm"));
+        std::fs::create_dir_all(bundle.root()).unwrap();
+        std::fs::write(bundle.raw_disk_path(), b"x").unwrap();
+        let args =
+            |c: &VmConfig| build_vmm_args(c, &bundle, Path::new("/c"), Path::new("/v"), None);
+        // Windows : rien par défaut (3840x2400 du moteur), la résolution imposée sinon.
+        let mut cfg = VmConfig::new("t");
+        cfg.os = GuestOs::Windows11Arm;
+        assert!(!args(&cfg).contains(&"--gpu-size".to_string()));
+        cfg.display.fixed_resolution = Some(fv_config::Resolution {
+            width: 1280,
+            height: 800,
+        });
+        assert!(
+            !args(&cfg).contains(&"--gpu-size".to_string()),
+            "mode ajusté : résolution ignorée"
+        );
+        cfg.display.resize = fv_config::ResizeMode::Fixed;
+        let a = args(&cfg);
+        let i = a.iter().position(|x| x == "--gpu-size").unwrap();
+        assert_eq!(a[i + 1], "1280x800");
+        // Linux : toujours une taille ; la résolution imposée prime sur width x height.
+        let mut cfg = VmConfig::new("t");
+        cfg.os = GuestOs::Linux;
+        assert_eq!(boot_gpu_size(&cfg), None);
+        assert!(linux_gpu_args(&cfg, false).contains(&"1920x1080".to_string()));
+        cfg.display.resize = fv_config::ResizeMode::Fixed;
+        cfg.display.fixed_resolution = Some(fv_config::Resolution {
+            width: 1920,
+            height: 1200,
+        });
+        assert!(linux_gpu_args(&cfg, false).contains(&"1920x1200".to_string()));
     }
 
     #[test]

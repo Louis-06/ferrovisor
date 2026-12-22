@@ -263,6 +263,7 @@ fn execute(cmd: &str, args: &Value, ctl: &dyn Control, console: &dyn Console) ->
                 Err(e) => Outcome::err("DeviceNotFound", e),
             }
         }
+        "fv-resize" => fv_resize(console, args),
         "screendump" => screendump(console, args),
         "send-key" => send_key(console, args),
         other => Outcome::err(
@@ -273,6 +274,28 @@ fn execute(cmd: &str, args: &Value, ctl: &dyn Control, console: &dyn Console) ->
 }
 
 /// Traite une ligne de commande JSON ; renvoie la réponse et l'action à faire ensuite.
+/// `fv-resize {width, height}` : demande à l'invité de changer de résolution (même chemin que le
+/// `SetDesktopSize` du VNC : nouvelle taille dans `GET_DISPLAY_INFO` et l'EDID, puis évènement de
+/// changement de configuration du GPU virtio). Sert à `fvctl display` quand l'app n'est pas là.
+fn fv_resize(console: &dyn Console, args: &Value) -> Outcome {
+    let dim = |k: &str| {
+        args.get(k)
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+    };
+    let (Some(w), Some(h)) = (dim("width"), dim("height")) else {
+        return Outcome::err("GenericError", "paramètres « width » et « height » requis");
+    };
+    if console.request_resize(w, h) {
+        Outcome::ret(json!({}))
+    } else {
+        Outcome::err(
+            "GenericError",
+            format!("taille {w}x{h} refusée (hors bornes ou écran sans GPU virtio)"),
+        )
+    }
+}
+
 fn handle_line(line: &str, ctl: &dyn Control, console: &dyn Console) -> Outcome {
     let v: Value = match serde_json::from_str(line) {
         Ok(v) => v,
@@ -436,8 +459,8 @@ mod tests {
             });
             true
         }
-        fn request_resize(&self, _: u32, _: u32) -> bool {
-            false
+        fn request_resize(&self, w: u32, _: u32) -> bool {
+            w >= 640
         }
         fn key(&self, evdev: u16, down: bool) {
             self.keys.lock().unwrap().push((evdev, down));
@@ -510,6 +533,21 @@ mod tests {
         assert_eq!(q.call(json!({"nope": 1}))["error"]["class"], "GenericError");
         q.w.write_all(b"pas du json\n").unwrap();
         assert!(q.read()["error"]["desc"].as_str().unwrap().contains("JSON"));
+    }
+
+    #[test]
+    fn fv_resize_demande_une_taille_a_l_invite() {
+        let (_s, _c, _k, _d, p) = setup();
+        let mut q = Session::open(&p);
+        q.call(json!({"execute": "qmp_capabilities"}));
+        let ok =
+            q.call(json!({"execute": "fv-resize", "arguments": {"width": 1280, "height": 800}}));
+        assert_eq!(ok, json!({"return": {}}));
+        let refus =
+            q.call(json!({"execute": "fv-resize", "arguments": {"width": 100, "height": 100}}));
+        assert_eq!(refus["error"]["class"], "GenericError");
+        let manque = q.call(json!({"execute": "fv-resize", "arguments": {"width": 1280}}));
+        assert!(manque["error"]["desc"].as_str().unwrap().contains("height"));
     }
 
     #[test]

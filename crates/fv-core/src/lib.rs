@@ -123,6 +123,9 @@ pub enum CoreError {
     /// Réseaux virtuels (`fv-netd`, cartes des VM).
     #[error("réseau : {0}")]
     Network(String),
+    /// Réglage d'écran refusé (résolution ou échelle hors bornes, mode incohérent).
+    #[error("écran : {0}")]
+    Display(String),
     #[error("instantané « {0} » introuvable")]
     SnapshotNotFound(String),
     #[error("un instantané nommé « {0} » existe déjà")]
@@ -280,6 +283,19 @@ fn check_native_blockers(req: &CreateRequest, firmware_reads_cdrom: bool) -> Res
         "le moteur natif ne gère pas cette combinaison : {}.",
         blockers.join(" ; ")
     )))
+}
+
+/// Modification des réglages d'écran (étape 20a) ; `None` : champ inchangé.
+#[derive(Debug, Clone, Default)]
+pub struct DisplayUpdate {
+    pub mode: Option<ResizeMode>,
+    /// Résolution imposée (largeur, hauteur) ; ajustée et bornée par [`fv_config::Resolution::normalize`].
+    pub resolution: Option<(u32, u32)>,
+    /// Échelle de l'invité : `Some(None)` = automatique.
+    pub scale_percent: Option<Option<u32>>,
+    pub retina: Option<bool>,
+    /// Refuse le mode fixe sans aucune résolution connue (CLI ; l'app en propose toujours une).
+    pub require_resolution: bool,
 }
 
 /// Une VM, sa configuration, son emplacement et son état.
@@ -1500,6 +1516,68 @@ impl Manager {
         self.info(bundle)
     }
 
+    /// Réglages d'écran de l'étape 20a, validés puis persistés d'un seul bloc (VM en marche ou
+    /// non : `None` laisse le champ inchangé). La résolution est ajustée (largeur multiple de 8,
+    /// bornes du GPU virtio) ; l'échelle `Some(None)` revient à « automatique ».
+    pub fn update_display(&self, name: &str, update: &DisplayUpdate) -> Result<VmInfo, CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        let mut config = bundle.load()?;
+        let d = &mut config.display;
+        let mut next = d.clone();
+        if let Some(mode) = update.mode {
+            next.resize = mode;
+        }
+        if let Some((w, h)) = update.resolution {
+            next.fixed_resolution =
+                Some(fv_config::Resolution::normalize(w, h).map_err(CoreError::Display)?);
+        }
+        if let Some(scale) = update.scale_percent {
+            next.scale_percent = match scale {
+                Some(p) => Some(fv_config::Resolution::check_scale(p).map_err(CoreError::Display)?),
+                None => None,
+            };
+        }
+        if let Some(retina) = update.retina {
+            next.retina = retina;
+        }
+        if update.require_resolution
+            && next.resize == ResizeMode::Fixed
+            && next.fixed_resolution.is_none()
+        {
+            return Err(CoreError::Display(
+                "le mode « résolution fixe » demande une résolution (--resolution 1920x1080)"
+                    .into(),
+            ));
+        }
+        if next != *d {
+            *d = next;
+            bundle.save(&config)?;
+        }
+        self.info(bundle)
+    }
+
+    /// Applique à chaud la résolution imposée (mode fixe) d'une VM en marche : le GPU virtio
+    /// annonce la nouvelle taille (`GET_DISPLAY_INFO`, EDID) et signale le changement de
+    /// configuration. `Ok(None)` : rien à faire (VM arrêtée, ou mode « ajusté à la fenêtre » /
+    /// résolution laissée libre : c'est l'app, avec la taille de sa fenêtre, qui décide).
+    pub fn apply_display_live(
+        &self,
+        name: &str,
+    ) -> Result<Option<fv_config::Resolution>, CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        let config = bundle.load()?;
+        let d = &config.display;
+        let (ResizeMode::Fixed, Some(res)) = (d.resize, d.fixed_resolution) else {
+            return Ok(None);
+        };
+        if self.backend.status(&bundle) != VmState::Running {
+            return Ok(None);
+        }
+        self.backend
+            .set_display_size(&bundle, res.width, res.height)?;
+        Ok(Some(res))
+    }
+
     /// Choisit la carte graphique de l'invité (persisté, VM arrêtée ; effet au prochain
     /// démarrage). `Virgl` (accélération 3D, expérimental) exige la pile 3D et le pilote
     /// `viogpu3d` dans l'invité ; le retour à `Virtio` est refusé tant que Ferrovisor sait ce
@@ -2201,6 +2279,67 @@ mod tests {
             m.get("g").unwrap().config.display.gpu,
             fv_config::GpuMode::Virtio
         );
+    }
+
+    #[test]
+    fn affichage_20a_validation_et_persistance() {
+        let d = tempfile::tempdir().unwrap();
+        let m = manager(d.path());
+        m.create(req("d")).unwrap();
+        let fixed = DisplayUpdate {
+            mode: Some(ResizeMode::Fixed),
+            resolution: Some((1366, 768)),
+            scale_percent: Some(Some(150)),
+            ..Default::default()
+        };
+        let c = m.update_display("d", &fixed).unwrap().config.display;
+        assert_eq!(c.resize, ResizeMode::Fixed);
+        assert_eq!(c.fixed_resolution.unwrap().to_string(), "1360x768");
+        assert_eq!(c.scale_percent, Some(150));
+        // Refus : rien n'est modifié.
+        for bad in [
+            DisplayUpdate {
+                resolution: Some((320, 200)),
+                ..Default::default()
+            },
+            DisplayUpdate {
+                resolution: Some((7000, 4000)),
+                ..Default::default()
+            },
+            DisplayUpdate {
+                scale_percent: Some(Some(110)),
+                ..Default::default()
+            },
+        ] {
+            assert!(matches!(
+                m.update_display("d", &bad),
+                Err(CoreError::Display(_))
+            ));
+        }
+        assert_eq!(m.get("d").unwrap().config.display, c);
+        // Retour à « ajusté à la fenêtre » : la résolution mémorisée reste, l'échelle redevient auto.
+        let fit = DisplayUpdate {
+            mode: Some(ResizeMode::Auto),
+            scale_percent: Some(None),
+            ..Default::default()
+        };
+        let c = m.update_display("d", &fit).unwrap().config.display;
+        assert_eq!((c.resize, c.scale_percent), (ResizeMode::Auto, None));
+        assert!(c.fixed_resolution.is_some());
+        // CLI : le mode fixe exige une résolution connue.
+        m.create(req("e")).unwrap();
+        let sans = DisplayUpdate {
+            mode: Some(ResizeMode::Fixed),
+            require_resolution: true,
+            ..Default::default()
+        };
+        assert!(matches!(
+            m.update_display("e", &sans),
+            Err(CoreError::Display(_))
+        ));
+        // Mode ajusté ou VM arrêtée : rien à appliquer à chaud.
+        assert_eq!(m.apply_display_live("d").unwrap(), None);
+        assert_eq!(m.apply_display_live("e").unwrap(), None);
     }
 
     #[test]

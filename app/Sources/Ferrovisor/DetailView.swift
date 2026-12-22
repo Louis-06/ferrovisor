@@ -184,7 +184,14 @@ struct DetailView: View {
     private var displayText: String {
         DisplayGeometry.summary(
             size: isRunning ? model.displaySizes[vm.name] : nil,
-            auto: vm.displayResize == .auto, retina: vm.displayRetina)
+            auto: vm.displayResize == .auto, retina: vm.displayRetina,
+            fixedSize: displayTarget.fixedSize, scalePercent: displayTarget.scalePercent)
+    }
+
+    private var displayTarget: DisplaySettingsLogic.Target {
+        DisplaySettingsLogic.target(
+            fixedWidth: vm.displayFixedWidth, fixedHeight: vm.displayFixedHeight,
+            scalePercent: vm.displayScalePercent)
     }
 
     /// « Ferrovisor (edk2-stable…) · Secure Boot actif » ou « EDK2 de Homebrew · Secure Boot inactif ».
@@ -788,6 +795,7 @@ struct DetailView: View {
             TunnelsSection(
                 vm: vm.name, running: isRunning,
                 hasNics: !(model.networkUI.nics[vm.name] ?? []).isEmpty)
+            DisplaySettingsSection(vm: vm, idle: idle)
             secureBootSection(idle: idle)
             if !vm.isLinux {
                 gpu3d(idle: idle)

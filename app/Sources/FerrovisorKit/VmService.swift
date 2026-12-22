@@ -94,6 +94,22 @@ public final class VmService: Sendable {
         }.value
     }
 
+    /// Réglages d'écran en un bloc (mode, résolution fixe, échelle, Retina), validés par le cœur
+    /// Rust puis persistés (étape 20a).
+    public func updateDisplay(_ name: String, _ change: DisplayChange) async throws {
+        try await Task.detached { [manager] in
+            try manager.updateDisplay(name: name, change: change)
+        }.value
+    }
+
+    /// Envoie la résolution fixe à une VM en marche (GPU virtio) ; `nil` si rien à appliquer.
+    @discardableResult
+    public func applyDisplayLive(_ name: String) async throws -> DisplaySize? {
+        try await Task.detached { [manager] in
+            try manager.applyDisplayLive(name: name)
+        }.value
+    }
+
     /// Active ou coupe la haute résolution Retina (persisté).
     public func setDisplayRetina(_ name: String, _ retina: Bool) async throws {
         try await Task.detached { [manager] in

@@ -39,6 +39,8 @@ final class DisplayModel {
     /// Réglages d'affichage (la source de vérité est la configuration de la VM).
     var resizeMode: DisplayResize = .auto
     var retina = true
+    /// Résolution imposée et échelle choisie dans les réglages (étape 20a).
+    var target = DisplaySettingsLogic.Target(fixedSize: nil, scalePercent: nil)
     /// ⌘C, ⌘V… envoyés comme Ctrl+C, Ctrl+V… (préférence de l'app, activée par défaut).
     var commandToControl = KeyboardForwarder.commandToControl
     let resizer: DisplayResizeController
@@ -66,7 +68,13 @@ final class DisplayModel {
                 info = i
                 keyboardMode = i.keyboardMode
                 if Date() >= settingsLockedUntil {
-                    applySettings(resize: i.displayResize, retina: i.displayRetina, local: false)
+                    applySettings(
+                        resize: i.displayResize, retina: i.displayRetina,
+                        target: DisplaySettingsLogic.target(
+                            fixedWidth: i.displayFixedWidth,
+                            fixedHeight: i.displayFixedHeight,
+                            scalePercent: i.displayScalePercent),
+                        local: false)
                 }
             case .unavailable: info = nil
             case .missing:
@@ -118,11 +126,17 @@ final class DisplayModel {
 
     /// Applique les réglages d'affichage (`nil` : inchangé) ; `local` : changement de
     /// l'utilisateur, qui prime sur la configuration relue pendant 2 s.
-    func applySettings(resize: DisplayResize?, retina: Bool?, local: Bool = true) {
+    func applySettings(
+        resize: DisplayResize?, retina: Bool?, target: DisplaySettingsLogic.Target? = nil,
+        local: Bool = true
+    ) {
         if let resize { resizeMode = resize }
         if let retina { self.retina = retina }
+        if let target { self.target = target }
         if local { settingsLockedUntil = Date().addingTimeInterval(2) }
-        resizer.setSettings(auto: resizeMode == .auto, retina: self.retina)
+        resizer.setSettings(
+            auto: resizeMode == .auto, retina: self.retina, fixedSize: self.target.fixedSize,
+            scalePercent: self.target.scalePercent)
     }
 
     func close() {

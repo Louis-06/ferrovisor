@@ -324,6 +324,30 @@ enum Command {
         #[arg(long)]
         restore_secure_boot: bool,
     },
+    /// Réglages d'écran d'une VM (étape 20a) : sans option, affiche le réglage. `--mode fit`
+    /// (défaut : la résolution suit la fenêtre de l'app) ou `fixed` (résolution imposée,
+    /// `--resolution`). VM arrêtée : pris au prochain démarrage (annoncé par l'EDID du GPU
+    /// virtio). VM en marche : appliqué à chaud (évènement de configuration du GPU virtio, puis
+    /// repli par l'agent) ; l'échelle de l'invité (`--scale`) passe par l'agent.
+    Display {
+        name: String,
+        /// `fit` (ajusté à la fenêtre) ou `fixed` (résolution fixe)
+        #[arg(long)]
+        mode: Option<String>,
+        /// Résolution LARGEURxHAUTEUR (largeur arrondie à un multiple de 8 ; 640x480 à 5120x2880,
+        /// 3840x2400 pixels au plus) ; implique `--mode fixed` si le mode n'est pas donné
+        #[arg(long)]
+        resolution: Option<String>,
+        /// Haute résolution (Retina) en mode `fit` : `on` ou `off`
+        #[arg(long)]
+        retina: Option<String>,
+        /// Échelle de l'invité en % (100, 125, 150, 200) ou `auto`
+        #[arg(long)]
+        scale: Option<String>,
+        /// N'applique pas à chaud (réglage seulement enregistré)
+        #[arg(long)]
+        no_apply: bool,
+    },
     /// Capture l'écran d'une VM en cours dans un fichier PNG
     Screenshot { name: String, file: PathBuf },
     /// Envoie une combinaison de touches (noms de touches, ex. : shift f10)
@@ -3776,6 +3800,187 @@ fn agent_info_json(i: &fv_core::agent::AgentInfo) -> serde_json::Value {
 }
 
 /// Attend que `cond` devienne vraie (au plus `AGENT_WAIT`).
+/// Dimensions d'un PNG (en-tête IHDR) ; `None` si le fichier n'en est pas un.
+fn png_size(path: &std::path::Path) -> Option<(u32, u32)> {
+    let b = std::fs::read(path).ok()?;
+    if b.len() < 24 || b[..8] != [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a] {
+        return None;
+    }
+    let u = |i: usize| u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    Some((u(16), u(20)))
+}
+
+/// Taille actuelle de l'écran d'une VM en marche, mesurée par une capture (fichier temporaire
+/// supprimé aussitôt).
+fn screen_size(manager: &Manager, name: &str) -> Option<(u32, u32)> {
+    let f = std::env::temp_dir().join(format!("fvctl-display-{}-{name}.png", std::process::id()));
+    let r = manager
+        .screenshot(name, &f)
+        .ok()
+        .and_then(|()| png_size(&f));
+    let _ = std::fs::remove_file(&f);
+    r
+}
+
+/// Attend (au plus `secs` s) que l'écran atteigne `want`.
+fn wait_screen(manager: &Manager, name: &str, want: (u32, u32), secs: u64) -> Option<(u32, u32)> {
+    let end = std::time::Instant::now() + Duration::from_secs(secs);
+    loop {
+        let got = screen_size(manager, name);
+        if got == Some(want) || std::time::Instant::now() >= end {
+            return got;
+        }
+        std::thread::sleep(Duration::from_millis(700));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_display(
+    manager: &Manager,
+    name: &str,
+    mode: Option<String>,
+    resolution: Option<String>,
+    retina: Option<String>,
+    scale: Option<String>,
+    no_apply: bool,
+    json_out: bool,
+) -> Result<ExitCode, CoreError> {
+    let bad = |m: String| CoreError::Display(m);
+    let mode = match mode.as_deref() {
+        None => None,
+        Some("fit" | "auto") => Some(fv_core::ResizeMode::Auto),
+        Some("fixed" | "fixe") => Some(fv_core::ResizeMode::Fixed),
+        Some(o) => return Err(bad(format!("mode inconnu : « {o} » (fit ou fixed)"))),
+    };
+    let res = match resolution.as_deref() {
+        None => None,
+        Some(t) => {
+            let r = fv_config::Resolution::parse(t)
+                .ok_or_else(|| bad(format!("résolution illisible : « {t} » (ex. 1920x1080)")))?;
+            Some((r.width, r.height))
+        }
+    };
+    let retina = match retina.as_deref() {
+        None => None,
+        Some("on" | "oui") => Some(true),
+        Some("off" | "non") => Some(false),
+        Some(o) => return Err(bad(format!("--retina : on ou off (reçu « {o} »)"))),
+    };
+    let scale_percent = match scale.as_deref() {
+        None => None,
+        Some("auto") => Some(None),
+        Some(t) => Some(Some(t.trim_end_matches('%').parse().map_err(|_| {
+            bad(format!(
+                "échelle illisible : « {t} » (100, 125, 150, 200 ou auto)"
+            ))
+        })?)),
+    };
+    let changing = mode.is_some() || res.is_some() || retina.is_some() || scale_percent.is_some();
+    // Une résolution sans mode : la donner, c'est vouloir une résolution fixe.
+    let mode = mode.or(res.map(|_| fv_core::ResizeMode::Fixed));
+    let before = manager.get(name)?;
+    let info = if changing {
+        manager.update_display(
+            name,
+            &fv_core::DisplayUpdate {
+                mode,
+                resolution: res,
+                scale_percent,
+                retina,
+                require_resolution: true,
+            },
+        )?
+    } else {
+        before
+    };
+    let d = info.config.display.clone();
+    let running = info.state == fv_backend::VmState::Running;
+    let mut applied = serde_json::Map::new();
+    let mut lines: Vec<String> = Vec::new();
+    if changing && running && !no_apply {
+        if let Some(r) = manager.apply_display_live(name)? {
+            let want = (r.width, r.height);
+            let mut got = wait_screen(manager, name, want, 6);
+            let mut via = "GPU virtio";
+            if got != Some(want) {
+                // Repli : l'agent règle la résolution de l'invité (Windows 2D, Linux X11/GNOME).
+                if let Ok(link) = manager.open_agent(name, |_| {}) {
+                    if wait_for(|| link.is_socket_connected()) {
+                        let _ = link.request_resolution(r.width, r.height);
+                        got = wait_screen(manager, name, want, 15);
+                        via = "agent";
+                    }
+                }
+            }
+            let ok = got == Some(want);
+            applied.insert(
+                "resolution".into(),
+                json!({ "wanted": r.to_string(), "ok": ok,
+                "screen": got.map(|(w, h)| format!("{w}x{h}")), "via": via }),
+            );
+            lines.push(match (ok, got) {
+                (true, _) => format!("Résolution appliquée à chaud : {r} (par {via})"),
+                (false, Some((w, h))) => format!(
+                    "Résolution {r} demandée, écran actuel {w}x{h} (l'invité ne l'a pas prise : \
+                     essayez après la connexion, ou redémarrez la VM)"
+                ),
+                (false, None) => format!("Résolution {r} demandée ; écran illisible"),
+            });
+        }
+        if scale_percent.is_some() {
+            if let Some(p) = d.scale_percent {
+                let ok = match manager.open_agent(name, |_| {}) {
+                    Ok(link) if wait_for(|| link.is_socket_connected()) => {
+                        let sent = link.set_display_scale(p).is_ok();
+                        std::thread::sleep(Duration::from_secs(2));
+                        sent
+                    }
+                    _ => false,
+                };
+                applied.insert("scale".into(), json!({ "wanted": p, "sent": ok }));
+                lines.push(if ok {
+                    format!("Échelle {p} % envoyée à l'agent")
+                } else {
+                    format!("Échelle {p} % : agent injoignable (sera reprise par l'app)")
+                });
+            }
+        }
+    } else if changing && !running {
+        lines.push("VM arrêtée : réglage pris au prochain démarrage.".into());
+    }
+    let fixed = d.resize == fv_core::ResizeMode::Fixed;
+    let res_text = d
+        .fixed_resolution
+        .map_or_else(|| "non définie".to_string(), |r| r.to_string());
+    if json_out {
+        print_json(&json!({
+            "name": name,
+            "mode": if fixed { "fixed" } else { "fit" },
+            "resolution": d.fixed_resolution.map(|r| r.to_string()),
+            "retina": d.retina,
+            "scale_percent": d.scale_percent,
+            "running": running,
+            "applied": applied,
+        }));
+    } else {
+        println!(
+            "Écran de « {name} » : mode {} ; résolution fixe {res_text} ; Retina {} ; échelle {}",
+            if fixed {
+                "fixed (résolution fixe)"
+            } else {
+                "fit (ajusté à la fenêtre)"
+            },
+            if d.retina { "on" } else { "off" },
+            d.scale_percent
+                .map_or("auto".to_string(), |p| format!("{p} %")),
+        );
+        for l in lines {
+            println!("{l}");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn wait_for(cond: impl Fn() -> bool) -> bool {
     let end = std::time::Instant::now() + AGENT_WAIT;
     while std::time::Instant::now() < end {
@@ -6578,6 +6783,18 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 print_gpu3d_state(&info);
             }
         }
+        Command::Display {
+            name,
+            mode,
+            resolution,
+            retina,
+            scale,
+            no_apply,
+        } => {
+            return run_display(
+                &manager, &name, mode, resolution, retina, scale, no_apply, json_out,
+            )
+        }
         Command::Screenshot { name, file } => {
             let abs = std::path::absolute(&file).map_err(|e| CoreError::Io {
                 context: format!("chemin {}", file.display()),
@@ -7030,5 +7247,97 @@ mod aide_tests {
                 "« {w} » absent de `network --help` : {text}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests_display_20a {
+    use super::*;
+
+    #[test]
+    fn png_size_lit_l_en_tete() {
+        let mut b = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13];
+        b.extend_from_slice(b"IHDR");
+        b.extend_from_slice(&1920u32.to_be_bytes());
+        b.extend_from_slice(&1080u32.to_be_bytes());
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("x.png");
+        std::fs::write(&f, &b).unwrap();
+        assert_eq!(png_size(&f), Some((1920, 1080)));
+        std::fs::write(&f, b"pas un png du tout, trop court").unwrap();
+        assert_eq!(png_size(&f), None);
+    }
+
+    #[test]
+    fn display_options_et_reglage_persiste() {
+        let cli = Cli::try_parse_from([
+            "fvctl",
+            "display",
+            "vm",
+            "--resolution",
+            "1366x768",
+            "--scale",
+            "150",
+            "--retina",
+            "off",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Display {
+                resolution: Some(_),
+                retina: Some(_),
+                scale: Some(_),
+                ..
+            }
+        ));
+        // Sans option : affichage seul, rien n'est modifié ; avec : persisté (VM arrêtée).
+        let d = tempfile::tempdir().unwrap();
+        let m = Manager::with_backend(
+            d.path().join("VMs"),
+            Box::new(fv_backend::NativeBackend::new()),
+        );
+        let mk = |n: &str| {
+            let dir = d.path().join("VMs").join(format!("{n}.fvm"));
+            std::fs::create_dir_all(&dir).unwrap();
+            fv_config::VmBundle::at(dir)
+                .save(&fv_config::VmConfig::new(n))
+                .unwrap();
+        };
+        mk("v");
+        let run = |mode: Option<&str>, res: Option<&str>, scale: Option<&str>| {
+            run_display(
+                &m,
+                "v",
+                mode.map(Into::into),
+                res.map(Into::into),
+                None,
+                scale.map(Into::into),
+                false,
+                true,
+            )
+        };
+        let _ = run(None, None, None).unwrap();
+        assert_eq!(
+            m.get("v").unwrap().config.display.resize,
+            fv_core::ResizeMode::Auto
+        );
+        let _ = run(None, Some("1366x768"), Some("150")).unwrap();
+        let c = m.get("v").unwrap().config.display;
+        assert_eq!(c.resize, fv_core::ResizeMode::Fixed);
+        assert_eq!(c.fixed_resolution.unwrap().to_string(), "1360x768");
+        assert_eq!(c.scale_percent, Some(150));
+        assert!(run(None, Some("100x100"), None).is_err());
+        assert!(run(None, Some("abc"), None).is_err());
+        assert!(run(Some("zzz"), None, None).is_err());
+        let _ = run(Some("fit"), None, Some("auto")).unwrap();
+        let c = m.get("v").unwrap().config.display;
+        assert_eq!(
+            (c.resize, c.scale_percent),
+            (fv_core::ResizeMode::Auto, None)
+        );
+        // Mode fixe sans aucune résolution connue : refusé.
+        mk("w");
+        assert!(run_display(&m, "w", Some("fixed".into()), None, None, None, false, true).is_err());
     }
 }

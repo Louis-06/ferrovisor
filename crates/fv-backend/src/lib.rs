@@ -124,6 +124,16 @@ pub trait Backend: Send + Sync {
     fn screendump(&self, _bundle: &VmBundle, _path: &Path) -> Result<(), BackendError> {
         Err(BackendError::Unsupported("screenshot".into()))
     }
+    /// Demande à l'invité, à chaud, de passer à `width` x `height` : le GPU virtio annonce la
+    /// nouvelle taille (`GET_DISPLAY_INFO`, EDID) et signale le changement de configuration.
+    fn set_display_size(
+        &self,
+        _bundle: &VmBundle,
+        _width: u32,
+        _height: u32,
+    ) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported("résolution à chaud".into()))
+    }
     /// Prépare l'ISO « Outils Ferrovisor » (téléchargement ou copie de virtio-win, puis
     /// construction) dans `data_root` et renvoie son chemin.
     fn prepare_tools_media(

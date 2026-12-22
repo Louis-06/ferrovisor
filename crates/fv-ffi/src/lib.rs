@@ -185,6 +185,51 @@ impl From<DisplayResize> for CoreResize {
     }
 }
 
+/// Modification des réglages d'écran (étape 20a) ; les champs `None` restent inchangés.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DisplayChange {
+    pub resize: Option<DisplayResize>,
+    /// Résolution imposée (les deux ensemble) : ajustée et bornée côté Rust.
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    /// Échelle de l'invité en % ; ignorée si `auto_scale`.
+    pub scale_percent: Option<u32>,
+    /// Revenir à l'échelle automatique.
+    pub auto_scale: bool,
+    pub retina: Option<bool>,
+}
+
+/// Résolution validée pour l'écran de l'invité (largeur multiple de 8, bornes du GPU virtio) ;
+/// l'erreur est le message à montrer.
+#[uniffi::export]
+pub fn normalize_resolution(width: u32, height: u32) -> Result<DisplaySize, FvError> {
+    fv_config::Resolution::normalize(width, height)
+        .map(|r| DisplaySize {
+            width: r.width,
+            height: r.height,
+        })
+        .map_err(|message| FvError::InvalidConfig { message })
+}
+
+/// Résolutions courantes proposées dans les réglages.
+#[uniffi::export]
+pub fn common_resolutions() -> Vec<DisplaySize> {
+    fv_config::COMMON_RESOLUTIONS
+        .iter()
+        .filter_map(|&(w, h)| fv_config::Resolution::normalize(w, h).ok())
+        .map(|r| DisplaySize {
+            width: r.width,
+            height: r.height,
+        })
+        .collect()
+}
+
+/// Échelles de l'invité proposées (en %).
+#[uniffi::export]
+pub fn guest_scales() -> Vec<u32> {
+    fv_config::GUEST_SCALES.to_vec()
+}
+
 /// Description d'une VM.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct VmInfo {
@@ -210,6 +255,11 @@ pub struct VmInfo {
     pub display_resize: DisplayResize,
     /// Haute résolution (un pixel invité par pixel physique).
     pub display_retina: bool,
+    /// Résolution imposée en mode fixe (largeur ; hauteur) : `None` tant qu'aucune n'est choisie.
+    pub display_fixed_width: Option<u32>,
+    pub display_fixed_height: Option<u32>,
+    /// Échelle de l'invité en % (100, 125, 150, 200) ; `None` : automatique.
+    pub display_scale_percent: Option<u32>,
     /// Accélération 3D (expérimental) activée : pile 3D, `virtio-gpu-gl`, pilote viogpu3d.
     pub display_gpu3d: bool,
     /// Moteur natif (`fv-vmm`, Hypervisor.framework). Faux : VM historique « à migrer », qui ne
@@ -290,6 +340,9 @@ impl From<CoreInfo> for VmInfo {
             clipboard_sharing: c.sharing.clipboard,
             display_resize: c.display.resize.into(),
             display_retina: c.display.retina,
+            display_fixed_width: c.display.fixed_resolution.map(|r| r.width),
+            display_fixed_height: c.display.fixed_resolution.map(|r| r.height),
+            display_scale_percent: c.display.scale_percent,
             display_gpu3d: c.display.gpu == fv_core::GpuMode::Virgl,
             engine_native: c.backend == fv_config::BackendKind::Native,
             has_conversion_backup,
@@ -515,6 +568,7 @@ impl From<CoreError> for FvError {
             | CoreError::Convert(_)
             | CoreError::Install(_)
             | CoreError::Network(_) => Self::Backend { message },
+            CoreError::Display(_) => Self::InvalidConfig { message },
             CoreError::SnapshotNotFound(_) | CoreError::Snapshot(_) => Self::Backend { message },
             CoreError::SnapshotExists(_) | CoreError::InvalidSnapshotName(_) => {
                 Self::InvalidConfig { message }
@@ -799,6 +853,42 @@ impl FvManager {
     }
 
     /// Active ou coupe la haute résolution Retina (persisté).
+    /// Réglages d'écran en un bloc (mode, résolution fixe, échelle, Retina), validés puis
+    /// persistés ; la VM en marche les applique à chaud (par l'app ou `apply_display_live`).
+    pub fn update_display(&self, name: String, change: DisplayChange) -> Result<(), FvError> {
+        let resolution = match (change.width, change.height) {
+            (Some(w), Some(h)) => Some((w, h)),
+            _ => None,
+        };
+        let scale_percent = if change.auto_scale {
+            Some(None)
+        } else {
+            change.scale_percent.map(Some)
+        };
+        self.manager.update_display(
+            &name,
+            &fv_core::DisplayUpdate {
+                mode: change.resize.map(Into::into),
+                resolution,
+                scale_percent,
+                retina: change.retina,
+                require_resolution: false,
+            },
+        )?;
+        Ok(())
+    }
+
+    /// Envoie à chaud la résolution fixe à une VM en marche (GPU virtio) ; sans effet sinon.
+    pub fn apply_display_live(&self, name: String) -> Result<Option<DisplaySize>, FvError> {
+        Ok(self
+            .manager
+            .apply_display_live(&name)?
+            .map(|r| DisplaySize {
+                width: r.width,
+                height: r.height,
+            }))
+    }
+
     pub fn set_display_retina(&self, name: String, retina: bool) -> Result<(), FvError> {
         self.manager.set_display_retina(&name, retina)?;
         Ok(())
@@ -1162,5 +1252,62 @@ mod tests {
         let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let l = FvManager::new().host_limits();
         assert!(l.cpus >= 1 && l.max_vm_memory_mib <= l.memory_mib);
+    }
+
+    #[test]
+    fn reglages_d_ecran_20a() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("FV_HOME", dir.path());
+        let m = FvManager::new();
+        m.create_vm(CreateVmRequest {
+            name: "e".into(),
+            iso_path: None,
+            cpus: 1,
+            memory_mib: 512,
+            disk_gib: 1,
+            secure_boot: false,
+            unattended: false,
+            linux: None,
+        })
+        .unwrap();
+        let v = m.list_vms().unwrap().remove(0);
+        assert_eq!(
+            (v.display_fixed_width, v.display_scale_percent),
+            (None, None)
+        );
+        m.update_display(
+            "e".into(),
+            DisplayChange {
+                resize: Some(DisplayResize::Fixed),
+                width: Some(1366),
+                height: Some(768),
+                scale_percent: Some(125),
+                auto_scale: false,
+                retina: None,
+            },
+        )
+        .unwrap();
+        let v = m.list_vms().unwrap().remove(0);
+        assert_eq!(v.display_resize, DisplayResize::Fixed);
+        assert_eq!(
+            (v.display_fixed_width, v.display_fixed_height),
+            (Some(1360), Some(768))
+        );
+        assert_eq!(v.display_scale_percent, Some(125));
+        let bad = DisplayChange {
+            resize: None,
+            width: Some(100),
+            height: Some(100),
+            scale_percent: None,
+            auto_scale: false,
+            retina: None,
+        };
+        assert!(m.update_display("e".into(), bad).is_err());
+        assert!(normalize_resolution(1920, 1080).is_ok());
+        assert!(normalize_resolution(9000, 9000).is_err());
+        assert_eq!(common_resolutions().len(), 11);
+        assert_eq!(guest_scales(), vec![100, 125, 150, 200]);
+        assert_eq!(m.apply_display_live("e".into()).unwrap(), None);
     }
 }

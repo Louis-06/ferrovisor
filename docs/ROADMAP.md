@@ -12,9 +12,16 @@ autorisation qu'Apple réserve aux développeurs inscrits).
 | Réseau avancé | fait (étapes 15a à 15g) ; reste à valider par l'utilisateur : pont sur un adaptateur Ethernet USB, tunnels avec les vrais `cloudflared` et `tailscale` | `docs/guide-reseau.md` |
 | VM Linux (Ubuntu, Fedora, Debian, Kali) | **fait** (étapes 16a à 16h) : images cloud, installation depuis une ISO, agent, bureau, partage, clones et instantanés | `docs/phase-16*.md` |
 | QEMU retiré | **fait** (étape 17j) : un seul moteur, plus de `qemu-system-*` ni de `qemu-img` ; une ancienne VM reste convertible (`fvctl convert-backend`) | `docs/plan-retrait-qemu.md` |
+| Résolution de l'écran modifiable (Windows et Linux) | **fait** (étape 20a) : réglages « Écran » de l'app, `fvctl display`, application à chaud par le GPU virtio ; reste la 3D (étape 20b) | `docs/phase-20a.md` |
 | Petits défauts connus | corrigés ou documentés (étape 18a) | `docs/phase-18a.md` |
 | Accélération 3D Windows | **expérimentale** : pilote viogpu3d signé par un certificat de test, mode test de Windows, incompatible avec Secure Boot ; pile 3D autonome (17c) | `docs/phase-7a.md`, `docs/phase-10.md` |
 | Accélération 3D Linux | **en pause** : Venus fonctionne hors écran mais n'accélère pas le bureau (MoltenVK, Zink impossible) ; la voie utile est virgl via ANGLE, gros chantier non lancé | `docs/phase-16g.md` |
+
+## Étape 20 : affichage
+
+- **20a (fait)** : résolution modifiable dans les réglages des VM Windows et Linux (mode « ajusté à la fenêtre » ou
+  « résolution fixe », échelle de l'invité, Retina), `fvctl display`. Voir `docs/phase-20a.md`.
+- **20b (à faire)** : accélération 3D sous Windows et Linux (état des lieux : `docs/phase-7a.md`, `docs/phase-16g.md`).
 
 ## Prochain chantier : empaquetage v1
 
