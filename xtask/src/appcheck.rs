@@ -26,6 +26,7 @@ pub const REQUIRED_EXEC: &[&str] = &[
 /// Autres fichiers exigés.
 pub const REQUIRED_FILES: &[&str] = &[
     "Contents/Info.plist",
+    "Contents/Resources/AppIcon.icns",
     "Contents/Resources/fv-agent.exe",
     "Contents/Resources/viogpu3d-arm64/viogpu3d.inf",
     "Contents/Resources/viogpu3d-arm64/viogpu3d.cat",

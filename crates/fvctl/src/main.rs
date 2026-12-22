@@ -5764,7 +5764,7 @@ fn run_share(
                         "indisponible (serveur SMB absent)"
                     };
                     println!("Glisser-déposer (partage de transfert) : {availability}");
-                    println!("Fichiers de Windows vers le Mac (boîte d'envoi) : {availability}");
+                    println!("Fichiers de la VM vers le Mac (boîte d'envoi) : {availability}");
                 }
                 match &st.folder {
                     None => println!("Dossier partagé : aucun"),

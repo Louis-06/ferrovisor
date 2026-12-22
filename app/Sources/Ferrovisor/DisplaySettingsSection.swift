@@ -132,7 +132,7 @@ struct DisplaySettingsSection: View {
                 DisplaySettingsLogic.note(
                     fixed: fixed, running: isRunning, gpu3d: vm.displayGpu3d, isLinux: vm.isLinux)
             )
-            .font(.callout).foregroundStyle(.secondary)
+            .font(.callout).foregroundStyle(.secondary).fullText()
             .lineLimit(3)
         }
         .onAppear { fillCustom() }

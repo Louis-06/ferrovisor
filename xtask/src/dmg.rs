@@ -23,9 +23,8 @@ Windows sont dans l'app. Rien d'autre n'est à installer.
 
 2. Premier lancement (app non notariée)
 ---------------------------------------
-macOS peut refuser d'ouvrir l'app en double-cliquant. Dans ce cas :
-  - clic droit (ou Ctrl + clic) sur Ferrovisor.app > Ouvrir > Ouvrir ;
-  - ou Réglages Système > Confidentialité et sécurité > « Ouvrir quand même », après un premier essai.
+macOS peut refuser d'ouvrir l'app en double-cliquant. Dans ce cas, après ce premier essai :
+Réglages Système > Confidentialité et sécurité > « Ouvrir quand même » (en bas de la page).
 Si l'image disque a été téléchargée par un navigateur, vous pouvez aussi retirer la quarantaine :
   xattr -dr com.apple.quarantine /Applications/Ferrovisor.app
 
@@ -85,11 +84,12 @@ pub fn run(args: &[&str]) -> Res<()> {
     }
     let r = root();
     let version = crate::app::workspace_version()?;
-    let stage = r.join("dist/dmg");
+    // `.noindex` : Spotlight ignore ce dossier, la copie de travail n'apparaît pas à côté de l'app installée.
+    let stage = r.join("dist/dmg.noindex");
     let app = stage.join("Ferrovisor.app");
     if build {
         let _ = fs::remove_dir_all(&stage);
-        fs::create_dir_all(&stage).map_err(ctx("création de dist/dmg"))?;
+        fs::create_dir_all(&stage).map_err(ctx("création de dist/dmg.noindex"))?;
         crate::app::build(true, &app)?;
     } else if !app.is_dir() {
         return Err(format!(
@@ -189,7 +189,12 @@ mod tests {
         let t = read_me("1.0.0-alpha.1");
         assert!(t.starts_with("Ferrovisor 1.0.0-alpha.1"));
         assert!(!t.contains("{version}") && !t.contains("/Users/"));
-        for mot in ["clic droit", "fvctl", "Désinstallation", "assistant réseau"] {
+        for mot in [
+            "ouvrir quand même",
+            "fvctl",
+            "Désinstallation",
+            "assistant réseau",
+        ] {
             assert!(t.to_lowercase().contains(&mot.to_lowercase()), "{mot}");
         }
     }

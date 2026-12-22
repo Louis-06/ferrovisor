@@ -86,8 +86,7 @@ Signature **ad hoc** (pas de compte développeur), pas de notarisation. `fv-vmm`
 Mach-O : signé, aucune dépendance hors `/usr/lib`, `/System/Library` et l'app (rien de `/opt/homebrew` ni `/usr/local`),
 aucun fichier qemu, firmware conforme à son manifeste, aucun chemin personnel dans les fichiers texte.
 
-Première ouverture : clic droit sur l'app > Ouvrir > Ouvrir, ou Réglages Système > Confidentialité et sécurité > « Ouvrir
-quand même ». Une app copiée localement depuis l'image disque n'a pas de quarantaine ; si l'image vient d'un navigateur :
+Première ouverture : si macOS refuse, Réglages Système > Confidentialité et sécurité > « Ouvrir quand même ». Une app copiée localement depuis l'image disque n'a pas de quarantaine ; si l'image vient d'un navigateur :
 `xattr -dr com.apple.quarantine /Applications/Ferrovisor.app`.
 
 ## Installation, `fvctl`, désinstallation

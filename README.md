@@ -37,8 +37,8 @@ n'ont pas été essayées.
 ## Installer (image disque)
 
 `cargo xtask dmg` produit `dist/Ferrovisor-<version>-arm64.dmg` (app autonome : moteur, TPM, firmware, pile 3D, agents ;
-signature ad hoc, pas de notarisation). Glissez `Ferrovisor.app` dans Applications ; au premier lancement, clic droit >
-Ouvrir (ou Réglages Système > Confidentialité et sécurité > « Ouvrir quand même »). L'app vérifie son environnement
+signature ad hoc, pas de notarisation). Glissez `Ferrovisor.app` dans Applications ; si macOS refuse le premier
+lancement : Réglages Système > Confidentialité et sécurité > « Ouvrir quand même ». L'app vérifie son environnement
 (`fvctl doctor`), ne télécharge jamais sans accord, et n'installe l'assistant réseau privilégié que sur demande.
 `fvctl` est dans l'app (`Contents/MacOS/fvctl`) : lien `sudo ln -sf /Applications/Ferrovisor.app/Contents/MacOS/fvctl
 /usr/local/bin/fvctl`. Détails, ordre de découverte des composants et limites : `docs/phase-22a.md`.

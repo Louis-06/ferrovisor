@@ -223,7 +223,7 @@ struct DetailView: View {
                     + "Ferrovisor (PK, KEK) ; les certificats officiels de Microsoft sont enrôlés dans KEK et db. "
                     + "Incompatible avec la 3D expérimentale (mode test de Windows)."
             )
-            .font(.callout).foregroundStyle(.secondary)
+            .font(.callout).foregroundStyle(.secondary).fullText()
             if missingFirmware {
                 Label(
                     "Firmware Ferrovisor non construit : scripts/build-firmware.sh", systemImage: "exclamationmark.triangle"
@@ -231,7 +231,7 @@ struct DetailView: View {
             }
             if vm.displayGpu3d && !vm.isLinux && !vm.secureBoot {
                 Label("La 3D est activée : désactivez-la pour utiliser Secure Boot.", systemImage: "info.circle")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.secondary).fullText()
             }
             if let info, !info.certificates.isEmpty {
                 DisclosureGroup("Certificats enrôlés (\(info.certificates.count))") {
@@ -279,7 +279,7 @@ struct DetailView: View {
                     + "de la VM sur l'OpenGL d'Apple ; les instantanés avec la mémoire ne sont pas pris en charge "
                     + "en 3D ; désactivée par défaut. Aucun pilote à installer."
             )
-            .font(.callout).foregroundStyle(.secondary)
+            .font(.callout).foregroundStyle(.secondary).fullText()
             if let reason = unavailable {
                 Label(reason, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             }
@@ -289,7 +289,7 @@ struct DetailView: View {
                         ? "3D active pour cette séance (« glxinfo -B » dans la VM doit afficher « virgl »)."
                         : "3D prévue au prochain démarrage.",
                     systemImage: "cube")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.callout).foregroundStyle(.secondary).fullText()
             }
         }
     }
@@ -331,7 +331,7 @@ struct DetailView: View {
                     + "Windows passe en mode test (filigrane « Mode test ») et Secure Boot est coupé. "
                     + "L'installation est automatique. Fonctionnalité expérimentale."
             )
-            .font(.callout).foregroundStyle(.secondary)
+            .font(.callout).foregroundStyle(.secondary).fullText()
             if let reason = unavailable {
                 Label(reason, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             }
@@ -340,7 +340,7 @@ struct DetailView: View {
                     isRunning
                         ? "En attente de l'agent Ferrovisor dans Windows…"
                         : "Démarrez la VM : le pilote 3D s'installera tout seul dès que l'agent est connecté.")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.callout).foregroundStyle(.secondary).fullText()
             }
             if let driverLine {
                 Text(driverLine).foregroundStyle(.secondary)
@@ -378,7 +378,7 @@ struct DetailView: View {
                             .help("VM démarrée avec l'agent connecté ; Windows redémarre ensuite")
                         }
                         if let m = model.gpuDriverMessage[vm.name] {
-                            Text(m).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                            Text(m).font(.callout).foregroundStyle(.secondary).fullText().textSelection(.enabled)
                         }
                     }
                     .padding(.top, 4)
@@ -439,7 +439,7 @@ struct DetailView: View {
         return VStack(alignment: .leading, spacing: 6) {
             Text("Réseau").font(.headline)
             if nics.isEmpty {
-                Text(networkLegacyNotice()).font(.callout).foregroundStyle(.secondary)
+                Text(networkLegacyNotice()).font(.callout).foregroundStyle(.secondary).fullText()
                 Button {
                     Task { await model.addNic(vm.name, network: networkDefaultName()) }
                 } label: {
@@ -501,7 +501,7 @@ struct DetailView: View {
                     .help("Ouvre l'analyseur de trafic (type Wireshark) sur les cartes de cette VM")
                 }
             }
-            if let block, !nics.isEmpty { Text(block).font(.callout).foregroundStyle(.secondary) }
+            if let block, !nics.isEmpty { Text(block).font(.callout).foregroundStyle(.secondary).fullText() }
         }
         .task(id: "\(vm.name)-\(vm.state)") {
             await model.loadNetworks()
@@ -552,7 +552,7 @@ struct DetailView: View {
             Text(
                 engineSectionText(native: vm.engineNative)
             )
-            .font(.callout).foregroundStyle(.secondary)
+            .font(.callout).foregroundStyle(.secondary).fullText()
             HStack(spacing: 12) {
                 if !vm.engineNative {
                     Button {
@@ -638,14 +638,14 @@ struct DetailView: View {
                         set: { ro in Task { await model.setShareReadOnly(vm.name, ro) } })
                 )
                 .disabled(!idle)
-                Text(shareStatusText).foregroundStyle(.secondary)
+                Text(shareStatusText).foregroundStyle(.secondary).fullText()
             }
             if let hint = model.shareHint[vm.name] {
                 Label(hint, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             }
             if !model.sambaInstalled {
                 Label("Serveur de dossiers partagés introuvable (fv-smbd ou Samba selon le réglage)", systemImage: "info.circle")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.secondary).fullText()
             }
         }
     }
@@ -658,7 +658,7 @@ struct DetailView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Fichiers de la VM").font(.headline)
             Text("Glisser des fichiers du Mac sur l'écran de la VM les copie dans ~/Ferrovisor.")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.secondary).fullText()
             Button {
                 fetchFromGuest()
             } label: {
@@ -666,7 +666,7 @@ struct DetailView: View {
             }
             .disabled(!isRunning || model.agents[vm.name]?.isConnected != true)
             .help("Copie un fichier ou dossier de la VM Linux (chemin absolu) dans un dossier du Mac")
-            if let fetchResult { Text(fetchResult).foregroundStyle(.secondary) }
+            if let fetchResult { Text(fetchResult).foregroundStyle(.secondary).fullText() }
         }
     }
 
@@ -844,8 +844,7 @@ struct DetailView: View {
 
             if vm.toolsAttached || model.toolsHint[vm.name] != nil {
                 Label(AppModel.toolsHintText, systemImage: "info.circle")
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .foregroundStyle(.secondary).fullText()
             }
 
             HStack(spacing: 12) {
@@ -864,5 +863,12 @@ struct DetailView: View {
             }
         }
         .lineLimit(1)
+    }
+}
+
+extension View {
+    /// Texte explicatif affiché en entier : la fiche impose une seule ligne (`lineLimit(1)`) à ses libellés.
+    func fullText() -> some View {
+        lineLimit(nil).fixedSize(horizontal: false, vertical: true)
     }
 }

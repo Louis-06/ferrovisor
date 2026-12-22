@@ -257,6 +257,12 @@ pub fn build(complete: bool, app: &Path) -> Res<PathBuf> {
     )
     .map_err(ctx("écriture de Info.plist"))?;
 
+    // Icône de l'app (dessin source : app/Resources/icone.svg).
+    copy_file(
+        &r.join("app/Resources/AppIcon.icns"),
+        &app.join("Contents/Resources/AppIcon.icns"),
+    )?;
+
     println!("==> Signature ad-hoc");
     sign_adhoc(&app.join("Contents/MacOS/fv-agent-relay"), true, None)?;
     sign_adhoc(&app.join("Contents/MacOS/fv-netd"), true, None)?;
