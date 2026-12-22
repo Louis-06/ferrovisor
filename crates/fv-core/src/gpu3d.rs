@@ -144,6 +144,12 @@ pub fn host_problem() -> Option<String> {
     None
 }
 
+/// Problème de la pile 3D pour une VM **Linux** (étape 20c) : seule la pile de rendu compte (pas de
+/// pilote à installer : les pilotes DRM et Mesa de la distribution suffisent). `None` : prête.
+pub fn linux_host_problem() -> Option<String> {
+    stack_problem(fv_backend::host3d::prefix_3d().as_deref())
+}
+
 /// Nom et état de l'adaptateur virtio d'après `GpuDriverStatus::adapter`
 /// (« nom | état | code d'erreur | version », éventuellement plusieurs séparés par « ; »).
 #[derive(Debug, Clone, PartialEq, Eq)]

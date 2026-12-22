@@ -795,6 +795,11 @@ impl FvManager {
         fv_core::gpu3d::host_problem()
     }
 
+    /// Idem pour une VM **Linux** : seule la pile de rendu est requise (aucun pilote à installer).
+    pub fn gpu3d_linux_unavailable_reason(&self) -> Option<String> {
+        fv_core::gpu3d::linux_host_problem()
+    }
+
     /// Active la 3D (VM arrêtée) et arme l'installation automatique du pilote : au prochain
     /// démarrage, dès que l'agent est connecté, il s'installe tout seul (mode test, redémarrage
     /// de Windows). Secure Boot actif : refusé tant que `cut_secure_boot` est faux (l'app demande

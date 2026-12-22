@@ -270,6 +270,15 @@ final class AppModel {
 
     /// Pourquoi la 3D est indisponible (pile 3D absente), `nil` si possible.
     var gpu3dUnavailableReason: String? { service.gpu3dUnavailableReason() }
+    var gpu3dLinuxUnavailableReason: String? { service.gpu3dLinuxUnavailableReason() }
+
+    /// Active ou coupe la 3D expérimentale d'une VM Linux (étape 20c : OpenGL par virgl, Vulkan par
+    /// Venus ; VM arrêtée, effet au prochain démarrage ; aucun pilote à installer).
+    func setLinuxGpu3d(_ name: String, _ on: Bool) async {
+        await run(name, on ? "Activation de la 3D…" : "Désactivation de la 3D…") {
+            try await service.setDisplayGpu3d(name, on)
+        }
+    }
 
     /// État Secure Boot par VM (rafraîchi à l'affichage de la fiche et après un changement).
     var secureBoot: [String: SecureBootInfo] = [:]

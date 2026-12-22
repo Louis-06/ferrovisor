@@ -163,6 +163,9 @@ public final class VmService: Sendable {
     /// Pourquoi la 3D est indisponible sur ce Mac (`nil` : pile 3D présente).
     public func gpu3dUnavailableReason() -> String? { manager.gpu3dUnavailableReason() }
 
+    /// Idem pour une VM Linux (étape 20c) : seule la pile de rendu est requise.
+    public func gpu3dLinuxUnavailableReason() -> String? { manager.gpu3dLinuxUnavailableReason() }
+
     // MARK: Réseaux (étape 15a)
 
     public func networks() async throws -> [NetworkSummary] {

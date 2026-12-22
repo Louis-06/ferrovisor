@@ -26,21 +26,53 @@ pub const FLAG_RENDER_SERVER: c_int = 1 << 9;
 pub const FLAG_NEPTUNE: c_int = 1 << 15;
 
 /// Identifiants de capsets (virtio-gpu).
+pub const CAPSET_VIRGL: u32 = 1;
+pub const CAPSET_VIRGL2: u32 = 2;
 pub const CAPSET_VENUS: u32 = 4;
 pub const CAPSET_NEPTUNE: u32 = 7;
 
-/// `virgl_renderer_callbacks` (version 3).
+/// `virgl_renderer_callbacks` (version 4).
 #[repr(C)]
 pub struct Callbacks {
     pub version: c_int,
     pub write_fence: Option<extern "C" fn(*mut c_void, u32)>,
-    pub create_gl_context: Option<extern "C" fn()>,
-    pub destroy_gl_context: Option<extern "C" fn()>,
-    pub make_current: Option<extern "C" fn()>,
+    pub create_gl_context:
+        Option<extern "C" fn(*mut c_void, c_int, *mut crate::glctx::CtxParam) -> *mut c_void>,
+    pub destroy_gl_context: Option<extern "C" fn(*mut c_void, *mut c_void)>,
+    pub make_current: Option<extern "C" fn(*mut c_void, c_int, *mut c_void) -> c_int>,
     pub get_drm_fd: Option<extern "C" fn()>,
     pub write_context_fence: Option<extern "C" fn(*mut c_void, u32, u32, u64)>,
     pub get_server_fd: Option<extern "C" fn()>,
     pub get_egl_display: Option<extern "C" fn()>,
+}
+
+/// `virgl_renderer_resource_create_args` (ressource `vrend`, OpenGL).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CreateArgs {
+    pub handle: u32,
+    pub target: u32,
+    pub format: u32,
+    pub bind: u32,
+    pub width: u32,
+    pub height: u32,
+    pub depth: u32,
+    pub array_size: u32,
+    pub last_level: u32,
+    pub nr_samples: u32,
+    pub flags: u32,
+}
+
+/// `struct virgl_box` : boîte de transfert (x, y, z, largeur, hauteur, profondeur).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VBox {
+    pub x: u32,
+    pub y: u32,
+    pub z: u32,
+    pub w: u32,
+    pub h: u32,
+    pub d: u32,
 }
 
 /// `virgl_renderer_resource_create_blob_args`.
@@ -103,6 +135,30 @@ pub struct Virgl {
     ctx_detach_resource: unsafe extern "C" fn(c_int, c_int),
     context_create_fence: unsafe extern "C" fn(u32, u32, u32, u64) -> c_int,
     poll: unsafe extern "C" fn(),
+    resource_create: unsafe extern "C" fn(*mut CreateArgs, *mut libc::iovec, u32) -> c_int,
+    transfer_read_iov: unsafe extern "C" fn(
+        u32,
+        u32,
+        u32,
+        u32,
+        u32,
+        *mut VBox,
+        u64,
+        *mut libc::iovec,
+        c_int,
+    ) -> c_int,
+    transfer_write_iov: unsafe extern "C" fn(
+        u32,
+        u32,
+        c_int,
+        u32,
+        u32,
+        *mut VBox,
+        u64,
+        *mut libc::iovec,
+        u32,
+    ) -> c_int,
+    create_fence: unsafe extern "C" fn(c_int, u32) -> c_int,
 }
 
 /// Canal vers le fil de travail : les rappels de la bibliothèque n'y déposent que des
@@ -127,8 +183,18 @@ extern "C" fn cb_write_context_fence(
     }
 }
 
-extern "C" fn cb_write_fence(_cookie: *mut c_void, _fence: u32) {
-    // Clôtures « globales » (contexte 0) : réservées à vrend, absent ici.
+extern "C" fn cb_write_fence(_cookie: *mut c_void, fence: u32) {
+    // Clôtures « globales » (sans anneau) de `vrend` : contexte 0 et anneau `u32::MAX` dans
+    // l'événement (aucun contexte réel n'a l'identifiant 0).
+    if let Ok(g) = SINK.lock() {
+        if let Some(f) = g.as_ref() {
+            f(FenceEvent {
+                ctx_id: 0,
+                ring_idx: u32::MAX,
+                fence_id: u64::from(fence),
+            });
+        }
+    }
 }
 
 /// Installe (ou retire) le récepteur des clôtures retirées.
@@ -145,6 +211,7 @@ struct Loaded {
 
 static LOADED: OnceLock<Result<Loaded, String>> = OnceLock::new();
 static INIT: Mutex<bool> = Mutex::new(false);
+static GL_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static CALLBACKS: OnceLock<usize> = OnceLock::new();
 
 /// Préfixes candidats de la pile 3D : `FV_VMM_3D_PREFIX`, `FV_3D_PREFIX`, `Resources/3d` de l'app (relatif à
@@ -230,6 +297,10 @@ fn load(prefix: &Path) -> Result<Loaded, String> {
         ctx_detach_resource: sym(lib, "virgl_renderer_ctx_detach_resource")?,
         context_create_fence: sym(lib, "virgl_renderer_context_create_fence")?,
         poll: sym(lib, "virgl_renderer_poll")?,
+        resource_create: sym(lib, "virgl_renderer_resource_create")?,
+        transfer_read_iov: sym(lib, "virgl_renderer_transfer_read_iov")?,
+        transfer_write_iov: sym(lib, "virgl_renderer_transfer_write_iov")?,
+        create_fence: sym(lib, "virgl_renderer_create_fence")?,
     };
     Ok(Loaded {
         api,
@@ -288,11 +359,20 @@ pub fn loaded_prefix() -> Option<PathBuf> {
 }
 
 impl Virgl {
-    /// Initialise le moteur (idempotent) : Venus + Neptune via le serveur de rendu, sans GL.
-    pub fn init_once(&self) -> Result<(), String> {
+    /// Initialise le moteur (idempotent). `gl` faux : Venus + Neptune via le serveur de rendu, sans
+    /// GL (Windows). `gl` vrai (Linux, étape 20c) : moteur `vrend` (OpenGL, capsets virgl) par
+    /// CGL, plus Venus ; Neptune (Direct3D 11) n'est pas demandé.
+    pub fn init_once(&self, gl: bool) -> Result<(), String> {
         let mut done = INIT.lock().unwrap();
         if *done {
-            return Ok(());
+            return if GL_MODE.load(std::sync::atomic::Ordering::Acquire) == gl {
+                Ok(())
+            } else {
+                Err("le moteur 3D est déjà initialisé dans l'autre mode (GL/sans GL)".into())
+            };
+        }
+        if gl {
+            crate::glctx::available()?;
         }
         if let Some(p) = loaded_prefix() {
             set_environment(&p);
@@ -300,18 +380,22 @@ impl Virgl {
         // Rappels : version 3 (clôtures par contexte). Allocation volontairement conservée.
         let cbs = CALLBACKS.get_or_init(|| {
             Box::into_raw(Box::new(Callbacks {
-                version: 3,
+                version: 4,
                 write_fence: Some(cb_write_fence),
-                create_gl_context: None,
-                destroy_gl_context: None,
-                make_current: None,
+                create_gl_context: gl.then_some(crate::glctx::create_gl_context),
+                destroy_gl_context: gl.then_some(crate::glctx::destroy_gl_context),
+                make_current: gl.then_some(crate::glctx::make_current),
                 get_drm_fd: None,
                 write_context_fence: Some(cb_write_context_fence),
                 get_server_fd: None,
                 get_egl_display: None,
             })) as usize
         });
-        let mut flags = FLAG_NO_VIRGL | FLAG_VENUS | FLAG_NEPTUNE | FLAG_RENDER_SERVER;
+        let mut flags = if gl {
+            FLAG_VENUS | FLAG_RENDER_SERVER
+        } else {
+            FLAG_NO_VIRGL | FLAG_VENUS | FLAG_NEPTUNE | FLAG_RENDER_SERVER
+        };
         // Les clôtures sont retirées par `poll` appelé depuis le fil de travail (pas d'eventfd
         // sous macOS) : `ASYNC_FENCE_CB` seul, comme l'ancienne pile de Ferrovisor.
         flags |= FLAG_ASYNC_FENCE_CB;
@@ -323,6 +407,7 @@ impl Virgl {
         if r != 0 {
             return Err(format!("virgl_renderer_init a échoué ({r})"));
         }
+        GL_MODE.store(gl, std::sync::atomic::Ordering::Release);
         *done = true;
         Ok(())
     }
@@ -440,6 +525,67 @@ impl Virgl {
     pub fn poll(&self) {
         // SAFETY: moteur initialisé.
         unsafe { (self.poll)() }
+    }
+
+    /// Crée une ressource `vrend` (texture, tampon, etc. OpenGL). Sans `iov` : le support de
+    /// l'invité est attaché ensuite par `attach_iov`.
+    pub fn resource_create(&self, args: &mut CreateArgs) -> c_int {
+        // SAFETY: structure valide pendant l'appel ; aucun `iov`.
+        unsafe { (self.resource_create)(args, std::ptr::null_mut(), 0) }
+    }
+
+    /// Copie le support de l'invité de la ressource vers sa texture hôte.
+    #[allow(clippy::too_many_arguments)] // reflète l'API C (id, contexte, niveau, style, boîte, offset, iov)
+    pub fn transfer_to_host(
+        &self,
+        id: u32,
+        ctx: u32,
+        level: u32,
+        stride: u32,
+        layer_stride: u32,
+        b: &mut VBox,
+        offset: u64,
+    ) -> c_int {
+        // SAFETY: boîte valide ; `iov` nul : le moteur utilise le support attaché.
+        unsafe {
+            (self.transfer_write_iov)(
+                id,
+                ctx,
+                level as c_int,
+                stride,
+                layer_stride,
+                b,
+                offset,
+                std::ptr::null_mut(),
+                0,
+            )
+        }
+    }
+
+    /// Copie la texture hôte vers le support de l'invité (`iov` nul) ou vers `iov`.
+    ///
+    /// # Safety
+    /// `iov`, s'il est fourni, doit pointer des mémoires valides pendant l'appel.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn transfer_from_host(
+        &self,
+        id: u32,
+        ctx: u32,
+        level: u32,
+        stride: u32,
+        layer_stride: u32,
+        b: &mut VBox,
+        offset: u64,
+        iov: *mut libc::iovec,
+        n: c_int,
+    ) -> c_int {
+        (self.transfer_read_iov)(id, ctx, level, stride, layer_stride, b, offset, iov, n)
+    }
+
+    /// Clôture « globale » (commande sans anneau) : retirée par `write_fence` (32 bits).
+    pub fn create_fence(&self, fence: u32, ctx: u32) -> c_int {
+        // SAFETY: simples valeurs.
+        unsafe { (self.create_fence)(fence as c_int, ctx) }
     }
 }
 

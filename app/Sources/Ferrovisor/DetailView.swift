@@ -216,7 +216,7 @@ struct DetailView: View {
                     get: { vm.secureBoot },
                     set: { on in Task { await model.setSecureBoot(vm.name, on) } })
             )
-            .disabled(!idle || !isStopped || (missingFirmware && !vm.secureBoot) || (vm.displayGpu3d && !vm.secureBoot))
+            .disabled(!idle || !isStopped || (missingFirmware && !vm.secureBoot) || (vm.displayGpu3d && !vm.isLinux && !vm.secureBoot))
             .help("VM arrêtée. Bascule sur le firmware Ferrovisor et enrôle les clés (Ferrovisor + Microsoft).")
             Text(
                 "Windows vérifie les signatures du chargeur de démarrage. Les clés sont propres à "
@@ -229,7 +229,7 @@ struct DetailView: View {
                     "Firmware Ferrovisor non construit : scripts/build-firmware.sh", systemImage: "exclamationmark.triangle"
                 ).foregroundStyle(.orange)
             }
-            if vm.displayGpu3d && !vm.secureBoot {
+            if vm.displayGpu3d && !vm.isLinux && !vm.secureBoot {
                 Label("La 3D est activée : désactivez-la pour utiliser Secure Boot.", systemImage: "info.circle")
                     .foregroundStyle(.secondary)
             }
@@ -255,6 +255,43 @@ struct DetailView: View {
     private var agentText: String {
         guard isRunning else { return "VM arrêtée" }
         return model.agents[vm.name]?.statusText ?? "non connecté"
+    }
+
+    /// Section « Accélération 3D (expérimental) » d'une VM Linux (étape 20c) : un interrupteur, VM
+    /// arrêtée, effet au prochain démarrage. Aucun pilote ni Secure Boot à toucher : OpenGL par le
+    /// moteur virgl de l'hôte (OpenGL 4.1 de macOS, sur Metal), Vulkan par Venus (noyau invité 7.2 ou
+    /// plus récent). Texte honnête : expérimental, pas d'instantané avec la mémoire, désactivé par défaut.
+    private func linuxGpu3d(idle: Bool) -> some View {
+        let unavailable = model.gpu3dLinuxUnavailableReason
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("Accélération 3D (expérimental)").font(.headline)
+            Toggle(
+                "Activer l'accélération 3D",
+                isOn: Binding(
+                    get: { vm.displayGpu3d },
+                    set: { on in Task { await model.setLinuxGpu3d(vm.name, on) } })
+            )
+            .disabled(!idle || !isStopped || (unavailable != nil && !vm.displayGpu3d))
+            .help("VM arrêtée pour le changer ; pris en compte au prochain démarrage.")
+            Text(
+                "OpenGL 4.1 accéléré par le GPU du Mac (virgl) et Vulkan (Venus, noyau invité 7.2 ou plus "
+                    + "récent). Fonctionnalité expérimentale : le rendu est traduit puis exécuté dans le processus "
+                    + "de la VM sur l'OpenGL d'Apple ; les instantanés avec la mémoire ne sont pas pris en charge "
+                    + "en 3D ; désactivée par défaut. Aucun pilote à installer."
+            )
+            .font(.callout).foregroundStyle(.secondary)
+            if let reason = unavailable {
+                Label(reason, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            }
+            if vm.displayGpu3d {
+                Label(
+                    isRunning
+                        ? "3D active pour cette séance (« glxinfo -B » dans la VM doit afficher « virgl »)."
+                        : "3D prévue au prochain démarrage.",
+                    systemImage: "cube")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }
     }
 
     /// Section « Accélération 3D (expérimental) » : un seul interrupteur. Activer coupe Secure Boot
@@ -799,6 +836,8 @@ struct DetailView: View {
             secureBootSection(idle: idle)
             if !vm.isLinux {
                 gpu3d(idle: idle)
+            } else {
+                linuxGpu3d(idle: idle)
             }
             sharing(idle: idle)
             if vm.isLinux { guestFiles }

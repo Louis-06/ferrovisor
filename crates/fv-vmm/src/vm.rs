@@ -75,6 +75,9 @@ pub struct VmSpec {
     pub gl_prefix: Option<PathBuf>,
     /// Taille de la fenêtre de mémoire partagée du GPU 3D, en Mio (puissance de 2).
     pub gl_hostmem_mib: u64,
+    /// Moteur OpenGL (`vrend`, capsets virgl) en plus de Venus : 3D d'un invité **Linux**
+    /// (étape 20c, `--gl-engine`). Faux : Venus et Neptune seulement (Windows).
+    pub gl_opengl: bool,
     /// Trace des sorties inattendues vers stderr.
     pub trace: bool,
     /// Démarre figée (vCPU garés, portail fermé) : attend `cont` ou `fv-load-state`.
@@ -849,6 +852,7 @@ impl Vm {
                     spec.gl_hostmem_mib << 20,
                     Box::new(HvfMapper),
                     spec.gl_prefix.as_deref(),
+                    spec.gl_opengl,
                 )
                 .map_err(|e| format!("GPU 3D : {e}"))?;
                 h.add_device(Box::new(dev));

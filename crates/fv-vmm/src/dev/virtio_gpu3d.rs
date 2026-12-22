@@ -27,17 +27,24 @@ use super::virtio_gpu::{
     RESP_ERR_INVALID_CONTEXT_ID, RESP_ERR_INVALID_PARAMETER, RESP_ERR_INVALID_RESOURCE_ID,
     RESP_ERR_UNSPEC, RESP_OK_NODATA,
 };
+use super::virtio_gpu_gl::{
+    ctx_id_valid, global_fence_retires, parse_attach_backing, parse_create_3d, parse_set_scanout,
+    parse_transfer, CmdRing, GlTable,
+};
 use crate::bus::IrqLine;
 use crate::hostmem::{HostMem, Mapper};
 use crate::mem::{GuestMemory, PAGE};
 use crate::msi::MsiSink;
-use crate::virgl::{self, CreateBlobArgs, FenceEvent, Virgl};
+use crate::virgl::{self, CreateBlobArgs, FenceEvent, VBox, Virgl};
 
 // Commandes (virtio_gpu.h).
 const CMD_RESOURCE_CREATE_2D: u32 = 0x101;
 const CMD_RESOURCE_UNREF: u32 = 0x102;
 const CMD_TRANSFER_TO_HOST_2D: u32 = 0x105;
 const CMD_SET_SCANOUT: u32 = 0x103;
+const CMD_RESOURCE_FLUSH: u32 = 0x104;
+const CMD_RESOURCE_ATTACH_BACKING: u32 = 0x106;
+const CMD_RESOURCE_DETACH_BACKING: u32 = 0x107;
 const CMD_GET_CAPSET_INFO: u32 = 0x108;
 const CMD_GET_CAPSET: u32 = 0x109;
 const CMD_CTX_CREATE: u32 = 0x200;
@@ -72,10 +79,20 @@ pub const HOSTMEM_BAR: usize = 2;
 pub const DEFAULT_HOSTMEM: u64 = 4 << 30;
 /// Période de recopie du blob de scanout.
 const REFRESH: Duration = Duration::from_millis(16);
+/// Lignes du journal de commandes copiées dans le journal de la machine à un blocage.
+const DUMP_LINES: usize = 300;
 /// Période d'interrogation des clôtures tant qu'il en reste d'en attente.
 const FENCE_POLL: Duration = Duration::from_millis(2);
+/// Période rapide, tant que la dernière clôture date de moins de `FAST_WINDOW`.
+const FENCE_POLL_FAST: Duration = Duration::from_micros(100);
+const FAST_WINDOW: Duration = Duration::from_millis(20);
 /// Plafond d'une soumission (garde-fou ; `VIRTIO_GPU_MAX_CMD_SUBMIT_SIZE` de QEMU).
 const MAX_SUBMIT: usize = 64 << 20;
+/// Taille maximale d'un blob et nombre maximal de blobs par machine (bornes sur l'invité).
+const MAX_BLOB_SIZE: u64 = 4 << 30;
+const MAX_BLOBS: usize = 16384;
+/// Contextes maximaux hors moteur OpenGL (Windows : quelques-uns en pratique).
+const MAX_CTX_NO_GL: usize = 256;
 /// Bits de `virgl_renderer_resource_create_blob_args.blob_mem`.
 const BLOB_MEM_HOST3D: u32 = 2;
 
@@ -204,6 +221,28 @@ struct Pending {
     since: Instant,
     /// Déjà signalée au journal comme trop longue.
     reported: bool,
+    /// Clôture « globale » de `vrend` (sans anneau), retirée par `write_fence` (32 bits).
+    global: bool,
+}
+
+/// Support (pages de l'invité) attaché à une ressource `vrend` : doit vivre et ne pas bouger
+/// tant que la bibliothèque le référence.
+struct GlBacking(Vec<libc::iovec>);
+
+// SAFETY: les `iovec` pointent la RAM de l'invité (qui survit à la machine) et ne sont utilisés que
+// par le fil de travail et la bibliothèque de rendu.
+unsafe impl Send for GlBacking {}
+
+/// Écran alimenté par une ressource `vrend` (relue par `transfer_read_iov`).
+struct GlScanout {
+    res: u32,
+    rect: (u32, u32, u32, u32),
+    layout: [usize; 3],
+    /// Contenu à relire (clôture de l'écran ou `RESOURCE_FLUSH` depuis la dernière lecture).
+    dirty: bool,
+    last: Instant,
+    /// Tampon de lecture (`w * h * 4`), réutilisé.
+    buf: Vec<u8>,
 }
 
 /// Projection (lecture seule) du segment de mémoire partagée du blob de scanout.
@@ -249,6 +288,21 @@ struct Worker {
     done: Arc<Mutex<Vec<Done>>>,
     core: Arc<OnceLock<Weak<Mutex<VirtioCore>>>>,
     trace: bool,
+    /// Moteur OpenGL (`vrend`) actif : 3D d'un invité Linux (étape 20c).
+    gl: bool,
+    /// Contextes créés pour `vrend` (parmi `ctxs`) : leurs clôtures sont globales.
+    vrend_ctxs: HashSet<u32>,
+    vres: GlTable,
+    vbacking: HashMap<u32, GlBacking>,
+    gl_scan: Option<GlScanout>,
+    /// Journal borné des commandes (`FV_VMM_3D_CMDLOG`).
+    ring: CmdRing,
+    /// Le journal a déjà été copié (blocage ou fin de machine).
+    ring_dumped: bool,
+    /// Période d'interrogation des clôtures (`FENCE_POLL`, ou `FV_VMM_3D_FENCE_POLL_US`).
+    fence_poll: Duration,
+    /// Période imposée par l'environnement (pas d'interrogation rapide adaptative).
+    fence_poll_fixed: bool,
 }
 
 fn le32(b: &[u8], i: usize) -> Option<u32> {
@@ -265,8 +319,8 @@ impl Worker {
     fn run(mut self, rx: Receiver<Msg>) {
         loop {
             let timeout = if !self.pending.is_empty() {
-                Some(FENCE_POLL)
-            } else if self.scan.is_some() {
+                Some(self.next_poll())
+            } else if self.scan.is_some() || self.gl_scan.as_ref().is_some_and(|g| g.dirty) {
                 Some(REFRESH)
             } else {
                 None
@@ -285,14 +339,9 @@ impl Worker {
             let mut quit = false;
             let mut next = first;
             while let Some(m) = next {
-                match m {
-                    Msg::Cmd { epoch, chain, cmd } => self.command(epoch, chain, &cmd),
-                    Msg::Fence(e) => self.retire(e),
-                    Msg::Reset => self.reset(),
-                    Msg::Quit => {
-                        quit = true;
-                        break;
-                    }
+                if self.handle(m) {
+                    quit = true;
+                    break;
                 }
                 next = rx.try_recv().ok();
             }
@@ -301,9 +350,21 @@ impl Worker {
             }
             if !self.pending.is_empty() {
                 self.api.poll();
+                // Les clôtures retirées par `poll` arrivent par le canal depuis ce même fil : on les
+                // traite tout de suite (sinon elles attendraient le tour suivant, soit 2 ms de plus).
+                while let Ok(m) = rx.try_recv() {
+                    if self.handle(m) {
+                        quit = true;
+                        break;
+                    }
+                }
+                if quit {
+                    break;
+                }
                 self.report_stuck_fences();
             }
             self.refresh_scanout();
+            self.refresh_gl_scanout(false);
             self.flush();
         }
         // Fin de machine : contextes, ressources et projections sont libérés (le moteur de
@@ -312,14 +373,46 @@ impl Worker {
         self.release();
     }
 
+    /// Délai avant la prochaine interrogation des clôtures : court (100 µs) tant que la dernière
+    /// clôture est récente (la latence de retrait borne alors directement le débit d'images :
+    /// 3,1 ms constants avec 2 ms de période, mesure de l'étape 20c), puis 2 ms (travail long :
+    /// pas d'attente active inutile).
+    fn next_poll(&self) -> Duration {
+        if self.fence_poll_fixed {
+            return self.fence_poll;
+        }
+        let recent = self
+            .pending
+            .last()
+            .is_some_and(|p| p.since.elapsed() < FAST_WINDOW);
+        if recent {
+            FENCE_POLL_FAST
+        } else {
+            self.fence_poll
+        }
+    }
+
+    /// Traite un message ; `true` : fin de la machine.
+    fn handle(&mut self, m: Msg) -> bool {
+        match m {
+            Msg::Cmd { epoch, chain, cmd } => self.command(epoch, chain, &cmd),
+            Msg::Fence(e) => self.retire(e),
+            Msg::Reset => self.reset(),
+            Msg::Quit => return true,
+        }
+        false
+    }
+
     /// Journalise (une fois par clôture) une clôture en attente depuis plus de 3 s : une application
     /// de l'invité qui attend ce `vkWaitForFences` reste alors bloquée (diagnostic de l'étape 16g).
     fn report_stuck_fences(&mut self) {
         const LIMIT: Duration = Duration::from_secs(3);
         let n = self.pending.len();
+        let mut first_report = false;
         for p in self.pending.iter_mut().filter(|p| !p.reported) {
             if p.since.elapsed() >= LIMIT {
                 p.reported = true;
+                first_report = true;
                 eprintln!(
                     "[fv-vmm] gpu3d : clôture {} du contexte {} (anneau {}) en attente depuis {} s ({n} en attente)",
                     p.fence_id,
@@ -328,6 +421,36 @@ impl Worker {
                     p.since.elapsed().as_secs()
                 );
             }
+        }
+        // Premier blocage : on vide le journal de commandes (s'il est activé) dans le journal de la
+        // machine, pour voir ce qui a précédé.
+        if first_report && self.ring.enabled() && !self.ring_dumped {
+            self.ring_dumped = true;
+            self.dump_ring();
+        }
+    }
+
+    /// Copie le journal de commandes : dans `FV_VMM_3D_CMDLOG_FILE` (tout l'anneau, fichier recréé)
+    /// si la variable est posée, sinon dans le journal de la machine (`FV_VMM_3D_CMDLOG_DUMP=N`
+    /// dernières lignes, 300 par défaut).
+    fn dump_ring(&self) {
+        if let Some(path) = std::env::var_os("FV_VMM_3D_CMDLOG_FILE").filter(|p| !p.is_empty()) {
+            let text = self.ring.dump(usize::MAX).join("\n");
+            match std::fs::write(&path, text + "\n") {
+                Ok(()) => eprintln!(
+                    "[fv-vmm] gpu3d : journal des commandes écrit dans {}",
+                    std::path::Path::new(&path).display()
+                ),
+                Err(e) => eprintln!("[fv-vmm] gpu3d : journal des commandes non écrit : {e}"),
+            }
+            return;
+        }
+        let n = std::env::var("FV_VMM_3D_CMDLOG_DUMP")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(DUMP_LINES);
+        for l in self.ring.dump(n) {
+            eprintln!("[fv-vmm] gpu3d : {l}");
         }
     }
 
@@ -341,15 +464,29 @@ impl Worker {
         }
     }
 
-    fn finish(&self, epoch: u64, chain: Chain, resp: Vec<u8>) {
+    fn finish(&mut self, epoch: u64, chain: Chain, resp: Vec<u8>) {
+        if self.ring.enabled() {
+            let kind = le32(&resp, 0).unwrap_or(0);
+            let fence = le64(&resp, 8).unwrap_or(0);
+            self.ring.record("resp", kind, 0, 0, fence, 0);
+        }
         self.done.lock().unwrap().push(Done { epoch, chain, resp });
     }
 
     fn retire(&mut self, e: FenceEvent) {
+        self.ring
+            .record("retire", 0, e.ctx_id, e.ring_idx, e.fence_id, 0);
+        let global = e.ctx_id == 0;
         let mut i = 0;
         while i < self.pending.len() {
             let p = &self.pending[i];
-            if p.ctx == e.ctx_id && p.ring == e.ring_idx && p.fence_id <= e.fence_id {
+            let done = if global {
+                // Clôture globale de `vrend` : 32 bits, retirée dans l'ordre de création.
+                p.global && global_fence_retires(p.fence_id, e.fence_id as u32)
+            } else {
+                !p.global && p.ctx == e.ctx_id && p.ring == e.ring_idx && p.fence_id <= e.fence_id
+            };
+            if done {
                 let p = self.pending.remove(i);
                 self.finish(p.epoch, p.chain, p.resp);
             } else {
@@ -364,8 +501,19 @@ impl Worker {
 
     /// Détruit contextes, ressources, projections et remet le moteur à zéro.
     fn release(&mut self) {
+        if self.ring.enabled() && !self.ring.is_empty() && !self.ring_dumped {
+            self.dump_ring();
+        }
+        self.ring_dumped = false;
         self.pending.clear();
         self.scan = None;
+        self.gl_scan = None;
+        // Ressources `vrend` : support détaché avant de les libérer (la bibliothèque référence les `iovec`).
+        for id in self.vres.ids() {
+            self.drop_gl_res(id);
+        }
+        self.vres.clear();
+        self.vrend_ctxs.clear();
         let ids: Vec<u32> = self.res.keys().copied().collect();
         for id in ids {
             self.drop_blob(id);
@@ -413,6 +561,22 @@ impl Worker {
             return;
         };
         let body = &cmd[HDR_LEN..];
+        self.ring.record(
+            "cmd",
+            h.kind,
+            h.ctx,
+            if h.flags & FLAG_INFO_RING_IDX != 0 {
+                u32::from(h.ring)
+            } else {
+                u32::MAX
+            },
+            if h.flags & FLAG_FENCE != 0 {
+                h.fence
+            } else {
+                0
+            },
+            cmd.len() as u64,
+        );
         let t0 = self.trace.then(Instant::now);
         if self.trace {
             eprintln!(
@@ -424,6 +588,26 @@ impl Worker {
             );
         }
         let (kind, extra) = match h.kind {
+            // Moteur OpenGL : ressources 3D, support, transferts et écran passent par `vrend`.
+            CMD_RESOURCE_CREATE_3D if self.gl => (self.gl_create_3d(body), Vec::new()),
+            CMD_TRANSFER_TO_HOST_3D | CMD_TRANSFER_FROM_HOST_3D if self.gl => {
+                (self.gl_transfer(&h, body), Vec::new())
+            }
+            CMD_RESOURCE_ATTACH_BACKING | CMD_RESOURCE_DETACH_BACKING
+                if self.gl && le32(body, 0).is_some_and(|id| self.vres.contains(id)) =>
+            {
+                (self.gl_backing(h.kind, body), Vec::new())
+            }
+            CMD_RESOURCE_FLUSH
+                if self.gl && le32(body, 16).is_some_and(|id| self.vres.contains(id)) =>
+            {
+                (self.gl_flush(body), Vec::new())
+            }
+            CMD_SET_SCANOUT
+                if self.gl && le32(body, 20).is_some_and(|id| self.vres.contains(id)) =>
+            {
+                (self.gl_set_scanout(body), Vec::new())
+            }
             CMD_CTX_CREATE => (self.ctx_create(&h, body), Vec::new()),
             CMD_CTX_DESTROY => (self.ctx_destroy(&h), Vec::new()),
             CMD_CTX_ATTACH_RESOURCE | CMD_CTX_DETACH_RESOURCE => {
@@ -436,15 +620,18 @@ impl Worker {
             CMD_RESOURCE_UNREF => (self.unref(cmd, body), Vec::new()),
             CMD_SET_SCANOUT_BLOB => (self.set_scanout_blob(body), Vec::new()),
             CMD_SET_SCANOUT => {
-                // Le scanout 2D reprend la main sur un éventuel blob.
+                // Le scanout 2D reprend la main sur un éventuel blob ou écran `vrend`.
                 self.scan = None;
+                self.gl_scan = None;
                 let r = self.gpu.handle_ctrl(cmd);
                 self.finish_2d(epoch, chain, r, &h);
                 return;
             }
             CMD_GET_CAPSET_INFO => self.capset_info(body),
             CMD_GET_CAPSET => self.capset(body),
-            CMD_RESOURCE_CREATE_3D | CMD_TRANSFER_TO_HOST_3D | CMD_TRANSFER_FROM_HOST_3D => {
+            CMD_RESOURCE_CREATE_3D | CMD_TRANSFER_TO_HOST_3D | CMD_TRANSFER_FROM_HOST_3D
+                if !self.gl =>
+            {
                 // Sans moteur GL, seules les surfaces primaires du pilote (texture 2D
                 // simple) sont servies, par le chemin 2D ; le reste est refusé.
                 let r = match Self::as_2d(h.kind, cmd) {
@@ -490,12 +677,37 @@ impl Worker {
         self.finish(epoch, chain, resp);
     }
 
-    fn finish_2d(&self, epoch: u64, chain: Chain, resp: Vec<u8>, _h: &Hdr) {
+    fn finish_2d(&mut self, epoch: u64, chain: Chain, resp: Vec<u8>, _h: &Hdr) {
         self.finish(epoch, chain, resp);
     }
 
     /// Crée la clôture d'une commande ; `true` si la réponse est différée jusqu'à son retrait.
     fn fence(&mut self, h: &Hdr, chain: &Chain, resp: &[u8], epoch: u64) -> bool {
+        // Moteur OpenGL : toute commande à clôture hors des contextes à anneaux (Venus) passe par la
+        // file « globale » de `vrend` (comme `virgl_renderer_create_fence` de QEMU).
+        if self.gl
+            && (h.ctx == 0 || self.vrend_ctxs.contains(&h.ctx) || !self.ctxs.contains(&h.ctx))
+        {
+            let r = self.api.create_fence(h.fence as u32, h.ctx);
+            self.ring
+                .record("fence+", h.kind, h.ctx, u32::MAX, h.fence, r as u64);
+            if r != 0 {
+                eprintln!("[fv-vmm] gpu3d : clôture globale {} refusée ({r})", h.fence);
+                return false;
+            }
+            self.pending.push(Pending {
+                ctx: h.ctx,
+                ring: u32::MAX,
+                fence_id: h.fence,
+                chain: chain.clone(),
+                resp: resp.to_vec(),
+                epoch,
+                since: Instant::now(),
+                reported: false,
+                global: true,
+            });
+            return true;
+        }
         if h.ctx == 0 || !self.ctxs.contains(&h.ctx) {
             return false;
         }
@@ -506,6 +718,8 @@ impl Worker {
         };
         const MERGEABLE: u32 = 1;
         let r = self.api.context_fence(h.ctx, MERGEABLE, ring, h.fence);
+        self.ring
+            .record("fence+", 0, h.ctx, ring, h.fence, r as u64);
         if r != 0 {
             eprintln!(
                 "[fv-vmm] gpu3d : clôture {} du contexte {} refusée ({r})",
@@ -522,6 +736,7 @@ impl Worker {
             epoch,
             since: Instant::now(),
             reported: false,
+            global: false,
         });
         true
     }
@@ -534,7 +749,19 @@ impl Worker {
         let n = (nlen as usize).min(name.len());
         let name = String::from_utf8_lossy(&name[..n]).into_owned();
         let capset = init & 0xff;
-        if init == 0 || !self.capsets.contains(&capset) {
+        // Moteur OpenGL : `init == 0` est un contexte virgl « historique » (pilotes sans `context_init`).
+        let vrend = self.gl
+            && (init == 0 || capset == virgl::CAPSET_VIRGL || capset == virgl::CAPSET_VIRGL2);
+        if self.gl && !ctx_id_valid(h.ctx, self.ctxs.len()) {
+            return RESP_ERR_INVALID_CONTEXT_ID;
+        }
+        if self.gl && self.ctxs.contains(&h.ctx) {
+            return RESP_ERR_INVALID_CONTEXT_ID;
+        }
+        if !self.gl && self.ctxs.len() >= MAX_CTX_NO_GL {
+            return RESP_ERR_INVALID_CONTEXT_ID;
+        }
+        if !vrend && (init == 0 || !self.capsets.contains(&capset)) {
             if self.trace {
                 eprintln!(
                     "[fv-vmm] gpu3d : contexte sans capset 3D pris en charge (init {init:#x})"
@@ -553,6 +780,9 @@ impl Worker {
             return RESP_ERR_UNSPEC;
         }
         self.ctxs.insert(h.ctx);
+        if vrend {
+            self.vrend_ctxs.insert(h.ctx);
+        }
         RESP_OK_NODATA
     }
 
@@ -560,6 +790,7 @@ impl Worker {
         if !self.ctxs.remove(&h.ctx) {
             return RESP_ERR_INVALID_CONTEXT_ID;
         }
+        self.vrend_ctxs.remove(&h.ctx);
         self.api.context_destroy(h.ctx);
         // Les clôtures d'un contexte détruit ne seront jamais retirées : on libère l'invité.
         let ctx = h.ctx;
@@ -636,6 +867,15 @@ impl Worker {
                 h.ctx, h.kind
             );
         }
+        if self.gl && !self.vres.contains(res) && !self.res.contains_key(&res) {
+            // Ressource 2D (tampon d'affichage) : le noyau l'associe aussi au contexte, sans effet
+            // côté moteur de rendu (la bibliothèque ne la connaît pas). Inconnue : refusée.
+            return if self.gpu.has_resource(res) {
+                RESP_OK_NODATA
+            } else {
+                RESP_ERR_INVALID_RESOURCE_ID
+            };
+        }
         if h.kind == CMD_CTX_ATTACH_RESOURCE {
             self.api.ctx_attach(h.ctx, res);
         } else {
@@ -685,8 +925,13 @@ impl Worker {
         if id == 0 {
             return RESP_ERR_INVALID_RESOURCE_ID;
         }
-        if self.res.contains_key(&id) || self.gpu.has_resource(id) {
+        if self.res.contains_key(&id) || self.gpu.has_resource(id) || self.vres.contains(id) {
             return RESP_ERR_INVALID_RESOURCE_ID;
+        }
+        // Bornes (étape 20c) : l'invité n'est pas fiable, la taille et le nombre de blobs que la
+        // bibliothèque doit allouer côté hôte sont plafonnés.
+        if size == 0 || size > MAX_BLOB_SIZE || self.res.len() >= MAX_BLOBS {
+            return RESP_ERR_INVALID_PARAMETER;
         }
         let mut iov = Vec::new();
         if mem != BLOB_MEM_HOST3D {
@@ -804,6 +1049,10 @@ impl Worker {
             self.drop_blob(id);
             return RESP_OK_NODATA;
         }
+        if self.vres.contains(id) {
+            self.drop_gl_res(id);
+            return RESP_OK_NODATA;
+        }
         // Ressource 2D : réponse déjà complète de `VirtioGpu` (type seulement ici).
         let r = self.gpu.handle_ctrl(cmd);
         le32(&r, 0).unwrap_or(RESP_ERR_UNSPEC)
@@ -832,8 +1081,10 @@ impl Worker {
         }
         if id == 0 || w == 0 || hh == 0 {
             self.scan = None;
+            self.gl_scan = None;
             return RESP_OK_NODATA;
         }
+        self.gl_scan = None;
         let Some(blob) = self.res.get(&id) else {
             return RESP_ERR_INVALID_RESOURCE_ID;
         };
@@ -936,6 +1187,270 @@ impl Worker {
         }
     }
 
+    // ---- Moteur OpenGL (`vrend`), étape 20c ---------------------------------------------------
+
+    /// `RESOURCE_CREATE_3D` : texture, tampon, etc. du moteur OpenGL.
+    fn gl_create_3d(&mut self, b: &[u8]) -> u32 {
+        let (mut args, est) = match parse_create_3d(b) {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        let id = args.handle;
+        // Un identifiant ne peut désigner qu'une seule ressource (2D, blob ou `vrend`).
+        if self.res.contains_key(&id) || self.gpu.has_resource(id) {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        }
+        if let Err(e) = self.vres.can_create(id, est) {
+            return e;
+        }
+        let r = self.api.resource_create(&mut args);
+        if r != 0 {
+            if self.trace {
+                eprintln!("[fv-vmm] gpu3d : création 3D {args:?} refusée par vrend ({r})");
+            }
+            return RESP_ERR_UNSPEC;
+        }
+        self.vres.insert(args, est);
+        RESP_OK_NODATA
+    }
+
+    /// `RESOURCE_ATTACH_BACKING` / `RESOURCE_DETACH_BACKING` d'une ressource `vrend`.
+    fn gl_backing(&mut self, kind: u32, b: &[u8]) -> u32 {
+        if kind == CMD_RESOURCE_DETACH_BACKING {
+            let Some(id) = le32(b, 0) else {
+                return RESP_ERR_INVALID_PARAMETER;
+            };
+            if !self.vres.contains(id) {
+                return RESP_ERR_INVALID_RESOURCE_ID;
+            }
+            self.detach_gl_backing(id);
+            return RESP_OK_NODATA;
+        }
+        let (id, entries) = match parse_attach_backing(b) {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        if !self.vres.contains(id) {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        }
+        if self.vbacking.contains_key(&id) {
+            return RESP_ERR_UNSPEC;
+        }
+        let mut iov = Vec::with_capacity(entries.len());
+        let mut total = 0u64;
+        for (addr, len) in entries {
+            let Some(p) = self.mem.host_ptr_at(addr, u64::from(len)) else {
+                return RESP_ERR_UNSPEC;
+            };
+            total += u64::from(len);
+            iov.push(libc::iovec {
+                iov_base: p.cast(),
+                iov_len: len as usize,
+            });
+        }
+        let mut back = GlBacking(iov);
+        // SAFETY: le tampon d'`iovec` est conservé dans `vbacking` (adresse stable) jusqu'au détachement.
+        let r = unsafe {
+            self.api
+                .attach_iov(id, back.0.as_mut_ptr(), back.0.len() as libc::c_int)
+        };
+        if r != 0 {
+            return RESP_ERR_UNSPEC;
+        }
+        self.vres.set_backing_len(id, total);
+        self.vbacking.insert(id, back);
+        RESP_OK_NODATA
+    }
+
+    fn detach_gl_backing(&mut self, id: u32) {
+        if self.vbacking.remove(&id).is_some() {
+            self.api.detach_iov(id);
+        }
+        self.vres.set_backing_len(id, 0);
+    }
+
+    /// Libère une ressource `vrend` (support détaché d'abord) et ce qui s'y rattache.
+    fn drop_gl_res(&mut self, id: u32) {
+        if self.vres.remove(id).is_none() {
+            return;
+        }
+        if self.gl_scan.as_ref().is_some_and(|s| s.res == id) {
+            self.gl_scan = None;
+        }
+        if self.vbacking.remove(&id).is_some() {
+            self.api.detach_iov(id);
+        }
+        self.api.resource_unref(id);
+    }
+
+    /// `TRANSFER_TO_HOST_3D` (support de l'invité vers la texture hôte) ou `TRANSFER_FROM_HOST_3D`.
+    fn gl_transfer(&mut self, h: &Hdr, b: &[u8]) -> u32 {
+        let t = match parse_transfer(b) {
+            Ok(t) => t,
+            Err(e) => return e,
+        };
+        let Some(res) = self.vres.get(t.resource) else {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        };
+        if let Err(e) = res.check_transfer(&t) {
+            return e;
+        }
+        if h.ctx != 0 && !self.vrend_ctxs.contains(&h.ctx) {
+            return RESP_ERR_INVALID_CONTEXT_ID;
+        }
+        let mut vb: VBox = t.vbox;
+        let r = if h.kind == CMD_TRANSFER_TO_HOST_3D {
+            self.api.transfer_to_host(
+                t.resource,
+                h.ctx,
+                t.level,
+                t.stride,
+                t.layer_stride,
+                &mut vb,
+                t.offset,
+            )
+        } else {
+            // SAFETY: `iov` nul : le moteur écrit dans le support attaché (borné par `check_transfer`).
+            unsafe {
+                self.api.transfer_from_host(
+                    t.resource,
+                    h.ctx,
+                    t.level,
+                    t.stride,
+                    t.layer_stride,
+                    &mut vb,
+                    t.offset,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            }
+        };
+        if r != 0 {
+            if self.trace {
+                eprintln!(
+                    "[fv-vmm] gpu3d : transfert {:#x} ressource {} : {r}",
+                    h.kind, t.resource
+                );
+            }
+            return RESP_ERR_UNSPEC;
+        }
+        RESP_OK_NODATA
+    }
+
+    /// `SET_SCANOUT` sur une ressource `vrend` : l'écran est relu depuis la texture hôte.
+    fn gl_set_scanout(&mut self, b: &[u8]) -> u32 {
+        let (x, y, w, h, sid, rid) = match parse_set_scanout(b) {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        if sid != 0 {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        let Some(res) = self.vres.get(rid) else {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        };
+        let a = res.args;
+        let Some(layout) = format_layout(a.format) else {
+            if self.trace {
+                eprintln!(
+                    "[fv-vmm] gpu3d : format d'écran {} non pris en charge",
+                    a.format
+                );
+            }
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let within = u64::from(x) + u64::from(w) <= u64::from(a.width)
+            && u64::from(y) + u64::from(h) <= u64::from(a.height);
+        if a.target != 2 || w == 0 || h == 0 || !within || w > 8192 || h > 8192 {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        self.scan = None;
+        self.gpu.clear_scanout();
+        self.gpu.resize_frame_pub(w, h);
+        self.gl_scan = Some(GlScanout {
+            res: rid,
+            rect: (x, y, w, h),
+            layout,
+            dirty: true,
+            last: Instant::now() - REFRESH,
+            buf: vec![0u8; w as usize * h as usize * 4],
+        });
+        self.refresh_gl_scanout(true);
+        // La taille a pu changer sans qu'aucun pixel n'ait varié.
+        self.gpu.shared.generation.fetch_add(1, Ordering::AcqRel);
+        RESP_OK_NODATA
+    }
+
+    /// `RESOURCE_FLUSH` d'une ressource `vrend` : relit l'écran si c'est le scanout.
+    fn gl_flush(&mut self, b: &[u8]) -> u32 {
+        let Some(rid) = le32(b, 16) else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        if !self.vres.contains(rid) {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        }
+        if let Some(g) = self.gl_scan.as_mut().filter(|g| g.res == rid) {
+            g.dirty = true;
+        }
+        self.refresh_gl_scanout(false);
+        RESP_OK_NODATA
+    }
+
+    /// Relit l'écran `vrend` vers l'image présentée si le contenu a pu changer. Hors `force`, au
+    /// plus une lecture par période de rafraîchissement (la lecture synchronise avec le GPU).
+    fn refresh_gl_scanout(&mut self, force: bool) {
+        let Some(g) = self.gl_scan.as_mut() else {
+            return;
+        };
+        if !g.dirty || (!force && g.last.elapsed() < REFRESH) {
+            return;
+        }
+        g.dirty = false;
+        g.last = Instant::now();
+        let (x, y, w, h) = g.rect;
+        let mut vb = VBox {
+            x,
+            y,
+            z: 0,
+            w,
+            h,
+            d: 1,
+        };
+        let mut iov = libc::iovec {
+            iov_base: g.buf.as_mut_ptr().cast(),
+            iov_len: g.buf.len(),
+        };
+        // SAFETY: `iov` couvre `buf` (w * h * 4 octets), vivant pendant l'appel ; boîte déjà bornée.
+        let r = unsafe {
+            self.api
+                .transfer_from_host(g.res, 0, 0, w * 4, 0, &mut vb, 0, &mut iov, 1)
+        };
+        if r != 0 {
+            if self.trace {
+                eprintln!("[fv-vmm] gpu3d : lecture de l'écran {} : {r}", g.res);
+            }
+            return;
+        }
+        let (w, h) = (w as usize, h as usize);
+        let mut f = self.gpu.shared.frame.lock().unwrap();
+        if f.width as usize != w || f.height as usize != h {
+            return;
+        }
+        let l = g.layout;
+        let mut changed = false;
+        for (dst, src) in f.pixels.chunks_exact_mut(4).zip(g.buf.chunks_exact(4)) {
+            let px = [src[l[0]], src[l[1]], src[l[2]], 0xff];
+            if dst != px {
+                dst.copy_from_slice(&px);
+                changed = true;
+            }
+        }
+        drop(f);
+        if changed {
+            self.gpu.shared.generation.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
     fn capset_info(&mut self, b: &[u8]) -> (u32, Vec<u8>) {
         let Some(index) = le32(b, 0) else {
             return (RESP_ERR_INVALID_PARAMETER, Vec::new());
@@ -964,8 +1479,29 @@ impl Worker {
     }
 }
 
+/// Arrête proprement le fil de travail du GPU 3D à la fin du processus (contextes, ressources et
+/// journal de commandes libérés/écrits avant la sortie). Attend au plus `limit` : le fil peut être
+/// bloqué dans la bibliothèque de rendu.
+pub fn shutdown_worker(limit: Duration) {
+    let Some((tx, th)) = ACTIVE.lock().unwrap().take() else {
+        return;
+    };
+    let _ = tx.send(Msg::Quit);
+    let (done_tx, done_rx) = channel();
+    let _ = std::thread::Builder::new()
+        .name("gpu3d-join".into())
+        .spawn(move || {
+            let _ = th.join();
+            let _ = done_tx.send(());
+        });
+    if done_rx.recv_timeout(limit).is_err() {
+        eprintln!("[fv-vmm] gpu3d : le fil du GPU 3D ne s'est pas arrêté en {limit:?}");
+    }
+}
+
 /// Crée le virtio-gpu 3D : `hostmem_size` octets de fenêtre (puissance de 2), `mapper` pour
 /// l'insertion des blobs dans l'espace de l'invité, `prefix` : pile 3D imposée (sinon recherche).
+#[allow(clippy::too_many_arguments)] // reflète les réglages de la machine (un argument par option)
 pub fn new_gpu3d(
     mem: Arc<GuestMemory>,
     irq: Arc<dyn IrqLine>,
@@ -974,19 +1510,34 @@ pub fn new_gpu3d(
     hostmem_size: u64,
     mapper: Box<dyn Mapper>,
     prefix: Option<&std::path::Path>,
+    opengl: bool,
 ) -> Result<(VirtioPci, GpuHandle), String> {
     if let Some((tx, th)) = ACTIVE.lock().unwrap().take() {
         let _ = tx.send(Msg::Quit);
         let _ = th.join();
     }
     let api = virgl::api(prefix)?;
-    api.init_once()?;
-    let capsets: Vec<u32> = [virgl::CAPSET_VENUS, virgl::CAPSET_NEPTUNE]
-        .into_iter()
+    api.init_once(opengl)?;
+    let wanted: &[u32] = if opengl {
+        &[
+            virgl::CAPSET_VIRGL,
+            virgl::CAPSET_VIRGL2,
+            virgl::CAPSET_VENUS,
+        ]
+    } else {
+        &[virgl::CAPSET_VENUS, virgl::CAPSET_NEPTUNE]
+    };
+    let capsets: Vec<u32> = wanted
+        .iter()
+        .copied()
         .filter(|id| api.cap_set(*id).1 > 0)
         .collect();
     if capsets.is_empty() {
         return Err("virglrenderer n'offre ni Venus ni Neptune".into());
+    }
+    if opengl && !capsets.contains(&virgl::CAPSET_VIRGL) && !capsets.contains(&virgl::CAPSET_VIRGL2)
+    {
+        return Err("virglrenderer n'offre pas le moteur OpenGL (capsets virgl)".into());
     }
     let hostmem = HostMem::new(hostmem_size, mapper)?;
     hostmem.register_active();
@@ -1017,6 +1568,10 @@ pub fn new_gpu3d(
         let _ = fence_tx.send(Msg::Fence(e));
     })));
 
+    let poll_override = std::env::var("FV_VMM_3D_FENCE_POLL_US")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(|us| Duration::from_micros(us.clamp(50, 100_000)));
     let weak: Arc<OnceLock<Weak<Mutex<VirtioCore>>>> = Arc::new(OnceLock::new());
     let _ = weak.set(Arc::downgrade(&core.0));
     let worker = Worker {
@@ -1032,6 +1587,15 @@ pub fn new_gpu3d(
         done,
         core: weak,
         trace: std::env::var_os("FV_VMM_TRACE_GPU3D").is_some(),
+        gl: opengl,
+        vrend_ctxs: HashSet::new(),
+        vres: GlTable::default(),
+        vbacking: HashMap::new(),
+        gl_scan: None,
+        ring: CmdRing::from_env(),
+        ring_dumped: false,
+        fence_poll: poll_override.unwrap_or(FENCE_POLL),
+        fence_poll_fixed: poll_override.is_some(),
     };
     let th = std::thread::Builder::new()
         .name("virtio-gpu3d".into())

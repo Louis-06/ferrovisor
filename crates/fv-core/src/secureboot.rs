@@ -161,6 +161,7 @@ impl Manager {
             return Err(CoreError::Running(name.to_string()));
         }
         if on
+            && config.is_windows()
             && (config.display.gpu == fv_config::GpuMode::Virgl
                 || config.display.gpu_driver_installed)
         {

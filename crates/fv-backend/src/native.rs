@@ -44,9 +44,9 @@ const LIVE_SNAPSHOT_3D_UNSUPPORTED: &str = "les instantanés avec la mémoire ne
 /// sauvegardable).
 const LIVE_SNAPSHOT_LINUX_3D_UNSUPPORTED: &str =
     "les instantanés avec la mémoire ne sont pas pris \
-    en charge quand la 3D expérimentale de Linux est active (FV_EXPERIMENTAL_LINUX_3D : l'état du \
-    moteur de rendu de l'hôte ne peut pas être sauvegardé) : redémarrez la VM sans cette variable, \
-    ou faites un instantané à froid (VM éteinte)";
+    en charge quand la 3D expérimentale de Linux est active (l'état du moteur de rendu de l'hôte ne \
+    peut pas être sauvegardé) : repassez l'affichage en 2D (fvctl gpu VM virtio, VM arrêtée, ou sans \
+    FV_EXPERIMENTAL_LINUX_3D), ou faites un instantané à froid (VM éteinte)";
 /// Délai d'une sauvegarde ou d'un chargement d'état (écriture de toute la RAM).
 const LIVE_STATE_TIMEOUT: Duration = Duration::from_secs(300);
 const START_TIMEOUT: Duration = Duration::from_secs(10);
@@ -222,6 +222,12 @@ pub fn linux_3d_requested() -> bool {
     std::env::var_os("FV_EXPERIMENTAL_LINUX_3D").is_some_and(|v| !v.is_empty())
 }
 
+/// La 3D de cette VM Linux est-elle voulue ? Réglage de la VM (`fvctl gpu VM virgl`, étape 20c) ou,
+/// pour les essais, la variable d'environnement. Désactivée par défaut.
+pub fn linux_3d_wanted(config: &VmConfig) -> bool {
+    config.display.gpu == fv_config::GpuMode::Virgl || linux_3d_requested()
+}
+
 /// Taille de départ du GPU virtio (`--gpu-size`) quand l'utilisateur impose une résolution
 /// (étape 20a : mode « fixe » avec résolution) : annoncée par l'EDID et `GET_DISPLAY_INFO`, donc
 /// déjà la bonne pour le firmware et le premier affichage. `None` : taille par défaut du moteur.
@@ -245,6 +251,10 @@ fn linux_gpu_args(config: &VmConfig, gpu3d: bool) -> Vec<String> {
             "--hostmem".into(),
             crate::common::hostmem_mib(config.memory_mib).to_string(),
         ]);
+    }
+    if gpu3d {
+        // Moteur OpenGL (virgl/vrend par CGL) en plus de Venus : bureau accéléré (étape 20c).
+        a.push("--gl-engine".into());
     }
     a.extend([
         "--gpu-size".into(),
@@ -326,7 +336,7 @@ pub fn build_vmm_args_with_media(
     if config.is_linux() {
         // Essai 16g (EXPÉRIMENTAL, désactivé par défaut) : `FV_EXPERIMENTAL_LINUX_3D=1` donne à un
         // Linux le virtio-gpu 3D (Venus) de `fv-vmm`, avec la pile 3D (préfixe, `host3d`).
-        let gpu3d = has_disk && linux_3d_requested();
+        let gpu3d = has_disk && linux_3d_wanted(config);
         args.extend(linux_gpu_args(config, gpu3d));
     }
     // Canal de l'agent invité (Windows et Linux) : port virtio-série nommé `fvagent`, relié
@@ -814,7 +824,7 @@ impl Backend for NativeBackend {
         // Ce que cette séance utilise réellement (3D expérimentale de Linux) : lu plus tard par
         // `live_snapshot_support`, qui ne doit pas dépendre de l'environnement de l'appelant.
         let _ = fs::remove_file(bundle.linux_3d_marker());
-        if config.is_linux() && bundle.raw_disk_path().is_file() && linux_3d_requested() {
+        if config.is_linux() && bundle.raw_disk_path().is_file() && linux_3d_wanted(&config) {
             let _ = fs::write(bundle.linux_3d_marker(), "");
         }
         // Dossier partagé / transfert : smb.conf, mot de passe et compte Samba.
@@ -971,7 +981,11 @@ impl Backend for NativeBackend {
     }
 
     fn live_snapshot_support(&self, bundle: &VmBundle) -> Result<(), String> {
-        self.live_support(bundle, linux_3d_requested())
+        let wanted = bundle
+            .load()
+            .map(|c| c.is_linux() && linux_3d_wanted(&c))
+            .unwrap_or_else(|_| linux_3d_requested());
+        self.live_support(bundle, wanted)
     }
 
     fn vm_pause(&self, bundle: &VmBundle) -> Result<(), BackendError> {
@@ -1398,13 +1412,37 @@ mod tests {
         let a = linux_gpu_args(&cfg, false);
         assert_eq!(a[..2], ["--gpu", "virtio"]);
         assert!(!a.contains(&"--hostmem".to_string()));
+        assert!(
+            !a.contains(&"--gl-engine".to_string()),
+            "2D : pas de moteur GL"
+        );
         assert!(a.contains(&"--rng".to_string()));
         let a = linux_gpu_args(&cfg, true);
         assert_eq!(a[..2], ["--gpu", "virgl"]);
+        assert!(
+            a.contains(&"--gl-engine".to_string()),
+            "3D Linux : moteur OpenGL"
+        );
         let j = a.iter().position(|x| x == "--hostmem").unwrap();
         assert_eq!(a[j + 1], crate::common::hostmem_mib(8192).to_string());
         assert!(a.contains(&"1920x1080".to_string()));
         assert!(a.contains(&"--rng".to_string()));
+    }
+
+    #[test]
+    fn la_3d_linux_suit_le_reglage_de_la_vm_et_reste_desactivee_par_defaut() {
+        let mut cfg = VmConfig::new("t");
+        cfg.os = GuestOs::Linux;
+        // Défaut : 2D (sauf variable d'environnement d'essai, absente des tests par défaut).
+        if !linux_3d_requested() {
+            assert!(!linux_3d_wanted(&cfg));
+        }
+        cfg.display.gpu = fv_config::GpuMode::Virgl;
+        assert!(linux_3d_wanted(&cfg), "fvctl gpu VM virgl active la 3D");
+        cfg.display.gpu = fv_config::GpuMode::Virtio;
+        if !linux_3d_requested() {
+            assert!(!linux_3d_wanted(&cfg));
+        }
     }
 
     #[test]

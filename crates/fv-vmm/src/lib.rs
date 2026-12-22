@@ -11,6 +11,7 @@ pub mod ctl;
 pub mod dev;
 pub mod esr;
 pub mod fdt;
+pub mod glctx;
 pub mod hostmem;
 pub mod insn;
 pub mod keymap;

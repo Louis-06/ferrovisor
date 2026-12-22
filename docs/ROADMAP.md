@@ -15,7 +15,7 @@ autorisation qu'Apple réserve aux développeurs inscrits).
 | Résolution de l'écran modifiable (Windows et Linux) | **fait** (étape 20a) : réglages « Écran » de l'app, `fvctl display`, application à chaud par le GPU virtio ; la 3D Windows est mesurée en 20b | `docs/phase-20a.md` |
 | Petits défauts connus | corrigés ou documentés (étape 18a) | `docs/phase-18a.md` |
 | Accélération 3D Windows | **expérimentale** : pilote viogpu3d signé par un certificat de test, mode test de Windows, incompatible avec Secure Boot ; pile 3D autonome (17c) | `docs/phase-7a.md`, `docs/phase-10.md` |
-| Accélération 3D Linux | **en pause** : Venus fonctionne hors écran mais n'accélère pas le bureau (MoltenVK, Zink impossible) ; la voie utile est virgl via ANGLE, gros chantier non lancé | `docs/phase-16g.md` |
+| Accélération 3D Linux | **expérimentale, désactivée par défaut** (étape 20c) : OpenGL 4.1 par virgl (CGL, `vrend` dans `fv-vmm`) accélère le bureau Kali et Ubuntu (glmark2 6,6 fois plus vite que llvmpipe), Vulkan par Venus (noyau invité 7.2+) ; `fvctl gpu VM virgl` | `docs/phase-20c.md`, `docs/phase-16g.md` |
 
 ## Étape 20 : affichage
 
@@ -26,6 +26,8 @@ autorisation qu'Apple réserve aux développeurs inscrits).
   lieu de 5 min, état « occupé » corrigé, échec périmé effacé), résolution avant connexion expliquée et mesurée (pas de
   solution sans nouveau programme système : options dans `docs/phase-20b.md`). Linux 3D reste en pause (`docs/phase-16g.md`).
   Voir `docs/phase-20b.md`.
+- **20c (fait)** : 3D Linux : virgl (OpenGL) intégré à `fv-vmm` à côté de Venus, bureau accéléré sur Kali et Ubuntu, interrupteur
+  dans l'app et `fvctl gpu`, bornes de sécurité, journal de commandes pour le blocage de Venus. Voir `docs/phase-20c.md`.
 
 ## Prochain chantier : empaquetage v1
 
@@ -43,6 +45,7 @@ Livrer une application que l'on installe sans toucher au dépôt :
 ## Reste à valider par l'utilisateur
 
 - Secure Boot : un cycle complet sur la VM Windows réelle de l'utilisateur.
+- 3D Linux (virgl) : usage quotidien sur une vraie VM ; blocage intermittent de Venus : voir `docs/phase-20c.md`.
 - 3D Windows : usage quotidien ; résolution de l'écran de connexion au premier démarrage à une taille neuve : décision de l'utilisateur sur l'option d'un assistant de connexion ou d'un pilote reconstruit (voir `docs/phase-20b.md`).
 - Réseau : pont USB, tunnels.
 

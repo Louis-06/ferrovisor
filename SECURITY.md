@@ -94,6 +94,8 @@ Ne testez que sur vos propres machines et vos propres VM.
   votre compte macOS.
 - **L'accélération 3D est expérimentale et désactivée par défaut.** Elle fait traiter des commandes de la VM par
   de grosses bibliothèques C et C++. Sous Windows, elle exige le mode test et la coupure de Secure Boot.
+  Sous Linux (étape 20c), le décodeur OpenGL de virglrenderer tourne dans le processus du moteur lui-même et les
+  shaders de la VM sont compilés par le pilote OpenGL d'Apple : voir `docs/phase-20c.md`, § Sécurité.
   Ne l'activez pas pour une VM à laquelle vous ne faites pas confiance.
 - **Les disques, les instantanés et la mémoire enregistrée des VM ne sont pas chiffrés** par Ferrovisor. Activez
   FileVault. L'effacement d'un fichier n'est pas garanti sur APFS.

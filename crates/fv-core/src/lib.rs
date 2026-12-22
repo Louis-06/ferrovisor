@@ -1187,7 +1187,10 @@ impl Manager {
         // Secure Boot et 3D s'excluent (pilote signé par un certificat de test, voir
         // `set_secure_boot` et `set_display_gpu`) : refus explicite aussi au démarrage, quel que
         // soit le moteur, si une configuration modifiée à la main les combine.
-        if config.firmware.secure_boot && config.display.gpu == fv_config::GpuMode::Virgl {
+        if config.is_windows()
+            && config.firmware.secure_boot
+            && config.display.gpu == fv_config::GpuMode::Virgl
+        {
             return Err(CoreError::SecureBoot(format!(
                 "« {name} » combine la 3D et Secure Boot : le pilote 3D (mode test de Windows) \
                  ne se charge pas avec Secure Boot. Coupez l'un des deux : fvctl firmware {name} \
@@ -1600,7 +1603,12 @@ impl Manager {
             if gpu == fv_config::GpuMode::Virtio && config.display.gpu_driver_installed {
                 return Err(CoreError::GpuDriverInstalled(name.to_string()));
             }
-            if gpu == fv_config::GpuMode::Virgl && config.firmware.secure_boot {
+            // Linux (étape 20c) : pas de pilote signé par un certificat de test, donc pas de contrainte
+            // sur Secure Boot ; la 3D est le moteur OpenGL/Venus de `fv-vmm` (expérimental).
+            if gpu == fv_config::GpuMode::Virgl
+                && config.is_windows()
+                && config.firmware.secure_boot
+            {
                 // Le pilote 3D est signé par un certificat de test : Windows ne le charge qu'en
                 // mode test, que Secure Boot interdit (voir docs/phase-8.md).
                 return Err(CoreError::SecureBoot(format!(

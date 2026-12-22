@@ -1488,7 +1488,14 @@ fn print_gpu3d_state(v: &VmInfo) {
     if let Some(e) = &d.gpu_driver_error {
         println!("3D       : ÉCHEC de l'opération automatique : {e}");
     }
-    if d.gpu == fv_core::GpuMode::Virgl {
+    if d.gpu == fv_core::GpuMode::Virgl && v.config.is_linux() {
+        // Linux (étape 20c) : pas de pilote à installer, les pilotes DRM/Mesa de la distribution
+        // suffisent ; moteur OpenGL (virgl) et Vulkan (Venus) de `fv-vmm`.
+        println!(
+            "3D       : expérimental (OpenGL par virgl, Vulkan par Venus ; au prochain démarrage)"
+        );
+        println!("           aucun pilote à installer ; noyau invité 7.2 ou plus récent pour Venus (blob_alignment)");
+    } else if d.gpu == fv_core::GpuMode::Virgl {
         println!(
             "Pilote 3D: {}",
             if d.gpu_driver_installed {
