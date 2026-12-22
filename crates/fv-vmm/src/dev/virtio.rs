@@ -746,13 +746,13 @@ impl VirtioHandle {
     }
 }
 
-fn vendor_cap(cfg_type: u8, offset: u64, len: u64, extra: Option<u32>) -> Vec<u8> {
+fn vendor_cap(bar: usize, cfg_type: u8, offset: u64, len: u64, extra: Option<u32>) -> Vec<u8> {
     let mut v = vec![
         0x09,
         0,
         if extra.is_some() { 20 } else { 16 },
         cfg_type,
-        BAR as u8,
+        bar as u8,
         0,
         0,
         0,
@@ -782,6 +782,8 @@ pub type BarHook = Arc<dyn Fn(Option<u64>) + Send + Sync>;
 pub struct VirtioPci {
     /// Type virtio (nom de la section d'état).
     device_type: u16,
+    /// BAR des registres virtio.
+    bar: usize,
     /// BAR de mémoire partagée : indice, dernière adresse signalée et rappel.
     shm: Option<(usize, Option<u64>, BarHook)>,
     last_cmd: u16,
@@ -810,24 +812,37 @@ impl VirtioPci {
 
     /// `device_type` : type virtio (1 réseau, 2 bloc, 16 GPU, 18 entrée) ; `class` : classe PCI.
     pub fn new(device_type: u16, class: u32, core: VirtioCore) -> (Self, VirtioHandle) {
+        Self::new_at(BAR, device_type, class, core)
+    }
+
+    /// Comme [`Self::new`], registres virtio dans le BAR `bar`. Le firmware (EDK2) numérote les BAR
+    /// en comptant chaque BAR 64 bits pour un seul : si un autre BAR 64 bits précède celui des
+    /// registres, il ne trouve pas le périphérique.
+    pub fn new_at(
+        bar: usize,
+        device_type: u16,
+        class: u32,
+        core: VirtioCore,
+    ) -> (Self, VirtioHandle) {
         let device_id = 0x1040 + device_type;
         // Sous-système 1af4:1100 comme QEMU : les INF de virtio-win l'exigent (SUBSYS_11001AF4).
         let mut cfg = ConfigSpace::new(VIRTIO_VENDOR, device_id, class, 1, (0x1af4, 0x1100));
-        cfg.add_mem_bar(BAR, BAR_SIZE, true, true);
-        cfg.add_capability(&vendor_cap(1, COMMON_OFF, COMMON_LEN, None));
+        cfg.add_mem_bar(bar, BAR_SIZE, true, true);
+        cfg.add_capability(&vendor_cap(bar, 1, COMMON_OFF, COMMON_LEN, None));
         cfg.add_capability(&vendor_cap(
+            bar,
             2,
             NOTIFY_OFF,
             NOTIFY_LEN,
             Some(NOTIFY_MULT as u32),
         ));
-        cfg.add_capability(&vendor_cap(3, ISR_OFF, ISR_LEN, None));
-        cfg.add_capability(&vendor_cap(4, DEVICE_OFF, DEVICE_LEN, None));
+        cfg.add_capability(&vendor_cap(bar, 3, ISR_OFF, ISR_LEN, None));
+        cfg.add_capability(&vendor_cap(bar, 4, DEVICE_OFF, DEVICE_LEN, None));
         let mut msix_cap = 0;
         if let Some(m) = &core.msix {
             msix_cap = cfg.add_capability(&msix_capability(
                 m.vectors(),
-                BAR as u8,
+                bar as u8,
                 MSIX_TABLE_OFF as u32,
                 MSIX_PBA_OFF as u32,
             ));
@@ -838,6 +853,7 @@ impl VirtioPci {
         (
             Self {
                 device_type,
+                bar,
                 shm: None,
                 last_cmd: 0,
                 last_bars: [0; 6],
@@ -926,13 +942,13 @@ impl PciDevice for VirtioPci {
         &mut self.cfg
     }
     fn bar_read(&mut self, bar: usize, offset: u64, size: usize) -> u64 {
-        if bar != BAR {
+        if bar != self.bar {
             return 0;
         }
         self.core.lock().unwrap().bar_read(offset, size)
     }
     fn bar_write(&mut self, bar: usize, offset: u64, size: usize, value: u64) {
-        if bar == BAR {
+        if bar == self.bar {
             self.core.lock().unwrap().bar_write(offset, size, value);
         }
     }

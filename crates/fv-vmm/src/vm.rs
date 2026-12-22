@@ -78,6 +78,8 @@ pub struct VmSpec {
     /// Moteur OpenGL (`vrend`, capsets virgl) en plus de Venus : 3D d'un invité **Linux**
     /// (étape 20c, `--gl-engine`). Faux : Venus et Neptune seulement (Windows).
     pub gl_opengl: bool,
+    /// virtio-gpu 2D : écran utilisable par le firmware (`--gpu-boot-screen`, invités Linux).
+    pub gpu_boot_screen: bool,
     /// Trace des sorties inattendues vers stderr.
     pub trace: bool,
     /// Démarre figée (vCPU garés, portail fermé) : attend `cont` ou `fv-load-state`.
@@ -841,7 +843,14 @@ impl Vm {
                     lines: intx.clone(),
                     slot: h.next_slot(),
                 });
-                let (dev, handle) = new_gpu(mem.clone(), irq, Arc::new(GicMsi), width, height);
+                let (dev, handle) = new_gpu(
+                    mem.clone(),
+                    irq,
+                    Arc::new(GicMsi),
+                    width,
+                    height,
+                    spec.gpu_boot_screen,
+                );
                 h.add_device(Box::new(dev));
                 gpu = Some(handle);
             }

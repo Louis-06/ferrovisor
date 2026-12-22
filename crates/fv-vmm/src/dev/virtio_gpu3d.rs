@@ -1606,14 +1606,18 @@ pub fn new_gpu3d(
         epoch,
         num_capsets: capsets.len() as u32,
     };
-    let (mut pci, core) = VirtioPci::new(
+    // Linux (`opengl`) : registres avant la fenêtre des blobs, comme QEMU, pour que le firmware
+    // pilote la carte et affiche GRUB. Windows garde l'ordre historique (firmware sans la carte).
+    let (regs_bar, hostmem_bar) = if opengl { (2, 4) } else { (4, HOSTMEM_BAR) };
+    let (mut pci, core) = VirtioPci::new_at(
+        regs_bar,
         super::virtio_gpu::DEVICE_TYPE_GPU,
         0x03_8000,
         VirtioCore::new(mem.clone(), irq, Box::new(front)).with_msix(msi),
     );
     let hm = hostmem.clone();
     let hook: BarHook = Arc::new(move |b| hm.set_base(b));
-    pci.add_shared_memory(HOSTMEM_BAR, hostmem_size, SHM_ID_HOST_VISIBLE, hook);
+    pci.add_shared_memory(hostmem_bar, hostmem_size, SHM_ID_HOST_VISIBLE, hook);
     let handle = GpuHandle::new(shared.clone(), core.clone());
 
     // Clôtures retirées → fil de travail.

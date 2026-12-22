@@ -262,6 +262,9 @@ fn linux_gpu_args(config: &VmConfig, gpu3d: bool) -> Vec<String> {
     if gpu3d {
         // Moteur OpenGL (virgl/vrend par CGL) en plus de Venus : bureau accéléré (étape 20c).
         a.push("--gl-engine".into());
+    } else {
+        // Menu de démarrage et installateur visibles avant le pilote graphique de Linux (24d).
+        a.push("--gpu-boot-screen".into());
     }
     a.extend([
         "--gpu-size".into(),
@@ -1367,6 +1370,8 @@ mod tests {
         let a = args(&cfg);
         let i = a.iter().position(|x| x == "--gpu").unwrap();
         assert_eq!(a[i + 1], "virtio");
+        // Windows garde sa carte telle quelle : le firmware ne la pilote pas.
+        assert!(!a.contains(&"--gpu-boot-screen".to_string()));
         assert!(!a.contains(&"--hostmem".to_string()));
         cfg.display.gpu = fv_config::GpuMode::Virgl;
         let a = args(&cfg);
@@ -1427,6 +1432,7 @@ mod tests {
             !a.contains(&"--gl-engine".to_string()),
             "2D : pas de moteur GL"
         );
+        assert!(a.contains(&"--gpu-boot-screen".to_string()), "GRUB visible");
         assert!(a.contains(&"--rng".to_string()));
         let a = linux_gpu_args(&cfg, true);
         assert_eq!(a[..2], ["--gpu", "virgl"]);

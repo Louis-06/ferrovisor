@@ -39,6 +39,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
                         taille libre, EDID ; pilote viogpudo de Windows)
                         virgl : virtio-gpu 3D (Venus/Neptune par virglrenderer, pilote viogpu3d)
   --3d-prefix DIR       pile 3D (défaut : FV_VMM_3D_PREFIX, FV_3D_PREFIX, Resources/3d de l'app, ~/.ferrovisor/3d)
+  --gpu-boot-screen     avec --gpu virtio : le firmware affiche son écran et GRUB (invités Linux)
   --gl-engine           avec --gpu virgl : moteur OpenGL (virgl/vrend, CGL) + Venus, pour un invité Linux (expérimental)
   --hostmem MIB         fenêtre de mémoire partagée du GPU 3D (puissance de 2, défaut 4096)
   --gpu-size LxH        taille annoncée au démarrage avec --gpu virtio (défaut 3840x2400)
@@ -75,6 +76,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
         gl_prefix: Option<PathBuf>,
         gl_hostmem_mib: u64,
         gl_opengl: bool,
+        gpu_boot_screen: bool,
         input: bool,
         agent_socket: Option<PathBuf>,
         agent_port: String,
@@ -117,6 +119,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             gl_prefix: None,
             gl_hostmem_mib: 4096,
             gl_opengl: false,
+            gpu_boot_screen: false,
             input: false,
             agent_socket: None,
             tpm: None,
@@ -228,6 +231,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
                     };
                 }
                 "--gl-engine" => a.gl_opengl = true,
+                "--gpu-boot-screen" => a.gpu_boot_screen = true,
                 "--3d-prefix" => a.gl_prefix = Some(val("--3d-prefix")?.into()),
                 "--hostmem" => {
                     a.gl_hostmem_mib = val("--hostmem")?
@@ -420,6 +424,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             gl_prefix: args.gl_prefix.clone(),
             gl_hostmem_mib: args.gl_hostmem_mib,
             gl_opengl: args.gl_opengl,
+            gpu_boot_screen: args.gpu_boot_screen,
             input: args.input,
             agent: args
                 .agent_socket

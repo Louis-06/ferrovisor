@@ -871,12 +871,16 @@ impl VirtioBackend for VirtioGpu {
 }
 
 /// Crée le périphérique PCI (écran initial annoncé : `xres` × `yres`) et sa poignée.
+///
+/// `boot_screen` (Linux) : sans le BAR0 de Windows, le pilote virtio-gpu du firmware prend la carte
+/// et affiche le menu de démarrage et l'installateur (étape 24d).
 pub fn new_gpu(
     mem: Arc<GuestMemory>,
     irq: Arc<dyn IrqLine>,
     msi: Arc<dyn MsiSink>,
     xres: u32,
     yres: u32,
+    boot_screen: bool,
 ) -> (VirtioPci, GpuHandle) {
     let shared = Shared::new(xres, yres);
     let backend = VirtioGpu {
@@ -899,7 +903,10 @@ pub fn new_gpu(
     // (PersistentDispMode0*), qui prime sur celle annoncée par l'hôte : une image installée à
     // 1280×800 plafonnait donc à 4 194 304 pixels. Le BAR0 ne sert que de taille (le pilote
     // alloue de la mémoire ordinaire, UsePhysicalMemory = 0) ; 64 Mio couvrent 5120×3200.
-    pci.add_unused_bar(0, FB_SEGMENT_BYTES);
+    // Avec ce BAR avant celui des registres, le firmware ne trouve pas la carte (voir `new_at`) : voulu pour Windows, pas pour Linux.
+    if !boot_screen {
+        pci.add_unused_bar(0, FB_SEGMENT_BYTES);
+    }
     (pci, GpuHandle { shared, core })
 }
 

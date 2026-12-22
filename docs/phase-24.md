@@ -43,7 +43,17 @@ recharge avec la nouvelle. BitLocker non essayé : les mesures du TPM changent a
 Une VM restaurée avec sa mémoire restait figée au redémarrage suivant : `fv-vmm --paused` recréait la machine en pause.
 La pause ne vaut plus que pour le premier départ. Vérifié sous Windows (restauration, redémarrage, agent joignable).
 
-**Défaut connu, antérieur à cette étape** : avec une VM Linux, rien ne s'affiche tant que le pilote graphique de Linux n'est
-pas chargé (firmware et GRUB invisibles). L'installateur Debian lancé à la main reste sur la console série, sans image.
+## 24d. Écran des VM Linux dès le démarrage
 
+Le firmware et GRUB étaient invisibles, et l'installateur Debian lancé à la main n'affichait rien. EDK2 numérote les BAR en
+comptant chaque BAR 64 bits pour un seul : le BAR placé avant celui des registres virtio (réserve de 64 Mio pour le pilote
+Windows en 2D, fenêtre des blobs en 3D) lui faisait manquer la carte.
+
+- 2D : `--gpu-boot-screen` (VM Linux) retire la réserve, inutile à Linux.
+- 3D Linux : registres en BAR 2 et fenêtre des blobs en BAR 4, comme QEMU.
+- Windows : carte inchangée.
+
+Essais (clones et VM neuve) : GRUB, installateurs Debian texte et graphique, menu puis bureau de Kali en 2D et en 3D, aussi
+après redémarrage ; instantané à chaud pris avant la correction rechargé ; début de l'installation automatique d'Ubuntu ;
+Windows 11 en 2D. Non essayé : Fedora, Windows en 3D depuis ce changement.
 Assistant réseau et réseau « Hôte seul » validés par l'utilisateur (Kali joignable depuis le Mac) ; pont Ethernet USB reporté.
