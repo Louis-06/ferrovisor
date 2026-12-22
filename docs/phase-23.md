@@ -108,7 +108,25 @@ Elle lit maintenant la configuration de `fv-smbd`, ou `smb.conf` à défaut.
 
 **Vérifié** sur un clone, souris pilotée par la connexion d'affichage, Cohérence activée par `fvctl` : fichier reconnu en
 0,17 s, exporté sur le Mac, et déposé par Windows quand la souris revient dans Windows.
-**Non vérifié :** le geste complet sur le bureau du Mac, dans l'app.
+**Validé ensuite dans l'app**, à la souris, en Cohérence et dans la fenêtre de l'écran.
 
 **À revoir.** Juste après le démarrage, le premier accès de Windows au partage peut prendre une vingtaine de secondes.
 `fvctl agent … drag-test` échoue dans ce cas : la cible abandonne avant le glisser simulé.
+
+## 23f : curseur et fichiers déposés sous Linux
+
+**Curseur invisible.** Linux confie son curseur à la carte graphique (file « curseur » de virtio-gpu) : il n'est pas dans
+l'image. Le moteur ignorait ces commandes, et l'app masque le curseur du Mac pendant la capture : il ne restait rien.
+- `fv-vmm` garde la forme (ressource 2D, ou texture relue en 3D) et l'envoie par le pseudo-encodage RFB « Cursor With
+  Alpha » (-314), à chaque changement. `MOVE_CURSOR` suffit à la retrouver après une restauration.
+- L'app l'affiche comme curseur du Mac, à l'échelle de l'image. Sans forme reçue, rien ne change.
+- Il faut redémarrer la VM avec la nouvelle version pour en profiter.
+
+**Fichiers déposés.** Ils arrivent sur le Bureau (`XDG_DESKTOP_DIR`, vrai dossier appartenant à l'utilisateur), ou dans
+`~/Ferrovisor` s'il n'y en a pas. La barre de titre l'annonce (« a.txt copié sur le Bureau »). Le copier-coller de
+fichiers passe toujours par `~/Ferrovisor`.
+
+**Vérifié** sur un clone de Kali (Xfce), par la connexion d'affichage : flèche et barre de texte reçues, en 2D et en 3D ;
+dépôts par `fvctl` sur le Bureau, sans écraser l'existant, et repli sans Bureau.
+**Non vérifié :** l'affichage du curseur et du message dans l'app, à la souris ; GNOME (Ubuntu, Debian, Fedora), qui
+n'affiche pas toujours les fichiers du Bureau.

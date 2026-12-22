@@ -9,6 +9,10 @@ import Testing
         #expect(DropOutcome.from(ok: true, effect: 1, message: "déposé") == .dropped)
         #expect(DropOutcome.from(ok: true, effect: 0, message: "repli") == .fallback("repli"))
         #expect(DropOutcome.from(ok: false, effect: 0, message: "annulé") == .failed("annulé"))
+        #expect(
+            DropOutcome.from(ok: true, effect: 1, message: "a.txt copié sur le Bureau", linux: true)
+                == .arrived("a.txt copié sur le Bureau"))
+        #expect(DropOutcome.from(ok: false, effect: 0, message: "", linux: true) == .failed("dépôt refusé par Linux"))
         // Échec sans message : texte par défaut lisible.
         #expect(DropOutcome.from(ok: false, effect: 0, message: "") == .failed("dépôt refusé par Windows"))
     }
@@ -17,7 +21,9 @@ import Testing
         #expect(DropOutcome.dropped.notice == nil)
         #expect(DropOutcome.fallback("x").notice?.contains("Bureau") == true)
         #expect(DropOutcome.failed("réseau").notice == "Dépôt impossible : réseau")
-        #expect(DropFlow.copyingNotice == "Copie vers Windows…")
+        #expect(DropFlow.copyingNotice(linux: false) == "Copie vers Windows…")
+        #expect(DropFlow.copyingNotice(linux: true) == "Copie vers Linux…")
+        #expect(DropOutcome.arrived("a.txt copié").notice == "a.txt copié")
     }
 
     @Test func refusAvantLeDepot() {

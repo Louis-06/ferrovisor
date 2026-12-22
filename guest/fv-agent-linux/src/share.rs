@@ -45,7 +45,8 @@ pub fn mount_point(name: &str) -> PathBuf {
 const RUN_DIR: &str = "/run/ferrovisor";
 const MNT_DIR: &str = "/run/ferrovisor/mnt";
 const STATE_FILE: &str = "/etc/ferrovisor/share.conf";
-/// Dossier de l'utilisateur où arrivent les fichiers glissés depuis le Mac.
+/// Dossier de l'utilisateur où arrivent les fichiers copiés sur le Mac, et ceux qui sont glissés
+/// depuis le Mac s'il n'a pas de Bureau.
 pub const INBOX_NAME: &str = "Ferrovisor";
 const TRANSFER_SHARE: &str = "FerrovisorTransfer";
 const OUTBOX_SHARE: &str = "FerrovisorOutbox";
@@ -1198,12 +1199,60 @@ fn progress_sender(tx: &SyncSender<GuestMessage>, id: &str) -> impl Fn(u64, u64)
 /// Résultat d'une arrivée de fichiers dans l'invité.
 pub struct Arrived {
     pub dir: PathBuf,
+    /// `dir` est le Bureau de l'utilisateur.
+    pub desktop: bool,
     pub paths: Vec<PathBuf>,
 }
 
-/// Copie les éléments `paths` (UNC du partage de transfert) dans `~/Ferrovisor` de l'utilisateur.
+/// Nom du dossier Bureau dans `~/.config/user-dirs.dirs` (`XDG_DESKTOP_DIR="$HOME/Bureau"`),
+/// relatif au dossier personnel. Le Bureau désactivé (`"$HOME/"`) ou placé ailleurs est ignoré.
+fn parse_desktop_dir(text: &str) -> Option<PathBuf> {
+    let v = text
+        .lines()
+        .rev()
+        .find_map(|l| l.trim().strip_prefix("XDG_DESKTOP_DIR="))?;
+    let rel = Path::new(v.trim().trim_matches('"').strip_prefix("$HOME/")?);
+    let plain = rel
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)));
+    (plain && rel.components().next().is_some()).then(|| rel.to_path_buf())
+}
+
+/// Bureau de l'utilisateur, s'il existe : vrai dossier (pas un lien) qui lui appartient.
+fn desktop_dir(acc: &Account) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let configured = fs::read_to_string(acc.home.join(".config/user-dirs.dirs")).ok();
+    let names = match &configured {
+        Some(t) => vec![parse_desktop_dir(t)?],
+        None => vec!["Desktop".into(), "Bureau".into()],
+    };
+    names
+        .into_iter()
+        .map(|n| acc.home.join(n))
+        .find(|d| fs::symlink_metadata(d).is_ok_and(|m| m.is_dir() && m.uid() == acc.uid))
+}
+
+/// Phrase affichée par l'app à la fin d'un dépôt.
+fn arrival_message(a: &Arrived) -> String {
+    let place = if a.desktop {
+        "sur le Bureau".to_string()
+    } else {
+        format!("dans {}", a.dir.display())
+    };
+    match a.paths.as_slice() {
+        [one] => format!(
+            "{} copié {place}",
+            one.file_name().unwrap_or_default().to_string_lossy()
+        ),
+        many => format!("{} éléments copiés {place}", many.len()),
+    }
+}
+
+/// Copie les éléments `paths` (UNC du partage de transfert) sur le Bureau de l'utilisateur
+/// (`to_desktop`, s'il en a un) ou dans `~/Ferrovisor`.
 pub fn receive(
     paths: &[String],
+    to_desktop: bool,
     acc: &Account,
     cancel: &AtomicBool,
     report: &(dyn Fn(u64, u64) + Sync),
@@ -1226,7 +1275,9 @@ pub fn receive(
     std::thread::scope(|s| {
         s.spawn(|| -> Result<Arrived, String> {
             become_user(&acc2).map_err(|e| format!("identité de l'utilisateur : {e}"))?;
-            let inbox = acc2.home.join(INBOX_NAME);
+            let desktop = to_desktop.then(|| desktop_dir(&acc2)).flatten();
+            let on_desktop = desktop.is_some();
+            let inbox = desktop.unwrap_or_else(|| acc2.home.join(INBOX_NAME));
             match fs::DirBuilder::new().mode(0o755).create(&inbox) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -1259,6 +1310,7 @@ pub fn receive(
             ctl.tick(true).ok();
             Ok(Arrived {
                 dir: inbox,
+                desktop: on_desktop,
                 paths: out,
             })
         })
@@ -1280,6 +1332,7 @@ fn remove_tree(p: &Path) -> std::io::Result<()> {
 pub fn handle_receive(
     id: &str,
     paths: Vec<String>,
+    to_desktop: bool,
     tx: &SyncSender<GuestMessage>,
     done: impl FnOnce(Result<Arrived, String>, &SyncSender<GuestMessage>) + Send + 'static,
 ) {
@@ -1289,7 +1342,7 @@ pub fn handle_receive(
             None => Err("aucun utilisateur ordinaire dans l'invité".to_string()),
             Some(acc) => {
                 let report = progress_sender(&tx, &id2);
-                receive(&paths, &acc, &cancel, &report)
+                receive(&paths, to_desktop, &acc, &cancel, &report)
             }
         };
         done(r, &tx);
@@ -1407,12 +1460,9 @@ pub fn handle(msg: &HostMessage, tx: &SyncSender<GuestMessage>) -> bool {
         HostMessage::FetchFiles { id, paths } => handle_fetch(id, paths.clone(), tx),
         HostMessage::DropFiles { id, paths, .. } => {
             let id2 = id.clone();
-            handle_receive(id, paths.clone(), tx, move |r, tx| {
+            handle_receive(id, paths.clone(), true, tx, move |r, tx| {
                 let (ok, message) = match &r {
-                    Ok(a) => (
-                        true,
-                        format!("{} élément(s) dans {}", a.paths.len(), a.dir.display()),
-                    ),
+                    Ok(a) => (true, arrival_message(a)),
                     Err(e) => (false, e.clone()),
                 };
                 if let Ok(a) = &r {
@@ -1428,7 +1478,7 @@ pub fn handle(msg: &HostMessage, tx: &SyncSender<GuestMessage>) -> bool {
         }
         HostMessage::ClipboardPutFiles { id, paths } => {
             let id2 = id.clone();
-            handle_receive(id, paths.clone(), tx, move |r, tx| {
+            handle_receive(id, paths.clone(), false, tx, move |r, tx| {
                 let (ok, message) = match r {
                     Ok(a) => {
                         let sent = crate::session::put_file_uris(&id2, &a.paths);
@@ -1635,6 +1685,66 @@ mod tests {
         // Version hostile : jamais de chemin hors de /lib/modules.
         assert!(!kernel_has_virtiofs("", "../../x", root));
         assert!(!kernel_has_virtiofs("", "", root));
+    }
+
+    #[test]
+    fn bureau_lu_de_la_configuration() {
+        let p = |t: &str| parse_desktop_dir(t);
+        let fr =
+            "# commentaire\nXDG_DESKTOP_DIR=\"$HOME/Bureau\"\nXDG_MUSIC_DIR=\"$HOME/Musique\"\n";
+        assert_eq!(p(fr), Some("Bureau".into()));
+        for refuse in [
+            "",
+            "XDG_DESKTOP_DIR=\"$HOME/\"",
+            "XDG_DESKTOP_DIR=\"/etc\"",
+            "XDG_DESKTOP_DIR=\"$HOME/../bob\"",
+        ] {
+            assert_eq!(p(refuse), None, "{refuse}");
+        }
+    }
+
+    #[test]
+    fn bureau_vrai_dossier_de_l_utilisateur() {
+        use std::os::unix::fs::MetadataExt;
+        let home = tempfile::tempdir().unwrap();
+        let m = fs::metadata(home.path()).unwrap();
+        let mut acc = Account {
+            name: "louis".into(),
+            uid: m.uid(),
+            gid: m.gid(),
+            home: home.path().into(),
+        };
+        assert_eq!(desktop_dir(&acc), None, "sans bureau");
+        let vrai = home.path().join("Desktop");
+        fs::create_dir(&vrai).unwrap();
+        assert_eq!(desktop_dir(&acc), Some(vrai.clone()));
+        // La configuration l'emporte ; un lien est refusé.
+        fs::create_dir(home.path().join(".config")).unwrap();
+        let conf = home.path().join(".config/user-dirs.dirs");
+        fs::write(&conf, "XDG_DESKTOP_DIR=\"$HOME/Bureau\"\n").unwrap();
+        assert_eq!(desktop_dir(&acc), None);
+        std::os::unix::fs::symlink(&vrai, home.path().join("Bureau")).unwrap();
+        assert_eq!(desktop_dir(&acc), None);
+        fs::remove_file(&conf).unwrap();
+        acc.uid += 1;
+        assert_eq!(desktop_dir(&acc), None, "dossier d'un autre");
+    }
+
+    #[test]
+    fn phrase_d_arrivee() {
+        let a = |desktop, n: &[&str]| Arrived {
+            dir: "/home/x/Ferrovisor".into(),
+            desktop,
+            paths: n.iter().map(PathBuf::from).collect(),
+        };
+        assert_eq!(
+            arrival_message(&a(true, &["/b/a.txt"])),
+            "a.txt copié sur le Bureau"
+        );
+        assert_eq!(
+            arrival_message(&a(false, &["/b/a", "/b/c"])),
+            "2 éléments copiés dans /home/x/Ferrovisor"
+        );
     }
 
     #[test]

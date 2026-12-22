@@ -1065,7 +1065,7 @@ final class CoherenceController {
         Task { [weak self] in
             let outcome = await agent.dropFiles(urls: urls, x: Int(p.x), y: Int(p.y))
             switch outcome {
-            case .dropped: break
+            case .dropped, .arrived: break
             case .fallback, .failed: self?.model?.errorMessage = outcome.notice
             }
         }

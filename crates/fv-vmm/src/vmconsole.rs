@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::console::{Console, FrameRef};
+use crate::console::{Console, CursorShape, FrameRef};
 use crate::dev::ged::GedHandle;
 use crate::dev::ramfb::Ramfb;
 use crate::dev::virtio_gpu::GpuHandle;
@@ -91,6 +91,10 @@ impl Console for VmConsole {
         self.gpu
             .as_ref()
             .is_some_and(|g| g.request_resize(width, height))
+    }
+
+    fn cursor(&self) -> (u64, Option<Arc<CursorShape>>) {
+        self.gpu.as_ref().map_or((0, None), GpuHandle::cursor)
     }
 
     fn key(&self, evdev: u16, down: bool) {

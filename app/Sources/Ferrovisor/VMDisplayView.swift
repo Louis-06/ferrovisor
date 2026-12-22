@@ -60,6 +60,11 @@ final class DisplayNSView: NSView {
         return NSCursor(image: image, hotSpot: .zero)
     }()
 
+    /// Curseur montré pendant la capture : celui de l'invité s'il le confie à la carte graphique
+    /// (Linux), sinon rien (Windows dessine le sien dans l'image).
+    private var guestCursor = DisplayNSView.blankCursor
+    private var cursorKey: (changes: UInt64, scale: Double) = (0, 0)
+
     init(
         display: VMDisplay, vmName: String, resizer: DisplayResizeController,
         agent: @escaping () -> AgentModel?
@@ -192,6 +197,7 @@ final class DisplayNSView: NSView {
             display.needsFullRefresh = false
             surfaces = []
         }
+        updateGuestCursor()
         _ = display.withFrame { f -> Void in
             guard f.width > 0, f.height > 0 else { return }
             let resized = surfaces.count != 2 || frameSize != (f.width, f.height)
@@ -287,7 +293,28 @@ final class DisplayNSView: NSView {
     }
 
     override func resetCursorRects() {
-        if captured { addCursorRect(bounds, cursor: Self.blankCursor) }
+        if captured { addCursorRect(bounds, cursor: guestCursor) }
+    }
+
+    /// Suit la forme du curseur de l'invité et l'échelle de l'image affichée.
+    private func updateGuestCursor() {
+        let changes = display.cursorChanges
+        guard changes != 0, frameSize.width > 0, frameSize.height > 0 else { return }
+        let scale = min(
+            bounds.width / Double(frameSize.width), bounds.height / Double(frameSize.height))
+        guard scale > 0, cursorKey != (changes, scale) else { return }
+        cursorKey = (changes, scale)
+        guestCursor =
+            display.guestCursor.flatMap { GuestCursorImage.make($0, scale: scale) }
+            .map { NSCursor(image: $0.image, hotSpot: $0.hotSpot) } ?? Self.blankCursor
+        guard let window else { return }
+        window.invalidateCursorRects(for: self)
+        // Sans attendre le prochain mouvement de la souris.
+        if captured, window.isKeyWindow,
+            bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
+        {
+            guestCursor.set()
+        }
     }
 
     private func releaseAllKeys() {
@@ -498,13 +525,13 @@ extension DisplayNSView {
         guard dropAllowed, !urls.isEmpty, let agent = agent(), let pt = framebufferPoint(sender)
         else { return false }
         dropAllowed = false
-        showNotice(DropFlow.copyingNotice)
+        showNotice(DropFlow.copyingNotice(linux: agent.isLinux))
         Task { [weak self] in
             let outcome = await agent.dropFiles(urls: urls, x: pt.x, y: pt.y)
             guard let self else { return }
             switch outcome {
             case .dropped: self.showNotice(nil)
-            case .fallback, .failed: self.showNotice(outcome.notice, for: 8)
+            case .arrived, .fallback, .failed: self.showNotice(outcome.notice, for: 8)
             }
         }
         return true

@@ -9,7 +9,7 @@ pub mod keymap;
 pub mod leds;
 pub mod rfb;
 
-pub use rfb::{clamp_desktop_size, MAX_DESKTOP, MIN_DESKTOP};
+pub use rfb::{clamp_desktop_size, CursorShape, MAX_DESKTOP, MIN_DESKTOP};
 
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -157,6 +157,22 @@ impl VncSource {
         self.writer
             .resize_refusals
             .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Compteur de changements du curseur de l'invité (0 : aucun reçu).
+    pub fn cursor_changes(&self) -> u64 {
+        self.writer
+            .cursor_changes
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Curseur confié par l'invité à la carte graphique ; `None` s'il le dessine lui-même.
+    pub fn cursor(&self) -> Option<CursorShape> {
+        self.writer
+            .cursor
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Vrai si l'extension de clavier par scancode est active.

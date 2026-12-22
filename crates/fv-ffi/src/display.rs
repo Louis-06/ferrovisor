@@ -27,6 +27,17 @@ pub struct FrameSize {
     pub resize_count: u64,
 }
 
+/// Curseur de l'invité à afficher à la place de celui du Mac (0 × 0 : masqué). Pixels R, G, B, A
+/// prémultipliés, serrés.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct GuestCursor {
+    pub width: u32,
+    pub height: u32,
+    pub hot_x: u32,
+    pub hot_y: u32,
+    pub pixels: Vec<u8>,
+}
+
 /// Taille réellement demandée au serveur pour `(width, height)` : largeur arrondie à un
 /// multiple de 8, réduite au-delà de 3840×2400 pixels de surface, bornée à [640×480, 5120×2880].
 #[uniffi::export]
@@ -169,6 +180,22 @@ impl DisplaySession {
             height,
             resize_count,
         }
+    }
+
+    /// Compteur de changements du curseur de l'invité (0 : aucun reçu).
+    pub fn cursor_changes(&self) -> u64 {
+        self.source.cursor_changes()
+    }
+
+    /// Curseur de l'invité ; `None` s'il le dessine lui-même dans l'image (Windows).
+    pub fn cursor(&self) -> Option<GuestCursor> {
+        self.source.cursor().map(|c| GuestCursor {
+            width: c.width,
+            height: c.height,
+            hot_x: c.hot_x,
+            hot_y: c.hot_y,
+            pixels: c.pixels,
+        })
     }
 
     /// Demande au moteur (VNC `SetDesktopSize`) de passer à cette taille ; renvoie la taille

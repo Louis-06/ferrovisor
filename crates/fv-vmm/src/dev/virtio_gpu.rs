@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use super::virtio::{Chain, Io, VirtioBackend, VirtioCore, VirtioHandle, VirtioPci};
 use crate::bus::IrqLine;
-use crate::console::FrameRef;
+use crate::console::{CursorShape, FrameRef};
 use crate::mem::GuestMemory;
 use crate::msi::MsiSink;
 use crate::snap::{SnapReader, SnapResult, SnapWriter};
@@ -59,6 +59,8 @@ pub const FB_SEGMENT_BYTES: u64 = 64 << 20;
 const MAX_DIM: u32 = 16384;
 /// Mémoire hôte maximale pour l'ensemble des ressources (comme `max_hostmem` de QEMU, relevé).
 const MAX_HOST_BYTES: u64 = 1 << 30;
+/// Côté maximal d'un curseur (64 en pratique : seule taille annoncée par les pilotes virtio).
+const MAX_CURSOR: u32 = 256;
 /// Bornes d'une demande de redimensionnement.
 pub const MIN_SIZE: (u32, u32) = (64, 64);
 pub const MAX_SIZE: (u32, u32) = (8192, 8192);
@@ -77,9 +79,65 @@ pub(super) struct Shared {
     /// Taille annoncée par `GET_DISPLAY_INFO` (changée par les demandes de l'hôte).
     pub(super) requested: Mutex<(u32, u32)>,
     pub(super) events_read: AtomicU32,
+    /// Curseur matériel : compteur de changements et forme.
+    pub(super) cursor: Mutex<(u64, Option<Arc<CursorShape>>)>,
 }
 
 impl Shared {
+    pub(super) fn set_cursor(&self, shape: Option<CursorShape>) {
+        let mut c = self.cursor.lock().unwrap();
+        if c.1.as_deref() != shape.as_ref() {
+            c.0 += 1;
+            c.1 = shape.map(Arc::new);
+        }
+    }
+
+    /// Traite une commande de la file du curseur. `read` donne la ressource : largeur, hauteur et
+    /// pixels B, G, R, A. `MOVE_CURSOR` porte aussi la ressource : elle ne sert que si aucune
+    /// forme n'est connue (machine restaurée), la position étant celle du pointeur du client.
+    pub(super) fn cursor_command(
+        &self,
+        cmd: &[u8],
+        read: impl FnOnce(u32) -> Option<(u32, u32, Vec<u8>)>,
+    ) {
+        let Some(kind) = Hdr::parse(cmd).map(|h| h.kind) else {
+            return;
+        };
+        let body = &cmd[HDR_LEN..];
+        let (Some(scanout), Some(id), Some(hot_x), Some(hot_y)) = (
+            le32(body, 0),
+            le32(body, 16),
+            le32(body, 20),
+            le32(body, 24),
+        ) else {
+            return;
+        };
+        let wanted = match kind {
+            CMD_UPDATE_CURSOR => true,
+            CMD_MOVE_CURSOR => id != 0 && self.cursor.lock().unwrap().1.is_none(),
+            _ => false,
+        };
+        if !wanted || scanout != 0 {
+            return;
+        }
+        if id == 0 {
+            return self.set_cursor(Some(CursorShape::default()));
+        }
+        let Some((width, height, pixels)) = read(id) else {
+            return;
+        };
+        if width == 0 || height == 0 || width > MAX_CURSOR || height > MAX_CURSOR {
+            return;
+        }
+        self.set_cursor(Some(CursorShape {
+            width,
+            height,
+            hot_x: hot_x.min(width - 1),
+            hot_y: hot_y.min(height - 1),
+            pixels,
+        }));
+    }
+
     pub(super) fn new(xres: u32, yres: u32) -> Arc<Self> {
         Arc::new(Self {
             frame: Mutex::new(Frame {
@@ -90,6 +148,7 @@ impl Shared {
             generation: AtomicU64::new(0),
             requested: Mutex::new((xres, yres)),
             events_read: AtomicU32::new(0),
+            cursor: Mutex::new((0, None)),
         })
     }
 }
@@ -108,6 +167,11 @@ impl GpuHandle {
 
     pub fn generation(&self) -> u64 {
         self.shared.generation.load(Ordering::Acquire)
+    }
+
+    /// Curseur matériel : compteur de changements et forme.
+    pub fn cursor(&self) -> (u64, Option<Arc<CursorShape>>) {
+        self.shared.cursor.lock().unwrap().clone()
     }
 
     /// Vrai quand l'invité a activé un écran.
@@ -326,6 +390,15 @@ impl VirtioGpu {
         self.resources.contains_key(&id)
     }
 
+    /// Largeur, hauteur et pixels d'une ressource 2D (forme du curseur).
+    pub(super) fn resource_pixels(&self, id: u32) -> Option<(u32, u32, Vec<u8>)> {
+        let r = self.resources.get(&id)?;
+        if r.width > MAX_CURSOR || r.height > MAX_CURSOR {
+            return None;
+        }
+        Some((r.width, r.height, r.pixels.clone()))
+    }
+
     /// Éteint l'écran 2D (un scanout blob prend le relais).
     pub(super) fn clear_scanout(&mut self) {
         self.scanout = None;
@@ -443,6 +516,7 @@ impl VirtioGpu {
     pub(super) fn reset_state(&mut self) {
         self.resources.clear();
         self.scanout = None;
+        self.shared.set_cursor(None);
     }
 
     fn host_bytes(&self) -> u64 {
@@ -769,14 +843,12 @@ impl VirtioBackend for VirtioGpu {
         match q {
             0 => self.drain_ctrl(io),
             1 => {
-                // File du curseur : UPDATE_CURSOR / MOVE_CURSOR n'ont pas de réponse. Le
-                // curseur de l'invité n'est pas dessiné (le client affiche celui du Mac).
+                // File du curseur : UPDATE_CURSOR / MOVE_CURSOR n'ont pas de réponse. La forme est
+                // remise au client, qui l'affiche à la place du curseur du Mac.
                 while let Some(chain) = io.pop(1) {
                     let cmd = io.read_chain(&chain);
-                    let _ = matches!(
-                        Hdr::parse(&cmd).map(|h| h.kind),
-                        Some(CMD_UPDATE_CURSOR | CMD_MOVE_CURSOR)
-                    );
+                    self.shared
+                        .cursor_command(&cmd, |id| self.resource_pixels(id));
                     io.complete(1, &chain, 0);
                 }
             }
@@ -785,8 +857,7 @@ impl VirtioBackend for VirtioGpu {
     }
 
     fn reset(&mut self) {
-        self.resources.clear();
-        self.scanout = None;
+        self.reset_state();
         self.shared.events_read.store(0, Ordering::Release);
     }
 
@@ -933,6 +1004,7 @@ mod tests {
             generation: AtomicU64::new(0),
             requested: Mutex::new((xres, yres)),
             events_read: AtomicU32::new(0),
+            cursor: Mutex::new((0, None)),
         });
         let mem = Arc::new(GuestMemory::new(RAM, 8 * 1024 * 1024).unwrap());
         let backend = VirtioGpu {
@@ -1355,6 +1427,45 @@ mod tests {
         g.rig.post(1, &[(q_data(1), cmd.len() as u32, false)], 0);
         g.rig.kick(1);
         assert_eq!(g.rig.take_used(1), vec![(0, 0)]);
+    }
+
+    #[test]
+    fn forme_du_curseur_transmise_masquee_puis_oubliee() {
+        let mut g = gpu(1280, 800);
+        g.create(7, 2, 2);
+        let px: Vec<u8> = (1..=16).collect();
+        g.rig.mem.write(RAM + 0x20_0000, &px);
+        let mut b = u32s(&[7, 1]);
+        b.extend_from_slice(&(RAM + 0x20_0000).to_le_bytes());
+        b.extend_from_slice(&u32s(&[16, 0]));
+        assert_eq!(g.status(CMD_RESOURCE_ATTACH_BACKING, &b), RESP_OK_NODATA);
+        let t = u32s(&[0, 0, 2, 2, 0, 0, 7, 0]);
+        assert_eq!(g.status(CMD_TRANSFER_TO_HOST_2D, &t), RESP_OK_NODATA);
+        let mut desc = 0;
+        let mut send = |g: &mut Gpu, kind: u32, id: u32| {
+            let mut cmd = hdr(kind, None);
+            cmd.extend_from_slice(&u32s(&[0, 50, 60, 0, id, 1, 9, 0]));
+            g.rig.mem.write(q_data(1), &cmd);
+            g.rig.post(1, &[(q_data(1), cmd.len() as u32, false)], desc);
+            desc += 1;
+            g.rig.kick(1);
+            assert_eq!(g.rig.take_used(1).len(), 1);
+            g.handle.cursor()
+        };
+        assert_eq!(g.handle.cursor(), (0, None));
+        // Machine restaurée : un simple déplacement suffit à retrouver la forme.
+        let (n, c) = send(&mut g, CMD_MOVE_CURSOR, 7);
+        let c = c.unwrap();
+        assert_eq!((n, c.width, c.height, c.hot_x, c.hot_y), (1, 2, 2, 1, 1));
+        assert_eq!(c.pixels, px, "transparence conservée");
+        // Même forme : pas de changement annoncé.
+        assert_eq!(send(&mut g, CMD_UPDATE_CURSOR, 7).0, 1);
+        // Ressource inconnue : la forme précédente reste.
+        assert_eq!(send(&mut g, CMD_UPDATE_CURSOR, 99).0, 1);
+        let (n, c) = send(&mut g, CMD_UPDATE_CURSOR, 0);
+        assert_eq!((n, c.unwrap().width), (2, 0), "masqué");
+        g.rig.write(0x14, 1, 0); // reset
+        assert_eq!(g.handle.cursor(), (3, None));
     }
 
     #[test]

@@ -4,8 +4,8 @@
 //! Prise en charge : sécurité « None », encodage Raw (le serveur ne propose rien de plus : sur un
 //! socket local le coût est négligeable), pseudo-encodages ExtendedDesktopSize (et
 //! `SetDesktopSize` du client, transmis à l'invité), DesktopSize, QEMU Extended Key Event et QEMU
-//! LED State. Pas de pseudo-encodage de curseur : le client (l'app) affiche le curseur du Mac,
-//! comme avec QEMU. Les entrées sont des événements absolus (tablette) ou des touches (clavier).
+//! LED State. Le curseur que l'invité confie à la carte graphique (Linux) part par le
+//! pseudo-encodage « Cursor With Alpha » : le client l'affiche à la place de celui du Mac. Les entrées sont des événements absolus (tablette) ou des touches (clavier).
 //!
 //! Chaque client a son thread : il lit les messages (délai court) et envoie les mises à jour
 //! quand une requête est en attente et que l'image a changé (comparaison ligne par ligne avec ce
@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::console::{Console, FrameRef};
+use crate::console::{Console, CursorShape, FrameRef};
 use crate::keymap;
 
 pub const ENC_RAW: i32 = 0;
@@ -29,6 +29,8 @@ pub const ENC_DESKTOP_SIZE: i32 = -223;
 pub const ENC_EXT_DESKTOP_SIZE: i32 = -308;
 pub const ENC_QEMU_EXT_KEY: i32 = -258;
 pub const ENC_QEMU_LED_STATE: i32 = -261;
+/// « Cursor With Alpha » : encodage (Raw) puis pixels R, G, B, A prémultipliés.
+pub const ENC_CURSOR_ALPHA: i32 = -314;
 
 /// Taille annoncée tant que la machine n'a pas d'écran.
 const DEFAULT_SIZE: (u32, u32) = (640, 480);
@@ -158,6 +160,23 @@ fn ext_size_rect(reason: u16, status: u16, w: u32, h: u32) -> OutRect {
     }
 }
 
+/// Rectangle « Cursor With Alpha » : point actif en x, y ; 0 × 0 si l'invité masque son curseur.
+fn cursor_rect(c: &CursorShape) -> OutRect {
+    let mut data = Vec::with_capacity(4 + c.pixels.len());
+    data.extend_from_slice(&ENC_RAW.to_be_bytes());
+    for px in c.pixels.chunks_exact(4) {
+        data.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+    }
+    OutRect {
+        x: c.hot_x as u16,
+        y: c.hot_y as u16,
+        w: c.width as u16,
+        h: c.height as u16,
+        enc: ENC_CURSOR_ALPHA,
+        data,
+    }
+}
+
 /// Bandes de lignes différentes entre `frame` et `shadow` (même largeur), avec leur étendue en
 /// colonnes : `(x, y, w, h)` en pixels.
 fn diff_bands(
@@ -213,6 +232,9 @@ struct Client {
     enc_desktop_size: bool,
     enc_ext_key: bool,
     enc_led: bool,
+    enc_cursor: bool,
+    /// Dernière forme de curseur envoyée.
+    last_cursor: Option<Arc<CursorShape>>,
     ext_announced: bool,
     ext_key_sent: bool,
     last_leds: Option<u8>,
@@ -359,12 +381,14 @@ impl Client {
                 self.skip(1)?;
                 let n = self.u16()?;
                 let (mut ext, mut dsk, mut key, mut led) = (false, false, false, false);
+                let mut cursor = false;
                 for _ in 0..n {
                     match self.u32()? as i32 {
                         ENC_EXT_DESKTOP_SIZE => ext = true,
                         ENC_DESKTOP_SIZE => dsk = true,
                         ENC_QEMU_EXT_KEY => key = true,
                         ENC_QEMU_LED_STATE => led = true,
+                        ENC_CURSOR_ALPHA => cursor = true,
                         _ => {}
                     }
                 }
@@ -372,6 +396,7 @@ impl Client {
                 self.enc_desktop_size = dsk;
                 self.enc_ext_key = key;
                 self.enc_led = led;
+                self.enc_cursor = cursor;
             }
             3 => {
                 let incremental = self.u8()? != 0;
@@ -478,16 +503,22 @@ impl Client {
         let gen = self.console.generation();
         let leds = self.console.leds();
         let led_change = self.enc_led && leds.is_some() && leds != self.last_leds;
+        // Une forme oubliée (machine réinitialisée) s'annonce comme un curseur masqué.
+        let cursor = match self.console.cursor().1 {
+            None if self.last_cursor.is_some() => Some(Arc::new(CursorShape::default())),
+            c => c,
+        };
+        let cursor_change = self.enc_cursor && cursor != self.last_cursor;
         let announce_ext = self.enc_ext_size && !self.ext_announced;
         let announce_key = self.enc_ext_key && !self.ext_key_sent;
         let unchanged = !self.force_full && gen.is_some() && gen == self.last_gen;
-        if unchanged && !led_change && !announce_ext && !announce_key {
+        if unchanged && !led_change && !cursor_change && !announce_ext && !announce_key {
             return Ok(());
         }
 
         // Sources sans compteur (ramfb) : on ne compare l'image que de temps en temps.
         if gen.is_none() && !self.force_full && self.last_poll.elapsed() < NO_GEN_INTERVAL {
-            if !(led_change || announce_ext || announce_key) {
+            if !(led_change || cursor_change || announce_ext || announce_key) {
                 return Ok(());
             }
         } else {
@@ -588,6 +619,12 @@ impl Client {
                 data: vec![leds.unwrap_or(0)],
             });
         }
+        if cursor_change {
+            if let Some(c) = &cursor {
+                out.push(cursor_rect(c));
+            }
+            self.last_cursor = cursor;
+        }
         out.append(&mut rects);
         if out.is_empty() {
             // Requête non incrémentale sans changement : le client attend une réponse.
@@ -683,6 +720,8 @@ fn serve_client(stream: UnixStream, console: Arc<dyn Console>, stop: Arc<AtomicB
         enc_desktop_size: false,
         enc_ext_key: false,
         enc_led: false,
+        enc_cursor: false,
+        last_cursor: None,
         ext_announced: false,
         ext_key_sent: false,
         last_leds: None,
@@ -720,6 +759,7 @@ mod tests {
         resizes: Mutex<Vec<(u32, u32)>>,
         resizable: AtomicBool,
         leds: Mutex<Option<u8>>,
+        cursor: Mutex<(u64, Option<Arc<CursorShape>>)>,
     }
 
     impl Mock {
@@ -732,6 +772,7 @@ mod tests {
                 resizes: Mutex::new(Vec::new()),
                 resizable: AtomicBool::new(true),
                 leds: Mutex::new(None),
+                cursor: Mutex::new((0, None)),
             })
         }
         fn set_pixel(&self, x: u32, y: u32, bgr: [u8; 3]) {
@@ -778,6 +819,9 @@ mod tests {
         }
         fn leds(&self) -> Option<u8> {
             *self.leds.lock().unwrap()
+        }
+        fn cursor(&self) -> (u64, Option<Arc<CursorShape>>) {
+            self.cursor.lock().unwrap().clone()
         }
     }
 
@@ -861,6 +905,7 @@ mod tests {
                     ENC_RAW => usize::from(w) * usize::from(h) * 4,
                     ENC_EXT_DESKTOP_SIZE => 4 + 16,
                     ENC_QEMU_LED_STATE => 1,
+                    ENC_CURSOR_ALPHA => 4 + usize::from(w) * usize::from(h) * 4,
                     _ => 0,
                 };
                 let mut data = vec![0u8; len];
@@ -943,6 +988,42 @@ mod tests {
             &[10, 20, 30, 0],
             "BGRX"
         );
+    }
+
+    #[test]
+    fn curseur_de_l_invite_envoye_quand_il_change() {
+        let mock = Mock::new(8, 4);
+        let (_s, _d, p) = server(&mock);
+        let mut c = TestClient::connect(&p);
+        c.encodings(&[ENC_CURSOR_ALPHA, 0]);
+        c.request(false);
+        assert_eq!(c.update().len(), 1, "aucun curseur défini : image seule");
+        c.request(true);
+        assert!(c.no_update_within(80));
+        let shape = CursorShape {
+            width: 2,
+            height: 1,
+            hot_x: 1,
+            hot_y: 0,
+            pixels: vec![1, 2, 3, 4, 5, 6, 7, 8],
+        };
+        *mock.cursor.lock().unwrap() = (1, Some(Arc::new(shape)));
+        let r = c.update();
+        assert_eq!(r.len(), 1, "le curseur part sans changement d'image");
+        assert_eq!((r[0].x, r[0].y, r[0].w, r[0].h), (1, 0, 2, 1));
+        assert_eq!(r[0].data, vec![0, 0, 0, 0, 3, 2, 1, 4, 7, 6, 5, 8]);
+        // Forme oubliée (redémarrage) : annoncée une seule fois, comme masquée.
+        *mock.cursor.lock().unwrap() = (2, None);
+        c.request(true);
+        let r = c.update();
+        assert_eq!((r[0].enc, r[0].w, r[0].h), (ENC_CURSOR_ALPHA, 0, 0));
+        c.request(true);
+        assert!(c.no_update_within(80));
+        // Un client qui ne demande pas l'encodage ne reçoit rien.
+        let mut old = TestClient::connect(&p);
+        old.encodings(&[0]);
+        old.request(false);
+        assert!(old.update().iter().all(|r| r.enc == ENC_RAW));
     }
 
     #[test]

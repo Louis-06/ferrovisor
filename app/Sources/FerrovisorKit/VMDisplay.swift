@@ -68,6 +68,11 @@ public final class VMDisplay: @unchecked Sendable {
     /// de résolution).
     public var frameState: FrameSize { session.frameSize() }
 
+    /// Compteur de changements du curseur de l'invité (0 : aucun reçu).
+    public var cursorChanges: UInt64 { session.cursorChanges() }
+    /// Curseur de l'invité à afficher ; `nil` s'il le dessine lui-même dans l'image.
+    public var guestCursor: GuestCursor? { session.cursor() }
+
     /// Demande au moteur (VNC `SetDesktopSize`) une nouvelle résolution ; renvoie la taille
     /// réellement demandée (arrondie et bornée). Lève une erreur si le serveur ne l'accepte pas.
     @discardableResult

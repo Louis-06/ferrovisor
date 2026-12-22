@@ -657,7 +657,7 @@ struct DetailView: View {
     private var guestFiles: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Fichiers de la VM").font(.headline)
-            Text("Glisser des fichiers du Mac sur l'écran de la VM les copie dans ~/Ferrovisor.")
+            Text("Glisser des fichiers du Mac sur l'écran de la VM les copie sur son bureau (sans bureau : dans ~/Ferrovisor).")
                 .foregroundStyle(.secondary).fullText()
             Button {
                 fetchFromGuest()

@@ -3,7 +3,7 @@
 
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,6 +20,21 @@ pub const ENC_EXT_DESKTOP_SIZE: i32 = -308;
 pub const ENC_QEMU_EXT_KEY: i32 = -258;
 /// Pseudo-encodage QEMU « LED State » : un octet (bit 0 Scroll, bit 1 Num, bit 2 Caps).
 pub const ENC_QEMU_LED_STATE: i32 = -261;
+
+/// « Cursor With Alpha » : curseur que l'invité confie à la carte graphique.
+pub const ENC_CURSOR_ALPHA: i32 = -314;
+/// Côté maximal accepté pour un curseur.
+const MAX_CURSOR: u32 = 256;
+
+/// Forme du curseur de l'invité (0 × 0 : masqué). Pixels R, G, B, A prémultipliés, serrés.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CursorShape {
+    pub width: u32,
+    pub height: u32,
+    pub hot_x: u32,
+    pub hot_y: u32,
+    pub pixels: Vec<u8>,
+}
 
 /// Bornes des tailles demandées au serveur (`SetDesktopSize`).
 pub const MIN_DESKTOP: (u32, u32) = (640, 480);
@@ -85,6 +100,9 @@ pub struct Writer {
     pub leds: LedTracker,
     /// Le serveur a annoncé ExtendedDesktopSize (il accepte `SetDesktopSize`).
     pub ext_size: AtomicBool,
+    /// Curseur de l'invité (`None` : il le dessine lui-même) et compteur de changements.
+    pub cursor: Mutex<Option<CursorShape>>,
+    pub cursor_changes: AtomicU64,
     /// Nombre de demandes de redimensionnement refusées par le serveur (statuts 1 à 3).
     pub resize_refusals: AtomicU32,
 }
@@ -258,6 +276,7 @@ pub fn handshake(stream: UnixStream) -> Result<Handshake, DisplayError> {
     let encodings = [
         ENC_QEMU_EXT_KEY,
         ENC_QEMU_LED_STATE,
+        ENC_CURSOR_ALPHA,
         ENC_EXT_DESKTOP_SIZE,
         ENC_DESKTOP_SIZE,
         ENC_COPYRECT,
@@ -275,6 +294,8 @@ pub fn handshake(stream: UnixStream) -> Result<Handshake, DisplayError> {
         ext_keys: AtomicBool::new(false),
         leds: LedTracker::default(),
         ext_size: AtomicBool::new(false),
+        cursor: Mutex::new(None),
+        cursor_changes: AtomicU64::new(0),
         resize_refusals: AtomicU32::new(0),
     });
     writer.update_request(false, w, h)?;
@@ -389,6 +410,24 @@ fn read_rect(
             let bits = read_u8(rd)?;
             debug!(bits, "état des voyants de l'invité");
             writer.leds.report(bits);
+        }
+        ENC_CURSOR_ALPHA => {
+            let inner = read_u32(rd)? as i32;
+            if inner != ENC_RAW || w > MAX_CURSOR || h > MAX_CURSOR {
+                return Err(DisplayError::Protocol(format!(
+                    "curseur invalide ({w}x{h}, encodage {inner})"
+                )));
+            }
+            let mut pixels = vec![0u8; w as usize * h as usize * 4];
+            rd.read_exact(&mut pixels)?;
+            *writer.cursor.lock().unwrap_or_else(|e| e.into_inner()) = Some(CursorShape {
+                width: w,
+                height: h,
+                hot_x: x,
+                hot_y: y,
+                pixels,
+            });
+            writer.cursor_changes.fetch_add(1, Ordering::Release);
         }
         e => {
             warn!(encoding = e, "encodage inattendu");

@@ -102,6 +102,8 @@ enum Msg {
         chain: Chain,
         cmd: Vec<u8>,
     },
+    /// Commande de la file du curseur (déjà acquittée : elle n'a pas de réponse).
+    Cursor(Vec<u8>),
     Fence(FenceEvent),
     Reset,
     Quit,
@@ -162,8 +164,10 @@ impl VirtioBackend for Front {
                 }
             }
             1 => {
-                // Curseur : pas de réponse utile, le client affiche celui du Mac.
+                // Curseur : pas de réponse ; le fil de travail lit la forme (il a les ressources).
                 while let Some(chain) = io.pop(1) {
+                    let cmd = io.read_chain(&chain);
+                    let _ = self.tx.send(Msg::Cursor(cmd));
                     io.complete(1, &chain, 0);
                 }
             }
@@ -396,6 +400,7 @@ impl Worker {
     fn handle(&mut self, m: Msg) -> bool {
         match m {
             Msg::Cmd { epoch, chain, cmd } => self.command(epoch, chain, &cmd),
+            Msg::Cursor(cmd) => self.cursor(&cmd),
             Msg::Fence(e) => self.retire(e),
             Msg::Reset => self.reset(),
             Msg::Quit => return true,
@@ -1335,6 +1340,55 @@ impl Worker {
             return RESP_ERR_UNSPEC;
         }
         RESP_OK_NODATA
+    }
+
+    /// Forme du curseur : ressource 2D, ou texture `vrend` relue depuis l'hôte.
+    fn cursor(&mut self, cmd: &[u8]) {
+        let shared = self.gpu.shared.clone();
+        shared.cursor_command(cmd, |id| match self.gpu.resource_pixels(id) {
+            None => self.gl_cursor_pixels(id),
+            found => found,
+        });
+    }
+
+    fn gl_cursor_pixels(&mut self, id: u32) -> Option<(u32, u32, Vec<u8>)> {
+        let a = self.vres.get(id)?.args;
+        let l = format_layout(a.format)?;
+        if a.target != 2 || a.width == 0 || a.height == 0 || a.width > 256 || a.height > 256 {
+            return None;
+        }
+        let mut buf = vec![0u8; a.width as usize * a.height as usize * 4];
+        let mut vb = VBox {
+            x: 0,
+            y: 0,
+            z: 0,
+            w: a.width,
+            h: a.height,
+            d: 1,
+        };
+        let mut iov = libc::iovec {
+            iov_base: buf.as_mut_ptr().cast(),
+            iov_len: buf.len(),
+        };
+        // SAFETY: `iov` couvre `buf` (w * h * 4 octets), vivant pendant l'appel ; la boîte est la
+        // ressource entière.
+        let r = unsafe {
+            self.api
+                .transfer_from_host(id, 0, 0, a.width * 4, 0, &mut vb, 0, &mut iov, 1)
+        };
+        if r != 0 {
+            if self.trace {
+                eprintln!("[fv-vmm] gpu3d : lecture du curseur {id} : {r}");
+            }
+            return None;
+        }
+        // Le quatrième octet du pixel est celui que les trois couleurs n'occupent pas.
+        let alpha = 6 - l.iter().sum::<usize>();
+        for px in buf.chunks_exact_mut(4) {
+            let v = [px[l[0]], px[l[1]], px[l[2]], px[alpha]];
+            px.copy_from_slice(&v);
+        }
+        Some((a.width, a.height, buf))
     }
 
     /// `SET_SCANOUT` sur une ressource `vrend` : l'écran est relu depuis la texture hôte.

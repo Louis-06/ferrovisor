@@ -61,6 +61,7 @@ final class AgentModel {
     }
 
     var isConnected: Bool { info != nil }
+    var isLinux: Bool { info?.os == "linux" }
 
     /// Le client de l'agent, pour les opérations longues sur le pilote 3D (`nil` : non connecté).
     var gpuClient: AgentClient? { isConnected ? client : nil }
@@ -129,7 +130,10 @@ final class AgentModel {
                 onDrop: { [weak self] id, ok, effect, message in
                     Task { @MainActor in
                         self?.finishDrop(
-                            id, DropOutcome.from(ok: ok, effect: effect, message: message))
+                            id,
+                            DropOutcome.from(
+                                ok: ok, effect: effect, message: message,
+                                linux: self?.isLinux ?? false))
                     }
                 },
                 fileEvents: fileEvents())
@@ -393,7 +397,7 @@ final class AgentModel {
             let id = ticket.id
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(90))
-                self?.finishDrop(id, .failed("Windows n'a pas répondu"))
+                self?.finishDrop(id, .failed("la VM n'a pas répondu"))
             }
         }
     }

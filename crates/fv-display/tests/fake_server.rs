@@ -78,7 +78,7 @@ fn session_complete() {
             .chunks(4)
             .map(|c| i32::from_be_bytes([c[0], c[1], c[2], c[3]]))
             .collect();
-        for e in [0, 1, -223, -308, -258, -261] {
+        for e in [0, 1, -223, -308, -258, -261, -314] {
             assert!(encs.contains(&e), "encodage {e} absent : {encs:?}");
         }
         let req = exact(&mut s, 10);
@@ -207,7 +207,7 @@ fn fermeture_du_serveur_marque_la_source_fermee() {
         init.extend_from_slice(&[0u8; 16]);
         init.extend_from_slice(&0u32.to_be_bytes());
         s.write_all(&init).unwrap();
-        exact(&mut s, 20 + 4 + 6 * 4 + 10); // SetPixelFormat, SetEncodings, requête
+        exact(&mut s, 20 + 4 + 7 * 4 + 10); // SetPixelFormat, SetEncodings, requête
                                             // Le serveur se ferme aussitôt (VM arrêtée).
     });
     let src = VncSource::connect(&path).unwrap();
@@ -249,7 +249,7 @@ fn taille_inchangee_n_efface_pas_l_image() {
         init.extend_from_slice(&[0u8; 16]);
         init.extend_from_slice(&0u32.to_be_bytes());
         s.write_all(&init).unwrap();
-        exact(&mut s, 58);
+        exact(&mut s, 20 + 4 + 7 * 4 + 10);
         let mut raw = rect_header(0, 0, 1, 1, 0);
         raw.extend_from_slice(&[9, 9, 9, 0]);
         let mut ext = rect_header(0, 0, 1, 1, -308);
@@ -259,7 +259,10 @@ fn taille_inchangee_n_efface_pas_l_image() {
         // La requête suivante doit être incrémentale.
         let req = exact(&mut s, 10);
         assert_eq!(&req[..2], &[3, 1]);
-        s.write_all(&update(vec![ext])).unwrap();
+        // Curseur de l'invité (« Cursor With Alpha ») : point actif (1, 0), 2 × 1.
+        let mut cur = rect_header(1, 0, 2, 1, -314);
+        cur.extend_from_slice(&[0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        s.write_all(&update(vec![cur, ext])).unwrap();
         let req = exact(&mut s, 10);
         assert_eq!(&req[..2], &[3, 1]);
     });
@@ -267,6 +270,10 @@ fn taille_inchangee_n_efface_pas_l_image() {
     server.join().unwrap();
     wait_until("image reçue", || src.snapshot().generation >= 1);
     assert_eq!(src.snapshot().pixels, [9, 9, 9, 0]);
+    assert_eq!(src.cursor_changes(), 1);
+    let c = src.cursor().unwrap();
+    assert_eq!((c.width, c.height, c.hot_x, c.hot_y), (2, 1, 1, 0));
+    assert_eq!(c.pixels, [1, 2, 3, 4, 5, 6, 7, 8]);
 }
 
 /// Faux serveur : poignée de main, extension clavier, rapport LED optionnel. Renvoie les
@@ -287,7 +294,7 @@ fn run_char_test(leds: Option<u8>, chars: &str) -> Vec<(u32, bool)> {
         init.extend_from_slice(&[0u8; 16]);
         init.extend_from_slice(&0u32.to_be_bytes());
         s.write_all(&init).unwrap();
-        exact(&mut s, 20 + 4 + 6 * 4 + 10);
+        exact(&mut s, 20 + 4 + 7 * 4 + 10);
         let mut rects = vec![rect_header(0, 0, 0, 0, -258)];
         if let Some(b) = leds {
             let mut r = rect_header(0, 0, 1, 1, -261);
@@ -403,7 +410,7 @@ fn accept_and_handshake(listener: &UnixListener, w: u16, h: u16) -> std::os::uni
     init.extend_from_slice(&[0u8; 16]);
     init.extend_from_slice(&0u32.to_be_bytes());
     s.write_all(&init).unwrap();
-    exact(&mut s, 20 + 4 + 6 * 4 + 10);
+    exact(&mut s, 20 + 4 + 7 * 4 + 10);
     s
 }
 

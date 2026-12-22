@@ -12,6 +12,19 @@ pub struct FrameRef<'a> {
     pub pixels: &'a [u8],
 }
 
+/// Forme du curseur que l'invité confie à la carte graphique (plan matériel) : il ne figure donc
+/// pas dans l'image de l'écran, le client doit l'afficher lui-même.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CursorShape {
+    /// 0 × 0 : curseur masqué par l'invité.
+    pub width: u32,
+    pub height: u32,
+    pub hot_x: u32,
+    pub hot_y: u32,
+    /// Octets B, G, R, A, composantes prémultipliées, lignes serrées.
+    pub pixels: Vec<u8>,
+}
+
 /// Ce que les clients voient et pilotent d'une machine.
 pub trait Console: Send + Sync {
     /// Compteur qui change à chaque modification de l'image ou de sa taille ; `None` si la
@@ -28,6 +41,11 @@ pub trait Console: Send + Sync {
     fn pointer(&self, x: u32, y: u32, buttons: u8, width: u32, height: u32);
     /// Voyants du clavier de l'invité (bit 0 Arrêt défil., bit 1 Verr. num., bit 2 Verr. maj.).
     fn leds(&self) -> Option<u8>;
+    /// Curseur matériel : compteur de changements et forme (`None` : l'invité n'en a pas défini,
+    /// il dessine son curseur lui-même).
+    fn cursor(&self) -> (u64, Option<Arc<CursorShape>>) {
+        (0, None)
+    }
 }
 
 /// Appuie puis relâche une combinaison de touches (toutes enfoncées ensemble).
@@ -86,6 +104,9 @@ impl Console for Hub {
     }
     fn leds(&self) -> Option<u8> {
         self.get().and_then(|c| c.leds())
+    }
+    fn cursor(&self) -> (u64, Option<Arc<CursorShape>>) {
+        self.get().map_or((0, None), |c| c.cursor())
     }
 }
 
