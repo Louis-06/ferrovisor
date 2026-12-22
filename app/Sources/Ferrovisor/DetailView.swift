@@ -77,11 +77,11 @@ struct DetailView: View {
         VStack(alignment: .leading, spacing: 8) {
             Label("VM à migrer", systemImage: "arrow.triangle.2.circlepath")
                 .font(.headline).foregroundStyle(.orange)
-            Text(EngineSummary.legacyBanner).font(.callout)
+            Text(engineLegacyBanner()).font(.callout)
             Button {
                 Task { await model.startConvert(vm.name) }
             } label: {
-                Label(EngineSummary.convertButtonTitle(), systemImage: "arrow.left.arrow.right")
+                Label(engineConvertButtonTitle(), systemImage: "arrow.left.arrow.right")
             }
             .disabled(busyLabel != nil || !isStopped || backup != nil)
         }
@@ -141,8 +141,8 @@ struct DetailView: View {
             row("vCPU", "\(vm.cpus)")
             row("Mémoire", "\(vm.memoryMib / 1024) Gio (\(vm.memoryMib) Mio)")
             row("Disque", "\(vm.diskGib) Gio")
-            row("Moteur", EngineSummary.engine(native: vm.engineNative))
-            if let b = backup { row("Conversion", EngineSummary.backupLine(b)) }
+            row("Moteur", engineLabel(native: vm.engineNative))
+            if let b = backup { row("Conversion", engineBackupLine(backup: b)) }
             row("Écran", "Fenêtre Ferrovisor")
             row(
                 "Clavier",
@@ -197,7 +197,7 @@ struct DetailView: View {
     /// « Ferrovisor (edk2-stable…) · Secure Boot actif » ou « EDK2 de Homebrew · Secure Boot inactif ».
     private var firmwareText: String {
         let sb = model.secureBoot[vm.name]
-        return EngineSummary.firmware(
+        return engineFirmware(
             native: vm.engineNative, firmwareFerrovisor: vm.firmwareFerrovisor,
             version: sb?.firmwareVersion, secureBootConfigured: vm.secureBoot,
             secureBootEffective: sb?.effective)
@@ -434,16 +434,16 @@ struct DetailView: View {
     /// Section « Réseau » : une ligne par carte (menu du réseau, retrait) ; VM arrêtée pour modifier.
     private func networkSection(idle: Bool) -> some View {
         let nics = model.networkUI.nics[vm.name] ?? []
-        let block = NetworkLogic.nicEditBlock(running: isRunning, stopped: isStopped)
+        let block = networkNicEditBlock(running: isRunning, stopped: isStopped)
         let editable = idle && block == nil
         return VStack(alignment: .leading, spacing: 6) {
             Text("Réseau").font(.headline)
             if nics.isEmpty {
-                Text(NetworkLogic.legacyNotice).font(.callout).foregroundStyle(.secondary)
+                Text(networkLegacyNotice()).font(.callout).foregroundStyle(.secondary)
                 Button {
-                    Task { await model.addNic(vm.name, network: NetworkLogic.defaultNetwork) }
+                    Task { await model.addNic(vm.name, network: networkDefaultName()) }
                 } label: {
-                    Label("Passer sur le réseau « \(NetworkLogic.defaultNetwork) »", systemImage: "network")
+                    Label("Passer sur le réseau « \(networkDefaultName()) »", systemImage: "network")
                 }
                 .disabled(!editable)
             }
@@ -456,14 +456,14 @@ struct DetailView: View {
                             get: { nic.network },
                             set: { net in Task { await model.setNicNetwork(vm.name, index: nic.index, network: net) } })
                     ) {
-                        ForEach(NetworkLogic.menuChoices(networks: model.networkUI.networks, current: nic.network), id: \.self) {
+                        ForEach(networkMenuChoices(networks: model.networkUI.networks, current: nic.network), id: \.self) {
                             Text($0).tag($0)
                         }
                     }
                     .labelsHidden()
                     .frame(width: 160)
                     .disabled(!editable)
-                    Text(NetworkLogic.ipText(ip: nic.ip, vmActive: isRunning || vm.state == .starting))
+                    Text(networkIpText(ip: nic.ip, vmActive: isRunning || vm.state == .starting))
                         .monospaced().foregroundStyle(.secondary)
                     Spacer()
                     Button {
@@ -481,11 +481,11 @@ struct DetailView: View {
             HStack(spacing: 12) {
                 if !nics.isEmpty {
                     Button {
-                        Task { await model.addNic(vm.name, network: NetworkLogic.defaultNetwork) }
+                        Task { await model.addNic(vm.name, network: networkDefaultName()) }
                     } label: {
                         Label("Ajouter une carte", systemImage: "plus")
                     }
-                    .disabled(!editable || !NetworkLogic.canAddNic(count: nics.count))
+                    .disabled(!editable || !networkCanAddNic(count: UInt32(nics.count)))
                 }
                 Button {
                     openWindow(id: "networks")
@@ -518,7 +518,7 @@ struct DetailView: View {
                 await model.refreshStats(vm.name)
                 // L'adresse arrive quelques secondes après le démarrage : relecture chaque seconde
                 // tant qu'une carte n'en a pas, toutes les 5 s ensuite (bail renouvelé, changé).
-                if NetworkLogic.shouldReloadNics(tick: tick, nics: model.networkUI.nics[vm.name] ?? [], vmActive: true) {
+                if networkShouldReloadNics(tick: Int64(tick), nics: model.networkUI.nics[vm.name] ?? [], vmActive: true) {
                     await model.loadNics(vm.name)
                 }
                 tick += 1
@@ -550,7 +550,7 @@ struct DetailView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Moteur").font(.headline)
             Text(
-                EngineSummary.engineSectionText(native: vm.engineNative)
+                engineSectionText(native: vm.engineNative)
             )
             .font(.callout).foregroundStyle(.secondary)
             HStack(spacing: 12) {
@@ -558,7 +558,7 @@ struct DetailView: View {
                     Button {
                         Task { await model.startConvert(vm.name) }
                     } label: {
-                        Label(EngineSummary.convertButtonTitle(), systemImage: "arrow.left.arrow.right")
+                        Label(engineConvertButtonTitle(), systemImage: "arrow.left.arrow.right")
                     }
                     .help("VM arrêtée ; l'ancien disque est conservé jusqu'à validation")
                     .disabled(!idle || !isStopped || backup != nil)
@@ -590,7 +590,7 @@ struct DetailView: View {
                 Task { await model.revertConversion(vm.name) }
             }
         } message: {
-            Text(EngineSummary.revertMessage)
+            Text(engineRevertMessage())
         }
         .confirmationDialog(
             "Valider la conversion de « \(vm.name) » ?", isPresented: $confirmingDiscard,
@@ -600,7 +600,7 @@ struct DetailView: View {
                 Task { await model.discardConversionBackup(vm.name) }
             }
         } message: {
-            Text(backup.map(EngineSummary.discardMessage) ?? "")
+            Text(backup.map { engineDiscardMessage(backup: $0) } ?? "")
         }
     }
 

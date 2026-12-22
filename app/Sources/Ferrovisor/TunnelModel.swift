@@ -12,7 +12,7 @@ final class TunnelUI {
     var tools: [TunnelTool] = []
     /// VM pour laquelle la feuille d'ajout est ouverte.
     var addTarget: String?
-    var form = TunnelForm()
+    var form = tunnelFormNew(kind: .cloudflareQuick)
     var formError: String?
     /// Erreur du choix d'un chemin d'outil.
     var toolError: String?
@@ -23,10 +23,8 @@ final class TunnelUI {
     /// Dernière URL copiée (retour visuel).
     var copiedId: String?
 
-    func startAdd(vm: String, defaultKind: TunnelForm.Kind = .cloudflareQuick) {
-        var f = TunnelForm()
-        f.kind = defaultKind
-        form = f
+    func startAdd(vm: String, defaultKind: TunnelFormKind = .cloudflareQuick) {
+        form = tunnelFormNew(kind: defaultKind)
         formError = nil
         adding = false
         addTarget = vm
@@ -50,7 +48,7 @@ extension AppModel {
     /// Mémorise (ou oublie : `path == nil`) le chemin d'un outil, puis relit la détection.
     func setTunnelToolPath(_ tool: String, path: String?) async {
         let ui = tunnelUI
-        if let path, let p = TunnelLogic.toolPathProblem(tool: tool, path: path) {
+        if let path, let p = tunnelToolPathProblem(tool: tool, path: path) {
             ui.toolError = p
             return
         }
@@ -77,7 +75,7 @@ extension AppModel {
 
     func addTunnel(vm: String) async {
         let ui = tunnelUI
-        if let p = TunnelLogic.formProblem(ui.form, tools: ui.tools) {
+        if let p = tunnelFormProblem(form: ui.form, tools: ui.tools) {
             ui.formError = p
             return
         }
@@ -86,7 +84,7 @@ extension AppModel {
         do {
             _ = try await service.addTunnel(ui.form, vm: vm)
             ui.addTarget = nil
-            ui.form = TunnelForm()
+            ui.form = tunnelFormNew(kind: .cloudflareQuick)
             await loadTunnels(vm)
         } catch { ui.formError = message(for: error) }
     }
@@ -125,7 +123,7 @@ extension AppModel {
     }
 
     func copyTunnelURL(_ t: TunnelItem) {
-        guard let text = TunnelLogic.copyText(t) else { return }
+        guard let text = tunnelCopyText(tunnel: t) else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         tunnelUI.copiedId = t.id

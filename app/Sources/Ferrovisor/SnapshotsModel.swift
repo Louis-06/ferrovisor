@@ -65,7 +65,7 @@ final class CloneUI {
 
     func start(source: String, existing: [String]) {
         self.source = source
-        newName = SnapshotLogic.suggestCloneName(from: source, existing: existing)
+        newName = snapshotSuggestCloneName(name: source, existing: existing)
         keepSnapshots = false
         freshTPM = false
         working = false

@@ -209,6 +209,44 @@ fn doctor_for(h: &HostProbe, ctx: &DoctorContext) -> Vec<DoctorCheck> {
     v
 }
 
+/// Paquet Homebrew d'un outil du diagnostic (`None` : pas un paquet Homebrew). Depuis l'étape 17h,
+/// seul `smbd` (fourni par `samba`) s'installe ainsi.
+fn brew_package(name: &str) -> Option<&'static str> {
+    (name == "smbd").then_some("samba")
+}
+
+/// Commande de construction d'un outil du diagnostic (`None` : aucune).
+fn build_command(name: &str) -> Option<&'static str> {
+    match name {
+        "fv-vmm" => Some("scripts/build-vmm.sh"),
+        "swtpm" => Some(HINT_BUILD_SWTPM),
+        "firmware Ferrovisor" => Some("scripts/build-firmware.sh"),
+        "pile 3D" => Some("scripts/build-3d-stack.sh"),
+        _ => None,
+    }
+}
+
+/// Commande(s) à copier pour les outils manquants du diagnostic (noms de [`DoctorCheck`]) : le
+/// `brew install` d'abord, puis les commandes de construction, séparés par « ; ». Vide si rien
+/// d'installable. Utilisée par le bandeau « Outils manquants » de l'app et par `fvctl doctor`.
+pub fn missing_tools_command<S: AsRef<str>>(missing: &[S]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let packages: Vec<&str> = missing
+        .iter()
+        .filter_map(|n| brew_package(n.as_ref()))
+        .collect();
+    if !packages.is_empty() {
+        parts.push(format!("brew install {}", packages.join(" ")));
+    }
+    parts.extend(
+        missing
+            .iter()
+            .filter_map(|n| build_command(n.as_ref()))
+            .map(String::from),
+    );
+    parts.join(" ; ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -399,5 +437,29 @@ mod tests {
         assert!(c.ok, "information, pas un outil manquant");
         assert!(c.hint.as_deref().unwrap().contains("convert-backend"));
         assert!(checks.iter().all(|c| c.ok));
+    }
+    #[test]
+    fn commande_des_outils_manquants() {
+        // Installable par Homebrew.
+        assert_eq!(missing_tools_command(&["smbd"]), "brew install samba");
+        // Étape 19g : plus de `brew install swtpm`.
+        assert_eq!(
+            missing_tools_command(&["swtpm", "smbd"]),
+            "brew install samba ; cargo xtask tpm --install"
+        );
+        assert!(!missing_tools_command(&["swtpm"]).contains("brew"));
+        // Outils construits par Ferrovisor.
+        assert_eq!(
+            missing_tools_command(&["fv-vmm", "firmware Ferrovisor"]),
+            "scripts/build-vmm.sh ; scripts/build-firmware.sh"
+        );
+        assert_eq!(
+            missing_tools_command(&["swtpm", "pile 3D"]),
+            "cargo xtask tpm --install ; scripts/build-3d-stack.sh"
+        );
+        // Aucun outil de l'ancien moteur n'est réclamé.
+        let tout = ["fv-vmm", "firmware Ferrovisor", "swtpm", "smbd", "pile 3D"];
+        assert!(!missing_tools_command(&tout).to_lowercase().contains("qemu"));
+        assert_eq!(missing_tools_command::<&str>(&[]), "");
     }
 }

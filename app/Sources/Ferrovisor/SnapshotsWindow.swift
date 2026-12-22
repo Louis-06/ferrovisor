@@ -50,7 +50,7 @@ struct SnapshotsWindow: View {
                 Label(err, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
             }
             list
-            Text(SnapshotLogic.deleteConfirmation)
+            Text(snapshotDeleteConfirmation())
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding(20)
@@ -71,7 +71,7 @@ struct SnapshotsWindow: View {
                 Task { await model.restoreSnapshot(target) }
             }
         } message: { target in
-            Text(SnapshotLogic.restoreConfirmation(running: running, isLive: target.snapshot.isLive))
+            Text(snapshotRestoreConfirmation(running: running, isLive: target.snapshot.isLive))
         }
         .confirmationDialog(
             "La mémoire de l'instantané ne peut pas être rechargée",
@@ -87,7 +87,7 @@ struct SnapshotsWindow: View {
             }
             Button("Annuler", role: .cancel) {}
         } message: { offer in
-            Text("\(offer.reason)\n\(running ? "Arrêtez la VM pour pouvoir restaurer le disque seul." : SnapshotLogic.diskOnlyConfirmation)")
+            Text("\(offer.reason)\n\(running ? "Arrêtez la VM pour pouvoir restaurer le disque seul." : snapshotDiskOnlyConfirmation())")
         }
         .confirmationDialog(
             "Supprimer cet instantané ?",
@@ -99,7 +99,7 @@ struct SnapshotsWindow: View {
                 Task { await model.deleteSnapshot(target) }
             }
         } message: { _ in
-            Text(SnapshotLogic.deleteConfirmation)
+            Text(snapshotDeleteConfirmation())
         }
         .confirmationDialog(
             "Instantané avec la mémoire impossible",
@@ -107,11 +107,11 @@ struct SnapshotsWindow: View {
                 get: { ui.shutdownOffer?.vm == name }, set: { if !$0 { ui.shutdownOffer = nil } }),
             titleVisibility: .visible, presenting: ui.shutdownOffer
         ) { offer in
-            Button(SnapshotLogic.shutdownOfferButton(linux: isLinux)) {
+            Button(snapshotShutdownOfferButton(linux: isLinux)) {
                 Task { await model.takeSnapshotAfterShutdown(offer) }
             }
         } message: { offer in
-            Text("\(offer.reason)\n\(SnapshotLogic.shutdownOfferExplanation(linux: isLinux))")
+            Text("\(offer.reason)\n\(snapshotShutdownOfferExplanation(linux: isLinux))")
         }
         .task {
             while !Task.isCancelled {
@@ -126,7 +126,7 @@ struct SnapshotsWindow: View {
         HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Instantanés de « \(name) »").font(.title2.bold())
-                Text(SnapshotLogic.takeDescription(running: running, stopped: stopped)
+                Text(snapshotTakeDescription(running: running, stopped: stopped)
                     ?? "La VM est en cours de démarrage ou d'arrêt.")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -156,7 +156,7 @@ struct SnapshotsWindow: View {
     }
 
     private func row(_ snap: SnapshotInfo) -> some View {
-        let block = SnapshotLogic.restoreBlock(
+        let block = snapshotRestoreBlock(
             running: running, stopped: stopped, isLive: snap.isLive, diskPresent: snap.diskPresent)
         return HStack(alignment: .top, spacing: 12) {
             Image(systemName: snap.isLive ? "memorychip" : "snowflake")
@@ -175,7 +175,7 @@ struct SnapshotsWindow: View {
                     Text(snap.description).foregroundStyle(.secondary).lineLimit(2)
                 }
                 Text(
-                    "\(Date(timeIntervalSince1970: TimeInterval(snap.createdAt)).formatted(date: .abbreviated, time: .shortened)) · \(SnapshotLogic.kindText(isLive: snap.isLive, vmStateBytes: snap.vmStateBytes))"
+                    "\(Date(timeIntervalSince1970: TimeInterval(snap.createdAt)).formatted(date: .abbreviated, time: .shortened)) · \(snapshotKindText(isLive: snap.isLive, vmStateBytes: snap.vmStateBytes))"
                 )
                 .font(.caption).foregroundStyle(.secondary)
                 if !snap.diskPresent {
@@ -209,7 +209,7 @@ struct TakeSnapshotSheet: View {
         return VStack(alignment: .leading, spacing: 14) {
             Text("Prendre un instantané").font(.title2.bold())
             Text(
-                SnapshotLogic.takeDescription(running: vm?.state == .running, stopped: vm?.state == .stopped)
+                snapshotTakeDescription(running: vm?.state == .running, stopped: vm?.state == .stopped)
                     ?? "La VM est en cours de démarrage ou d'arrêt."
             )
             .foregroundStyle(.secondary)

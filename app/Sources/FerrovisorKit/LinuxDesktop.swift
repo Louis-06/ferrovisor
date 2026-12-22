@@ -3,53 +3,13 @@ import Foundation
 /// Bureau graphique d'une VM Linux (étape 16d) : choix à la création et état de l'assistant de
 /// session dans la fiche de la VM. Logique pure, testée dans `LinuxDesktopTests`.
 public enum LinuxDesktopLogic {
-    /// Disque minimal avec un bureau (le bureau seul occupe 4 à 7 Gio, mises à jour comprises).
-    public static let minDiskGib: UInt64 = 20
-    /// Mémoire minimale avec un bureau ; 4 Gio conseillés.
-    public static let minMemoryMib: UInt64 = 2048
+    /// Mémoire conseillée avec un bureau (le minimum, le disque minimal et le bureau par défaut de
+    /// chaque distribution viennent du cœur : `fv_core::logic::linux_creation`, étape 19h).
     public static let recommendedMemoryMib: UInt64 = 4096
-
-    /// Bureau installé par défaut pour une distribution : GNOME (Ubuntu, Debian, Fedora), Xfce
-    /// (Kali) ; `nil` : aucun bureau proposé (Alpine, autre).
-    public static func defaultDesktopName(distro: String) -> String? {
-        switch distro {
-        case "ubuntu", "debian", "fedora": "GNOME"
-        case "kali": "Xfce"
-        default: nil
-        }
-    }
-
-    /// Le bureau s'installe depuis une image cloud (cloud-init) ou par l'installation automatique
-    /// d'une ISO (agent, première configuration) ; pas avec l'installateur assisté.
-    public static func isOffered(
-        source: LinuxCreation.Source, distro: String, unattended: Bool = false
-    ) -> Bool {
-        (source != .iso || unattended) && defaultDesktopName(distro: distro) != nil
-    }
-
-    /// Valeur de `LinuxCreateRequest.desktop` : `default` (bureau de la distribution) ou `none`.
-    public static func requestValue(
-        wanted: Bool, source: LinuxCreation.Source, distro: String, unattended: Bool = false
-    ) -> String {
-        wanted && isOffered(source: source, distro: distro, unattended: unattended)
-            ? "default" : "none"
-    }
-
-    /// Ce qui empêche de créer la VM avec un bureau (`nil` : rien).
-    public static func problem(distro: String, diskGib: UInt64, memoryMib: UInt64) -> String? {
-        let name = defaultDesktopName(distro: distro) ?? "Le bureau"
-        if diskGib < minDiskGib {
-            return "\(name) demande un disque d'au moins \(minDiskGib) Gio."
-        }
-        if memoryMib < minMemoryMib {
-            return "\(name) demande au moins \(minMemoryMib / 1024) Gio de mémoire (4 Gio conseillés)."
-        }
-        return nil
-    }
 
     /// Conseil affiché sous le réglage du bureau (taille, durée, réseau).
     public static func hint(distro: String, memoryMib: UInt64) -> String {
-        let name = defaultDesktopName(distro: distro) ?? "Le bureau"
+        let name = linuxDefaultDesktopName(distro: distro) ?? "Le bureau"
         var text =
             "\(name) est installé au premier démarrage depuis les dépôts officiels de la distribution : "
             + "environ 0,7 à 2 Go à télécharger, 4 à 10 minutes selon la connexion. La VM s'ouvre sur le "

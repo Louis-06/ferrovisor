@@ -559,14 +559,14 @@ final class NewVMDraft {
     var unattended = true
     /// Système invité : Windows (défaut) ou Linux (étape 16a).
     var isLinux = false
-    var linuxSource: LinuxCreation.Source = .catalog
+    var linuxSource: LinuxSource = .catalog
     var linuxDistro = "ubuntu"
     /// Catalogue d'images cloud (étape 16b) : liste lue au Rust, image choisie, téléchargement.
     var catalog: [CatalogImage] = []
     var catalogId: String? = "ubuntu-26.04"
     var download: DownloadProgress?
     var downloadToken: CancelToken?
-    var linuxUser = LinuxCreation.suggestedUsername(from: NSUserName())
+    var linuxUser = linuxSuggestedUsername(macUser: NSUserName())
     var linuxPassword = ""
     /// Bureau graphique installé au premier démarrage (étape 16d) : celui de la distribution.
     var linuxDesktop = false
@@ -590,7 +590,7 @@ final class NewVMDraft {
         catalogId = "ubuntu-26.04"
         download = nil
         downloadToken = nil
-        linuxUser = LinuxCreation.suggestedUsername(from: NSUserName())
+        linuxUser = linuxSuggestedUsername(macUser: NSUserName())
         linuxPassword = ""
         linuxDesktop = false
         linuxAutologin = true

@@ -10,26 +10,26 @@ struct NicLiveRow: View {
     let busy: Bool
 
     var body: some View {
-        let stats = NetworkLogic.stats(for: nic.index, in: model.networkUI.stats[vm] ?? [])
+        let stats = (model.networkUI.stats[vm] ?? []).first { $0.nic == nic.index }
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
                 Label(
-                    NetworkLogic.linkText(down: nic.linkDown),
+                    networkLinkText(down: nic.linkDown),
                     systemImage: nic.linkDown ? "cable.connector.slash" : "cable.connector"
                 )
                 .font(.callout)
                 .foregroundStyle(nic.linkDown ? .orange : .secondary)
-                Button(NetworkLogic.cutButtonTitle(down: nic.linkDown)) {
+                Button(networkCutButtonTitle(down: nic.linkDown)) {
                     Task { await model.setLink(vm, index: nic.index, up: nic.linkDown) }
                 }
-                .help(NetworkLogic.cutHelp)
+                .help(networkCutHelp())
                 .disabled(busy)
                 Divider().frame(height: 14)
                 Button {
                     Task { await model.openFirewall(vm, index: nic.index) }
                 } label: {
                     Label(
-                        "Pare-feu : \(NetworkLogic.firewallTitle(template: nic.firewallTemplate, rules: nic.firewallRules))",
+                        "Pare-feu : \(networkFirewallTitle(template: nic.firewallTemplate, rules: nic.firewallRules))",
                         systemImage: "flame"
                     )
                 }
@@ -55,14 +55,14 @@ struct NicLiveRow: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 10) {
                 Menu {
-                    ForEach(NetworkLogic.shapeProfileOrder, id: \.self) { id in
+                    ForEach(networkShapeProfileOrder(), id: \.self) { id in
                         Button {
                             Task { await model.setShapeProfile(vm, index: nic.index, profile: id) }
                         } label: {
                             if nic.shaping.profile == id {
-                                Label(NetworkLogic.shapeProfileTitle(id), systemImage: "checkmark")
+                                Label(networkShapeProfileTitle(id: id), systemImage: "checkmark")
                             } else {
-                                Text(NetworkLogic.shapeProfileTitle(id))
+                                Text(networkShapeProfileTitle(id: id))
                             }
                         }
                     }
@@ -70,17 +70,17 @@ struct NicLiveRow: View {
                     Button("Personnalisé…") { model.openShapeSheet(vm, index: nic.index) }
                 } label: {
                     Label(
-                        NetworkLogic.shapeMenuTitle(nic.shaping),
-                        systemImage: NetworkLogic.isShapeNone(nic.shaping) ? "speedometer" : "gauge.with.dots.needle.33percent")
+                        networkShapeMenuTitle(shape: nic.shaping),
+                        systemImage: networkIsShapeNone(shape: nic.shaping) ? "speedometer" : "gauge.with.dots.needle.33percent")
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
                 .help("Dégrade volontairement le lien de la carte (latence, gigue, perte, débit), à chaud, dans les deux sens et aussi entre VM.")
-                Text(NetworkLogic.isShapeNone(nic.shaping) ? "" : NetworkLogic.shapeSummary(nic.shaping))
+                Text(networkIsShapeNone(shape: nic.shaping) ? "" : networkShapeSummary(shape: nic.shaping))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 Spacer()
             }
-            if running, let t = NetworkLogic.shapeLiveText(stats?.shaping) {
+            if running, let t = networkShapeLiveText(live: stats?.shaping) {
                 Text(t).font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -90,7 +90,7 @@ struct NicLiveRow: View {
     /// Menu « Sortie » : interfaces détectées, proxys, indicateur d'état et de coupure de sécurité.
     private func egressRow(stats: NicStats?) -> some View {
         let live = stats?.egress
-        let health = NetworkLogic.egressHealth(nic.egress, live: live, running: running)
+        let health = networkEgressHealth(egress: nic.egress, live: live, running: running)
         return VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 10) {
                 Menu {
@@ -109,9 +109,9 @@ struct NicLiveRow: View {
                             Task { await model.setEgressInterface(vm, index: nic.index, name: i.name) }
                         } label: {
                             Label(
-                                NetworkLogic.interfaceMenuTitle(i),
+                                networkInterfaceMenuTitle(interface: i),
                                 systemImage: nic.egress.mode == "interface" && nic.egress.host == i.name
-                                    ? "checkmark" : NetworkLogic.interfaceIcon(i))
+                                    ? "checkmark" : networkInterfaceIcon(interface: i))
                         }
                     }
                     Divider()
@@ -119,16 +119,16 @@ struct NicLiveRow: View {
                     Button("Proxy HTTP CONNECT…") { Task { await model.openProxySheet(vm, index: nic.index, mode: "http") } }
                 } label: {
                     Label(
-                        NetworkLogic.egressMenuTitle(nic.egress, interfaces: model.networkUI.interfaces),
+                        networkEgressMenuTitle(egress: nic.egress, interfaces: model.networkUI.interfaces),
                         systemImage: "arrow.triangle.branch")
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
-                .help(NetworkLogic.egressNotice)
+                .help(networkEgressNotice())
                 if health != .normal {
                     HStack(spacing: 5) {
                         Circle().fill(egressColor(health)).frame(width: 9, height: 9)
-                        Text(NetworkLogic.egressStatusText(nic.egress, live: live, running: running))
+                        Text(networkEgressStatusText(egress: nic.egress, live: live, running: running))
                             .font(.caption)
                             .foregroundStyle(health == .blocked ? Color.red : Color.secondary)
                             .lineLimit(2)
@@ -136,7 +136,7 @@ struct NicLiveRow: View {
                 }
                 Spacer()
             }
-            if running, let t = NetworkLogic.egressLiveText(live), health != .normal {
+            if running, let t = networkEgressLiveText(live: live), health != .normal {
                 Text(t).font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -144,7 +144,7 @@ struct NicLiveRow: View {
         .task { await model.loadInterfaces() }
     }
 
-    private func egressColor(_ h: NetworkLogic.EgressHealth) -> Color {
+    private func egressColor(_ h: EgressHealth) -> Color {
         switch h {
         case .active: return .green
         case .blocked: return .red
@@ -182,7 +182,7 @@ struct ShapeSheet: View {
         .frame(width: ui.shapeSameBoth ? 430 : 720)
     }
 
-    private func form(_ title: String, _ f: Binding<NetworkLogic.ShapeForm>) -> some View {
+    private func form(_ title: String, _ f: Binding<ShapeForm>) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.headline)
             Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
@@ -213,7 +213,7 @@ struct ProxySheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Sortie par un proxy · \(ui.egressTarget?.vm ?? "") · carte \((ui.egressTarget?.index ?? 0) + 1)")
                 .font(.title3).bold()
-            Text(NetworkLogic.egressNotice).font(.callout).foregroundStyle(.secondary)
+            Text(networkEgressNotice()).font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Picker("Type", selection: $ui.egressMode) {
                 Text("SOCKS5 (TCP, UDP, DNS)").tag("socks5")
@@ -242,7 +242,7 @@ struct ProxySheet: View {
                     TextField("1.1.1.1 (par défaut)", text: $ui.egressDns)
                 }
             }
-            Text(NetworkLogic.keychainNote).font(.caption).foregroundStyle(.secondary)
+            Text(networkKeychainNote()).font(.caption).foregroundStyle(.secondary)
             Text(ui.egressError ?? " ").foregroundStyle(.red).font(.callout)
                 .lineLimit(2, reservesSpace: true).fixedSize(horizontal: false, vertical: true)
             HStack {
@@ -263,13 +263,13 @@ struct NicStatsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 18) {
-                rateBlock("↑ Sortant", NetworkLogic.rateText(stats.outBps), stats.historyOut, .blue)
-                rateBlock("↓ Entrant", NetworkLogic.rateText(stats.inBps), stats.historyIn, .green)
+                rateBlock("↑ Sortant", networkRateText(bps: stats.outBps), stats.historyOut, .blue)
+                rateBlock("↓ Entrant", networkRateText(bps: stats.inBps), stats.historyIn, .green)
             }
             Text(
-                "Envoyé \(NetworkLogic.bytesText(stats.outBytes)) (\(stats.outFrames) paquets) · "
-                    + "reçu \(NetworkLogic.bytesText(stats.inBytes)) (\(stats.inFrames) paquets) · "
-                    + "pertes \(NetworkLogic.dropsText(stats)) · connexions NAT \(stats.connections)"
+                "Envoyé \(networkBytesText(bytes: stats.outBytes)) (\(stats.outFrames) paquets) · "
+                    + "reçu \(networkBytesText(bytes: stats.inBytes)) (\(stats.inFrames) paquets) · "
+                    + "pertes \(networkDropsText(stats: stats)) · connexions NAT \(stats.connections)"
             )
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -277,7 +277,7 @@ struct NicStatsView: View {
                 DisclosureGroup("Flux principaux") {
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach(Array(stats.flows.prefix(8).enumerated()), id: \.offset) { _, f in
-                            Text(NetworkLogic.flowText(f)).font(.caption).monospaced()
+                            Text(networkFlowText(flow: f)).font(.caption).monospaced()
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -293,7 +293,7 @@ struct NicStatsView: View {
                 Text(title).font(.caption).foregroundStyle(.secondary)
                 Text(value).font(.callout).monospacedDigit()
             }
-            Sparkline(values: NetworkLogic.sparkline(history), color: color)
+            Sparkline(values: networkSparkline(values: history), color: color)
                 .frame(width: 150, height: 26)
         }
     }
@@ -349,7 +349,7 @@ struct FirewallSheet: View {
 
             Text("Modèle").font(.headline)
             HStack(spacing: 8) {
-                ForEach(NetworkLogic.firewallTemplates, id: \.id) { t in
+                ForEach(networkFirewallTemplates(), id: \.id) { t in
                     Button(t.title) { Task { await model.applyTemplate(t.id) } }
                         .help(t.detail)
                         .buttonStyle(.bordered)
@@ -357,8 +357,8 @@ struct FirewallSheet: View {
                 }
             }
             if let fw {
-                Text("Actuel : \(NetworkLogic.firewallTitle(template: fw.template, rules: UInt32(fw.rules.count)))"
-                    + " · par défaut entrant \(NetworkLogic.actionTitle(fw.defaultIn).lowercased()), sortant \(NetworkLogic.actionTitle(fw.defaultOut).lowercased())"
+                Text("Actuel : \(networkFirewallTitle(template: fw.template, rules: UInt32(fw.rules.count)))"
+                    + " · par défaut entrant \(networkActionTitle(action: fw.defaultIn).lowercased()), sortant \(networkActionTitle(action: fw.defaultOut).lowercased())"
                     + (fw.blockOther ? " · IPv6 et autres protocoles bloqués" : "")
                     + (fw.blockedTotal > 0 ? " · \(fw.blockedTotal) paquet(s) bloqué(s)" : ""))
                     .font(.callout)
@@ -370,12 +370,12 @@ struct FirewallSheet: View {
                         ForEach(Array(fw.rules.enumerated()), id: \.offset) { i, r in
                             HStack {
                                 Text("\(i + 1).").frame(width: 28, alignment: .trailing).foregroundStyle(.secondary)
-                                Text(NetworkLogic.ruleText(r))
+                                Text(networkRuleText(rule: r))
                                 if let c = r.comment, !c.isEmpty {
                                     Text("# \(c)").foregroundStyle(.secondary).lineLimit(1)
                                 }
                                 Spacer()
-                                Text(NetworkLogic.ruleHitsText(r)).foregroundStyle(.secondary).monospacedDigit()
+                                Text(networkRuleHitsText(rule: r)).foregroundStyle(.secondary).monospacedDigit()
                                 Button {
                                     Task { await model.removeRule(UInt32(i)) }
                                 } label: { Image(systemName: "minus.circle") }
@@ -435,7 +435,7 @@ struct ForwardsSection: View {
         let mine = ui.forwards.filter { $0.network == network.name }
         VStack(alignment: .leading, spacing: 8) {
             Text("Redirections de ports").font(.headline)
-            if !NetworkLogic.supportsForwards(network.kind) {
+            if !networkSupportsForwards(kind: network.kind) {
                 Text("Pas de redirection sur un réseau isolé (le Mac n'y a pas d'accès).")
                     .font(.callout).foregroundStyle(.secondary)
             } else {
@@ -444,11 +444,11 @@ struct ForwardsSection: View {
                 if mine.isEmpty { Text("Aucune redirection.").foregroundStyle(.secondary) }
                 ForEach(mine, id: \.port) { f in
                     HStack(alignment: .top) {
-                        Circle().fill(color(NetworkLogic.forwardHealth(f))).frame(width: 9, height: 9).padding(.top, 5)
+                        Circle().fill(color(networkForwardHealth(forward: f))).frame(width: 9, height: 9).padding(.top, 5)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(NetworkLogic.forwardTitle(f)).monospaced()
+                            Text(networkForwardTitle(forward: f)).monospaced()
                             Text(f.message).font(.caption).foregroundStyle(.secondary)
-                            if f.active { Text(NetworkLogic.forwardUsage(f)).font(.caption).foregroundStyle(.secondary) }
+                            if f.active { Text(networkForwardUsage(forward: f)).font(.caption).foregroundStyle(.secondary) }
                             if f.listen == "0.0.0.0" {
                                 Label("Joignable depuis tout le réseau local du Mac", systemImage: "exclamationmark.triangle")
                                     .font(.caption).foregroundStyle(.orange)
@@ -472,11 +472,11 @@ struct ForwardsSection: View {
                 }
                 Toggle("Écouter sur 0.0.0.0 (tout le réseau local)", isOn: $ui.fwdExpose)
                 if ui.fwdExpose {
-                    Text(NetworkLogic.exposeWarning).font(.caption).foregroundStyle(.orange)
+                    Text(networkExposeWarning()).font(.caption).foregroundStyle(.orange)
                     Toggle("Je comprends : ce port sera exposé", isOn: $ui.fwdConfirmExpose)
                 }
                 if let e = ui.forwardError { Text(e).foregroundStyle(.red).font(.callout) }
-                Text(NetworkLogic.legacyForwardsNotice).font(.caption).foregroundStyle(.secondary)
+                Text(networkLegacyForwardsNotice()).font(.caption).foregroundStyle(.secondary)
             }
         }
         .task(id: network.name) {
@@ -489,7 +489,7 @@ struct ForwardsSection: View {
         }
     }
 
-    private func color(_ h: NetworkLogic.ForwardHealth) -> Color {
+    private func color(_ h: ForwardHealth) -> Color {
         switch h {
         case .active: return .green
         case .waiting: return .orange

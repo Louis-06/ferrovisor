@@ -24,25 +24,25 @@ struct TunnelsSection: View {
             }
             ForEach(ui.tools, id: \.name) { tool in
                 HStack(spacing: 8) {
-                    Text("\(tool.name) : \(tool.path ?? "—") (\(TunnelLogic.toolSourceText(tool)))")
+                    Text("\(tool.name) : \(tool.path ?? "—") (\(tunnelToolSourceText(tool: tool)))")
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                         .textSelection(.enabled)
                     Spacer()
-                    Button(TunnelLogic.toolChooseTitle(tool)) { Task { await model.chooseTunnelTool(tool.name) } }
+                    Button(tunnelToolChooseTitle(tool: tool)) { Task { await model.chooseTunnelTool(tool.name) } }
                         .controlSize(.small)
                     if tool.configured {
                         Button("Détection automatique") { Task { await model.setTunnelToolPath(tool.name, path: nil) } }
                             .controlSize(.small)
                     }
                 }
-                if let m = TunnelLogic.toolMissingText(tool) {
+                if let m = tunnelToolMissingText(tool: tool) {
                     Label(m, systemImage: "exclamationmark.triangle")
                         .font(.caption).foregroundStyle(tool.path == nil ? .orange : .secondary)
                         .lineLimit(3).textSelection(.enabled)
                 }
             }
             if let e = ui.toolError { Text(e).font(.caption).foregroundStyle(.red).textSelection(.enabled) }
-            Text(TunnelLogic.toolPathNote).font(.caption).foregroundStyle(.secondary)
+            Text(tunnelToolPathNote()).font(.caption).foregroundStyle(.secondary)
             ForEach(list, id: \.id) { t in
                 TunnelRow(t: t, multipleNics: (model.networkUI.nics[vm]?.count ?? 0) > 1)
             }
@@ -62,7 +62,7 @@ struct TunnelsSection: View {
         .task(id: "poll-\(vm)-\(running)") {
             var tick = 0
             while !Task.isCancelled {
-                if TunnelLogic.shouldReload(tick: tick, tunnels: model.tunnelUI.tunnels[vm] ?? []) {
+                if tunnelShouldReload(tick: Int64(tick), tunnels: model.tunnelUI.tunnels[vm] ?? []) {
                     await model.loadTunnels(vm)
                 }
                 tick += 1
@@ -95,15 +95,15 @@ struct TunnelRow: View {
     let multipleNics: Bool
 
     var body: some View {
-        let block = TunnelLogic.startBlock(t)
+        let block = tunnelStartBlock(tunnel: t)
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 8) {
-                Image(systemName: TunnelLogic.stateIcon(t.state))
+                Image(systemName: tunnelStateIcon(state: t.state))
                     .foregroundStyle(t.state == "connected" ? .green : (t.state == "error" ? .red : .secondary))
-                Text(TunnelLogic.title(t)).bold()
-                Text(TunnelLogic.targetText(t, multipleNics: multipleNics)).foregroundStyle(.secondary)
+                Text(tunnelTitle(tunnel: t)).bold()
+                Text(tunnelTargetText(tunnel: t, multipleNics: multipleNics)).foregroundStyle(.secondary)
                 Spacer()
-                if TunnelLogic.canStop(t) {
+                if tunnelCanStop(tunnel: t) {
                     Button("Arrêter") { Task { await model.stopTunnel(t) } }
                 } else {
                     Button("Lancer") { Task { await model.startTunnel(t) } }
@@ -124,7 +124,7 @@ struct TunnelRow: View {
                 .buttonStyle(.borderless).help("Supprimer le tunnel (et sa redirection, son jeton)")
             }
             HStack(spacing: 8) {
-                Text(TunnelLogic.stateLine(t)).font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                Text(tunnelStateLine(tunnel: t)).font(.callout).foregroundStyle(.secondary).lineLimit(2)
                 Spacer()
                 Picker(
                     "",
@@ -132,12 +132,12 @@ struct TunnelRow: View {
                         get: { t.autostart },
                         set: { on in Task { await model.setTunnelAutostart(t, on) } })
                 ) {
-                    Text(TunnelLogic.modeTitle(autostart: true)).tag(true)
-                    Text(TunnelLogic.modeTitle(autostart: false)).tag(false)
+                    Text(tunnelModeTitle(autostart: true)).tag(true)
+                    Text(tunnelModeTitle(autostart: false)).tag(false)
                 }
                 .labelsHidden().frame(width: 190)
             }
-            if let url = t.url, TunnelLogic.copyText(t) != nil {
+            if let url = t.url, tunnelCopyText(tunnel: t) != nil {
                 HStack(spacing: 8) {
                     Text(url).monospaced().textSelection(.enabled).lineLimit(1)
                     Button {
@@ -149,12 +149,12 @@ struct TunnelRow: View {
                 }
             }
             if t.isPublic {
-                Label(TunnelLogic.publicWarning, systemImage: "exclamationmark.triangle.fill")
+                Label(tunnelPublicWarning(), systemImage: "exclamationmark.triangle.fill")
                     .font(.caption).foregroundStyle(.orange).lineLimit(3)
             } else {
-                Text(TunnelLogic.tailnetNote).font(.caption).foregroundStyle(.secondary)
+                Text(tunnelTailnetNote()).font(.caption).foregroundStyle(.secondary)
             }
-            if let h = TunnelLogic.serviceHintText(t) {
+            if let h = tunnelServiceHintText(tunnel: t) {
                 Text(h).font(.caption).foregroundStyle(.secondary).lineLimit(3).textSelection(.enabled)
             }
             if let block, t.state == "stopped" {
@@ -176,7 +176,7 @@ struct TunnelAddSheet: View {
             Text("Ajouter un tunnel").font(.title2.bold())
             Form {
                 Picker("Type", selection: $ui.form.kind) {
-                    ForEach(TunnelForm.Kind.allCases, id: \.self) { Text(TunnelLogic.kindTitle($0)).tag($0) }
+                    ForEach(tunnelFormKinds(), id: \.self) { Text(tunnelKindTitle(kind: $0)).tag($0) }
                 }
                 TextField("Port du service dans la VM", text: $ui.form.port)
                 switch ui.form.kind {
@@ -190,9 +190,9 @@ struct TunnelAddSheet: View {
                         .font(.caption).foregroundStyle(.secondary)
                 case .tailscaleServe:
                     Picker("Mode", selection: $ui.form.mode) {
-                        Text("TCP (tout protocole)").tag(TunnelForm.Mode.tcp)
-                        Text("Web HTTPS").tag(TunnelForm.Mode.https)
-                        Text("Web HTTP").tag(TunnelForm.Mode.http)
+                        Text("TCP (tout protocole)").tag(TunnelFormMode.tcp)
+                        Text("Web HTTPS").tag(TunnelFormMode.https)
+                        Text("Web HTTP").tag(TunnelFormMode.http)
                     }
                     TextField("Port côté tailnet (facultatif)", text: $ui.form.listenPort)
                     Toggle("Funnel : rendre public sur Internet (HTTPS)", isOn: $ui.form.funnel)
@@ -202,18 +202,18 @@ struct TunnelAddSheet: View {
                     Toggle("Le service de la VM parle HTTPS", isOn: $ui.form.httpsBackend)
                 }
                 Picker("Lancement", selection: $ui.form.autostart) {
-                    Text(TunnelLogic.modeTitle(autostart: true)).tag(true)
-                    Text(TunnelLogic.modeTitle(autostart: false)).tag(false)
+                    Text(tunnelModeTitle(autostart: true)).tag(true)
+                    Text(tunnelModeTitle(autostart: false)).tag(false)
                 }
-                if TunnelLogic.isPublic(ui.form) {
-                    Label(TunnelLogic.publicWarning, systemImage: "exclamationmark.triangle.fill")
+                if tunnelIsPublic(form: ui.form) {
+                    Label(tunnelPublicWarning(), systemImage: "exclamationmark.triangle.fill")
                         .font(.callout).foregroundStyle(.orange)
                     Toggle("Je comprends que ce service sera public sur Internet", isOn: $ui.form.confirmPublic)
                 }
             }
             .formStyle(.grouped)
-            ForEach(ui.tools.filter { $0.name == TunnelLogic.toolName(ui.form.kind) }, id: \.name) { tool in
-                Text(TunnelLogic.toolSummary(tool)).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            ForEach(ui.tools.filter { $0.name == tunnelToolName(kind: ui.form.kind) }, id: \.name) { tool in
+                Text(tunnelToolSummary(tool: tool)).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 if tool.path == nil, let p = tool.problem {
                     Label(p, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
                         .textSelection(.enabled)

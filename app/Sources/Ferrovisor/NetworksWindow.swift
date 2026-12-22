@@ -15,7 +15,7 @@ struct NetworksWindow: View {
                     ForEach(ui.networks, id: \.name) { n in
                         VStack(alignment: .leading, spacing: 2) {
                             Text(n.name).font(.headline)
-                            Text(NetworkLogic.summary(n)).font(.caption).foregroundStyle(.secondary)
+                            Text(networkSummaryLine(network: n)).font(.caption).foregroundStyle(.secondary)
                         }
                         .tag(n.name)
                     }
@@ -71,8 +71,8 @@ struct NetworksWindow: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     Text(d.summary.name).font(.title2).bold()
-                    Text(NetworkLogic.kindExplanation(d.summary.kind)).foregroundStyle(.secondary)
-                    if NetHelperLogic.needsHelper(d.summary.kind) {
+                    Text(networkKindExplanation(kind: d.summary.kind)).foregroundStyle(.secondary)
+                    if netHelperNeedsHelper(kind: d.summary.kind) {
                         passiveInfo(d)
                     } else {
                         Text(
@@ -84,25 +84,25 @@ struct NetworksWindow: View {
                     }
 
                     HStack {
-                        Text(NetHelperLogic.needsHelper(d.summary.kind) ? "Trafic" : "Baux DHCP").font(.headline)
+                        Text(netHelperNeedsHelper(kind: d.summary.kind) ? "Trafic" : "Baux DHCP").font(.headline)
                         Spacer()
                         Button {
                             openWindow(id: "capture", value: CaptureWindowTarget(network: d.summary.name))
                         } label: { Label("Capturer ce réseau…", systemImage: "waveform.path.ecg") }
                     }
-                    if !NetHelperLogic.needsHelper(d.summary.kind) && d.leases.isEmpty {
+                    if !netHelperNeedsHelper(kind: d.summary.kind) && d.leases.isEmpty {
                         Text("Aucun bail.").foregroundStyle(.secondary)
                     }
                     ForEach(d.leases, id: \.mac) { l in
                         HStack {
                             Text(l.ip).monospaced().lineLimit(1).frame(width: 110, alignment: .leading)
-                            Text(NetworkLogic.leaseOwner(vm: l.vm, hostname: l.hostname)).lineLimit(1)
+                            Text(networkLeaseOwner(vm: l.vm, hostname: l.hostname)).lineLimit(1)
                                 .frame(width: 130, alignment: .leading)
                             // Adresse MAC : chasse fixe, jamais coupée en deux lignes.
                             Text(l.mac).monospaced().foregroundStyle(.secondary)
                                 .lineLimit(1).fixedSize(horizontal: true, vertical: false)
                             Spacer(minLength: 8)
-                            Text(NetworkLogic.expiryText(expires: l.expires, now: UInt64(Date().timeIntervalSince1970)))
+                            Text(networkExpiryText(expires: l.expires, now: UInt64(Date().timeIntervalSince1970)))
                                 .foregroundStyle(.secondary)
                         }
                         .font(.callout)
@@ -124,7 +124,7 @@ struct NetworksWindow: View {
                             .font(.callout)
                         }
                     }
-                    if !NetHelperLogic.needsHelper(d.summary.kind) {
+                    if !netHelperNeedsHelper(kind: d.summary.kind) {
                         reserveForm
                         ForwardsSection(network: d.summary)
                     }
@@ -134,7 +134,7 @@ struct NetworksWindow: View {
                         ForEach(d.cards, id: \.mac) { c in
                             HStack {
                                 Text(
-                                    "\(c.vm) (carte \(c.nic + 1)) · \(c.ip ?? "sans adresse") · reçu \(NetworkLogic.bytesText(c.rxBytes)), émis \(NetworkLogic.bytesText(c.txBytes))"
+                                    "\(c.vm) (carte \(c.nic + 1)) · \(c.ip ?? "sans adresse") · reçu \(networkBytesText(bytes: c.rxBytes)), émis \(networkBytesText(bytes: c.txBytes))"
                                 )
                                 Spacer()
                                 Button {
@@ -146,7 +146,7 @@ struct NetworksWindow: View {
                         }
                     }
 
-                    let block = NetworkLogic.deleteBlock(d.summary, usedBy: model.vmsUsing(network: d.summary.name))
+                    let block = networkDeleteBlock(network: d.summary, usedBy: model.vmsUsing(network: d.summary.name))
                     HStack {
                         Button(role: .destructive) {
                             confirmingDelete = true
@@ -171,7 +171,7 @@ struct NetworksWindow: View {
             Text("Pont sur \(d.summary.interface ?? "?") · les VM reçoivent leur adresse du réseau réel (ni DHCP ni NAT de Ferrovisor).")
                 .font(.callout)
             if let i = model.networkUI.bridgeInterfaces.first(where: { $0.name == d.summary.interface }),
-                let w = NetHelperLogic.interfaceWarning(i)
+                let w = netHelperInterfaceWarning(interface: i)
             {
                 Label(w, systemImage: i.usb ? "cable.connector" : "exclamationmark.triangle")
                     .font(.callout).foregroundStyle(.secondary)
@@ -180,12 +180,12 @@ struct NetworksWindow: View {
             Text("Hôte seul · le Mac a une adresse sur l'interface vmnet et joint les VM directement ; DHCP de vmnet, pas d'Internet.")
                 .font(.callout)
         }
-        let up = NetHelperLogic.uplinkText(d.uplink)
+        let up = netHelperUplinkText(uplink: d.uplink)
         if !up.isEmpty {
             Text(up).font(.callout).foregroundStyle(d.uplink?.connected == true ? Color.secondary : Color.orange)
         }
         if let u = d.uplink, u.connected {
-            Text("Reçu \(NetworkLogic.bytesText(u.rxBytes)) · émis \(NetworkLogic.bytesText(u.txBytes)) · perdues \(u.dropped) trames")
+            Text("Reçu \(networkBytesText(bytes: u.rxBytes)) · émis \(networkBytesText(bytes: u.txBytes)) · perdues \(u.dropped) trames")
                 .font(.callout).foregroundStyle(.secondary)
         }
         if model.networkUI.helper?.ready != true {
@@ -217,13 +217,13 @@ struct CreateNetworkSheet: View {
             Text("Nouveau réseau").font(.title3).bold()
             TextField("Nom", text: $ui.newName)
             Picker("Type", selection: $ui.newKind) {
-                Text(NetworkLogic.kindTitle(.shared)).tag(NetworkKind.shared)
-                Text(NetworkLogic.kindTitle(.internal)).tag(NetworkKind.internal)
-                Text(NetworkLogic.kindTitle(.isolated)).tag(NetworkKind.isolated)
-                Text(NetworkLogic.kindTitle(.bridge)).tag(NetworkKind.bridge)
-                Text(NetworkLogic.kindTitle(.hostOnly)).tag(NetworkKind.hostOnly)
+                Text(networkKindTitle(kind: .shared)).tag(NetworkKind.shared)
+                Text(networkKindTitle(kind: .internal)).tag(NetworkKind.internal)
+                Text(networkKindTitle(kind: .isolated)).tag(NetworkKind.isolated)
+                Text(networkKindTitle(kind: .bridge)).tag(NetworkKind.bridge)
+                Text(networkKindTitle(kind: .hostOnly)).tag(NetworkKind.hostOnly)
             }
-            Text(NetworkLogic.kindExplanation(ui.newKind)).font(.callout).foregroundStyle(.secondary)
+            Text(networkKindExplanation(kind: ui.newKind)).font(.callout).foregroundStyle(.secondary)
             if ui.newKind == .isolated {
                 Toggle("Serveur DHCP", isOn: $ui.newDhcp)
             }
@@ -231,17 +231,17 @@ struct CreateNetworkSheet: View {
                 Picker("Interface", selection: $ui.newInterface) {
                     Text("Choisir…").tag("")
                     ForEach(ui.bridgeInterfaces, id: \.name) { i in
-                        Text(NetHelperLogic.interfaceTitle(i)).tag(i.name)
+                        Text(netHelperInterfaceTitle(interface: i)).tag(i.name)
                     }
                 }
                 if let i = ui.bridgeInterfaces.first(where: { $0.name == ui.newInterface }),
-                    let w = NetHelperLogic.interfaceWarning(i)
+                    let w = netHelperInterfaceWarning(interface: i)
                 {
                     Text(w).font(.callout).foregroundStyle(.secondary)
                 }
                 Toggle("Repli BPF si vmnet échoue (Ethernet filaire seulement)", isOn: $ui.newBpfFallback)
             }
-            if NetHelperLogic.needsHelper(ui.newKind) && ui.helper?.ready != true {
+            if netHelperNeedsHelper(kind: ui.newKind) && ui.helper?.ready != true {
                 Text("L'assistant réseau n'est pas installé : le réseau se crée, mais ne fonctionnera qu'après son installation.")
                     .font(.callout).foregroundStyle(.orange)
             }
@@ -271,8 +271,8 @@ struct HelperBar: View {
         @Bindable var ui = model.networkUI
         return VStack(alignment: .leading, spacing: 4) {
             if let h = ui.helper {
-                Text(NetHelperLogic.helperTitle(h)).font(.caption).bold()
-                if let n = NetHelperLogic.sandboxNote(h) { Text(n).font(.caption).foregroundStyle(.orange) }
+                Text(netHelperTitle(status: h)).font(.caption).bold()
+                if let n = netHelperSandboxNote(status: h) { Text(n).font(.caption).foregroundStyle(.orange) }
             }
             if let m = ui.helperMessage { Text(m).font(.caption).foregroundStyle(.secondary).lineLimit(6) }
             HStack {
@@ -293,7 +293,7 @@ struct HelperBar: View {
             Button("Continuer") { Task { await model.installNetHelper() } }
             Button("Annuler", role: .cancel) {}
         } message: {
-            Text(NetHelperLogic.helperExplanation)
+            Text(netHelperExplanation())
         }
         .alert("Désinstaller l'assistant réseau ?", isPresented: $ui.confirmUninstallHelper) {
             Button("Désinstaller", role: .destructive) { Task { await model.uninstallNetHelper() } }

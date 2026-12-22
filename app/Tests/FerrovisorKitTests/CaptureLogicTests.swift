@@ -177,32 +177,14 @@ import Testing
     }
 }
 
-@Suite struct NetworkLogic15cTests {
-    private func nic(_ ip: String?) -> VmNic {
-        VmNic(index: 0, network: "partage", mac: "52:54:00:00:00:01", ip: ip, linkDown: false, firewallTemplate: "allow_all", firewallRules: 0, shaping: ShapeInfo(profile: "none", label: "Aucun", out: ShapeDirInfo(latencyMs: 0, jitterMs: 0, lossPct: 0, rateKbit: 0, duplicatePct: 0, reorderPct: 0), inn: ShapeDirInfo(latencyMs: 0, jitterMs: 0, lossPct: 0, rateKbit: 0, duplicatePct: 0, reorderPct: 0)), egress: EgressInfo(mode: "default", host: "", port: 0, user: nil, dns: nil, label: "", hasPassword: false))
-    }
-
-    @Test func adresseEnAttente() {
-        #expect(NetworkLogic.ipText(ip: nil, vmActive: true) == "en attente d'adresse…")
-        #expect(NetworkLogic.ipText(ip: "", vmActive: true) == "en attente d'adresse…")
-        #expect(NetworkLogic.ipText(ip: nil, vmActive: false) == "—")
-        #expect(NetworkLogic.ipText(ip: "10.0.2.105", vmActive: true) == "10.0.2.105")
-        #expect(NetworkLogic.ipText(ip: "10.0.2.105", vmActive: false) == "10.0.2.105")
-    }
-
-    @Test func rafraichissementDesCartes() {
-        // Pas d'adresse : à chaque seconde.
-        for t in 0..<6 { #expect(NetworkLogic.shouldReloadNics(tick: t, nics: [nic(nil)], vmActive: true)) }
-        // Adresse connue : toutes les 5 secondes.
-        let ticks = (0..<10).filter { NetworkLogic.shouldReloadNics(tick: $0, nics: [nic("10.0.2.5")], vmActive: true) }
-        #expect(ticks == [0, 5])
-        // VM arrêtée : jamais.
-        #expect(!NetworkLogic.shouldReloadNics(tick: 0, nics: [nic(nil)], vmActive: false))
-    }
-
-    @Test func proprietaireDuBail() {
-        #expect(NetworkLogic.leaseOwner(vm: "app3d", hostname: "DESKTOP") == "app3d")
-        #expect(NetworkLogic.leaseOwner(vm: nil, hostname: "DESKTOP") == "DESKTOP")
-        #expect(NetworkLogic.leaseOwner(vm: nil, hostname: nil) == "—")
+@Suite struct CaptureLossTests {
+    @Test func captureDesPertesSimulees() {
+        // Les paquets perdus par le lien dégradé sont marqués dans l'analyseur de capture.
+        let r = CaptureRow(
+            seq: 1, tsNs: 0, len: 60, caplen: 60, dir: "in", verdict: "loss", iface: "a/carte1", src: "10.0.2.2",
+            dst: "10.0.2.100", proto: "ICMP", info: "Echo reply")
+        #expect(CaptureLogic.tone(r) == .lost)
+        #expect(CaptureLogic.verdictText(r) == "perte simulée")
+        #expect(CaptureLogic.verdictExplanation(r)!.contains("lien dégradé"))
     }
 }

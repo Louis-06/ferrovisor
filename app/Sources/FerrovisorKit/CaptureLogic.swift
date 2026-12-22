@@ -251,7 +251,7 @@ public enum CaptureLogic {
 
     public static func streamTitle(_ s: CaptureStreamInfo) -> String {
         "\(s.client) ⇄ \(s.server) · \(s.packets) paquets · "
-            + "\(NetworkLogic.bytesText(s.clientBytes)) vers le serveur, \(NetworkLogic.bytesText(s.serverBytes)) vers le client"
+            + "\(networkBytesText(bytes: s.clientBytes)) vers le serveur, \(networkBytesText(bytes: s.serverBytes)) vers le client"
             + (s.truncated ? " · flux tronqué (limite d'affichage)" : "")
     }
 

@@ -14,49 +14,11 @@ import Testing
             installDetail: detail, provision: provision, provisionDetail: "", note: note)
     }
 
-    @Test func bureauParDefautSelonLaDistribution() {
-        #expect(LinuxDesktopLogic.defaultDesktopName(distro: "ubuntu") == "GNOME")
-        #expect(LinuxDesktopLogic.defaultDesktopName(distro: "fedora") == "GNOME")
-        #expect(LinuxDesktopLogic.defaultDesktopName(distro: "kali") == "Xfce")
-        #expect(LinuxDesktopLogic.defaultDesktopName(distro: "alpine") == nil)
-        #expect(LinuxDesktopLogic.defaultDesktopName(distro: "other") == nil)
-    }
-
-    @Test func bureauSeulementAvecUneImageCloud() {
-        #expect(LinuxDesktopLogic.isOffered(source: .catalog, distro: "ubuntu"))
-        #expect(LinuxDesktopLogic.isOffered(source: .cloudImage, distro: "kali"))
-        #expect(!LinuxDesktopLogic.isOffered(source: .iso, distro: "ubuntu"))
-        #expect(!LinuxDesktopLogic.isOffered(source: .catalog, distro: "alpine"))
-        #expect(LinuxDesktopLogic.requestValue(wanted: true, source: .catalog, distro: "kali") == "default")
-        #expect(LinuxDesktopLogic.requestValue(wanted: false, source: .catalog, distro: "kali") == "none")
-        #expect(LinuxDesktopLogic.requestValue(wanted: true, source: .iso, distro: "kali") == "none")
-    }
-
-    @Test func disqueEtMemoireMinimaux() {
-        #expect(LinuxDesktopLogic.problem(distro: "ubuntu", diskGib: 32, memoryMib: 4096) == nil)
-        #expect(LinuxDesktopLogic.problem(distro: "ubuntu", diskGib: 20, memoryMib: 2048) == nil)
-        #expect(LinuxDesktopLogic.problem(distro: "ubuntu", diskGib: 16, memoryMib: 4096)?.contains("20 Gio") == true)
-        #expect(LinuxDesktopLogic.problem(distro: "kali", diskGib: 32, memoryMib: 1024)?.contains("Xfce") == true)
+    // Le bureau par défaut, l'offre selon la source, les minimums de disque et de mémoire et la
+    // requête de création sont dans le cœur Rust (étape 19h, tests dans `fv_core::logic::linux_creation`).
+    @Test func conseilDuBureau() {
         #expect(LinuxDesktopLogic.hint(distro: "ubuntu", memoryMib: 2048).contains("4 Gio de mémoire"))
         #expect(!LinuxDesktopLogic.hint(distro: "ubuntu", memoryMib: 6144).contains("conseillés"))
-    }
-
-    @Test func requeteDeCreationPorteLeBureau() {
-        let image = CatalogImage(
-            id: "ubuntu-26.04", distro: "ubuntu", name: "Ubuntu", version: "26.04", sizeBytes: 1,
-            state: .absent, cachedBytes: 0, minDiskGib: 8, defaultUser: "ubuntu", adminGroup: "sudo",
-            secureBoot: true, rolling: false, archive: false, note: "")
-        let r = LinuxCreation.request(
-            name: "b", source: .catalog, distro: "ubuntu", filePath: nil, username: "louis",
-            password: "x", cpus: 4, memoryMib: 4096, diskGib: 32, catalogImage: image,
-            desktop: true, autologin: false)
-        #expect(r?.linux?.desktop == "default")
-        #expect(r?.linux?.noAutologin == true)
-        let sans = LinuxCreation.request(
-            name: "b", source: .catalog, distro: "ubuntu", filePath: nil, username: "louis",
-            password: "x", cpus: 4, memoryMib: 4096, diskGib: 32, catalogImage: image)
-        #expect(sans?.linux?.desktop == "none")
-        #expect(sans?.linux?.noAutologin == false)
     }
 
     @Test func ficheAvecAssistantEtPressePapiers() {

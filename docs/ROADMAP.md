@@ -89,6 +89,10 @@ Conception : `docs/conception-linux.md`. Distributions : Ubuntu, Fedora, Debian 
   (`fvctl convert-backend`, sans QEMU). Voir `docs/plan-retrait-qemu.md` (« 17j fait »).
 - **Dossiers partagés de Windows sans Samba : fait (étape 19k, 2026-12-22).** Serveur SMB 3 en Rust `fv-smbd`
   (défaut `windows_backend = rust`, Samba en repli explicite). Voir `docs/phase-19k.md`.
+- **Logique de l'app descendue en Rust, lot 1 : fait (étape 19h, 2026-12-22).** Création Linux, tunnels, réseau,
+  catalogue d'images, instantanés, résumé du moteur et bandeau d'outils manquants sont dans `fv-core` (`logic`),
+  exposés par `fv-ffi` ; `fvctl doctor` propose la même commande d'installation. Le reste de la logique Swift
+  (lots suivants) n'est pas commencé. Voir `docs/phase-19h.md`.
 - **Le maximum en Rust** : la logique, les services et les outils invités en Rust ; Swift limité à
   l'interface macOS.
 

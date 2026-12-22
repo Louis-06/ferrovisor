@@ -290,7 +290,7 @@ public enum TopologyLogic {
                 TopoNode(
                     id: ifaceID(i.name), kind: .iface, title: i.label,
                     subtitle: unusable ? "sans lien" : (i.addresses.first ?? ""),
-                    icon: NetworkLogic.interfaceIcon(i), tone: interfaceTone(i.kind), state: unusable ? .off : .on,
+                    icon: networkInterfaceIcon(interface: i), tone: interfaceTone(i.kind), state: unusable ? .off : .on,
                     badges: badges,
                     accessibility: "Interface du Mac : \(i.label)" + (i.isDefault ? ", route par défaut" : "")
                         + (unusable ? ", sans lien" : ""),
@@ -320,9 +320,9 @@ public enum TopologyLogic {
                 guard proxies.insert(id).inserted else { continue }
                 nodes.append(
                     TopoNode(
-                        id: id, kind: .proxy, title: NetworkLogic.egressTitle(nic.egress, interfaces: input.interfaces),
+                        id: id, kind: .proxy, title: networkEgressTitle(egress: nic.egress, interfaces: input.interfaces),
                         subtitle: "sortie imposée", icon: "arrow.triangle.branch", tone: .purple, state: .on, badges: [],
-                        accessibility: "Proxy " + NetworkLogic.egressTitle(nic.egress, interfaces: input.interfaces),
+                        accessibility: "Proxy " + networkEgressTitle(egress: nic.egress, interfaces: input.interfaces),
                         column: 0, networkKind: nil))
                 edges.append(
                     plainEdge(
@@ -338,16 +338,16 @@ public enum TopologyLogic {
             if !used.isEmpty { badges.append("\(used.count) VM") }
             if !fwds.isEmpty { badges.append("\(fwds.count) redirection\(fwds.count > 1 ? "s" : "")") }
             var state = TopoState.on
-            if NetHelperLogic.needsHelper(n.kind) && !input.helperReady {
+            if netHelperNeedsHelper(kind: n.kind) && !input.helperReady {
                 badges.append("assistant requis")
                 state = .warning
             }
             nodes.append(
                 TopoNode(
                     id: networkID(n.name), kind: .network, title: n.name,
-                    subtitle: NetworkLogic.kindTitle(n.kind) + (n.subnet.isEmpty ? "" : " · " + n.subnet),
+                    subtitle: networkKindTitle(kind: n.kind) + (n.subnet.isEmpty ? "" : " · " + n.subnet),
                     icon: networkIcon(n.kind), tone: networkTone(n.kind), state: state, badges: badges,
-                    accessibility: "Réseau \(n.name), \(NetworkLogic.kindTitle(n.kind))"
+                    accessibility: "Réseau \(n.name), \(networkKindTitle(kind: n.kind))"
                         + (n.subnet.isEmpty ? "" : ", \(n.subnet)")
                         + (used.isEmpty ? ", aucune machine" : ", \(used.count) machine\(used.count > 1 ? "s" : "")")
                         + (state == .warning ? ", l'assistant réseau doit être installé" : ""),
@@ -430,7 +430,7 @@ public enum TopologyLogic {
                         + (list.isEmpty ? ", réseau historique, sans carte Ferrovisor" : ", \(list.count) carte\(list.count > 1 ? "s" : "")"),
                     column: 2, networkKind: nil))
             for nic in list where netByName[nic.network] != nil {
-                let st = vm.isRunning ? NetworkLogic.stats(for: nic.index, in: stats) : nil
+                let st = vm.isRunning ? stats.first { $0.nic == nic.index } : nil
                 edges.append(nicEdge(vm: vm, nic: nic, stats: st, network: netByName[nic.network]!, many: list.count > 1,
                         interfaces: input.interfaces))
             }
@@ -442,13 +442,13 @@ public enum TopologyLogic {
                 let tone: TopoTone = t.isPublic ? .red : .purple
                 nodes.append(
                     TopoNode(
-                        id: tunnelID(t.id), kind: .tunnel, title: TunnelLogic.title(t),
-                        subtitle: TunnelLogic.stateTitle(t.state), icon: t.isPublic ? "cloud" : "point.3.connected.trianglepath.dotted",
+                        id: tunnelID(t.id), kind: .tunnel, title: tunnelTitle(tunnel: t),
+                        subtitle: tunnelStateTitle(state: t.state), icon: t.isPublic ? "cloud" : "point.3.connected.trianglepath.dotted",
                         tone: tone,
                         state: t.state == "connected" ? .on : (t.state == "error" ? .error : (t.state == "stopped" ? .off : .starting)),
                         badges: t.isPublic ? ["public"] : ["tailnet"],
-                        accessibility: "Tunnel \(TunnelLogic.title(t)) vers le port \(t.port) de \(vm.name), "
-                            + TunnelLogic.stateTitle(t.state) + (t.isPublic ? ", public sur Internet" : ", réservé à votre tailnet"),
+                        accessibility: "Tunnel \(tunnelTitle(tunnel: t)) vers le port \(t.port) de \(vm.name), "
+                            + tunnelStateTitle(state: t.state) + (t.isPublic ? ", public sur Internet" : ", réservé à votre tailnet"),
                         column: 3, networkKind: nil))
                 edges.append(
                     plainEdge(
@@ -481,24 +481,24 @@ public enum TopologyLogic {
             chips.append(
                 .init(
                     role: .firewall, icon: "flame",
-                    text: "Pare-feu : " + NetworkLogic.firewallTitle(template: template, rules: nic.firewallRules),
+                    text: "Pare-feu : " + networkFirewallTitle(template: template, rules: nic.firewallRules),
                     tone: template == "cut" ? .red : .orange))
         }
-        if !NetworkLogic.isShapeNone(nic.shaping) {
+        if !networkIsShapeNone(shape: nic.shaping) {
             chips.append(
                 .init(role: .shaping, icon: "speedometer", text: "Lien : " + nic.shaping.label, tone: .indigo))
         }
         if nic.egress.mode != "default" {
             chips.append(
                 .init(
-                    role: .egress, icon: "lock.shield", text: "Sortie : " + NetworkLogic.egressTitle(nic.egress, interfaces: interfaces),
+                    role: .egress, icon: "lock.shield", text: "Sortie : " + networkEgressTitle(egress: nic.egress, interfaces: interfaces),
                     tone: .purple))
         }
         let rate = (stats?.outBps ?? 0) + (stats?.inBps ?? 0)
         let level = nic.linkDown ? 0 : rateLevel(rate)
         var label = ""
         if vm.isRunning && !nic.linkDown && rate >= 1_000 {
-            label = NetworkLogic.rateText(rate)
+            label = networkRateText(bps: rate)
         } else if let ip = nic.ip, !ip.isEmpty {
             label = ip
         } else if many {
@@ -509,7 +509,7 @@ public enum TopologyLogic {
             + (nic.linkDown ? "câble débranché" : "câble branché")
         for c in chips where c.role != .cable { say += ", " + c.text.lowercasedFirst() }
         if let ip = nic.ip, !ip.isEmpty { say += ", adresse \(ip)" }
-        if vm.isRunning && !nic.linkDown { say += ", débit " + NetworkLogic.rateText(rate) }
+        if vm.isRunning && !nic.linkDown { say += ", débit " + networkRateText(bps: rate) }
         return TopoEdge(
             id: nicEdgeID(vm.name, nic.index), from: vmID(vm.name), to: networkID(nic.network),
             kind: .nic(vm: vm.name, index: nic.index), tone: networkTone(network.kind), dashed: nic.linkDown,

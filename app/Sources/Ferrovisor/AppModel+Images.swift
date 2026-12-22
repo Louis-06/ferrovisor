@@ -6,11 +6,11 @@ extension AppModel {
     func loadImageCatalog() async {
         let list = await service.imageCatalog()
         draft.catalog = list
-        if ImageCatalogLogic.image(id: draft.catalogId, in: list) == nil {
+        if imageById(id: draft.catalogId, list: list) == nil {
             draft.catalogId = list.first?.id
         }
-        draft.diskGiB = ImageCatalogLogic.clampedDisk(
-            draft.diskGiB, for: ImageCatalogLogic.image(id: draft.catalogId, in: list))
+        draft.diskGiB = Int(
+            imageClampedDisk(wanted: Int64(draft.diskGiB), image: imageById(id: draft.catalogId, list: list)))
     }
 
     /// Télécharge l'image dans le cache (progression dans le brouillon, annulation par le jeton).

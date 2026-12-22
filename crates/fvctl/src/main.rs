@@ -7154,6 +7154,16 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                     println!("Tout est en ordre.");
                 } else {
                     println!("Des éléments manquent : corrigez-les avant de démarrer une VM.");
+                    // Même règle que le bandeau « Outils manquants » de l'app (étape 19h).
+                    let missing: Vec<&str> = checks
+                        .iter()
+                        .filter(|c| !c.ok)
+                        .map(|c| c.name.as_str())
+                        .collect();
+                    let command = fv_backend::missing_tools_command(&missing);
+                    if !command.is_empty() {
+                        println!("Commande suggérée : {command}");
+                    }
                 }
             }
             if !all_ok {

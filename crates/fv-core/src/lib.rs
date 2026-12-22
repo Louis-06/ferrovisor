@@ -10,6 +10,7 @@ pub mod install;
 pub mod linux_install;
 #[cfg(test)]
 mod linux_tests;
+pub mod logic;
 pub mod network;
 pub mod regional;
 mod secureboot;
@@ -49,7 +50,7 @@ use tracing::{info, warn};
 use fv_backend::remove_unattend;
 use fv_backend::tools_media;
 pub use fv_backend::tools_media::ToolsMediaStatus;
-pub use fv_backend::{doctor, DoctorCheck};
+pub use fv_backend::{doctor, missing_tools_command, DoctorCheck};
 
 /// Seuil d'occupation du disque en dessous duquel il est considéré vierge.
 const AUTOKEY_DISK_THRESHOLD: u64 = 1024 * 1024 * 1024;

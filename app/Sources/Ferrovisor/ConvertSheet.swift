@@ -17,8 +17,8 @@ struct ConvertSheet: View {
                 ScrollView {
                     Text(
                         plan.possible
-                            ? EngineSummary.convertMessage(vm: name, plan: plan)
-                            : EngineSummary.convertRefusal(plan)
+                            ? engineConvertMessage(vm: name, plan: plan)
+                            : engineConvertRefusal(plan: plan)
                     )
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)

@@ -8,7 +8,7 @@ struct CloneSheet: View {
     var body: some View {
         @Bindable var ui = model.cloneUI
         let source = ui.source ?? ""
-        let valid = SnapshotLogic.isValidVMName(ui.newName.trimmingCharacters(in: .whitespaces))
+        let valid = snapshotIsValidVmName(name: ui.newName.trimmingCharacters(in: .whitespaces))
         let isLinux = model.vms.first { $0.name == source }?.isLinux ?? false
         return VStack(alignment: .leading, spacing: 14) {
             Text("Cloner « \(source) »").font(.title2.bold())
@@ -23,17 +23,17 @@ struct CloneSheet: View {
                 Toggle("Garder les instantanés", isOn: $ui.keepSnapshots)
                 if isLinux {
                     // Linux : pas de TPM, mais une identité à renouveler (nom d'hôte, clés, MAC).
-                    Text(SnapshotLogic.cloneLinuxNote).font(.caption).foregroundStyle(.secondary)
+                    Text(snapshotCloneLinuxNote()).font(.caption).foregroundStyle(.secondary)
                 } else {
                     Toggle("Réinitialiser le TPM", isOn: $ui.freshTPM)
                     if ui.freshTPM {
-                        Label(SnapshotLogic.freshTpmWarning, systemImage: "exclamationmark.triangle")
+                        Label(snapshotFreshTpmWarning(), systemImage: "exclamationmark.triangle")
                             .font(.caption).foregroundStyle(.orange)
                     } else {
                         Text("Clone identique : le TPM est copié (aucune clé de récupération à saisir).")
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    Text(SnapshotLogic.cloneDuplicateNote).font(.caption).foregroundStyle(.secondary)
+                    Text(snapshotCloneDuplicateNote()).font(.caption).foregroundStyle(.secondary)
                 }
             }
             .formStyle(.grouped)

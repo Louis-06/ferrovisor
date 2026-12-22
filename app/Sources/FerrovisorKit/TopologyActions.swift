@@ -49,18 +49,18 @@ public enum TopologyActions {
         if nic.network == target { return .refused("La carte \(nic.index + 1) est déjà sur « \(target) ».") }
         if let t = hasTunnel(tunnels, vm: vm.name, index: nic.index) {
             return .refused(
-                "La carte \(nic.index + 1) porte le tunnel « \(TunnelLogic.title(t)) » : supprimez-le d'abord (il est lié à ce réseau).")
+                "La carte \(nic.index + 1) porte le tunnel « \(tunnelTitle(tunnel: t)) » : supprimez-le d'abord (il est lié à ce réseau).")
         }
         var notes = ["Son adresse IP changera (nouvelle adresse du réseau « \(target) »)."]
         if nic.egress.mode != "default" && dest.kind != .shared {
             notes.append("La sortie imposée (VPN ou proxy) sera retirée : elle n'existe que sur les réseaux Partagés.")
         }
-        if NetHelperLogic.needsHelper(dest.kind) && !helperReady {
+        if netHelperNeedsHelper(kind: dest.kind) && !helperReady {
             notes.append("L'assistant réseau n'est pas installé : ce réseau ne fonctionnera qu'après son installation.")
         }
-        if NetHelperLogic.needsHelper(dest.kind), ["internet_only", "local_blocked"].contains(nic.firewallTemplate ?? "") {
+        if netHelperNeedsHelper(kind: dest.kind), ["internet_only", "local_blocked"].contains(nic.firewallTemplate ?? "") {
             notes.append(
-                "Le modèle de pare-feu « \(NetworkLogic.templateTitle(nic.firewallTemplate)) » n'existe pas sur ce type de réseau : vérifiez le pare-feu de la carte.")
+                "Le modèle de pare-feu « \(networkTemplateTitle(id: nic.firewallTemplate)) » n'existe pas sur ce type de réseau : vérifiez le pare-feu de la carte.")
         }
         return .allowed(notes: notes)
     }
@@ -73,13 +73,13 @@ public enum TopologyActions {
         guard let dest = networks.first(where: { $0.name == target }) else {
             return .refused("Le réseau « \(target) » n'existe pas.")
         }
-        if !NetworkLogic.canAddNic(count: nics.count) { return .refused("Une VM a 4 cartes au plus.") }
+        if !networkCanAddNic(count: UInt32(nics.count)) { return .refused("Une VM a 4 cartes au plus.") }
         var notes: [String] = []
         if nics.isEmpty {
             notes.append(
-                "« \(vm.name) » utilise le réseau historique : elle passe d'abord sur « \(NetworkLogic.defaultNetwork) » (son adresse IP changera), puis reçoit cette seconde carte.")
+                "« \(vm.name) » utilise le réseau historique : elle passe d'abord sur « \(networkDefaultName()) » (son adresse IP changera), puis reçoit cette seconde carte.")
         }
-        if NetHelperLogic.needsHelper(dest.kind) && !helperReady {
+        if netHelperNeedsHelper(kind: dest.kind) && !helperReady {
             notes.append("L'assistant réseau n'est pas installé : ce réseau ne fonctionnera qu'après son installation.")
         }
         return .allowed(notes: notes)
@@ -90,7 +90,7 @@ public enum TopologyActions {
         if let b = stopBlock(vm, doing: "retirer une carte") { return .refused(b) }
         if nics.count < 2 { return .refused("Une VM garde au moins une carte (utilisez un autre réseau pour la déplacer).") }
         if let t = hasTunnel(tunnels, vm: vm.name, index: nic.index) {
-            return .refused("La carte \(nic.index + 1) porte le tunnel « \(TunnelLogic.title(t)) » : supprimez-le d'abord.")
+            return .refused("La carte \(nic.index + 1) porte le tunnel « \(tunnelTitle(tunnel: t)) » : supprimez-le d'abord.")
         }
         return .allowed(notes: ["La carte \(nic.index + 1) et son adresse sur « \(nic.network) » sont retirées."])
     }
@@ -106,7 +106,7 @@ public enum TopologyActions {
 
     /// Supprimer un réseau.
     public static func deleteNetwork(_ n: NetworkSummary, usedBy vms: [String]) -> Verdict {
-        if let b = NetworkLogic.deleteBlock(n, usedBy: vms) { return .refused(b) }
+        if let b = networkDeleteBlock(network: n, usedBy: vms) { return .refused(b) }
         return .allowed(notes: ["Les baux et réservations DHCP de « \(n.name) » sont supprimés (aucune VM n'y est branchée)."])
     }
 

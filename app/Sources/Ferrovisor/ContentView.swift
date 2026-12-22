@@ -61,7 +61,7 @@ struct ContentView: View {
 
 struct MissingToolsBanner: View {
     let tools: [ToolCheck]
-    private var command: String { MissingToolsHint.command(for: tools) }
+    private var command: String { missingToolsCommand(missing: tools) }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -119,7 +119,7 @@ struct SidebarView: View {
                     Circle().fill(vm.state.color).frame(width: 10, height: 10)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(vm.name).fontWeight(.medium)
-                        if let tag = EngineSummary.legacyTag(native: vm.engineNative) {
+                        if let tag = engineLegacyTag(native: vm.engineNative) {
                             Text("\(vm.os) · \(tag)").font(.caption).foregroundStyle(.orange)
                         } else {
                             Text(vm.os).font(.caption).foregroundStyle(.secondary)

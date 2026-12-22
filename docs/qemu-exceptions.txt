@@ -67,5 +67,4 @@ FICHIER crates/fv-config/tests/qemu_exceptions.rs  # TEST : ce test
 FICHIER crates/fv-config/tests/legacy_configs.rs  # TEST : lisibilité des anciennes configurations (D5)
 FICHIER crates/fv-config/tests/fixtures/qemu-windows-usb-fenetre.json  # TEST : config au format réel de l'ancien moteur (usb, qemu_window, sans champ backend)
 FICHIER crates/fv-config/tests/fixtures/qemu-linux-minimal-phase-5.json  # TEST : config minimale de phase 5 (qemu_window, sans champ backend)
-MOTIF app/Tests/FerrovisorKitTests/EngineSummaryTests.swift qemu ¦ QEMU  # TEST : les textes de l'app ne doivent plus contenir le mot
-MOTIF app/Tests/FerrovisorKitTests/MissingToolsHintTests.swift qemu  # TEST : le bandeau d'outils ne réclame plus l'ancien moteur
+MOTIF crates/fv-core/src/logic/engine.rs qemu ¦ QEMU  # TEST : les textes de l'app ne doivent plus contenir le mot (tests portés de Swift à l'étape 19h)

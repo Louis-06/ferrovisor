@@ -64,8 +64,14 @@ pub fn shell_quote(s: &str) -> String {
     if safe {
         s.to_string()
     } else {
-        format!("'{}'", s.replace('\'', r"'\''"))
+        shell_quote_always(s)
     }
+}
+
+/// Met toujours l'argument entre apostrophes (une apostrophe devient `'\''`) : commandes copiées
+/// ou lancées avec les droits d'administrateur.
+pub fn shell_quote_always(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
 }
 
 /// Taille de la fenêtre mémoire des blobs 3D (`hostmem`, BAR de `virtio-gpu-gl`) pour une VM de

@@ -14,6 +14,7 @@ mod capture;
 mod convert;
 mod display;
 mod images;
+mod logic;
 mod network;
 mod snapshot;
 mod tunnel;
@@ -21,6 +22,10 @@ pub use agent::{AgentInfo, AgentListener, AgentSession, DropTicket, FileEntry};
 pub use convert::{ConversionBackupInfo, ConversionInfo, ConvertPlanInfo};
 pub use display::{clamp_display_size, DisplaySession, DisplaySize, FrameSize, GuestLayoutKind};
 pub use images::{CancelToken, CatalogImage, ImageCacheState, ImageListener, ImagePhase};
+pub use logic::{
+    EgressHealth, FirewallTemplateInfo, ForwardHealth, LinuxDistroChoice, LinuxSource, ShapeForm,
+    ShapeFormError, TunnelForm, TunnelFormKind, TunnelFormMode,
+};
 pub use snapshot::{ProgressListener, RestoreResult, SnapshotInfo};
 
 uniffi::setup_scaffolding!();

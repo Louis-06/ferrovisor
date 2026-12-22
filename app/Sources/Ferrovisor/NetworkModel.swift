@@ -62,8 +62,8 @@ final class NetworkUI {
     /// Interfaces du Mac proposées comme sortie (relues à l'ouverture du menu).
     var interfaces: [NetInterface] = []
     var shapeTarget: FirewallTarget?
-    var shapeOutForm = NetworkLogic.ShapeForm()
-    var shapeInForm = NetworkLogic.ShapeForm()
+    var shapeOutForm = ShapeForm()
+    var shapeInForm = ShapeForm()
     /// Mêmes réglages dans les deux sens (sinon un formulaire par sens).
     var shapeSameBoth = true
     var shapeError: String?
@@ -95,7 +95,7 @@ final class NetworkUI {
     }
 
     func startCreate(existing: [String]) {
-        newName = NetworkLogic.suggestName(existing: existing)
+        newName = networkSuggestName(existing: existing)
         newKind = .internal
         newDhcp = true
         newSubnet = ""
@@ -135,7 +135,7 @@ extension AppModel {
     /// Relit l'état de l'assistant réseau et la liste des interfaces physiques (lecture seule).
     func loadNetHelper() async {
         networkUI.helper = await service.netHelperStatus()
-        networkUI.bridgeInterfaces = NetHelperLogic.sortedInterfaces(await service.bridgeInterfaces())
+        networkUI.bridgeInterfaces = netHelperSortedInterfaces(list: await service.bridgeInterfaces())
     }
 
     /// Ressources embarquées de l'assistant (script et binaire), seulement si elles sont bien dans l'app.
@@ -144,7 +144,7 @@ extension AppModel {
         let dir = res + "/net-helper"
         let s = dir + "/" + script
         let b = dir + "/fv-net-helper"
-        guard NetHelperLogic.isInside(s, bundleResources: res), NetHelperLogic.isInside(b, bundleResources: res),
+        guard netHelperIsInside(path: s, bundleResources: res), netHelperIsInside(path: b, bundleResources: res),
             FileManager.default.isExecutableFile(atPath: s)
         else { return nil }
         return (s, b)
@@ -155,7 +155,7 @@ extension AppModel {
     private func netHelperSetup() -> String? {
         guard let res = Bundle.main.resourceURL?.path else { return nil }
         let p = res + "/net-helper/fv-net-helper-setup"
-        guard NetHelperLogic.isInside(p, bundleResources: res), FileManager.default.isExecutableFile(atPath: p)
+        guard netHelperIsInside(path: p, bundleResources: res), FileManager.default.isExecutableFile(atPath: p)
         else { return nil }
         return p
     }
@@ -163,7 +163,7 @@ extension AppModel {
     /// Lance `command` avec la demande de mot de passe administrateur de macOS : c'est l'utilisateur
     /// qui le tape, dans la fenêtre du système ; Ferrovisor ne le voit pas.
     private func runAsAdministrator(_ command: String, prompt: String) async -> (ok: Bool, output: String) {
-        let source = NetHelperLogic.appleScript(forShellCommand: command, prompt: prompt)
+        let source = netHelperAppleScript(command: command, prompt: prompt)
         return await Task.detached {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
@@ -193,9 +193,9 @@ extension AppModel {
         defer { ui.helperBusy = false }
         let cmd: String
         if let setup = netHelperSetup() {
-            cmd = NetHelperLogic.setupInstallCommand(setup: setup, binary: r.binary, uid: getuid())
+            cmd = netHelperSetupInstallCommand(setup: setup, binary: r.binary, uid: getuid())
         } else {
-            cmd = NetHelperLogic.installCommand(script: r.script, binary: r.binary, uid: getuid())
+            cmd = netHelperInstallCommand(script: r.script, binary: r.binary, uid: getuid())
         }
         let res = await runAsAdministrator(cmd, prompt: "Ferrovisor installe l'assistant réseau (ponts et hôte seul).")
         ui.helperMessage = res.ok ? res.output : "Installation non effectuée : \(res.output)"
@@ -211,8 +211,8 @@ extension AppModel {
         ui.helperBusy = true
         defer { ui.helperBusy = false }
         let cmd =
-            netHelperSetup().map { NetHelperLogic.setupUninstallCommand(setup: $0) }
-            ?? NetHelperLogic.uninstallCommand(script: r.script)
+            netHelperSetup().map { netHelperSetupUninstallCommand(setup: $0) }
+            ?? netHelperUninstallCommand(script: r.script)
         let res = await runAsAdministrator(cmd, prompt: "Ferrovisor retire l'assistant réseau.")
         ui.helperMessage = res.ok ? res.output : "Retrait non effectué : \(res.output)"
         await loadNetHelper()
@@ -220,11 +220,11 @@ extension AppModel {
 
     func createNetwork() async {
         let ui = networkUI
-        if let problem = NetworkLogic.nameProblem(ui.newName, existing: ui.networks.map(\.name)) {
+        if let problem = networkNameProblem(name: ui.newName, existing: ui.networks.map(\.name)) {
             ui.createError = problem
             return
         }
-        if let problem = NetHelperLogic.createProblem(
+        if let problem = netHelperCreateProblem(
             kind: ui.newKind, interface: ui.newInterface, subnet: ui.newSubnet, networks: ui.networks)
         {
             ui.createError = problem
@@ -364,7 +364,7 @@ extension AppModel {
     func addRule() async {
         let ui = networkUI
         guard let t = ui.firewallTarget else { return }
-        if let p = NetworkLogic.ruleProblem(proto: ui.ruleProto, net: ui.ruleNet, ports: ui.rulePorts) {
+        if let p = networkRuleProblem(proto: ui.ruleProto, net: ui.ruleNet, ports: ui.rulePorts) {
             ui.firewallError = p
             return
         }
@@ -394,7 +394,7 @@ extension AppModel {
 
     func addForward(network: String) async {
         let ui = networkUI
-        if let p = NetworkLogic.forwardProblem(
+        if let p = networkForwardProblem(
             port: ui.fwdPort, target: ui.fwdTarget, targetPort: ui.fwdTargetPort, existing: ui.forwards,
             proto: ui.fwdProto)
         {
@@ -402,7 +402,7 @@ extension AppModel {
             return
         }
         if ui.fwdExpose && !ui.fwdConfirmExpose {
-            ui.forwardError = NetworkLogic.exposeWarning + " Cochez la confirmation pour continuer."
+            ui.forwardError = networkExposeWarning() + " Cochez la confirmation pour continuer."
             return
         }
         do {
@@ -444,8 +444,8 @@ extension AppModel {
     func openShapeSheet(_ vm: String, index: UInt32) {
         let ui = networkUI
         let nic = ui.nics[vm]?.first { $0.index == index }
-        ui.shapeOutForm = nic.map { .init($0.shaping.out) } ?? .init()
-        ui.shapeInForm = nic.map { .init($0.shaping.inn) } ?? .init()
+        ui.shapeOutForm = nic.map { networkShapeFormFrom(dir: $0.shaping.out) } ?? ShapeForm()
+        ui.shapeInForm = nic.map { networkShapeFormFrom(dir: $0.shaping.inn) } ?? ShapeForm()
         ui.shapeSameBoth = nic.map { $0.shaping.out == $0.shaping.inn } ?? true
         ui.shapeError = nil
         ui.shapeTarget = .init(vm: vm, index: index)
@@ -454,18 +454,15 @@ extension AppModel {
     func applyCustomShape() async {
         let ui = networkUI
         guard let t = ui.shapeTarget else { return }
-        let outR = NetworkLogic.parseShapeForm(ui.shapeOutForm)
-        let inR = ui.shapeSameBoth ? outR : NetworkLogic.parseShapeForm(ui.shapeInForm)
-        switch (outR, inR) {
-        case (.failure(let e), _), (_, .failure(let e)):
-            ui.shapeError = e.message
-        case (.success(let o), .success(let i)):
-            do {
-                _ = try await service.setNicShaping(t.vm, index: t.index, out: o, inn: i)
-                ui.shapeTarget = nil
-                await loadNics(t.vm)
-            } catch { ui.shapeError = message(for: error) }
-        }
+        do {
+            let o = try networkParseShapeForm(form: ui.shapeOutForm)
+            let i = ui.shapeSameBoth ? o : try networkParseShapeForm(form: ui.shapeInForm)
+            _ = try await service.setNicShaping(t.vm, index: t.index, out: o, inn: i)
+            ui.shapeTarget = nil
+            await loadNics(t.vm)
+        } catch ShapeFormError.Invalid(let reason) {
+            ui.shapeError = reason
+        } catch { ui.shapeError = message(for: error) }
     }
 
     /// Sortie par une interface du Mac (ou retour à la sortie normale avec `default`).
@@ -504,9 +501,9 @@ extension AppModel {
     func applyProxy() async {
         let ui = networkUI
         guard let t = ui.egressTarget else { return }
-        if let p = NetworkLogic.proxyProblem(
+        if let p = networkProxyProblem(
             host: ui.egressHost, port: ui.egressPort, user: ui.egressUser, password: ui.egressPassword,
-            hasStoredPassword: ui.egressHasStoredPassword) ?? NetworkLogic.dnsProblem(ui.egressDns)
+            hasStoredPassword: ui.egressHasStoredPassword) ?? networkDnsProblem(resolver: ui.egressDns)
         {
             ui.egressError = p
             return

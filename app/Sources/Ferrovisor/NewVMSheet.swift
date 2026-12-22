@@ -34,13 +34,13 @@ struct NewVMSheet: View {
 
                 if draft.isLinux {
                     Picker("Source", selection: $draft.linuxSource) {
-                        ForEach(LinuxCreation.Source.allCases, id: \.self) { Text($0.title).tag($0) }
+                        ForEach(linuxSources(), id: \.self) { Text(linuxSourceTitle(source: $0)).tag($0) }
                     }
                     if draft.linuxSource == .catalog {
                         catalogSection(draft)
                     } else {
                         Picker("Distribution", selection: $draft.linuxDistro) {
-                            ForEach(LinuxCreation.distros, id: \.id) { Text($0.name).tag($0.id) }
+                            ForEach(linuxDistros(), id: \.id) { Text($0.name).tag($0.id) }
                         }
                     }
                 }
@@ -157,15 +157,15 @@ struct NewVMSheet: View {
         .frame(width: 480)
         .task { await model.loadImageCatalog() }
         .onChange(of: draft.catalogId) { _, _ in
-            draft.diskGiB = ImageCatalogLogic.clampedDisk(
-                draft.diskGiB, for: ImageCatalogLogic.image(id: draft.catalogId, in: draft.catalog))
+            draft.diskGiB = Int(
+                imageClampedDisk(wanted: Int64(draft.diskGiB), image: imageById(id: draft.catalogId, list: draft.catalog)))
         }
         .fileImporter(isPresented: $draft.importing, allowedContentTypes: isoTypes) { result in
             if case .success(let url) = result {
                 draft.isoURL = url
                 draft.isoInspection = nil
                 if draft.isLinux {
-                    draft.linuxDistro = LinuxCreation.guessDistro(fromFileName: url.lastPathComponent)
+                    draft.linuxDistro = linuxGuessDistro(fileName: url.lastPathComponent)
                     if draft.linuxSource == .iso {
                         Task {
                             let info = await model.service.inspectIso(url.path)
@@ -180,17 +180,18 @@ struct NewVMSheet: View {
     }
 
     private func selectedImage(_ draft: NewVMDraft) -> CatalogImage? {
-        ImageCatalogLogic.image(id: draft.catalogId, in: draft.catalog)
+        imageById(id: draft.catalogId, list: draft.catalog)
     }
 
     private func diskChoices(_ draft: NewVMDraft) -> [Int] {
-        ImageCatalogLogic.diskChoices(
-            for: draft.isLinux && draft.linuxSource == .catalog ? selectedImage(draft) : nil)
+        imageDiskChoices(
+            image: draft.isLinux && draft.linuxSource == .catalog ? selectedImage(draft) : nil
+        ).map { Int($0) }
     }
 
     private func createTitle(_ draft: NewVMDraft) -> String {
         if draft.isLinux, draft.linuxSource == .catalog, let image = selectedImage(draft),
-            ImageCatalogLogic.needsDownload(image)
+            imageNeedsDownload(image: image)
         {
             return "Télécharger et créer"
         }
@@ -202,15 +203,15 @@ struct NewVMSheet: View {
         @Bindable var draft = draft
         Picker("Image", selection: $draft.catalogId) {
             ForEach(draft.catalog, id: \.id) { image in
-                Label(image.name, systemImage: ImageCatalogLogic.symbol(forDistro: image.distro))
+                Label(image.name, systemImage: imageSymbol(distro: image.distro))
                     .tag(Optional(image.id))
             }
         }
         .disabled(draft.creating)
         if let image = selectedImage(draft) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(ImageCatalogLogic.statusLine(image)).font(.caption)
-                ForEach(ImageCatalogLogic.notes(for: image), id: \.self) { note in
+                Text(imageStatusLine(image: image)).font(.caption)
+                ForEach(imageNotes(image: image), id: \.self) { note in
                     Text(note).font(.caption).foregroundStyle(.secondary)
                 }
                 if image.state != .absent, !draft.creating {
@@ -238,9 +239,9 @@ struct NewVMSheet: View {
     private func desktopSection(_ draft: NewVMDraft) -> some View {
         @Bindable var draft = draft
         let distro = effectiveDistro(draft)
-        if LinuxDesktopLogic.isOffered(
+        if linuxDesktopOffered(
             source: draft.linuxSource, distro: distro, unattended: draft.unattendedLinux),
-            let name = LinuxDesktopLogic.defaultDesktopName(distro: distro)
+            let name = linuxDefaultDesktopName(distro: distro)
         {
             Toggle("Installer le bureau \(name)", isOn: $draft.linuxDesktop)
                 .disabled(draft.creating)
@@ -257,7 +258,7 @@ struct NewVMSheet: View {
     }
 
     private func linuxProblem(_ draft: NewVMDraft) -> String? {
-        LinuxCreation.problem(
+        linuxCreationProblem(
             source: draft.linuxSource, filePath: draft.isoURL?.path, username: draft.linuxUser,
             password: draft.linuxPassword,
             catalogImage: draft.linuxSource == .catalog ? selectedImage(draft) : nil,
@@ -268,7 +269,7 @@ struct NewVMSheet: View {
 
     private func makeRequest(_ draft: NewVMDraft) -> CreateVmRequest {
         if draft.isLinux,
-            let linux = LinuxCreation.request(
+            let linux = linuxCreationRequest(
                 name: draft.name, source: draft.linuxSource, distro: draft.linuxDistro,
                 filePath: draft.isoURL?.path, username: draft.linuxUser,
                 password: draft.linuxPassword, cpus: UInt32(draft.cpus),
@@ -307,7 +308,7 @@ struct NewVMSheet: View {
             do {
                 // Image du catalogue : téléchargée et vérifiée d'abord (annulable, reprenable).
                 if draft.isLinux, draft.linuxSource == .catalog, let image = selectedImage(draft),
-                    ImageCatalogLogic.needsDownload(image)
+                    imageNeedsDownload(image: image)
                 {
                     try await model.downloadImage(image.id)
                 }

@@ -471,14 +471,14 @@ struct NicMenu: View {
         let nic = model.networkUI.nics[vm]?.first { $0.index == index }
         let others = model.networkUI.networks.map(\.name).filter { $0 != nic?.network }
         if let nic {
-            Button(NetworkLogic.cutButtonTitle(down: nic.linkDown)) {
+            Button(networkCutButtonTitle(down: nic.linkDown)) {
                 Task { await model.topologyToggleCable(vm: vm, index: index) }
             }
             Divider()
             Button("Pare-feu…") { Task { await model.topologyOpenFirewall(vm: vm, index: index) } }
             Menu("Qualité du lien") {
-                ForEach(NetworkLogic.shapeProfileOrder, id: \.self) { id in
-                    Button(NetworkLogic.shapeProfileTitle(id)) {
+                ForEach(networkShapeProfileOrder(), id: \.self) { id in
+                    Button(networkShapeProfileTitle(id: id)) {
                         Task { await model.setShapeProfile(vm, index: index, profile: id) }
                     }
                 }

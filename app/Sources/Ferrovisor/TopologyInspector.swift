@@ -45,7 +45,7 @@ struct TopologyInspector: View {
             Text("Types de réseau").font(.headline).padding(.top, 6)
             ForEach([NetworkKind.shared, .internal, .isolated, .bridge, .hostOnly], id: \.self) { k in
                 Label {
-                    Text(NetworkLogic.kindTitle(k))
+                    Text(networkKindTitle(kind: k))
                 } icon: {
                     Image(systemName: TopologyLogic.networkIcon(k)).foregroundStyle(TopologyLogic.networkTone(k).color)
                 }
@@ -92,7 +92,7 @@ struct TopologyInspector: View {
     @ViewBuilder private func vmDetail(_ n: TopoNode) -> some View {
         let nics = model.networkUI.nics[n.title] ?? []
         if nics.isEmpty {
-            Text(NetworkLogic.legacyNotice).font(.callout).foregroundStyle(.secondary)
+            Text(networkLegacyNotice()).font(.callout).foregroundStyle(.secondary)
         }
         ForEach(nics, id: \.index) { nic in
             let edgeID = TopologyLogic.nicEdgeID(n.title, nic.index)
@@ -102,7 +102,7 @@ struct TopologyInspector: View {
                 HStack {
                     Image(systemName: nic.linkDown ? "cable.connector.slash" : "cable.connector")
                         .foregroundStyle(nic.linkDown ? .orange : .secondary)
-                    Text(NetworkLogic.nicText(nic)).lineLimit(1)
+                    Text(networkNicText(nic: nic)).lineLimit(1)
                     Spacer()
                 }
             }
@@ -129,7 +129,7 @@ struct TopologyInspector: View {
 
     @ViewBuilder private func networkDetail(_ n: TopoNode) -> some View {
         if let kind = n.networkKind {
-            Text(NetworkLogic.kindExplanation(kind)).font(.callout).foregroundStyle(.secondary)
+            Text(networkKindExplanation(kind: kind)).font(.callout).foregroundStyle(.secondary)
         }
         let vms = model.vmsUsing(network: n.title)
         Text(vms.isEmpty ? "Aucune machine branchée." : "Machines : " + vms.joined(separator: ", ")).font(.callout)
@@ -143,7 +143,7 @@ struct TopologyInspector: View {
         }
         Button("Supprimer le réseau…", role: .destructive) { model.topologyAskDeleteNetwork(n.title) }
         if let s = model.networkUI.networks.first(where: { $0.name == n.title }),
-            let b = NetworkLogic.deleteBlock(s, usedBy: vms)
+            let b = networkDeleteBlock(network: s, usedBy: vms)
         {
             Text(b).font(.caption).foregroundStyle(.secondary)
         }
@@ -154,22 +154,22 @@ struct TopologyInspector: View {
     @ViewBuilder private func edgeDetail(_ e: TopoEdge) -> some View {
         if let ref = e.nicRef, let nic = model.networkUI.nics[ref.vm]?.first(where: { $0.index == ref.index }) {
             Text("Carte \(nic.index + 1) de « \(ref.vm) »").font(.title3.bold())
-            Text(NetworkLogic.nicText(nic)).font(.callout).foregroundStyle(.secondary)
-            Label(NetworkLogic.linkText(down: nic.linkDown), systemImage: nic.linkDown ? "cable.connector.slash" : "cable.connector")
+            Text(networkNicText(nic: nic)).font(.callout).foregroundStyle(.secondary)
+            Label(networkLinkText(down: nic.linkDown), systemImage: nic.linkDown ? "cable.connector.slash" : "cable.connector")
                 .foregroundStyle(nic.linkDown ? .orange : .primary)
             ForEach(Array(e.chips.filter { $0.role != .cable }.enumerated()), id: \.offset) { _, c in
                 Label(c.text, systemImage: c.icon).font(.callout)
             }
             HStack {
-                Button(NetworkLogic.cutButtonTitle(down: nic.linkDown)) {
+                Button(networkCutButtonTitle(down: nic.linkDown)) {
                     Task { await model.topologyToggleCable(vm: ref.vm, index: ref.index) }
                 }
                 Button("Pare-feu…") { Task { await model.topologyOpenFirewall(vm: ref.vm, index: ref.index) } }
             }
             HStack {
                 Menu("Qualité du lien") {
-                    ForEach(NetworkLogic.shapeProfileOrder, id: \.self) { id in
-                        Button(NetworkLogic.shapeProfileTitle(id)) {
+                    ForEach(networkShapeProfileOrder(), id: \.self) { id in
+                        Button(networkShapeProfileTitle(id: id)) {
                             Task { await model.setShapeProfile(ref.vm, index: ref.index, profile: id) }
                         }
                     }
@@ -184,7 +184,7 @@ struct TopologyInspector: View {
                 }
             }
             Button("Retirer cette carte…", role: .destructive) { model.topologyAskRemoveNic(vm: ref.vm, index: ref.index) }
-            if let stats = NetworkLogic.stats(for: ref.index, in: model.networkUI.stats[ref.vm] ?? []) {
+            if let stats = (model.networkUI.stats[ref.vm] ?? []).first { $0.nic == ref.index } {
                 Divider()
                 NicStatsView(stats: stats)
             } else if model.vms.first(where: { $0.name == ref.vm })?.state != .running {
