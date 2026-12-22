@@ -47,7 +47,7 @@ struct TopologyInspector: View {
                 Label {
                     Text(networkKindTitle(kind: k))
                 } icon: {
-                    Image(systemName: TopologyLogic.networkIcon(k)).foregroundStyle(TopologyLogic.networkTone(k).color)
+                    Image(systemName: topologyNetworkIcon(kind: k)).foregroundStyle(topologyNetworkTone(kind: k).color)
                 }
                 .font(.callout)
             }
@@ -95,7 +95,7 @@ struct TopologyInspector: View {
             Text(networkLegacyNotice()).font(.callout).foregroundStyle(.secondary)
         }
         ForEach(nics, id: \.index) { nic in
-            let edgeID = TopologyLogic.nicEdgeID(n.title, nic.index)
+            let edgeID = topologyNicEdgeId(vm: n.title, index: nic.index)
             Button {
                 model.topology.selection = edgeID
             } label: {

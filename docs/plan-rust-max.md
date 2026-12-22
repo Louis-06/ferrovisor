@@ -371,7 +371,7 @@ Rapport estimé = (retrait de dépendance ou de surface d'attaque) / effort. Cha
 ### 19h. Logique Swift partagée avec la CLI → `fv-core`/`fv-ffi` — M par lot (L au total)
 
 - Lot 1 : `LinuxCreation`, `TunnelLogic`, `NetworkLogic*`, `ImageCatalogLogic`, `SnapshotLogic`, `EngineSummary`, `MissingToolsHint` (≈ 1 400 lignes + tests).
-- Lot 2 : `TopologyLogic`, `TopologyLayout`, `TopologyActions` (≈ 920).
+- Lot 2 : `TopologyLogic`, `TopologyLayout`, `TopologyActions` (≈ 920). **Fait** (2026-12-22) : voir `docs/phase-19h.md`, partie « Lot 2 ».
 - Lot 3 : `CoherenceLogic`, `ResizePlanner`, `AgentClient`, `FileTransferFlow`, `CaptureLogic`, `AppGroups` (≈ 2 300).
 - **Critères par lot** : (1) les tests Swift du lot sont portés en `#[test]` avec **les mêmes valeurs attendues** ; (2) l'app compile sans l'ancien
   fichier Swift et l'interface se comporte à l'identique (captures comparées pour `Topology`, essai manuel du mode Cohérence) ; (3) mesure : le

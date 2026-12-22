@@ -17,6 +17,7 @@ mod images;
 mod logic;
 mod network;
 mod snapshot;
+mod topology;
 mod tunnel;
 pub use agent::{AgentInfo, AgentListener, AgentSession, DropTicket, FileEntry};
 pub use convert::{ConversionBackupInfo, ConversionInfo, ConvertPlanInfo};
@@ -27,6 +28,11 @@ pub use logic::{
     ShapeFormError, TunnelForm, TunnelFormKind, TunnelFormMode,
 };
 pub use snapshot::{ProgressListener, RestoreResult, SnapshotInfo};
+pub use topology::{
+    TopoChip, TopoChipRole, TopoDrop, TopoDropResult, TopoEdge, TopoEdgeEnds, TopoEdgeKind,
+    TopoKind, TopoNode, TopoPoint, TopoSize, TopoStat, TopoState, TopoTone, TopoVerdict, TopoVm,
+    TopologyGraph, TopologyInput,
+};
 
 uniffi::setup_scaffolding!();
 

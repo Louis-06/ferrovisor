@@ -22,6 +22,9 @@ private extension TopoPoint {
     func scaled(_ z: Double) -> CGPoint { CGPoint(x: x * z, y: y * z) }
 }
 
+/// Taille d'un nœud (donnée par le cœur : une seule source pour la disposition et le dessin).
+private let topoNodeSize = topologyNodeSize()
+
 /// Fenêtre « Topologie du réseau » : Internet et le Mac, les réseaux, les VM et les tunnels, reliés
 /// par leurs cartes. Toute la logique (graphe, disposition, règles) est dans FerrovisorKit.
 struct TopologyWindow: View {
@@ -88,8 +91,8 @@ struct TopologyWindow: View {
         switch model.topology.confirm {
         case .removeNic(let vm, let i):
             let nic = model.networkUI.nics[vm]?.first { $0.index == i }
-            return nic.map { TopologyActions.removeConfirmTitle(vm: vm, nic: $0) } ?? "Retirer cette carte ?"
-        case .deleteNetwork(let n): return TopologyActions.deleteNetworkConfirmTitle(n)
+            return nic.map { topologyRemoveConfirmTitle(vm: vm, nic: $0) } ?? "Retirer cette carte ?"
+        case .deleteNetwork(let n): return topologyDeleteNetworkConfirmTitle(name: n)
         case nil: return ""
         }
     }
@@ -197,14 +200,14 @@ struct TopologyWindow: View {
     private var canvas: some View {
         let ui = model.topology
         let z = ui.zoom
-        let size = TopologyLayout.canvasSize(ui.positions)
-        let slots = TopologyLayout.slots(ui.graph, positions: ui.positions)
+        let size = topologyCanvasSize(positions: ui.positions)
+        let ends = topologyEdgeEnds(graph: ui.graph, positions: ui.positions)
         let animating = ui.graph.needsAnimation && !reduceMotion && phase == .active
         return ScrollView([.horizontal, .vertical]) {
             ZStack(alignment: .topLeading) {
                 TimelineView(.animation(minimumInterval: 1.0 / 15.0, paused: !animating)) { tl in
                     Canvas { ctx, _ in
-                        drawEdges(ctx, t: tl.date.timeIntervalSinceReferenceDate, slots: slots, animate: animating)
+                        drawEdges(ctx, t: tl.date.timeIntervalSinceReferenceDate, ends: ends, animate: animating)
                     }
                 }
                 .frame(width: size.width * z, height: size.height * z)
@@ -213,7 +216,7 @@ struct TopologyWindow: View {
 
                 // Pastilles des liens (câble, pare-feu, qualité, débit) : cliquables, menu contextuel.
                 ForEach(ui.graph.edges.filter { !$0.chips.isEmpty || !$0.label.isEmpty }) { e in
-                    if let mid = midpoint(e, slots: slots) {
+                    if let mid = ends[e.id]?.mid {
                         EdgeChipView(edge: e).position(mid.scaled(z))
                     }
                 }
@@ -224,7 +227,7 @@ struct TopologyWindow: View {
                             .gesture(moveGesture(n.id, z: z))
                     }
                 }
-                handles(slots: slots, zoom: z)
+                handles(ends: ends, zoom: z)
             }
             .frame(width: size.width * z, height: size.height * z, alignment: .topLeading)
             .coordinateSpace(name: "topo")
@@ -238,7 +241,7 @@ struct TopologyWindow: View {
 
     private func highlight(for id: String) -> Color? {
         guard let d = model.topology.drag, d.targetID == id, let v = d.verdict else { return nil }
-        return v.isAllowed ? .green : .red
+        return v.allowed ? .green : .red
     }
 
     // MARK: Gestes
@@ -253,10 +256,10 @@ struct TopologyWindow: View {
 
     /// Poignées : une au bout VM de chaque lien de carte (déplacer la carte), un « + » sous chaque VM
     /// (ajouter une carte). On les tire jusqu'à un réseau.
-    @ViewBuilder private func handles(slots: [String: (from: (Int, Int), to: (Int, Int))], zoom z: Double) -> some View {
+    @ViewBuilder private func handles(ends: [String: TopoEdgeEnds], zoom z: Double) -> some View {
         let ui = model.topology
         ForEach(ui.graph.edges.filter(\.isNic)) { e in
-            if let ref = e.nicRef, let a = endpoints(e, slots: slots)?.0 {
+            if let ref = e.nicRef, let a = ends[e.id]?.from {
                 HandleView(system: "circle.fill", help: "Tirez jusqu'à un autre réseau pour déplacer cette carte", tone: e.tone.color)
                     .position(a.scaled(z))
                     .gesture(linkGesture(vm: ref.vm, existing: ref.index, from: a, z: z))
@@ -266,7 +269,7 @@ struct TopologyWindow: View {
         }
         ForEach(ui.graph.nodes.filter { $0.kind == .vm }) { n in
             if let c = ui.positions[n.id] {
-                let p = TopoPoint(x: c.x - TopologyLayout.nodeWidth / 2 + 14, y: c.y + TopologyLayout.nodeHeight / 2 + 2)
+                let p = topologyAddHandlePoint(center: c)
                 HandleView(system: "plus.circle.fill", help: "Tirez jusqu'à un réseau pour ajouter une carte", tone: .accentColor)
                     .position(p.scaled(z))
                     .gesture(linkGesture(vm: n.title, existing: nil, from: p, z: z))
@@ -279,7 +282,7 @@ struct TopologyWindow: View {
                 path.addLine(to: d.to.scaled(z))
             }
             .stroke(
-                (d.verdict.map { $0.isAllowed ? Color.green : Color.red } ?? Color.accentColor),
+                (d.verdict.map { $0.allowed ? Color.green : Color.red } ?? Color.accentColor),
                 style: StrokeStyle(lineWidth: 3, lineCap: .round, dash: [6, 5])
             )
             .allowsHitTesting(false)
@@ -298,30 +301,14 @@ struct TopologyWindow: View {
             }
     }
 
-    // MARK: Géométrie des liens
+    // MARK: Dessin des liens
 
-    private func endpoints(_ e: TopoEdge, slots: [String: (from: (Int, Int), to: (Int, Int))]) -> (TopoPoint, TopoPoint)? {
-        let pos = model.topology.positions
-        guard let pa = pos[e.from], let pb = pos[e.to], let s = slots[e.id],
-            let a = TopologyLayout.anchor(of: e.from, toward: pb, positions: pos, slot: s.from.0, count: s.from.1),
-            let b = TopologyLayout.anchor(of: e.to, toward: pa, positions: pos, slot: s.to.0, count: s.to.1)
-        else { return nil }
-        return (a, b)
-    }
-
-    private func midpoint(_ e: TopoEdge, slots: [String: (from: (Int, Int), to: (Int, Int))]) -> TopoPoint? {
-        guard let (a, b) = endpoints(e, slots: slots) else { return nil }
-        return TopoPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
-    }
-
-    private func drawEdges(
-        _ ctx: GraphicsContext, t: Double, slots: [String: (from: (Int, Int), to: (Int, Int))], animate: Bool
-    ) {
+    private func drawEdges(_ ctx: GraphicsContext, t: Double, ends: [String: TopoEdgeEnds], animate: Bool) {
         let z = model.topology.zoom
         let selected = model.topology.selection
         for e in model.topology.graph.edges {
-            guard let (a, b) = endpoints(e, slots: slots) else { continue }
-            let p1 = a.scaled(z), p2 = b.scaled(z)
+            guard let end = ends[e.id] else { continue }
+            let p1 = end.from.scaled(z), p2 = end.to.scaled(z)
             let dx = max(abs(p2.x - p1.x) * 0.5, 40 * z)
             var path = Path()
             path.move(to: p1)
@@ -329,12 +316,12 @@ struct TopologyWindow: View {
                 to: p2, control1: CGPoint(x: p1.x + (p2.x >= p1.x ? dx : -dx), y: p1.y),
                 control2: CGPoint(x: p2.x + (p2.x >= p1.x ? -dx : dx), y: p2.y))
             let flowing = e.cableUp && e.rateLevel > 0 && animate
-            let width = (e.isNic ? TopologyLogic.lineWidth(level: e.rateLevel) : (e.dashed ? 1.5 : 2)) * max(z, 0.7)
+            let width = (e.isNic ? topologyLineWidth(level: e.rateLevel) : (e.dashed ? 1.5 : 2)) * max(z, 0.7)
             var color = e.cableUp ? e.tone.color : Color.orange
             if !e.cableUp { color = .orange }
             var style = StrokeStyle(lineWidth: width, lineCap: .round)
             if flowing {
-                let period = TopologyLogic.flowPeriod(level: e.rateLevel)
+                let period = topologyFlowPeriod(level: e.rateLevel)
                 style.dash = [10 * z, 8 * z]
                 style.dashPhase = CGFloat(-(t.truncatingRemainder(dividingBy: period) / period) * 18 * z)
             } else if e.dashed {
@@ -396,7 +383,7 @@ struct TopologyNodeView: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 10)
-        .frame(width: TopologyLayout.nodeWidth, height: TopologyLayout.nodeHeight)
+        .frame(width: topoNodeSize.width, height: topoNodeSize.height)
         .background(
             RoundedRectangle(cornerRadius: 12)
                 .fill(Color(nsColor: .controlBackgroundColor))
@@ -487,7 +474,7 @@ struct NicMenu: View {
             }
             Divider()
             Button("Capturer cette VM…") { openWindow(id: "capture", value: CaptureWindowTarget(vm: vm)) }
-            Button("Statistiques de la carte") { model.topology.selection = TopologyLogic.nicEdgeID(vm, index) }
+            Button("Statistiques de la carte") { model.topology.selection = topologyNicEdgeId(vm: vm, index: index) }
             Divider()
             Menu("Déplacer la carte vers") {
                 ForEach(others, id: \.self) { n in

@@ -1,0 +1,40 @@
+node|internet|internet|Internet||globe|neutral|on||Internet|0|-
+node|mac|mac|Ce Mac|hôte des machines virtuelles|desktopcomputer|neutral|on||Ce Mac, hôte des machines virtuelles|0|-
+node|if:en0|iface|Wi-Fi (en0)|192.168.1.10|wifi|blue|on|route par défaut|Interface du Mac : Wi-Fi (en0), route par défaut|0|-
+node|net:partage|network|partage|Partagé (NAT) · 10.0.2.0/24|arrow.triangle.2.circlepath|blue|on|2 VM|Réseau partage, Partagé (NAT), 10.0.2.0/24, 2 machines|1|shared
+node|net:lab|network|lab|Interne · 10.0.2.0/24|rectangle.connected.to.line.below|teal|on|1 VM|Réseau lab, Interne, 10.0.2.0/24, 1 machine|1|internal
+node|net:iso|network|iso|Isolé · 10.0.2.0/24|lock.shield|orange|on|1 VM|Réseau iso, Isolé, 10.0.2.0/24, 1 machine|1|isolated
+node|net:hote|network|hote|Hôte seul · 10.0.2.0/24|desktopcomputer.and.arrow.down|brown|warning|assistant requis|Réseau hote, Hôte seul, 10.0.2.0/24, aucune machine, l'assistant réseau doit être installé|1|hostonly
+node|vm:a|vm|a|En marche · 10.0.2.101|display|green|on||Machine virtuelle a, En marche, 1 carte|2|-
+node|vm:b|vm|b|Arrêtée|display|gray|off||Machine virtuelle b, Arrêtée, 2 cartes|2|-
+node|vm:c|vm|c|Arrêtée|display|gray|off||Machine virtuelle c, Arrêtée, 1 carte|2|-
+node|tun:t1|tunnel|Cloudflare rapide|Connecté|cloud|red|on|public|Tunnel Cloudflare rapide vers le port 8080 de a, Connecté, public sur Internet|3|-
+edge|uplink:en0|if:en0|internet|uplink|gray|false|true|||0|0|Interface Wi-Fi (en0) vers Internet
+edge|nat:partage|net:partage|if:en0|nat|blue|false|true|||0|0|Réseau partage, NAT par le Mac vers Internet
+edge|host:hote|net:hote|mac|hostlink|brown|true|true|||0|0|Réseau hote, interface hôte seul du Mac
+edge|nic:a#0|vm:a|net:partage|nic:a#0|blue|false|true|10.0.2.101||0|0|Carte 1 de a sur le réseau partage, câble branché, adresse 10.0.2.101, débit 0 bit/s
+edge|nic:b#0|vm:b|net:lab|nic:b#0|teal|false|true|10.0.2.101||0|0|Carte 1 de b sur le réseau lab, câble branché, adresse 10.0.2.101
+edge|nic:b#1|vm:b|net:partage|nic:b#1|blue|false|true|10.0.2.101||0|0|Carte 2 de b sur le réseau partage, câble branché, adresse 10.0.2.101
+edge|nic:c#0|vm:c|net:iso|nic:c#0|orange|false|true|10.0.2.101||0|0|Carte 1 de c sur le réseau iso, câble branché, adresse 10.0.2.101
+edge|tunnel:t1|tun:t1|vm:a|tunnel:t1|red|false|true|port 8080||0|0|Tunnel vers le port 8080 de a
+anim|false
+pos|if:en0|158.0|182.0
+pos|internet|158.0|92.0
+pos|mac|158.0|272.0
+pos|net:hote|484.0|272.0
+pos|net:iso|484.0|452.0
+pos|net:lab|484.0|362.0
+pos|net:partage|484.0|182.0
+pos|tun:t1|1136.0|182.0
+pos|vm:a|810.0|182.0
+pos|vm:b|810.0|272.0
+pos|vm:c|810.0|452.0
+canvas|1294.0|544.0
+slot|uplink:en0|0/2|0/1
+slot|nat:partage|0/1|1/2
+slot|host:hote|0/1|0/1
+slot|nic:a#0|0/1|0/2
+slot|nic:b#0|0/2|0/1
+slot|nic:b#1|1/2|1/2
+slot|nic:c#0|0/1|0/1
+slot|tunnel:t1|0/1|0/1

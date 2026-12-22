@@ -1,0 +1,110 @@
+node|internet|internet|Internet||globe|neutral|on||Internet|0|-
+node|mac|mac|Ce Mac|hôte des machines virtuelles|desktopcomputer|neutral|on||Ce Mac, hôte des machines virtuelles|0|-
+node|if:en0|iface|Wi-Fi (en0)|192.168.1.10|wifi|blue|on|route par défaut|Interface du Mac : Wi-Fi (en0), route par défaut|0|-
+node|if:en7|iface|Ethernet USB (en7)|sans lien|cable.connector.horizontal|gray|off||Interface du Mac : Ethernet USB (en7), sans lien|0|-
+node|if:utun6|iface|Cloudflare WARP (utun6)|192.168.1.10|cloud|orange|on||Interface du Mac : Cloudflare WARP (utun6)|0|-
+node|if:utun4|iface|Tailscale (utun4)|192.168.1.10|network.badge.shield.half.filled|purple|on||Interface du Mac : Tailscale (utun4)|0|-
+node|if:bridge0|iface|Thunderbolt Bridge (bridge0)|192.168.1.10|network|gray|on||Interface du Mac : Thunderbolt Bridge (bridge0)|0|-
+node|if:en5|iface|Ethernet (en5)|192.168.1.10|cable.connector.horizontal|gray|on||Interface du Mac : Ethernet (en5)|0|-
+node|if:en9|iface|en9|introuvable|network|gray|error||Interface en9, introuvable|0|-
+node|proxy:socks5:127.0.0.1:1080|proxy|SOCKS5 127.0.0.1:1080|sortie imposée|arrow.triangle.branch|purple|on||Proxy SOCKS5 127.0.0.1:1080|0|-
+node|net:partage|network|partage|Partagé (NAT) · 10.0.2.0/24|arrow.triangle.2.circlepath|blue|on|2 VM;1 redirection|Réseau partage, Partagé (NAT), 10.0.2.0/24, 2 machines|1|shared
+node|net:lab|network|lab|Interne · 10.0.2.0/24|rectangle.connected.to.line.below|teal|on|1 VM;2 redirections|Réseau lab, Interne, 10.0.2.0/24, 1 machine|1|internal
+node|net:iso|network|iso|Isolé · 10.0.2.0/24|lock.shield|orange|on|1 VM|Réseau iso, Isolé, 10.0.2.0/24, 1 machine|1|isolated
+node|net:hote|network|hote|Hôte seul · 10.0.2.0/24|desktopcomputer.and.arrow.down|brown|warning|1 VM;assistant requis|Réseau hote, Hôte seul, 10.0.2.0/24, 1 machine, l'assistant réseau doit être installé|1|hostonly
+node|net:pontwifi|network|pontwifi|Pont|cable.connector.horizontal|indigo|warning|assistant requis|Réseau pontwifi, Pont, aucune machine, l'assistant réseau doit être installé|1|bridge
+node|net:usb|network|usb|Pont|cable.connector.horizontal|indigo|warning|1 VM;assistant requis|Réseau usb, Pont, 1 machine, l'assistant réseau doit être installé|1|bridge
+node|net:usb2|network|usb2|Pont|cable.connector.horizontal|indigo|warning|assistant requis|Réseau usb2, Pont, aucune machine, l'assistant réseau doit être installé|1|bridge
+node|net:Été|network|Été|Partagé (NAT) · 10.0.2.0/24|arrow.triangle.2.circlepath|blue|on|1 VM|Réseau Été, Partagé (NAT), 10.0.2.0/24, 1 machine|1|shared
+node|vm:web|vm|web|En marche · 10.0.2.101|display|green|on||Machine virtuelle web, En marche, 3 cartes|2|-
+node|vm:db|vm|db|En marche · 10.0.2.101|display|green|on|câble coupé|Machine virtuelle db, En marche, 2 cartes|2|-
+node|vm:vieux|vm|vieux|Arrêtée|display|gray|off|réseau historique|Machine virtuelle vieux, Arrêtée, réseau historique, sans carte Ferrovisor|2|-
+node|vm:panne|vm|panne|En erreur|display|gray|error||Machine virtuelle panne, En erreur, 1 carte|2|-
+node|vm:arret|vm|arret|Arrêt…|display|gray|starting||Machine virtuelle arret, Arrêt…, 1 carte|2|-
+node|vm:demarre|vm|demarre|Démarrage…|display|gray|starting||Machine virtuelle demarre, Démarrage…, 1 carte|2|-
+node|tun:t1|tunnel|Cloudflare rapide|Connecté|cloud|red|on|public|Tunnel Cloudflare rapide vers le port 8080 de web, Connecté, public sur Internet|3|-
+node|tun:t2|tunnel|Tailscale tcp|Erreur|point.3.connected.trianglepath.dotted|purple|error|tailnet|Tunnel Tailscale tcp vers le port 8080 de web, Erreur, réservé à votre tailnet|3|-
+node|tun:t3|tunnel|Tailscale tcp|Arrêté|point.3.connected.trianglepath.dotted|purple|off|tailnet|Tunnel Tailscale tcp vers le port 8080 de db, Arrêté, réservé à votre tailnet|3|-
+node|tun:t4|tunnel|Cloudflare rapide|Démarrage…|cloud|red|starting|public|Tunnel Cloudflare rapide vers le port 8080 de db, Démarrage…, public sur Internet|3|-
+edge|uplink:en0|if:en0|internet|uplink|gray|false|true|||0|0|Interface Wi-Fi (en0) vers Internet
+edge|uplink:utun6|if:utun6|internet|uplink|gray|false|true|||0|0|Interface Cloudflare WARP (utun6) vers Internet
+edge|uplink:utun4|if:utun4|internet|uplink|gray|false|true|||0|0|Interface Tailscale (utun4) vers Internet
+edge|uplink:proxy:socks5:127.0.0.1:1080|proxy:socks5:127.0.0.1:1080|internet|uplink|purple|false|true|||0|0|Proxy vers Internet
+edge|nat:partage|net:partage|if:en0|nat|blue|false|true|||0|0|Réseau partage, NAT par le Mac vers Internet
+edge|fwd:partage|net:partage|mac|forwards|blue|true|true|||0|0|Réseau partage, 1 redirection vers le Mac
+edge|fwd:lab|net:lab|mac|forwards|teal|true|true|||0|0|Réseau lab, 2 redirections vers le Mac
+edge|host:hote|net:hote|mac|hostlink|brown|true|true|||0|0|Réseau hote, interface hôte seul du Mac
+edge|bridge:pontwifi|net:pontwifi|if:en0|bridge|indigo|true|true|||0|0|Réseau pontwifi, pont sur en0, assistant absent
+edge|bridge:usb|net:usb|if:en9|bridge|indigo|true|true|||0|0|Réseau usb, pont sur en9, assistant absent
+edge|bridge:usb2|net:usb2|if:en7|bridge|indigo|true|true|||0|0|Réseau usb2, pont sur en7, assistant absent
+edge|nat:Été|net:Été|if:en0|nat|blue|false|true|||0|0|Réseau Été, NAT par le Mac vers Internet
+edge|egress:partage→if:utun4|net:partage|if:utun4|egress|purple|true|true|sortie imposée · db||0|0|Sortie imposée du réseau partage pour db
+edge|egress:partage→proxy:socks5:127.0.0.1:1080|net:partage|proxy:socks5:127.0.0.1:1080|egress|purple|true|true|sortie imposée · web||0|0|Sortie imposée du réseau partage pour web
+edge|egress:Été→if:utun6|net:Été|if:utun6|egress|purple|true|true|sortie imposée · arret||0|0|Sortie imposée du réseau Été pour arret
+edge|nic:web#0|vm:web|net:partage|nic:web#0|blue|false|true|10.0.2.101|egress/lock.shield/Sortie : SOCKS5 127.0.0.1:1080/purple|900|0|Carte 1 de web sur le réseau partage, câble branché, sortie : SOCKS5 127.0.0.1:1080, adresse 10.0.2.101, débit 900 bit/s
+edge|nic:web#1|vm:web|net:lab|nic:web#1|teal|false|true|120 Mbit/s|firewall/flame/Pare-feu : Personnalisé (2 règles)/orange;shaping/speedometer/Lien : 3G/indigo|120000000|5|Carte 2 de web sur le réseau lab, câble branché, pare-feu : Personnalisé (2 règles), lien : 3G, adresse 10.0.3.5, débit 120 Mbit/s
+edge|nic:db#0|vm:db|net:partage|nic:db#0|blue|true|false|10.0.2.101|cable/cable.connector.slash/Câble débranché/orange;firewall/flame/Pare-feu : Coupé/red;egress/lock.shield/Sortie : Tailscale (utun4)/purple|9000000|0|Carte 1 de db sur le réseau partage, câble débranché, pare-feu : Coupé, sortie : Tailscale (utun4), adresse 10.0.2.101
+edge|nic:db#1|vm:db|net:iso|nic:db#1|orange|false|true|carte 2|firewall/flame/Pare-feu : Réseau local bloqué/orange|0|0|Carte 2 de db sur le réseau iso, câble branché, pare-feu : Réseau local bloqué, débit 0 bit/s
+edge|nic:panne#0|vm:panne|net:usb|nic:panne#0|indigo|false|true||firewall/flame/Pare-feu : Personnalisé (1 règle)/orange|0|0|Carte 1 de panne sur le réseau usb, câble branché, pare-feu : Personnalisé (1 règle)
+edge|nic:arret#0|vm:arret|net:Été|nic:arret#0|blue|false|true|10.0.2.101|egress/lock.shield/Sortie : Cloudflare WARP (utun6)/purple|0|0|Carte 1 de arret sur le réseau Été, câble branché, sortie : Cloudflare WARP (utun6), adresse 10.0.2.101
+edge|nic:demarre#0|vm:demarre|net:hote|nic:demarre#0|brown|false|true|||0|0|Carte 1 de demarre sur le réseau hote, câble branché
+edge|tunnel:t1|tun:t1|vm:web|tunnel:t1|red|false|true|port 8080||0|0|Tunnel vers le port 8080 de web
+edge|tunnel:t2|tun:t2|vm:web|tunnel:t2|purple|true|true|port 8080||0|0|Tunnel vers le port 8080 de web
+edge|tunnel:t3|tun:t3|vm:db|tunnel:t3|purple|true|true|port 8080||0|0|Tunnel vers le port 8080 de db
+edge|tunnel:t4|tun:t4|vm:db|tunnel:t4|red|true|true|port 8080||0|0|Tunnel vers le port 8080 de db
+anim|true
+pos|if:bridge0|158.0|542.0
+pos|if:en0|158.0|182.0
+pos|if:en5|158.0|362.0
+pos|if:en7|158.0|632.0
+pos|if:en9|158.0|722.0
+pos|if:utun4|158.0|452.0
+pos|if:utun6|158.0|272.0
+pos|internet|158.0|92.0
+pos|mac|158.0|902.0
+pos|net:hote|484.0|902.0
+pos|net:iso|484.0|1082.0
+pos|net:lab|484.0|992.0
+pos|net:partage|484.0|587.0
+pos|net:pontwifi|484.0|182.0
+pos|net:usb|484.0|767.0
+pos|net:usb2|484.0|677.0
+pos|net:Été|484.0|272.0
+pos|proxy:socks5:127.0.0.1:1080|158.0|812.0
+pos|tun:t1|1136.0|857.0
+pos|tun:t2|1136.0|947.0
+pos|tun:t3|1136.0|1127.0
+pos|tun:t4|1136.0|1037.0
+pos|vm:arret|810.0|272.0
+pos|vm:db|810.0|947.0
+pos|vm:demarre|810.0|1037.0
+pos|vm:panne|810.0|767.0
+pos|vm:vieux|810.0|1127.0
+pos|vm:web|810.0|857.0
+canvas|1294.0|1219.0
+slot|uplink:en0|0/4|0/4
+slot|uplink:utun6|0/2|1/4
+slot|uplink:utun4|0/2|2/4
+slot|uplink:proxy:socks5:127.0.0.1:1080|0/2|3/4
+slot|nat:partage|0/4|1/4
+slot|fwd:partage|1/4|0/3
+slot|fwd:lab|0/1|1/3
+slot|host:hote|0/1|2/3
+slot|bridge:pontwifi|0/1|2/4
+slot|bridge:usb|0/1|0/1
+slot|bridge:usb2|0/1|0/1
+slot|nat:Été|0/2|3/4
+slot|egress:partage→if:utun4|2/4|1/2
+slot|egress:partage→proxy:socks5:127.0.0.1:1080|3/4|1/2
+slot|egress:Été→if:utun6|1/2|1/2
+slot|nic:web#0|0/2|0/2
+slot|nic:web#1|1/2|0/1
+slot|nic:db#0|0/2|1/2
+slot|nic:db#1|1/2|0/1
+slot|nic:panne#0|0/1|0/1
+slot|nic:arret#0|0/1|0/1
+slot|nic:demarre#0|0/1|0/1
+slot|tunnel:t1|0/1|0/2
+slot|tunnel:t2|0/1|1/2
+slot|tunnel:t3|0/1|0/2
+slot|tunnel:t4|0/1|1/2

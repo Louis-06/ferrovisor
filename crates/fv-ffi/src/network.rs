@@ -376,20 +376,18 @@ pub struct EgressInfo {
 
 impl EgressInfo {
     fn of(c: &EgressConfig, has_password: bool) -> Self {
-        let (mode, host, port, dns) = match c {
-            EgressConfig::Default => ("default", String::new(), 0, None),
-            EgressConfig::Interface { name, dns } => ("interface", name.clone(), 0, *dns),
-            EgressConfig::Socks5 {
-                host, port, dns, ..
-            } => ("socks5", host.clone(), *port, *dns),
-            EgressConfig::Http {
-                host, port, dns, ..
-            } => ("http", host.clone(), *port, *dns),
+        // Mode, hôte et port : la même règle que la topologie (`fv-core`).
+        let e = fv_core::logic::topology::Egress::from_config(c);
+        let dns = match c {
+            EgressConfig::Default => None,
+            EgressConfig::Interface { dns, .. }
+            | EgressConfig::Socks5 { dns, .. }
+            | EgressConfig::Http { dns, .. } => *dns,
         };
         Self {
-            mode: mode.into(),
-            host,
-            port,
+            mode: e.mode,
+            host: e.host,
+            port: e.port,
             user: c.user().map(String::from),
             dns: dns.map(|d| d.to_string()),
             label: c.label(),

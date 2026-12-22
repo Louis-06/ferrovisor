@@ -11,7 +11,7 @@ enum SheetOrigin { case standard, topology }
 /// calculé, les positions, la sélection et les gestes en cours.
 @MainActor @Observable
 final class TopologyUI {
-    var graph = TopologyGraph(nodes: [], edges: [])
+    var graph = TopologyGraph(nodes: [], edges: [], needsAnimation: false)
     /// Positions finales (automatiques, superposées aux positions déplacées).
     var positions: [String: TopoPoint] = [:]
     var store = TopologyStore()
@@ -54,7 +54,7 @@ final class TopologyUI {
         var from: TopoPoint
         var to: TopoPoint
         var targetID: String?
-        var verdict: TopologyActions.Verdict?
+        var verdict: TopoVerdict?
     }
 
     func say(_ text: String, error: Bool = false) { notice = Notice(text: text, isError: error) }
@@ -64,8 +64,9 @@ extension AppModel {
     func topologyInput() -> TopologyInput {
         let ui = networkUI
         return TopologyInput(
-            networks: ui.networks, vms: vms.map { TopoVM(name: $0.name, state: $0.state) }, nics: ui.nics,
-            stats: ui.stats, interfaces: ui.interfaces, tunnels: tunnelUI.tunnels, forwards: ui.forwards,
+            networks: ui.networks, vms: vms.map { TopoVm(name: $0.name, state: $0.state) }, nics: ui.nics,
+            stats: ui.stats.mapValues { $0.map { TopoStat(nic: $0.nic, outBps: $0.outBps, inBps: $0.inBps) } },
+            interfaces: ui.interfaces, tunnels: tunnelUI.tunnels, forwards: ui.forwards,
             helperReady: ui.helper?.ready == true)
     }
 
@@ -79,14 +80,14 @@ extension AppModel {
             t.autoFit = !FileManager.default.fileExists(
                 atPath: t.storeDir.appendingPathComponent(TopologyStore.fileName).path)
         }
-        let g = TopologyLogic.build(topologyInput())
+        let g = topologyBuild(input: topologyInput())
         if g != t.graph { t.graph = g }
         let ids = Set(g.nodes.map(\.id))
-        let auto = TopologyLayout.automatic(g)
+        let auto = topologyAutomatic(graph: g)
         var moved = t.store.moved
         // Pendant un déplacement, la position vivante l'emporte.
         if let id = t.movingNode, let p = t.positions[id] { moved[id] = p }
-        let merged = TopologyLayout.merged(auto: auto, moved: moved)
+        let merged = topologyMerged(automatic: auto, moved: moved)
         if merged != t.positions { t.positions = merged }
         if t.autoFit, t.movingNode == nil, t.viewport.width > 200, t.viewport.height > 200, !t.positions.isEmpty {
             let z = fittedTopologyZoom()
@@ -122,9 +123,9 @@ extension AppModel {
     /// Zoom qui fait tenir tout le graphe dans la partie visible (jamais au-delà de 100 %).
     func fittedTopologyZoom() -> Double {
         let t = topology
-        return TopologyLayout.fitZoom(
-            canvas: TopologyLayout.canvasSize(t.positions),
-            viewport: (width: Double(t.viewport.width), height: Double(t.viewport.height)))
+        return topologyFitZoom(
+            canvas: topologyCanvasSize(positions: t.positions),
+            viewport: TopoSize(width: Double(t.viewport.width), height: Double(t.viewport.height)))
     }
 
     func topologyViewportChanged(_ size: CGSize) {
@@ -140,7 +141,7 @@ extension AppModel {
 
     func setTopologyZoom(_ z: Double) {
         topology.autoFit = false
-        topology.zoom = TopologyLayout.clampZoom(z)
+        topology.zoom = topologyClampZoom(zoom: z)
         saveTopologyStore()
     }
 
@@ -157,7 +158,7 @@ extension AppModel {
     func topologyMoveNode(_ id: String, to p: TopoPoint) {
         let t = topology
         t.movingNode = id
-        t.positions[id] = TopoPoint(x: max(p.x, TopologyLayout.nodeWidth / 2), y: max(p.y, TopologyLayout.nodeHeight / 2))
+        t.positions[id] = topologyClampNodeCenter(p: p)
     }
 
     func topologyEndMoveNode(_ id: String) {
@@ -169,16 +170,16 @@ extension AppModel {
 
     // MARK: Lien tiré depuis une VM
 
-    private func topoVM(_ name: String) -> TopoVM? {
-        vms.first { $0.name == name }.map { TopoVM(name: $0.name, state: $0.state) }
+    private func topoVM(_ name: String) -> TopoVm? {
+        vms.first { $0.name == name }.map { TopoVm(name: $0.name, state: $0.state) }
     }
 
     func topologyDragChanged(vm: String, existing: UInt32?, from: TopoPoint, to: TopoPoint) {
         let t = topology
-        let node = TopologyLayout.node(at: to, in: t.graph, positions: t.positions, excluding: TopologyLogic.vmID(vm))
-        var verdict: TopologyActions.Verdict?
+        let node = topologyNodeAt(point: to, graph: t.graph, positions: t.positions, excluding: topologyVmId(name: vm))
+        var verdict: TopoVerdict?
         if let node, let v = topoVM(vm) {
-            let r = TopologyActions.dropAction(
+            let r = topologyDropAction(
                 vm: v, nics: networkUI.nics[vm] ?? [], existing: existing, dropNode: node, networks: networkUI.networks,
                 tunnels: tunnelUI.tunnels[vm] ?? [], helperReady: networkUI.helper?.ready == true)
             verdict = r.verdict
@@ -190,9 +191,9 @@ extension AppModel {
         let t = topology
         defer { t.drag = nil }
         guard let v = topoVM(vm) else { return }
-        let node = TopologyLayout.node(at: p, in: t.graph, positions: t.positions, excluding: TopologyLogic.vmID(vm))
+        let node = topologyNodeAt(point: p, graph: t.graph, positions: t.positions, excluding: topologyVmId(name: vm))
         let nics = networkUI.nics[vm] ?? []
-        let r = TopologyActions.dropAction(
+        let r = topologyDropAction(
             vm: v, nics: nics, existing: existing, dropNode: node, networks: networkUI.networks,
             tunnels: tunnelUI.tunnels[vm] ?? [], helperReady: networkUI.helper?.ready == true)
         switch r.drop {
@@ -208,7 +209,7 @@ extension AppModel {
     func topologyMove(vm: String, index: UInt32, to target: String, notes: [String]? = nil) async {
         let t = topology
         guard let v = topoVM(vm), let nic = networkUI.nics[vm]?.first(where: { $0.index == index }) else { return }
-        let verdict = TopologyActions.moveNic(
+        let verdict = topologyMoveNic(
             vm: v, nic: nic, to: target, networks: networkUI.networks, tunnels: tunnelUI.tunnels[vm] ?? [],
             helperReady: networkUI.helper?.ready == true)
         if let r = verdict.refusal {
@@ -218,7 +219,7 @@ extension AppModel {
         do {
             try await service.setNicNetwork(vm, index: index, network: target)
             await loadNics(vm)
-            t.say(([TopologyActions.moveDone(vm: vm, nic: nic, to: target)] + (notes ?? verdict.notes)).joined(separator: " "))
+            t.say(([topologyMoveDone(vm: vm, nic: nic, to: target)] + (notes ?? verdict.notes)).joined(separator: " "))
             rebuildTopology()
         } catch { t.say(message(for: error), error: true) }
     }
@@ -226,7 +227,7 @@ extension AppModel {
     func topologyAdd(vm: String, to target: String, notes: [String]? = nil) async {
         let t = topology
         guard let v = topoVM(vm) else { return }
-        let verdict = TopologyActions.addNic(
+        let verdict = topologyAddNic(
             vm: v, nics: networkUI.nics[vm] ?? [], to: target, networks: networkUI.networks,
             helperReady: networkUI.helper?.ready == true)
         if let r = verdict.refusal {
@@ -236,7 +237,7 @@ extension AppModel {
         do {
             _ = try await service.addNic(vm, network: target)
             await loadNics(vm)
-            t.say(([TopologyActions.addDone(vm: vm, to: target)] + (notes ?? verdict.notes)).joined(separator: " "))
+            t.say(([topologyAddDone(vm: vm, to: target)] + (notes ?? verdict.notes)).joined(separator: " "))
             rebuildTopology()
         } catch { t.say(message(for: error), error: true) }
     }
@@ -245,7 +246,7 @@ extension AppModel {
         let t = topology
         guard let v = topoVM(vm) else { return }
         let nic = networkUI.nics[vm]?.first { $0.index == index }
-        if let r = TopologyActions.toggleCable(vm: v, nic: nic).refusal {
+        if let r = topologyCableVerdict(vm: v, nic: nic).refusal {
             t.say(r, error: true)
             return
         }
@@ -262,15 +263,15 @@ extension AppModel {
     func topologyAskRemoveNic(vm: String, index: UInt32) {
         let t = topology
         guard let v = topoVM(vm), let nic = networkUI.nics[vm]?.first(where: { $0.index == index }) else { return }
-        let verdict = TopologyActions.removeNic(
+        let verdict = topologyRemoveNic(
             vm: v, nics: networkUI.nics[vm] ?? [], nic: nic, tunnels: tunnelUI.tunnels[vm] ?? [])
         if let r = verdict.refusal { t.say(r, error: true) } else { t.confirm = .removeNic(vm: vm, index: index) }
     }
 
     func topologyAskDeleteNetwork(_ name: String) {
         let t = topology
-        guard let n = networkUI.networks.first(where: { $0.name == name }) else { return }
-        let verdict = TopologyActions.deleteNetwork(n, usedBy: vmsUsing(network: name))
+        guard networkUI.networks.contains(where: { $0.name == name }) else { return }
+        let verdict = topologyDeleteNetwork(name: name, usedBy: vmsUsing(network: name))
         if let r = verdict.refusal { t.say(r, error: true) } else { t.confirm = .deleteNetwork(name) }
     }
 

@@ -539,6 +539,9 @@ enum NetworkCommand {
     Delete { name: String },
     /// Détail d'un réseau : adressage, réservations, baux, cartes connectées
     Show { network: String },
+    /// Décrit la topologie : Internet, interfaces du Mac, réseaux, VM, tunnels et leurs liens
+    /// (le même calcul que la fenêtre « Topologie du réseau » de l'app ; sans débit en direct)
+    Topology,
     /// Baux DHCP d'un réseau (ceux des cartes qui existent ; voir --all)
     Leases {
         network: String,
@@ -3244,6 +3247,117 @@ fn run_net_helper(command: NetHelperCommand, json_out: bool) -> Result<ExitCode,
     Ok(ExitCode::SUCCESS)
 }
 
+/// `fvctl network topology` : le graphe de l'éditeur de topologie (`fv_core::logic::topology`),
+/// décrit en texte ou en JSON. Les débits en direct ne sont pas lus (aucune VM n'est contactée).
+fn run_network_topology(manager: &Manager, json_out: bool) -> Result<(), CoreError> {
+    use fv_core::logic::topology as topo;
+    let nets = manager.network_list()?;
+    let mut input = topo::Input {
+        networks: nets.iter().map(topo::Net::from_info).collect(),
+        interfaces: manager
+            .network_interfaces()
+            .iter()
+            .map(topo::Iface::from_info)
+            .collect(),
+        helper_ready: fv_core::network::helper_state().is_ready(),
+        ..topo::Input::default()
+    };
+    for n in &nets {
+        input
+            .forwards
+            .extend(n.def.forwards.iter().map(|_| n.def.name.clone()));
+    }
+    for vm in manager.list()? {
+        let name = vm.config.name.clone();
+        let nics = manager.vm_nics(&name).unwrap_or_default();
+        input.nics.insert(
+            name.clone(),
+            nics.iter().map(topo::Nic::from_info).collect(),
+        );
+        input.vms.push(topo::Vm {
+            name,
+            state: vm.state.clone(),
+        });
+    }
+    for t in manager.tunnel_list(None).unwrap_or_default() {
+        input
+            .tunnels
+            .entry(t.def.vm.clone())
+            .or_default()
+            .push(topo::Tunnel::from_info(&t));
+    }
+    let g = topo::build(&input);
+    let low = |x: &dyn std::fmt::Debug| format!("{x:?}").to_lowercase();
+    if json_out {
+        let nodes: Vec<_> = g
+            .nodes
+            .iter()
+            .map(|n| {
+                serde_json::json!({
+                    "id": n.id, "kind": low(&n.kind), "title": n.title, "subtitle": n.subtitle,
+                    "state": low(&n.state), "badges": n.badges, "column": n.column,
+                })
+            })
+            .collect();
+        let edges: Vec<_> = g
+            .edges
+            .iter()
+            .map(|e| {
+                serde_json::json!({
+                    "id": e.id, "from": e.from, "to": e.to, "label": e.label, "dashed": e.dashed,
+                    "cable_up": e.cable_up, "description": e.accessibility,
+                })
+            })
+            .collect();
+        print_json(&serde_json::json!({ "nodes": nodes, "edges": edges }));
+        return Ok(());
+    }
+    let columns = [
+        "Internet, interfaces du Mac et sorties imposées",
+        "Réseaux",
+        "Machines virtuelles",
+        "Tunnels",
+    ];
+    for (col, title) in columns.iter().enumerate() {
+        let list: Vec<_> = g
+            .nodes
+            .iter()
+            .filter(|n| n.column as usize == col)
+            .collect();
+        if list.is_empty() {
+            continue;
+        }
+        println!("{title}");
+        for n in list {
+            let mark = match n.state {
+                topo::State::On => "●",
+                topo::State::Off => "○",
+                topo::State::Starting => "◐",
+                topo::State::Warning => "▲",
+                topo::State::Error => "✖",
+            };
+            let sub = if n.subtitle.is_empty() {
+                String::new()
+            } else {
+                format!(" — {}", n.subtitle)
+            };
+            let badges = if n.badges.is_empty() {
+                String::new()
+            } else {
+                format!("  [{}]", n.badges.join(", "))
+            };
+            println!("  {mark} {}{sub}{badges}", n.title);
+        }
+    }
+    if !g.edges.is_empty() {
+        println!("Liens");
+        for e in &g.edges {
+            println!("  {}", e.accessibility);
+        }
+    }
+    Ok(())
+}
+
 fn run_network(
     manager: &Manager,
     command: NetworkCommand,
@@ -3346,6 +3460,7 @@ fn run_network(
                 println!("Réseau « {name} » supprimé.");
             }
         }
+        NetworkCommand::Topology => run_network_topology(manager, json_out)?,
         NetworkCommand::Show { network } => {
             let s = manager.network_show(&network)?;
             if json_out {
@@ -7340,6 +7455,7 @@ mod aide_tests {
             "stats",
             "cut",
             "interfaces",
+            "topology",
             "Commandes",
         ] {
             assert!(

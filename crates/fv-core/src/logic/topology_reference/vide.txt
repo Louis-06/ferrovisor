@@ -1,0 +1,6 @@
+node|internet|internet|Internet||globe|neutral|on||Internet|0|-
+node|mac|mac|Ce Mac|hôte des machines virtuelles|desktopcomputer|neutral|on||Ce Mac, hôte des machines virtuelles|0|-
+anim|false
+pos|internet|158.0|92.0
+pos|mac|158.0|182.0
+canvas|480.0|320.0

@@ -1,0 +1,812 @@
+node|internet|internet|Internet||globe|neutral|on||Internet|0|-
+node|mac|mac|Ce Mac|hôte des machines virtuelles|desktopcomputer|neutral|on||Ce Mac, hôte des machines virtuelles|0|-
+node|if:en0|iface|Wi-Fi (en0)|192.168.1.10|wifi|blue|on|route par défaut|Interface du Mac : Wi-Fi (en0), route par défaut|0|-
+node|if:utun4|iface|Tailscale (utun4)|192.168.1.10|network.badge.shield.half.filled|purple|on||Interface du Mac : Tailscale (utun4)|0|-
+node|if:utun6|iface|Cloudflare WARP (utun6)|192.168.1.10|cloud|orange|on||Interface du Mac : Cloudflare WARP (utun6)|0|-
+node|net:partage|network|partage|Partagé (NAT) · 10.0.2.0/24|arrow.triangle.2.circlepath|blue|on|5 VM;1 redirection|Réseau partage, Partagé (NAT), 10.0.2.0/24, 5 machines|1|shared
+node|net:res1|network|res1|Interne · 10.0.2.0/24|rectangle.connected.to.line.below|teal|on|6 VM|Réseau res1, Interne, 10.0.2.0/24, 6 machines|1|internal
+node|net:res2|network|res2|Isolé · 10.0.2.0/24|lock.shield|orange|on|6 VM;1 redirection|Réseau res2, Isolé, 10.0.2.0/24, 6 machines|1|isolated
+node|net:res3|network|res3|Hôte seul · 10.0.2.0/24|desktopcomputer.and.arrow.down|brown|on|6 VM|Réseau res3, Hôte seul, 10.0.2.0/24, 6 machines|1|hostonly
+node|net:res4|network|res4|Pont|cable.connector.horizontal|indigo|on|6 VM;1 redirection|Réseau res4, Pont, 6 machines|1|bridge
+node|net:res5|network|res5|Partagé (NAT) · 10.0.2.0/24|arrow.triangle.2.circlepath|blue|on|6 VM|Réseau res5, Partagé (NAT), 10.0.2.0/24, 6 machines|1|shared
+node|net:res6|network|res6|Interne · 10.0.2.0/24|rectangle.connected.to.line.below|teal|on|6 VM;1 redirection|Réseau res6, Interne, 10.0.2.0/24, 6 machines|1|internal
+node|net:res7|network|res7|Isolé · 10.0.2.0/24|lock.shield|orange|on|6 VM|Réseau res7, Isolé, 10.0.2.0/24, 6 machines|1|isolated
+node|net:res8|network|res8|Hôte seul · 10.0.2.0/24|desktopcomputer.and.arrow.down|brown|on|6 VM;1 redirection|Réseau res8, Hôte seul, 10.0.2.0/24, 6 machines|1|hostonly
+node|net:res9|network|res9|Pont|cable.connector.horizontal|indigo|on|6 VM|Réseau res9, Pont, 6 machines|1|bridge
+node|net:res10|network|res10|Partagé (NAT) · 10.0.2.0/24|arrow.triangle.2.circlepath|blue|on|6 VM;1 redirection|Réseau res10, Partagé (NAT), 10.0.2.0/24, 6 machines|1|shared
+node|net:res11|network|res11|Interne · 10.0.2.0/24|rectangle.connected.to.line.below|teal|on|5 VM|Réseau res11, Interne, 10.0.2.0/24, 5 machines|1|internal
+node|net:res12|network|res12|Isolé · 10.0.2.0/24|lock.shield|orange|on|5 VM;1 redirection|Réseau res12, Isolé, 10.0.2.0/24, 5 machines|1|isolated
+node|net:res13|network|res13|Hôte seul · 10.0.2.0/24|desktopcomputer.and.arrow.down|brown|on|5 VM|Réseau res13, Hôte seul, 10.0.2.0/24, 5 machines|1|hostonly
+node|net:res14|network|res14|Pont|cable.connector.horizontal|indigo|on|5 VM;1 redirection|Réseau res14, Pont, 5 machines|1|bridge
+node|net:res15|network|res15|Partagé (NAT) · 10.0.2.0/24|arrow.triangle.2.circlepath|blue|on|5 VM|Réseau res15, Partagé (NAT), 10.0.2.0/24, 5 machines|1|shared
+node|net:res16|network|res16|Interne · 10.0.2.0/24|rectangle.connected.to.line.below|teal|on|5 VM;1 redirection|Réseau res16, Interne, 10.0.2.0/24, 5 machines|1|internal
+node|net:res17|network|res17|Isolé · 10.0.2.0/24|lock.shield|orange|on|5 VM|Réseau res17, Isolé, 10.0.2.0/24, 5 machines|1|isolated
+node|net:res18|network|res18|Hôte seul · 10.0.2.0/24|desktopcomputer.and.arrow.down|brown|on|5 VM;1 redirection|Réseau res18, Hôte seul, 10.0.2.0/24, 5 machines|1|hostonly
+node|net:res19|network|res19|Pont|cable.connector.horizontal|indigo|on|5 VM|Réseau res19, Pont, 5 machines|1|bridge
+node|net:res20|network|res20|Partagé (NAT) · 10.0.2.0/24|arrow.triangle.2.circlepath|blue|on|5 VM|Réseau res20, Partagé (NAT), 10.0.2.0/24, 5 machines|1|shared
+node|net:res21|network|res21|Interne · 10.0.2.0/24|rectangle.connected.to.line.below|teal|on|5 VM|Réseau res21, Interne, 10.0.2.0/24, 5 machines|1|internal
+node|net:res22|network|res22|Isolé · 10.0.2.0/24|lock.shield|orange|on|5 VM|Réseau res22, Isolé, 10.0.2.0/24, 5 machines|1|isolated
+node|net:res23|network|res23|Hôte seul · 10.0.2.0/24|desktopcomputer.and.arrow.down|brown|on|5 VM|Réseau res23, Hôte seul, 10.0.2.0/24, 5 machines|1|hostonly
+node|net:res24|network|res24|Pont|cable.connector.horizontal|indigo|on|5 VM|Réseau res24, Pont, 5 machines|1|bridge
+node|net:res25|network|res25|Partagé (NAT) · 10.0.2.0/24|arrow.triangle.2.circlepath|blue|on|5 VM|Réseau res25, Partagé (NAT), 10.0.2.0/24, 5 machines|1|shared
+node|net:res26|network|res26|Interne · 10.0.2.0/24|rectangle.connected.to.line.below|teal|on|5 VM|Réseau res26, Interne, 10.0.2.0/24, 5 machines|1|internal
+node|net:res27|network|res27|Isolé · 10.0.2.0/24|lock.shield|orange|on|5 VM|Réseau res27, Isolé, 10.0.2.0/24, 5 machines|1|isolated
+node|net:res28|network|res28|Hôte seul · 10.0.2.0/24|desktopcomputer.and.arrow.down|brown|on|5 VM|Réseau res28, Hôte seul, 10.0.2.0/24, 5 machines|1|hostonly
+node|net:res29|network|res29|Pont|cable.connector.horizontal|indigo|on|4 VM|Réseau res29, Pont, 4 machines|1|bridge
+node|net:res30|network|res30|Partagé (NAT) · 10.0.2.0/24|arrow.triangle.2.circlepath|blue|on|4 VM|Réseau res30, Partagé (NAT), 10.0.2.0/24, 4 machines|1|shared
+node|net:res31|network|res31|Interne · 10.0.2.0/24|rectangle.connected.to.line.below|teal|on|4 VM|Réseau res31, Interne, 10.0.2.0/24, 4 machines|1|internal
+node|vm:vm0|vm|vm0|En marche · 10.0.2.100|display|green|on||Machine virtuelle vm0, En marche, 2 cartes|2|-
+node|vm:vm1|vm|vm1|En marche · 10.0.2.101|display|green|on||Machine virtuelle vm1, En marche, 1 carte|2|-
+node|vm:vm2|vm|vm2|Arrêtée|display|gray|off||Machine virtuelle vm2, Arrêtée, 1 carte|2|-
+node|vm:vm3|vm|vm3|En marche · 10.0.2.103|display|green|on||Machine virtuelle vm3, En marche, 2 cartes|2|-
+node|vm:vm4|vm|vm4|En marche · 10.0.2.104|display|green|on||Machine virtuelle vm4, En marche, 1 carte|2|-
+node|vm:vm5|vm|vm5|Arrêtée|display|gray|off||Machine virtuelle vm5, Arrêtée, 1 carte|2|-
+node|vm:vm6|vm|vm6|En marche · 10.0.2.106|display|green|on||Machine virtuelle vm6, En marche, 2 cartes|2|-
+node|vm:vm7|vm|vm7|En marche · 10.0.2.107|display|green|on||Machine virtuelle vm7, En marche, 1 carte|2|-
+node|vm:vm8|vm|vm8|Arrêtée|display|gray|off||Machine virtuelle vm8, Arrêtée, 1 carte|2|-
+node|vm:vm9|vm|vm9|En marche · 10.0.2.109|display|green|on||Machine virtuelle vm9, En marche, 2 cartes|2|-
+node|vm:vm10|vm|vm10|En marche · 10.0.2.110|display|green|on||Machine virtuelle vm10, En marche, 1 carte|2|-
+node|vm:vm11|vm|vm11|Arrêtée|display|gray|off||Machine virtuelle vm11, Arrêtée, 1 carte|2|-
+node|vm:vm12|vm|vm12|En marche · 10.0.2.112|display|green|on||Machine virtuelle vm12, En marche, 2 cartes|2|-
+node|vm:vm13|vm|vm13|En marche · 10.0.2.113|display|green|on||Machine virtuelle vm13, En marche, 1 carte|2|-
+node|vm:vm14|vm|vm14|Arrêtée|display|gray|off||Machine virtuelle vm14, Arrêtée, 1 carte|2|-
+node|vm:vm15|vm|vm15|En marche · 10.0.2.115|display|green|on||Machine virtuelle vm15, En marche, 2 cartes|2|-
+node|vm:vm16|vm|vm16|En marche · 10.0.2.116|display|green|on||Machine virtuelle vm16, En marche, 1 carte|2|-
+node|vm:vm17|vm|vm17|Arrêtée|display|gray|off||Machine virtuelle vm17, Arrêtée, 1 carte|2|-
+node|vm:vm18|vm|vm18|En marche · 10.0.2.118|display|green|on||Machine virtuelle vm18, En marche, 2 cartes|2|-
+node|vm:vm19|vm|vm19|En marche · 10.0.2.119|display|green|on||Machine virtuelle vm19, En marche, 1 carte|2|-
+node|vm:vm20|vm|vm20|Arrêtée|display|gray|off||Machine virtuelle vm20, Arrêtée, 1 carte|2|-
+node|vm:vm21|vm|vm21|En marche · 10.0.2.121|display|green|on||Machine virtuelle vm21, En marche, 2 cartes|2|-
+node|vm:vm22|vm|vm22|En marche · 10.0.2.122|display|green|on||Machine virtuelle vm22, En marche, 1 carte|2|-
+node|vm:vm23|vm|vm23|Arrêtée|display|gray|off||Machine virtuelle vm23, Arrêtée, 1 carte|2|-
+node|vm:vm24|vm|vm24|En marche · 10.0.2.124|display|green|on||Machine virtuelle vm24, En marche, 2 cartes|2|-
+node|vm:vm25|vm|vm25|En marche · 10.0.2.125|display|green|on||Machine virtuelle vm25, En marche, 1 carte|2|-
+node|vm:vm26|vm|vm26|Arrêtée|display|gray|off||Machine virtuelle vm26, Arrêtée, 1 carte|2|-
+node|vm:vm27|vm|vm27|En marche · 10.0.2.127|display|green|on||Machine virtuelle vm27, En marche, 2 cartes|2|-
+node|vm:vm28|vm|vm28|En marche · 10.0.2.128|display|green|on||Machine virtuelle vm28, En marche, 1 carte|2|-
+node|vm:vm29|vm|vm29|Arrêtée|display|gray|off||Machine virtuelle vm29, Arrêtée, 1 carte|2|-
+node|vm:vm30|vm|vm30|En marche · 10.0.2.130|display|green|on||Machine virtuelle vm30, En marche, 2 cartes|2|-
+node|vm:vm31|vm|vm31|En marche · 10.0.2.131|display|green|on||Machine virtuelle vm31, En marche, 1 carte|2|-
+node|vm:vm32|vm|vm32|Arrêtée|display|gray|off||Machine virtuelle vm32, Arrêtée, 1 carte|2|-
+node|vm:vm33|vm|vm33|En marche · 10.0.2.133|display|green|on||Machine virtuelle vm33, En marche, 2 cartes|2|-
+node|vm:vm34|vm|vm34|En marche · 10.0.2.134|display|green|on||Machine virtuelle vm34, En marche, 1 carte|2|-
+node|vm:vm35|vm|vm35|Arrêtée|display|gray|off||Machine virtuelle vm35, Arrêtée, 1 carte|2|-
+node|vm:vm36|vm|vm36|En marche · 10.0.2.136|display|green|on||Machine virtuelle vm36, En marche, 2 cartes|2|-
+node|vm:vm37|vm|vm37|En marche · 10.0.2.137|display|green|on||Machine virtuelle vm37, En marche, 1 carte|2|-
+node|vm:vm38|vm|vm38|Arrêtée|display|gray|off||Machine virtuelle vm38, Arrêtée, 1 carte|2|-
+node|vm:vm39|vm|vm39|En marche · 10.0.2.139|display|green|on||Machine virtuelle vm39, En marche, 2 cartes|2|-
+node|vm:vm40|vm|vm40|En marche · 10.0.2.140|display|green|on||Machine virtuelle vm40, En marche, 1 carte|2|-
+node|vm:vm41|vm|vm41|Arrêtée|display|gray|off||Machine virtuelle vm41, Arrêtée, 1 carte|2|-
+node|vm:vm42|vm|vm42|En marche · 10.0.2.142|display|green|on||Machine virtuelle vm42, En marche, 2 cartes|2|-
+node|vm:vm43|vm|vm43|En marche · 10.0.2.143|display|green|on||Machine virtuelle vm43, En marche, 1 carte|2|-
+node|vm:vm44|vm|vm44|Arrêtée|display|gray|off||Machine virtuelle vm44, Arrêtée, 1 carte|2|-
+node|vm:vm45|vm|vm45|En marche · 10.0.2.145|display|green|on||Machine virtuelle vm45, En marche, 2 cartes|2|-
+node|vm:vm46|vm|vm46|En marche · 10.0.2.146|display|green|on||Machine virtuelle vm46, En marche, 1 carte|2|-
+node|vm:vm47|vm|vm47|Arrêtée|display|gray|off||Machine virtuelle vm47, Arrêtée, 1 carte|2|-
+node|vm:vm48|vm|vm48|En marche · 10.0.2.148|display|green|on||Machine virtuelle vm48, En marche, 2 cartes|2|-
+node|vm:vm49|vm|vm49|En marche · 10.0.2.149|display|green|on||Machine virtuelle vm49, En marche, 1 carte|2|-
+node|vm:vm50|vm|vm50|Arrêtée|display|gray|off||Machine virtuelle vm50, Arrêtée, 1 carte|2|-
+node|vm:vm51|vm|vm51|En marche · 10.0.2.151|display|green|on||Machine virtuelle vm51, En marche, 2 cartes|2|-
+node|vm:vm52|vm|vm52|En marche · 10.0.2.152|display|green|on||Machine virtuelle vm52, En marche, 1 carte|2|-
+node|vm:vm53|vm|vm53|Arrêtée|display|gray|off||Machine virtuelle vm53, Arrêtée, 1 carte|2|-
+node|vm:vm54|vm|vm54|En marche · 10.0.2.154|display|green|on||Machine virtuelle vm54, En marche, 2 cartes|2|-
+node|vm:vm55|vm|vm55|En marche · 10.0.2.155|display|green|on||Machine virtuelle vm55, En marche, 1 carte|2|-
+node|vm:vm56|vm|vm56|Arrêtée|display|gray|off||Machine virtuelle vm56, Arrêtée, 1 carte|2|-
+node|vm:vm57|vm|vm57|En marche · 10.0.2.157|display|green|on||Machine virtuelle vm57, En marche, 2 cartes|2|-
+node|vm:vm58|vm|vm58|En marche · 10.0.2.158|display|green|on||Machine virtuelle vm58, En marche, 1 carte|2|-
+node|vm:vm59|vm|vm59|Arrêtée|display|gray|off||Machine virtuelle vm59, Arrêtée, 1 carte|2|-
+node|vm:vm60|vm|vm60|En marche · 10.0.2.160|display|green|on||Machine virtuelle vm60, En marche, 2 cartes|2|-
+node|vm:vm61|vm|vm61|En marche · 10.0.2.161|display|green|on||Machine virtuelle vm61, En marche, 1 carte|2|-
+node|vm:vm62|vm|vm62|Arrêtée|display|gray|off||Machine virtuelle vm62, Arrêtée, 1 carte|2|-
+node|vm:vm63|vm|vm63|En marche · 10.0.2.163|display|green|on||Machine virtuelle vm63, En marche, 2 cartes|2|-
+node|vm:vm64|vm|vm64|En marche · 10.0.2.164|display|green|on||Machine virtuelle vm64, En marche, 1 carte|2|-
+node|vm:vm65|vm|vm65|Arrêtée|display|gray|off||Machine virtuelle vm65, Arrêtée, 1 carte|2|-
+node|vm:vm66|vm|vm66|En marche · 10.0.2.166|display|green|on||Machine virtuelle vm66, En marche, 2 cartes|2|-
+node|vm:vm67|vm|vm67|En marche · 10.0.2.167|display|green|on||Machine virtuelle vm67, En marche, 1 carte|2|-
+node|vm:vm68|vm|vm68|Arrêtée|display|gray|off||Machine virtuelle vm68, Arrêtée, 1 carte|2|-
+node|vm:vm69|vm|vm69|En marche · 10.0.2.169|display|green|on||Machine virtuelle vm69, En marche, 2 cartes|2|-
+node|vm:vm70|vm|vm70|En marche · 10.0.2.170|display|green|on||Machine virtuelle vm70, En marche, 1 carte|2|-
+node|vm:vm71|vm|vm71|Arrêtée|display|gray|off||Machine virtuelle vm71, Arrêtée, 1 carte|2|-
+node|vm:vm72|vm|vm72|En marche · 10.0.2.172|display|green|on||Machine virtuelle vm72, En marche, 2 cartes|2|-
+node|vm:vm73|vm|vm73|En marche · 10.0.2.173|display|green|on||Machine virtuelle vm73, En marche, 1 carte|2|-
+node|vm:vm74|vm|vm74|Arrêtée|display|gray|off||Machine virtuelle vm74, Arrêtée, 1 carte|2|-
+node|vm:vm75|vm|vm75|En marche · 10.0.2.175|display|green|on||Machine virtuelle vm75, En marche, 2 cartes|2|-
+node|vm:vm76|vm|vm76|En marche · 10.0.2.176|display|green|on||Machine virtuelle vm76, En marche, 1 carte|2|-
+node|vm:vm77|vm|vm77|Arrêtée|display|gray|off||Machine virtuelle vm77, Arrêtée, 1 carte|2|-
+node|vm:vm78|vm|vm78|En marche · 10.0.2.178|display|green|on||Machine virtuelle vm78, En marche, 2 cartes|2|-
+node|vm:vm79|vm|vm79|En marche · 10.0.2.179|display|green|on||Machine virtuelle vm79, En marche, 1 carte|2|-
+node|vm:vm80|vm|vm80|Arrêtée|display|gray|off||Machine virtuelle vm80, Arrêtée, 1 carte|2|-
+node|vm:vm81|vm|vm81|En marche · 10.0.2.181|display|green|on||Machine virtuelle vm81, En marche, 2 cartes|2|-
+node|vm:vm82|vm|vm82|En marche · 10.0.2.182|display|green|on||Machine virtuelle vm82, En marche, 1 carte|2|-
+node|vm:vm83|vm|vm83|Arrêtée|display|gray|off||Machine virtuelle vm83, Arrêtée, 1 carte|2|-
+node|vm:vm84|vm|vm84|En marche · 10.0.2.184|display|green|on||Machine virtuelle vm84, En marche, 2 cartes|2|-
+node|vm:vm85|vm|vm85|En marche · 10.0.2.185|display|green|on||Machine virtuelle vm85, En marche, 1 carte|2|-
+node|vm:vm86|vm|vm86|Arrêtée|display|gray|off||Machine virtuelle vm86, Arrêtée, 1 carte|2|-
+node|vm:vm87|vm|vm87|En marche · 10.0.2.187|display|green|on||Machine virtuelle vm87, En marche, 2 cartes|2|-
+node|vm:vm88|vm|vm88|En marche · 10.0.2.188|display|green|on||Machine virtuelle vm88, En marche, 1 carte|2|-
+node|vm:vm89|vm|vm89|Arrêtée|display|gray|off||Machine virtuelle vm89, Arrêtée, 1 carte|2|-
+node|vm:vm90|vm|vm90|En marche · 10.0.2.190|display|green|on||Machine virtuelle vm90, En marche, 2 cartes|2|-
+node|vm:vm91|vm|vm91|En marche · 10.0.2.191|display|green|on||Machine virtuelle vm91, En marche, 1 carte|2|-
+node|vm:vm92|vm|vm92|Arrêtée|display|gray|off||Machine virtuelle vm92, Arrêtée, 1 carte|2|-
+node|vm:vm93|vm|vm93|En marche · 10.0.2.193|display|green|on||Machine virtuelle vm93, En marche, 2 cartes|2|-
+node|vm:vm94|vm|vm94|En marche · 10.0.2.194|display|green|on||Machine virtuelle vm94, En marche, 1 carte|2|-
+node|vm:vm95|vm|vm95|Arrêtée|display|gray|off||Machine virtuelle vm95, Arrêtée, 1 carte|2|-
+node|vm:vm96|vm|vm96|En marche · 10.0.2.196|display|green|on||Machine virtuelle vm96, En marche, 2 cartes|2|-
+node|vm:vm97|vm|vm97|En marche · 10.0.2.197|display|green|on||Machine virtuelle vm97, En marche, 1 carte|2|-
+node|vm:vm98|vm|vm98|Arrêtée|display|gray|off||Machine virtuelle vm98, Arrêtée, 1 carte|2|-
+node|vm:vm99|vm|vm99|En marche · 10.0.2.199|display|green|on||Machine virtuelle vm99, En marche, 2 cartes|2|-
+node|vm:vm100|vm|vm100|En marche · 10.0.2.100|display|green|on||Machine virtuelle vm100, En marche, 1 carte|2|-
+node|vm:vm101|vm|vm101|Arrêtée|display|gray|off||Machine virtuelle vm101, Arrêtée, 1 carte|2|-
+node|vm:vm102|vm|vm102|En marche · 10.0.2.102|display|green|on||Machine virtuelle vm102, En marche, 2 cartes|2|-
+node|vm:vm103|vm|vm103|En marche · 10.0.2.103|display|green|on||Machine virtuelle vm103, En marche, 1 carte|2|-
+node|vm:vm104|vm|vm104|Arrêtée|display|gray|off||Machine virtuelle vm104, Arrêtée, 1 carte|2|-
+node|vm:vm105|vm|vm105|En marche · 10.0.2.105|display|green|on||Machine virtuelle vm105, En marche, 2 cartes|2|-
+node|vm:vm106|vm|vm106|En marche · 10.0.2.106|display|green|on||Machine virtuelle vm106, En marche, 1 carte|2|-
+node|vm:vm107|vm|vm107|Arrêtée|display|gray|off||Machine virtuelle vm107, Arrêtée, 1 carte|2|-
+node|vm:vm108|vm|vm108|En marche · 10.0.2.108|display|green|on||Machine virtuelle vm108, En marche, 2 cartes|2|-
+node|vm:vm109|vm|vm109|En marche · 10.0.2.109|display|green|on||Machine virtuelle vm109, En marche, 1 carte|2|-
+node|vm:vm110|vm|vm110|Arrêtée|display|gray|off||Machine virtuelle vm110, Arrêtée, 1 carte|2|-
+node|vm:vm111|vm|vm111|En marche · 10.0.2.111|display|green|on||Machine virtuelle vm111, En marche, 2 cartes|2|-
+node|vm:vm112|vm|vm112|En marche · 10.0.2.112|display|green|on||Machine virtuelle vm112, En marche, 1 carte|2|-
+node|vm:vm113|vm|vm113|Arrêtée|display|gray|off||Machine virtuelle vm113, Arrêtée, 1 carte|2|-
+node|vm:vm114|vm|vm114|En marche · 10.0.2.114|display|green|on||Machine virtuelle vm114, En marche, 2 cartes|2|-
+node|vm:vm115|vm|vm115|En marche · 10.0.2.115|display|green|on||Machine virtuelle vm115, En marche, 1 carte|2|-
+node|vm:vm116|vm|vm116|Arrêtée|display|gray|off||Machine virtuelle vm116, Arrêtée, 1 carte|2|-
+node|vm:vm117|vm|vm117|En marche · 10.0.2.117|display|green|on||Machine virtuelle vm117, En marche, 2 cartes|2|-
+node|vm:vm118|vm|vm118|En marche · 10.0.2.118|display|green|on||Machine virtuelle vm118, En marche, 1 carte|2|-
+node|vm:vm119|vm|vm119|Arrêtée|display|gray|off||Machine virtuelle vm119, Arrêtée, 1 carte|2|-
+node|vm:vm120|vm|vm120|En marche · 10.0.2.120|display|green|on||Machine virtuelle vm120, En marche, 2 cartes|2|-
+node|vm:vm121|vm|vm121|En marche · 10.0.2.121|display|green|on||Machine virtuelle vm121, En marche, 1 carte|2|-
+node|vm:vm122|vm|vm122|Arrêtée|display|gray|off||Machine virtuelle vm122, Arrêtée, 1 carte|2|-
+node|vm:vm123|vm|vm123|En marche · 10.0.2.123|display|green|on||Machine virtuelle vm123, En marche, 2 cartes|2|-
+node|vm:vm124|vm|vm124|En marche · 10.0.2.124|display|green|on||Machine virtuelle vm124, En marche, 1 carte|2|-
+node|tun:t0|tunnel|Cloudflare rapide|Connecté|cloud|red|on|public|Tunnel Cloudflare rapide vers le port 8080 de vm0, Connecté, public sur Internet|3|-
+node|tun:t5|tunnel|Tailscale tcp|Connecté|point.3.connected.trianglepath.dotted|purple|on|tailnet|Tunnel Tailscale tcp vers le port 8080 de vm5, Connecté, réservé à votre tailnet|3|-
+node|tun:t10|tunnel|Cloudflare rapide|Connecté|cloud|red|on|public|Tunnel Cloudflare rapide vers le port 8080 de vm10, Connecté, public sur Internet|3|-
+node|tun:t15|tunnel|Tailscale tcp|Connecté|point.3.connected.trianglepath.dotted|purple|on|tailnet|Tunnel Tailscale tcp vers le port 8080 de vm15, Connecté, réservé à votre tailnet|3|-
+node|tun:t20|tunnel|Cloudflare rapide|Connecté|cloud|red|on|public|Tunnel Cloudflare rapide vers le port 8080 de vm20, Connecté, public sur Internet|3|-
+node|tun:t25|tunnel|Tailscale tcp|Connecté|point.3.connected.trianglepath.dotted|purple|on|tailnet|Tunnel Tailscale tcp vers le port 8080 de vm25, Connecté, réservé à votre tailnet|3|-
+node|tun:t30|tunnel|Cloudflare rapide|Connecté|cloud|red|on|public|Tunnel Cloudflare rapide vers le port 8080 de vm30, Connecté, public sur Internet|3|-
+node|tun:t35|tunnel|Tailscale tcp|Connecté|point.3.connected.trianglepath.dotted|purple|on|tailnet|Tunnel Tailscale tcp vers le port 8080 de vm35, Connecté, réservé à votre tailnet|3|-
+node|tun:t40|tunnel|Cloudflare rapide|Connecté|cloud|red|on|public|Tunnel Cloudflare rapide vers le port 8080 de vm40, Connecté, public sur Internet|3|-
+node|tun:t45|tunnel|Tailscale tcp|Connecté|point.3.connected.trianglepath.dotted|purple|on|tailnet|Tunnel Tailscale tcp vers le port 8080 de vm45, Connecté, réservé à votre tailnet|3|-
+node|tun:t50|tunnel|Cloudflare rapide|Connecté|cloud|red|on|public|Tunnel Cloudflare rapide vers le port 8080 de vm50, Connecté, public sur Internet|3|-
+node|tun:t55|tunnel|Tailscale tcp|Connecté|point.3.connected.trianglepath.dotted|purple|on|tailnet|Tunnel Tailscale tcp vers le port 8080 de vm55, Connecté, réservé à votre tailnet|3|-
+node|tun:t60|tunnel|Cloudflare rapide|Connecté|cloud|red|on|public|Tunnel Cloudflare rapide vers le port 8080 de vm60, Connecté, public sur Internet|3|-
+node|tun:t65|tunnel|Tailscale tcp|Connecté|point.3.connected.trianglepath.dotted|purple|on|tailnet|Tunnel Tailscale tcp vers le port 8080 de vm65, Connecté, réservé à votre tailnet|3|-
+node|tun:t70|tunnel|Cloudflare rapide|Connecté|cloud|red|on|public|Tunnel Cloudflare rapide vers le port 8080 de vm70, Connecté, public sur Internet|3|-
+node|tun:t75|tunnel|Tailscale tcp|Connecté|point.3.connected.trianglepath.dotted|purple|on|tailnet|Tunnel Tailscale tcp vers le port 8080 de vm75, Connecté, réservé à votre tailnet|3|-
+node|tun:t80|tunnel|Cloudflare rapide|Connecté|cloud|red|on|public|Tunnel Cloudflare rapide vers le port 8080 de vm80, Connecté, public sur Internet|3|-
+node|tun:t85|tunnel|Tailscale tcp|Connecté|point.3.connected.trianglepath.dotted|purple|on|tailnet|Tunnel Tailscale tcp vers le port 8080 de vm85, Connecté, réservé à votre tailnet|3|-
+node|tun:t90|tunnel|Cloudflare rapide|Connecté|cloud|red|on|public|Tunnel Cloudflare rapide vers le port 8080 de vm90, Connecté, public sur Internet|3|-
+node|tun:t95|tunnel|Tailscale tcp|Connecté|point.3.connected.trianglepath.dotted|purple|on|tailnet|Tunnel Tailscale tcp vers le port 8080 de vm95, Connecté, réservé à votre tailnet|3|-
+node|tun:t100|tunnel|Cloudflare rapide|Connecté|cloud|red|on|public|Tunnel Cloudflare rapide vers le port 8080 de vm100, Connecté, public sur Internet|3|-
+node|tun:t105|tunnel|Tailscale tcp|Connecté|point.3.connected.trianglepath.dotted|purple|on|tailnet|Tunnel Tailscale tcp vers le port 8080 de vm105, Connecté, réservé à votre tailnet|3|-
+node|tun:t110|tunnel|Cloudflare rapide|Connecté|cloud|red|on|public|Tunnel Cloudflare rapide vers le port 8080 de vm110, Connecté, public sur Internet|3|-
+node|tun:t115|tunnel|Tailscale tcp|Connecté|point.3.connected.trianglepath.dotted|purple|on|tailnet|Tunnel Tailscale tcp vers le port 8080 de vm115, Connecté, réservé à votre tailnet|3|-
+node|tun:t120|tunnel|Cloudflare rapide|Connecté|cloud|red|on|public|Tunnel Cloudflare rapide vers le port 8080 de vm120, Connecté, public sur Internet|3|-
+edge|uplink:en0|if:en0|internet|uplink|gray|false|true|||0|0|Interface Wi-Fi (en0) vers Internet
+edge|uplink:utun4|if:utun4|internet|uplink|gray|false|true|||0|0|Interface Tailscale (utun4) vers Internet
+edge|uplink:utun6|if:utun6|internet|uplink|gray|false|true|||0|0|Interface Cloudflare WARP (utun6) vers Internet
+edge|nat:partage|net:partage|if:en0|nat|blue|false|true|||0|0|Réseau partage, NAT par le Mac vers Internet
+edge|fwd:partage|net:partage|mac|forwards|blue|true|true|||0|0|Réseau partage, 1 redirection vers le Mac
+edge|host:res3|net:res3|mac|hostlink|brown|false|true|||0|0|Réseau res3, interface hôte seul du Mac
+edge|bridge:res4|net:res4|if:en0|bridge|indigo|false|true|||0|0|Réseau res4, pont sur en0
+edge|nat:res5|net:res5|if:en0|nat|blue|false|true|||0|0|Réseau res5, NAT par le Mac vers Internet
+edge|fwd:res6|net:res6|mac|forwards|teal|true|true|||0|0|Réseau res6, 1 redirection vers le Mac
+edge|host:res8|net:res8|mac|hostlink|brown|false|true|||0|0|Réseau res8, interface hôte seul du Mac
+edge|bridge:res9|net:res9|if:en0|bridge|indigo|false|true|||0|0|Réseau res9, pont sur en0
+edge|nat:res10|net:res10|if:en0|nat|blue|false|true|||0|0|Réseau res10, NAT par le Mac vers Internet
+edge|fwd:res10|net:res10|mac|forwards|blue|true|true|||0|0|Réseau res10, 1 redirection vers le Mac
+edge|host:res13|net:res13|mac|hostlink|brown|false|true|||0|0|Réseau res13, interface hôte seul du Mac
+edge|bridge:res14|net:res14|if:en0|bridge|indigo|false|true|||0|0|Réseau res14, pont sur en0
+edge|nat:res15|net:res15|if:en0|nat|blue|false|true|||0|0|Réseau res15, NAT par le Mac vers Internet
+edge|fwd:res16|net:res16|mac|forwards|teal|true|true|||0|0|Réseau res16, 1 redirection vers le Mac
+edge|host:res18|net:res18|mac|hostlink|brown|false|true|||0|0|Réseau res18, interface hôte seul du Mac
+edge|bridge:res19|net:res19|if:en0|bridge|indigo|false|true|||0|0|Réseau res19, pont sur en0
+edge|nat:res20|net:res20|if:en0|nat|blue|false|true|||0|0|Réseau res20, NAT par le Mac vers Internet
+edge|host:res23|net:res23|mac|hostlink|brown|false|true|||0|0|Réseau res23, interface hôte seul du Mac
+edge|bridge:res24|net:res24|if:en0|bridge|indigo|false|true|||0|0|Réseau res24, pont sur en0
+edge|nat:res25|net:res25|if:en0|nat|blue|false|true|||0|0|Réseau res25, NAT par le Mac vers Internet
+edge|host:res28|net:res28|mac|hostlink|brown|false|true|||0|0|Réseau res28, interface hôte seul du Mac
+edge|bridge:res29|net:res29|if:en0|bridge|indigo|false|true|||0|0|Réseau res29, pont sur en0
+edge|nat:res30|net:res30|if:en0|nat|blue|false|true|||0|0|Réseau res30, NAT par le Mac vers Internet
+edge|nic:vm0#0|vm:vm0|net:partage|nic:vm0#0|blue|false|true|10.0.2.100||0|0|Carte 1 de vm0 sur le réseau partage, câble branché, adresse 10.0.2.100, débit 0 bit/s
+edge|nic:vm0#1|vm:vm0|net:res1|nic:vm0#1|teal|false|true|carte 2||0|0|Carte 2 de vm0 sur le réseau res1, câble branché, débit 0 bit/s
+edge|nic:vm1#0|vm:vm1|net:res1|nic:vm1#0|teal|false|true|2,2 kbit/s||2200|1|Carte 1 de vm1 sur le réseau res1, câble branché, adresse 10.0.2.101, débit 2,2 kbit/s
+edge|nic:vm2#0|vm:vm2|net:res2|nic:vm2#0|orange|false|true|10.0.2.102||0|0|Carte 1 de vm2 sur le réseau res2, câble branché, adresse 10.0.2.102
+edge|nic:vm3#0|vm:vm3|net:res3|nic:vm3#0|brown|false|true|6,6 kbit/s||6600|1|Carte 1 de vm3 sur le réseau res3, câble branché, adresse 10.0.2.103, débit 6,6 kbit/s
+edge|nic:vm3#1|vm:vm3|net:res2|nic:vm3#1|orange|false|true|carte 2||0|0|Carte 2 de vm3 sur le réseau res2, câble branché, débit 0 bit/s
+edge|nic:vm4#0|vm:vm4|net:res4|nic:vm4#0|indigo|false|true|8,8 kbit/s||8800|1|Carte 1 de vm4 sur le réseau res4, câble branché, adresse 10.0.2.104, débit 8,8 kbit/s
+edge|nic:vm5#0|vm:vm5|net:res5|nic:vm5#0|blue|false|true|10.0.2.105||0|0|Carte 1 de vm5 sur le réseau res5, câble branché, adresse 10.0.2.105
+edge|nic:vm6#0|vm:vm6|net:res6|nic:vm6#0|teal|false|true|13,2 kbit/s||13200|1|Carte 1 de vm6 sur le réseau res6, câble branché, adresse 10.0.2.106, débit 13,2 kbit/s
+edge|nic:vm6#1|vm:vm6|net:res3|nic:vm6#1|brown|false|true|carte 2||0|0|Carte 2 de vm6 sur le réseau res3, câble branché, débit 0 bit/s
+edge|nic:vm7#0|vm:vm7|net:res7|nic:vm7#0|orange|false|true|15,4 kbit/s||15400|1|Carte 1 de vm7 sur le réseau res7, câble branché, adresse 10.0.2.107, débit 15,4 kbit/s
+edge|nic:vm8#0|vm:vm8|net:res8|nic:vm8#0|brown|false|true|10.0.2.108||0|0|Carte 1 de vm8 sur le réseau res8, câble branché, adresse 10.0.2.108
+edge|nic:vm9#0|vm:vm9|net:res9|nic:vm9#0|indigo|false|true|19,8 kbit/s||19800|1|Carte 1 de vm9 sur le réseau res9, câble branché, adresse 10.0.2.109, débit 19,8 kbit/s
+edge|nic:vm9#1|vm:vm9|net:res4|nic:vm9#1|indigo|false|true|carte 2||0|0|Carte 2 de vm9 sur le réseau res4, câble branché, débit 0 bit/s
+edge|nic:vm10#0|vm:vm10|net:res10|nic:vm10#0|blue|false|true|22,0 kbit/s||22000|1|Carte 1 de vm10 sur le réseau res10, câble branché, adresse 10.0.2.110, débit 22,0 kbit/s
+edge|nic:vm11#0|vm:vm11|net:res11|nic:vm11#0|teal|false|true|10.0.2.111||0|0|Carte 1 de vm11 sur le réseau res11, câble branché, adresse 10.0.2.111
+edge|nic:vm12#0|vm:vm12|net:res12|nic:vm12#0|orange|false|true|26,4 kbit/s||26400|1|Carte 1 de vm12 sur le réseau res12, câble branché, adresse 10.0.2.112, débit 26,4 kbit/s
+edge|nic:vm12#1|vm:vm12|net:res5|nic:vm12#1|blue|false|true|carte 2||0|0|Carte 2 de vm12 sur le réseau res5, câble branché, débit 0 bit/s
+edge|nic:vm13#0|vm:vm13|net:res13|nic:vm13#0|brown|false|true|28,6 kbit/s||28600|1|Carte 1 de vm13 sur le réseau res13, câble branché, adresse 10.0.2.113, débit 28,6 kbit/s
+edge|nic:vm14#0|vm:vm14|net:res14|nic:vm14#0|indigo|false|true|10.0.2.114||0|0|Carte 1 de vm14 sur le réseau res14, câble branché, adresse 10.0.2.114
+edge|nic:vm15#0|vm:vm15|net:res15|nic:vm15#0|blue|false|true|33,0 kbit/s||33000|1|Carte 1 de vm15 sur le réseau res15, câble branché, adresse 10.0.2.115, débit 33,0 kbit/s
+edge|nic:vm15#1|vm:vm15|net:res6|nic:vm15#1|teal|false|true|carte 2||0|0|Carte 2 de vm15 sur le réseau res6, câble branché, débit 0 bit/s
+edge|nic:vm16#0|vm:vm16|net:res16|nic:vm16#0|teal|false|true|35,2 kbit/s||35200|1|Carte 1 de vm16 sur le réseau res16, câble branché, adresse 10.0.2.116, débit 35,2 kbit/s
+edge|nic:vm17#0|vm:vm17|net:res17|nic:vm17#0|orange|false|true|10.0.2.117||0|0|Carte 1 de vm17 sur le réseau res17, câble branché, adresse 10.0.2.117
+edge|nic:vm18#0|vm:vm18|net:res18|nic:vm18#0|brown|false|true|39,6 kbit/s||39600|1|Carte 1 de vm18 sur le réseau res18, câble branché, adresse 10.0.2.118, débit 39,6 kbit/s
+edge|nic:vm18#1|vm:vm18|net:res7|nic:vm18#1|orange|false|true|carte 2||0|0|Carte 2 de vm18 sur le réseau res7, câble branché, débit 0 bit/s
+edge|nic:vm19#0|vm:vm19|net:res19|nic:vm19#0|indigo|false|true|41,8 kbit/s||41800|1|Carte 1 de vm19 sur le réseau res19, câble branché, adresse 10.0.2.119, débit 41,8 kbit/s
+edge|nic:vm20#0|vm:vm20|net:res20|nic:vm20#0|blue|false|true|10.0.2.120||0|0|Carte 1 de vm20 sur le réseau res20, câble branché, adresse 10.0.2.120
+edge|nic:vm21#0|vm:vm21|net:res21|nic:vm21#0|teal|false|true|46,2 kbit/s||46200|1|Carte 1 de vm21 sur le réseau res21, câble branché, adresse 10.0.2.121, débit 46,2 kbit/s
+edge|nic:vm21#1|vm:vm21|net:res8|nic:vm21#1|brown|false|true|carte 2||0|0|Carte 2 de vm21 sur le réseau res8, câble branché, débit 0 bit/s
+edge|nic:vm22#0|vm:vm22|net:res22|nic:vm22#0|orange|false|true|48,4 kbit/s||48400|1|Carte 1 de vm22 sur le réseau res22, câble branché, adresse 10.0.2.122, débit 48,4 kbit/s
+edge|nic:vm23#0|vm:vm23|net:res23|nic:vm23#0|brown|false|true|10.0.2.123||0|0|Carte 1 de vm23 sur le réseau res23, câble branché, adresse 10.0.2.123
+edge|nic:vm24#0|vm:vm24|net:res24|nic:vm24#0|indigo|false|true|52,8 kbit/s||52800|1|Carte 1 de vm24 sur le réseau res24, câble branché, adresse 10.0.2.124, débit 52,8 kbit/s
+edge|nic:vm24#1|vm:vm24|net:res9|nic:vm24#1|indigo|false|true|carte 2||0|0|Carte 2 de vm24 sur le réseau res9, câble branché, débit 0 bit/s
+edge|nic:vm25#0|vm:vm25|net:res25|nic:vm25#0|blue|false|true|55,0 kbit/s||55000|1|Carte 1 de vm25 sur le réseau res25, câble branché, adresse 10.0.2.125, débit 55,0 kbit/s
+edge|nic:vm26#0|vm:vm26|net:res26|nic:vm26#0|teal|false|true|10.0.2.126||0|0|Carte 1 de vm26 sur le réseau res26, câble branché, adresse 10.0.2.126
+edge|nic:vm27#0|vm:vm27|net:res27|nic:vm27#0|orange|false|true|59,4 kbit/s||59400|1|Carte 1 de vm27 sur le réseau res27, câble branché, adresse 10.0.2.127, débit 59,4 kbit/s
+edge|nic:vm27#1|vm:vm27|net:res10|nic:vm27#1|blue|false|true|carte 2||0|0|Carte 2 de vm27 sur le réseau res10, câble branché, débit 0 bit/s
+edge|nic:vm28#0|vm:vm28|net:res28|nic:vm28#0|brown|false|true|61,6 kbit/s||61600|1|Carte 1 de vm28 sur le réseau res28, câble branché, adresse 10.0.2.128, débit 61,6 kbit/s
+edge|nic:vm29#0|vm:vm29|net:res29|nic:vm29#0|indigo|false|true|10.0.2.129||0|0|Carte 1 de vm29 sur le réseau res29, câble branché, adresse 10.0.2.129
+edge|nic:vm30#0|vm:vm30|net:res30|nic:vm30#0|blue|false|true|66,0 kbit/s||66000|1|Carte 1 de vm30 sur le réseau res30, câble branché, adresse 10.0.2.130, débit 66,0 kbit/s
+edge|nic:vm30#1|vm:vm30|net:res11|nic:vm30#1|teal|false|true|carte 2||0|0|Carte 2 de vm30 sur le réseau res11, câble branché, débit 0 bit/s
+edge|nic:vm31#0|vm:vm31|net:res31|nic:vm31#0|teal|false|true|68,2 kbit/s||68200|1|Carte 1 de vm31 sur le réseau res31, câble branché, adresse 10.0.2.131, débit 68,2 kbit/s
+edge|nic:vm32#0|vm:vm32|net:partage|nic:vm32#0|blue|false|true|10.0.2.132||0|0|Carte 1 de vm32 sur le réseau partage, câble branché, adresse 10.0.2.132
+edge|nic:vm33#0|vm:vm33|net:res1|nic:vm33#0|teal|false|true|72,6 kbit/s||72600|1|Carte 1 de vm33 sur le réseau res1, câble branché, adresse 10.0.2.133, débit 72,6 kbit/s
+edge|nic:vm33#1|vm:vm33|net:res12|nic:vm33#1|orange|false|true|carte 2||0|0|Carte 2 de vm33 sur le réseau res12, câble branché, débit 0 bit/s
+edge|nic:vm34#0|vm:vm34|net:res2|nic:vm34#0|orange|false|true|74,8 kbit/s||74800|1|Carte 1 de vm34 sur le réseau res2, câble branché, adresse 10.0.2.134, débit 74,8 kbit/s
+edge|nic:vm35#0|vm:vm35|net:res3|nic:vm35#0|brown|false|true|10.0.2.135||0|0|Carte 1 de vm35 sur le réseau res3, câble branché, adresse 10.0.2.135
+edge|nic:vm36#0|vm:vm36|net:res4|nic:vm36#0|indigo|false|true|79,2 kbit/s||79200|1|Carte 1 de vm36 sur le réseau res4, câble branché, adresse 10.0.2.136, débit 79,2 kbit/s
+edge|nic:vm36#1|vm:vm36|net:res13|nic:vm36#1|brown|false|true|carte 2||0|0|Carte 2 de vm36 sur le réseau res13, câble branché, débit 0 bit/s
+edge|nic:vm37#0|vm:vm37|net:res5|nic:vm37#0|blue|false|true|81,4 kbit/s||81400|1|Carte 1 de vm37 sur le réseau res5, câble branché, adresse 10.0.2.137, débit 81,4 kbit/s
+edge|nic:vm38#0|vm:vm38|net:res6|nic:vm38#0|teal|false|true|10.0.2.138||0|0|Carte 1 de vm38 sur le réseau res6, câble branché, adresse 10.0.2.138
+edge|nic:vm39#0|vm:vm39|net:res7|nic:vm39#0|orange|false|true|85,8 kbit/s||85800|1|Carte 1 de vm39 sur le réseau res7, câble branché, adresse 10.0.2.139, débit 85,8 kbit/s
+edge|nic:vm39#1|vm:vm39|net:res14|nic:vm39#1|indigo|false|true|carte 2||0|0|Carte 2 de vm39 sur le réseau res14, câble branché, débit 0 bit/s
+edge|nic:vm40#0|vm:vm40|net:res8|nic:vm40#0|brown|false|true|88,0 kbit/s||88000|1|Carte 1 de vm40 sur le réseau res8, câble branché, adresse 10.0.2.140, débit 88,0 kbit/s
+edge|nic:vm41#0|vm:vm41|net:res9|nic:vm41#0|indigo|false|true|10.0.2.141||0|0|Carte 1 de vm41 sur le réseau res9, câble branché, adresse 10.0.2.141
+edge|nic:vm42#0|vm:vm42|net:res10|nic:vm42#0|blue|false|true|92,4 kbit/s||92400|1|Carte 1 de vm42 sur le réseau res10, câble branché, adresse 10.0.2.142, débit 92,4 kbit/s
+edge|nic:vm42#1|vm:vm42|net:res15|nic:vm42#1|blue|false|true|carte 2||0|0|Carte 2 de vm42 sur le réseau res15, câble branché, débit 0 bit/s
+edge|nic:vm43#0|vm:vm43|net:res11|nic:vm43#0|teal|false|true|94,6 kbit/s||94600|1|Carte 1 de vm43 sur le réseau res11, câble branché, adresse 10.0.2.143, débit 94,6 kbit/s
+edge|nic:vm44#0|vm:vm44|net:res12|nic:vm44#0|orange|false|true|10.0.2.144||0|0|Carte 1 de vm44 sur le réseau res12, câble branché, adresse 10.0.2.144
+edge|nic:vm45#0|vm:vm45|net:res13|nic:vm45#0|brown|false|true|99,0 kbit/s||99000|1|Carte 1 de vm45 sur le réseau res13, câble branché, adresse 10.0.2.145, débit 99,0 kbit/s
+edge|nic:vm45#1|vm:vm45|net:res16|nic:vm45#1|teal|false|true|carte 2||0|0|Carte 2 de vm45 sur le réseau res16, câble branché, débit 0 bit/s
+edge|nic:vm46#0|vm:vm46|net:res14|nic:vm46#0|indigo|false|true|101 kbit/s||101200|2|Carte 1 de vm46 sur le réseau res14, câble branché, adresse 10.0.2.146, débit 101 kbit/s
+edge|nic:vm47#0|vm:vm47|net:res15|nic:vm47#0|blue|false|true|10.0.2.147||0|0|Carte 1 de vm47 sur le réseau res15, câble branché, adresse 10.0.2.147
+edge|nic:vm48#0|vm:vm48|net:res16|nic:vm48#0|teal|false|true|106 kbit/s||105600|2|Carte 1 de vm48 sur le réseau res16, câble branché, adresse 10.0.2.148, débit 106 kbit/s
+edge|nic:vm48#1|vm:vm48|net:res17|nic:vm48#1|orange|false|true|carte 2||0|0|Carte 2 de vm48 sur le réseau res17, câble branché, débit 0 bit/s
+edge|nic:vm49#0|vm:vm49|net:res17|nic:vm49#0|orange|false|true|108 kbit/s||107800|2|Carte 1 de vm49 sur le réseau res17, câble branché, adresse 10.0.2.149, débit 108 kbit/s
+edge|nic:vm50#0|vm:vm50|net:res18|nic:vm50#0|brown|false|true|10.0.2.150||0|0|Carte 1 de vm50 sur le réseau res18, câble branché, adresse 10.0.2.150
+edge|nic:vm51#0|vm:vm51|net:res19|nic:vm51#0|indigo|false|true|112 kbit/s||112200|2|Carte 1 de vm51 sur le réseau res19, câble branché, adresse 10.0.2.151, débit 112 kbit/s
+edge|nic:vm51#1|vm:vm51|net:res18|nic:vm51#1|brown|false|true|carte 2||0|0|Carte 2 de vm51 sur le réseau res18, câble branché, débit 0 bit/s
+edge|nic:vm52#0|vm:vm52|net:res20|nic:vm52#0|blue|false|true|114 kbit/s||114400|2|Carte 1 de vm52 sur le réseau res20, câble branché, adresse 10.0.2.152, débit 114 kbit/s
+edge|nic:vm53#0|vm:vm53|net:res21|nic:vm53#0|teal|false|true|10.0.2.153||0|0|Carte 1 de vm53 sur le réseau res21, câble branché, adresse 10.0.2.153
+edge|nic:vm54#0|vm:vm54|net:res22|nic:vm54#0|orange|false|true|119 kbit/s||118800|2|Carte 1 de vm54 sur le réseau res22, câble branché, adresse 10.0.2.154, débit 119 kbit/s
+edge|nic:vm54#1|vm:vm54|net:res19|nic:vm54#1|indigo|false|true|carte 2||0|0|Carte 2 de vm54 sur le réseau res19, câble branché, débit 0 bit/s
+edge|nic:vm55#0|vm:vm55|net:res23|nic:vm55#0|brown|false|true|121 kbit/s||121000|2|Carte 1 de vm55 sur le réseau res23, câble branché, adresse 10.0.2.155, débit 121 kbit/s
+edge|nic:vm56#0|vm:vm56|net:res24|nic:vm56#0|indigo|false|true|10.0.2.156||0|0|Carte 1 de vm56 sur le réseau res24, câble branché, adresse 10.0.2.156
+edge|nic:vm57#0|vm:vm57|net:res25|nic:vm57#0|blue|false|true|125 kbit/s||125400|2|Carte 1 de vm57 sur le réseau res25, câble branché, adresse 10.0.2.157, débit 125 kbit/s
+edge|nic:vm57#1|vm:vm57|net:res20|nic:vm57#1|blue|false|true|carte 2||0|0|Carte 2 de vm57 sur le réseau res20, câble branché, débit 0 bit/s
+edge|nic:vm58#0|vm:vm58|net:res26|nic:vm58#0|teal|false|true|128 kbit/s||127600|2|Carte 1 de vm58 sur le réseau res26, câble branché, adresse 10.0.2.158, débit 128 kbit/s
+edge|nic:vm59#0|vm:vm59|net:res27|nic:vm59#0|orange|false|true|10.0.2.159||0|0|Carte 1 de vm59 sur le réseau res27, câble branché, adresse 10.0.2.159
+edge|nic:vm60#0|vm:vm60|net:res28|nic:vm60#0|brown|false|true|132 kbit/s||132000|2|Carte 1 de vm60 sur le réseau res28, câble branché, adresse 10.0.2.160, débit 132 kbit/s
+edge|nic:vm60#1|vm:vm60|net:res21|nic:vm60#1|teal|false|true|carte 2||0|0|Carte 2 de vm60 sur le réseau res21, câble branché, débit 0 bit/s
+edge|nic:vm61#0|vm:vm61|net:res29|nic:vm61#0|indigo|false|true|134 kbit/s||134200|2|Carte 1 de vm61 sur le réseau res29, câble branché, adresse 10.0.2.161, débit 134 kbit/s
+edge|nic:vm62#0|vm:vm62|net:res30|nic:vm62#0|blue|false|true|10.0.2.162||0|0|Carte 1 de vm62 sur le réseau res30, câble branché, adresse 10.0.2.162
+edge|nic:vm63#0|vm:vm63|net:res31|nic:vm63#0|teal|false|true|139 kbit/s||138600|2|Carte 1 de vm63 sur le réseau res31, câble branché, adresse 10.0.2.163, débit 139 kbit/s
+edge|nic:vm63#1|vm:vm63|net:res22|nic:vm63#1|orange|false|true|carte 2||0|0|Carte 2 de vm63 sur le réseau res22, câble branché, débit 0 bit/s
+edge|nic:vm64#0|vm:vm64|net:partage|nic:vm64#0|blue|false|true|141 kbit/s||140800|2|Carte 1 de vm64 sur le réseau partage, câble branché, adresse 10.0.2.164, débit 141 kbit/s
+edge|nic:vm65#0|vm:vm65|net:res1|nic:vm65#0|teal|false|true|10.0.2.165||0|0|Carte 1 de vm65 sur le réseau res1, câble branché, adresse 10.0.2.165
+edge|nic:vm66#0|vm:vm66|net:res2|nic:vm66#0|orange|false|true|145 kbit/s||145200|2|Carte 1 de vm66 sur le réseau res2, câble branché, adresse 10.0.2.166, débit 145 kbit/s
+edge|nic:vm66#1|vm:vm66|net:res23|nic:vm66#1|brown|false|true|carte 2||0|0|Carte 2 de vm66 sur le réseau res23, câble branché, débit 0 bit/s
+edge|nic:vm67#0|vm:vm67|net:res3|nic:vm67#0|brown|false|true|147 kbit/s||147400|2|Carte 1 de vm67 sur le réseau res3, câble branché, adresse 10.0.2.167, débit 147 kbit/s
+edge|nic:vm68#0|vm:vm68|net:res4|nic:vm68#0|indigo|false|true|10.0.2.168||0|0|Carte 1 de vm68 sur le réseau res4, câble branché, adresse 10.0.2.168
+edge|nic:vm69#0|vm:vm69|net:res5|nic:vm69#0|blue|false|true|152 kbit/s||151800|2|Carte 1 de vm69 sur le réseau res5, câble branché, adresse 10.0.2.169, débit 152 kbit/s
+edge|nic:vm69#1|vm:vm69|net:res24|nic:vm69#1|indigo|false|true|carte 2||0|0|Carte 2 de vm69 sur le réseau res24, câble branché, débit 0 bit/s
+edge|nic:vm70#0|vm:vm70|net:res6|nic:vm70#0|teal|false|true|154 kbit/s||154000|2|Carte 1 de vm70 sur le réseau res6, câble branché, adresse 10.0.2.170, débit 154 kbit/s
+edge|nic:vm71#0|vm:vm71|net:res7|nic:vm71#0|orange|false|true|10.0.2.171||0|0|Carte 1 de vm71 sur le réseau res7, câble branché, adresse 10.0.2.171
+edge|nic:vm72#0|vm:vm72|net:res8|nic:vm72#0|brown|false|true|158 kbit/s||158400|2|Carte 1 de vm72 sur le réseau res8, câble branché, adresse 10.0.2.172, débit 158 kbit/s
+edge|nic:vm72#1|vm:vm72|net:res25|nic:vm72#1|blue|false|true|carte 2||0|0|Carte 2 de vm72 sur le réseau res25, câble branché, débit 0 bit/s
+edge|nic:vm73#0|vm:vm73|net:res9|nic:vm73#0|indigo|false|true|161 kbit/s||160600|2|Carte 1 de vm73 sur le réseau res9, câble branché, adresse 10.0.2.173, débit 161 kbit/s
+edge|nic:vm74#0|vm:vm74|net:res10|nic:vm74#0|blue|false|true|10.0.2.174||0|0|Carte 1 de vm74 sur le réseau res10, câble branché, adresse 10.0.2.174
+edge|nic:vm75#0|vm:vm75|net:res11|nic:vm75#0|teal|false|true|165 kbit/s||165000|2|Carte 1 de vm75 sur le réseau res11, câble branché, adresse 10.0.2.175, débit 165 kbit/s
+edge|nic:vm75#1|vm:vm75|net:res26|nic:vm75#1|teal|false|true|carte 2||0|0|Carte 2 de vm75 sur le réseau res26, câble branché, débit 0 bit/s
+edge|nic:vm76#0|vm:vm76|net:res12|nic:vm76#0|orange|false|true|167 kbit/s||167200|2|Carte 1 de vm76 sur le réseau res12, câble branché, adresse 10.0.2.176, débit 167 kbit/s
+edge|nic:vm77#0|vm:vm77|net:res13|nic:vm77#0|brown|false|true|10.0.2.177||0|0|Carte 1 de vm77 sur le réseau res13, câble branché, adresse 10.0.2.177
+edge|nic:vm78#0|vm:vm78|net:res14|nic:vm78#0|indigo|false|true|172 kbit/s||171600|2|Carte 1 de vm78 sur le réseau res14, câble branché, adresse 10.0.2.178, débit 172 kbit/s
+edge|nic:vm78#1|vm:vm78|net:res27|nic:vm78#1|orange|false|true|carte 2||0|0|Carte 2 de vm78 sur le réseau res27, câble branché, débit 0 bit/s
+edge|nic:vm79#0|vm:vm79|net:res15|nic:vm79#0|blue|false|true|174 kbit/s||173800|2|Carte 1 de vm79 sur le réseau res15, câble branché, adresse 10.0.2.179, débit 174 kbit/s
+edge|nic:vm80#0|vm:vm80|net:res16|nic:vm80#0|teal|false|true|10.0.2.180||0|0|Carte 1 de vm80 sur le réseau res16, câble branché, adresse 10.0.2.180
+edge|nic:vm81#0|vm:vm81|net:res17|nic:vm81#0|orange|false|true|178 kbit/s||178200|2|Carte 1 de vm81 sur le réseau res17, câble branché, adresse 10.0.2.181, débit 178 kbit/s
+edge|nic:vm81#1|vm:vm81|net:res28|nic:vm81#1|brown|false|true|carte 2||0|0|Carte 2 de vm81 sur le réseau res28, câble branché, débit 0 bit/s
+edge|nic:vm82#0|vm:vm82|net:res18|nic:vm82#0|brown|false|true|180 kbit/s||180400|2|Carte 1 de vm82 sur le réseau res18, câble branché, adresse 10.0.2.182, débit 180 kbit/s
+edge|nic:vm83#0|vm:vm83|net:res19|nic:vm83#0|indigo|false|true|10.0.2.183||0|0|Carte 1 de vm83 sur le réseau res19, câble branché, adresse 10.0.2.183
+edge|nic:vm84#0|vm:vm84|net:res20|nic:vm84#0|blue|false|true|185 kbit/s||184800|2|Carte 1 de vm84 sur le réseau res20, câble branché, adresse 10.0.2.184, débit 185 kbit/s
+edge|nic:vm84#1|vm:vm84|net:res29|nic:vm84#1|indigo|false|true|carte 2||0|0|Carte 2 de vm84 sur le réseau res29, câble branché, débit 0 bit/s
+edge|nic:vm85#0|vm:vm85|net:res21|nic:vm85#0|teal|false|true|187 kbit/s||187000|2|Carte 1 de vm85 sur le réseau res21, câble branché, adresse 10.0.2.185, débit 187 kbit/s
+edge|nic:vm86#0|vm:vm86|net:res22|nic:vm86#0|orange|false|true|10.0.2.186||0|0|Carte 1 de vm86 sur le réseau res22, câble branché, adresse 10.0.2.186
+edge|nic:vm87#0|vm:vm87|net:res23|nic:vm87#0|brown|false|true|191 kbit/s||191400|2|Carte 1 de vm87 sur le réseau res23, câble branché, adresse 10.0.2.187, débit 191 kbit/s
+edge|nic:vm87#1|vm:vm87|net:res30|nic:vm87#1|blue|false|true|carte 2||0|0|Carte 2 de vm87 sur le réseau res30, câble branché, débit 0 bit/s
+edge|nic:vm88#0|vm:vm88|net:res24|nic:vm88#0|indigo|false|true|194 kbit/s||193600|2|Carte 1 de vm88 sur le réseau res24, câble branché, adresse 10.0.2.188, débit 194 kbit/s
+edge|nic:vm89#0|vm:vm89|net:res25|nic:vm89#0|blue|false|true|10.0.2.189||0|0|Carte 1 de vm89 sur le réseau res25, câble branché, adresse 10.0.2.189
+edge|nic:vm90#0|vm:vm90|net:res26|nic:vm90#0|teal|false|true|198 kbit/s||198000|2|Carte 1 de vm90 sur le réseau res26, câble branché, adresse 10.0.2.190, débit 198 kbit/s
+edge|nic:vm90#1|vm:vm90|net:res31|nic:vm90#1|teal|false|true|carte 2||0|0|Carte 2 de vm90 sur le réseau res31, câble branché, débit 0 bit/s
+edge|nic:vm91#0|vm:vm91|net:res27|nic:vm91#0|orange|false|true|200 kbit/s||200200|2|Carte 1 de vm91 sur le réseau res27, câble branché, adresse 10.0.2.191, débit 200 kbit/s
+edge|nic:vm92#0|vm:vm92|net:res28|nic:vm92#0|brown|false|true|10.0.2.192||0|0|Carte 1 de vm92 sur le réseau res28, câble branché, adresse 10.0.2.192
+edge|nic:vm93#0|vm:vm93|net:res29|nic:vm93#0|indigo|false|true|205 kbit/s||204600|2|Carte 1 de vm93 sur le réseau res29, câble branché, adresse 10.0.2.193, débit 205 kbit/s
+edge|nic:vm93#1|vm:vm93|net:partage|nic:vm93#1|blue|false|true|carte 2||0|0|Carte 2 de vm93 sur le réseau partage, câble branché, débit 0 bit/s
+edge|nic:vm94#0|vm:vm94|net:res30|nic:vm94#0|blue|false|true|207 kbit/s||206800|2|Carte 1 de vm94 sur le réseau res30, câble branché, adresse 10.0.2.194, débit 207 kbit/s
+edge|nic:vm95#0|vm:vm95|net:res31|nic:vm95#0|teal|false|true|10.0.2.195||0|0|Carte 1 de vm95 sur le réseau res31, câble branché, adresse 10.0.2.195
+edge|nic:vm96#0|vm:vm96|net:partage|nic:vm96#0|blue|false|true|211 kbit/s||211200|2|Carte 1 de vm96 sur le réseau partage, câble branché, adresse 10.0.2.196, débit 211 kbit/s
+edge|nic:vm96#1|vm:vm96|net:res1|nic:vm96#1|teal|false|true|carte 2||0|0|Carte 2 de vm96 sur le réseau res1, câble branché, débit 0 bit/s
+edge|nic:vm97#0|vm:vm97|net:res1|nic:vm97#0|teal|false|true|213 kbit/s||213400|2|Carte 1 de vm97 sur le réseau res1, câble branché, adresse 10.0.2.197, débit 213 kbit/s
+edge|nic:vm98#0|vm:vm98|net:res2|nic:vm98#0|orange|false|true|10.0.2.198||0|0|Carte 1 de vm98 sur le réseau res2, câble branché, adresse 10.0.2.198
+edge|nic:vm99#0|vm:vm99|net:res3|nic:vm99#0|brown|false|true|218 kbit/s||217800|2|Carte 1 de vm99 sur le réseau res3, câble branché, adresse 10.0.2.199, débit 218 kbit/s
+edge|nic:vm99#1|vm:vm99|net:res2|nic:vm99#1|orange|false|true|carte 2||0|0|Carte 2 de vm99 sur le réseau res2, câble branché, débit 0 bit/s
+edge|nic:vm100#0|vm:vm100|net:res4|nic:vm100#0|indigo|false|true|220 kbit/s||220000|2|Carte 1 de vm100 sur le réseau res4, câble branché, adresse 10.0.2.100, débit 220 kbit/s
+edge|nic:vm101#0|vm:vm101|net:res5|nic:vm101#0|blue|false|true|10.0.2.101||0|0|Carte 1 de vm101 sur le réseau res5, câble branché, adresse 10.0.2.101
+edge|nic:vm102#0|vm:vm102|net:res6|nic:vm102#0|teal|false|true|224 kbit/s||224400|2|Carte 1 de vm102 sur le réseau res6, câble branché, adresse 10.0.2.102, débit 224 kbit/s
+edge|nic:vm102#1|vm:vm102|net:res3|nic:vm102#1|brown|false|true|carte 2||0|0|Carte 2 de vm102 sur le réseau res3, câble branché, débit 0 bit/s
+edge|nic:vm103#0|vm:vm103|net:res7|nic:vm103#0|orange|false|true|227 kbit/s||226600|2|Carte 1 de vm103 sur le réseau res7, câble branché, adresse 10.0.2.103, débit 227 kbit/s
+edge|nic:vm104#0|vm:vm104|net:res8|nic:vm104#0|brown|false|true|10.0.2.104||0|0|Carte 1 de vm104 sur le réseau res8, câble branché, adresse 10.0.2.104
+edge|nic:vm105#0|vm:vm105|net:res9|nic:vm105#0|indigo|false|true|231 kbit/s||231000|2|Carte 1 de vm105 sur le réseau res9, câble branché, adresse 10.0.2.105, débit 231 kbit/s
+edge|nic:vm105#1|vm:vm105|net:res4|nic:vm105#1|indigo|false|true|carte 2||0|0|Carte 2 de vm105 sur le réseau res4, câble branché, débit 0 bit/s
+edge|nic:vm106#0|vm:vm106|net:res10|nic:vm106#0|blue|false|true|233 kbit/s||233200|2|Carte 1 de vm106 sur le réseau res10, câble branché, adresse 10.0.2.106, débit 233 kbit/s
+edge|nic:vm107#0|vm:vm107|net:res11|nic:vm107#0|teal|false|true|10.0.2.107||0|0|Carte 1 de vm107 sur le réseau res11, câble branché, adresse 10.0.2.107
+edge|nic:vm108#0|vm:vm108|net:res12|nic:vm108#0|orange|false|true|238 kbit/s||237600|2|Carte 1 de vm108 sur le réseau res12, câble branché, adresse 10.0.2.108, débit 238 kbit/s
+edge|nic:vm108#1|vm:vm108|net:res5|nic:vm108#1|blue|false|true|carte 2||0|0|Carte 2 de vm108 sur le réseau res5, câble branché, débit 0 bit/s
+edge|nic:vm109#0|vm:vm109|net:res13|nic:vm109#0|brown|false|true|240 kbit/s||239800|2|Carte 1 de vm109 sur le réseau res13, câble branché, adresse 10.0.2.109, débit 240 kbit/s
+edge|nic:vm110#0|vm:vm110|net:res14|nic:vm110#0|indigo|false|true|10.0.2.110||0|0|Carte 1 de vm110 sur le réseau res14, câble branché, adresse 10.0.2.110
+edge|nic:vm111#0|vm:vm111|net:res15|nic:vm111#0|blue|false|true|244 kbit/s||244200|2|Carte 1 de vm111 sur le réseau res15, câble branché, adresse 10.0.2.111, débit 244 kbit/s
+edge|nic:vm111#1|vm:vm111|net:res6|nic:vm111#1|teal|false|true|carte 2||0|0|Carte 2 de vm111 sur le réseau res6, câble branché, débit 0 bit/s
+edge|nic:vm112#0|vm:vm112|net:res16|nic:vm112#0|teal|false|true|246 kbit/s||246400|2|Carte 1 de vm112 sur le réseau res16, câble branché, adresse 10.0.2.112, débit 246 kbit/s
+edge|nic:vm113#0|vm:vm113|net:res17|nic:vm113#0|orange|false|true|10.0.2.113||0|0|Carte 1 de vm113 sur le réseau res17, câble branché, adresse 10.0.2.113
+edge|nic:vm114#0|vm:vm114|net:res18|nic:vm114#0|brown|false|true|251 kbit/s||250800|2|Carte 1 de vm114 sur le réseau res18, câble branché, adresse 10.0.2.114, débit 251 kbit/s
+edge|nic:vm114#1|vm:vm114|net:res7|nic:vm114#1|orange|false|true|carte 2||0|0|Carte 2 de vm114 sur le réseau res7, câble branché, débit 0 bit/s
+edge|nic:vm115#0|vm:vm115|net:res19|nic:vm115#0|indigo|false|true|253 kbit/s||253000|2|Carte 1 de vm115 sur le réseau res19, câble branché, adresse 10.0.2.115, débit 253 kbit/s
+edge|nic:vm116#0|vm:vm116|net:res20|nic:vm116#0|blue|false|true|10.0.2.116||0|0|Carte 1 de vm116 sur le réseau res20, câble branché, adresse 10.0.2.116
+edge|nic:vm117#0|vm:vm117|net:res21|nic:vm117#0|teal|false|true|257 kbit/s||257400|2|Carte 1 de vm117 sur le réseau res21, câble branché, adresse 10.0.2.117, débit 257 kbit/s
+edge|nic:vm117#1|vm:vm117|net:res8|nic:vm117#1|brown|false|true|carte 2||0|0|Carte 2 de vm117 sur le réseau res8, câble branché, débit 0 bit/s
+edge|nic:vm118#0|vm:vm118|net:res22|nic:vm118#0|orange|false|true|260 kbit/s||259600|2|Carte 1 de vm118 sur le réseau res22, câble branché, adresse 10.0.2.118, débit 260 kbit/s
+edge|nic:vm119#0|vm:vm119|net:res23|nic:vm119#0|brown|false|true|10.0.2.119||0|0|Carte 1 de vm119 sur le réseau res23, câble branché, adresse 10.0.2.119
+edge|nic:vm120#0|vm:vm120|net:res24|nic:vm120#0|indigo|false|true|264 kbit/s||264000|2|Carte 1 de vm120 sur le réseau res24, câble branché, adresse 10.0.2.120, débit 264 kbit/s
+edge|nic:vm120#1|vm:vm120|net:res9|nic:vm120#1|indigo|false|true|carte 2||0|0|Carte 2 de vm120 sur le réseau res9, câble branché, débit 0 bit/s
+edge|nic:vm121#0|vm:vm121|net:res25|nic:vm121#0|blue|false|true|266 kbit/s||266200|2|Carte 1 de vm121 sur le réseau res25, câble branché, adresse 10.0.2.121, débit 266 kbit/s
+edge|nic:vm122#0|vm:vm122|net:res26|nic:vm122#0|teal|false|true|10.0.2.122||0|0|Carte 1 de vm122 sur le réseau res26, câble branché, adresse 10.0.2.122
+edge|nic:vm123#0|vm:vm123|net:res27|nic:vm123#0|orange|false|true|271 kbit/s||270600|2|Carte 1 de vm123 sur le réseau res27, câble branché, adresse 10.0.2.123, débit 271 kbit/s
+edge|nic:vm123#1|vm:vm123|net:res10|nic:vm123#1|blue|false|true|carte 2||0|0|Carte 2 de vm123 sur le réseau res10, câble branché, débit 0 bit/s
+edge|nic:vm124#0|vm:vm124|net:res28|nic:vm124#0|brown|false|true|273 kbit/s||272800|2|Carte 1 de vm124 sur le réseau res28, câble branché, adresse 10.0.2.124, débit 273 kbit/s
+edge|tunnel:t0|tun:t0|vm:vm0|tunnel:t0|red|false|true|port 8080||0|0|Tunnel vers le port 8080 de vm0
+edge|tunnel:t5|tun:t5|vm:vm5|tunnel:t5|purple|false|true|port 8080||0|0|Tunnel vers le port 8080 de vm5
+edge|tunnel:t10|tun:t10|vm:vm10|tunnel:t10|red|false|true|port 8080||0|0|Tunnel vers le port 8080 de vm10
+edge|tunnel:t15|tun:t15|vm:vm15|tunnel:t15|purple|false|true|port 8080||0|0|Tunnel vers le port 8080 de vm15
+edge|tunnel:t20|tun:t20|vm:vm20|tunnel:t20|red|false|true|port 8080||0|0|Tunnel vers le port 8080 de vm20
+edge|tunnel:t25|tun:t25|vm:vm25|tunnel:t25|purple|false|true|port 8080||0|0|Tunnel vers le port 8080 de vm25
+edge|tunnel:t30|tun:t30|vm:vm30|tunnel:t30|red|false|true|port 8080||0|0|Tunnel vers le port 8080 de vm30
+edge|tunnel:t35|tun:t35|vm:vm35|tunnel:t35|purple|false|true|port 8080||0|0|Tunnel vers le port 8080 de vm35
+edge|tunnel:t40|tun:t40|vm:vm40|tunnel:t40|red|false|true|port 8080||0|0|Tunnel vers le port 8080 de vm40
+edge|tunnel:t45|tun:t45|vm:vm45|tunnel:t45|purple|false|true|port 8080||0|0|Tunnel vers le port 8080 de vm45
+edge|tunnel:t50|tun:t50|vm:vm50|tunnel:t50|red|false|true|port 8080||0|0|Tunnel vers le port 8080 de vm50
+edge|tunnel:t55|tun:t55|vm:vm55|tunnel:t55|purple|false|true|port 8080||0|0|Tunnel vers le port 8080 de vm55
+edge|tunnel:t60|tun:t60|vm:vm60|tunnel:t60|red|false|true|port 8080||0|0|Tunnel vers le port 8080 de vm60
+edge|tunnel:t65|tun:t65|vm:vm65|tunnel:t65|purple|false|true|port 8080||0|0|Tunnel vers le port 8080 de vm65
+edge|tunnel:t70|tun:t70|vm:vm70|tunnel:t70|red|false|true|port 8080||0|0|Tunnel vers le port 8080 de vm70
+edge|tunnel:t75|tun:t75|vm:vm75|tunnel:t75|purple|false|true|port 8080||0|0|Tunnel vers le port 8080 de vm75
+edge|tunnel:t80|tun:t80|vm:vm80|tunnel:t80|red|false|true|port 8080||0|0|Tunnel vers le port 8080 de vm80
+edge|tunnel:t85|tun:t85|vm:vm85|tunnel:t85|purple|false|true|port 8080||0|0|Tunnel vers le port 8080 de vm85
+edge|tunnel:t90|tun:t90|vm:vm90|tunnel:t90|red|false|true|port 8080||0|0|Tunnel vers le port 8080 de vm90
+edge|tunnel:t95|tun:t95|vm:vm95|tunnel:t95|purple|false|true|port 8080||0|0|Tunnel vers le port 8080 de vm95
+edge|tunnel:t100|tun:t100|vm:vm100|tunnel:t100|red|false|true|port 8080||0|0|Tunnel vers le port 8080 de vm100
+edge|tunnel:t105|tun:t105|vm:vm105|tunnel:t105|purple|false|true|port 8080||0|0|Tunnel vers le port 8080 de vm105
+edge|tunnel:t110|tun:t110|vm:vm110|tunnel:t110|red|false|true|port 8080||0|0|Tunnel vers le port 8080 de vm110
+edge|tunnel:t115|tun:t115|vm:vm115|tunnel:t115|purple|false|true|port 8080||0|0|Tunnel vers le port 8080 de vm115
+edge|tunnel:t120|tun:t120|vm:vm120|tunnel:t120|red|false|true|port 8080||0|0|Tunnel vers le port 8080 de vm120
+anim|true
+pos|if:en0|158.0|182.0
+pos|if:utun4|158.0|362.0
+pos|if:utun6|158.0|272.0
+pos|internet|158.0|92.0
+pos|mac|158.0|452.0
+pos|net:partage|484.0|1172.0
+pos|net:res1|484.0|2072.0
+pos|net:res10|484.0|1262.0
+pos|net:res11|484.0|2162.0
+pos|net:res12|484.0|2522.0
+pos|net:res13|484.0|1352.0
+pos|net:res14|484.0|632.0
+pos|net:res15|484.0|182.0
+pos|net:res16|484.0|1892.0
+pos|net:res17|484.0|2612.0
+pos|net:res18|484.0|1442.0
+pos|net:res19|484.0|722.0
+pos|net:res2|484.0|2702.0
+pos|net:res20|484.0|272.0
+pos|net:res21|484.0|2252.0
+pos|net:res22|484.0|2792.0
+pos|net:res23|484.0|1532.0
+pos|net:res24|484.0|812.0
+pos|net:res25|484.0|362.0
+pos|net:res26|484.0|2342.0
+pos|net:res27|484.0|2882.0
+pos|net:res28|484.0|1622.0
+pos|net:res29|484.0|902.0
+pos|net:res3|484.0|1712.0
+pos|net:res30|484.0|452.0
+pos|net:res31|484.0|2432.0
+pos|net:res4|484.0|992.0
+pos|net:res5|484.0|542.0
+pos|net:res6|484.0|1982.0
+pos|net:res7|484.0|2972.0
+pos|net:res8|484.0|1802.0
+pos|net:res9|484.0|1082.0
+pos|tun:t0|1136.0|5492.0
+pos|tun:t10|1136.0|4232.0
+pos|tun:t100|1136.0|2792.0
+pos|tun:t105|1136.0|3152.0
+pos|tun:t110|1136.0|1532.0
+pos|tun:t115|1136.0|1892.0
+pos|tun:t120|1136.0|2612.0
+pos|tun:t15|1136.0|3512.0
+pos|tun:t20|1136.0|452.0
+pos|tun:t25|1136.0|812.0
+pos|tun:t30|1136.0|4502.0
+pos|tun:t35|1136.0|6032.0
+pos|tun:t40|1136.0|6572.0
+pos|tun:t45|1136.0|5762.0
+pos|tun:t5|1136.0|1352.0
+pos|tun:t50|1136.0|4862.0
+pos|tun:t55|1136.0|5402.0
+pos|tun:t60|1136.0|7202.0
+pos|tun:t65|1136.0|7922.0
+pos|tun:t70|1136.0|7382.0
+pos|tun:t75|1136.0|9092.0
+pos|tun:t80|1136.0|7112.0
+pos|tun:t85|1136.0|9182.0
+pos|tun:t90|1136.0|9632.0
+pos|tun:t95|1136.0|9812.0
+pos|vm:vm0|810.0|5492.0
+pos|vm:vm1|810.0|7652.0
+pos|vm:vm10|810.0|4232.0
+pos|vm:vm100|810.0|2792.0
+pos|vm:vm101|810.0|1172.0
+pos|vm:vm102|810.0|6752.0
+pos|vm:vm103|810.0|11162.0
+pos|vm:vm104|810.0|6392.0
+pos|vm:vm105|810.0|3152.0
+pos|vm:vm106|810.0|4322.0
+pos|vm:vm107|810.0|8282.0
+pos|vm:vm108|810.0|5042.0
+pos|vm:vm109|810.0|4592.0
+pos|vm:vm11|810.0|8372.0
+pos|vm:vm110|810.0|1532.0
+pos|vm:vm111|810.0|3422.0
+pos|vm:vm112|810.0|6932.0
+pos|vm:vm113|810.0|10082.0
+pos|vm:vm114|810.0|8552.0
+pos|vm:vm115|810.0|1892.0
+pos|vm:vm116|810.0|362.0
+pos|vm:vm117|810.0|7472.0
+pos|vm:vm118|810.0|10712.0
+pos|vm:vm119|810.0|5132.0
+pos|vm:vm12|810.0|5222.0
+pos|vm:vm120|810.0|2612.0
+pos|vm:vm121|810.0|722.0
+pos|vm:vm122|810.0|9362.0
+pos|vm:vm123|810.0|7742.0
+pos|vm:vm124|810.0|5582.0
+pos|vm:vm13|810.0|4682.0
+pos|vm:vm14|810.0|1622.0
+pos|vm:vm15|810.0|3512.0
+pos|vm:vm16|810.0|7022.0
+pos|vm:vm17|810.0|10172.0
+pos|vm:vm18|810.0|8642.0
+pos|vm:vm19|810.0|1982.0
+pos|vm:vm2|810.0|10442.0
+pos|vm:vm20|810.0|452.0
+pos|vm:vm21|810.0|7562.0
+pos|vm:vm22|810.0|10802.0
+pos|vm:vm23|810.0|5312.0
+pos|vm:vm24|810.0|2702.0
+pos|vm:vm25|810.0|812.0
+pos|vm:vm26|810.0|9452.0
+pos|vm:vm27|810.0|7832.0
+pos|vm:vm28|810.0|5672.0
+pos|vm:vm29|810.0|2432.0
+pos|vm:vm3|810.0|8732.0
+pos|vm:vm30|810.0|4502.0
+pos|vm:vm31|810.0|9722.0
+pos|vm:vm32|810.0|3962.0
+pos|vm:vm33|810.0|9272.0
+pos|vm:vm34|810.0|10532.0
+pos|vm:vm35|810.0|6032.0
+pos|vm:vm36|810.0|4052.0
+pos|vm:vm37|810.0|1262.0
+pos|vm:vm38|810.0|7292.0
+pos|vm:vm39|810.0|6482.0
+pos|vm:vm4|810.0|2882.0
+pos|vm:vm40|810.0|6572.0
+pos|vm:vm41|810.0|3602.0
+pos|vm:vm42|810.0|2072.0
+pos|vm:vm43|810.0|8462.0
+pos|vm:vm44|810.0|9902.0
+pos|vm:vm45|810.0|5762.0
+pos|vm:vm46|810.0|1712.0
+pos|vm:vm47|810.0|182.0
+pos|vm:vm48|810.0|8912.0
+pos|vm:vm49|810.0|10262.0
+pos|vm:vm5|810.0|1352.0
+pos|vm:vm50|810.0|4862.0
+pos|vm:vm51|810.0|3692.0
+pos|vm:vm52|810.0|542.0
+pos|vm:vm53|810.0|9002.0
+pos|vm:vm54|810.0|6212.0
+pos|vm:vm55|810.0|5402.0
+pos|vm:vm56|810.0|2252.0
+pos|vm:vm57|810.0|632.0
+pos|vm:vm58|810.0|9542.0
+pos|vm:vm59|810.0|10982.0
+pos|vm:vm6|810.0|6842.0
+pos|vm:vm60|810.0|7202.0
+pos|vm:vm61|810.0|2522.0
+pos|vm:vm62|810.0|992.0
+pos|vm:vm63|810.0|10352.0
+pos|vm:vm64|810.0|4142.0
+pos|vm:vm65|810.0|7922.0
+pos|vm:vm66|810.0|8102.0
+pos|vm:vm67|810.0|6122.0
+pos|vm:vm68|810.0|2972.0
+pos|vm:vm69|810.0|1802.0
+pos|vm:vm7|810.0|11252.0
+pos|vm:vm70|810.0|7382.0
+pos|vm:vm71|810.0|11342.0
+pos|vm:vm72|810.0|3782.0
+pos|vm:vm73|810.0|3872.0
+pos|vm:vm74|810.0|4412.0
+pos|vm:vm75|810.0|9092.0
+pos|vm:vm76|810.0|9992.0
+pos|vm:vm77|810.0|4772.0
+pos|vm:vm78|810.0|6302.0
+pos|vm:vm79|810.0|272.0
+pos|vm:vm8|810.0|6662.0
+pos|vm:vm80|810.0|7112.0
+pos|vm:vm81|810.0|8192.0
+pos|vm:vm82|810.0|4952.0
+pos|vm:vm83|810.0|2162.0
+pos|vm:vm84|810.0|1442.0
+pos|vm:vm85|810.0|9182.0
+pos|vm:vm86|810.0|10892.0
+pos|vm:vm87|810.0|3062.0
+pos|vm:vm88|810.0|2342.0
+pos|vm:vm89|810.0|902.0
+pos|vm:vm9|810.0|3242.0
+pos|vm:vm90|810.0|9632.0
+pos|vm:vm91|810.0|11072.0
+pos|vm:vm92|810.0|5852.0
+pos|vm:vm93|810.0|3332.0
+pos|vm:vm94|810.0|1082.0
+pos|vm:vm95|810.0|9812.0
+pos|vm:vm96|810.0|5942.0
+pos|vm:vm97|810.0|8012.0
+pos|vm:vm98|810.0|10622.0
+pos|vm:vm99|810.0|8822.0
+canvas|1294.0|11434.0
+slot|uplink:en0|0/14|0/3
+slot|uplink:utun4|0/1|1/3
+slot|uplink:utun6|0/1|2/3
+slot|nat:partage|0/2|1/14
+slot|fwd:partage|1/2|0/10
+slot|host:res3|0/1|1/10
+slot|bridge:res4|0/1|2/14
+slot|nat:res5|0/1|3/14
+slot|fwd:res6|0/1|2/10
+slot|host:res8|0/1|3/10
+slot|bridge:res9|0/1|4/14
+slot|nat:res10|0/2|5/14
+slot|fwd:res10|1/2|4/10
+slot|host:res13|0/1|5/10
+slot|bridge:res14|0/1|6/14
+slot|nat:res15|0/1|7/14
+slot|fwd:res16|0/1|6/10
+slot|host:res18|0/1|7/10
+slot|bridge:res19|0/1|8/14
+slot|nat:res20|0/1|9/14
+slot|host:res23|0/1|8/10
+slot|bridge:res24|0/1|10/14
+slot|nat:res25|0/1|11/14
+slot|host:res28|0/1|9/10
+slot|bridge:res29|0/1|12/14
+slot|nat:res30|0/1|13/14
+slot|nic:vm0#0|0/2|0/5
+slot|nic:vm0#1|1/2|0/6
+slot|nic:vm1#0|0/1|1/6
+slot|nic:vm2#0|0/1|0/6
+slot|nic:vm3#0|0/2|0/6
+slot|nic:vm3#1|1/2|1/6
+slot|nic:vm4#0|0/1|0/6
+slot|nic:vm5#0|0/1|0/6
+slot|nic:vm6#0|0/2|0/6
+slot|nic:vm6#1|1/2|1/6
+slot|nic:vm7#0|0/1|0/6
+slot|nic:vm8#0|0/1|0/6
+slot|nic:vm9#0|0/2|0/6
+slot|nic:vm9#1|1/2|1/6
+slot|nic:vm10#0|0/1|0/6
+slot|nic:vm11#0|0/1|0/5
+slot|nic:vm12#0|0/2|0/5
+slot|nic:vm12#1|1/2|1/6
+slot|nic:vm13#0|0/1|0/5
+slot|nic:vm14#0|0/1|0/5
+slot|nic:vm15#0|0/2|0/5
+slot|nic:vm15#1|1/2|1/6
+slot|nic:vm16#0|0/1|0/5
+slot|nic:vm17#0|0/1|0/5
+slot|nic:vm18#0|0/2|0/5
+slot|nic:vm18#1|1/2|1/6
+slot|nic:vm19#0|0/1|0/5
+slot|nic:vm20#0|0/1|0/5
+slot|nic:vm21#0|0/2|0/5
+slot|nic:vm21#1|1/2|1/6
+slot|nic:vm22#0|0/1|0/5
+slot|nic:vm23#0|0/1|0/5
+slot|nic:vm24#0|0/2|0/5
+slot|nic:vm24#1|1/2|1/6
+slot|nic:vm25#0|0/1|0/5
+slot|nic:vm26#0|0/1|0/5
+slot|nic:vm27#0|0/2|0/5
+slot|nic:vm27#1|1/2|1/6
+slot|nic:vm28#0|0/1|0/5
+slot|nic:vm29#0|0/1|0/4
+slot|nic:vm30#0|0/2|0/4
+slot|nic:vm30#1|1/2|1/5
+slot|nic:vm31#0|0/1|0/4
+slot|nic:vm32#0|0/1|1/5
+slot|nic:vm33#0|0/2|2/6
+slot|nic:vm33#1|1/2|1/5
+slot|nic:vm34#0|0/1|2/6
+slot|nic:vm35#0|0/1|2/6
+slot|nic:vm36#0|0/2|2/6
+slot|nic:vm36#1|1/2|1/5
+slot|nic:vm37#0|0/1|2/6
+slot|nic:vm38#0|0/1|2/6
+slot|nic:vm39#0|0/2|2/6
+slot|nic:vm39#1|1/2|1/5
+slot|nic:vm40#0|0/1|2/6
+slot|nic:vm41#0|0/1|2/6
+slot|nic:vm42#0|0/2|2/6
+slot|nic:vm42#1|1/2|1/5
+slot|nic:vm43#0|0/1|2/5
+slot|nic:vm44#0|0/1|2/5
+slot|nic:vm45#0|0/2|2/5
+slot|nic:vm45#1|1/2|1/5
+slot|nic:vm46#0|0/1|2/5
+slot|nic:vm47#0|0/1|2/5
+slot|nic:vm48#0|0/2|2/5
+slot|nic:vm48#1|1/2|1/5
+slot|nic:vm49#0|0/1|2/5
+slot|nic:vm50#0|0/1|1/5
+slot|nic:vm51#0|0/2|1/5
+slot|nic:vm51#1|1/2|2/5
+slot|nic:vm52#0|0/1|1/5
+slot|nic:vm53#0|0/1|1/5
+slot|nic:vm54#0|0/2|1/5
+slot|nic:vm54#1|1/2|2/5
+slot|nic:vm55#0|0/1|1/5
+slot|nic:vm56#0|0/1|1/5
+slot|nic:vm57#0|0/2|1/5
+slot|nic:vm57#1|1/2|2/5
+slot|nic:vm58#0|0/1|1/5
+slot|nic:vm59#0|0/1|1/5
+slot|nic:vm60#0|0/2|1/5
+slot|nic:vm60#1|1/2|2/5
+slot|nic:vm61#0|0/1|1/4
+slot|nic:vm62#0|0/1|1/4
+slot|nic:vm63#0|0/2|1/4
+slot|nic:vm63#1|1/2|2/5
+slot|nic:vm64#0|0/1|2/5
+slot|nic:vm65#0|0/1|3/6
+slot|nic:vm66#0|0/2|3/6
+slot|nic:vm66#1|1/2|2/5
+slot|nic:vm67#0|0/1|3/6
+slot|nic:vm68#0|0/1|3/6
+slot|nic:vm69#0|0/2|3/6
+slot|nic:vm69#1|1/2|2/5
+slot|nic:vm70#0|0/1|3/6
+slot|nic:vm71#0|0/1|3/6
+slot|nic:vm72#0|0/2|3/6
+slot|nic:vm72#1|1/2|2/5
+slot|nic:vm73#0|0/1|3/6
+slot|nic:vm74#0|0/1|3/6
+slot|nic:vm75#0|0/2|3/5
+slot|nic:vm75#1|1/2|2/5
+slot|nic:vm76#0|0/1|3/5
+slot|nic:vm77#0|0/1|3/5
+slot|nic:vm78#0|0/2|3/5
+slot|nic:vm78#1|1/2|2/5
+slot|nic:vm79#0|0/1|3/5
+slot|nic:vm80#0|0/1|3/5
+slot|nic:vm81#0|0/2|3/5
+slot|nic:vm81#1|1/2|2/5
+slot|nic:vm82#0|0/1|3/5
+slot|nic:vm83#0|0/1|3/5
+slot|nic:vm84#0|0/2|3/5
+slot|nic:vm84#1|1/2|2/4
+slot|nic:vm85#0|0/1|3/5
+slot|nic:vm86#0|0/1|3/5
+slot|nic:vm87#0|0/2|3/5
+slot|nic:vm87#1|1/2|2/4
+slot|nic:vm88#0|0/1|3/5
+slot|nic:vm89#0|0/1|3/5
+slot|nic:vm90#0|0/2|3/5
+slot|nic:vm90#1|1/2|2/4
+slot|nic:vm91#0|0/1|3/5
+slot|nic:vm92#0|0/1|3/5
+slot|nic:vm93#0|0/2|3/4
+slot|nic:vm93#1|1/2|3/5
+slot|nic:vm94#0|0/1|3/4
+slot|nic:vm95#0|0/1|3/4
+slot|nic:vm96#0|0/2|4/5
+slot|nic:vm96#1|1/2|4/6
+slot|nic:vm97#0|0/1|5/6
+slot|nic:vm98#0|0/1|4/6
+slot|nic:vm99#0|0/2|4/6
+slot|nic:vm99#1|1/2|5/6
+slot|nic:vm100#0|0/1|4/6
+slot|nic:vm101#0|0/1|4/6
+slot|nic:vm102#0|0/2|4/6
+slot|nic:vm102#1|1/2|5/6
+slot|nic:vm103#0|0/1|4/6
+slot|nic:vm104#0|0/1|4/6
+slot|nic:vm105#0|0/2|4/6
+slot|nic:vm105#1|1/2|5/6
+slot|nic:vm106#0|0/1|4/6
+slot|nic:vm107#0|0/1|4/5
+slot|nic:vm108#0|0/2|4/5
+slot|nic:vm108#1|1/2|5/6
+slot|nic:vm109#0|0/1|4/5
+slot|nic:vm110#0|0/1|4/5
+slot|nic:vm111#0|0/2|4/5
+slot|nic:vm111#1|1/2|5/6
+slot|nic:vm112#0|0/1|4/5
+slot|nic:vm113#0|0/1|4/5
+slot|nic:vm114#0|0/2|4/5
+slot|nic:vm114#1|1/2|5/6
+slot|nic:vm115#0|0/1|4/5
+slot|nic:vm116#0|0/1|4/5
+slot|nic:vm117#0|0/2|4/5
+slot|nic:vm117#1|1/2|5/6
+slot|nic:vm118#0|0/1|4/5
+slot|nic:vm119#0|0/1|4/5
+slot|nic:vm120#0|0/2|4/5
+slot|nic:vm120#1|1/2|5/6
+slot|nic:vm121#0|0/1|4/5
+slot|nic:vm122#0|0/1|4/5
+slot|nic:vm123#0|0/2|4/5
+slot|nic:vm123#1|1/2|5/6
+slot|nic:vm124#0|0/1|4/5
+slot|tunnel:t0|0/1|0/1
+slot|tunnel:t5|0/1|0/1
+slot|tunnel:t10|0/1|0/1
+slot|tunnel:t15|0/1|0/1
+slot|tunnel:t20|0/1|0/1
+slot|tunnel:t25|0/1|0/1
+slot|tunnel:t30|0/1|0/1
+slot|tunnel:t35|0/1|0/1
+slot|tunnel:t40|0/1|0/1
+slot|tunnel:t45|0/1|0/1
+slot|tunnel:t50|0/1|0/1
+slot|tunnel:t55|0/1|0/1
+slot|tunnel:t60|0/1|0/1
+slot|tunnel:t65|0/1|0/1
+slot|tunnel:t70|0/1|0/1
+slot|tunnel:t75|0/1|0/1
+slot|tunnel:t80|0/1|0/1
+slot|tunnel:t85|0/1|0/1
+slot|tunnel:t90|0/1|0/1
+slot|tunnel:t95|0/1|0/1
+slot|tunnel:t100|0/1|0/1
+slot|tunnel:t105|0/1|0/1
+slot|tunnel:t110|0/1|0/1
+slot|tunnel:t115|0/1|0/1
+slot|tunnel:t120|0/1|0/1

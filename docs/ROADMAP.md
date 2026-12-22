@@ -89,10 +89,13 @@ Conception : `docs/conception-linux.md`. Distributions : Ubuntu, Fedora, Debian 
   (`fvctl convert-backend`, sans QEMU). Voir `docs/plan-retrait-qemu.md` (« 17j fait »).
 - **Dossiers partagés de Windows sans Samba : fait (étape 19k, 2026-12-22).** Serveur SMB 3 en Rust `fv-smbd`
   (défaut `windows_backend = rust`, Samba en repli explicite). Voir `docs/phase-19k.md`.
-- **Logique de l'app descendue en Rust, lot 1 : fait (étape 19h, 2026-12-22).** Création Linux, tunnels, réseau,
-  catalogue d'images, instantanés, résumé du moteur et bandeau d'outils manquants sont dans `fv-core` (`logic`),
-  exposés par `fv-ffi` ; `fvctl doctor` propose la même commande d'installation. Le reste de la logique Swift
-  (lots suivants) n'est pas commencé. Voir `docs/phase-19h.md`.
+- **Logique de l'app descendue en Rust, lots 1 et 2 : faits (étape 19h, 2026-12-22).** Lot 1 : création Linux, tunnels, réseau,
+  catalogue d'images, instantanés, résumé du moteur et bandeau d'outils manquants (`fvctl doctor` propose la même commande
+  d'installation). Lot 2 : la topologie du réseau (graphe, disposition, règles d'action) est dans `fv-core` (`logic::topology*`),
+  exposée par `fv-ffi`, et décrite par `fvctl network topology` ; positions identiques à l'ancien code Swift sur 8 topologies de
+  référence ; mise en page 0,1 / 0,5 / 2,2 ms pour 12 / 49 / 187 nœuds (plus longue qu'en Swift pur à cause de la liaison, sans
+  lenteur perceptible). Le lot 3 (cohérence, redimensionnement, agent, transfert de fichiers, capture) n'est pas commencé. Voir
+  `docs/phase-19h.md`.
 - **Assistant réseau sans code C : construit, essais réels à faire (étape 19i, 2026-12-22).** Le shim C de vmnet est
   remplacé par du Rust pur (blocs Objective-C écrits à la main, libdispatch en FFI) ; `build.rs` et `csrc/` sont
   supprimés. Testé sans root avec un faux vmnet ; l'installation avec `sudo` et l'essai de VM en pont/hôte seul restent

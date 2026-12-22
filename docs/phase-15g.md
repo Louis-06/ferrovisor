@@ -4,7 +4,7 @@
 
 Ouverture : menu **Machine > Topologie du réseau…** (⌥⌘T) ou bouton « Topologie… » de la fenêtre « Réseaux ».
 
-Logique pure et testée dans `FerrovisorKit` (vues minces dans `app/Sources/Ferrovisor/Topology*.swift`) :
+Logique pure et testée (depuis l'étape 19h, lot 2, elle est en Rust dans `fv-core` : `logic::topology`, `topology_layout`, `topology_actions`, exposée par `fv-ffi` ; `fvctl network topology` la décrit en texte ; seul `TopologyStore` reste en Swift dans `FerrovisorKit` ; vues minces dans `app/Sources/Ferrovisor/Topology*.swift`). Les trois blocs ci-dessous gardent leurs anciens noms Swift :
 - `TopologyLogic` : graphe (nœuds Internet, Mac, interfaces, proxys, réseaux, VM, tunnels ; liens carte, NAT, pont, hôte, redirections, sortie imposée, tunnels), niveaux de débit (épaisseur et animation du trait).
 - `TopologyLayout` : disposition automatique en colonnes (Internet/Mac, réseaux, VM, tunnels) par barycentre, positions déplacées conservées, zoom 0,4 à 2 ; `TopologyStore` mémorise positions et zoom dans `topology-layout.json` (dossier de données de Ferrovisor, ou `FV_HOME`).
 - `TopologyActions` : règles d'actions permises (déplacer, ajouter, retirer une carte, couper, supprimer un réseau) avec refus en clair, par exemple VM en marche : « arrêtez-la pour déplacer sa carte ».

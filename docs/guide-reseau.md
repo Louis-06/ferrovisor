@@ -9,7 +9,7 @@ et en ligne de commande (`fvctl`, dont l'aide est en français : `fvctl network 
 Une VM a une ou plusieurs **cartes réseau**. Chaque carte est branchée par un **câble** sur un **réseau virtuel**, un peu
 comme une prise sur un commutateur. Le réseau décide qui voit qui et par où l'on sort vers Internet.
 
-Pour tout voir d'un coup : menu **Machine > Topologie du réseau…** (⌥⌘T), ou le bouton « Topologie… » de la fenêtre « Réseaux ».
+Pour tout voir d'un coup : menu **Machine > Topologie du réseau…** (⌥⌘T), ou le bouton « Topologie… » de la fenêtre « Réseaux ». En ligne de commande : `fvctl network topology` (ou `--json`) décrit les mêmes nœuds et liens, avec le même calcul (sans les débits en direct).
 
 ## 2. Les types de réseau et quand les choisir
 
