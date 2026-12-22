@@ -121,18 +121,13 @@ pub fn personal_paths(app: &Path) -> Res<Vec<String>> {
     Ok(bad)
 }
 
-/// Composants construits à part, hors de ce dépôt (non reconstruits par `cargo xtask dmg`) : leurs
-/// chemins personnels éventuels sont signalés, sans faire échouer le contrôle. Le firmware est figé
-/// par empreintes ; ceux de la pile 3D sont masqués à la copie (`app::mask_home`).
-const EXTERNAL_PARTS: &[&str] = &["Contents/Resources/firmware/"];
-
 /// Fichiers de l'app dont les octets contiennent `home` (le dossier personnel de la machine qui
-/// construit, lu à l'exécution). Retourne (échecs, avertissements) : les composants de
-/// `EXTERNAL_PARTS` (pile 3D, firmware) sont seulement signalés.
-pub fn home_in_binaries(app: &Path, home: &str) -> Res<(Vec<String>, Vec<String>)> {
-    let (mut bad, mut warn) = (Vec::new(), Vec::new());
+/// construit, lu à l'exécution). Le contenu compressé du firmware n'est pas décompressé ici :
+/// `scripts/build-firmware.sh` compile hors du dossier personnel.
+pub fn home_in_binaries(app: &Path, home: &str) -> Res<Vec<String>> {
+    let mut bad = Vec::new();
     if home.len() < 2 {
-        return Ok((bad, warn));
+        return Ok(bad);
     }
     let needle = home.as_bytes();
     for r in list_files(app)? {
@@ -142,17 +137,11 @@ pub fn home_in_binaries(app: &Path, home: &str) -> Res<(Vec<String>, Vec<String>
             continue;
         }
         let Ok(b) = fs::read(&p) else { continue };
-        if !b.windows(needle.len()).any(|w| w == needle) {
-            continue;
-        }
-        let name = r.display().to_string();
-        if EXTERNAL_PARTS.iter().any(|d| name.starts_with(d)) {
-            warn.push(name);
-        } else {
-            bad.push(name);
+        if b.windows(needle.len()).any(|w| w == needle) {
+            bad.push(r.display().to_string());
         }
     }
-    Ok((bad, warn))
+    Ok(bad)
 }
 
 // Chaque contrôle est un petit bloc dont les erreurs `?` deviennent un résultat de `step`.
@@ -300,16 +289,11 @@ pub fn audit(app: &Path, failures: &mut Vec<String>) {
         std::env::var("HOME")
             .map_err(|_| "HOME non défini".to_string())
             .and_then(|h| home_in_binaries(app, &h))
-            .and_then(|(bad, warn)| {
-                if !bad.is_empty() {
-                    Err(bad.join(", "))
-                } else if warn.is_empty() {
+            .and_then(|bad| {
+                if bad.is_empty() {
                     Ok("aucun".into())
                 } else {
-                    Ok(format!(
-                        "AVERTISSEMENT : composants construits à part (pile 3D, firmware), chemins personnels encore présents dans {}",
-                        warn.join(", ")
-                    ))
+                    Err(bad.join(", "))
                 }
             }),
         failures,
@@ -376,8 +360,9 @@ mod tests {
             format!("\0{home}/y\0"),
         )
         .unwrap();
-        let (bad, warn) = home_in_binaries(d.path(), home).unwrap();
-        assert_eq!(bad, vec!["Contents/MacOS/sale".to_string()]);
-        assert_eq!(warn, vec!["Contents/Resources/firmware/code".to_string()]);
+        assert_eq!(
+            home_in_binaries(d.path(), home).unwrap(),
+            ["Contents/MacOS/sale", "Contents/Resources/firmware/code"]
+        );
     }
 }

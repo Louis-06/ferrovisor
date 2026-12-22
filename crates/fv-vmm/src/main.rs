@@ -405,7 +405,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             },
             None => None,
         };
-        let spec = VmSpec {
+        let mut spec = VmSpec {
             cpus: args.cpus,
             ram_mib: args.memory,
             code: args.code.clone(),
@@ -515,6 +515,9 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
                         break ExitCode::SUCCESS;
                     }
                     eprintln!("fv-vmm : redémarrage de la machine");
+                    // `--paused` ne vaut que pour le premier départ (chargement d'un instantané) :
+                    // sinon la machine recréée attendrait un `cont` que personne n'enverra.
+                    spec.paused = false;
                 }
                 VmExit::Off => break ExitCode::SUCCESS,
                 VmExit::Error(e) => {

@@ -9,7 +9,8 @@
 #   <préfixe>/ferrovisor-aarch64-vars.fd   modèle de variables UEFI vierges (64 Mio, mode « setup »)
 #   <préfixe>/manifest.json                versions, options, empreintes SHA-256
 #
-# Variables : FV_FW_WORK    sources et compilation (défaut ~/Library/Caches/Ferrovisor/fw ; SANS espace)
+# Variables : FV_FW_WORK    sources et compilation (défaut /tmp/ferrovisor-fw ; SANS espace, et sans
+#                           dossier personnel : EDK2 inscrit ce chemin dans le firmware)
 #             FV_FW_PREFIX  préfixe d'installation (défaut ~/.ferrovisor/firmware)
 #             FV_FW_TARGET  RELEASE (défaut) ou DEBUG
 #             FV_FW_FLAVOR  secure (défaut) ou shell : variante de test du VMM natif (phase 10),
@@ -25,7 +26,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-WORK="${FV_FW_WORK:-$HOME/Library/Caches/Ferrovisor/fw}"
+WORK="${FV_FW_WORK:-/tmp/ferrovisor-fw}"
 PREFIX="${FV_FW_PREFIX:-$HOME/.ferrovisor/firmware}"
 TARGET="${FV_FW_TARGET:-RELEASE}"
 BREW="${HOMEBREW_PREFIX:-/opt/homebrew}"

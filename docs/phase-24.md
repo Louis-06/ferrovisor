@@ -30,5 +30,20 @@ restauration : la note reprend où elle en était. Vraie sortie du Mac (silence,
 - Pile 3D : le dossier personnel de la machine de construction est masqué à longueur égale dans la copie embarquée
   (`app::mask_home`), puis les fichiers sont re-signés ; les originaux de `~/.ferrovisor/3d` ne changent pas.
 - README et SECURITY réécrits en anglais.
+- Firmware recompilé (mêmes sources, versions et options) dans `/tmp/ferrovisor-fw`, désormais le dossier par défaut de
+  `scripts/build-firmware.sh` : EDK2 inscrit le chemin de compilation dans le firmware, y compris dans sa partie
+  compressée. `verify` refuse maintenant tout fichier de l'app qui contient le dossier personnel, firmware compris.
+
+Essais du nouveau firmware (clones) : Windows 11 démarre, redémarre, Secure Boot actif et TPM 2.0 présent ; Kali démarre et
+redémarre ; l'installateur Debian démarre (console série) ; un instantané à chaud de Kali pris avec l'ancienne version se
+recharge avec la nouvelle. BitLocker non essayé : les mesures du TPM changent avec le firmware.
+
+## 24c. Redémarrage après la restauration d'un instantané à chaud
+
+Une VM restaurée avec sa mémoire restait figée au redémarrage suivant : `fv-vmm --paused` recréait la machine en pause.
+La pause ne vaut plus que pour le premier départ. Vérifié sous Windows (restauration, redémarrage, agent joignable).
+
+**Défaut connu, antérieur à cette étape** : avec une VM Linux, rien ne s'affiche tant que le pilote graphique de Linux n'est
+pas chargé (firmware et GRUB invisibles). L'installateur Debian lancé à la main reste sur la console série, sans image.
 
 Assistant réseau et réseau « Hôte seul » validés par l'utilisateur (Kali joignable depuis le Mac) ; pont Ethernet USB reporté.
