@@ -324,6 +324,14 @@ enum Command {
         #[arg(long)]
         restore_secure_boot: bool,
     },
+    /// Carte son de la VM (sortie sur les haut-parleurs du Mac, pas de micro) : `on` ou `off`, VM
+    /// arrêtée. Sans argument, affiche le réglage.
+    Audio {
+        name: String,
+        /// `on` ou `off`
+        #[arg(value_parser = ["on", "off"])]
+        state: Option<String>,
+    },
     /// Réglages d'écran d'une VM (étape 20a) : sans option, affiche le réglage. `--mode fit`
     /// (défaut : la résolution suit la fenêtre de l'app) ou `fixed` (résolution imposée,
     /// `--resolution`). VM arrêtée : pris au prochain démarrage (annoncé par l'EDID du GPU
@@ -6933,6 +6941,18 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 print_json(&vm_json(&info));
             } else {
                 println!("ISO d'installation et média unattend retirés de « {name} ».");
+            }
+        }
+        Command::Audio { name, state } => {
+            let info = match state.as_deref() {
+                None => manager.get(&name)?,
+                Some(s) => manager.set_audio(&name, s == "on")?,
+            };
+            let on = info.config.audio;
+            if json_out {
+                print_json(&serde_json::json!({ "name": name, "audio": on }));
+            } else {
+                println!("Son de « {name} » : {}", if on { "actif" } else { "coupé" });
             }
         }
         Command::Gpu {

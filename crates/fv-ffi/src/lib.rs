@@ -261,6 +261,8 @@ pub struct VmInfo {
     /// Média « Outils Ferrovisor » attaché (lecteur FV_TOOLS dans l'invité).
     pub tools_attached: bool,
     pub keyboard_mode: KeyboardMode,
+    /// Carte son présente (sortie sur les haut-parleurs du Mac).
+    pub audio: bool,
     /// Presse-papiers partagé avec l'invité (via l'agent).
     pub clipboard_sharing: bool,
     /// Résolution de l'invité : suit la fenêtre ou fixe.
@@ -349,6 +351,7 @@ impl From<CoreInfo> for VmInfo {
             install_iso: c.install_iso.map(|p| p.to_string_lossy().into_owned()),
             tools_attached: c.tools_media,
             keyboard_mode: c.keyboard.mode.into(),
+            audio: c.audio,
             clipboard_sharing: c.sharing.clipboard,
             display_resize: c.display.resize.into(),
             display_retina: c.display.retina,
@@ -904,6 +907,12 @@ impl FvManager {
                 width: r.width,
                 height: r.height,
             }))
+    }
+
+    /// Ajoute ou retire la carte son (VM arrêtée ; persisté).
+    pub fn set_audio(&self, name: String, on: bool) -> Result<(), FvError> {
+        self.manager.set_audio(&name, on)?;
+        Ok(())
     }
 
     pub fn set_display_retina(&self, name: String, retina: bool) -> Result<(), FvError> {

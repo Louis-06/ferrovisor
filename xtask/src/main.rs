@@ -11,6 +11,7 @@ mod appcheck;
 mod checks;
 mod dmg;
 mod guest;
+mod licenses;
 mod nethelper;
 mod tpm;
 mod util;

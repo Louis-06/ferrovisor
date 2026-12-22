@@ -5,6 +5,7 @@
 //! assemblent la machine. Voir `docs/phase-10.md`.
 
 pub mod acpi;
+pub mod audio;
 pub mod bus;
 pub mod console;
 pub mod ctl;

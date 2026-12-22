@@ -1,111 +1,106 @@
-# Politique de sécurité
+# Security policy
 
-*English summary: Ferrovisor is alpha software and has not been independently audited. Do not use it to
-contain hostile code or malware, or to hold sensitive data. Please report vulnerabilities privately through
-GitHub (**Security → Report a vulnerability**), in French or English, never in a public issue.*
+## Project status
 
-## État du projet
+Ferrovisor is **alpha software**. It has had **no independent security audit**.
 
-Ferrovisor est en **version alpha**. Il n'a fait l'objet d'**aucun audit de sécurité indépendant**.
+- Do not run malware in it, and do not rely on it to contain a hostile system.
+- Do not keep sensitive data in it without a backup elsewhere.
+- The protections below are design goals tested by the author, not guarantees.
 
-- N'y exécutez pas de logiciel malveillant et ne comptez pas sur lui pour contenir un système hostile.
-- N'y gardez pas de données sensibles sans sauvegarde ailleurs.
-- Les garanties ci-dessous sont des objectifs de conception, testés par l'auteur, pas des certitudes.
+## Supported versions
 
-## Versions suivies
-
-| Version | Correctifs de sécurité |
+| Version | Security fixes |
 |---|---|
-| Branche `main` | oui, au mieux |
-| Toute autre version | non |
+| `main` branch and the latest prerelease, if any | yes, best effort |
+| Anything older | no |
 
-## Signaler une vulnérabilité
+## Reporting a vulnerability
 
-Utilisez le signalement privé de GitHub : onglet **Security**, puis **Report a vulnerability**.
-**N'ouvrez pas d'issue publique** pour une faille.
+Use GitHub's private reporting: **Security** tab, then **Report a vulnerability**. English and French are both fine.
+**Do not open a public issue** for a vulnerability.
 
-Indiquez si possible :
+If you can, include:
 
-- le commit utilisé, la version de macOS, la puce du Mac et le système de la VM ;
-- ce que la faille permet, et depuis où (VM, réseau, autre compte du Mac) ;
-- les étapes ou un exemple minimal pour la reproduire.
+- the version or commit, the macOS version, the Mac's chip and the guest system;
+- what the vulnerability allows, and from where (VM, network, another account on the Mac);
+- the steps, or a minimal example, to reproduce it.
 
-Retirez des journaux et des captures les mots de passe, clés et données personnelles. N'envoyez ni disque de
-VM ni état de mémoire.
+Remove passwords, keys and personal data from logs and screenshots. Do not send VM disks or memory states.
 
-Le projet est tenu par une seule personne, sur son temps libre : les réponses se font **au mieux, sans délai
-garanti**. Merci de laisser un délai raisonnable pour corriger avant toute publication ; un délai de 90 jours
-est une bonne base. Il n'y a pas de prime. Les personnes qui signalent une faille sont citées si elles le
-souhaitent.
+One person maintains this project in their spare time. Replies are **best effort, with no guaranteed delay**. Please
+allow reasonable time for a fix before publishing; 90 days is a good baseline. There is no bounty. Reporters are
+credited if they wish.
 
-Ne testez que sur vos propres machines et vos propres VM.
+Only test on your own machines and your own VMs.
 
-## Modèle de menace
+## Threat model
 
-### Ce qui est considéré comme non fiable
+### Untrusted
 
-- **Le contenu de la VM**, y compris son noyau et l'agent invité : ses messages, fichiers et trames réseau
-  sont traités comme hostiles.
-- **Les fichiers fournis** : images ISO et images disque.
-- **Le réseau.**
+- **Everything in the VM**, including its kernel and the guest agent: its messages, files and network frames are treated
+  as hostile.
+- **Files you provide**: ISO and disk images.
+- **The network.**
 
-### Ce qui est considéré comme fiable
+### Trusted
 
-- macOS, le compte utilisateur qui lance Ferrovisor et les programmes qui tournent sous ce compte.
-- **L'hôte vis-à-vis de la VM** : l'agent invité exécute, avec les droits administrateur de la VM, ce que le
-  Mac lui demande. Qui contrôle votre compte sur le Mac contrôle donc vos VM.
+- macOS, the user account running Ferrovisor, and the programs running under that account.
+- **The host, as seen from the VM**: the guest agent runs what the Mac asks with administrator rights inside the VM.
+  Whoever controls your Mac account therefore controls your VMs.
 
-### Ce qui nous intéresse en priorité
+### What matters most
 
-- sortir de la VM, ou lire ou écrire la mémoire du Mac depuis la VM ;
-- lire ou écrire sur le Mac hors du dossier partagé ou du dossier de transfert choisi ;
-- obtenir des droits root sur le Mac par l'un des assistants privilégiés ;
-- contourner l'isolation entre réseaux virtuels ou le pare-feu d'une VM ;
-- faire fuir un secret (mot de passe, jeton de tunnel, identifiant de partage) dans un journal, un argument de
-  commande ou un fichier lisible par d'autres ;
-- prendre plus de droits dans la VM par l'agent invité ;
-- tromper la vérification des images téléchargées.
+- escaping the VM, or reading or writing the Mac's memory from the VM;
+- reading or writing files on the Mac outside the chosen shared or transfer folder;
+- gaining root on the Mac through the privileged network helper;
+- bypassing the isolation between virtual networks, or a VM's firewall;
+- leaking a secret (password, tunnel token, share credentials) in a log, a command argument or a file others can read;
+- gaining more rights inside the VM through the guest agent;
+- defeating the verification of downloaded images.
 
-### Hors périmètre
+### Out of scope
 
-- un attaquant qui contrôle déjà votre compte macOS ou root ;
-- les failles propres au système invité, à macOS ou aux dépendances (à signaler à leurs auteurs ; dites-le-nous
-  aussi si Ferrovisor les rend exploitables) ;
-- une VM qui se bloque elle-même ou consomme les ressources qui lui ont été données ;
-- les réglages affaiblis volontairement.
+- an attacker who already controls your macOS account or root;
+- flaws in the guest system, macOS or dependencies (report those to their authors, and tell us too if Ferrovisor makes
+  them exploitable);
+- a VM that hangs itself or uses up the resources it was given;
+- settings weakened on purpose.
 
-## Protections en place
+## Protections in place
 
-- Le moteur natif `fv-vmm` est écrit en Rust et tourne sous votre compte, sans droits root ni extension noyau.
-- Les partages de fichiers n'écoutent que sur `127.0.0.1`, exigent des identifiants et ne suivent pas les liens
-  vers l'extérieur du dossier partagé.
-- Les fichiers venus de la VM sont contrôlés avant d'être livrés : noms validés, liens symboliques refusés,
-  jamais d'écrasement.
-- L'assistant privilégié du réseau est facultatif et s'installe avec votre accord. Il vérifie qui l'appelle et
-  limite les opérations permises.
-- Les images du catalogue sont vérifiées par leur empreinte SHA-256.
-- Les mots de passe des VM Linux ne sont enregistrés que hachés ; le média qui porte ce hachage est supprimé une
-  fois la configuration terminée.
-- Secure Boot est actif par défaut quand le système invité le permet et que le firmware Ferrovisor est installé.
+- The native engine `fv-vmm` is written in Rust and runs under your account, without root or a kernel extension.
+- Windows file sharing uses `fv-smbd`, an SMB3 server written in Rust. It requires credentials and does not follow links
+  leading outside the shared folder. New Linux VMs use virtio-fs, with the same rule.
+- Files coming from the VM are checked before delivery: names are validated, symbolic links are refused, and nothing is
+  overwritten.
+- The privileged network helper is optional and installed only with your consent. It runs in a sandbox, checks who is
+  calling and restricts the allowed operations.
+- Catalog images are verified against their SHA-256 hash.
+- Linux VM passwords are only stored hashed; the medium carrying the hash is deleted once setup is complete.
+- Secure Boot is on by default when the guest system supports it.
+- The virtual sound card only plays sound. A VM cannot reach the Mac's microphone.
 
-## Limites connues
+## Known limits
 
-- **Le processus du moteur n'est pas enfermé dans un bac à sable.** Une évasion de VM donnerait les droits de
-  votre compte macOS.
-- **L'accélération 3D est expérimentale et désactivée par défaut.** Elle fait traiter des commandes de la VM par
-  de grosses bibliothèques C et C++. Sous Windows, elle exige le mode test et la coupure de Secure Boot.
-  Sous Linux (étape 20c), le décodeur OpenGL de virglrenderer tourne dans le processus du moteur lui-même et les
-  shaders de la VM sont compilés par le pilote OpenGL d'Apple : voir `docs/phase-20c.md`, § Sécurité.
-  Ne l'activez pas pour une VM à laquelle vous ne faites pas confiance.
-- **Les disques, les instantanés et la mémoire enregistrée des VM ne sont pas chiffrés** par Ferrovisor. Activez
-  FileVault. L'effacement d'un fichier n'est pas garanti sur APFS.
-- **L'installation automatique de Windows crée un compte local sans mot de passe.** Ajoutez-en un.
-- **Les bureaux Linux préparés par Ferrovisor ouvrent la session automatiquement** par défaut, et SSH peut y être
-  actif. Choisissez un mot de passe solide.
-- **Kali** démarre sans Secure Boot.
-- **Le presse-papiers partagé** est lisible par la VM tant que l'option est active.
-- **Un tunnel Cloudflare rend le service visé public sur Internet.**
-- **Une capture réseau** peut contenir des données sensibles en clair.
-- **L'application n'est ni signée par un compte développeur Apple ni notariée.** Compilez-la vous-même depuis ce
-  dépôt ; ne faites pas confiance à une copie venue d'ailleurs.
-- Certaines fonctions passent encore par des logiciels tiers (Samba, MoltenVK, et `glib`/`json-glib` pour swtpm ; swtpm, libtpms et OpenSSL sont compilés depuis les sources, étape 19g) : gardez-les à jour.
+- **The engine process is not sandboxed.** A VM escape would give the attacker the rights of your macOS account.
+- **3D acceleration is experimental and off by default.** It makes large C and C++ libraries process commands from the
+  VM. On Windows it requires test signing mode and turning Secure Boot off. On Linux, virglrenderer's OpenGL decoder runs
+  inside the engine process, and Apple's OpenGL driver compiles the VM's shaders (see `docs/phase-20c.md`, in French).
+  Do not enable it for a VM you do not trust.
+- **VM disks, snapshots and saved memory are not encrypted** by Ferrovisor. Turn on FileVault. Erasing a file is not
+  guaranteed on APFS.
+- **The TPM state is stored next to the VM**, protected only by your account's file permissions. Losing or resetting it
+  makes BitLocker ask for its recovery key: keep that key elsewhere.
+- **The unattended Windows installation creates a local account with no password.** Set one.
+- **Linux desktops prepared by Ferrovisor log in automatically** by default, and SSH may be enabled. Choose a strong
+  password.
+- **Kali** starts without Secure Boot.
+- **The shared clipboard** can be read by the VM while the option is on.
+- **A Cloudflare tunnel makes the target service public on the Internet.**
+- **A network capture** may contain sensitive data in clear text.
+- **The app is neither signed with an Apple developer account nor notarized**, so macOS cannot confirm where a copy comes
+  from. Only use the image from this repository's Releases page, compare its SHA-256 with the one published there, or
+  build the app yourself.
+- The app embeds third-party code (OpenSSL, libtpms, EDK2, virglrenderer, DXMT and others, listed in the app's license
+  folder). Fixes to these components only reach you with a new version of Ferrovisor.

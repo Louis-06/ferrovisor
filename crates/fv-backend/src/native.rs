@@ -389,6 +389,9 @@ pub fn build_vmm_args_with_media(
         if nics.is_empty() {
             args.extend(["--net".into(), "user".into()]);
         }
+        if config.audio {
+            args.push("--audio".into());
+        }
         // Dossier partagé : redirection `guestfwd` du réseau utilisateur vers
         // notre `smbd` en mode inetd), voir `sharing`. Avec `fv-netd`, la redirection est portée
         // par le démon (10.0.2.4 du réseau).

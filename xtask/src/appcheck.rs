@@ -26,6 +26,9 @@ pub const REQUIRED_EXEC: &[&str] = &[
 /// Autres fichiers exigés.
 pub const REQUIRED_FILES: &[&str] = &[
     "Contents/Info.plist",
+    "Contents/Resources/Licenses/LICENSE.txt",
+    "Contents/Resources/Licenses/NOTICE.txt",
+    "Contents/Resources/Licenses/THIRD-PARTY.txt",
     "Contents/Resources/AppIcon.icns",
     "Contents/Resources/fv-agent.exe",
     "Contents/Resources/viogpu3d-arm64/viogpu3d.inf",
@@ -119,9 +122,9 @@ pub fn personal_paths(app: &Path) -> Res<Vec<String>> {
 }
 
 /// Composants construits à part, hors de ce dépôt (non reconstruits par `cargo xtask dmg`) : leurs
-/// chemins personnels éventuels sont signalés, sans faire échouer le contrôle. Le firmware est en
-/// plus figé par empreintes (une VM déjà créée doit le retrouver octet pour octet).
-const EXTERNAL_PARTS: &[&str] = &["Contents/Resources/3d/", "Contents/Resources/firmware/"];
+/// chemins personnels éventuels sont signalés, sans faire échouer le contrôle. Le firmware est figé
+/// par empreintes ; ceux de la pile 3D sont masqués à la copie (`app::mask_home`).
+const EXTERNAL_PARTS: &[&str] = &["Contents/Resources/firmware/"];
 
 /// Fichiers de l'app dont les octets contiennent `home` (le dossier personnel de la machine qui
 /// construit, lu à l'exécution). Retourne (échecs, avertissements) : les composants de
@@ -361,7 +364,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let home = "/Users/exemple-test";
         fs::create_dir_all(d.path().join("Contents/MacOS")).unwrap();
-        fs::create_dir_all(d.path().join("Contents/Resources/3d")).unwrap();
+        fs::create_dir_all(d.path().join("Contents/Resources/firmware")).unwrap();
         fs::write(d.path().join("Contents/MacOS/propre"), b"\0abc\0").unwrap();
         fs::write(
             d.path().join("Contents/MacOS/sale"),
@@ -369,12 +372,12 @@ mod tests {
         )
         .unwrap();
         fs::write(
-            d.path().join("Contents/Resources/3d/lib"),
+            d.path().join("Contents/Resources/firmware/code"),
             format!("\0{home}/y\0"),
         )
         .unwrap();
         let (bad, warn) = home_in_binaries(d.path(), home).unwrap();
         assert_eq!(bad, vec!["Contents/MacOS/sale".to_string()]);
-        assert_eq!(warn, vec!["Contents/Resources/3d/lib".to_string()]);
+        assert_eq!(warn, vec!["Contents/Resources/firmware/code".to_string()]);
     }
 }

@@ -17,6 +17,11 @@ autorisation qu'Apple réserve aux développeurs inscrits).
 | Accélération 3D Windows | **expérimentale** : pilote viogpu3d signé par un certificat de test, mode test de Windows, incompatible avec Secure Boot ; pile 3D autonome (17c) | `docs/phase-7a.md`, `docs/phase-10.md` |
 | Accélération 3D Linux | **expérimentale, désactivée par défaut** (étape 20c) : OpenGL 4.1 par virgl (CGL, `vrend` dans `fv-vmm`) accélère le bureau Kali et Ubuntu (glmark2 6,6 fois plus vite que llvmpipe), Vulkan par Venus (noyau invité 7.2+) ; `fvctl gpu VM virgl` | `docs/phase-20c.md`, `docs/phase-16g.md` |
 
+## Étape 24 : préparation de la publication
+
+- **24a (fait)** : son des VM (carte Intel HD Audio, sortie seule). Voir `docs/phase-24.md`.
+- **24b** : licences dans l'app, chemins personnels retirés de la pile 3D, README et SECURITY en anglais.
+
 ## Étape 20 : affichage
 
 - **20a (fait)** : résolution modifiable dans les réglages des VM Windows et Linux (mode « ajusté à la fenêtre » ou

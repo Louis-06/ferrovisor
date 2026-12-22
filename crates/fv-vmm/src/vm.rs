@@ -86,6 +86,8 @@ pub struct VmSpec {
     pub rtc_localtime: bool,
     /// Générateur aléatoire virtio-rng (Linux : `/dev/hwrng`, entropie dès le démarrage).
     pub rng: bool,
+    /// Carte son Intel HD Audio (sortie vers les haut-parleurs du Mac).
+    pub audio: bool,
     /// Dossiers partagés virtio-fs (Linux) : un périphérique par entrée.
     pub shares: Vec<crate::dev::virtio_fs::ShareSpec>,
 }
@@ -305,6 +307,11 @@ fn snap_info(spec: &VmSpec) -> SnapInfo {
     // Matériel ajouté plus tard : mentionné seulement s'il est présent (VM historiques inchangées).
     let desc = if spec.rng {
         format!("{desc};rng=1")
+    } else {
+        desc
+    };
+    let desc = if spec.audio {
+        format!("{desc};audio=1")
     } else {
         desc
     };
@@ -955,6 +962,20 @@ impl Vm {
                     keyboard: Some(kbd),
                     tablet: Some(tab),
                 };
+            }
+            // Carte son : en dernier, pour ne déplacer aucun périphérique existant.
+            if spec.audio {
+                let mut h = host.lock().unwrap();
+                let irq = Arc::new(IntxLine {
+                    lines: intx.clone(),
+                    slot: h.next_slot(),
+                });
+                h.add_device(Box::new(crate::dev::hda::Hda::new(
+                    mem.clone(),
+                    irq,
+                    Arc::new(GicMsi),
+                    crate::audio::default_sink(),
+                )));
             }
             bus.add(
                 "pci-ecam",

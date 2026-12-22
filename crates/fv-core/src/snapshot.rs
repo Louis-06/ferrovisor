@@ -49,6 +49,9 @@ pub struct SnapshotHardware {
     pub install_iso: bool,
     /// Le média des outils était branché (appareil USB présent dans l'état sauvegardé).
     pub tools_media: bool,
+    /// La carte son était présente (absente des instantanés d'avant son arrivée).
+    #[serde(default)]
+    pub audio: bool,
 }
 
 /// Médias et fichiers de la VM capturés avec l'instantané, hors disque, UEFI, TPM et configuration
@@ -327,6 +330,7 @@ fn hardware_of(config: &VmConfig, tools_attached: bool) -> SnapshotHardware {
         memory_mib: config.memory_mib,
         install_iso: config.install_iso.is_some(),
         tools_media: tools_attached,
+        audio: config.audio,
     }
 }
 
@@ -1073,8 +1077,11 @@ impl Manager {
     ) -> Result<(), String> {
         let want_tools = meta.hardware.as_ref().is_some_and(|h| h.tools_media);
         let mut config = bundle.load().map_err(|e| e.to_string())?;
-        if config.tools_media != want_tools {
+        // Un instantané sans carte son se recharge sans elle (à réactiver ensuite, VM arrêtée).
+        let want_audio = meta.hardware.as_ref().is_some_and(|h| h.audio);
+        if (config.tools_media, config.audio) != (want_tools, want_audio) {
             config.tools_media = want_tools;
+            config.audio = want_audio;
             bundle.save(&config).map_err(|e| e.to_string())?;
         }
         progress(Progress::new("Démarrage de la VM en pause", None));
@@ -1722,6 +1729,15 @@ mod tests {
         assert_eq!(m.status("w").unwrap(), VmState::Running);
         assert!(!b.snapshots_dir().join(BACKUP_DIR).exists());
         assert!(m.snapshots("w").unwrap()[0].current);
+        assert!(b.load().unwrap().audio);
+        // Instantané d'avant la carte son : la VM est relancée sans elle.
+        let meta = b.snapshot_dir(&s.id).join("meta.json");
+        let mut j: serde_json::Value = serde_json::from_slice(&fs::read(&meta).unwrap()).unwrap();
+        j["hardware"].as_object_mut().unwrap().remove("audio");
+        fs::write(&meta, j.to_string()).unwrap();
+        m.restore_snapshot("w", &s.id, RestoreOptions::default(), &noop)
+            .unwrap();
+        assert!(!b.load().unwrap().audio);
         // La configuration peut être restaurée aussi (VM de toute façon relancée).
         m.restore_snapshot(
             "w",

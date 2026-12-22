@@ -135,6 +135,22 @@ struct DetailView: View {
         }
     }
 
+    /// Carte son : matériel de la VM, donc modifiable seulement VM arrêtée.
+    private func audioSection(idle: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle(
+                "Son (haut-parleurs du Mac)",
+                isOn: Binding(
+                    get: { vm.audio },
+                    set: { on in Task { await model.setAudio(vm.name, on) } })
+            )
+            .disabled(!idle || !isStopped)
+            if !isStopped {
+                Text("Modifiable VM arrêtée.").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
     private var specs: some View {
         Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 8) {
             row("Système", vm.linuxDistro.map { "Linux · \($0)" } ?? vm.os)
@@ -833,6 +849,7 @@ struct DetailView: View {
                 vm: vm.name, running: isRunning,
                 hasNics: !(model.networkUI.nics[vm.name] ?? []).isEmpty)
             DisplaySettingsSection(vm: vm, idle: idle)
+            audioSection(idle: idle)
             secureBootSection(idle: idle)
             if !vm.isLinux {
                 gpu3d(idle: idle)

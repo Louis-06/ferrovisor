@@ -785,6 +785,10 @@ pub struct VmConfig {
     pub network: NetworkConfig,
     #[serde(default)]
     pub keyboard: KeyboardConfig,
+    /// Carte son (sortie sur les haut-parleurs du Mac). Active par défaut, y compris pour les VM
+    /// créées avant son arrivée ; changée VM arrêtée.
+    #[serde(default = "default_true")]
+    pub audio: bool,
     #[serde(default)]
     pub sharing: SharingConfig,
     /// Média « Outils Ferrovisor » attaché (pilotes invité) : pris en compte à chaque démarrage.
@@ -825,6 +829,7 @@ impl VmConfig {
             display: DisplayConfig::default(),
             network: NetworkConfig::default(),
             keyboard: KeyboardConfig::default(),
+            audio: true,
             sharing: SharingConfig::default(),
             tools_media: false,
             firmware: FirmwareConfig::default(),

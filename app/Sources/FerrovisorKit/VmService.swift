@@ -110,6 +110,13 @@ public final class VmService: Sendable {
         }.value
     }
 
+    /// Ajoute ou retire la carte son (VM arrêtée ; persisté).
+    public func setAudio(_ name: String, _ on: Bool) async throws {
+        try await Task.detached { [manager] in
+            try manager.setAudio(name: name, on: on)
+        }.value
+    }
+
     /// Active ou coupe la haute résolution Retina (persisté).
     public func setDisplayRetina(_ name: String, _ retina: Bool) async throws {
         try await Task.detached { [manager] in

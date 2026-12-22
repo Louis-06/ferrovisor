@@ -1481,6 +1481,21 @@ impl Manager {
         self.info(bundle)
     }
 
+    /// Ajoute ou retire la carte son (persisté ; VM arrêtée, prise au prochain démarrage).
+    pub fn set_audio(&self, name: &str, on: bool) -> Result<VmInfo, CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        let mut config = bundle.load()?;
+        if config.audio != on {
+            // Matériel PCI : pas de branchement à chaud.
+            if !matches!(self.info(bundle.clone())?.state, VmState::Stopped) {
+                return Err(CoreError::Running(name.to_string()));
+            }
+            config.audio = on;
+            bundle.save(&config)?;
+        }
+        self.info(bundle)
+    }
+
     /// Change le mode clavier (pris en compte immédiatement par l'écran, VM en cours ou non).
     pub fn set_keyboard_mode(&self, name: &str, mode: KeyboardMode) -> Result<VmInfo, CoreError> {
         let bundle = self.existing_bundle(name)?;
@@ -2346,6 +2361,8 @@ mod tests {
             m.get("k").unwrap().config.keyboard.mode,
             KeyboardMode::Translate
         );
+        assert!(m.get("k").unwrap().config.audio);
+        assert!(!m.set_audio("k", false).unwrap().config.audio);
         let i = m.set_keyboard_mode("k", KeyboardMode::Physical).unwrap();
         assert_eq!(i.config.keyboard.mode, KeyboardMode::Physical);
         assert_eq!(

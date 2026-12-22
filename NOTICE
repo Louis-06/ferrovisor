@@ -11,6 +11,13 @@ Aucun binaire tiers n'est inclus dans ce dépôt. Les scripts et le programme t�
 demande, des logiciels qui gardent leur propre licence (EDK2, libtpms, OpenSSL, swtpm, Samba, virtio-win, virglrenderer,
 ANGLE, MoltenVK, images des distributions Linux). Les dépendances Rust sont listées dans Cargo.lock.
 
+L'application empaquetée (`Ferrovisor.app`, image disque) contient, elle, des logiciels tiers compilés. Leurs licences et
+l'adresse de leurs sources exactes sont dans l'app (`Contents/Resources/Licenses/THIRD-PARTY.txt`), préparées par
+`cargo xtask app` à partir du dossier `licenses/`. En particulier, DXMT (`libdxmt-native.dylib`, pile 3D) est sous
+LGPL-2.1-or-later : bibliothèque séparée, non modifiée, que chacun peut remplacer dans l'app, puis re-signer :
+`codesign -f -s - <bibliothèque>`, puis `codesign -f -s - --preserve-metadata=entitlements,flags Ferrovisor.app`
+(sans `--deep`, qui retirerait au moteur son autorisation d'hyperviseur).
+
 Le TPM virtuel `fv-tpmd` (étape 19l) lie statiquement, à la compilation (`cargo xtask tpm`), deux logiciels dont les
 sources sont téléchargées et vérifiées (aucun code n'est copié dans ce dépôt) : libtpms (BSD-3-Clause, IBM et autres)
 et OpenSSL 3 (Apache-2.0). Il reprend de swtpm (BSD-3-Clause) seulement le protocole de contrôle (numéros de commandes de

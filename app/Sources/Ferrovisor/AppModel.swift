@@ -520,6 +520,16 @@ final class AppModel {
         await refresh()
     }
 
+    /// Carte son : VM arrêtée, prise en compte au prochain démarrage.
+    func setAudio(_ name: String, _ on: Bool) async {
+        do {
+            try await service.setAudio(name, on)
+        } catch {
+            errorMessage = message(for: error)
+        }
+        await refresh()
+    }
+
     /// Haute résolution (Retina) : appliqué tout de suite, puis persisté.
     func setDisplayRetina(_ name: String, _ retina: Bool) async {
         displayModel(for: name).applySettings(resize: nil, retina: retina)

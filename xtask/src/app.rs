@@ -242,6 +242,7 @@ pub fn build(complete: bool, app: &Path) -> Res<PathBuf> {
     embed_firmware(&app, complete)?;
     embed_3d_stack(&app, complete)?;
     embed_net_helper(&app, &r, complete)?;
+    crate::licenses::embed(&app, complete)?;
     if complete && !app.join("Contents/Resources/viogpu3d-arm64").is_dir() {
         return Err(
             "paquet du pilote 3D (target/guest/viogpu3d-arm64) absent : scripts/build-viogpu3d.sh"
@@ -446,8 +447,67 @@ fn embed_3d_stack(app: &Path, complete: bool) -> Res<()> {
     let dst = app.join("Contents/Resources/3d");
     copy_tree(&prefix, &dst)?;
     let _ = fs::remove_file(dst.join(".fv-3d-stack"));
+    if let Some(home) = std::env::var_os("HOME") {
+        let n = neutralize_home(&dst, &home.to_string_lossy())?;
+        if n > 0 {
+            println!("pile 3D : chemins personnels neutralisés dans {n} fichiers");
+        }
+    }
     println!("pile 3D embarquée : {shown} -> Contents/Resources/3d");
     Ok(())
+}
+
+/// Même texte, dossier personnel masqué **à longueur égale** (`exemple` → `xxxxxxx`) : les
+/// décalages d'un binaire ne bougent pas. `None` s'il n'y a rien à remplacer.
+pub fn mask_home(data: &[u8], home: &str) -> Option<Vec<u8>> {
+    let (dir, user) = home.rsplit_once('/')?;
+    if user.is_empty() {
+        return None;
+    }
+    let (from, to) = (
+        home.as_bytes(),
+        format!("{dir}/{}", "x".repeat(user.len())).into_bytes(),
+    );
+    let mut out = data.to_vec();
+    let mut found = false;
+    let mut i = 0;
+    while i + from.len() <= out.len() {
+        if out[i..].starts_with(from) {
+            out[i..i + from.len()].copy_from_slice(&to);
+            found = true;
+            i += from.len();
+        } else {
+            i += 1;
+        }
+    }
+    found.then_some(out)
+}
+
+/// Masque le dossier personnel dans la copie de la pile 3D (noms de fichiers sources des messages
+/// d'erreur et chemin d'installation, que `fv-vmm` remplace toujours), re-signe les Mach-O changés
+/// et met à jour leurs empreintes dans `MANIFEST.txt`. Renvoie le nombre de fichiers changés.
+fn neutralize_home(dir: &Path, home: &str) -> Res<usize> {
+    let mut n = 0;
+    for r in list_files(dir)? {
+        let p = dir.join(&r);
+        let data = fs::read(&p).map_err(ctx(format!("lecture de {}", p.display())))?;
+        let Some(clean) = mask_home(&data, home) else {
+            continue;
+        };
+        let before = sha256_hex(&data);
+        fs::write(&p, clean).map_err(ctx(format!("écriture de {}", p.display())))?;
+        if crate::appcheck::is_macho(&p) {
+            sign_adhoc(&p, false, None)?;
+        }
+        let after = sha256_file(&p)?;
+        let manifest = dir.join("MANIFEST.txt");
+        if let Ok(t) = fs::read_to_string(&manifest) {
+            fs::write(&manifest, t.replace(&before[..16], &after[..16]))
+                .map_err(ctx("écriture de MANIFEST.txt"))?;
+        }
+        n += 1;
+    }
+    Ok(n)
 }
 
 fn tree_has_qemu(dir: &Path) -> Res<bool> {
@@ -594,6 +654,16 @@ mod tests {
             "<dict><key>CFBundleShortVersionString</key><string>1.0.0-alpha.1</string></dict>"
         );
         assert!(plist_with_version("<dict/>", "1").is_err());
+    }
+
+    #[test]
+    fn dossier_personnel_masque_a_longueur_egale() {
+        let home = "/Users/exemple";
+        let masked = home.replace("exemple", "xxxxxxx");
+        let text = |h: &str| format!("\0{h}/a\0{h}/b\0").into_bytes();
+        assert_eq!(mask_home(&text(home), home), Some(text(&masked)));
+        assert!(mask_home(b"/Users/x/autre", home).is_none());
+        assert!(mask_home(b"/", "/").is_none());
     }
 
     #[test]

@@ -88,7 +88,7 @@ demande. Test ajouté, qui échoue sans la correction.
 
 **Vérifié** sur un clone, avec un seul lien ouvert dès le démarrage : avant, une seule demande, perdue ; après, une
 seconde demande arrive à l'assistant, le partage se connecte sans autre commande, et un dépôt par `fvctl` réussit.
-**Non vérifié :** le geste à la souris dans l'app.
+**Validé par l'utilisateur** (22 décembre 2026) : le geste à la souris dans l'app.
 
 **À améliorer.** Si le dossier du Mac choisi pour le partage n'existe plus, Windows affiche seulement « partage
 introuvable (code 67) ».
@@ -128,7 +128,7 @@ fichiers passe toujours par `~/Ferrovisor`.
 
 **Vérifié** sur un clone de Kali (Xfce), par la connexion d'affichage : flèche et barre de texte reçues, en 2D et en 3D ;
 dépôts par `fvctl` sur le Bureau, sans écraser l'existant, et repli sans Bureau.
-**Non vérifié :** l'affichage du curseur et du message dans l'app, à la souris ; GNOME (Ubuntu, Debian, Fedora), qui
+**Validé par l'utilisateur** sous Kali : curseur et dépôt à la souris dans l'app. **Non vérifié :** GNOME (Ubuntu, Debian, Fedora), qui
 n'affiche pas toujours les fichiers du Bureau.
 
 ## 23g : dépôt refusé après une mise à jour de l'agent (« identifiants non reçus »)
@@ -143,4 +143,4 @@ une demande retenue par le délai de 10 s part à la fin de ce délai. Cela vaut
 
 **Vérifié** sur un clone de Kali, un seul lien ouvert, agent relancé 2 à 3 s après la demande : ancienne version, aucune
 nouvelle demande ; nouvelle version, demande refaite à la fin du délai. Le dépôt par `fvctl` réussit.
-**Non vérifié :** le geste à la souris dans l'app, juste après une mise à jour de l'agent.
+**Validé par l'utilisateur** (22 décembre 2026) : le dépôt à la souris dans l'app.

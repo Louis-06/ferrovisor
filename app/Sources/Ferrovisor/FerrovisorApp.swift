@@ -22,6 +22,13 @@ struct FerrovisorApp: App {
                 Button("Nouvelle machine virtuelle…") { model.openNewVM() }
                     .keyboardShortcut("n")
             }
+            CommandGroup(after: .appInfo) {
+                Button("Licences des composants…") {
+                    if let dir = Bundle.main.resourceURL?.appendingPathComponent("Licenses") {
+                        NSWorkspace.shared.open(dir)
+                    }
+                }
+            }
             MachineCommands(model: model)
             PresentationCommands(model: model)
         }

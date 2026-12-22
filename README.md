@@ -1,109 +1,112 @@
 # Ferrovisor
 
 > [!WARNING]
-> **Version alpha : projet non finalisé.** Des fonctions manquent, d'autres peuvent casser, et le format des VM
-> peut changer sans conversion. N'y mettez rien d'important sans sauvegarde, et ne l'utilisez pas pour contenir
-> du code hostile. Aucune application prête à l'emploi n'est publiée : il faut la compiler (ou en faire une image disque
-> avec `cargo xtask dmg`, voir « Installer »).
->
-> *Alpha software, not finished. Expect bugs and breaking changes. The documentation is in French.*
+> **Alpha software, not finished.** Some features are missing, others may break, and the VM format may change
+> without a migration path. Back up anything important, and do not use Ferrovisor to contain hostile code.
 
-Ferrovisor est un logiciel de virtualisation open source pour **Mac Apple Silicon**. Il vise une expérience
-proche de Parallels Desktop, avec Windows 11 ARM et Linux arm64 comme systèmes invités. Son moteur, `fv-vmm`,
-est écrit en Rust sur l'Hypervisor.framework d'Apple ; l'interface est en SwiftUI.
+Ferrovisor is an open-source virtualization app for **Apple Silicon Macs**. It aims for an experience close to
+Parallels Desktop, with Windows 11 ARM and arm64 Linux as guest systems. Its engine, `fv-vmm`, is written in Rust on
+top of Apple's Hypervisor.framework; the interface is written in SwiftUI.
 
-Projet personnel, sans lien avec Parallels, Microsoft, Apple ni les distributions citées. Les marques
-appartiennent à leurs propriétaires.
+This is a personal project, not affiliated with Parallels, Microsoft, Apple or any of the distributions mentioned here.
+Trademarks belong to their owners.
 
-## Où en est le projet
+**The app and the detailed documentation are currently in French only.**
 
-| Domaine | État |
+## Status
+
+| Area | State |
 |---|---|
-| Moteur natif en Rust (UEFI, Secure Boot, instantanés, clones) | fonctionne, peu éprouvé |
-| Windows 11 ARM : installation automatique, agent, presse-papiers, fichiers, fenêtres dans macOS | fonctionne, peu éprouvé |
-| Linux (Ubuntu, Debian, Fedora, Kali) : image cloud ou ISO, agent, dossier partagé, presse-papiers | récent, peu éprouvé |
-| Réseau : réseaux virtuels, DHCP, DNS, redirections, pare-feu, capture, ponts, tunnels | récent, peu éprouvé |
-| Accélération 3D | expérimentale ; désactivée par défaut |
-| Son, virtualisation imbriquée, Mac Intel | absents |
+| Native Rust engine (UEFI, Secure Boot, TPM 2.0, snapshots, clones) | works, lightly tested |
+| Windows 11 ARM: unattended install, guest agent, clipboard, file sharing, drag and drop, Windows apps in macOS windows | works, lightly tested |
+| Linux (Ubuntu, Debian, Fedora, Kali): cloud image or ISO, guest agent, shared folder, clipboard, drag and drop | recent, lightly tested |
+| Sound: output to the Mac's speakers, no driver to install | new |
+| Networking: virtual networks, DHCP, DNS, port forwarding, firewall, capture, host-only, bridges, tunnels | recent, lightly tested |
+| 3D acceleration | experimental, off by default |
+| Microphone, USB passthrough, nested virtualization, Intel Macs | not available |
 
-Le moteur natif est le seul moteur : Ferrovisor ne démarre plus de VM de l'ancien moteur. Une ancienne VM est
-affichée « à migrer » dans l'app et dans `fvctl list` ; `fvctl convert-backend NOM --to native` la convertit (l'ancien
-disque est gardé, `--revert` annule).
-La suite est dans la [feuille de route](docs/ROADMAP.md).
+Everything is developed and tested on **a single machine**: an M5 Mac running macOS 27. The app is built for macOS 15
+and later, but other chips and versions have not been tried.
 
-Tout est développé et essayé sur **une seule machine** : un Mac M5 sous macOS 27. Les autres puces et versions
-n'ont pas été essayées.
+## Install
 
-## Installer (image disque)
+You need an Apple Silicon Mac. For Windows, you must provide the Windows 11 ARM ISO and hold a valid license.
 
-`cargo xtask dmg` produit `dist/Ferrovisor-<version>-arm64.dmg` (app autonome : moteur, TPM, firmware, pile 3D, agents ;
-signature ad hoc, pas de notarisation). Glissez `Ferrovisor.app` dans Applications ; si macOS refuse le premier
-lancement : Réglages Système > Confidentialité et sécurité > « Ouvrir quand même ». L'app vérifie son environnement
-(`fvctl doctor`), ne télécharge jamais sans accord, et n'installe l'assistant réseau privilégié que sur demande.
-`fvctl` est dans l'app (`Contents/MacOS/fvctl`) : lien `sudo ln -sf /Applications/Ferrovisor.app/Contents/MacOS/fvctl
-/usr/local/bin/fvctl`. Détails, ordre de découverte des composants et limites : `docs/phase-22a.md`.
+1. Get `Ferrovisor-<version>-arm64.dmg` from the
+   [Releases](https://github.com/Louis-06/ferrovisor/releases) page. If no release is available yet, build the image
+   yourself (see [Build](#build)).
+2. Open it and drag `Ferrovisor.app` to Applications.
+3. The app is **not notarized by Apple**, so macOS blocks the first launch. If you trust the copy you have, go to
+   System Settings > Privacy & Security and click **Open Anyway**.
 
-## Compiler
+The app is self-contained. It asks before downloading anything. Bridged and host-only networks need a small
+privileged helper, installed only at your request with your administrator password; everything else runs under your
+own account.
 
-Il faut un Mac Apple Silicon, les Command Line Tools de Xcode et [Homebrew](https://brew.sh).
+To use the command line tool from anywhere:
 
 ```sh
-brew install rustup samba aarch64-elf-gcc acpica pkgconf glib json-glib
+sudo ln -sf /Applications/Ferrovisor.app/Contents/MacOS/fvctl /usr/local/bin/fvctl
+fvctl doctor
+```
+
+## Command line
+
+```sh
+fvctl create win11 --iso Win11_ARM64.iso --unattended
+fvctl create deb --os linux --distro debian --cloud --user me --password-stdin
+fvctl start deb
+fvctl audio deb off          # remove the sound card (VM stopped)
+fvctl --help
+```
+
+VMs are stored in `~/Library/Application Support/Ferrovisor`. Set `FV_HOME` to use another folder, for example for
+testing.
+
+VMs made with the old QEMU-based engine no longer start. They are shown as needing migration;
+`fvctl convert-backend NAME --to native` converts them and keeps the old disk (`--revert` undoes it).
+
+## Build
+
+You need the Xcode Command Line Tools and [Homebrew](https://brew.sh).
+
+```sh
+brew install rustup aarch64-elf-gcc acpica
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
 rustup default stable
 rustup target add aarch64-unknown-linux-musl aarch64-pc-windows-gnullvm
 ```
 
-L'agent Windows demande aussi [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) : indiquez son dossier dans
-`FV_LLVM_MINGW`.
+The Windows agent also needs [llvm-mingw](https://github.com/mstorsjo/llvm-mingw); set `FV_LLVM_MINGW` to its folder.
 
 ```sh
-scripts/build-firmware.sh         # firmware UEFI, compilé depuis les sources d'EDK2 (long)
-cargo xtask vmm --install         # moteur natif, copié dans ~/.ferrovisor/bin
-cargo xtask tpm --install         # fv-tpmd (TPM 2.0) : libtpms et OpenSSL compilés depuis les sources (long)
-cargo xtask app                   # agents et application : build/Ferrovisor.app
+scripts/build-firmware.sh         # UEFI firmware, built from the EDK2 sources (slow)
+cargo xtask vmm --install         # native engine, copied to ~/.ferrovisor/bin
+cargo xtask tpm --install         # TPM 2.0: libtpms and OpenSSL built from source (slow)
+cargo xtask app                   # guest agents and app: build/Ferrovisor.app
 open build/Ferrovisor.app
 ```
 
-La construction est en Rust (`xtask/`, alias `cargo xtask`) : `app`, `vmm [--install]`, `tpm [--install] [--with-swtpm]`, `guest-win`, `guest-linux`,
-`net-helper`, `dmg` (image disque), `verify [APP]` (contrôles ELF, PE, Mach-O et app empaquetée) et `manifest DOSSIER`. Les anciens `scripts/build-*.sh`
-restent et appellent simplement `cargo xtask …`. Détails : `docs/phase-19d.md`. Le TPM n'est plus pris dans Homebrew :
-`cargo xtask tpm --install` compile `libtpms` et OpenSSL (sources épinglées et vérifiées) dans `~/.ferrovisor/build-tpm`, les lie
-en statique dans `fv-tpmd` (démon Rust, qui ne dépend que des bibliothèques du système) et l'installe dans
-`~/.ferrovisor/bin/fv-tpmd` ; l'ancien `swtpm` (qui reste lié à `glib`) n'est construit que sur demande (`--with-swtpm`)
-(`docs/phase-19g.md`, `docs/phase-19l.md`).
+`cargo xtask dmg` builds the disk image. It also requires the 3D stack (`scripts/build-3d-stack.sh`, then
+`scripts/package-3d-stack.sh`) and the Windows 3D driver (`scripts/build-viogpu3d.sh`). `cargo xtask verify` checks a
+packaged app.
 
-Cette procédure n'a pas encore été vérifiée sur un Mac vierge : signalez ce qui manque.
+This procedure has not been verified on a clean Mac yet. Please report anything that is missing.
 
-## En ligne de commande
-
-```sh
-cargo build --release -p fvctl -p fv-net --bin fvctl --bin fv-netd
-target/release/fvctl doctor                                  # vérifie les outils
-target/release/fvctl create win11 --iso Win11_ARM64.iso --unattended
-target/release/fvctl create deb --os linux --distro debian --cloud --user moi --password-stdin
-target/release/fvctl start deb
-target/release/fvctl --help
-```
-
-Vous devez fournir l'ISO de Windows et disposer d'une licence. Les VM sont rangées dans
-`~/Library/Application Support/Ferrovisor` ; la variable `FV_HOME` permet d'en utiliser un autre, par exemple
-pour des essais.
-
-## Documentation
+## Documentation (in French)
 
 - [Architecture](docs/ARCHITECTURE.md)
-- [Guide du réseau](docs/guide-reseau.md)
-- [Conception de la prise en charge de Linux](docs/conception-linux.md)
-- [Feuille de route](docs/ROADMAP.md)
-- Les fichiers `docs/phase-*.md` sont le journal de développement : choix, mesures et limites de chaque étape. Les
-  plus anciens peuvent ne plus correspondre au code.
+- [Networking guide](docs/guide-reseau.md)
+- [Linux support design](docs/conception-linux.md)
+- [Roadmap](docs/ROADMAP.md)
+- `docs/phase-*.md` is the development log: choices, measurements and limits of each step. Older files may no longer
+  match the code.
 
-## Contribuer
+## Contributing
 
-Les rapports de bogue sont bienvenus : indiquez le commit, la puce du Mac, la version de macOS et le système
-invité, après avoir retiré vos données personnelles des journaux. Ouvrez une issue avant une modification
-importante. Avant de proposer du code :
+Bug reports are welcome, in English or French. Include the version or commit, your Mac's chip, the macOS version and the
+guest system, and remove personal data from logs first. Open an issue before starting a large change. Before submitting
+code:
 
 ```sh
 cargo fmt --all --check
@@ -111,10 +114,12 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-Pour une **faille de sécurité**, n'ouvrez pas d'issue : suivez [SECURITY.md](SECURITY.md).
+For a **security vulnerability**, do not open an issue: follow [SECURITY.md](SECURITY.md).
 
-Le code est écrit en grande partie avec l'aide de Claude (Anthropic), sous la direction de l'auteur.
+Most of the code is written with the help of Claude (Anthropic), under the author's direction.
 
-## Licence
+## License
 
-[Apache-2.0](LICENSE), sauf mention contraire dans [NOTICE](NOTICE).
+[Apache-2.0](LICENSE), except where stated in [NOTICE](NOTICE). The app includes third-party software under other licenses,
+including DXMT (LGPL-2.1-or-later). Their texts and source locations ship inside the app: **Ferrovisor > Licences des
+composants…**

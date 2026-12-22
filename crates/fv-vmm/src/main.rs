@@ -42,6 +42,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
   --gl-engine           avec --gpu virgl : moteur OpenGL (virgl/vrend, CGL) + Venus, pour un invité Linux (expérimental)
   --hostmem MIB         fenêtre de mémoire partagée du GPU 3D (puissance de 2, défaut 4096)
   --gpu-size LxH        taille annoncée au démarrage avec --gpu virtio (défaut 3840x2400)
+  --audio               carte son Intel HD Audio, jouée sur les haut-parleurs du Mac
   --rng                 générateur aléatoire virtio-rng (/dev/hwrng de Linux)
   --share TAG=DOSSIER[,ro][,uid=N][,gid=N]
                         dossier partagé virtio-fs (Linux : mount -t virtiofs TAG ...), répétable ;
@@ -104,6 +105,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
         paused: bool,
         rtc_localtime: bool,
         rng: bool,
+        audio: bool,
         shares: Vec<fv_vmm::dev::virtio_fs::ShareSpec>,
         timeout: Option<u64>,
     }
@@ -145,6 +147,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             paused: false,
             rtc_localtime: false,
             rng: false,
+            audio: false,
             shares: Vec::new(),
             timeout: None,
         };
@@ -277,6 +280,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
                 }
                 "--rtc-localtime" => a.rtc_localtime = true,
                 "--rng" => a.rng = true,
+                "--audio" => a.audio = true,
                 "--share" => a
                     .shares
                     .push(fv_vmm::dev::virtio_fs::ShareSpec::parse(&val("--share")?)?),
@@ -429,6 +433,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             paused: args.paused,
             rtc_localtime: args.rtc_localtime,
             rng: args.rng,
+            audio: args.audio,
             shares: args.shares,
         };
         let code = loop {
