@@ -304,7 +304,13 @@ pub(crate) fn read_metas(bundle: &VmBundle) -> Vec<Snapshot> {
                 .map_err(|e| e.to_string())
                 .and_then(|d| serde_json::from_slice::<Snapshot>(&d).map_err(|e| e.to_string()))
             {
-                Ok(m) => Some(m),
+                // L'identifiant désigne le dossier que la suppression efface : il doit être celui
+                // du dossier lu, jamais un chemin écrit dans les métadonnées.
+                Ok(m) if e.file_name() == m.id.as_str() => Some(m),
+                Ok(m) => {
+                    warn!(path = %p.display(), id = ?m.id, "instantané ignoré : identifiant différent du dossier");
+                    None
+                }
                 Err(err) => {
                     warn!(path = %p.display(), %err, "instantané ignoré");
                     None
@@ -1467,6 +1473,28 @@ mod tests {
         let after = b.load().unwrap();
         assert_eq!(after.memory_mib, 512);
         assert_eq!((after.id, after.name), (before.id, before.name));
+    }
+
+    #[test]
+    fn identifiant_piege_ne_supprime_rien_hors_des_instantanes() {
+        let (d, m, fake, b) = setup();
+        let s = cold_v1_then_v2(&m, &fake, &b);
+        let precieux = d.path().join("precieux");
+        fs::create_dir_all(&precieux).unwrap();
+        fs::write(precieux.join("f"), "x").unwrap();
+        let dir = b.snapshot_dir(&s.id);
+        for id in [precieux.display().to_string(), "../../../precieux".into()] {
+            let mut faux = s.clone();
+            faux.id = id;
+            write_meta(&dir, &faux).unwrap();
+            assert!(read_metas(&b).is_empty());
+            assert!(m.delete_snapshot("w", "avant").is_err());
+            assert!(m.delete_snapshot("w", &faux.id).is_err());
+        }
+        assert!(precieux.join("f").exists() && dir.exists());
+        write_meta(&dir, &s).unwrap();
+        m.delete_snapshot("w", "avant").unwrap();
+        assert!(!dir.exists());
     }
 
     #[test]

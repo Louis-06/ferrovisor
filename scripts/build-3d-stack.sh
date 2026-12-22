@@ -35,6 +35,10 @@ DXMT_URL="https://github.com/utmapp/dxmt.git";            DXMT_REV="1fe2e752c982
 DXMT_HEADERS_URL="https://github.com/misyltoad/mingw-directx-headers.git"; DXMT_HEADERS_REV="9df86f2341616ef1888ae59919feaa6d4fad693d"  # sous-module include/native/directx
 VIRGL_URL="https://github.com/utmapp/virglrenderer.git";  VIRGL_REV="dd0652b13e589c4c124ea79123a3adcd85173f4f"      # macos-next
 
+# Sans révision imposée, la tête du dépôt officiel est prise au premier clonage. La révision utilisée est
+# toujours notée dans $WORK/SOURCES.txt : la reporter dans ces variables pour refaire la même construction.
+GN_REV="${FV_3D_GN_REV:-}"; ANGLE_REV="${FV_3D_ANGLE_REV:-}"; EPOXY_REV="${FV_3D_EPOXY_REV:-}"
+
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
 case "${1:-}" in -h|--help) usage; exit 0;; esac
 
@@ -55,6 +59,13 @@ cd "$WORK"
 git_pin() {
     [ -d "$1/.git" ] || { git init -q "$1" && git -C "$1" remote add origin "$2"; }
     [ "$(git -C "$1" rev-parse HEAD 2>/dev/null || true)" = "$3" ] || { git -C "$1" fetch -q --depth 1 origin "$3" && git -C "$1" checkout -q --force FETCH_HEAD; }
+}
+
+# git_source <dossier> <url> <révision ou vide> : révision imposée si elle est donnée ; note celle utilisée
+git_source() {
+    if [ -n "$3" ]; then git_pin "$1" "$2" "$3"
+    elif [ ! -d "$1/.git" ]; then git clone -q --filter=blob:none "$2" "$1"; fi
+    echo "$1 $2 $(git -C "$1" rev-parse HEAD)" >> "$WORK/SOURCES.txt"
 }
 
 export PATH="$WORK/venv/bin:$WORK/tools:$BREW/bin:$PATH"
@@ -89,14 +100,14 @@ fi
 
 if want gn; then
     say "gn (depuis les sources ; CXX imposé : sinon gen.py télécharge une chaîne clang précompilée via cipd) (RÉSEAU : dépôt gn)"
-    [ -d gn/.git ] || git clone -q https://gn.googlesource.com/gn gn
+    git_source gn https://gn.googlesource.com/gn "$GN_REV"
     (cd gn && CXX=clang++ "$PY" build/gen.py && ninja -C out gn)
     mkdir -p tools && cp gn/out/gn tools/gn
 fi
 
 if want angle; then
     say "ANGLE (backend Metal ; nécessaire pour compiler virglrenderer/libepoxy avec EGL) (RÉSEAU : dépôt angle)"
-    [ -d angle/.git ] || git clone -q --depth 1 https://chromium.googlesource.com/angle/angle angle
+    git_source angle https://chromium.googlesource.com/angle/angle "$ANGLE_REV"
     "$PY" "$ROOT/scripts/lib/angle-stage.py" angle "$PY" "$BREW/opt/rapidjson/include"
     (cd angle && rm -rf out && gn gen out/Release --args='mac_sdk_min="0" is_official_build=true is_clang=false treat_warnings_as_errors=false fatal_linker_warnings=false use_custom_libcxx=false angle_build_tests=false angle_enable_gl=true angle_enable_vulkan=false' \
         && ninja -C out/Release libEGL libGLESv2)
@@ -108,7 +119,7 @@ fi
 
 if want epoxy; then
     say "libepoxy avec EGL (ANGLE) (RÉSEAU : dépôt libepoxy)"
-    [ -d libepoxy/.git ] || git clone -q --depth 1 https://github.com/anholt/libepoxy libepoxy
+    git_source libepoxy https://github.com/anholt/libepoxy "$EPOXY_REV"
     (cd libepoxy && rm -rf build && meson setup build --prefix="$INSTALL" --buildtype=release -Degl=yes -Dx11=false -Dglx=no -Dtests=false \
         "-Dc_args=-I$INSTALL/include" "-Dc_link_args=-L$INSTALL/lib" && ninja -C build install)
 fi

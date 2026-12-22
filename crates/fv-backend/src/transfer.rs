@@ -10,8 +10,9 @@ use std::collections::HashSet;
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -265,6 +266,29 @@ pub fn transfer_item_with(
         })
 }
 
+/// `chmod` qui ne suit jamais un lien (l'invité peut en poser un entre le contrôle et l'appel).
+fn chmod_nofollow(path: &Path, mode: u32) -> std::io::Result<()> {
+    let c = c_path(path)?;
+    // SAFETY: chemin C valide.
+    let r = unsafe {
+        libc::fchmodat(
+            libc::AT_FDCWD,
+            c.as_ptr(),
+            mode as libc::mode_t,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if r != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn c_path(path: &Path) -> std::io::Result<CString> {
+    CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))
+}
+
 /// Supprime un dossier (ou fichier) sans suivre les liens, y compris des dossiers sans droit
 /// d'écriture (clones de dossiers en lecture seule).
 pub fn remove_tree(path: &Path) -> std::io::Result<()> {
@@ -273,7 +297,7 @@ pub fn remove_tree(path: &Path) -> std::io::Result<()> {
             return;
         };
         if meta.is_dir() {
-            let _ = fs::set_permissions(p, fs::Permissions::from_mode(0o700));
+            let _ = chmod_nofollow(p, 0o700);
             if let Ok(rd) = fs::read_dir(p) {
                 for e in rd.flatten() {
                     unlock(&e.path());
@@ -391,23 +415,134 @@ pub fn export_dir(outbox_root: &Path, id: &str) -> Result<PathBuf, BackendError>
     Ok(outbox_root.join(id))
 }
 
-/// Chemin de l'élément `name` de l'export `id`, vérifié : il existe, n'est pas un lien
-/// symbolique (jamais suivi : l'invité pourrait en avoir posé un vers un fichier du Mac).
+/// Dossier voisin de la boîte d'envoi, que l'invité ne voit pas : les éléments y sont mis à l'abri
+/// avant d'être contrôlés.
+fn received_root(outbox_root: &Path) -> PathBuf {
+    outbox_root.with_file_name("outbox-recus")
+}
+
+/// Ouvre un dossier sans suivre de lien au dernier composant.
+fn open_dir_at(parent: Option<&OwnedFd>, name: &Path) -> std::io::Result<OwnedFd> {
+    let c = c_path(name)?;
+    let at = parent.map_or(libc::AT_FDCWD, |p| p.as_raw_fd());
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: chemin C valide ; le descripteur ouvert est aussitôt possédé.
+    unsafe {
+        let fd = libc::openat(at, c.as_ptr(), flags);
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(OwnedFd::from_raw_fd(fd))
+    }
+}
+
+/// Élément `name` de l'export `id`, prêt à être livré : sorti de la boîte d'envoi, contrôlé, marqué
+/// en quarantaine. Un second appel rend le même chemin.
+///
+/// La boîte d'envoi est un dossier que l'invité modifie à tout moment : il peut remplacer `<id>` par
+/// un lien vers un dossier du Mac, y compris entre un contrôle et la livraison. Le déplacement part
+/// donc du dossier `<id>` ouvert sans suivre de lien, et le contrôle porte sur l'élément déjà mis
+/// hors de portée de l'invité.
 pub fn export_item(outbox_root: &Path, id: &str, name: &str) -> Result<PathBuf, BackendError> {
     validate_export_name(name)?;
-    let path = export_dir(outbox_root, id)?.join(name);
-    let meta = fs::symlink_metadata(&path)
-        .map_err(|e| BackendError::io(format!("élément exporté {}", path.display()), e))?;
-    if meta.file_type().is_symlink() {
-        return Err(err(format!("« {name} » est un lien symbolique : refusé")));
+    export_dir(outbox_root, id)?;
+    let safe_dir = received_root(outbox_root).join(id);
+    let path = safe_dir.join("prets").join(name);
+    if fs::symlink_metadata(&path).is_ok() {
+        return Ok(path);
     }
-    if let Some(bad) = find_symlink(&path, 0) {
-        return Err(err(format!(
-            "« {name} » contient un lien symbolique ou un élément incontrôlable ({}) : refusé",
-            bad.display()
-        )));
+    let wrap = |e| BackendError::io(format!("élément exporté « {name} »"), e);
+    let id_dir = open_dir_at(None, outbox_root)
+        .and_then(|root| open_dir_at(Some(&root), Path::new(id)))
+        .map_err(wrap)?;
+    let checking = safe_dir.join("controle");
+    for dir in [checking.as_path(), &safe_dir.join("prets")] {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .map_err(wrap)?;
     }
-    Ok(path)
+    let candidate = checking.join(name);
+    let (from, to) = (
+        c_path(Path::new(name)).map_err(wrap)?,
+        c_path(&candidate).map_err(wrap)?,
+    );
+    // SAFETY: chemins C valides, descripteur de dossier ouvert ; `rename` ne suit pas un lien final.
+    if unsafe {
+        libc::renameat(
+            id_dir.as_raw_fd(),
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+        )
+    } != 0
+    {
+        return Err(wrap(std::io::Error::last_os_error()));
+    }
+    let checked = match find_symlink(&candidate, 0) {
+        Some(bad) => Err(err(format!(
+            "« {name} » est ou contient un lien symbolique ou un élément incontrôlable ({}) : refusé",
+            bad.strip_prefix(&checking).unwrap_or(&bad).display()
+        ))),
+        None => quarantine(&candidate)
+            .and_then(|()| fs::rename(&candidate, &path))
+            .map_err(wrap),
+    };
+    if checked.is_err() {
+        let _ = remove_tree(&candidate);
+    }
+    checked.map(|()| path)
+}
+
+/// Marque un arbre venu de l'invité comme un téléchargement (`com.apple.quarantine`) : macOS
+/// demande confirmation avant d'ouvrir une app, un script ou un raccourci qui s'y trouve.
+fn quarantine(path: &Path) -> std::io::Result<()> {
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    quarantine_tree(path, format!("0081;{now:08x};Ferrovisor;").as_bytes())
+}
+
+fn quarantine_tree(path: &Path, value: &[u8]) -> std::io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.is_dir() {
+        for e in fs::read_dir(path)? {
+            quarantine_tree(&e?.path(), value)?;
+        }
+    }
+    let c = c_path(path)?;
+    // SAFETY: chemin, nom et valeur valides pendant l'appel ; les liens ne sont pas suivis.
+    let set = || unsafe {
+        libc::setxattr(
+            c.as_ptr(),
+            c"com.apple.quarantine".as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+            libc::XATTR_NOFOLLOW,
+        )
+    };
+    if set() == 0 {
+        return Ok(());
+    }
+    // Fichier en lecture seule : le droit d'écriture est rendu le temps de poser l'attribut.
+    let mode = meta.permissions().mode() & 0o7777;
+    chmod_nofollow(path, mode | 0o200)?;
+    let r = set();
+    let e = std::io::Error::last_os_error();
+    chmod_nofollow(path, mode)?;
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(e)
+    }
+}
+
+/// Supprime un export : boîte d'envoi et éléments mis à l'abri.
+pub fn remove_export(outbox_root: &Path, id: &str) -> Result<(), BackendError> {
+    let received = remove_drop(&received_root(outbox_root), id);
+    remove_drop(outbox_root, id).and(received)
 }
 
 /// Premier lien symbolique d'un arbre (l'invité n'est pas digne de confiance : un lien posé dans
@@ -422,7 +557,8 @@ pub fn find_symlink(path: &Path, depth: usize) -> Option<PathBuf> {
         return suspect();
     }
     if !meta.is_dir() {
-        return None;
+        // Tube, socket ou périphérique : jamais livré.
+        return if meta.is_file() { None } else { suspect() };
     }
     if depth >= 128 {
         return suspect();
@@ -455,7 +591,7 @@ pub fn tree_size(path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-/// Déplace `src` en `dst` (qui ne doit pas exister) : `rename` (même volume : instantané), sinon
+/// Déplace `src` (élément reçu, voir [`export_item`]) en `dst` (qui ne doit pas exister) : `rename` (même volume : instantané), sinon
 /// clonage puis suppression, sinon copie ordinaire puis suppression.
 pub fn move_item(src: &Path, dst: &Path) -> Result<Transferred, BackendError> {
     match fs::rename(src, dst) {
@@ -467,6 +603,16 @@ pub fn move_item(src: &Path, dst: &Path) -> Result<Transferred, BackendError> {
         ),
     }
     let how = transfer_item_with(src, dst, &clonefile, &mut |_| {})?;
+    if how == Transferred::Copied {
+        // La copie ordinaire (autre volume) ne garde pas forcément les attributs.
+        if let Err(e) = quarantine(dst) {
+            let _ = remove_tree(dst);
+            return Err(BackendError::io(
+                format!("marquage de {}", dst.display()),
+                e,
+            ));
+        }
+    }
     remove_tree(src)
         .map_err(|e| BackendError::io(format!("suppression de {}", src.display()), e))?;
     Ok(how)
@@ -474,7 +620,7 @@ pub fn move_item(src: &Path, dst: &Path) -> Result<Transferred, BackendError> {
 
 /// Livre les éléments `names` de l'export `id` dans le dossier `dest_dir` (créé s'il manque),
 /// sous leur nom, ou « nom (2) » si ce nom y existe déjà (macOS ne distingue pas la casse).
-/// Renvoie les chemins créés, dans l'ordre. Ne supprime pas `<id>/` (voir [`remove_drop`]).
+/// Renvoie les chemins créés, dans l'ordre. Ne supprime pas `<id>/` (voir [`remove_export`]).
 pub fn deliver_in(
     outbox_root: &Path,
     id: &str,
@@ -569,6 +715,7 @@ pub fn cleanup_bundle(bundle: &VmBundle) -> usize {
     let now = SystemTime::now();
     cleanup_old(&layout.transfer_dir(), now, MAX_AGE)
         + cleanup_old(&layout.outbox_dir(), now, MAX_AGE)
+        + cleanup_old(&received_root(&layout.outbox_dir()), now, MAX_AGE)
 }
 
 #[cfg(test)]
@@ -932,14 +1079,77 @@ mod tests {
     fn lien_cache_dans_un_dossier_exporte_refuse() {
         let (_d, root) = outbox_with_export();
         let e = root.join(XID);
-        assert!(export_item(&root, XID, "Dossier").is_ok());
         symlink("/etc/hosts", e.join("Dossier/piege")).unwrap();
         let err = export_item(&root, XID, "Dossier").unwrap_err().to_string();
         assert!(err.contains("lien symbolique"), "{err}");
+        assert!(!received_root(&root)
+            .join(XID)
+            .join("prets/Dossier")
+            .exists());
         assert!(find_symlink(&e.join("a.txt"), 0).is_none());
         // Dans le doute (absent, trop imbriqué) : signalé.
         assert!(find_symlink(&e.join("absent"), 0).is_some());
         assert!(find_symlink(&e, 128).is_some());
+    }
+
+    /// Attribut de quarantaine d'un fichier, s'il en a un.
+    fn quarantine_of(p: &Path) -> Option<String> {
+        let c = c_path(p).unwrap();
+        let mut buf = [0u8; 128];
+        // SAFETY: tampon local de la taille annoncée.
+        let n = unsafe {
+            libc::getxattr(
+                c.as_ptr(),
+                c"com.apple.quarantine".as_ptr(),
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                0,
+                libc::XATTR_NOFOLLOW,
+            )
+        };
+        (n > 0).then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned())
+    }
+
+    #[test]
+    fn dossier_d_export_remplace_par_un_lien_refuse() {
+        // L'invité remplace `<id>` par un lien vers un dossier du Mac et annonce ce qu'il contient.
+        let (d, root) = outbox_with_export();
+        let prive = d.path().join("prive");
+        fs::create_dir_all(prive.join("cles")).unwrap();
+        fs::write(prive.join("cles/id"), "secret").unwrap();
+        fs::remove_dir_all(root.join(XID)).unwrap();
+        symlink(&prive, root.join(XID)).unwrap();
+        let dest = d.path().join("dest");
+        assert!(export_item(&root, XID, "cles").is_err());
+        assert!(deliver_in(&root, XID, &["cles".into()], &dest).is_err());
+        assert!(deliver_item_to(&root, XID, "cles", &d.path().join("x")).is_err());
+        // Ni copié, ni déplacé, et l'effacement de l'export ne touche pas la cible.
+        remove_export(&root, XID).unwrap();
+        assert_eq!(fs::read_to_string(prive.join("cles/id")).unwrap(), "secret");
+        assert!(!dest.join("cles").exists() && !d.path().join("x").exists());
+    }
+
+    #[test]
+    fn element_recu_hors_de_portee_de_l_invite_et_en_quarantaine() {
+        let (d, root) = outbox_with_export();
+        let ro = root.join(XID).join("Dossier/lecture.command");
+        fs::write(&ro, "#!/bin/sh").unwrap();
+        fs::set_permissions(&ro, fs::Permissions::from_mode(0o555)).unwrap();
+        let p = export_item(&root, XID, "Dossier").unwrap();
+        assert!(!p.starts_with(&root));
+        assert_eq!(export_item(&root, XID, "Dossier").unwrap(), p);
+        // Un piège posé après coup à l'ancien emplacement n'a plus d'effet.
+        symlink("/etc", root.join(XID).join("Dossier")).unwrap();
+        let dest = d.path().join("dest");
+        let out = deliver_in(&root, XID, &["Dossier".into()], &dest).unwrap();
+        for f in ["", "b.bin", "lecture.command"] {
+            let q = quarantine_of(&out[0].join(f)).unwrap();
+            assert!(q.starts_with("0081;") && q.contains("Ferrovisor"), "{q}");
+        }
+        let mode = fs::metadata(out[0].join("lecture.command")).unwrap();
+        assert_eq!(mode.permissions().mode() & 0o777, 0o555);
+        remove_export(&root, XID).unwrap();
+        assert!(!received_root(&root).join(XID).exists());
     }
 
     #[test]
@@ -984,8 +1194,9 @@ mod tests {
                 "{bad}"
             );
         }
-        // Rien n'a été livré ni supprimé.
+        // Rien n'a été livré, le reste de l'export est intact.
         assert!(root.join(XID).join("a.txt").exists());
+        assert_eq!(fs::read_dir(&dest).map_or(0, |d| d.count()), 0);
         assert!(deliver_in(&root, "pas-un-id", &["a.txt".into()], &dest).is_err());
     }
 
@@ -1000,7 +1211,9 @@ mod tests {
         let again = deliver_item_to(&root, XID, "Dossier", &d.path().join("x.txt"));
         assert!(again.is_err());
         assert_eq!(fs::read_to_string(d.path().join("x.txt")).unwrap(), "x");
-        assert_eq!(tree_size(&root.join(XID).join("Dossier")), 100);
+        // L'élément refusé reste livrable ailleurs.
+        deliver_item_to(&root, XID, "Dossier", &d.path().join("Dossier")).unwrap();
+        assert_eq!(tree_size(&d.path().join("Dossier")), 100);
     }
 
     #[test]

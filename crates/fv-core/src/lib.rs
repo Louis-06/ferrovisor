@@ -625,8 +625,21 @@ pub fn share_tools_present() -> bool {
 /// Écrase de zéros puis supprime un fichier contenant un hachage (média `cidata`, média de
 /// réponses). Renvoie `true` si le fichier a disparu. Au mieux sur APFS (copie sur écriture).
 pub(crate) fn wipe_and_remove(path: &Path) -> bool {
-    if let Ok(len) = path.metadata().map(|m| m.len()) {
-        if let Ok(f) = fs::OpenOptions::new().write(true).open(path) {
+    use std::os::unix::fs::OpenOptionsExt;
+    // Un lien n'est jamais suivi : seul le lien est supprimé, pas ce qu'il désigne.
+    let opened = fs::symlink_metadata(path)
+        .ok()
+        .filter(|m| m.is_file())
+        .and_then(|m| {
+            let f = fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(path)
+                .ok()?;
+            Some((f, m.len()))
+        });
+    if let Some((f, len)) = opened {
+        {
             use std::io::Write;
             let mut w = std::io::BufWriter::new(f);
             let zeros = [0u8; 65536];
@@ -798,6 +811,15 @@ impl Manager {
         Ok(VmBundle::named(&self.root, name)?)
     }
 
+    /// `path` est-il le dossier que désigne le nom `name` ? Comparaison par fichier, et non par
+    /// texte : APFS ne distingue ni la casse ni la forme Unicode des accents.
+    fn is_bundle_of(&self, path: &Path, name: &str) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let id = |p: &Path| fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+        self.bundle(name)
+            .is_ok_and(|b| id(b.root()).is_some_and(|i| Some(i) == id(path)))
+    }
+
     fn existing_bundle(&self, name: &str) -> Result<VmBundle, CoreError> {
         let b = self.bundle(name)?;
         if b.exists() {
@@ -863,6 +885,13 @@ impl Manager {
                 continue;
             }
             match self.info(VmBundle::at(&path)) {
+                // Les actions retrouvent une VM par son nom : un dossier copié ou renommé à la main,
+                // dont la configuration porte le nom d'une autre VM, agirait sur cette autre VM.
+                Ok(info) if !self.is_bundle_of(&path, &info.config.name) => warn!(
+                    path = %path.display(),
+                    name = %info.config.name,
+                    "bundle ignoré : le nom de la VM ne correspond pas au dossier"
+                ),
                 Ok(info) => vms.push(info),
                 Err(e) => warn!(path = %path.display(), %e, "bundle ignoré"),
             }
@@ -2002,6 +2031,38 @@ mod tests {
             disk_gib: Some(1),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn dossier_au_nom_d_une_autre_vm_ignore() {
+        let d = tempfile::tempdir().unwrap();
+        let m = manager(d.path());
+        let a = m.create(req("ete")).unwrap().path;
+        let noms = || -> Vec<String> {
+            m.list()
+                .unwrap()
+                .into_iter()
+                .map(|v| v.config.name)
+                .collect()
+        };
+        assert_eq!(noms(), ["ete"]);
+        let copie = a.with_file_name("copie.fvm");
+        fs::create_dir_all(&copie).unwrap();
+        fs::copy(a.join("config.json"), copie.join("config.json")).unwrap();
+        assert_eq!(noms(), ["ete"]);
+        assert_eq!(m.list().unwrap()[0].path, a);
+    }
+
+    #[test]
+    fn effacement_ne_suit_pas_un_lien() {
+        let d = tempfile::tempdir().unwrap();
+        let (cible, lien, vrai) = (d.path().join("c"), d.path().join("l"), d.path().join("v"));
+        fs::write(&cible, "garde").unwrap();
+        fs::write(&vrai, "secret").unwrap();
+        std::os::unix::fs::symlink(&cible, &lien).unwrap();
+        assert!(wipe_and_remove(&lien) && wipe_and_remove(&vrai));
+        assert_eq!(fs::read_to_string(&cible).unwrap(), "garde");
+        assert!(fs::symlink_metadata(&lien).is_err() && !vrai.exists());
     }
 
     #[test]

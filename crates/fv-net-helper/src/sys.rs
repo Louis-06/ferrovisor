@@ -307,7 +307,7 @@ impl LinkBackend for SystemBackend {
     }
 
     fn open_bpf(&self, iface: &str) -> Result<Opened, String> {
-        let link = BpfLink::open(iface, 1518)?;
+        let link = BpfLink::open(iface, link_info(iface).and_then(|(_, mac)| mac), 1518)?;
         let meta = LinkMeta {
             backend: Backend::Bpf,
             mac: mac_of(iface).unwrap_or_default(),

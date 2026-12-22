@@ -58,6 +58,10 @@ DSC="ArmVirtPkg/ArmVirtQemu.dsc"
 
 case "$WORK$PREFIX" in *" "*) echo "FV_FW_WORK et FV_FW_PREFIX ne doivent pas contenir d'espace (EDK2)" >&2; exit 1;; esac
 mkdir -p "$WORK" "$PREFIX"
+# Le dossier de travail par défaut est dans /tmp, commun à tous les comptes du Mac : un autre compte
+# pourrait l'avoir créé d'avance pour y glisser ses propres sources.
+[ ! -L "$WORK" ] && [ -O "$WORK" ] || { echo "$WORK est un lien ou appartient à un autre compte : refusé (choisir un autre FV_FW_WORK)" >&2; exit 1; }
+chmod 700 "$WORK"
 cd "$WORK"
 
 STAGES=("$@"); [ ${#STAGES[@]} -gt 0 ] || STAGES=(deps fetch basetools build install verify)

@@ -46,6 +46,8 @@ Only test on your own machines and your own VMs.
 ### Trusted
 
 - macOS, the user account running Ferrovisor, and the programs running under that account.
+- **VM folders (`.fvm`).** Their settings choose which Mac folders are shared and which disks and images are attached.
+  Opening a VM folder made by someone else is like running their program: only do it if you trust them.
 - **The host, as seen from the VM**: the guest agent runs what the Mac asks with administrator rights inside the VM.
   Whoever controls your Mac account therefore controls your VMs.
 
@@ -72,8 +74,8 @@ Only test on your own machines and your own VMs.
 - The native engine `fv-vmm` is written in Rust and runs under your account, without root or a kernel extension.
 - Windows file sharing uses `fv-smbd`, an SMB3 server written in Rust. It requires credentials and does not follow links
   leading outside the shared folder. New Linux VMs use virtio-fs, with the same rule.
-- Files coming from the VM are checked before delivery: names are validated, symbolic links are refused, and nothing is
-  overwritten.
+- Files coming from the VM are first moved out of its reach, then checked: names are validated, symbolic links are
+  refused, and nothing is overwritten. Delivered files are marked as downloaded, so macOS asks before opening a program.
 - The privileged network helper is optional and installed only with your consent. It runs in a sandbox, checks who is
   calling and restricts the allowed operations.
 - Catalog images are verified against their SHA-256 hash.
@@ -84,6 +86,12 @@ Only test on your own machines and your own VMs.
 ## Known limits
 
 - **The engine process is not sandboxed.** A VM escape would give the attacker the rights of your macOS account.
+- **The default network lets a VM reach services listening on the Mac's `127.0.0.1`**, through the gateway address
+  `10.0.2.2`. This is handy for development, but a local service that asks for no password is then open to the VM.
+- **Programs saved by a VM directly in a shared folder are not marked as downloaded.** Check them before opening them on
+  the Mac.
+- **Installing the network helper trusts the app you are running.** Without an Apple developer certificate, macOS cannot
+  prove that the app was not modified by another program of your account before you type your password.
 - **3D acceleration is experimental and off by default.** It makes large C and C++ libraries process commands from the
   VM. On Windows it requires test signing mode and turning Secure Boot off. On Linux, virglrenderer's OpenGL decoder runs
   inside the engine process, and Apple's OpenGL driver compiles the VM's shaders (see `docs/phase-20c.md`, in French).

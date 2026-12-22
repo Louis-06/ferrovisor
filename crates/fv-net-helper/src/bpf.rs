@@ -3,7 +3,7 @@
 //! sur l'interface part sur le câble, elle n'est pas rendue à la pile du Mac) ; la carte est mise
 //! en mode promiscuité pour recevoir les réponses adressées aux adresses MAC des VM, mais le
 //! démon **ne transmet que** les trames de diffusion, de multidiffusion, et celles adressées à
-//! une adresse MAC vue en source d'une trame envoyée par une VM : fv-netd ne voit jamais le
+//! une adresse MAC locale vue en source d'une trame envoyée par une VM (voir `learn`) : fv-netd ne voit jamais le
 //! reste du trafic du segment.
 
 use std::collections::{HashSet, VecDeque};
@@ -28,6 +28,8 @@ pub struct BpfLink {
     buf: Vec<u8>,
     queue: VecDeque<Vec<u8>>,
     known: HashSet<[u8; 6]>,
+    /// Adresse MAC du Mac sur cette interface : jamais apprise d'une VM.
+    host: Option<[u8; 6]>,
     max_packet: usize,
 }
 
@@ -41,7 +43,7 @@ fn ioctl_ptr<T>(fd: RawFd, req: libc::c_ulong, arg: &mut T) -> io::Result<()> {
 
 impl BpfLink {
     /// Ouvre un `/dev/bpfN` libre et le lie à `iface`.
-    pub fn open(iface: &str, max_packet: usize) -> Result<Self, String> {
+    pub fn open(iface: &str, host: Option<[u8; 6]>, max_packet: usize) -> Result<Self, String> {
         let mut raw = -1;
         for i in 0..256 {
             let path = std::ffi::CString::new(format!("/dev/bpf{i}")).unwrap();
@@ -93,8 +95,19 @@ impl BpfLink {
             buf: vec![0u8; (blen as usize).clamp(4096, 1 << 20)],
             queue: VecDeque::new(),
             known: HashSet::new(),
+            host,
             max_packet,
         })
+    }
+
+    /// Apprend l'adresse source d'une VM. Seules les adresses administrées localement (bit 1 :
+    /// `52:54:00:…` et celles que fabrique un invité) comptent, jamais celle du Mac : une VM qui
+    /// usurpe l'adresse d'une vraie carte ne reçoit pas le trafic destiné à celle-ci.
+    fn learn(&mut self, src: [u8; 6]) {
+        let ours = src[0] & 0b11 == 0b10 && self.host != Some(src);
+        if ours && self.known.len() < MAX_KNOWN_MACS {
+            self.known.insert(src);
+        }
     }
 
     /// Une trame reçue doit-elle être transmise à fv-netd ?
@@ -172,9 +185,7 @@ impl Link for BpfLink {
         // Source = adresse de VM : on accepte ses réponses unicast.
         let mut src = [0u8; 6];
         src.copy_from_slice(&frame[6..12]);
-        if src[0] & 1 == 0 && self.known.len() < MAX_KNOWN_MACS {
-            self.known.insert(src);
-        }
+        self.learn(src);
         // SAFETY: écriture depuis un tampon valide.
         let n = unsafe { libc::write(self.fd.as_raw_fd(), frame.as_ptr().cast(), frame.len()) };
         if n < 0 {
@@ -200,6 +211,7 @@ mod tests {
             buf: vec![0; 4096],
             queue: VecDeque::new(),
             known: HashSet::new(),
+            host: None,
             max_packet: 1518,
         }
     }
@@ -238,11 +250,24 @@ mod tests {
         assert_eq!(l.queue.len(), 2, "diffusion + multidiffusion seulement");
         // La VM émet : son adresse devient « connue ».
         l.queue.clear();
-        l.known.insert(vm);
+        l.learn(vm);
         l.buf[..raw.len()].copy_from_slice(&raw);
         l.parse(raw.len());
         assert_eq!(l.queue.len(), 3);
         assert!(l.queue.iter().all(|f| f[..6] != autre));
+    }
+
+    #[test]
+    fn une_vm_ne_capte_pas_le_trafic_d_une_vraie_carte() {
+        let mut l = link();
+        let mac_local = [0x52, 0x54, 0, 7, 7, 7];
+        l.host = Some(mac_local);
+        l.learn(mac_local); // adresse du Mac, même administrée localement
+        l.learn([0x3c, 0x22, 0xfb, 1, 2, 3]); // adresse d'un constructeur
+        l.learn([0xff; 6]);
+        assert!(l.known.is_empty());
+        l.learn([0x52, 0x54, 0, 1, 2, 3]);
+        assert_eq!(l.known.len(), 1);
     }
 
     #[test]

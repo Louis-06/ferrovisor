@@ -734,7 +734,7 @@ impl AgentLink {
 
     /// Supprime un export de la boîte d'envoi (livré, annulé ou abandonné).
     pub fn discard_export(&self, id: &str) -> Result<(), AgentError> {
-        fv_backend::transfer::remove_drop(&self.outbox()?, id)
+        fv_backend::transfer::remove_export(&self.outbox()?, id)
             .map_err(|e| AgentError::Transfer(e.to_string()))
     }
 
@@ -1252,6 +1252,22 @@ impl Inner {
         }
     }
 
+    /// Fichiers annoncés par l'invité : leurs noms deviennent des noms de fichiers sur le Mac. Un
+    /// seul nom qui n'est pas un simple nom (chemin, `..`) fait refuser toute la liste.
+    fn trusted_entries(items: Vec<fv_agent_proto::FileItem>) -> Vec<fv_agent_proto::FileItem> {
+        let bad = items
+            .iter()
+            .find(|e| fv_backend::transfer::validate_export_name(&e.name).is_err());
+        if let Some(e) = bad {
+            warn!(
+                "fichiers annoncés refusés : nom « {} »",
+                e.name.escape_debug()
+            );
+            return Vec::new();
+        }
+        items
+    }
+
     fn sleep_unless_closed(&self, total: Duration) {
         let mut left = total;
         while !left.is_zero() && !self.closed.load(Ordering::SeqCst) {
@@ -1462,6 +1478,7 @@ impl Inner {
                 total_size,
                 replay,
             } => {
+                let items = Self::trusted_entries(items);
                 info!(
                     seq,
                     n = items.len(),
@@ -1495,7 +1512,7 @@ impl Inner {
                     // Personne ne livrera cet export : on ne garde pas ses restes.
                     if let Some(bundle) = &self.bundle {
                         let root = fv_backend::transfer::outbox_root(bundle);
-                        let _ = fv_backend::transfer::remove_drop(&root, &id);
+                        let _ = fv_backend::transfer::remove_export(&root, &id);
                     }
                 }
                 self.emit(AgentEvent::ExportResult {
@@ -1510,6 +1527,7 @@ impl Inner {
                 items,
                 total_size,
             } => {
+                let items = Self::trusted_entries(items);
                 info!(
                     seq,
                     n = items.len(),
@@ -2509,6 +2527,21 @@ mod tests {
             },
         );
         assert!(matches!(recv(&rx), AgentEvent::DragFiles { seq: 5, .. }));
+        // Un nom qui est un chemin : rien n'est proposé au Finder.
+        let mut pieges = items.clone();
+        pieges[0].name = "../../Library/LaunchAgents/x.plist".into();
+        write_msg(
+            &mut sock,
+            &GuestMessage::DragFiles {
+                seq: 6,
+                items: pieges,
+                total_size: 5,
+            },
+        );
+        match recv(&rx) {
+            AgentEvent::DragFiles { seq: 6, items, .. } => assert!(items.is_empty()),
+            e => panic!("{e:?}"),
+        }
         link.drag_finish(5, true).unwrap();
         assert_eq!(
             next(&mut reader),

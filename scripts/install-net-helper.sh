@@ -11,6 +11,8 @@
 # --no-sandbox : démon SANS bac à sable (diagnostic seulement ; relancer sans l'option pour le rétablir).
 # Désinstallation : sudo scripts/uninstall-net-helper.sh. Modèle de menace : docs/phase-15e.md.
 set -euo pipefail
+# Exécuté par root : seuls les outils du système, jamais ceux d'un PATH hérité.
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 
 LABEL="io.github.ferrovisor.net-helper"
 BIN_DST="/Library/PrivilegedHelperTools/$LABEL"
