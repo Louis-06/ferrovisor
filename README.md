@@ -38,7 +38,7 @@ n'ont pas été essayées.
 Il faut un Mac Apple Silicon, les Command Line Tools de Xcode et [Homebrew](https://brew.sh).
 
 ```sh
-brew install rustup swtpm samba aarch64-elf-gcc acpica
+brew install rustup samba aarch64-elf-gcc acpica pkgconf glib json-glib
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
 rustup default stable
 rustup target add aarch64-unknown-linux-musl aarch64-pc-windows-gnullvm
@@ -50,13 +50,17 @@ L'agent Windows demande aussi [llvm-mingw](https://github.com/mstorsjo/llvm-ming
 ```sh
 scripts/build-firmware.sh         # firmware UEFI, compilé depuis les sources d'EDK2 (long)
 cargo xtask vmm --install         # moteur natif, copié dans ~/.ferrovisor/bin
+cargo xtask tpm --install         # swtpm (TPM 2.0) : libtpms et OpenSSL compilés depuis les sources (long)
 cargo xtask app                   # agents et application : build/Ferrovisor.app
 open build/Ferrovisor.app
 ```
 
-La construction est en Rust (`xtask/`, alias `cargo xtask`) : `app`, `vmm [--install]`, `guest-win`, `guest-linux`,
+La construction est en Rust (`xtask/`, alias `cargo xtask`) : `app`, `vmm [--install]`, `tpm [--install]`, `guest-win`, `guest-linux`,
 `net-helper`, `verify [APP]` (contrôles ELF, PE et Mach-O) et `manifest DOSSIER`. Les anciens `scripts/build-*.sh`
-restent et appellent simplement `cargo xtask …`. Détails : `docs/phase-19d.md`.
+restent et appellent simplement `cargo xtask …`. Détails : `docs/phase-19d.md`. `swtpm` n'est plus pris dans Homebrew :
+`cargo xtask tpm --install` compile `libtpms` et OpenSSL (sources épinglées et vérifiées) dans `~/.ferrovisor/build-tpm`, puis
+installe `~/.ferrovisor/bin/swtpm` ; seules `glib` et `json-glib` restent liées dynamiquement à Homebrew
+(`docs/phase-19g.md`).
 
 Cette procédure n'a pas encore été vérifiée sur un Mac vierge : signalez ce qui manque.
 

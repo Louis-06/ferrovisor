@@ -153,7 +153,7 @@ pub fn missing_for_native(config: &VmConfig) -> Vec<String> {
         }
     }
     if tools.swtpm.is_none() && config.is_windows() {
-        v.push("swtpm (brew install swtpm)".to_string());
+        v.push("swtpm (cargo xtask tpm --install)".to_string());
     }
     if crate::common::relay_binary().is_none() {
         v.push("fv-agent-relay".to_string());
@@ -574,7 +574,9 @@ impl NativeBackend {
     /// Lance swtpm (état dans `tpm/`) et attend son socket de contrôle.
     fn start_swtpm(bundle: &VmBundle) -> Result<(), BackendError> {
         let swtpm = crate::tools::Tools::discover().swtpm.ok_or_else(|| {
-            BackendError::MissingTools("swtpm (brew install swtpm : TPM 2.0 de Windows 11)".into())
+            BackendError::MissingTools(
+                "swtpm (cargo xtask tpm --install : TPM 2.0 de Windows 11)".into(),
+            )
         })?;
         fs::create_dir_all(bundle.tpm_dir())
             .map_err(|e| BackendError::io("création du dossier tpm", e))?;

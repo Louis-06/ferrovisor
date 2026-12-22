@@ -366,6 +366,8 @@ Rapport estimé = (retrait de dépendance ou de surface d'attaque) / effort. Cha
   `tpm/`) ; (3) la version et l'empreinte de chaque source figée sont vérifiées par le script ; (4) `fvctl doctor` n'indique plus Homebrew.
 - Ne retire pas le C, mais respecte « aucun binaire tiers précompilé ». Décision D2.
 
+**19g fait (2026-12-22)** : voir `docs/phase-19g.md`. `cargo xtask tpm [--install]` (ou `scripts/build-tpm.sh`) compile `libtpms` v0.10.3 (commit `e09759c5…`), `swtpm` v0.10.2 (commit `32b5a057…`) et OpenSSL 3.5.10 (SHA-256 `809c7302…ca03`) dans `~/.ferrovisor/build-tpm`, sans `automake` (listes de sources lues dans les `Makefile.am`), `libtpms` et OpenSSL en statique, TPM 2.0 et mode `socket` seuls (ni gnutls, ni libtasn1, ni seccomp). Installé dans `~/.ferrovisor/bin/swtpm`, signé ad hoc ; `otool -L` : seules `glib`, `json-glib` et `gettext` restent liées à Homebrew (`swtpm` les utilise partout, y compris pour ses profils JSON). `tools.rs` : `FV_SWTPM`, `~/.ferrovisor/bin`, `Resources`, `$PATH`, sans repli sur `/opt/homebrew` ; `fvctl doctor` avertit pour un `swtpm` de Homebrew et ne conseille plus `brew install swtpm`. Mêmes versions que Homebrew, donc même état `tpm/` : essai sur un clone Windows (BitLocker avec protecteur TPM, clé RSA liée au TPM, EK identique) redémarré avec l'ancien puis le nouveau binaire, instantané à chaud et restauration, retour vers l'ancien binaire : aucune perte. Reste à vérifier par l'utilisateur sur `win11*` (BitLocker, Windows Hello).
+
 ### 19h. Logique Swift partagée avec la CLI → `fv-core`/`fv-ffi` — M par lot (L au total)
 
 - Lot 1 : `LinuxCreation`, `TunnelLogic`, `NetworkLogic*`, `ImageCatalogLogic`, `SnapshotLogic`, `EngineSummary`, `MissingToolsHint` (≈ 1 400 lignes + tests).

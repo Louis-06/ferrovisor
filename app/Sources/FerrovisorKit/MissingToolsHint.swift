@@ -2,14 +2,13 @@ import Foundation
 
 /// Commande proposée par le bandeau « Outils manquants » (`fvctl doctor` côté terminal).
 ///
-/// Étape 17h : plus aucun outil de l'ancien moteur n'est réclamé. Les outils installables par Homebrew
-/// (`swtpm`, `smbd` fourni par `samba`) donnent un `brew install`, ceux que Ferrovisor construit
-/// lui-même (`fv-vmm`, firmware, pile 3D) renvoient au script de construction.
+/// Étape 17h : plus aucun outil de l'ancien moteur n'est réclamé. `smbd` (fourni par `samba`) donne un
+/// `brew install` ; ceux que Ferrovisor construit lui-même (`fv-vmm`, firmware, `swtpm` depuis
+/// l'étape 19g, pile 3D) renvoient au script ou à la commande de construction.
 public enum MissingToolsHint {
     /// Paquet Homebrew d'un outil du diagnostic (`nil` : pas un paquet Homebrew).
     static func brewPackage(for name: String) -> String? {
         switch name {
-        case "swtpm": "swtpm"
         case "smbd": "samba"
         default: nil
         }
@@ -19,6 +18,7 @@ public enum MissingToolsHint {
     static func buildScript(for name: String) -> String? {
         switch name {
         case "fv-vmm": "scripts/build-vmm.sh"
+        case "swtpm": "cargo xtask tpm --install"
         case "firmware Ferrovisor": "scripts/build-firmware.sh"
         case "pile 3D": "scripts/build-3d-stack.sh"
         default: nil

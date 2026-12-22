@@ -106,4 +106,4 @@ Ne testez que sur vos propres machines et vos propres VM.
 - **Une capture réseau** peut contenir des données sensibles en clair.
 - **L'application n'est ni signée par un compte développeur Apple ni notariée.** Compilez-la vous-même depuis ce
   dépôt ; ne faites pas confiance à une copie venue d'ailleurs.
-- Certaines fonctions passent encore par des logiciels tiers (swtpm, Samba, MoltenVK…) : gardez-les à jour.
+- Certaines fonctions passent encore par des logiciels tiers (Samba, MoltenVK, et `glib`/`json-glib` pour swtpm ; swtpm, libtpms et OpenSSL sont compilés depuis les sources, étape 19g) : gardez-les à jour.

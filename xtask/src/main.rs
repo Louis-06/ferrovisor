@@ -10,6 +10,7 @@ mod app;
 mod checks;
 mod guest;
 mod nethelper;
+mod tpm;
 mod util;
 mod verify;
 mod vmm;
@@ -21,6 +22,8 @@ const USAGE: &str = "usage : cargo xtask <commande>
   app [--compare-manifest]  construit l'app (FV_APP_OUT : autre dossier de sortie, FV_APP_3D : pile 3D)
   vmm [--install]           construit et signe fv-vmm (CARGO_PROFILE=debug|release) ; --install le copie
                             dans ~/.ferrovisor/bin
+  tpm [--install]           construit swtpm (libtpms + OpenSSL statiques, sources épinglées) dans
+                            ~/.ferrovisor/build-tpm ; --install le copie dans ~/.ferrovisor/bin
   guest-win                 agent invité Windows ARM64 (FV_LLVM_MINGW : racine de llvm-mingw)
   guest-linux               agent invité Linux (statique AArch64/musl)
   net-helper                assistant réseau privilégié et son installateur (signature ad hoc)
@@ -33,6 +36,7 @@ fn main() -> ExitCode {
     let r = match args.first().map(String::as_str) {
         Some("app") => app::run(&rest),
         Some("vmm") => vmm::run(&rest),
+        Some("tpm") => tpm::run(&rest),
         Some("guest-win") => guest::windows(),
         Some("guest-linux") => guest::linux(),
         Some("net-helper") => nethelper::run(),

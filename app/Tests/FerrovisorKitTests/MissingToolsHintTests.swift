@@ -6,9 +6,15 @@ import Testing
     private func tool(_ name: String) -> ToolCheck { ToolCheck(name: name, path: nil, ok: false) }
 
     @Test func installableParHomebrew() {
-        #expect(
-            MissingToolsHint.command(for: [tool("swtpm"), tool("smbd")]) == "brew install swtpm samba")
         #expect(MissingToolsHint.command(for: [tool("smbd")]) == "brew install samba")
+    }
+
+    @Test func swtpmSeConstruitSansHomebrew() {
+        // Étape 19g : plus de `brew install swtpm`.
+        #expect(
+            MissingToolsHint.command(for: [tool("swtpm"), tool("smbd")])
+                == "brew install samba ; cargo xtask tpm --install")
+        #expect(!MissingToolsHint.command(for: [tool("swtpm")]).contains("brew"))
     }
 
     @Test func outilsConstruitsParFerrovisor() {
@@ -17,7 +23,7 @@ import Testing
                 == "scripts/build-vmm.sh ; scripts/build-firmware.sh")
         #expect(
             MissingToolsHint.command(for: [tool("swtpm"), tool("pile 3D")])
-                == "brew install swtpm ; scripts/build-3d-stack.sh")
+                == "cargo xtask tpm --install ; scripts/build-3d-stack.sh")
     }
 
     @Test func aucunOutilDeLAncienMoteurNEstReclame() {
