@@ -173,6 +173,16 @@ pub fn driver_loaded(status: &GpuDriverStatus) -> bool {
         .is_some_and(|a| a.name.contains("3D") && a.error_code == 0 && a.status == "OK")
 }
 
+/// Windows refuse de charger le pilote (erreur 39 ou 52 : pilote illisible ou signature non
+/// valide) **et** une politique Code Integrity est appliquée (lue par l'agent) : cause très
+/// probable, inutile d'attendre un redémarrage de plus.
+pub fn ci_policy_blocks_driver(status: &GpuDriverStatus) -> bool {
+    status.ci_read
+        && !status.ci_policies.is_empty()
+        && parse_adapter(&status.adapter)
+            .is_some_and(|a| a.name.contains("3D") && matches!(a.error_code, 39 | 52))
+}
+
 /// La sortie de `wevtutil` (journal Code Integrity) mentionne-t-elle un refus de `viogpu3d.sys` ?
 /// Événements 3077 (bloqué par la politique), 3004 (signature non valide pour ce niveau).
 pub fn mentions_ci_block(wevtutil_output: &str) -> bool {
@@ -203,7 +213,9 @@ pub fn explain_failure(vm: &str, step: &str, message: &str, ci_block: bool) -> S
             "Windows a installé le pilote 3D mais refuse de le charger : une politique Code \
              Integrity (événements 3077/3004) bloque viogpu3d.sys ({message}). Retirez la \
              politique avec fvctl agent {vm} gpu-driver install --testsigning --remove-ci-policy \
-             (VM jetable) ou revenez au 2D."
+             --reboot (VM jetable) : après le redémarrage Windows charge le pilote déjà installé \
+             (vérifiez avec fvctl agent {vm} gpu-driver status ; l'échec affiché ici s'efface). \
+             Sinon revenez au 2D."
         ),
         "verification" => format!(
             "Le pilote 3D est installé mais Windows ne l'a pas chargé ({message}). Si l'écran reste \
@@ -275,6 +287,10 @@ pub struct Gpu3dTimings {
     pub poll: Duration,
     /// Attente de l'arrêt de Windows après la désinstallation.
     pub stop: Duration,
+    /// Durée pendant laquelle un refus « code 39 » avec une politique Code Integrity appliquée
+    /// doit rester inchangé pour abandonner sans attendre `verify` en entier (étape 20b : 5 minutes
+    /// d'attente pour un échec certain).
+    pub ci_early: Duration,
 }
 
 impl Default for Gpu3dTimings {
@@ -284,6 +300,7 @@ impl Default for Gpu3dTimings {
             verify: Duration::from_secs(300),
             poll: Duration::from_secs(5),
             stop: Duration::from_secs(120),
+            ci_early: Duration::from_secs(30),
         }
     }
 }
@@ -651,6 +668,8 @@ impl Manager {
         on_event(Gpu3dEvent::Verifying);
         let start = Instant::now();
         let mut last = String::new();
+        // Instant depuis lequel le refus « politique Code Integrity » dure sans interruption.
+        let mut ci_since: Option<Instant> = None;
         loop {
             if cancel.load(Ordering::SeqCst) {
                 return Ok(Gpu3dOutcome::Cancelled);
@@ -670,9 +689,16 @@ impl Manager {
                         })?;
                         return Ok(Gpu3dOutcome::Installed(r.status.adapter));
                     }
+                    if ci_policy_blocks_driver(&r.status) {
+                        ci_since.get_or_insert_with(Instant::now);
+                    } else {
+                        ci_since = None;
+                    }
                 }
             }
-            if start.elapsed() >= timings.verify {
+            if start.elapsed() >= timings.verify
+                || ci_since.is_some_and(|t| t.elapsed() >= timings.ci_early)
+            {
                 break;
             }
             std::thread::sleep(timings.poll);
@@ -832,6 +858,8 @@ mod tests {
         /// Premier résultat d'`Install`, consommé une fois (puis `install`).
         first_install: RefCell<Option<GpuDriverReport>>,
         boot: std::cell::Cell<u32>,
+        /// `Status` annonce une politique Code Integrity appliquée (et lue).
+        ci_policy: bool,
     }
 
     impl FakeGuest {
@@ -849,6 +877,7 @@ mod tests {
                 stop_vm: None,
                 first_install: RefCell::new(None),
                 boot: std::cell::Cell::new(1),
+                ci_policy: false,
             }
         }
         fn calls(&self) -> Vec<String> {
@@ -882,7 +911,14 @@ mod tests {
                     } else {
                         s[0].clone()
                     };
-                    report(true, "", &a)
+                    let mut r = report(true, "", &a);
+                    if self.ci_policy {
+                        r.status.ci_read = true;
+                        r.status
+                            .ci_policies
+                            .push(fv_agent_proto::CiPolicy::default());
+                    }
+                    r
                 }
             })
         }
@@ -913,6 +949,7 @@ mod tests {
             verify: Duration::from_millis(80),
             poll: Duration::from_millis(5),
             stop: Duration::from_millis(60),
+            ci_early: Duration::from_millis(20),
         }
     }
 
@@ -1187,6 +1224,66 @@ mod tests {
         assert_eq!(c.display.gpu_driver_error.as_deref(), Some(m.as_str()));
         assert_eq!(r.m.gpu3d_phase("g").unwrap(), Gpu3dPhase::Failed);
         assert_eq!(g.calls(), vec!["Install:true"], "pas de redémarrage");
+    }
+
+    #[test]
+    fn politique_ci_appliquee_et_code_39_abandonne_sans_attendre_le_delai_complet() {
+        let r = rig();
+        r.set(|c| {
+            c.display.gpu = GpuMode::Virgl;
+            c.display.gpu_driver_task = GpuDriverTask::Verify;
+            c.display.gpu_driver_installed = true;
+        });
+        r.fake.set_running(true);
+        let mut g = FakeGuest::new();
+        g.ci_policy = true;
+        *g.statuses.borrow_mut() = vec!["Red Hat VirtIO GPU 3D controller | Error | 39 | 1".into()];
+        g.events = "Id: 3077 ... viogpu3d.sys".into();
+        let mut t = fast();
+        t.verify = Duration::from_secs(60);
+        let start = Instant::now();
+        let Gpu3dOutcome::Failed(m) =
+            r.m.run_gpu3d_task("g", &g, &AtomicBool::new(false), t, |_| {})
+                .unwrap()
+        else {
+            panic!()
+        };
+        assert!(start.elapsed() < Duration::from_secs(5), "attente complète");
+        assert!(m.contains("3077/3004"), "{m}");
+    }
+
+    #[test]
+    fn pilote_constate_charge_efface_l_echec_memorise() {
+        let r = rig();
+        r.set(|c| {
+            c.display.gpu = GpuMode::Virgl;
+            c.display.gpu_driver_error = Some("échec ancien".into());
+        });
+        r.m.confirm_gpu_driver_loaded("g").unwrap();
+        let c = r.cfg();
+        assert!(c.display.gpu_driver_installed);
+        assert!(c.display.gpu_driver_error.is_none());
+        // Une désinstallation armée n'est pas annulée.
+        r.set(|c| c.display.gpu_driver_task = GpuDriverTask::Uninstall);
+        r.m.confirm_gpu_driver_loaded("g").unwrap();
+        assert_eq!(r.cfg().display.gpu_driver_task, GpuDriverTask::Uninstall);
+    }
+
+    #[test]
+    fn code_39_sans_politique_lue_attend_le_delai_complet() {
+        let mut s = status("Red Hat VirtIO GPU 3D controller | Error | 39 | 1");
+        assert!(
+            !ci_policy_blocks_driver(&s),
+            "ci_read faux : pas de conclusion"
+        );
+        s.ci_read = true;
+        assert!(!ci_policy_blocks_driver(&s), "aucune politique");
+        s.ci_policies.push(fv_agent_proto::CiPolicy::default());
+        assert!(ci_policy_blocks_driver(&s));
+        s.adapter = "Red Hat VirtIO GPU 3D controller | Error | 10 | 1".into();
+        assert!(!ci_policy_blocks_driver(&s), "autre erreur");
+        s.adapter = "Red Hat VirtIO GPU DOD controller | Error | 39 | 1".into();
+        assert!(!ci_policy_blocks_driver(&s), "pilote 2D");
     }
 
     #[test]

@@ -12,7 +12,7 @@ autorisation qu'Apple réserve aux développeurs inscrits).
 | Réseau avancé | fait (étapes 15a à 15g) ; reste à valider par l'utilisateur : pont sur un adaptateur Ethernet USB, tunnels avec les vrais `cloudflared` et `tailscale` | `docs/guide-reseau.md` |
 | VM Linux (Ubuntu, Fedora, Debian, Kali) | **fait** (étapes 16a à 16h) : images cloud, installation depuis une ISO, agent, bureau, partage, clones et instantanés | `docs/phase-16*.md` |
 | QEMU retiré | **fait** (étape 17j) : un seul moteur, plus de `qemu-system-*` ni de `qemu-img` ; une ancienne VM reste convertible (`fvctl convert-backend`) | `docs/plan-retrait-qemu.md` |
-| Résolution de l'écran modifiable (Windows et Linux) | **fait** (étape 20a) : réglages « Écran » de l'app, `fvctl display`, application à chaud par le GPU virtio ; reste la 3D (étape 20b) | `docs/phase-20a.md` |
+| Résolution de l'écran modifiable (Windows et Linux) | **fait** (étape 20a) : réglages « Écran » de l'app, `fvctl display`, application à chaud par le GPU virtio ; la 3D Windows est mesurée en 20b | `docs/phase-20a.md` |
 | Petits défauts connus | corrigés ou documentés (étape 18a) | `docs/phase-18a.md` |
 | Accélération 3D Windows | **expérimentale** : pilote viogpu3d signé par un certificat de test, mode test de Windows, incompatible avec Secure Boot ; pile 3D autonome (17c) | `docs/phase-7a.md`, `docs/phase-10.md` |
 | Accélération 3D Linux | **en pause** : Venus fonctionne hors écran mais n'accélère pas le bureau (MoltenVK, Zink impossible) ; la voie utile est virgl via ANGLE, gros chantier non lancé | `docs/phase-16g.md` |
@@ -21,7 +21,11 @@ autorisation qu'Apple réserve aux développeurs inscrits).
 
 - **20a (fait)** : résolution modifiable dans les réglages des VM Windows et Linux (mode « ajusté à la fenêtre » ou
   « résolution fixe », échelle de l'invité, Retina), `fvctl display`. Voir `docs/phase-20a.md`.
-- **20b (à faire)** : accélération 3D sous Windows et Linux (état des lieux : `docs/phase-7a.md`, `docs/phase-16g.md`).
+- **20b (fait pour Windows)** : fiabilité de la 3D Windows mesurée (5 démarrages, charge D3D11, redimensionnements,
+  instantané à froid : aucun plantage, TDR ni fuite), activation plus claire (échec Code Integrity annoncé en 30 s au
+  lieu de 5 min, état « occupé » corrigé, échec périmé effacé), résolution avant connexion expliquée et mesurée (pas de
+  solution sans nouveau programme système : options dans `docs/phase-20b.md`). Linux 3D reste en pause (`docs/phase-16g.md`).
+  Voir `docs/phase-20b.md`.
 
 ## Prochain chantier : empaquetage v1
 
@@ -39,7 +43,7 @@ Livrer une application que l'on installe sans toucher au dépôt :
 ## Reste à valider par l'utilisateur
 
 - Secure Boot : un cycle complet sur la VM Windows réelle de l'utilisateur.
-- 3D Windows : usage quotidien, résolution au tout premier démarrage (voir `docs/phase-18a.md`, défaut 2).
+- 3D Windows : usage quotidien ; résolution de l'écran de connexion au premier démarrage à une taille neuve : décision de l'utilisateur sur l'option d'un assistant de connexion ou d'un pilote reconstruit (voir `docs/phase-20b.md`).
 - Réseau : pont USB, tunnels.
 
 ## 3. Réseau avancé (façon VMware Workstation Pro) : terminé (étapes 15a à 15g)

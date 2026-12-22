@@ -1630,6 +1630,25 @@ impl Manager {
         self.info(bundle)
     }
 
+    /// Le pilote 3D est chargé dans Windows (constaté par `fvctl agent … gpu-driver`, ailleurs que
+    /// par l'opération automatique) : l'échec mémorisé d'une tentative précédente n'a plus lieu
+    /// d'être affiché. Sans effet pendant une désinstallation armée.
+    pub fn confirm_gpu_driver_loaded(&self, name: &str) -> Result<VmInfo, CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        let mut config = bundle.load()?;
+        if config.display.gpu_driver_task != fv_config::GpuDriverTask::Uninstall
+            && (!config.display.gpu_driver_installed
+                || config.display.gpu_driver_error.is_some()
+                || config.display.gpu_driver_task != fv_config::GpuDriverTask::None)
+        {
+            config.display.gpu_driver_installed = true;
+            config.display.gpu_driver_error = None;
+            config.display.gpu_driver_task = fv_config::GpuDriverTask::None;
+            bundle.save(&config)?;
+        }
+        self.info(bundle)
+    }
+
     /// Active ou coupe la haute résolution Retina (persisté).
     pub fn set_display_retina(&self, name: &str, retina: bool) -> Result<VmInfo, CoreError> {
         let bundle = self.existing_bundle(name)?;

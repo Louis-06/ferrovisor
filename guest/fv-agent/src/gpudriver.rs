@@ -115,6 +115,26 @@ pub fn handle(msg: &HostMessage, send: fn(GuestMessage)) {
         } => {
             // Le dernier fichier reçu doit être fermé (écrit) avant toute vérification.
             *lock(&RECEIVING) = None;
+            // `status` ne modifie rien : il répond même pendant une installation (l'hôte le
+            // lit toutes les 5 s pendant la vérification, et un `fvctl` en parallèle recevait
+            // « occupé » avec un état vide). Il ne prend donc pas le verrou.
+            if *action == GpuDriverAction::Status {
+                let sid = *id;
+                let spawned = std::thread::Builder::new()
+                    .name("fv-gpudriver-status".into())
+                    .spawn(move || send(run(sid, GpuDriverAction::Status, &[], false, false)));
+                if let Err(e) = spawned {
+                    send(result(
+                        *id,
+                        false,
+                        "fil",
+                        format!("fil de lecture impossible : {e}"),
+                        false,
+                        GpuDriverStatus::default(),
+                    ));
+                }
+                return;
+            }
             {
                 let mut busy = lock(&BUSY);
                 if *busy {

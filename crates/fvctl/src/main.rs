@@ -3948,6 +3948,20 @@ fn run_display(
     } else if changing && !running {
         lines.push("VM arrêtée : réglage pris au prochain démarrage.".into());
     }
+    if changing
+        && res.is_some()
+        && info.config.is_windows()
+        && d.gpu == fv_config::GpuMode::Virgl
+        && (!running || no_apply)
+    {
+        lines.push(
+            "Windows 3D : Windows retient la taille de l'écran de connexion par moniteur (elle \
+             est enregistrée à la première ouverture de session à cette taille). Au premier \
+             démarrage à une nouvelle taille jamais utilisée, l'écran de connexion peut rester \
+             en 1024x768 jusqu'à cette ouverture de session (docs/phase-20b.md)."
+                .into(),
+        );
+    }
     let fixed = d.resize == fv_core::ResizeMode::Fixed;
     let res_text = d
         .fixed_resolution
@@ -4410,11 +4424,36 @@ fn run_agent(
                     }
                 }
             }
-            match link.gpu_driver_with_options(act, None, testsigning, remove_ci_policy) {
+            // L'activation automatique (ou une autre commande) tient l'agent un court instant :
+            // il répond « occupé » avec un état vide. On réessaie au lieu d'afficher cet état.
+            let mut outcome =
+                link.gpu_driver_with_options(act, None, testsigning, remove_ci_policy);
+            for _ in 0..8 {
+                match &outcome {
+                    Ok(r) if !r.ok && r.step == "occupé" => {
+                        std::thread::sleep(std::time::Duration::from_secs(3));
+                        outcome =
+                            link.gpu_driver_with_options(act, None, testsigning, remove_ci_policy);
+                    }
+                    _ => break,
+                }
+            }
+            match outcome {
+                Ok(r) if !r.ok && r.step == "occupé" => report(
+                    false,
+                    json!({ "ok": false, "step": "occupé", "message": r.message }),
+                    "Une opération sur le pilote 3D est en cours dans Windows (installation                      automatique ?) : `fvctl gpu <vm>` montre son état ; réessayez ensuite."
+                        .replace("<vm>", vm),
+                ),
                 Ok(r) => {
                     if r.ok && act != GpuDriverAction::Status {
                         let _ =
                             manager.set_gpu_driver_installed(vm, act == GpuDriverAction::Install);
+                    }
+                    // Pilote constaté chargé : l'échec mémorisé d'une tentative précédente est périmé.
+                    if act != GpuDriverAction::Uninstall && fv_core::gpu3d::driver_loaded(&r.status)
+                    {
+                        let _ = manager.confirm_gpu_driver_loaded(vm);
                     }
                     let st = &r.status;
                     let ci = if !st.ci_read {
