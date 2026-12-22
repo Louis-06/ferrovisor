@@ -128,7 +128,7 @@ final class CoherenceView: NSView {
     /// marges de saisie (bordures de redimensionnement invisibles de Windows).
     private let clipLayer = CALayer()
     private let fbLayer = CALayer()
-    private var geometry: (layout: CoherenceLayout, windowFrame: CGRect, insets: GrabInsets)?
+    private var geometry: (layout: CoherenceLayout, windowFrame: CGRect, insets: GrabInsetsInfo)?
 
     init(controller: CoherenceController) {
         self.controller = controller
@@ -158,7 +158,7 @@ final class CoherenceView: NSView {
     }
 
     /// Place le framebuffer pour que le pixel (0, 0) de Windows tombe sur le coin de l'écran.
-    func setGeometry(layout: CoherenceLayout, windowFrame: CGRect, insets: GrabInsets) {
+    func setGeometry(layout: CoherenceLayout, windowFrame: CGRect, insets: GrabInsetsInfo) {
         let changed = geometry?.insets != insets
         geometry = (layout, windowFrame, insets)
         applyGeometry()
@@ -208,14 +208,14 @@ final class CoherenceView: NSView {
     override func resetCursorRects() {
         // Le pointeur de Windows est rendu invisible par l'agent (sinon il serait dessiné dans
         // l'image, décalé de celui du Mac) : on montre la flèche du Mac.
-        let insets = geometry?.insets ?? GrabInsets()
-        let zones = GrabGeometry.cursorRects(bounds: bounds, insets: insets)
+        let insets = geometry?.insets ?? .zero
+        let zones = grabCursorZones(bounds: MacRect(bounds), insets: insets)
         guard !zones.isEmpty else {
             addCursorRect(bounds, cursor: .arrow)
             return
         }
         // Poignées de redimensionnement autour, flèche à l'intérieur (zones sans recouvrement).
-        for z in zones { addCursorRect(z.rect, cursor: z.kind.cursor) }
+        for z in zones { addCursorRect(z.rect.cg, cursor: z.kind.cursor) }
         let band = (
             l: insets.left + 3, r: insets.right + 3, t: insets.top + 3, b: insets.bottom + 3
         )
@@ -269,8 +269,9 @@ final class CoherenceView: NSView {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard event.type == .keyDown else { return false }
         let flags = KeyboardForwarder.modifierSet(event.modifierFlags)
-        if CoherenceShortcuts.reservedByMac(
-            keyCode: event.keyCode, characters: event.charactersIgnoringModifiers, flags: flags)
+        if shortcutReservedByMac(
+            keyCode: event.keyCode, characters: event.charactersIgnoringModifiers,
+            command: flags.contains(.command), control: flags.contains(.control))
         {
             return false
         }
@@ -308,8 +309,8 @@ extension ResizeCursorKind {
         switch self {
         case .horizontal: return .resizeLeftRight
         case .vertical: return .resizeUpDown
-        case .diagonalNWSE: return .frameResize(position: .topLeft, directions: .all)
-        case .diagonalNESW: return .frameResize(position: .topRight, directions: .all)
+        case .diagonalNwse: return .frameResize(position: .topLeft, directions: .all)
+        case .diagonalNesw: return .frameResize(position: .topRight, directions: .all)
         }
     }
 }
@@ -353,13 +354,13 @@ final class CoherenceController {
     @ObservationIgnored private var savedSize: PixelSize?
     @ObservationIgnored private var activated = false
     @ObservationIgnored private var windows: [UInt64: NSWindow] = [:]
-    @ObservationIgnored private var specs: [WindowSpec] = []
+    @ObservationIgnored private var specs: [WindowSpecInfo] = []
     @ObservationIgnored private var latest: [WinInfo] = []
     @ObservationIgnored private var icons: [UInt64: NSImage] = [:]
     /// Relais du Dock : une icône par application Windows (phase 6b).
     @ObservationIgnored private var proxies: CoherenceProxies?
-    @ObservationIgnored private var hider = AppWindowHider<ObjectIdentifier>()
-    @ObservationIgnored private var hiddenWindows: [ObjectIdentifier: NSWindow] = [:]
+    @ObservationIgnored private let hider = AppWindowHider()
+    @ObservationIgnored private var hiddenWindows: [UInt64: NSWindow] = [:]
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var keyObservers: [UInt64: NSObjectProtocol] = [:]
     @ObservationIgnored private var suppressedActivation: UInt64?
@@ -372,7 +373,7 @@ final class CoherenceController {
     @ObservationIgnored private var dragGuard: Timer?
     @ObservationIgnored private var windowsSeq = WindowsSeqGate()
     @ObservationIgnored private var lastListRequest = 0.0
-    @ObservationIgnored private var lastPointer = (x: 0, y: 0)
+    @ObservationIgnored private var lastPointer = (x: Int32(0), y: Int32(0))
     @ObservationIgnored private var scrollAccumulator = (x: 0.0, y: 0.0)
     @ObservationIgnored private var dropAllowed = false
 
@@ -439,7 +440,7 @@ final class CoherenceController {
         activated = false
         progress = "Passage à la résolution de l'écran du Mac…"
         flow = CoherenceFlow()
-        flow.begin(target: target, now: now())
+        flow.begin(target: target.display, now: now())
         // Écran de Windows peut-être en veille (il n'applique alors pas la résolution) : le
         // réveiller avant toute demande ; la demande part un peu plus tard, le temps du réveil.
         display.wakeGuest(force: true)
@@ -489,15 +490,15 @@ final class CoherenceController {
 
     /// Mesures de l'écran principal, relues à chaque battement : `visibleFrame` seul est peu sûr
     /// (barre des menus absente quand l'app n'est pas active, Dock qui apparaît).
-    static func screenMetrics(_ fallback: CGRect) -> ScreenMetrics {
+    static func screenMetrics(_ fallback: CGRect) -> ScreenMetricsInfo {
         guard let screen = NSScreen.screens.first else {
-            return ScreenMetrics(frame: fallback, visibleFrame: fallback)
+            return ScreenMetricsInfo(frame: fallback, visibleFrame: fallback)
         }
         CFPreferencesAppSynchronize("com.apple.dock" as CFString)
         let autohide =
             (CFPreferencesCopyAppValue("autohide" as CFString, "com.apple.dock" as CFString)
                 as? Bool) ?? false
-        return ScreenMetrics(
+        return ScreenMetricsInfo(
             frame: screen.frame, visibleFrame: screen.visibleFrame,
             safeAreaTop: screen.safeAreaInsets.top,
             menuBarHeight: NSStatusBar.system.thickness, dockAutoHide: autohide)
@@ -531,7 +532,7 @@ final class CoherenceController {
             settlePending()
         }
         switch flow.poll(
-            now: now(), frame: display.frameState.size, agentConnected: agent.isConnected,
+            now: now(), frame: display.frameState.display, agentConnected: agent.isConnected,
             resizerBusy: busy)
         {
         case .wake:
@@ -575,6 +576,9 @@ final class CoherenceController {
         apply(latest)
     }
 
+    /// Identifiant (adresse) d'une fenêtre de l'app pour `AppWindowHider`.
+    private static func key(_ w: NSWindow) -> UInt64 { UInt64(UInt(bitPattern: ObjectIdentifier(w))) }
+
     /// Cache les fenêtres de l'app (Écran, liste des VM…) : transparentes et insensibles à la
     /// souris. Elles ne sont pas fermées (la fenêtre Écran garde ainsi sa session).
     private func hideAppWindows() {
@@ -582,9 +586,11 @@ final class CoherenceController {
             $0.isVisible && !($0 is CoherenceWindow) && !($0 is CoherencePanel)
         }
         let ids = hider.hide(
-            candidates.map { (ObjectIdentifier($0), Double($0.alphaValue), $0.ignoresMouseEvents) })
-        for w in candidates where ids.contains(ObjectIdentifier(w)) {
-            hiddenWindows[ObjectIdentifier(w)] = w
+            windows: candidates.map {
+                SavedWindowInfo(id: Self.key($0), alpha: Double($0.alphaValue), ignoresMouse: $0.ignoresMouseEvents)
+            })
+        for w in candidates where ids.contains(Self.key(w)) {
+            hiddenWindows[Self.key(w)] = w
             w.alphaValue = 0
             w.ignoresMouseEvents = true
         }
@@ -607,7 +613,7 @@ final class CoherenceController {
     private func windowsUpdate(_ seq: UInt64, _ list: [WinInfo]) {
         // Les livraisons vers le fil principal ne sont pas ordonnées : une liste plus ancienne
         // ressusciterait une fenêtre disparue (fantôme).
-        guard windowsSeq.accept(seq) else {
+        guard windowsSeq.accept(seq: seq) else {
             Self.trace("liste #\(seq) périmée ignorée")
             return
         }
@@ -620,7 +626,7 @@ final class CoherenceController {
         icons[id] = NSImage(data: png)
     }
 
-    private func nsLevel(_ l: WindowLevelKind) -> NSWindow.Level {
+    private func nsLevel(_ l: WindowLevel) -> NSWindow.Level {
         switch l {
         case .normal: return .normal
         case .floating: return .floating
@@ -629,24 +635,24 @@ final class CoherenceController {
     }
 
     private func apply(_ list: [WinInfo]) {
-        let new = CoherenceSpecs.specs(from: list, layout: layout)
-        let plan = CoherenceDiff.plan(old: specs, new: new)
+        let new = coherenceSpecs(windows: list, layout: layout.info)
+        let plan = coherencePlan(old: specs, new: new)
         for id in plan.removed { close(id) }
         for s in plan.created { make(s) }
         for s in plan.updated { update(s) }
         if Self.debug, !plan.orderFront.isEmpty { Self.trace("ordre \(plan.orderFront)") }
         for id in plan.orderFront { windows[id]?.orderFront(nil) }
         specs = new
-        proxies?.update(groups: AppGrouping.groups(from: list), now: now())
+        proxies?.update(groups: appGroups(windows: list), now: now())
         // Liste complète : toute NSWindow qui n'y figure pas est fermée (fantôme).
-        for id in CoherencePurge.ghosts(open: windows.keys, wanted: new) {
+        for id in coherenceGhosts(open: Array(windows.keys), wanted: new) {
             Self.trace("fenêtre fantôme \(id) fermée")
             close(id)
         }
         // Activation en attente : on garde la fenêtre attendue pour « premier plan » et on ne rend
         // clé aucune autre fenêtre le temps qu'elle apparaisse.
         let waiting = gate.pending?.window
-        lastForeground = waiting ?? new.first(where: \.foreground)?.id
+        lastForeground = waiting ?? new.first(where: { $0.foreground })?.id
         if let fg = plan.newForeground, waiting == nil, NSApp.isActive, let w = windows[fg],
             w.canBecomeKey
         {
@@ -682,13 +688,13 @@ final class CoherenceController {
         }
     }
 
-    private func make(_ s: WindowSpec) {
+    private func make(_ s: WindowSpecInfo) {
         if windows[s.id] != nil { close(s.id) }
         let style: NSWindow.StyleMask = s.canBecomeKey ? [.borderless] : [.borderless, .nonactivatingPanel]
         let w: NSWindow =
             s.canBecomeKey
-            ? CoherenceWindow(contentRect: s.frame, styleMask: style, backing: .buffered, defer: false)
-            : CoherencePanel(contentRect: s.frame, styleMask: style, backing: .buffered, defer: false)
+            ? CoherenceWindow(contentRect: s.cgFrame, styleMask: style, backing: .buffered, defer: false)
+            : CoherencePanel(contentRect: s.cgFrame, styleMask: style, backing: .buffered, defer: false)
         w.isReleasedWhenClosed = false
         w.hasShadow = false
         w.isOpaque = true
@@ -716,22 +722,22 @@ final class CoherenceController {
         }
     }
 
-    private func configure(_ w: NSWindow, _ v: CoherenceView, _ s: WindowSpec) {
+    private func configure(_ w: NSWindow, _ v: CoherenceView, _ s: WindowSpecInfo) {
         w.title = s.title
         w.level = nsLevel(s.level)
         w.ignoresMouseEvents = s.ignoresMouse
-        w.setFrame(s.frame, display: false)
-        if w.frame != s.frame {
+        w.setFrame(s.cgFrame, display: false)
+        if w.frame != s.cgFrame {
             // AppKit a déplacé ou rogné la fenêtre (barre des menus, écran) : le contenu et la
             // souris seraient décalés. On réimpose, et on le dit en mode débogage.
-            Self.trace("fenêtre \(s.id) « \(s.title) » : cadre \(w.frame) au lieu de \(s.frame)")
-            w.setFrame(s.frame, display: false)
+            Self.trace("fenêtre \(s.id) « \(s.title) » : cadre \(w.frame) au lieu de \(s.cgFrame)")
+            w.setFrame(s.cgFrame, display: false)
         }
         // Marges de saisie : fenêtre non opaque (le centre reste opaque et noir, les bords presque
         // transparents).
         w.isOpaque = s.insets.isZero
         w.backgroundColor = s.insets.isZero ? .black : .clear
-        v.setGeometry(layout: layout, windowFrame: s.frame, insets: s.insets)
+        v.setGeometry(layout: layout, windowFrame: s.cgFrame, insets: s.insets)
     }
 
     /// `FV_DEBUG_COHERENCE=1` : journal des changements de cadre et d'ordre (stderr).
@@ -741,8 +747,8 @@ final class CoherenceController {
         FileHandle.standardError.write(Data("[cohérence] \(text)\n".utf8))
     }
 
-    private func update(_ s: WindowSpec) {
-        Self.trace("maj \(s.id) « \(s.title) » \(s.frame) z=\(s.z)")
+    private func update(_ s: WindowSpecInfo) {
+        Self.trace("maj \(s.id) « \(s.title) » \(s.cgFrame) z=\(s.z)")
         guard let w = windows[s.id], let v = w.contentView as? CoherenceView else { return }
         configure(w, v, s)
     }
@@ -799,10 +805,10 @@ final class CoherenceController {
     /// premier plan de Windows ET le clavier du Mac, ses autres fenêtres passent devant les autres
     /// applications du Mac. Le relais a cédé l'activation à Ferrovisor ; on ne l'active jamais en
     /// retour (pas de boucle relais ↔ Ferrovisor).
-    private func bringFront(_ group: AppGroup, window: UInt64?) {
-        var target = group.activationTarget()
+    private func bringFront(_ group: AppGroupInfo, window: UInt64?) {
+        var target = group.activation
         if let window, let w = group.windows.first(where: { $0.id == window }) {
-            target = ActivationTarget(id: w.id, restore: w.minimized)
+            target = ActivationInfo(id: w.id, restore: w.minimized)
         }
         guard let target else { return }
         Self.trace("relais « \(group.name) » : fenêtre \(target.id)\(target.restore ? " (restaurée)" : "")")
@@ -824,7 +830,7 @@ final class CoherenceController {
 
     /// Place les fenêtres de l'application devant les autres applications du Mac et rend clé
     /// `target` (si elle a une NSWindow). Ferrovisor est activé, jamais le relais.
-    private func raise(_ group: AppGroup, target: UInt64) {
+    private func raise(_ group: AppGroupInfo, target: UInt64) {
         if let relay = proxies?.runningApplication(for: group.key) {
             NSRunningApplication.current.activate(from: relay, options: [])
         }
@@ -845,10 +851,10 @@ final class CoherenceController {
     /// asynchrone), et une conversion locale → écran avec ce cadre mouvant ferait dériver le
     /// pointeur. Source : `CGEvent.location` (coordonnées Quartz, au moment de l'événement), à
     /// défaut `NSEvent.mouseLocation`.
-    private func windowsPoint(of event: NSEvent) -> (x: Int, y: Int) {
+    private func windowsPoint(of event: NSEvent) -> WinPoint {
         let mac: CGPoint
         if let cg = event.cgEvent, let primary = NSScreen.screens.first {
-            mac = GlobalPointer.macPoint(quartz: cg.location, primaryHeight: primary.frame.height)
+            mac = macPointFromQuartz(point: MacPoint(cg.location), primaryHeight: primary.frame.height).cg
         } else {
             mac = NSEvent.mouseLocation
         }
@@ -866,7 +872,7 @@ final class CoherenceController {
             guard drag.acceptDrag(stamp: event.timestamp) else { return }
         }
         let p = windowsPoint(of: event)
-        let steps: [PointerStep]
+        let steps: [PointerStepInfo]
         let tag: String
         if let bit {
             steps = down
@@ -875,8 +881,8 @@ final class CoherenceController {
         } else {
             // Un « déplacement » peut arriver bouton tenu (événements synthétiques, tablettes) :
             // seul l'état réel des boutons du Mac dit si un relâchement a été perdu.
-            let held = dragged || Self.pressedMask() & pointer.buttons != 0
-            steps = pointer.move(x: p.x, y: p.y, dragged: held)
+            let held = dragged || Self.pressedMask() & pointer.buttons() != 0
+            steps = pointer.moveTo(x: p.x, y: p.y, dragged: held)
             tag = dragged ? "glisser" : "déplacement"
         }
         if Self.debug {
@@ -890,7 +896,7 @@ final class CoherenceController {
         if let bit, down {
             drag.press(bit: bit)
             startDragRelay()
-        } else if !drag.isActive {
+        } else if !drag.isActive() {
             stopDragRelay()
         }
     }
@@ -956,14 +962,14 @@ final class CoherenceController {
                 send(pointer.release(bit: bit, x: p.x, y: p.y))
             }
         }
-        if !drag.isActive { stopDragRelay() }
+        if !drag.isActive() { stopDragRelay() }
     }
 
-    private func send(_ steps: [PointerStep]) {
+    private func send(_ steps: [PointerStepInfo]) {
         guard let display else { return }
         for s in steps {
             lastPointer = (s.x, s.y)
-            display.sendPointer(x: s.x, y: s.y, buttons: s.buttons)
+            display.sendPointer(x: Int(s.x), y: Int(s.y), buttons: s.buttons)
             if Self.debug { Self.trace("  rfb pointeur (\(s.x), \(s.y)) boutons=\(s.buttons)") }
         }
     }
@@ -979,7 +985,7 @@ final class CoherenceController {
         scrollAccumulator.y -= Double(dy)
         scrollAccumulator.x -= Double(dx)
         let p = windowsPoint(of: event)
-        send(pointer.move(x: p.x, y: p.y, dragged: pointer.buttons != 0))
+        send(pointer.moveTo(x: p.x, y: p.y, dragged: pointer.buttons() != 0))
         display.sendScroll(dx: -dx, dy: dy)
     }
 
@@ -999,7 +1005,7 @@ final class CoherenceController {
     private func dropFollow() -> Bool {
         guard dropAllowed, let display else { return false }
         let p = layout.windowsPoint(forMac: NSEvent.mouseLocation)
-        display.sendPointer(x: p.x, y: p.y, buttons: 0)
+        display.sendPointer(x: Int(p.x), y: Int(p.y), buttons: 0)
         return true
     }
 
@@ -1008,7 +1014,7 @@ final class CoherenceController {
         dropAllowed = false
         let p = layout.windowsPoint(forMac: NSEvent.mouseLocation)
         Task { [weak self] in
-            let outcome = await agent.dropFiles(urls: urls, x: p.x, y: p.y)
+            let outcome = await agent.dropFiles(urls: urls, x: Int(p.x), y: Int(p.y))
             switch outcome {
             case .dropped: break
             case .fallback, .failed: self?.model?.errorMessage = outcome.notice

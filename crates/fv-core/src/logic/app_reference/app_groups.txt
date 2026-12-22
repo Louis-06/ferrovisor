@@ -1,0 +1,224 @@
+# groups 0
+  exe:c:\windows\notepad.exe|Bloc-notes|C:\Windows\notepad.exe||1:t0:6:true:false:false
+    menu=[1] close=[1] act=1:true
+# groups 1
+  id:Chrome._crx_pwa|Outil|C:\Program Files\Edge\msedge.exe|Chrome._crx_pwa|1:t0:0:true:false:false
+    menu=[1] close=[1] act=1:true
+  exe:noext|Outil|noext||4:t3:0:true:false:false
+    menu=[4] close=[4] act=4:true
+  exe:c:\program files\edge\msedge.exe|msedge|C:\Program Files\Edge\msedge.exe||2:t1:3:true:true:false
+    menu=[2] close=[2] act=2:true
+# groups 2
+  exe:/usr/bin/tool.v2.exe|Edge|/usr/bin/tool.v2.exe||3:t2:2:false:false:false,7:t6:2:false:false:false
+    menu=[3, 7] close=[3, 7] act=3:false
+  id:Chrome._crx_pwa|Bloc-notes|C:\WINDOWS\NOTEPAD.EXE|Chrome._crx_pwa|1:t0:5:false:true:false
+    menu=[1] close=[1] act=1:false
+# groups 3
+  id:Chrome._crx_pwa|Edge|/usr/bin/tool.v2.exe|Chrome._crx_pwa|5:t4:1:false:false:true
+    menu=[5] close=[5] act=5:false
+  exe:c:\windows\notepad.exe|notepad|C:\Windows\notepad.exe||3:t2:2:true:false:false
+    menu=[3] close=[3] act=3:true
+# groups 4
+  exe:noext|noext|noext||4:t3:3:false:false:false
+    menu=[4] close=[4] act=4:false
+  id:Chrome._crx_pwa|Outil|C:\WINDOWS\NOTEPAD.EXE|Chrome._crx_pwa|5:t4:5:false:true:false
+    menu=[5] close=[5] act=5:false
+# groups 5
+  exe:c:\program files\edge\msedge.exe|msedge|C:\Program Files\Edge\msedge.exe||3:t2:1:true:true:false
+    menu=[3] close=[3] act=3:true
+  exe:c:\windows\notepad.exe|Outil|C:\Windows\notepad.exe||1:t0:2:false:false:false,4:t3:5:false:false:false
+    menu=[1, 4] close=[1, 4] act=1:false
+  id:A!B|Bloc-notes|C:\x\.hidden|A!B|6:t5:2:true:false:false,9:t8:3:false:false:false,5:t4:6:false:false:false
+    menu=[6, 9, 5] close=[6, 9, 5] act=9:false
+# groups 6
+  exe:c:\windows\notepad.exe|Outil|C:\WINDOWS\NOTEPAD.EXE||1:t0:0:false:false:true
+    menu=[1] close=[1] act=1:false
+  exe:noext|Bloc-notes|noext||4:t3:4:false:false:false
+    menu=[4] close=[4] act=4:false
+# groups 7
+  id:Chrome._crx_pwa|Edge|C:\x\.hidden|Chrome._crx_pwa|4:t3:0:false:false:false
+    menu=[4] close=[4] act=4:false
+  exe:c:\x\.hidden|Edge|C:\x\.hidden||5:t4:2:false:false:false
+    menu=[5] close=[5] act=5:false
+  exe:/usr/bin/tool.v2.exe|tool.v2|/usr/bin/tool.v2.exe||6:t5:2:true:false:false
+    menu=[6] close=[6] act=6:true
+  id:A!B|notepad|C:\Windows\notepad.exe|A!B|2:t1:6:false:false:false
+    menu=[2] close=[2] act=2:false
+# groups 8
+  id:Chrome._crx_pwa|Application Windows||Chrome._crx_pwa|1:t0:0:false:false:true
+    menu=[1] close=[1] act=1:false
+  id:A!B|Outil|C:\x\.hidden|A!B|4:t3:0:false:false:false
+    menu=[4] close=[4] act=4:false
+# groups 9
+  id:Chrome._crx_pwa|Application Windows||Chrome._crx_pwa|1:t0:2:true:true:false
+    menu=[1] close=[1] act=1:true
+# groups 10
+  exe:c:\program files\edge\msedge.exe|msedge|C:\Program Files\Edge\msedge.exe||5:t4:6:false:false:false
+    menu=[5] close=[5] act=5:false
+  id:A!B|Bloc-notes||A!B|1:t0:7:false:false:false
+    menu=[1] close=[1] act=1:false
+# groups 11
+# groups 12
+  exe:/usr/bin/tool.v2.exe|Outil|/usr/bin/tool.v2.exe||5:t4:1:false:false:false
+    menu=[5] close=[5] act=5:false
+  exe:noext|Bloc-notes|noext||1:t0:7:true:true:true
+    menu=[1] close=[1] act=1:true
+# groups 13
+  id:Chrome._crx_pwa|Outil|/usr/bin/tool.v2.exe|Chrome._crx_pwa|3:t2:0:true:false:false,1:t0:3:true:false:false
+    menu=[3, 1] close=[3, 1] act=3:true
+  exe:/usr/bin/tool.v2.exe|Bloc-notes|/usr/bin/tool.v2.exe||2:t1:6:false:false:false
+    menu=[2] close=[2] act=2:false
+# groups 14
+  id:Chrome._crx_pwa|Bloc-notes|/usr/bin/tool.v2.exe|Chrome._crx_pwa|5:t4:1:false:false:false
+    menu=[5] close=[5] act=5:false
+  id:A!B|Edge|noext|A!B|1:t0:2:true:true:false
+    menu=[1] close=[1] act=1:true
+  exe:c:\x\.hidden|Application Windows|C:\x\.hidden||2:t1:3:false:true:false
+    menu=[2] close=[2] act=2:false
+# groups 15
+  id:A!B|Application Windows||A!B|9:t8:0:false:false:false
+    menu=[9] close=[9] act=9:false
+  exe:c:\windows\notepad.exe|NOTEPAD|C:\WINDOWS\NOTEPAD.EXE||5:t4:2:true:false:false
+    menu=[5] close=[5] act=5:true
+  exe:/usr/bin/tool.v2.exe|Outil|/usr/bin/tool.v2.exe||7:t6:6:false:false:false
+    menu=[7] close=[7] act=7:false
+# groups 16
+  id:A!B|NOTEPAD|C:\WINDOWS\NOTEPAD.EXE|A!B|1:t0:2:true:false:false
+    menu=[1] close=[1] act=1:true
+  exe:c:\x\.hidden|Application Windows|C:\x\.hidden||2:t1:7:true:false:true
+    menu=[2] close=[2] act=2:true
+# groups 17
+  id:A!B|Bloc-notes|/usr/bin/tool.v2.exe|A!B|2:t1:1:true:false:true
+    menu=[2] close=[2] act=2:true
+  exe:c:\windows\notepad.exe|notepad|C:\Windows\notepad.exe||5:t4:5:false:true:false,4:t3:7:false:false:false
+    menu=[4] close=[5, 4] act=5:false
+# groups 18
+# groups 19
+  exe:/usr/bin/tool.v2.exe|Outil|/usr/bin/tool.v2.exe||5:t4:3:false:false:false
+    menu=[5] close=[5] act=5:false
+  id:Chrome._crx_pwa|Bloc-notes|C:\Program Files\Edge\msedge.exe|Chrome._crx_pwa|3:t2:4:true:true:true
+    menu=[3] close=[3] act=3:true
+# groups 20
+  id:A!B|Edge|C:\WINDOWS\NOTEPAD.EXE|A!B|7:t6:0:false:false:false,9:t8:3:true:false:false
+    menu=[7, 9] close=[7, 9] act=7:false
+  exe:noext|Outil|noext||5:t4:2:false:false:true,1:t0:5:false:true:false
+    menu=[5] close=[1, 5] act=5:false
+  id:Chrome._crx_pwa|Application Windows||Chrome._crx_pwa|4:t3:3:true:false:false
+    menu=[4] close=[4] act=4:true
+  exe:c:\windows\notepad.exe|Bloc-notes|C:\Windows\notepad.exe||6:t5:4:false:true:false
+    menu=[6] close=[6] act=6:false
+# groups 21
+# groups 22
+  exe:/usr/bin/tool.v2.exe|tool.v2|/usr/bin/tool.v2.exe||3:t2:2:false:true:false
+    menu=[3] close=[3] act=3:false
+  id:Chrome._crx_pwa|Outil|C:\Windows\notepad.exe|Chrome._crx_pwa|4:t3:2:true:false:true,5:t4:2:false:true:false
+    menu=[4] close=[5, 4] act=5:false
+  exe:noext|Edge|noext||2:t1:7:false:false:false
+    menu=[2] close=[2] act=2:false
+# groups 23
+  id:Chrome._crx_pwa|Outil|C:\WINDOWS\NOTEPAD.EXE|Chrome._crx_pwa|2:t1:6:true:false:false
+    menu=[2] close=[2] act=2:true
+# groups 24
+# groups 25
+  exe:c:\x\.hidden|Application Windows|C:\x\.hidden||7:t6:2:false:false:false
+    menu=[7] close=[7] act=7:false
+  id:A!B|Application Windows|C:\x\.hidden|A!B|4:t3:4:false:true:false
+    menu=[4] close=[4] act=4:false
+  exe:/usr/bin/tool.v2.exe|Edge|/usr/bin/tool.v2.exe||9:t8:4:false:false:false
+    menu=[9] close=[9] act=9:false
+# groups 26
+# groups 27
+  exe:c:\windows\notepad.exe|Bloc-notes|C:\WINDOWS\NOTEPAD.EXE||1:t0:2:false:false:true,4:t3:5:false:false:false
+    menu=[1, 4] close=[1, 4] act=1:false
+# groups 28
+  exe:c:\windows\notepad.exe|Bloc-notes|C:\Windows\notepad.exe||4:t3:3:false:true:false
+    menu=[4] close=[4] act=4:false
+  id:Chrome._crx_pwa|Outil|noext|Chrome._crx_pwa|7:t6:3:true:false:false
+    menu=[7] close=[7] act=7:true
+  id:A!B|NOTEPAD|C:\WINDOWS\NOTEPAD.EXE|A!B|5:t4:5:false:false:false
+    menu=[5] close=[5] act=5:false
+# groups 29
+  exe:c:\program files\edge\msedge.exe|Outil|C:\Program Files\Edge\msedge.exe||1:t0:7:true:false:false
+    menu=[1] close=[1] act=1:true
+# groups 30
+  id:A!B|Edge||A!B|3:t2:1:false:false:false
+    menu=[3] close=[3] act=3:false
+  id:Chrome._crx_pwa|Edge|C:\Windows\notepad.exe|Chrome._crx_pwa|4:t3:1:false:false:false
+    menu=[4] close=[4] act=4:false
+  exe:c:\windows\notepad.exe|Bloc-notes|C:\WINDOWS\NOTEPAD.EXE||2:t1:6:false:true:false
+    menu=[2] close=[2] act=2:false
+# groups 31
+  exe:c:\program files\edge\msedge.exe|Edge|C:\Program Files\Edge\msedge.exe||3:t2:6:false:false:false
+    menu=[3] close=[3] act=3:false
+# groups 32
+  id:Chrome._crx_pwa|Application Windows||Chrome._crx_pwa|8:t7:0:true:false:false,3:t2:5:false:false:false
+    menu=[8, 3] close=[8, 3] act=3:false
+  exe:/usr/bin/tool.v2.exe|Bloc-notes|/usr/bin/tool.v2.exe||6:t5:2:false:true:false
+    menu=[6] close=[6] act=6:false
+# groups 33
+  id:A!B|Application Windows||A!B|3:t2:5:false:false:false
+    menu=[3] close=[3] act=3:false
+  exe:c:\windows\notepad.exe|notepad|C:\Windows\notepad.exe||2:t1:6:false:false:false,4:t3:6:true:false:false
+    menu=[2, 4] close=[2, 4] act=2:false
+# groups 34
+  exe:c:\x\.hidden|Edge|C:\x\.hidden||1:t0:0:false:false:false
+    menu=[1] close=[1] act=1:false
+# groups 35
+  id:Chrome._crx_pwa|noext|noext|Chrome._crx_pwa|4:t3:3:false:false:false
+    menu=[4] close=[4] act=4:false
+  id:A!B|noext|noext|A!B|5:t4:5:true:true:false
+    menu=[5] close=[5] act=5:true
+  exe:/usr/bin/tool.v2.exe|Bloc-notes|/usr/bin/tool.v2.exe||6:t5:5:false:false:false
+    menu=[6] close=[6] act=6:false
+# groups 36
+  exe:/usr/bin/tool.v2.exe|Bloc-notes|/usr/bin/tool.v2.exe||4:t3:1:true:false:false
+    menu=[4] close=[4] act=4:true
+  exe:c:\windows\notepad.exe|Edge|C:\Windows\notepad.exe||8:t7:1:true:false:false
+    menu=[8] close=[8] act=8:true
+  id:Chrome._crx_pwa|Outil||Chrome._crx_pwa|9:t8:1:false:false:false,5:t4:2:false:false:true
+    menu=[9, 5] close=[9, 5] act=9:false
+  id:A!B|Edge|noext|A!B|3:t2:4:false:false:false,6:t5:5:true:true:true
+    menu=[3] close=[6, 3] act=3:false
+  exe:noext|Bloc-notes|noext||2:t1:6:false:true:false
+    menu=[2] close=[2] act=2:false
+# groups 37
+  id:Chrome._crx_pwa|Bloc-notes|C:\Program Files\Edge\msedge.exe|Chrome._crx_pwa|2:t1:5:false:false:false
+    menu=[2] close=[2] act=2:false
+  exe:c:\x\.hidden|Edge|C:\x\.hidden||3:t2:7:false:false:true
+    menu=[3] close=[3] act=3:false
+# groups 38
+  exe:noext|Outil|noext||2:t1:1:false:false:false,5:t4:5:false:false:false
+    menu=[2, 5] close=[2, 5] act=2:false
+  id:A!B|Edge|/usr/bin/tool.v2.exe|A!B|4:t3:1:false:false:false,3:t2:6:true:false:false
+    menu=[4, 3] close=[4, 3] act=4:false
+# groups 39
+  exe:c:\x\.hidden|Outil|C:\x\.hidden||1:t0:1:true:false:false
+    menu=[1] close=[1] act=1:true
+name []  -> Application Windows
+name [] C:\Windows\notepad.exe -> notepad
+name [] C:\WINDOWS\NOTEPAD.EXE -> NOTEPAD
+name [] C:\Program Files\Edge\msedge.exe -> msedge
+name [] /usr/bin/tool.v2.exe -> tool.v2
+name [] noext -> noext
+name [] C:\x\.hidden -> Application Windows
+name [""]  -> Application Windows
+name [""] C:\Windows\notepad.exe -> notepad
+name [""] C:\WINDOWS\NOTEPAD.EXE -> NOTEPAD
+name [""] C:\Program Files\Edge\msedge.exe -> msedge
+name [""] /usr/bin/tool.v2.exe -> tool.v2
+name [""] noext -> noext
+name [""] C:\x\.hidden -> Application Windows
+name ["", "  Bloc-notes "]  -> Bloc-notes
+name ["", "  Bloc-notes "] C:\Windows\notepad.exe -> Bloc-notes
+name ["", "  Bloc-notes "] C:\WINDOWS\NOTEPAD.EXE -> Bloc-notes
+name ["", "  Bloc-notes "] C:\Program Files\Edge\msedge.exe -> Bloc-notes
+name ["", "  Bloc-notes "] /usr/bin/tool.v2.exe -> Bloc-notes
+name ["", "  Bloc-notes "] noext -> Bloc-notes
+name ["", "  Bloc-notes "] C:\x\.hidden -> Bloc-notes
+name ["x"]  -> x
+name ["x"] C:\Windows\notepad.exe -> x
+name ["x"] C:\WINDOWS\NOTEPAD.EXE -> x
+name ["x"] C:\Program Files\Edge\msedge.exe -> x
+name ["x"] /usr/bin/tool.v2.exe -> x
+name ["x"] noext -> x
+name ["x"] C:\x\.hidden -> x

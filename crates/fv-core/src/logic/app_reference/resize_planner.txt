@@ -1,0 +1,845 @@
+# planner seed 0 rem=agent vo=false limit=- red=true
+0 t=0.300000 [] -> - rem=agent lim=- busy=false
+   | en attente : aucune taille voulue
+1 t=6.300000 [] -> - rem=agent lim=- busy=false
+2 t=9.300000 [] -> - rem=agent lim=- busy=false
+3 t=15.300000 [] -> - rem=agent lim=- busy=false
+4 t=15.350000 [frame 1280x720] -> - rem=agent lim=- busy=false
+5 t=15.500000 [want 2760x1688;clear] -> - rem=agent lim=- busy=false
+   | taille voulue 2760x1688 (avant : aucune)
+   | plus de taille voulue (mode fixe ou vue sans taille)
+6 t=15.650000 [] -> - rem=agent lim=- busy=false
+7 t=15.950000 [] -> - rem=agent lim=- busy=false
+8 t=21.950000 [] -> - rem=agent lim=- busy=false
+9 t=33.950000 [clear;frame 3840x2400] -> - rem=agent lim=- busy=false
+10 t=34.000000 [] -> - rem=agent lim=- busy=false
+11 t=40.000000 [] -> - rem=agent lim=- busy=false
+12 t=40.050000 [want 2400x1500] -> - rem=agent lim=- busy=false
+   | taille voulue 2400x1500 (avant : aucune)
+13 t=41.050000 [frame 2760x1688] -> A:2400x1500 rem=agent lim=- busy=true
+   | envoi à l'agent (chemin mémorisé) : 2400x1500, framebuffer 2760x1688
+14 t=47.050000 [] -> - rem=- lim=- busy=false
+   | agent sans effet après 6.0 s pour 2400x1500 (agent joignable)
+15 t=53.050000 [want 1600x900] -> - rem=- lim=- busy=false
+   | taille voulue 1600x900 (avant : 2400x1500)
+16 t=54.050000 [clear] -> - rem=- lim=- busy=false
+   | plus de taille voulue (mode fixe ou vue sans taille)
+   | en attente : aucune taille voulue
+17 t=60.050000 [] -> - rem=- lim=- busy=false
+18 t=72.050000 [agent false] -> - rem=- lim=- busy=false
+19 t=75.050000 [agent true] -> - rem=- lim=- busy=false
+20 t=78.050000 [frame 1600x900] -> - rem=- lim=- busy=false
+21 t=81.050000 [] -> - rem=- lim=- busy=false
+22 t=82.050000 [want 1600x900] -> - rem=- lim=- busy=false
+   | taille voulue 1600x900 (avant : aucune)
+   | en attente : framebuffer déjà à 1600x900
+23 t=85.050000 [frame 1600x900] -> - rem=- lim=- busy=false
+24 t=88.050000 [retry;agent false] -> - rem=- lim=- busy=false
+   | nouvelle tentative demandée (refusée : aucune)
+25 t=100.050000 [] -> - rem=- lim=- busy=false
+26 t=100.350000 [] -> - rem=- lim=- busy=false
+27 t=103.350000 [] -> - rem=- lim=- busy=false
+28 t=103.650000 [agentres false] -> - rem=- lim=- busy=false
+29 t=115.650000 [want 1024x768] -> - rem=- lim=- busy=false
+   | taille voulue 1024x768 (avant : 1600x900)
+30 t=127.650000 [want 2400x1500;agent true] -> - rem=- lim=- busy=false
+   | taille voulue 2400x1500 (avant : 1024x768)
+31 t=139.650000 [want 2400x1500] -> - rem=- lim=- busy=false
+32 t=142.650000 [] -> V:2400x1500 rem=- lim=- busy=true
+   | envoi virtio : 2400x1500, framebuffer 1600x900, agent joignable
+33 t=142.800000 [want 1600x900] -> - rem=- lim=- busy=true
+   | taille voulue 1600x900 (avant : 2400x1500)
+34 t=142.950000 [] -> - rem=- lim=- busy=true
+35 t=143.000000 [] -> - rem=- lim=- busy=true
+36 t=143.300000 [want 2400x1500] -> - rem=- lim=- busy=true
+   | taille voulue 2400x1500 (avant : 1600x900)
+37 t=143.600000 [] -> - rem=- lim=- busy=true
+38 t=143.650000 [] -> - rem=- lim=- busy=true
+39 t=143.800000 [agent false;frame 1280x720] -> V:2400x1500 rem=virtio lim=- busy=true
+   | réussi par virtio : 2400x1500 demandé, framebuffer 1280x720 après 1.2 s
+   | envoi virtio : 2400x1500, framebuffer 1280x720, agent absent
+40 t=143.950000 [] -> - rem=virtio lim=- busy=true
+41 t=146.950000 [] -> - rem=virtio lim=- busy=false
+   | virtio sans effet après 3.2 s pour 2400x1500 (agent absent)
+42 t=147.950000 [want 1024x768] -> - rem=virtio lim=- busy=false
+   | taille voulue 1024x768 (avant : 2400x1500)
+43 t=148.950000 [] -> V:1024x768 rem=virtio lim=- busy=true
+   | envoi virtio : 1024x768, framebuffer 1280x720, agent absent
+44 t=149.950000 [agentres false;agent true] -> - rem=virtio lim=- busy=true
+45 t=161.950000 [open;bump] -> V:1024x768 rem=virtio lim=- busy=true
+   | fenêtre ouverte
+   | nouvelle tentative demandée mais une demande est en vol : ignorée
+   | réussi par virtio : 1024x768 demandé, framebuffer 1280x720 après 13.0 s
+   | envoi virtio : 1024x768, framebuffer 1280x720, agent joignable
+46 t=162.250000 [retry] -> - rem=virtio lim=- busy=true
+   | nouvelle tentative demandée mais une demande est en vol : ignorée
+47 t=174.250000 [agent false] -> - rem=virtio lim=- busy=false
+   | virtio sans effet après 12.3 s pour 1024x768 (agent absent)
+48 t=180.250000 [agent true;frame 2400x1500] -> V:1024x768 rem=virtio lim=- busy=true
+   | l'invité a changé de taille (2400x1500) : nouvelle tentative
+   | envoi virtio : 1024x768, framebuffer 2400x1500, agent joignable
+49 t=192.250000 [retry] -> A:1024x768 rem=virtio lim=- busy=true
+   | nouvelle tentative demandée mais une demande est en vol : ignorée
+   | virtio sans effet après 12.0 s : repli sur l'agent pour 1024x768
+50 t=192.550000 [] -> - rem=virtio lim=- busy=true
+51 t=192.700000 [] -> - rem=virtio lim=- busy=true
+52 t=192.750000 [] -> - rem=virtio lim=- busy=true
+53 t=195.750000 [frame 1280x720] -> A:1024x768 rem=agent lim=- busy=true
+   | réussi par agent : 1024x768 demandé, framebuffer 1280x720 après 3.5 s
+   | envoi à l'agent (chemin mémorisé) : 1024x768, framebuffer 1280x720
+54 t=198.750000 [want 3840x2400] -> - rem=- lim=- busy=false
+   | taille voulue 3840x2400 (avant : 1024x768)
+   | agent sans effet après 3.0 s pour 1024x768 (agent joignable)
+55 t=198.800000 [] -> - rem=- lim=- busy=false
+56 t=204.800000 [agentres false] -> V:3840x2400 rem=- lim=- busy=true
+   | nouvelle tentative de 1024x768 (échec n° 1)
+   | envoi virtio : 3840x2400, framebuffer 1280x720, agent joignable
+57 t=205.100000 [] -> - rem=- lim=- busy=true
+58 t=205.400000 [] -> - rem=- lim=- busy=true
+59 t=211.400000 [] -> A:3840x2400 rem=- lim=- busy=true
+   | virtio sans effet après 6.6 s : repli sur l'agent pour 3840x2400
+# planner seed 1 rem=virtio vo=false limit=- red=true
+0 t=12.000000 [clear] -> - rem=virtio lim=- busy=false
+   | en attente : aucune taille voulue
+1 t=12.150000 [] -> - rem=virtio lim=- busy=false
+2 t=12.300000 [want 2400x1500] -> - rem=virtio lim=- busy=false
+   | taille voulue 2400x1500 (avant : aucune)
+3 t=12.600000 [] -> V:2400x1500 rem=virtio lim=- busy=true
+   | envoi virtio : 2400x1500, framebuffer 1280x720, agent joignable
+4 t=15.600000 [] -> A:2400x1500 rem=virtio lim=- busy=true
+   | virtio sans effet après 3.0 s : repli sur l'agent pour 2400x1500
+5 t=27.600000 [] -> - rem=- lim=- busy=false
+   | agent sans effet après 12.0 s pour 2400x1500 (agent joignable)
+6 t=27.750000 [agent false] -> - rem=- lim=- busy=false
+   | en attente : 2400x1500 refusée (1 échec(s)), prochaine tentative automatique plus tard
+7 t=28.050000 [want 1280x720] -> - rem=- lim=- busy=false
+   | taille voulue 1280x720 (avant : 2400x1500)
+   | en attente : framebuffer déjà à 1280x720
+8 t=28.200000 [] -> - rem=- lim=- busy=false
+9 t=28.350000 [] -> - rem=- lim=- busy=false
+10 t=28.400000 [want 1024x768] -> - rem=- lim=- busy=false
+   | taille voulue 1024x768 (avant : 1280x720)
+11 t=34.400000 [agentres false;agent true] -> V:1024x768 rem=- lim=- busy=true
+   | envoi virtio : 1024x768, framebuffer 1280x720, agent joignable
+12 t=40.400000 [] -> A:1024x768 rem=- lim=- busy=true
+   | virtio sans effet après 6.0 s : repli sur l'agent pour 1024x768
+13 t=40.550000 [] -> - rem=- lim=- busy=true
+14 t=46.550000 [] -> - rem=- lim=- busy=false
+   | agent sans effet après 6.1 s pour 1024x768 (agent joignable)
+15 t=46.600000 [agentres false] -> - rem=- lim=- busy=false
+   | en attente : 1024x768 refusée (1 échec(s)), prochaine tentative automatique plus tard
+16 t=47.600000 [] -> - rem=- lim=- busy=false
+17 t=59.600000 [] -> V:1024x768 rem=- lim=- busy=true
+   | nouvelle tentative de 1024x768 (échec n° 1)
+   | envoi virtio : 1024x768, framebuffer 1280x720, agent joignable
+18 t=65.600000 [] -> A:1024x768 rem=- lim=- busy=true
+   | virtio sans effet après 6.0 s : repli sur l'agent pour 1024x768
+19 t=66.600000 [] -> - rem=- lim=- busy=true
+20 t=72.600000 [] -> - rem=- lim=- busy=false
+   | agent sans effet après 7.0 s pour 1024x768 (agent joignable)
+21 t=73.600000 [agent false] -> - rem=- lim=- busy=false
+   | en attente : 1024x768 refusée (2 échec(s)), prochaine tentative automatique plus tard
+22 t=76.600000 [] -> - rem=- lim=- busy=false
+23 t=77.600000 [retry] -> - rem=- lim=- busy=false
+   | nouvelle tentative demandée (refusée : 1024x768)
+24 t=83.600000 [frame 1024x768] -> - rem=- lim=- busy=false
+   | en attente : framebuffer déjà à 1024x768
+25 t=83.750000 [frame 2760x1688] -> V:1024x768 rem=- lim=- busy=true
+   | envoi virtio : 1024x768, framebuffer 2760x1688, agent absent
+26 t=83.800000 [agent true] -> - rem=- lim=- busy=true
+27 t=83.950000 [] -> - rem=- lim=- busy=true
+28 t=84.950000 [want 1024x768] -> - rem=- lim=- busy=true
+29 t=85.950000 [] -> - rem=- lim=- busy=true
+30 t=86.000000 [] -> - rem=- lim=- busy=true
+31 t=98.000000 [frame 3840x2400] -> V:1024x768 rem=virtio lim=- busy=true
+   | réussi par virtio : 1024x768 demandé, framebuffer 3840x2400 après 14.2 s
+   | envoi virtio : 1024x768, framebuffer 3840x2400, agent joignable
+32 t=101.000000 [] -> A:1024x768 rem=virtio lim=- busy=true
+   | virtio sans effet après 3.0 s : repli sur l'agent pour 1024x768
+33 t=102.000000 [] -> - rem=virtio lim=- busy=true
+34 t=102.050000 [] -> - rem=virtio lim=- busy=true
+35 t=105.050000 [] -> - rem=- lim=- busy=false
+   | agent sans effet après 4.0 s pour 1024x768 (agent joignable)
+36 t=108.050000 [want 1024x768] -> - rem=- lim=- busy=false
+   | en attente : 1024x768 refusée (1 échec(s)), prochaine tentative automatique plus tard
+37 t=111.050000 [] -> V:1024x768 rem=- lim=- busy=true
+   | nouvelle tentative de 1024x768 (échec n° 1)
+   | envoi virtio : 1024x768, framebuffer 3840x2400, agent joignable
+38 t=114.050000 [] -> A:1024x768 rem=- lim=- busy=true
+   | virtio sans effet après 3.0 s : repli sur l'agent pour 1024x768
+39 t=114.100000 [] -> - rem=- lim=- busy=true
+40 t=120.100000 [] -> - rem=- lim=- busy=false
+   | agent sans effet après 6.0 s pour 1024x768 (agent joignable)
+41 t=120.400000 [want 2400x1500] -> - rem=- lim=- busy=false
+   | taille voulue 2400x1500 (avant : 1024x768)
+42 t=121.400000 [] -> V:2400x1500 rem=- lim=- busy=true
+   | envoi virtio : 2400x1500, framebuffer 3840x2400, agent joignable
+43 t=124.400000 [want 1024x768] -> A:2400x1500 rem=- lim=- busy=true
+   | taille voulue 1024x768 (avant : 2400x1500)
+   | virtio sans effet après 3.0 s : repli sur l'agent pour 2400x1500
+44 t=130.400000 [] -> - rem=- lim=- busy=false
+   | agent sans effet après 6.0 s pour 2400x1500 (agent joignable)
+45 t=130.550000 [agent false] -> V:1024x768 rem=- lim=- busy=true
+   | envoi virtio : 1024x768, framebuffer 3840x2400, agent absent
+46 t=130.700000 [] -> - rem=- lim=- busy=true
+47 t=130.850000 [clear;frame 1280x720] -> - rem=virtio lim=- busy=false
+   | plus de taille voulue (mode fixe ou vue sans taille)
+   | réussi par virtio : 1024x768 demandé, framebuffer 1280x720 après 0.3 s
+   | en attente : aucune taille voulue
+48 t=133.850000 [] -> - rem=virtio lim=- busy=false
+49 t=134.850000 [] -> - rem=virtio lim=- busy=false
+50 t=134.900000 [frame 2760x1688] -> - rem=virtio lim=- busy=false
+51 t=135.050000 [] -> - rem=virtio lim=- busy=false
+52 t=135.100000 [retry] -> - rem=virtio lim=- busy=false
+   | nouvelle tentative demandée (refusée : aucune)
+53 t=141.100000 [] -> - rem=virtio lim=- busy=false
+54 t=141.400000 [] -> - rem=virtio lim=- busy=false
+55 t=141.550000 [want 1280x720] -> - rem=virtio lim=- busy=false
+   | taille voulue 1280x720 (avant : aucune)
+56 t=144.550000 [frame 1600x900] -> V:1280x720 rem=virtio lim=- busy=true
+   | envoi virtio : 1280x720, framebuffer 1600x900, agent absent
+57 t=144.700000 [agent true;frame 1280x720] -> - rem=virtio lim=- busy=false
+   | réussi par virtio : 1280x720 demandé, framebuffer 1280x720 après 0.2 s
+   | en attente : framebuffer déjà à 1280x720
+58 t=145.000000 [] -> - rem=virtio lim=- busy=false
+59 t=157.000000 [agentres false] -> - rem=virtio lim=- busy=false
+# planner seed 2 rem=- vo=false limit=- red=true
+0 t=3.000000 [] -> - rem=- lim=- busy=false
+   | en attente : aucune taille voulue
+1 t=4.000000 [] -> - rem=- lim=- busy=false
+2 t=16.000000 [] -> - rem=- lim=- busy=false
+3 t=16.300000 [] -> - rem=- lim=- busy=false
+4 t=16.350000 [want 2400x1500] -> - rem=- lim=- busy=false
+   | taille voulue 2400x1500 (avant : aucune)
+5 t=16.650000 [] -> V:2400x1500 rem=- lim=- busy=true
+   | envoi virtio : 2400x1500, framebuffer 1280x720, agent joignable
+6 t=16.700000 [agent false] -> - rem=- lim=- busy=true
+7 t=17.000000 [] -> - rem=- lim=- busy=true
+8 t=29.000000 [] -> - rem=- lim=- busy=false
+   | virtio sans effet après 12.4 s pour 2400x1500 (agent absent)
+9 t=29.150000 [] -> - rem=- lim=- busy=false
+   | en attente : 2400x1500 refusée (1 échec(s)), prochaine tentative automatique plus tard
+10 t=32.150000 [want 1280x720] -> - rem=- lim=- busy=false
+   | taille voulue 1280x720 (avant : 2400x1500)
+   | en attente : framebuffer déjà à 1280x720
+11 t=33.150000 [agent true] -> - rem=- lim=- busy=false
+12 t=39.150000 [want 1024x768;agent false] -> - rem=- lim=- busy=false
+   | taille voulue 1024x768 (avant : 1280x720)
+13 t=39.200000 [agentres true] -> - rem=- lim=- busy=false
+14 t=39.500000 [agentres false] -> V:1024x768 rem=- lim=- busy=true
+   | envoi virtio : 1024x768, framebuffer 1280x720, agent absent
+15 t=39.650000 [] -> - rem=- lim=- busy=true
+16 t=42.650000 [open;agentres false] -> - rem=- lim=- busy=false
+   | fenêtre ouverte
+   | nouvelle tentative demandée mais une demande est en vol : ignorée
+   | virtio sans effet après 3.1 s pour 1024x768 (agent absent)
+17 t=45.650000 [retry] -> - rem=- lim=- busy=false
+   | nouvelle tentative demandée (refusée : 1024x768)
+18 t=48.650000 [] -> V:1024x768 rem=- lim=- busy=true
+   | envoi virtio : 1024x768, framebuffer 1280x720, agent absent
+19 t=54.650000 [frame 2760x1688] -> V:1024x768 rem=virtio lim=- busy=true
+   | réussi par virtio : 1024x768 demandé, framebuffer 2760x1688 après 6.0 s
+   | envoi virtio : 1024x768, framebuffer 2760x1688, agent absent
+20 t=54.950000 [] -> - rem=virtio lim=- busy=true
+21 t=60.950000 [] -> - rem=virtio lim=- busy=false
+   | virtio sans effet après 6.3 s pour 1024x768 (agent absent)
+22 t=63.950000 [] -> - rem=virtio lim=- busy=false
+   | en attente : 1024x768 refusée (1 échec(s)), prochaine tentative automatique plus tard
+23 t=64.100000 [] -> - rem=virtio lim=- busy=false
+24 t=76.100000 [] -> V:1024x768 rem=virtio lim=- busy=true
+   | nouvelle tentative de 1024x768 (échec n° 1)
+   | envoi virtio : 1024x768, framebuffer 2760x1688, agent absent
+25 t=76.250000 [open] -> - rem=virtio lim=- busy=true
+   | fenêtre ouverte
+   | nouvelle tentative demandée mais une demande est en vol : ignorée
+26 t=76.400000 [] -> - rem=virtio lim=- busy=true
+27 t=82.400000 [clear] -> - rem=virtio lim=- busy=false
+   | plus de taille voulue (mode fixe ou vue sans taille)
+   | virtio sans effet après 6.3 s pour 1024x768 (agent absent)
+28 t=82.700000 [frame 1600x900] -> - rem=virtio lim=- busy=false
+   | l'invité a changé de taille (1600x900) : nouvelle tentative
+   | en attente : aucune taille voulue
+29 t=83.700000 [] -> - rem=virtio lim=- busy=false
+30 t=83.850000 [agentres false] -> - rem=virtio lim=- busy=false
+31 t=84.850000 [agentres false] -> - rem=virtio lim=- busy=false
+32 t=84.900000 [] -> - rem=virtio lim=- busy=false
+33 t=90.900000 [] -> - rem=virtio lim=- busy=false
+34 t=90.950000 [] -> - rem=virtio lim=- busy=false
+35 t=102.950000 [] -> - rem=virtio lim=- busy=false
+36 t=105.950000 [want 2400x1500;agent true] -> - rem=virtio lim=- busy=false
+   | taille voulue 2400x1500 (avant : aucune)
+37 t=108.950000 [agent false] -> V:2400x1500 rem=virtio lim=- busy=true
+   | envoi virtio : 2400x1500, framebuffer 1600x900, agent absent
+38 t=109.950000 [frame 1280x720] -> V:2400x1500 rem=virtio lim=- busy=true
+   | réussi par virtio : 2400x1500 demandé, framebuffer 1280x720 après 1.0 s
+   | envoi virtio : 2400x1500, framebuffer 1280x720, agent absent
+39 t=110.000000 [] -> - rem=virtio lim=- busy=true
+40 t=111.000000 [want 1600x900] -> - rem=virtio lim=- busy=true
+   | taille voulue 1600x900 (avant : 2400x1500)
+41 t=112.000000 [bump] -> V:1600x900 rem=virtio lim=- busy=true
+   | réussi par virtio : 2400x1500 demandé, framebuffer 1280x720 après 2.0 s
+   | envoi virtio : 1600x900, framebuffer 1280x720, agent absent
+42 t=118.000000 [want 2760x1688;bump] -> - rem=virtio lim=- busy=false
+   | taille voulue 2760x1688 (avant : 1600x900)
+   | réussi par virtio : 1600x900 demandé, framebuffer 1280x720 après 6.0 s
+43 t=118.050000 [retry] -> - rem=virtio lim=- busy=false
+   | nouvelle tentative demandée (refusée : aucune)
+44 t=118.100000 [agent true] -> - rem=virtio lim=- busy=false
+45 t=118.250000 [frame 1280x720] -> - rem=virtio lim=- busy=false
+46 t=118.400000 [] -> V:2760x1688 rem=virtio lim=- busy=true
+   | envoi virtio : 2760x1688, framebuffer 1280x720, agent joignable
+47 t=118.450000 [] -> - rem=virtio lim=- busy=true
+48 t=118.500000 [] -> - rem=virtio lim=- busy=true
+49 t=130.500000 [clear] -> A:2760x1688 rem=virtio lim=- busy=true
+   | plus de taille voulue (mode fixe ou vue sans taille)
+   | virtio sans effet après 12.1 s : repli sur l'agent pour 2760x1688
+50 t=136.500000 [] -> - rem=- lim=- busy=false
+   | agent sans effet après 6.0 s pour 2760x1688 (agent joignable)
+51 t=136.650000 [] -> - rem=- lim=- busy=false
+   | en attente : aucune taille voulue
+52 t=139.650000 [want 2400x1500;frame 1600x900] -> - rem=- lim=- busy=false
+   | taille voulue 2400x1500 (avant : aucune)
+53 t=151.650000 [] -> V:2400x1500 rem=- lim=- busy=true
+   | envoi virtio : 2400x1500, framebuffer 1600x900, agent joignable
+54 t=151.700000 [] -> - rem=- lim=- busy=true
+55 t=152.700000 [agent false;bump] -> V:2400x1500 rem=virtio lim=- busy=true
+   | réussi par virtio : 2400x1500 demandé, framebuffer 1600x900 après 1.1 s
+   | envoi virtio : 2400x1500, framebuffer 1600x900, agent absent
+56 t=152.750000 [want 1600x900] -> - rem=virtio lim=- busy=true
+   | taille voulue 1600x900 (avant : 2400x1500)
+57 t=152.900000 [open] -> - rem=virtio lim=- busy=true
+   | fenêtre ouverte
+   | nouvelle tentative demandée mais une demande est en vol : ignorée
+58 t=158.900000 [frame 2400x1500] -> V:1600x900 rem=virtio lim=- busy=true
+   | réussi par virtio : 2400x1500 demandé, framebuffer 2400x1500 après 6.2 s
+   | envoi virtio : 1600x900, framebuffer 2400x1500, agent absent
+59 t=164.900000 [want 1280x720] -> - rem=virtio lim=- busy=false
+   | taille voulue 1280x720 (avant : 1600x900)
+   | virtio sans effet après 6.0 s pour 1600x900 (agent absent)
+# planner seed 3 rem=agent vo=false limit=4194304 red=false
+0 t=1.000000 [] -> - rem=agent lim=4194304 busy=false
+   | en attente : aucune taille voulue
+1 t=1.050000 [] -> - rem=agent lim=4194304 busy=false
+2 t=4.050000 [] -> - rem=agent lim=4194304 busy=false
+3 t=4.100000 [] -> - rem=agent lim=4194304 busy=false
+4 t=4.250000 [] -> - rem=agent lim=4194304 busy=false
+5 t=5.250000 [want 2760x1688] -> - rem=agent lim=4194304 busy=false
+   | taille voulue 2760x1688 (avant : aucune)
+6 t=5.300000 [agent false] -> - rem=agent lim=4194304 busy=false
+7 t=8.300000 [] -> V:2760x1688 rem=agent lim=4194304 busy=true
+   | envoi virtio : 2760x1688, framebuffer 1280x720, agent absent
+8 t=14.300000 [want 1280x720;agent true] -> A:2760x1688 rem=agent lim=4194304 busy=true
+   | taille voulue 1280x720 (avant : 2760x1688)
+   | virtio sans effet après 6.0 s : repli sur l'agent pour 2760x1688
+9 t=17.300000 [] -> - rem=- lim=4194304 busy=false
+   | agent sans effet après 3.0 s pour 2760x1688 (agent joignable)
+10 t=17.350000 [] -> - rem=- lim=4194304 busy=false
+   | en attente : framebuffer déjà à 1280x720
+11 t=17.400000 [] -> - rem=- lim=4194304 busy=false
+12 t=17.550000 [] -> - rem=- lim=4194304 busy=false
+13 t=17.700000 [frame 3840x2400] -> V:1280x720 rem=- lim=4194304 busy=true
+   | l'invité a changé de taille (3840x2400) : nouvelle tentative
+   | envoi virtio : 1280x720, framebuffer 3840x2400, agent joignable
+14 t=20.700000 [] -> A:1280x720 rem=- lim=4194304 busy=true
+   | virtio sans effet après 3.0 s : repli sur l'agent pour 1280x720
+15 t=26.700000 [want 2760x1688] -> - rem=- lim=4194304 busy=false
+   | taille voulue 2760x1688 (avant : 1280x720)
+   | agent sans effet après 6.0 s pour 1280x720 (agent joignable)
+16 t=27.700000 [] -> V:2760x1688 rem=- lim=4194304 busy=true
+   | envoi virtio : 2760x1688, framebuffer 3840x2400, agent joignable
+17 t=28.700000 [] -> - rem=- lim=4194304 busy=true
+18 t=40.700000 [] -> A:2760x1688 rem=- lim=4194304 busy=true
+   | virtio sans effet après 13.0 s : repli sur l'agent pour 2760x1688
+19 t=46.700000 [] -> - rem=- lim=4194304 busy=false
+   | agent sans effet après 6.0 s pour 2760x1688 (agent joignable)
+20 t=46.850000 [] -> - rem=- lim=4194304 busy=false
+   | en attente : 2760x1688 refusée (2 échec(s)), prochaine tentative automatique plus tard
+21 t=46.900000 [agentres false] -> - rem=- lim=4194304 busy=false
+22 t=47.200000 [] -> - rem=- lim=4194304 busy=false
+23 t=53.200000 [] -> - rem=- lim=4194304 busy=false
+24 t=54.200000 [frame 1024x768] -> V:2760x1688 rem=- lim=4194304 busy=true
+   | l'invité a changé de taille (1024x768) : nouvelle tentative
+   | envoi virtio : 2760x1688, framebuffer 1024x768, agent joignable
+25 t=54.500000 [] -> - rem=- lim=4194304 busy=true
+26 t=60.500000 [] -> A:2760x1688 rem=- lim=4194304 busy=true
+   | virtio sans effet après 6.3 s : repli sur l'agent pour 2760x1688
+27 t=61.500000 [open] -> - rem=- lim=4194304 busy=true
+   | fenêtre ouverte
+   | nouvelle tentative demandée mais une demande est en vol : ignorée
+28 t=61.650000 [retry] -> - rem=- lim=4194304 busy=true
+   | nouvelle tentative demandée mais une demande est en vol : ignorée
+29 t=73.650000 [] -> - rem=- lim=4194304 busy=false
+   | agent sans effet après 13.1 s pour 2760x1688 (agent joignable)
+30 t=73.800000 [open;agentres false] -> - rem=- lim=4194304 busy=false
+   | fenêtre ouverte
+   | nouvelle tentative demandée (refusée : 2760x1688)
+31 t=76.800000 [agent false] -> V:2760x1688 rem=- lim=4194304 busy=true
+   | envoi virtio : 2760x1688, framebuffer 1024x768, agent absent
+32 t=88.800000 [] -> - rem=- lim=4194304 busy=false
+   | virtio sans effet après 12.0 s pour 2760x1688 (agent absent)
+33 t=91.800000 [] -> - rem=- lim=4194304 busy=false
+   | en attente : 2760x1688 refusée (1 échec(s)), prochaine tentative automatique plus tard
+34 t=97.800000 [retry] -> - rem=- lim=4194304 busy=false
+   | nouvelle tentative demandée (refusée : 2760x1688)
+35 t=103.800000 [frame 2760x1688] -> - rem=- lim=4194304 busy=false
+   | en attente : framebuffer déjà à 2760x1688
+36 t=104.800000 [] -> - rem=- lim=4194304 busy=false
+37 t=110.800000 [frame 1024x768] -> V:2760x1688 rem=- lim=4194304 busy=true
+   | envoi virtio : 2760x1688, framebuffer 1024x768, agent absent
+38 t=122.800000 [] -> - rem=- lim=4194304 busy=false
+   | virtio sans effet après 12.0 s pour 2760x1688 (agent absent)
+39 t=125.800000 [] -> - rem=- lim=4194304 busy=false
+   | en attente : 2760x1688 refusée (1 échec(s)), prochaine tentative automatique plus tard
+40 t=131.800000 [] -> V:2760x1688 rem=- lim=4194304 busy=true
+   | nouvelle tentative de 2760x1688 (échec n° 1)
+   | envoi virtio : 2760x1688, framebuffer 1024x768, agent absent
+41 t=131.850000 [bump] -> V:2760x1688 rem=virtio lim=4194304 busy=true
+   | réussi par virtio : 2760x1688 demandé, framebuffer 1024x768 après 0.1 s
+   | envoi virtio : 2760x1688, framebuffer 1024x768, agent absent
+42 t=137.850000 [] -> - rem=virtio lim=4194304 busy=false
+   | virtio sans effet après 6.0 s pour 2760x1688 (agent absent)
+43 t=143.850000 [frame 1600x900] -> V:2760x1688 rem=virtio lim=4194304 busy=true
+   | l'invité a changé de taille (1600x900) : nouvelle tentative
+   | envoi virtio : 2760x1688, framebuffer 1600x900, agent absent
+44 t=143.900000 [] -> - rem=virtio lim=4194304 busy=true
+45 t=143.950000 [] -> - rem=virtio lim=4194304 busy=true
+46 t=144.000000 [] -> - rem=virtio lim=4194304 busy=true
+47 t=147.000000 [] -> - rem=virtio lim=4194304 busy=false
+   | virtio sans effet après 3.2 s pour 2760x1688 (agent absent)
+48 t=147.050000 [agent true] -> - rem=virtio lim=4194304 busy=false
+   | en attente : 2760x1688 refusée (1 échec(s)), prochaine tentative automatique plus tard
+49 t=148.050000 [want 1024x768] -> - rem=virtio lim=4194304 busy=false
+   | taille voulue 1024x768 (avant : 2760x1688)
+50 t=148.100000 [] -> - rem=virtio lim=4194304 busy=false
+51 t=148.150000 [want 1600x900] -> - rem=virtio lim=4194304 busy=false
+   | taille voulue 1600x900 (avant : 1024x768)
+   | en attente : framebuffer déjà à 1600x900
+52 t=149.150000 [] -> - rem=virtio lim=4194304 busy=false
+53 t=149.300000 [want 1280x720] -> - rem=virtio lim=4194304 busy=false
+   | taille voulue 1280x720 (avant : 1600x900)
+54 t=149.350000 [want 1024x768] -> - rem=virtio lim=4194304 busy=false
+   | taille voulue 1024x768 (avant : 1280x720)
+55 t=150.350000 [] -> V:1024x768 rem=virtio lim=4194304 busy=true
+   | envoi virtio : 1024x768, framebuffer 1600x900, agent joignable
+56 t=151.350000 [bump] -> V:1024x768 rem=virtio lim=4194304 busy=true
+   | réussi par virtio : 1024x768 demandé, framebuffer 1600x900 après 1.0 s
+   | envoi virtio : 1024x768, framebuffer 1600x900, agent joignable
+57 t=151.500000 [want 3840x2400] -> - rem=virtio lim=4194304 busy=true
+   | taille voulue 3840x2400 (avant : 1024x768)
+58 t=152.500000 [] -> - rem=virtio lim=4194304 busy=true
+59 t=155.500000 [want 1024x768] -> A:1024x768 rem=virtio lim=4194304 busy=true
+   | taille voulue 1024x768 (avant : 3840x2400)
+   | virtio sans effet après 4.2 s : repli sur l'agent pour 1024x768
+# planner seed 4 rem=virtio vo=true limit=- red=true
+0 t=0.050000 [] -> - rem=virtio lim=- busy=false
+   | en attente : aucune taille voulue
+1 t=0.350000 [want 1024x768] -> - rem=virtio lim=- busy=false
+   | taille voulue 1024x768 (avant : aucune)
+2 t=0.650000 [agentres true;agent false] -> - rem=virtio lim=- busy=false
+3 t=0.700000 [] -> V:1024x768 rem=virtio lim=- busy=true
+   | envoi virtio : 1024x768, framebuffer 1280x720, agent absent
+4 t=1.000000 [frame 2400x1500] -> V:1024x768 rem=virtio lim=- busy=true
+   | réussi par virtio : 1024x768 demandé, framebuffer 2400x1500 après 0.3 s
+   | envoi virtio : 1024x768, framebuffer 2400x1500, agent absent
+5 t=1.150000 [bump] -> V:1024x768 rem=virtio lim=- busy=true
+   | réussi par virtio : 1024x768 demandé, framebuffer 2400x1500 après 0.1 s
+   | envoi virtio : 1024x768, framebuffer 2400x1500, agent absent
+6 t=13.150000 [] -> - rem=virtio lim=- busy=false
+   | virtio sans effet après 12.0 s pour 1024x768 (agent absent)
+7 t=14.150000 [want 3840x2400] -> - rem=virtio lim=- busy=false
+   | taille voulue 3840x2400 (avant : 1024x768)
+8 t=14.300000 [] -> - rem=virtio lim=- busy=false
+9 t=26.300000 [retry] -> - rem=virtio lim=- busy=false
+   | nouvelle tentative demandée (refusée : aucune)
+10 t=38.300000 [] -> V:3840x2400 rem=virtio lim=- busy=true
+   | envoi virtio : 3840x2400, framebuffer 2400x1500, agent absent
+11 t=38.600000 [agent true] -> - rem=virtio lim=- busy=true
+12 t=44.600000 [want 3840x2400;agent false] -> - rem=virtio lim=- busy=true
+13 t=44.750000 [] -> - rem=virtio lim=- busy=true
+14 t=45.750000 [] -> - rem=virtio lim=- busy=true
+15 t=48.750000 [want 1280x720] -> - rem=virtio lim=- busy=false
+   | taille voulue 1280x720 (avant : 3840x2400)
+   | virtio sans effet après 10.4 s pour 3840x2400 (agent absent)
+16 t=54.750000 [agent true] -> V:1280x720 rem=virtio lim=- busy=true
+   | envoi virtio : 1280x720, framebuffer 2400x1500, agent absent
+17 t=66.750000 [] -> - rem=virtio lim=- busy=false
+   | virtio sans effet après 12.0 s pour 1280x720 (agent absent)
+18 t=72.750000 [] -> - rem=virtio lim=- busy=false
+   | en attente : 1280x720 refusée (2 échec(s)), prochaine tentative automatique plus tard
+19 t=73.050000 [want 1280x720] -> - rem=virtio lim=- busy=false
+20 t=73.200000 [retry] -> - rem=virtio lim=- busy=false
+   | nouvelle tentative demandée (refusée : 1280x720)
+21 t=76.200000 [] -> V:1280x720 rem=virtio lim=- busy=true
+   | envoi virtio : 1280x720, framebuffer 2400x1500, agent absent
+22 t=76.250000 [] -> - rem=virtio lim=- busy=true
+23 t=79.250000 [] -> - rem=virtio lim=- busy=true
+24 t=79.400000 [agent false] -> - rem=virtio lim=- busy=true
+25 t=85.400000 [agentres false;frame 1600x900] -> V:1280x720 rem=virtio lim=- busy=true
+   | réussi par virtio : 1280x720 demandé, framebuffer 1600x900 après 9.2 s
+   | envoi virtio : 1280x720, framebuffer 1600x900, agent absent
+26 t=85.700000 [] -> - rem=virtio lim=- busy=true
+27 t=91.700000 [clear;agent true] -> - rem=virtio lim=- busy=true
+   | plus de taille voulue (mode fixe ou vue sans taille)
+28 t=92.000000 [open] -> - rem=virtio lim=- busy=true
+   | fenêtre ouverte
+   | nouvelle tentative demandée mais une demande est en vol : ignorée
+29 t=104.000000 [] -> - rem=virtio lim=- busy=false
+   | virtio sans effet après 18.6 s pour 1280x720 (agent absent)
+30 t=105.000000 [] -> - rem=virtio lim=- busy=false
+   | en attente : aucune taille voulue
+31 t=105.150000 [want 3840x2400] -> - rem=virtio lim=- busy=false
+   | taille voulue 3840x2400 (avant : aucune)
+32 t=105.450000 [] -> - rem=virtio lim=- busy=false
+33 t=105.600000 [] -> V:3840x2400 rem=virtio lim=- busy=true
+   | envoi virtio : 3840x2400, framebuffer 1600x900, agent absent
+34 t=105.900000 [want 1024x768] -> - rem=virtio lim=- busy=true
+   | taille voulue 1024x768 (avant : 3840x2400)
+35 t=105.950000 [] -> - rem=virtio lim=- busy=true
+36 t=106.950000 [clear] -> - rem=virtio lim=- busy=true
+   | plus de taille voulue (mode fixe ou vue sans taille)
+37 t=107.000000 [] -> - rem=virtio lim=- busy=true
+38 t=113.000000 [bump] -> - rem=virtio lim=- busy=false
+   | réussi par virtio : 3840x2400 demandé, framebuffer 1600x900 après 7.4 s
+   | en attente : aucune taille voulue
+39 t=113.150000 [] -> - rem=virtio lim=- busy=false
+40 t=113.300000 [want 3840x2400] -> - rem=virtio lim=- busy=false
+   | taille voulue 3840x2400 (avant : aucune)
+41 t=113.600000 [frame 1600x900] -> - rem=virtio lim=- busy=false
+42 t=119.600000 [want 1280x720;open] -> - rem=virtio lim=- busy=false
+   | taille voulue 1280x720 (avant : 3840x2400)
+   | fenêtre ouverte
+   | nouvelle tentative demandée (refusée : aucune)
+43 t=120.600000 [bump] -> V:1280x720 rem=virtio lim=- busy=true
+   | envoi virtio : 1280x720, framebuffer 1600x900, agent absent
+44 t=123.600000 [] -> - rem=virtio lim=- busy=true
+45 t=129.600000 [] -> - rem=virtio lim=- busy=false
+   | virtio sans effet après 9.0 s pour 1280x720 (agent absent)
+46 t=141.600000 [] -> V:1280x720 rem=virtio lim=- busy=true
+   | nouvelle tentative de 1280x720 (échec n° 1)
+   | envoi virtio : 1280x720, framebuffer 1600x900, agent absent
+47 t=153.600000 [] -> - rem=virtio lim=- busy=false
+   | virtio sans effet après 12.0 s pour 1280x720 (agent absent)
+48 t=153.750000 [agent false] -> - rem=virtio lim=- busy=false
+   | en attente : 1280x720 refusée (2 échec(s)), prochaine tentative automatique plus tard
+49 t=154.750000 [] -> - rem=virtio lim=- busy=false
+50 t=166.750000 [want 1024x768;retry] -> - rem=virtio lim=- busy=false
+   | taille voulue 1024x768 (avant : 1280x720)
+   | nouvelle tentative demandée (refusée : aucune)
+51 t=167.050000 [frame 1280x720] -> V:1024x768 rem=virtio lim=- busy=true
+   | envoi virtio : 1024x768, framebuffer 1280x720, agent absent
+52 t=179.050000 [] -> - rem=virtio lim=- busy=false
+   | virtio sans effet après 12.0 s pour 1024x768 (agent absent)
+53 t=191.050000 [] -> V:1024x768 rem=virtio lim=- busy=true
+   | nouvelle tentative de 1024x768 (échec n° 1)
+   | envoi virtio : 1024x768, framebuffer 1280x720, agent absent
+54 t=191.200000 [frame 3840x2400] -> V:1024x768 rem=virtio lim=- busy=true
+   | réussi par virtio : 1024x768 demandé, framebuffer 3840x2400 après 0.2 s
+   | envoi virtio : 1024x768, framebuffer 3840x2400, agent absent
+55 t=203.200000 [bump] -> V:1024x768 rem=virtio lim=- busy=true
+   | réussi par virtio : 1024x768 demandé, framebuffer 3840x2400 après 12.0 s
+   | envoi virtio : 1024x768, framebuffer 3840x2400, agent absent
+56 t=203.500000 [] -> - rem=virtio lim=- busy=true
+57 t=215.500000 [want 2400x1500;clear;retry;agentres false] -> - rem=virtio lim=- busy=false
+   | taille voulue 2400x1500 (avant : 1024x768)
+   | plus de taille voulue (mode fixe ou vue sans taille)
+   | nouvelle tentative demandée mais une demande est en vol : ignorée
+   | virtio sans effet après 12.3 s pour 1024x768 (agent absent)
+58 t=221.500000 [] -> - rem=virtio lim=- busy=false
+   | en attente : aucune taille voulue
+59 t=233.500000 [] -> - rem=virtio lim=- busy=false
+   | nouvelle tentative de 1024x768 (échec n° 1)
+# planner seed 5 rem=- vo=false limit=- red=true
+0 t=6.000000 [want 2760x1688] -> - rem=- lim=- busy=false
+   | taille voulue 2760x1688 (avant : aucune)
+1 t=6.300000 [agent false] -> - rem=- lim=- busy=false
+2 t=18.300000 [agentres false] -> V:2760x1688 rem=- lim=- busy=true
+   | envoi virtio : 2760x1688, framebuffer 1280x720, agent absent
+3 t=21.300000 [agent true] -> A:2760x1688 rem=- lim=- busy=true
+   | virtio sans effet après 3.0 s : repli sur l'agent pour 2760x1688
+4 t=21.450000 [frame 2400x1500] -> A:2760x1688 rem=agent lim=- busy=true
+   | réussi par agent : 2760x1688 demandé, framebuffer 2400x1500 après 0.1 s
+   | envoi à l'agent (chemin mémorisé) : 2760x1688, framebuffer 2400x1500
+5 t=21.750000 [] -> - rem=agent lim=- busy=true
+6 t=21.900000 [] -> - rem=agent lim=- busy=true
+7 t=22.200000 [open] -> - rem=agent lim=- busy=true
+   | fenêtre ouverte
+   | nouvelle tentative demandée mais une demande est en vol : ignorée
+8 t=23.200000 [] -> - rem=agent lim=- busy=true
+9 t=23.350000 [want 3840x2400;agent false;bump] -> - rem=agent lim=- busy=false
+   | taille voulue 3840x2400 (avant : 2760x1688)
+   | réussi par agent : 2760x1688 demandé, framebuffer 2400x1500 après 1.9 s
+10 t=23.650000 [] -> V:3840x2400 rem=agent lim=- busy=true
+   | envoi virtio : 3840x2400, framebuffer 2400x1500, agent absent
+11 t=26.650000 [] -> - rem=agent lim=- busy=false
+   | virtio sans effet après 3.0 s pour 3840x2400 (agent absent)
+   | taille supérieure à la limite du pilote 2D : essai de la version réduite
+12 t=27.650000 [] -> V:2584x1619 rem=agent lim=- busy=true
+   | envoi virtio : 2584x1619, framebuffer 2400x1500, agent absent
+13 t=28.650000 [agent true] -> - rem=agent lim=- busy=true
+14 t=28.800000 [want 2400x1500;agent false] -> - rem=agent lim=- busy=true
+   | taille voulue 2400x1500 (avant : 3840x2400)
+15 t=40.800000 [frame 2760x1688] -> V:2400x1500 rem=virtio lim=- busy=true
+   | réussi par virtio : 2584x1619 demandé, framebuffer 2760x1688 après 13.1 s
+   | envoi virtio : 2400x1500, framebuffer 2760x1688, agent absent
+16 t=43.800000 [want 2760x1688] -> - rem=virtio lim=- busy=false
+   | taille voulue 2760x1688 (avant : 2400x1500)
+   | virtio sans effet après 3.0 s pour 2400x1500 (agent absent)
+17 t=49.800000 [want 2760x1688] -> - rem=virtio lim=- busy=false
+   | nouvelle tentative de 2400x1500 (échec n° 1)
+   | en attente : framebuffer déjà à 2760x1688
+18 t=49.950000 [frame 1600x900] -> - rem=virtio lim=- busy=false
+19 t=50.950000 [agent true;bump] -> V:2760x1688 rem=virtio lim=- busy=true
+   | envoi virtio : 2760x1688, framebuffer 1600x900, agent joignable
+20 t=53.950000 [] -> A:2760x1688 rem=virtio lim=- busy=true
+   | virtio sans effet après 3.0 s : repli sur l'agent pour 2760x1688
+21 t=65.950000 [] -> - rem=agent lim=- busy=false
+   | agent sans effet après 12.0 s pour 2760x1688 (agent joignable)
+   | taille supérieure à la limite du pilote 2D : essai de la version réduite
+22 t=68.950000 [agentres false] -> A:2616x1601 rem=agent lim=- busy=true
+   | envoi à l'agent (chemin mémorisé) : 2616x1601, framebuffer 1600x900
+23 t=69.000000 [] -> - rem=agent lim=- busy=true
+24 t=70.000000 [] -> - rem=agent lim=- busy=true
+25 t=82.000000 [frame 2400x1500] -> A:2616x1601 rem=agent lim=4194304 busy=true
+   | réussi par agent : 2616x1601 demandé, framebuffer 2400x1500 après 13.0 s
+   | limite de surface du pilote retenue : 4194304 pixels
+   | envoi à l'agent (chemin mémorisé) : 2616x1601, framebuffer 2400x1500
+26 t=82.150000 [frame 1280x720] -> A:2616x1601 rem=agent lim=4194304 busy=true
+   | réussi par agent : 2616x1601 demandé, framebuffer 1280x720 après 0.2 s
+   | envoi à l'agent (chemin mémorisé) : 2616x1601, framebuffer 1280x720
+27 t=83.150000 [] -> - rem=agent lim=4194304 busy=true
+28 t=83.450000 [agentres true] -> - rem=agent lim=4194304 busy=true
+29 t=83.600000 [] -> - rem=agent lim=4194304 busy=true
+30 t=89.600000 [] -> - rem=- lim=4194304 busy=false
+   | agent sans effet après 7.5 s pour 2616x1601 (agent joignable)
+31 t=89.900000 [] -> - rem=- lim=4194304 busy=false
+   | en attente : 2616x1601 refusée (1 échec(s)), prochaine tentative automatique plus tard
+32 t=95.900000 [] -> V:2616x1601 rem=- lim=4194304 busy=true
+   | nouvelle tentative de 2616x1601 (échec n° 1)
+   | envoi virtio : 2616x1601, framebuffer 1280x720, agent joignable
+33 t=96.200000 [retry;agent false] -> - rem=- lim=4194304 busy=true
+   | nouvelle tentative demandée mais une demande est en vol : ignorée
+34 t=96.500000 [retry] -> - rem=- lim=4194304 busy=true
+   | nouvelle tentative demandée mais une demande est en vol : ignorée
+35 t=96.550000 [] -> - rem=- lim=4194304 busy=true
+36 t=108.550000 [want 1024x768] -> - rem=- lim=4194304 busy=false
+   | taille voulue 1024x768 (avant : 2760x1688)
+   | virtio sans effet après 12.6 s pour 2616x1601 (agent absent)
+37 t=108.700000 [] -> - rem=- lim=4194304 busy=false
+38 t=108.850000 [] -> V:1024x768 rem=- lim=4194304 busy=true
+   | envoi virtio : 1024x768, framebuffer 1280x720, agent absent
+39 t=109.000000 [] -> - rem=- lim=4194304 busy=true
+40 t=109.050000 [] -> - rem=- lim=4194304 busy=true
+41 t=109.350000 [] -> - rem=- lim=4194304 busy=true
+42 t=109.400000 [agentres false;frame 2760x1688] -> V:1024x768 rem=virtio lim=4194304 busy=true
+   | réussi par virtio : 1024x768 demandé, framebuffer 2760x1688 après 0.5 s
+   | envoi virtio : 1024x768, framebuffer 2760x1688, agent absent
+43 t=112.400000 [] -> - rem=virtio lim=4194304 busy=false
+   | virtio sans effet après 3.0 s pour 1024x768 (agent absent)
+44 t=118.400000 [] -> V:1024x768 rem=virtio lim=4194304 busy=true
+   | nouvelle tentative de 1024x768 (échec n° 1)
+   | envoi virtio : 1024x768, framebuffer 2760x1688, agent absent
+45 t=118.450000 [] -> - rem=virtio lim=4194304 busy=true
+46 t=119.450000 [] -> - rem=virtio lim=4194304 busy=true
+47 t=119.600000 [frame 3840x2400] -> V:1024x768 rem=virtio lim=4194304 busy=true
+   | réussi par virtio : 1024x768 demandé, framebuffer 3840x2400 après 1.2 s
+   | envoi virtio : 1024x768, framebuffer 3840x2400, agent absent
+48 t=120.600000 [] -> - rem=virtio lim=4194304 busy=true
+49 t=121.600000 [want 1024x768] -> - rem=virtio lim=4194304 busy=true
+50 t=127.600000 [clear;agentres false] -> - rem=virtio lim=4194304 busy=false
+   | plus de taille voulue (mode fixe ou vue sans taille)
+   | virtio sans effet après 8.0 s pour 1024x768 (agent absent)
+51 t=127.750000 [] -> - rem=virtio lim=4194304 busy=false
+   | en attente : aucune taille voulue
+52 t=139.750000 [agent true] -> - rem=virtio lim=4194304 busy=false
+   | nouvelle tentative de 1024x768 (échec n° 1)
+53 t=142.750000 [] -> - rem=virtio lim=4194304 busy=false
+54 t=143.750000 [] -> - rem=virtio lim=4194304 busy=false
+55 t=155.750000 [] -> - rem=virtio lim=4194304 busy=false
+56 t=167.750000 [frame 2400x1500] -> - rem=virtio lim=4194304 busy=false
+57 t=167.900000 [] -> - rem=virtio lim=4194304 busy=false
+58 t=179.900000 [frame 2400x1500] -> - rem=virtio lim=4194304 busy=false
+59 t=191.900000 [] -> - rem=virtio lim=4194304 busy=false
+# planner seed 6 rem=agent vo=false limit=- red=true
+0 t=3.000000 [clear;agentres false] -> - rem=agent lim=- busy=false
+   | en attente : aucune taille voulue
+1 t=3.150000 [] -> - rem=agent lim=- busy=false
+2 t=15.150000 [] -> - rem=agent lim=- busy=false
+3 t=21.150000 [] -> - rem=agent lim=- busy=false
+4 t=27.150000 [] -> - rem=agent lim=- busy=false
+5 t=39.150000 [agent false] -> - rem=agent lim=- busy=false
+6 t=39.450000 [agentres false] -> - rem=agent lim=- busy=false
+7 t=39.600000 [frame 3840x2400] -> - rem=agent lim=- busy=false
+8 t=42.600000 [] -> - rem=agent lim=- busy=false
+9 t=42.900000 [] -> - rem=agent lim=- busy=false
+10 t=45.900000 [want 2400x1500] -> - rem=agent lim=- busy=false
+   | taille voulue 2400x1500 (avant : aucune)
+11 t=51.900000 [] -> V:2400x1500 rem=agent lim=- busy=true
+   | envoi virtio : 2400x1500, framebuffer 3840x2400, agent absent
+12 t=52.900000 [] -> - rem=agent lim=- busy=true
+13 t=58.900000 [] -> - rem=agent lim=- busy=false
+   | virtio sans effet après 7.0 s pour 2400x1500 (agent absent)
+14 t=64.900000 [] -> V:2400x1500 rem=agent lim=- busy=true
+   | nouvelle tentative de 2400x1500 (échec n° 1)
+   | envoi virtio : 2400x1500, framebuffer 3840x2400, agent absent
+15 t=64.950000 [frame 1280x720] -> V:2400x1500 rem=virtio lim=- busy=true
+   | réussi par virtio : 2400x1500 demandé, framebuffer 1280x720 après 0.0 s
+   | envoi virtio : 2400x1500, framebuffer 1280x720, agent absent
+16 t=65.950000 [clear] -> - rem=virtio lim=- busy=true
+   | plus de taille voulue (mode fixe ou vue sans taille)
+17 t=71.950000 [frame 1024x768] -> - rem=virtio lim=- busy=false
+   | réussi par virtio : 2400x1500 demandé, framebuffer 1024x768 après 7.0 s
+   | en attente : aucune taille voulue
+18 t=72.250000 [] -> - rem=virtio lim=- busy=false
+19 t=75.250000 [] -> - rem=virtio lim=- busy=false
+20 t=81.250000 [agent true] -> - rem=virtio lim=- busy=false
+21 t=84.250000 [bump] -> - rem=virtio lim=- busy=false
+22 t=84.400000 [retry] -> - rem=virtio lim=- busy=false
+   | nouvelle tentative demandée (refusée : aucune)
+23 t=84.700000 [frame 3840x2400] -> - rem=virtio lim=- busy=false
+24 t=96.700000 [] -> - rem=virtio lim=- busy=false
+25 t=97.700000 [open;agent false;bump] -> - rem=virtio lim=- busy=false
+   | fenêtre ouverte
+   | nouvelle tentative demandée (refusée : aucune)
+   | en attente : aucune taille voulue
+26 t=98.000000 [frame 1280x720] -> - rem=virtio lim=- busy=false
+27 t=99.000000 [] -> - rem=virtio lim=- busy=false
+28 t=111.000000 [] -> - rem=virtio lim=- busy=false
+29 t=123.000000 [] -> - rem=virtio lim=- busy=false
+30 t=124.000000 [] -> - rem=virtio lim=- busy=false
+31 t=136.000000 [] -> - rem=virtio lim=- busy=false
+32 t=148.000000 [agent true] -> - rem=virtio lim=- busy=false
+33 t=160.000000 [] -> - rem=virtio lim=- busy=false
+34 t=160.150000 [] -> - rem=virtio lim=- busy=false
+35 t=163.150000 [retry] -> - rem=virtio lim=- busy=false
+   | nouvelle tentative demandée (refusée : aucune)
+36 t=166.150000 [] -> - rem=virtio lim=- busy=false
+37 t=178.150000 [] -> - rem=virtio lim=- busy=false
+38 t=181.150000 [want 1600x900] -> - rem=virtio lim=- busy=false
+   | taille voulue 1600x900 (avant : aucune)
+39 t=181.300000 [agent false;frame 1600x900] -> - rem=virtio lim=- busy=false
+   | en attente : framebuffer déjà à 1600x900
+40 t=187.300000 [] -> - rem=virtio lim=- busy=false
+41 t=187.350000 [] -> - rem=virtio lim=- busy=false
+42 t=187.500000 [] -> - rem=virtio lim=- busy=false
+43 t=199.500000 [] -> - rem=virtio lim=- busy=false
+44 t=199.800000 [agentres false] -> - rem=virtio lim=- busy=false
+45 t=199.950000 [agent true;frame 2400x1500] -> V:1600x900 rem=virtio lim=- busy=true
+   | envoi virtio : 1600x900, framebuffer 2400x1500, agent joignable
+46 t=200.950000 [retry;agent false] -> - rem=virtio lim=- busy=true
+   | nouvelle tentative demandée mais une demande est en vol : ignorée
+47 t=203.950000 [] -> - rem=virtio lim=- busy=false
+   | virtio sans effet après 4.0 s pour 1600x900 (agent absent)
+48 t=206.950000 [] -> - rem=virtio lim=- busy=false
+   | en attente : 1600x900 refusée (1 échec(s)), prochaine tentative automatique plus tard
+49 t=218.950000 [want 1024x768] -> - rem=virtio lim=- busy=false
+   | taille voulue 1024x768 (avant : 1600x900)
+50 t=219.100000 [] -> - rem=virtio lim=- busy=false
+51 t=219.150000 [agent true;frame 2400x1500] -> - rem=virtio lim=- busy=false
+52 t=219.300000 [] -> V:1024x768 rem=virtio lim=- busy=true
+   | envoi virtio : 1024x768, framebuffer 2400x1500, agent joignable
+53 t=219.350000 [] -> - rem=virtio lim=- busy=true
+54 t=222.350000 [] -> A:1024x768 rem=virtio lim=- busy=true
+   | virtio sans effet après 3.1 s : repli sur l'agent pour 1024x768
+55 t=222.400000 [] -> - rem=virtio lim=- busy=true
+56 t=228.400000 [] -> - rem=- lim=- busy=false
+   | agent sans effet après 6.1 s pour 1024x768 (agent joignable)
+57 t=229.400000 [] -> - rem=- lim=- busy=false
+   | en attente : 1024x768 refusée (1 échec(s)), prochaine tentative automatique plus tard
+58 t=232.400000 [frame 3840x2400] -> V:1024x768 rem=- lim=- busy=true
+   | l'invité a changé de taille (3840x2400) : nouvelle tentative
+   | envoi virtio : 1024x768, framebuffer 3840x2400, agent joignable
+59 t=244.400000 [agent false] -> - rem=- lim=- busy=false
+   | virtio sans effet après 12.0 s pour 1024x768 (agent absent)
+# planner seed 7 rem=virtio vo=false limit=- red=false
+0 t=0.150000 [want 1280x720;frame 1600x900] -> - rem=virtio lim=- busy=false
+   | taille voulue 1280x720 (avant : aucune)
+1 t=0.200000 [want 2400x1500] -> - rem=virtio lim=- busy=false
+   | taille voulue 2400x1500 (avant : 1280x720)
+2 t=0.500000 [] -> V:2400x1500 rem=virtio lim=- busy=true
+   | envoi virtio : 2400x1500, framebuffer 1600x900, agent joignable
+3 t=0.650000 [] -> - rem=virtio lim=- busy=true
+4 t=3.650000 [frame 2400x1500] -> - rem=virtio lim=- busy=false
+   | réussi par virtio : 2400x1500 demandé, framebuffer 2400x1500 après 3.1 s
+   | en attente : framebuffer déjà à 2400x1500
+5 t=15.650000 [] -> - rem=virtio lim=- busy=false
+6 t=27.650000 [frame 1024x768] -> V:2400x1500 rem=virtio lim=- busy=true
+   | envoi virtio : 2400x1500, framebuffer 1024x768, agent joignable
+7 t=39.650000 [frame 2760x1688] -> V:2400x1500 rem=virtio lim=- busy=true
+   | réussi par virtio : 2400x1500 demandé, framebuffer 2760x1688 après 12.0 s
+   | envoi virtio : 2400x1500, framebuffer 2760x1688, agent joignable
+8 t=39.700000 [] -> - rem=virtio lim=- busy=true
+9 t=42.700000 [] -> A:2400x1500 rem=virtio lim=- busy=true
+   | virtio sans effet après 3.0 s : repli sur l'agent pour 2400x1500
+10 t=42.850000 [bump] -> A:2400x1500 rem=agent lim=- busy=true
+   | réussi par agent : 2400x1500 demandé, framebuffer 2760x1688 après 0.1 s
+   | envoi à l'agent (chemin mémorisé) : 2400x1500, framebuffer 2760x1688
+11 t=43.000000 [agent false] -> - rem=agent lim=- busy=true
+12 t=46.000000 [] -> - rem=- lim=- busy=false
+   | agent sans effet après 3.1 s pour 2400x1500 (agent absent)
+13 t=58.000000 [want 2760x1688;open] -> - rem=- lim=- busy=false
+   | taille voulue 2760x1688 (avant : 2400x1500)
+   | fenêtre ouverte
+   | nouvelle tentative demandée (refusée : aucune)
+   | en attente : framebuffer déjà à 2760x1688
+14 t=58.300000 [] -> - rem=- lim=- busy=false
+15 t=58.600000 [frame 1600x900] -> V:2760x1688 rem=- lim=- busy=true
+   | envoi virtio : 2760x1688, framebuffer 1600x900, agent absent
+16 t=58.650000 [want 1600x900;agent true] -> - rem=- lim=- busy=true
+   | taille voulue 1600x900 (avant : 2760x1688)
+17 t=58.800000 [want 2400x1500;agent false] -> - rem=- lim=- busy=true
+   | taille voulue 2400x1500 (avant : 1600x900)
+18 t=64.800000 [agent true] -> A:2760x1688 rem=- lim=- busy=true
+   | virtio sans effet après 6.2 s : repli sur l'agent pour 2760x1688
+19 t=67.800000 [clear;frame 3840x2400] -> - rem=agent lim=- busy=false
+   | plus de taille voulue (mode fixe ou vue sans taille)
+   | réussi par agent : 2760x1688 demandé, framebuffer 3840x2400 après 3.0 s
+   | en attente : aucune taille voulue
+20 t=67.850000 [] -> - rem=agent lim=- busy=false
+21 t=68.150000 [] -> - rem=agent lim=- busy=false
+22 t=74.150000 [] -> - rem=agent lim=- busy=false
+23 t=80.150000 [retry] -> - rem=agent lim=- busy=false
+   | nouvelle tentative demandée (refusée : aucune)
+24 t=80.200000 [agentres true;frame 1024x768] -> - rem=agent lim=- busy=false
+25 t=80.500000 [agent false;frame 1280x720] -> - rem=agent lim=- busy=false
+26 t=80.650000 [] -> - rem=agent lim=- busy=false
+27 t=80.800000 [] -> - rem=agent lim=- busy=false
+28 t=81.800000 [] -> - rem=agent lim=- busy=false
+29 t=82.800000 [] -> - rem=agent lim=- busy=false
+30 t=83.800000 [bump] -> - rem=agent lim=- busy=false
+31 t=84.800000 [bump] -> - rem=agent lim=- busy=false
+32 t=96.800000 [frame 2400x1500] -> - rem=agent lim=- busy=false
+33 t=96.850000 [frame 1600x900] -> - rem=agent lim=- busy=false
+34 t=99.850000 [] -> - rem=agent lim=- busy=false
+35 t=105.850000 [bump] -> - rem=agent lim=- busy=false
+36 t=111.850000 [] -> - rem=agent lim=- busy=false
+37 t=123.850000 [agent true] -> - rem=agent lim=- busy=false
+38 t=124.850000 [retry] -> - rem=agent lim=- busy=false
+   | nouvelle tentative demandée (refusée : aucune)
+39 t=124.900000 [] -> - rem=agent lim=- busy=false
+40 t=124.950000 [agent false] -> - rem=agent lim=- busy=false
+41 t=127.950000 [agent true] -> - rem=agent lim=- busy=false
+42 t=133.950000 [agentres false] -> - rem=agent lim=- busy=false
+43 t=139.950000 [] -> - rem=agent lim=- busy=false
+44 t=140.950000 [agentres false] -> - rem=agent lim=- busy=false
+45 t=141.100000 [frame 2760x1688] -> - rem=agent lim=- busy=false
+46 t=142.100000 [] -> - rem=agent lim=- busy=false
+47 t=148.100000 [] -> - rem=agent lim=- busy=false
+48 t=148.150000 [agent false] -> - rem=agent lim=- busy=false
+49 t=148.200000 [] -> - rem=agent lim=- busy=false
+50 t=148.500000 [want 2760x1688;agent true;frame 1280x720] -> - rem=agent lim=- busy=false
+   | taille voulue 2760x1688 (avant : aucune)
+51 t=151.500000 [retry] -> - rem=agent lim=- busy=false
+   | nouvelle tentative demandée (refusée : aucune)
+52 t=151.550000 [] -> - rem=agent lim=- busy=false
+53 t=152.550000 [] -> A:2760x1688 rem=agent lim=- busy=true
+   | envoi à l'agent (chemin mémorisé) : 2760x1688, framebuffer 1280x720
+54 t=164.550000 [] -> - rem=- lim=- busy=false
+   | agent sans effet après 12.0 s pour 2760x1688 (agent joignable)
+55 t=165.550000 [] -> - rem=- lim=- busy=false
+   | en attente : 2760x1688 refusée (1 échec(s)), prochaine tentative automatique plus tard
+56 t=165.600000 [agent false] -> - rem=- lim=- busy=false
+57 t=168.600000 [] -> - rem=- lim=- busy=false
+58 t=168.750000 [] -> - rem=- lim=- busy=false
+59 t=169.750000 [] -> V:2760x1688 rem=- lim=- busy=true
+   | nouvelle tentative de 2760x1688 (échec n° 1)
+   | envoi virtio : 2760x1688, framebuffer 1280x720, agent absent

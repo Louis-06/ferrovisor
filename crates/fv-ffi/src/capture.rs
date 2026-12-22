@@ -95,12 +95,7 @@ fn dir_key(d: CaptureDir) -> &'static str {
 }
 
 fn verdict_key(v: CaptureVerdict) -> &'static str {
-    match v {
-        CaptureVerdict::Pass => "pass",
-        CaptureVerdict::Firewall => "firewall",
-        CaptureVerdict::Cable => "cable",
-        CaptureVerdict::Loss => "loss",
-    }
+    fv_core::logic::capture::verdict_key(v)
 }
 
 impl From<PacketRow> for CaptureRow {

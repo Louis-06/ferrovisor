@@ -1,0 +1,488 @@
+# flow seed 0
+0 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+1 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+2 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+3 [] frame=3024x1964 -> - phase=resizing target=2880x1800 active=true
+4 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+5 [] frame=3024x1964 -> wake phase=resizing target=2880x1800 active=true
+6 [] frame=3024x1964 -> - phase=resizing target=2880x1800 active=true
+7 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+8 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+9 [] frame=2880x1800 -> - phase=enabling target=2880x1800 active=true
+10 [] frame=2880x1800 -> - phase=enabling target=2880x1800 active=true
+11 [] frame=3024x1964 -> abort:la résolution de Windows a changé (3024×1964) phase=enabling target=2880x1800 active=true
+12 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+13 [] frame=2880x1800 -> abort:l'agent Windows est déconnecté phase=enabling target=2880x1800 active=true
+14 [retarget] frame=2880x1800 -> - phase=enabling target=2880x1800 active=true
+15 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+16 [] frame=2880x1800 -> - phase=enabling target=2880x1800 active=true
+17 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+18 [] frame=2880x1800 -> - phase=enabling target=2880x1800 active=true
+19 [] frame=3024x1964 -> abort:la résolution de Windows a changé (3024×1964) phase=enabling target=2880x1800 active=true
+20 [] frame=2880x1800 -> abort:l'agent Windows n'a pas répondu phase=enabling target=2880x1800 active=true
+21 [] frame=2880x1800 -> abort:l'agent Windows n'a pas répondu phase=enabling target=2880x1800 active=true
+22 [] frame=2880x1800 -> abort:l'agent Windows n'a pas répondu phase=enabling target=2880x1800 active=true
+23 [] frame=2880x1800 -> abort:l'agent Windows n'a pas répondu phase=enabling target=2880x1800 active=true
+24 [] frame=2880x1800 -> abort:l'agent Windows n'a pas répondu phase=enabling target=2880x1800 active=true
+25 [] frame=1024x768 -> abort:l'agent Windows est déconnecté phase=enabling target=2880x1800 active=true
+26 [] frame=2880x1800 -> abort:l'agent Windows n'a pas répondu phase=enabling target=2880x1800 active=true
+27 [] frame=2880x1800 -> abort:l'agent Windows est déconnecté phase=enabling target=2880x1800 active=true
+28 [] frame=2880x1800 -> abort:l'agent Windows n'a pas répondu phase=enabling target=2880x1800 active=true
+29 [] frame=2880x1800 -> abort:l'agent Windows n'a pas répondu phase=enabling target=2880x1800 active=true
+30 [] frame=3024x1964 -> abort:la résolution de Windows a changé (3024×1964) phase=enabling target=2880x1800 active=true
+31 [] frame=2880x1800 -> abort:l'agent Windows n'a pas répondu phase=enabling target=2880x1800 active=true
+32 [] frame=2880x1800 -> abort:l'agent Windows n'a pas répondu phase=enabling target=2880x1800 active=true
+33 [] frame=2880x1800 -> abort:l'agent Windows n'a pas répondu phase=enabling target=2880x1800 active=true
+34 [] frame=2880x1800 -> abort:l'agent Windows n'a pas répondu phase=enabling target=2880x1800 active=true
+35 [] frame=3024x1964 -> abort:la résolution de Windows a changé (3024×1964) phase=enabling target=2880x1800 active=true
+36 [] frame=2880x1800 -> abort:l'agent Windows n'a pas répondu phase=enabling target=2880x1800 active=true
+37 [] frame=2880x1800 -> abort:l'agent Windows n'a pas répondu phase=enabling target=2880x1800 active=true
+38 [] frame=3024x1964 -> abort:la résolution de Windows a changé (3024×1964) phase=enabling target=2880x1800 active=true
+39 [] frame=2880x1800 -> abort:l'agent Windows n'a pas répondu phase=enabling target=2880x1800 active=true
+40 [] frame=2880x1800 -> abort:l'agent Windows n'a pas répondu phase=enabling target=2880x1800 active=true
+41 [] frame=3024x1964 -> abort:la résolution de Windows a changé (3024×1964) phase=enabling target=2880x1800 active=true
+42 [] frame=2880x1800 -> abort:l'agent Windows n'a pas répondu phase=enabling target=2880x1800 active=true
+43 [] frame=3024x1964 -> abort:la résolution de Windows a changé (3024×1964) phase=enabling target=2880x1800 active=true
+44 [retarget] frame=3024x1964 -> - phase=resizing target=3024x1964 active=true
+45 [] frame=3024x1964 -> send phase=enabling target=3024x1964 active=true
+46 [] frame=3024x1964 -> - phase=enabling target=3024x1964 active=true
+47 [result true true ] frame=3024x1964 -> activated phase=on target=3024x1964 active=true
+48 [] frame=3024x1964 -> - phase=on target=3024x1964 active=true
+49 [] frame=2880x1800 -> abort:la résolution de Windows a changé (2880×1800) phase=on target=3024x1964 active=true
+50 [] frame=1024x768 -> abort:la résolution de Windows a changé (1024×768) phase=on target=3024x1964 active=true
+51 [result true true ] frame=3024x1964 -> send phase=on target=3024x1964 active=true
+52 [] frame=3024x1964 -> send phase=on target=3024x1964 active=true
+53 [begin] frame=3024x1964 -> - phase=resizing target=3024x1964 active=true
+54 [] frame=3024x1964 -> - phase=resizing target=3024x1964 active=true
+55 [result true true ] frame=1024x768 -> - phase=resizing target=3024x1964 active=true
+56 [] frame=3024x1964 -> - phase=resizing target=3024x1964 active=true
+57 [] frame=3024x1964 -> send phase=enabling target=3024x1964 active=true
+58 [] frame=2880x1800 -> - phase=resizing target=3024x1964 active=true
+59 [] frame=3024x1964 -> - phase=resizing target=3024x1964 active=true
+# flow seed 1
+0 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+1 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+2 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+3 [] frame=2880x1800 -> abort:l'agent Windows est déconnecté phase=enabling target=2880x1800 active=true
+4 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+5 [] frame=2880x1800 -> - phase=enabling target=2880x1800 active=true
+6 [] frame=2880x1800 -> abort:l'agent Windows n'a pas répondu phase=enabling target=2880x1800 active=true
+7 [] frame=2880x1800 -> abort:l'agent Windows n'a pas répondu phase=enabling target=2880x1800 active=true
+8 [] frame=2880x1800 -> abort:l'agent Windows n'a pas répondu phase=enabling target=2880x1800 active=true
+9 [] frame=2880x1800 -> abort:l'agent Windows est déconnecté phase=enabling target=2880x1800 active=true
+10 [] frame=1024x768 -> - phase=resizing target=2880x1800 active=true
+11 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+12 [] frame=3024x1964 -> wake phase=resizing target=2880x1800 active=true
+13 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+14 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+15 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+16 [] frame=3024x1964 -> abort:la résolution de Windows a changé (3024×1964) phase=enabling target=2880x1800 active=true
+17 [] frame=1024x768 -> abort:la résolution de Windows a changé (1024×768) phase=enabling target=2880x1800 active=true
+18 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+19 [] frame=2880x1800 -> - phase=enabling target=2880x1800 active=true
+20 [] frame=2880x1800 -> abort:l'agent Windows n'a pas répondu phase=enabling target=2880x1800 active=true
+21 [] frame=3024x1964 -> abort:la résolution de Windows a changé (3024×1964) phase=enabling target=2880x1800 active=true
+22 [] frame=2880x1800 -> abort:l'agent Windows n'a pas répondu phase=enabling target=2880x1800 active=true
+23 [] frame=3024x1964 -> abort:la résolution de Windows a changé (3024×1964) phase=enabling target=2880x1800 active=true
+24 [] frame=1024x768 -> abort:la résolution de Windows a changé (1024×768) phase=enabling target=2880x1800 active=true
+25 [] frame=2880x1800 -> abort:l'agent Windows n'a pas répondu phase=enabling target=2880x1800 active=true
+26 [] frame=2880x1800 -> abort:l'agent Windows n'a pas répondu phase=enabling target=2880x1800 active=true
+27 [] frame=2880x1800 -> abort:l'agent Windows n'a pas répondu phase=enabling target=2880x1800 active=true
+28 [] frame=3024x1964 -> abort:la résolution de Windows a changé (3024×1964) phase=enabling target=2880x1800 active=true
+29 [] frame=2880x1800 -> abort:l'agent Windows n'a pas répondu phase=enabling target=2880x1800 active=true
+30 [] frame=2880x1800 -> abort:l'agent Windows n'a pas répondu phase=enabling target=2880x1800 active=true
+31 [] frame=2880x1800 -> abort:l'agent Windows n'a pas répondu phase=enabling target=2880x1800 active=true
+32 [] frame=2880x1800 -> abort:l'agent Windows n'a pas répondu phase=enabling target=2880x1800 active=true
+33 [] frame=1024x768 -> abort:la résolution de Windows a changé (1024×768) phase=enabling target=2880x1800 active=true
+34 [] frame=2880x1800 -> abort:l'agent Windows n'a pas répondu phase=enabling target=2880x1800 active=true
+35 [] frame=2880x1800 -> abort:l'agent Windows n'a pas répondu phase=enabling target=2880x1800 active=true
+36 [] frame=3024x1964 -> abort:la résolution de Windows a changé (3024×1964) phase=enabling target=2880x1800 active=true
+37 [begin;result true true m] frame=1024x768 -> - phase=resizing target=1024x768 active=true
+38 [] frame=3024x1964 -> - phase=resizing target=1024x768 active=true
+39 [] frame=1024x768 -> - phase=resizing target=1024x768 active=true
+40 [retarget] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+41 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+42 [] frame=3024x1964 -> - phase=resizing target=2880x1800 active=true
+43 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+44 [] frame=3024x1964 -> wake phase=resizing target=2880x1800 active=true
+45 [result true true ] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+46 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+47 [result true true ] frame=3024x1964 -> abort:l'agent Windows est déconnecté phase=enabling target=2880x1800 active=true
+48 [] frame=2880x1800 -> activated phase=on target=2880x1800 active=true
+49 [] frame=2880x1800 -> send phase=on target=2880x1800 active=true
+50 [] frame=2880x1800 -> - phase=on target=2880x1800 active=true
+51 [] frame=2880x1800 -> - phase=on target=2880x1800 active=true
+52 [result false true m] frame=2880x1800 -> abort:m phase=on target=2880x1800 active=true
+53 [] frame=2880x1800 -> - phase=on target=2880x1800 active=true
+54 [] frame=3024x1964 -> - phase=on target=2880x1800 active=true
+55 [result true false m] frame=2880x1800 -> abort:l'agent a quitté la Cohérence (m) phase=on target=2880x1800 active=true
+56 [] frame=2880x1800 -> abort:l'agent Windows est déconnecté phase=on target=2880x1800 active=true
+57 [] frame=3024x1964 -> abort:la résolution de Windows a changé (3024×1964) phase=on target=2880x1800 active=true
+58 [] frame=2880x1800 -> send phase=on target=2880x1800 active=true
+59 [] frame=1024x768 -> - phase=on target=2880x1800 active=true
+# flow seed 2
+0 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+1 [end] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+2 [] frame=1024x768 -> - phase=off target=2880x1800 active=false
+3 [result true true ] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+4 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+5 [result false false ] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+6 [] frame=1024x768 -> - phase=off target=2880x1800 active=false
+7 [] frame=3024x1964 -> - phase=off target=2880x1800 active=false
+8 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+9 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+10 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+11 [result true true m] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+12 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+13 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+14 [] frame=3024x1964 -> - phase=off target=2880x1800 active=false
+15 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+16 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+17 [begin] frame=1024x768 -> - phase=resizing target=2880x1800 active=true
+18 [] frame=3024x1964 -> - phase=resizing target=2880x1800 active=true
+19 [result false true ] frame=1024x768 -> abort:l'agent a refusé la Cohérence phase=resizing target=2880x1800 active=true
+20 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+21 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+22 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+23 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+24 [retarget;result true true m] frame=2880x1800 -> wake phase=resizing target=1024x768 active=true
+25 [] frame=1024x768 -> - phase=resizing target=1024x768 active=true
+26 [] frame=3024x1964 -> - phase=resizing target=1024x768 active=true
+27 [] frame=3024x1964 -> wake phase=resizing target=1024x768 active=true
+28 [] frame=3024x1964 -> - phase=resizing target=1024x768 active=true
+29 [begin] frame=3024x1964 -> - phase=resizing target=1024x768 active=true
+30 [] frame=1024x768 -> - phase=resizing target=1024x768 active=true
+31 [] frame=1024x768 -> - phase=resizing target=1024x768 active=true
+32 [] frame=1024x768 -> - phase=resizing target=1024x768 active=true
+33 [] frame=1024x768 -> send phase=enabling target=1024x768 active=true
+34 [] frame=3024x1964 -> - phase=resizing target=1024x768 active=true
+35 [] frame=1024x768 -> - phase=resizing target=1024x768 active=true
+36 [result true false ] frame=1024x768 -> send phase=enabling target=1024x768 active=true
+37 [] frame=1024x768 -> - phase=enabling target=1024x768 active=true
+38 [] frame=1024x768 -> - phase=enabling target=1024x768 active=true
+39 [] frame=3024x1964 -> abort:la résolution de Windows a changé (3024×1964) phase=enabling target=1024x768 active=true
+40 [] frame=1024x768 -> send phase=enabling target=1024x768 active=true
+41 [] frame=1024x768 -> - phase=enabling target=1024x768 active=true
+42 [] frame=1024x768 -> - phase=enabling target=1024x768 active=true
+43 [] frame=1024x768 -> send phase=enabling target=1024x768 active=true
+44 [] frame=1024x768 -> abort:l'agent Windows n'a pas répondu phase=enabling target=1024x768 active=true
+45 [] frame=1024x768 -> abort:l'agent Windows n'a pas répondu phase=enabling target=1024x768 active=true
+46 [] frame=1024x768 -> abort:l'agent Windows n'a pas répondu phase=enabling target=1024x768 active=true
+47 [] frame=1024x768 -> abort:l'agent Windows n'a pas répondu phase=enabling target=1024x768 active=true
+48 [] frame=1024x768 -> abort:l'agent Windows est déconnecté phase=enabling target=1024x768 active=true
+49 [] frame=1024x768 -> abort:l'agent Windows n'a pas répondu phase=enabling target=1024x768 active=true
+50 [result true true ] frame=1024x768 -> activated phase=on target=1024x768 active=true
+51 [] frame=1024x768 -> send phase=on target=1024x768 active=true
+52 [] frame=1024x768 -> - phase=on target=1024x768 active=true
+53 [] frame=1024x768 -> abort:l'agent Windows est déconnecté phase=on target=1024x768 active=true
+54 [] frame=2880x1800 -> abort:la résolution de Windows a changé (2880×1800) phase=on target=1024x768 active=true
+55 [] frame=2880x1800 -> abort:la résolution de Windows a changé (2880×1800) phase=on target=1024x768 active=true
+56 [result true false ] frame=3024x1964 -> abort:l'agent a quitté la Cohérence phase=on target=1024x768 active=true
+57 [] frame=1024x768 -> send phase=on target=1024x768 active=true
+58 [] frame=1024x768 -> - phase=on target=1024x768 active=true
+59 [] frame=1024x768 -> send phase=on target=1024x768 active=true
+# flow seed 3
+0 [end] frame=1024x768 -> - phase=off target=2880x1800 active=false
+1 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+2 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+3 [] frame=1024x768 -> - phase=off target=2880x1800 active=false
+4 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+5 [] frame=1024x768 -> - phase=off target=2880x1800 active=false
+6 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+7 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+8 [retarget] frame=3024x1964 -> - phase=off target=2880x1800 active=false
+9 [retarget] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+10 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+11 [] frame=1024x768 -> - phase=off target=2880x1800 active=false
+12 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+13 [] frame=3024x1964 -> - phase=off target=2880x1800 active=false
+14 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+15 [] frame=1024x768 -> - phase=off target=2880x1800 active=false
+16 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+17 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+18 [] frame=3024x1964 -> - phase=off target=2880x1800 active=false
+19 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+20 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+21 [begin] frame=1024x768 -> - phase=resizing target=2880x1800 active=true
+22 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+23 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+24 [] frame=1024x768 -> - phase=resizing target=2880x1800 active=true
+25 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+26 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+27 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+28 [] frame=2880x1800 -> - phase=enabling target=2880x1800 active=true
+29 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+30 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+31 [] frame=3024x1964 -> abort:la résolution de Windows a changé (3024×1964) phase=enabling target=2880x1800 active=true
+32 [] frame=3024x1964 -> abort:la résolution de Windows a changé (3024×1964) phase=enabling target=2880x1800 active=true
+33 [begin;retarget] frame=1024x768 -> - phase=resizing target=1024x768 active=true
+34 [] frame=1024x768 -> - phase=resizing target=1024x768 active=true
+35 [] frame=1024x768 -> send phase=enabling target=1024x768 active=true
+36 [retarget] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+37 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+38 [] frame=3024x1964 -> - phase=resizing target=2880x1800 active=true
+39 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+40 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+41 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+42 [] frame=2880x1800 -> - phase=enabling target=2880x1800 active=true
+43 [] frame=2880x1800 -> - phase=enabling target=2880x1800 active=true
+44 [] frame=2880x1800 -> - phase=enabling target=2880x1800 active=true
+45 [] frame=2880x1800 -> - phase=enabling target=2880x1800 active=true
+46 [] frame=3024x1964 -> abort:la résolution de Windows a changé (3024×1964) phase=enabling target=2880x1800 active=true
+47 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+48 [] frame=2880x1800 -> - phase=enabling target=2880x1800 active=true
+49 [result true true m] frame=1024x768 -> activated phase=on target=2880x1800 active=true
+50 [] frame=2880x1800 -> send phase=on target=2880x1800 active=true
+51 [] frame=1024x768 -> - phase=on target=2880x1800 active=true
+52 [] frame=2880x1800 -> - phase=on target=2880x1800 active=true
+53 [] frame=2880x1800 -> send phase=on target=2880x1800 active=true
+54 [] frame=2880x1800 -> - phase=on target=2880x1800 active=true
+55 [] frame=3024x1964 -> - phase=on target=2880x1800 active=true
+56 [] frame=3024x1964 -> - phase=on target=2880x1800 active=true
+57 [] frame=2880x1800 -> send phase=on target=2880x1800 active=true
+58 [] frame=2880x1800 -> - phase=on target=2880x1800 active=true
+59 [] frame=2880x1800 -> - phase=on target=2880x1800 active=true
+# flow seed 4
+0 [begin] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+1 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+2 [result true false ] frame=2880x1800 -> abort:l'agent a quitté la Cohérence phase=enabling target=2880x1800 active=true
+3 [] frame=1024x768 -> abort:l'agent Windows est déconnecté phase=enabling target=2880x1800 active=true
+4 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+5 [end] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+6 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+7 [] frame=1024x768 -> - phase=off target=2880x1800 active=false
+8 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+9 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+10 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+11 [] frame=1024x768 -> - phase=off target=2880x1800 active=false
+12 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+13 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+14 [result true false m] frame=3024x1964 -> - phase=off target=2880x1800 active=false
+15 [begin] frame=3024x1964 -> - phase=resizing target=3024x1964 active=true
+16 [] frame=3024x1964 -> - phase=resizing target=3024x1964 active=true
+17 [] frame=3024x1964 -> send phase=enabling target=3024x1964 active=true
+18 [] frame=3024x1964 -> - phase=enabling target=3024x1964 active=true
+19 [result false false m] frame=3024x1964 -> abort:m phase=enabling target=3024x1964 active=true
+20 [] frame=3024x1964 -> send phase=enabling target=3024x1964 active=true
+21 [] frame=3024x1964 -> send phase=enabling target=3024x1964 active=true
+22 [] frame=3024x1964 -> - phase=enabling target=3024x1964 active=true
+23 [] frame=3024x1964 -> abort:l'agent Windows n'a pas répondu phase=enabling target=3024x1964 active=true
+24 [] frame=3024x1964 -> abort:l'agent Windows n'a pas répondu phase=enabling target=3024x1964 active=true
+25 [begin] frame=2880x1800 -> - phase=resizing target=1024x768 active=true
+26 [begin] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+27 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+28 [] frame=2880x1800 -> - phase=enabling target=2880x1800 active=true
+29 [result true false ] frame=2880x1800 -> abort:l'agent a quitté la Cohérence phase=enabling target=2880x1800 active=true
+30 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+31 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+32 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+33 [] frame=1024x768 -> - phase=resizing target=2880x1800 active=true
+34 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+35 [] frame=2880x1800 -> abort:l'agent Windows est déconnecté phase=resizing target=2880x1800 active=true
+36 [begin] frame=1024x768 -> - phase=resizing target=1024x768 active=true
+37 [] frame=1024x768 -> send phase=enabling target=1024x768 active=true
+38 [] frame=1024x768 -> - phase=enabling target=1024x768 active=true
+39 [result true true m] frame=2880x1800 -> activated phase=on target=1024x768 active=true
+40 [] frame=2880x1800 -> - phase=on target=1024x768 active=true
+41 [] frame=1024x768 -> send phase=on target=1024x768 active=true
+42 [] frame=2880x1800 -> - phase=resizing target=1024x768 active=true
+43 [result false true m] frame=3024x1964 -> abort:m phase=resizing target=1024x768 active=true
+44 [] frame=1024x768 -> - phase=resizing target=1024x768 active=true
+45 [] frame=1024x768 -> send phase=enabling target=1024x768 active=true
+46 [] frame=1024x768 -> - phase=enabling target=1024x768 active=true
+47 [retarget] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+48 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+49 [] frame=2880x1800 -> - phase=enabling target=2880x1800 active=true
+50 [] frame=2880x1800 -> abort:l'agent Windows est déconnecté phase=enabling target=2880x1800 active=true
+51 [] frame=2880x1800 -> - phase=enabling target=2880x1800 active=true
+52 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+53 [] frame=2880x1800 -> abort:l'agent Windows est déconnecté phase=enabling target=2880x1800 active=true
+54 [] frame=3024x1964 -> abort:la résolution de Windows a changé (3024×1964) phase=enabling target=2880x1800 active=true
+55 [retarget] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+56 [] frame=3024x1964 -> abort:la résolution de Windows a changé (3024×1964) phase=enabling target=2880x1800 active=true
+57 [] frame=2880x1800 -> abort:l'agent Windows n'a pas répondu phase=enabling target=2880x1800 active=true
+58 [] frame=2880x1800 -> abort:l'agent Windows n'a pas répondu phase=enabling target=2880x1800 active=true
+59 [] frame=2880x1800 -> abort:l'agent Windows n'a pas répondu phase=enabling target=2880x1800 active=true
+# flow seed 5
+0 [] frame=3024x1964 -> wake phase=resizing target=2880x1800 active=true
+1 [retarget] frame=3024x1964 -> - phase=resizing target=3024x1964 active=true
+2 [retarget] frame=3024x1964 -> send phase=enabling target=3024x1964 active=true
+3 [] frame=3024x1964 -> - phase=enabling target=3024x1964 active=true
+4 [] frame=3024x1964 -> - phase=enabling target=3024x1964 active=true
+5 [result true true ] frame=3024x1964 -> activated phase=on target=3024x1964 active=true
+6 [] frame=3024x1964 -> send phase=on target=3024x1964 active=true
+7 [] frame=3024x1964 -> - phase=on target=3024x1964 active=true
+8 [] frame=3024x1964 -> send phase=on target=3024x1964 active=true
+9 [] frame=3024x1964 -> - phase=on target=3024x1964 active=true
+10 [] frame=3024x1964 -> send phase=on target=3024x1964 active=true
+11 [] frame=3024x1964 -> - phase=on target=3024x1964 active=true
+12 [] frame=3024x1964 -> send phase=on target=3024x1964 active=true
+13 [] frame=3024x1964 -> - phase=on target=3024x1964 active=true
+14 [] frame=3024x1964 -> send phase=on target=3024x1964 active=true
+15 [] frame=1024x768 -> - phase=on target=3024x1964 active=true
+16 [] frame=1024x768 -> - phase=on target=3024x1964 active=true
+17 [begin;retarget;result true true ] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+18 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+19 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+20 [] frame=2880x1800 -> - phase=enabling target=2880x1800 active=true
+21 [] frame=3024x1964 -> - phase=resizing target=2880x1800 active=true
+22 [result true false ] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+23 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+24 [] frame=3024x1964 -> wake phase=resizing target=2880x1800 active=true
+25 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+26 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+27 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+28 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+29 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+30 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+31 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+32 [end] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+33 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+34 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+35 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+36 [retarget;end] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+37 [retarget] frame=3024x1964 -> - phase=off target=2880x1800 active=false
+38 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+39 [] frame=1024x768 -> - phase=off target=2880x1800 active=false
+40 [] frame=3024x1964 -> - phase=off target=2880x1800 active=false
+41 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+42 [] frame=3024x1964 -> - phase=off target=2880x1800 active=false
+43 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+44 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+45 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+46 [result true true ] frame=3024x1964 -> - phase=off target=2880x1800 active=false
+47 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+48 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+49 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+50 [] frame=1024x768 -> - phase=off target=2880x1800 active=false
+51 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+52 [] frame=3024x1964 -> - phase=off target=2880x1800 active=false
+53 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+54 [] frame=1024x768 -> - phase=off target=2880x1800 active=false
+55 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+56 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+57 [retarget] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+58 [retarget] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+59 [] frame=2880x1800 -> - phase=off target=2880x1800 active=false
+# flow seed 6
+0 [] frame=1024x768 -> - phase=resizing target=2880x1800 active=true
+1 [begin] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+2 [] frame=1024x768 -> - phase=resizing target=2880x1800 active=true
+3 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+4 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+5 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+6 [] frame=2880x1800 -> - phase=enabling target=2880x1800 active=true
+7 [] frame=3024x1964 -> - phase=resizing target=2880x1800 active=true
+8 [] frame=1024x768 -> wake phase=resizing target=2880x1800 active=true
+9 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+10 [begin] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+11 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+12 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+13 [] frame=2880x1800 -> - phase=enabling target=2880x1800 active=true
+14 [] frame=3024x1964 -> - phase=resizing target=2880x1800 active=true
+15 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+16 [] frame=1024x768 -> wake phase=resizing target=2880x1800 active=true
+17 [] frame=3024x1964 -> wake phase=resizing target=2880x1800 active=true
+18 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+19 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+20 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+21 [] frame=3024x1964 -> wake phase=resizing target=2880x1800 active=true
+22 [] frame=1024x768 -> - phase=resizing target=2880x1800 active=true
+23 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+24 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+25 [] frame=1024x768 -> wake phase=resizing target=2880x1800 active=true
+26 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+27 [begin] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+28 [] frame=1024x768 -> - phase=resizing target=2880x1800 active=true
+29 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+30 [] frame=1024x768 -> wake phase=resizing target=2880x1800 active=true
+31 [result false true ] frame=1024x768 -> abort:l'agent a refusé la Cohérence phase=resizing target=2880x1800 active=true
+32 [] frame=2880x1800 -> abort:l'agent Windows est déconnecté phase=resizing target=2880x1800 active=true
+33 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+34 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+35 [result false true m] frame=2880x1800 -> abort:m phase=resizing target=2880x1800 active=true
+36 [] frame=1024x768 -> wake phase=resizing target=2880x1800 active=true
+37 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+38 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+39 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+40 [] frame=2880x1800 -> - phase=enabling target=2880x1800 active=true
+41 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+42 [] frame=1024x768 -> - phase=resizing target=2880x1800 active=true
+43 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+44 [] frame=3024x1964 -> wake phase=resizing target=2880x1800 active=true
+45 [] frame=3024x1964 -> wake phase=resizing target=2880x1800 active=true
+46 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+47 [] frame=1024x768 -> wake phase=resizing target=2880x1800 active=true
+48 [] frame=1024x768 -> - phase=resizing target=2880x1800 active=true
+49 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+50 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+51 [] frame=1024x768 -> wake phase=resizing target=2880x1800 active=true
+52 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+53 [retarget] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+54 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+55 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+56 [] frame=1024x768 -> abort:la résolution de Windows a changé (1024×768) phase=enabling target=2880x1800 active=true
+57 [] frame=1024x768 -> abort:la résolution de Windows a changé (1024×768) phase=enabling target=2880x1800 active=true
+58 [] frame=2880x1800 -> - phase=enabling target=2880x1800 active=true
+59 [] frame=3024x1964 -> abort:la résolution de Windows a changé (3024×1964) phase=enabling target=2880x1800 active=true
+# flow seed 7
+0 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+1 [] frame=1024x768 -> - phase=resizing target=2880x1800 active=true
+2 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+3 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+4 [retarget] frame=3024x1964 -> - phase=resizing target=3024x1964 active=true
+5 [] frame=3024x1964 -> send phase=enabling target=3024x1964 active=true
+6 [] frame=3024x1964 -> - phase=enabling target=3024x1964 active=true
+7 [] frame=1024x768 -> - phase=resizing target=3024x1964 active=true
+8 [] frame=3024x1964 -> - phase=resizing target=3024x1964 active=true
+9 [] frame=3024x1964 -> - phase=resizing target=3024x1964 active=true
+10 [] frame=3024x1964 -> send phase=enabling target=3024x1964 active=true
+11 [] frame=3024x1964 -> - phase=enabling target=3024x1964 active=true
+12 [] frame=3024x1964 -> - phase=enabling target=3024x1964 active=true
+13 [begin] frame=3024x1964 -> - phase=resizing target=2880x1800 active=true
+14 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+15 [] frame=3024x1964 -> - phase=resizing target=2880x1800 active=true
+16 [] frame=1024x768 -> wake phase=resizing target=2880x1800 active=true
+17 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+18 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+19 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+20 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+21 [] frame=2880x1800 -> - phase=enabling target=2880x1800 active=true
+22 [result true true ] frame=2880x1800 -> activated phase=on target=2880x1800 active=true
+23 [] frame=2880x1800 -> send phase=on target=2880x1800 active=true
+24 [begin] frame=1024x768 -> abort:l'agent Windows est déconnecté phase=resizing target=1024x768 active=true
+25 [] frame=1024x768 -> - phase=resizing target=1024x768 active=true
+26 [retarget] frame=1024x768 -> wake phase=resizing target=2880x1800 active=true
+27 [] frame=1024x768 -> - phase=resizing target=2880x1800 active=true
+28 [] frame=1024x768 -> - phase=resizing target=2880x1800 active=true
+29 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+30 [] frame=1024x768 -> wake phase=resizing target=2880x1800 active=true
+31 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+32 [] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+33 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+34 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+35 [] frame=2880x1800 -> abort:l'agent Windows est déconnecté phase=enabling target=2880x1800 active=true
+36 [] frame=2880x1800 -> send phase=enabling target=2880x1800 active=true
+37 [] frame=2880x1800 -> - phase=enabling target=2880x1800 active=true
+38 [begin] frame=3024x1964 -> - phase=resizing target=3024x1964 active=true
+39 [result true true ] frame=3024x1964 -> send phase=enabling target=3024x1964 active=true
+40 [] frame=2880x1800 -> - phase=resizing target=3024x1964 active=true
+41 [] frame=3024x1964 -> - phase=resizing target=3024x1964 active=true
+42 [] frame=2880x1800 -> wake phase=resizing target=3024x1964 active=true
+43 [] frame=2880x1800 -> - phase=resizing target=3024x1964 active=true
+44 [] frame=3024x1964 -> - phase=resizing target=3024x1964 active=true
+45 [begin] frame=2880x1800 -> - phase=resizing target=2880x1800 active=true
+46 [retarget] frame=1024x768 -> - phase=resizing target=1024x768 active=true
+47 [] frame=1024x768 -> send phase=enabling target=1024x768 active=true
+48 [begin] frame=3024x1964 -> - phase=resizing target=3024x1964 active=true
+49 [] frame=1024x768 -> - phase=resizing target=3024x1964 active=true
+50 [] frame=3024x1964 -> - phase=resizing target=3024x1964 active=true
+51 [] frame=3024x1964 -> - phase=resizing target=3024x1964 active=true
+52 [] frame=2880x1800 -> wake phase=resizing target=3024x1964 active=true
+53 [] frame=2880x1800 -> - phase=resizing target=3024x1964 active=true
+54 [] frame=3024x1964 -> - phase=resizing target=3024x1964 active=true
+55 [result true true m] frame=3024x1964 -> - phase=resizing target=3024x1964 active=true
+56 [] frame=3024x1964 -> send phase=enabling target=3024x1964 active=true
+57 [] frame=3024x1964 -> - phase=enabling target=3024x1964 active=true
+58 [result true true m] frame=3024x1964 -> activated phase=on target=3024x1964 active=true
+59 [] frame=3024x1964 -> send phase=on target=3024x1964 active=true

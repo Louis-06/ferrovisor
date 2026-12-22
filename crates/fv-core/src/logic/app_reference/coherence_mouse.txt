@@ -1,0 +1,587 @@
+# mouse seed 0
+0 press 912,1711,0;912,1711,1
+1 dacceptRelease true held=0
+2 dacceptDrag true held=0
+3 dacceptRelease true held=0
+4 buttons 1 held=0
+5 dlost 0 held=0 active=false
+6 release 2935,234,1
+7 buttons 1 held=0
+8 dlost 0 held=0 active=false
+9 dlost 0 held=0 active=false
+10 buttons 1 held=0
+11 move 2280,1502,0
+12 release 770,1035,0
+13 release 1489,1031,0
+14 wake true
+15 release 2644,1220,0
+16 press 737,84,0;737,84,2
+17 dacceptRelease true held=0
+18 release 1450,365,2
+19 buttons 2 held=0
+20 dlost 0 held=0 active=false
+21 move 546,1764,2
+22 buttons 2 held=0
+23 release 1517,266,2
+24 dacceptDrag true held=0
+25 release 2775,1868,2;2775,1868,0
+26 gate true
+27 buttons 0 held=0
+28 release 645,1009,0
+29 move 2861,449,0
+30 move 1670,304,0
+31 releaseAll 
+32 dacceptRelease true held=0
+33 dacceptRelease true held=0
+34 buttons 0 held=0
+35 dacceptDrag true held=0
+36 dacceptDrag true held=0
+37 gate false
+38 release 982,685,0
+39 wake true
+40 release 517,1143,0
+41 release 2571,223,0
+42 release 2876,1563,0
+43 wake false
+44 releaseAll 
+45 move 1727,1483,0
+46 gate true
+47 dpress 4
+48 dacceptRelease true held=0
+49 dlost 0 held=0 active=false
+50 release 163,489,0
+51 dacceptRelease true held=0
+52 releaseAll 
+53 release 427,1859,0
+54 press 2089,947,0;2089,947,2
+55 buttons 2 held=0
+56 gate false
+57 dacceptDrag true held=0
+58 release 1950,856,2;1950,856,0
+59 move 1970,1470,0
+60 release 1732,1858,0
+61 press 1222,1309,0;1222,1309,4
+62 dacceptRelease true held=0
+63 dacceptRelease true held=0
+64 move 1679,164,0
+65 wake false
+66 gate false
+67 releaseAll 
+68 dpress 2
+69 dpress 3
+70 buttons 0 held=3
+71 releaseAll 
+72 move 375,149,0
+73 wake false
+74 release 227,247,0
+75 dacceptDrag true held=3
+76 dacceptDrag true held=3
+77 release 2608,873,0
+78 releaseAll 
+79 dacceptRelease true held=2
+80 releaseAll 
+81 dpress 2
+82 dacceptDrag true held=2
+83 releaseAll 
+84 gate false
+85 release 70,111,0
+86 press 1014,687,0;1014,687,2
+87 releaseAll 1198,1551,0
+88 dacceptRelease true held=2
+89 dpress 3
+90 move 725,1589,0
+91 gate false
+92 dacceptDrag true held=3
+93 dacceptRelease true held=1
+94 gate false
+95 releaseAll 
+96 wake false
+97 move 2849,1882,0
+98 move 1269,272,0
+99 dpress 3
+# mouse seed 1
+0 dlost 0 held=0 active=false
+1 move 2417,1115,0
+2 dlost 0 held=0 active=false
+3 press 998,866,0;998,866,1
+4 buttons 1 held=0
+5 buttons 1 held=0
+6 wake true
+7 dlost 0 held=0 active=false
+8 dacceptRelease true held=0
+9 dpress 4
+10 dlost 0 held=4 active=true
+11 dpress 5
+12 releaseAll 1166,902,0
+13 buttons 0 held=5
+14 press 981,1643,0;981,1643,2
+15 dacceptDrag true held=5
+16 dpress 7
+17 dacceptRelease true held=6
+18 gate true
+19 dpress 6
+20 releaseAll 2257,935,0
+21 gate true
+22 buttons 0 held=6
+23 press 1769,1607,0;1769,1607,1
+24 move 2264,1895,1
+25 release 1618,1198,1
+26 gate false
+27 buttons 1 held=6
+28 wake false
+29 press 2245,686,1;2245,686,3
+30 dpress 6
+31 gate false
+32 dacceptDrag true held=6
+33 gate false
+34 dlost 4 held=2 active=true
+35 dpress 2
+36 press 1245,1111,2;1245,1111,2;1245,1111,3
+37 dpress 6
+38 dpress 6
+39 wake false
+40 move 2859,1228,3
+41 dlost 2 held=4 active=true
+42 releaseAll 1384,142,0
+43 gate false
+44 dacceptDrag true held=4
+45 dlost 4 held=0 active=false
+46 move 2032,528,0
+47 press 2932,1387,0;2932,1387,4
+48 dpress 4
+49 dlost 4 held=0 active=false
+50 move 1998,1813,0
+51 press 1314,701,0;1314,701,4
+52 wake false
+53 dacceptRelease true held=0
+54 dacceptRelease true held=0
+55 dacceptDrag true held=0
+56 dlost 0 held=0 active=false
+57 releaseAll 2209,241,0
+58 move 2000,1077,0
+59 dpress 1
+60 release 2651,52,0
+61 releaseAll 
+62 press 864,1323,0;864,1323,4
+63 gate false
+64 releaseAll 168,465,0
+65 move 2926,303,0
+66 dpress 3
+67 dacceptRelease true held=2
+68 gate false
+69 release 1215,1392,0
+70 press 373,46,0;373,46,2
+71 wake true
+72 dlost 2 held=0 active=false
+73 dacceptRelease true held=0
+74 dacceptDrag true held=0
+75 dlost 0 held=0 active=false
+76 dpress 2
+77 wake false
+78 wake false
+79 release 2422,893,2
+80 move 1656,911,2
+81 buttons 2 held=2
+82 dacceptRelease true held=0
+83 dacceptDrag true held=0
+84 buttons 2 held=0
+85 release 2108,1290,2;2108,1290,0
+86 dpress 2
+87 dlost 2 held=0 active=false
+88 dacceptRelease true held=0
+89 dpress 4
+90 move 1082,1822,0
+91 wake false
+92 dacceptDrag true held=4
+93 wake false
+94 dlost 0 held=4 active=true
+95 dlost 4 held=0 active=false
+96 releaseAll 
+97 wake false
+98 gate false
+99 dacceptDrag true held=0
+# mouse seed 2
+0 releaseAll 
+1 move 1787,1322,0
+2 wake true
+3 press 1353,1140,0;1353,1140,2
+4 release 1780,1891,2
+5 dpress 2
+6 dacceptRelease true held=2
+7 buttons 2 held=2
+8 press 2133,925,2;2133,925,6
+9 release 370,1578,6
+10 releaseAll 1873,1216,0
+11 dacceptRelease false held=2
+12 buttons 0 held=2
+13 move 387,626,0
+14 move 2903,765,0
+15 gate true
+16 move 2094,983,0
+17 releaseAll 
+18 buttons 0 held=2
+19 dlost 0 held=2 active=true
+20 buttons 0 held=0
+21 release 1186,1205,0
+22 press 719,1293,0;719,1293,1
+23 wake false
+24 wake false
+25 dacceptRelease true held=0
+26 dlost 0 held=0 active=false
+27 press 2650,63,0;2650,63,0;2650,63,1
+28 release 1955,1212,1;1955,1212,0
+29 wake true
+30 dacceptDrag true held=0
+31 buttons 0 held=0
+32 releaseAll 
+33 release 2034,1935,0
+34 press 2926,1434,0;2926,1434,2
+35 dpress 1
+36 press 1248,327,2;1248,327,6
+37 release 2756,1475,6;2756,1475,4
+38 dacceptDrag true held=1
+39 buttons 4 held=1
+40 dpress 3
+41 dacceptRelease true held=3
+42 press 1441,1938,4;1441,1938,5
+43 move 1724,49,0
+44 wake false
+45 wake false
+46 release 1055,465,0
+47 releaseAll 
+48 move 1356,1612,0
+49 wake false
+50 dpress 3
+51 dlost 3 held=0 active=false
+52 dlost 0 held=0 active=false
+53 wake false
+54 dlost 0 held=0 active=false
+55 dacceptRelease false held=0
+56 dacceptRelease true held=0
+57 release 2519,118,0
+58 releaseAll 
+59 wake false
+60 dacceptDrag true held=0
+61 dacceptRelease true held=0
+62 wake false
+63 buttons 0 held=0
+64 dlost 0 held=0 active=false
+65 gate true
+66 wake false
+67 move 2352,1900,0
+68 dacceptDrag true held=0
+69 gate false
+70 press 700,1871,0;700,1871,1
+71 wake false
+72 press 923,415,1;923,415,5
+73 releaseAll 752,891,0
+74 press 2260,750,0;2260,750,4
+75 dacceptRelease true held=0
+76 dpress 2
+77 gate true
+78 dacceptRelease true held=0
+79 release 2836,1752,4
+80 buttons 4 held=0
+81 dacceptDrag true held=0
+82 press 2714,1934,0;2714,1934,0;2714,1934,4
+83 dacceptRelease false held=0
+84 gate false
+85 dacceptDrag true held=0
+86 dpress 1
+87 move 2159,1811,0
+88 release 1453,1330,0
+89 buttons 0 held=1
+90 gate false
+91 wake false
+92 dlost 0 held=1 active=true
+93 wake false
+94 wake false
+95 dacceptRelease true held=1
+96 dacceptRelease true held=0
+97 gate false
+98 releaseAll 
+99 dacceptDrag true held=0
+# mouse seed 3
+0 wake true
+1 press 2226,1360,0;2226,1360,2
+2 gate true
+3 releaseAll 55,930,0
+4 gate false
+5 dacceptDrag true held=0
+6 dpress 4
+7 press 1097,1812,0;1097,1812,2
+8 release 645,431,2
+9 move 2809,370,0
+10 dacceptDrag true held=4
+11 dlost 0 held=4 active=true
+12 move 2241,7,0
+13 releaseAll 
+14 dacceptDrag true held=4
+15 releaseAll 
+16 dpress 4
+17 buttons 0 held=4
+18 releaseAll 
+19 dacceptRelease true held=4
+20 wake true
+21 press 2114,417,0;2114,417,1
+22 releaseAll 2669,202,0
+23 press 280,139,0;280,139,1
+24 buttons 1 held=4
+25 buttons 1 held=4
+26 move 1499,1096,1
+27 buttons 1 held=4
+28 dacceptRelease true held=4
+29 press 2127,1967,1;2127,1967,5
+30 gate false
+31 wake false
+32 move 2692,299,0
+33 press 2432,274,0;2432,274,4
+34 dlost 4 held=0 active=false
+35 gate false
+36 move 1296,1802,4
+37 press 2531,689,0;2531,689,0;2531,689,4
+38 dacceptRelease true held=0
+39 wake false
+40 wake false
+41 gate false
+42 buttons 4 held=0
+43 dacceptDrag true held=0
+44 release 635,549,4
+45 press 960,518,4;960,518,6
+46 press 1966,156,6;1966,156,7
+47 wake false
+48 dacceptDrag true held=0
+49 dlost 0 held=0 active=false
+50 wake false
+51 dacceptRelease true held=0
+52 dpress 1
+53 press 714,1094,6;714,1094,6;714,1094,7
+54 dlost 1 held=0 active=false
+55 dacceptDrag true held=0
+56 wake false
+57 release 2487,346,7;2487,346,5
+58 dpress 2
+59 gate false
+60 move 2194,87,0
+61 wake false
+62 releaseAll 
+63 gate false
+64 dlost 2 held=0 active=false
+65 wake false
+66 wake false
+67 dacceptDrag true held=0
+68 dpress 1
+69 dpress 5
+70 gate false
+71 wake false
+72 dpress 5
+73 wake false
+74 dpress 5
+75 dlost 1 held=4 active=true
+76 dlost 4 held=0 active=false
+77 wake false
+78 release 1472,1003,0
+79 wake false
+80 press 2699,1579,0;2699,1579,1
+81 release 1952,670,1
+82 dacceptRelease true held=0
+83 releaseAll 1130,901,0
+84 dacceptDrag true held=0
+85 dacceptDrag true held=0
+86 dlost 0 held=0 active=false
+87 move 1573,1294,0
+88 dacceptRelease true held=0
+89 release 2052,1734,0
+90 move 1422,1405,0
+91 buttons 0 held=0
+92 releaseAll 
+93 press 660,1990,0;660,1990,2
+94 press 2807,1454,0;2807,1454,0;2807,1454,2
+95 gate false
+96 gate false
+97 dacceptRelease true held=0
+98 buttons 2 held=0
+99 dacceptDrag true held=0
+# mouse seed 4
+0 dacceptRelease true held=0
+1 dacceptRelease false held=0
+2 press 1915,59,0;1915,59,4
+3 dacceptDrag true held=0
+4 gate false
+5 press 2328,1162,4;2328,1162,6
+6 gate true
+7 dacceptDrag true held=0
+8 dacceptRelease true held=0
+9 dacceptRelease true held=0
+10 press 2575,418,6;2575,418,7
+11 gate true
+12 dacceptDrag true held=0
+13 dacceptDrag true held=0
+14 dlost 0 held=0 active=false
+15 releaseAll 151,1448,0
+16 dlost 0 held=0 active=false
+17 dacceptRelease false held=0
+18 wake true
+19 dacceptRelease true held=0
+20 dlost 0 held=0 active=false
+21 buttons 0 held=0
+22 press 1368,1547,0;1368,1547,4
+23 dpress 4
+24 gate false
+25 releaseAll 331,1932,0
+26 dacceptRelease true held=0
+27 wake false
+28 dpress 2
+29 dlost 0 held=2 active=true
+30 press 2148,1051,0;2148,1051,4
+31 press 242,634,4;242,634,6
+32 move 358,288,6
+33 dpress 6
+34 buttons 6 held=6
+35 dlost 0 held=6 active=true
+36 dacceptDrag true held=6
+37 dacceptDrag false held=6
+38 move 1696,362,0
+39 buttons 0 held=6
+40 wake false
+41 dacceptDrag false held=6
+42 press 1638,1813,0;1638,1813,4
+43 buttons 4 held=6
+44 dacceptRelease true held=4
+45 buttons 4 held=4
+46 dacceptRelease true held=0
+47 dacceptRelease true held=0
+48 release 623,385,4
+49 release 814,1283,4
+50 dacceptDrag true held=0
+51 wake false
+52 press 2926,407,4;2926,407,6
+53 move 918,545,0
+54 dacceptDrag true held=0
+55 dacceptRelease true held=0
+56 buttons 0 held=0
+57 releaseAll 
+58 gate false
+59 wake false
+60 dacceptRelease true held=0
+61 buttons 0 held=0
+62 dacceptRelease true held=0
+63 release 2982,523,0
+64 gate false
+65 releaseAll 
+66 release 661,262,0
+67 dacceptDrag true held=0
+68 dacceptDrag true held=0
+69 wake false
+70 dpress 2
+71 gate true
+72 release 1697,1999,0
+73 releaseAll 
+74 release 1428,840,0
+75 releaseAll 
+76 press 2200,316,0;2200,316,4
+77 gate false
+78 dpress 2
+79 release 163,1751,4
+80 press 1896,11,4;1896,11,5
+81 buttons 5 held=0
+82 wake false
+83 press 32,340,5;32,340,7
+84 dlost 0 held=0 active=false
+85 dacceptDrag true held=0
+86 gate false
+87 release 859,347,7;859,347,6
+88 release 964,742,6;964,742,2
+89 buttons 2 held=0
+90 gate false
+91 wake false
+92 dacceptRelease true held=0
+93 dlost 0 held=0 active=false
+94 dlost 0 held=0 active=false
+95 releaseAll 1101,589,0
+96 move 1722,1073,0
+97 dlost 0 held=0 active=false
+98 buttons 0 held=0
+99 release 560,1152,0
+# hider
+hide ["2:0.0:false", "4:1.0:false", "5:0.3:false"] -> [2, 4, 5] hiding=true
+hide ["2:0.0:true", "4:0.5:true", "3:0.5:false"] -> [3] hiding=true
+hide ["0:0.5:false", "3:0.9:true"] -> [0] hiding=true
+restore ["2:1.0:false", "4:1.0:false", "5:1.0:false", "3:0.5:false", "0:0.5:false"] hiding=false
+hide [] -> [] hiding=false
+restore [] hiding=false
+restore [] hiding=false
+hide ["3:0.9:false"] -> [3] hiding=true
+hide [] -> [] hiding=true
+restore ["3:0.9:false"] hiding=false
+restore [] hiding=false
+restore [] hiding=false
+restore [] hiding=false
+hide ["3:0.9:true", "0:1.0:false", "2:0.3:true"] -> [3, 0, 2] hiding=true
+restore ["3:0.9:true", "0:1.0:false", "2:1.0:false"] hiding=false
+hide ["5:0.9:false", "1:0.9:false"] -> [5, 1] hiding=true
+hide [] -> [] hiding=true
+hide ["0:0.5:true", "3:0.5:true"] -> [0, 3] hiding=true
+restore ["5:0.9:false", "1:0.9:false", "0:0.5:true", "3:0.5:true"] hiding=false
+hide [] -> [] hiding=false
+hide [] -> [] hiding=false
+hide ["5:0.9:false", "3:0.0:true", "4:0.9:false"] -> [5, 3, 4] hiding=true
+restore ["5:0.9:false", "3:1.0:false", "4:0.9:false"] hiding=false
+restore [] hiding=false
+hide ["2:0.0:true", "5:0.3:false", "0:0.3:false"] -> [2, 5, 0] hiding=true
+hide ["1:0.5:false", "1:0.0:false"] -> [1] hiding=true
+restore ["2:1.0:false", "5:1.0:false", "0:1.0:false", "1:0.5:false"] hiding=false
+restore [] hiding=false
+restore [] hiding=false
+restore [] hiding=false
+hide [] -> [] hiding=false
+restore [] hiding=false
+restore [] hiding=false
+restore [] hiding=false
+restore [] hiding=false
+hide ["0:0.9:true"] -> [0] hiding=true
+hide [] -> [] hiding=true
+restore ["0:0.9:true"] hiding=false
+hide ["3:0.5:false"] -> [3] hiding=true
+restore ["3:0.5:false"] hiding=false
+# hider
+restore [] hiding=false
+hide ["3:0.3:false"] -> [3] hiding=true
+hide ["4:0.9:false", "0:1.0:false"] -> [4, 0] hiding=true
+hide [] -> [] hiding=true
+restore ["3:1.0:false", "4:0.9:false", "0:1.0:false"] hiding=false
+restore [] hiding=false
+hide ["4:0.0:false", "1:0.9:false"] -> [4, 1] hiding=true
+hide ["0:0.0:false"] -> [0] hiding=true
+hide [] -> [] hiding=true
+hide [] -> [] hiding=true
+hide [] -> [] hiding=true
+restore ["4:1.0:false", "1:0.9:false", "0:1.0:false"] hiding=false
+restore [] hiding=false
+restore [] hiding=false
+restore [] hiding=false
+hide ["5:0.0:false"] -> [5] hiding=true
+hide ["5:0.9:true", "0:0.9:false"] -> [0] hiding=true
+hide ["1:0.5:false", "4:0.3:false"] -> [1, 4] hiding=true
+restore ["5:1.0:false", "0:0.9:false", "1:0.5:false", "4:1.0:false"] hiding=false
+hide ["1:0.0:true", "1:0.9:false", "4:0.3:false"] -> [1, 4] hiding=true
+hide ["1:0.0:true", "2:0.5:false", "4:0.5:true"] -> [2] hiding=true
+hide [] -> [] hiding=true
+restore ["1:1.0:false", "4:1.0:false", "2:0.5:false"] hiding=false
+hide ["1:0.5:false"] -> [1] hiding=true
+restore ["1:0.5:false"] hiding=false
+hide ["2:0.5:true", "1:1.0:false", "2:0.5:false"] -> [2, 1] hiding=true
+hide [] -> [] hiding=true
+hide ["2:0.5:false"] -> [] hiding=true
+restore ["2:0.5:true", "1:1.0:false"] hiding=false
+hide ["4:0.9:true"] -> [4] hiding=true
+restore ["4:0.9:true"] hiding=false
+hide ["2:0.0:true"] -> [2] hiding=true
+restore ["2:1.0:false"] hiding=false
+hide ["2:0.0:false"] -> [2] hiding=true
+hide [] -> [] hiding=true
+restore ["2:1.0:false"] hiding=false
+hide ["2:0.0:false", "1:0.9:true", "1:0.3:false"] -> [2, 1] hiding=true
+hide ["0:0.9:true"] -> [0] hiding=true
+restore ["2:1.0:false", "1:0.9:true", "0:0.9:true"] hiding=false
+restore [] hiding=false

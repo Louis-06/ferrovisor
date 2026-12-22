@@ -2445,6 +2445,12 @@ fn run_capture(
                             v => format!(" — {}", v.label().to_uppercase()),
                         }
                     );
+                    // Même explication que dans la fenêtre « Capture » de l'app.
+                    if let Some(why) = fv_core::logic::capture::verdict_explanation(
+                        fv_core::logic::capture::verdict_key(d.row.verdict),
+                    ) {
+                        println!("{why}");
+                    }
                     print_tree(&d.tree, 0);
                     println!();
                     print!(

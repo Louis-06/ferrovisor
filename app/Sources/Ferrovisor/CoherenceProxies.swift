@@ -5,7 +5,7 @@ import ProxyKit
 // Relais du Dock de la Cohérence (phase 6b) : une application Windows ouverte = une icône dans le
 // Dock du Mac. Ce gestionnaire génère les bundles relais, les lance et les arrête, et dialogue
 // avec eux (socket Unix, `ProxyKit`). La logique de décision est pure et testée
-// (`AppGroups.swift`, `ProxyKit`) ; ici, le système.
+// (`fv_core::logic::app_groups` en Rust, `ProxyKit`) ; ici, le système.
 
 @MainActor
 final class CoherenceProxies {
@@ -18,8 +18,8 @@ final class CoherenceProxies {
     private let executableDigest: String
     private let socketPath: String
     private var server: UnixServer?
-    private var planner = ProxyPlanner()
-    private var groups: [String: AppGroup] = [:]
+    private let planner = ProxyPlanner()
+    private var groups: [String: AppGroupInfo] = [:]
     private var order: [String] = []
     private var icons: [String: Data] = [:]
     /// Connexions identifiées (après `hello`), et celles qui attendent leur `hello`.
@@ -124,18 +124,18 @@ final class CoherenceProxies {
         apps[key] = nil
         if quitting.remove(key) == nil {
             // Disparu sans qu'on l'ait demandé (arrêt forcé) : pas de relance immédiate.
-            planner.exited(key)
+            planner.exited(key: key)
         }
     }
 
     // MARK: Applications
 
-    func group(for key: String) -> AppGroup? { groups[key] }
+    func group(for key: String) -> AppGroupInfo? { groups[key] }
 
     func runningApplication(for key: String) -> NSRunningApplication? { apps[key] }
 
     /// Nouvelle liste d'applications (après chaque liste de fenêtres de l'agent).
-    func update(groups list: [AppGroup], now: Double) {
+    func update(groups list: [AppGroupInfo], now: Double) {
         groups = Dictionary(list.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
         order = list.map(\.key)
         pump(now: now)
@@ -143,7 +143,7 @@ final class CoherenceProxies {
     }
 
     func setIcon(appId: String, exePath: String, png: Data) {
-        guard let key = AppKey.key(appId: appId, exePath: exePath), icons[key] != png else { return }
+        guard let key = appKey(appId: appId, exePath: exePath), icons[key] != png else { return }
         icons[key] = png
         sendIcon(key)
     }
@@ -151,7 +151,7 @@ final class CoherenceProxies {
     /// Décisions dépendant du temps (délais de lancement et d'arrêt) : à appeler régulièrement.
     func pump(now: Double) {
         guard server != nil else { return }
-        let actions = planner.step(now: now, present: order, iconReady: Set(icons.keys))
+        let actions = planner.step(now: now, present: order, iconReady: Array(icons.keys))
         for action in actions {
             switch action {
             case .launch(let key): launch(key)
@@ -189,7 +189,7 @@ final class CoherenceProxies {
 
     private func launch(_ key: String) {
         guard let group = groups[key], let executable, !launching.contains(key) else {
-            planner.exited(key)
+            planner.exited(key: key)
             return
         }
         launching.insert(key)
@@ -224,12 +224,12 @@ final class CoherenceProxies {
     private func launched(_ key: String, url: URL, failure: String?) {
         launching.remove(key)
         if cancelled.remove(key) != nil || groups[key] == nil || server == nil {
-            planner.exited(key)
+            planner.exited(key: key)
             return
         }
         if let failure {
             CoherenceController.trace("relais « \(key) » non lancé : \(failure)")
-            planner.exited(key)
+            planner.exited(key: key)
             return
         }
         let configuration = NSWorkspace.OpenConfiguration()
@@ -245,7 +245,7 @@ final class CoherenceProxies {
                 if let app { self.apps[key] = app }
                 if let error {
                     CoherenceController.trace("relais « \(key) » : lancement refusé : \(error)")
-                    self.planner.exited(key)
+                    self.planner.exited(key: key)
                 } else if self.cancelled.remove(key) != nil {
                     self.quit(key)
                 }
@@ -294,5 +294,16 @@ final class CoherenceProxies {
             try? await Task.sleep(for: .seconds(1.5))
             for (_, app) in running where !app.isTerminated { app.forceTerminate() }
         }
+    }
+}
+
+extension AppGroupInfo {
+    /// État envoyé au relais.
+    func proxyCommand() -> ProxyCommand {
+        let frontmost = activation?.id
+        let list = menuWindows.map {
+            ProxyWindow(id: $0.id, title: $0.title, minimized: $0.minimized, frontmost: $0.id == frontmost)
+        }
+        return .state(name: name, windows: list)
     }
 }

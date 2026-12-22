@@ -64,7 +64,7 @@ final class FileExportCoordinator: @unchecked Sendable {
         let already = failureShown
         failureShown = true
         lock.unlock()
-        guard !already, let alert = FileTransferFlow.failureAlert(message: outcome.message) else { return }
+        guard !already, let alert = transferFailureAlert(message: outcome.message) else { return }
         DispatchQueue.main.async {
             MainActor.assumeIsolated { ExportFailureAlert.show(title: alert.title, text: alert.text) }
         }
@@ -72,7 +72,7 @@ final class FileExportCoordinator: @unchecked Sendable {
 
     private func waitForOutcome() -> ExportOutcome {
         let job = start()
-        let timeout = FileTransferFlow.exportTimeout
+        let timeout = transferExportTimeout()
         if Thread.isMainThread {
             let client = client, count = items.count
             return MainActor.assumeIsolated {
@@ -94,8 +94,8 @@ final class FileExportCoordinator: @unchecked Sendable {
         var cancelled = false
         while job.outcome == nil, Date() < deadline {
             RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.05))
-            if panel == nil, Date().timeIntervalSince(started) > FileTransferFlow.progressDelay {
-                panel = ProgressPanel(title: FileTransferFlow.progressTitle(count: count))
+            if panel == nil, Date().timeIntervalSince(started) > transferProgressDelay() {
+                panel = ProgressPanel(title: transferProgressTitle(count: UInt64(count)))
             }
             if let p = panel {
                 let (d, t) = job.progress
@@ -175,8 +175,8 @@ final class ProgressPanel: NSObject {
 
     func update(done: UInt64, total: UInt64) {
         guard !cancelled else { return }
-        label.stringValue = FileTransferFlow.progressText(done: done, total: total)
-        if let f = FileTransferFlow.fraction(done: done, total: total) {
+        label.stringValue = transferProgressText(done: done, total: total)
+        if let f = transferFraction(done: done, total: total) {
             bar.isIndeterminate = false
             bar.doubleValue = f * 100
         }

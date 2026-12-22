@@ -38,7 +38,7 @@ public final class VMDisplay: @unchecked Sendable {
 
     /// Dernier pointeur envoyé (pixels, boutons) : le réveil de l'écran de l'invité le rejoue.
     private nonisolated(unsafe) var lastPointer: (x: Int, y: Int, buttons: UInt8)?
-    private nonisolated(unsafe) var wakeThrottle = WakeThrottle()
+    private let wakeThrottle = WakeThrottle()
 
     /// Rend la lecture des images à la vue Écran et lui fait refaire une copie complète. À appeler
     /// à toute sortie de la Cohérence, même si elle n'a pas abouti.
@@ -66,11 +66,7 @@ public final class VMDisplay: @unchecked Sendable {
 
     /// Taille du framebuffer et compteur de redimensionnements (changement = l'invité a changé
     /// de résolution).
-    public var frameState: FrameState {
-        let f = session.frameSize()
-        return FrameState(
-            size: PixelSize(width: Int(f.width), height: Int(f.height)), resizeCount: f.resizeCount)
-    }
+    public var frameState: FrameSize { session.frameSize() }
 
     /// Demande au moteur (VNC `SetDesktopSize`) une nouvelle résolution ; renvoie la taille
     /// réellement demandée (arrondie et bornée). Lève une erreur si le serveur ne l'accepte pas.

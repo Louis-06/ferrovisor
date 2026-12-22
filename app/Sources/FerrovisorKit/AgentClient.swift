@@ -1,49 +1,5 @@
 import Foundation
 
-/// Logique pure de la synchronisation Mac → Windows du presse-papiers : décide quoi envoyer
-/// d'après le compteur `NSPasteboard.changeCount`, sans renvoyer ce que Windows a écrit.
-public struct ClipboardSyncState: Sendable {
-    private var lastSeen: Int
-    private var ownWrite: Int?
-
-    /// `initialChangeCount` : le contenu déjà présent au démarrage n'est pas envoyé.
-    public init(initialChangeCount: Int) {
-        lastSeen = initialChangeCount
-    }
-
-    /// À appeler à chaque sondage. Renvoie le texte à envoyer à Windows, s'il y en a un.
-    public mutating func localChange(changeCount: Int, text: String?) -> String? {
-        guard changeCount != lastSeen else { return nil }
-        lastSeen = changeCount
-        if ownWrite == changeCount {
-            ownWrite = nil
-            return nil
-        }
-        ownWrite = nil
-        guard let text, !text.isEmpty else { return nil }
-        return text
-    }
-
-    /// Comme `localChange(changeCount:text:)`, avec les fichiers du presse-papiers : des fichiers
-    /// copiés dans le Finder l'emportent sur leur nom (que le Finder place aussi en texte).
-    public mutating func localChange(changeCount: Int, text: String?, files: [URL]) -> LocalClipboard? {
-        guard changeCount != lastSeen else { return nil }
-        lastSeen = changeCount
-        if ownWrite == changeCount {
-            ownWrite = nil
-            return nil
-        }
-        ownWrite = nil
-        if !files.isEmpty { return .files(files) }
-        guard let text, !text.isEmpty else { return nil }
-        return .text(text)
-    }
-
-    /// À appeler après avoir écrit le texte venu de Windows, avec le nouveau `changeCount`.
-    public mutating func recordOwnWrite(changeCount: Int) {
-        ownWrite = changeCount
-    }
-}
 
 /// Reçoit les rappels UniFFI (fil d'arrière-plan) et les passe à des fermetures.
 private final class Forwarder: AgentListener, @unchecked Sendable {
@@ -184,13 +140,10 @@ public final class AgentClient: Sendable {
     public func setClipboardSharing(_ enabled: Bool) throws { try session.setClipboardSharing(enabled: enabled) }
     /// Active la Cohérence (ou la renouvelle : à renvoyer toutes les 2 s). Voir `CoherenceFlow`.
     public func setCoherence(
-        enabled: Bool, workArea: WinRect?, leaseMs: UInt32, restore: PixelSize?
+        enabled: Bool, workArea: PixelRect?, leaseMs: UInt32, restore: PixelSize?
     ) throws {
-        let area = workArea.map {
-            PixelRect(x: Int32($0.x), y: Int32($0.y), width: UInt32($0.width), height: UInt32($0.height))
-        }
         try session.setCoherence(
-            enabled: enabled, workArea: area, leaseMs: leaseMs,
+            enabled: enabled, workArea: workArea, leaseMs: leaseMs,
             restoreWidth: UInt32(restore?.width ?? 0), restoreHeight: UInt32(restore?.height ?? 0))
     }
     public func windowActivate(_ id: UInt64) throws { try session.windowActivate(id: id) }

@@ -1,0 +1,1079 @@
+size 0 0 octets
+prog 0/775 0 octets sur 775 octets (0 %) 0.000000
+pre 0 true
+size 1 1 octets
+prog 1/0 1 octets -
+pre 1 true
+size 999 999 octets
+prog 999/1404 999 octets sur 1,4 Ko (71 %) 0.711538
+pre 999 true
+size 1000 1,0 Ko
+prog 1000/1124 1,0 Ko sur 1,1 Ko (88 %) 0.889680
+pre 1000 true
+size 1001 1,0 Ko
+prog 1001/1046 1,0 Ko sur 1,0 Ko (95 %) 0.956979
+pre 1001 true
+size 1499 1,5 Ko
+prog 1499/0 1,5 Ko -
+pre 1499 true
+size 1500 1,5 Ko
+prog 1500/1711 1,5 Ko sur 1,7 Ko (87 %) 0.876680
+pre 1500 true
+size 1549 1,5 Ko
+prog 1549/2125 1,5 Ko sur 2,1 Ko (72 %) 0.728941
+pre 1549 true
+size 1550 1,6 Ko
+prog 1550/2295 1,6 Ko sur 2,3 Ko (67 %) 0.675381
+pre 1550 true
+size 9949 9,9 Ko
+prog 9949/10854 9,9 Ko sur 11 Ko (91 %) 0.916621
+pre 9949 true
+size 9950 9,9 Ko
+prog 9950/10037 9,9 Ko sur 10 Ko (99 %) 0.991332
+pre 9950 true
+size 9999 10,0 Ko
+prog 9999/10526 10,0 Ko sur 11 Ko (94 %) 0.949933
+pre 9999 true
+size 10000 10 Ko
+prog 10000/0 10 Ko -
+pre 10000 true
+size 99499 99 Ko
+prog 99499/100141 99 Ko sur 100 Ko (99 %) 0.993589
+pre 99499 true
+size 99500 100 Ko
+prog 99500/99685 100 Ko sur 100 Ko (99 %) 0.998144
+pre 99500 true
+size 999999 1000 Ko
+prog 999999/1000136 1000 Ko sur 1,0 Mo (99 %) 0.999863
+pre 999999 true
+size 1000000 1,0 Mo
+prog 1000000/1000713 1,0 Mo sur 1,0 Mo (99 %) 0.999288
+pre 1000000 true
+size 40000000 40 Mo
+prog 40000000/40000916 40 Mo sur 40 Mo (99 %) 0.999977
+pre 40000000 true
+size 999499999 999 Mo
+prog 999499999/999500937 999 Mo sur 1000 Mo (99 %) 0.999999
+pre 999499999 false
+size 999500000 1000 Mo
+prog 999500000/999500208 1000 Mo sur 1000 Mo (99 %) 1.000000
+pre 999500000 false
+size 2300000000 2,3 Go
+prog 2300000000/2300000936 2,3 Go sur 2,3 Go (99 %) 1.000000
+pre 2300000000 false
+size 5000000000000 5,0 To
+prog 5000000000000/5000000000046 5,0 To sur 5,0 To (99 %) 1.000000
+pre 5000000000000 false
+size 999999999999999 1000 To
+prog 999999999999999/1000000000000796 1000 To sur 1000 To (99 %) 1.000000
+pre 999999999999999 false
+size 1000000000000000 1000 To
+prog 1000000000000000/1000000000000891 1000 To sur 1000 To (99 %) 1.000000
+pre 1000000000000000 false
+size 18446744073709551615 18446744 To
+prog 18446744073709551615/912 912 octets sur 912 octets (100 %) 1.000000
+pre 18446744073709551615 false
+size 1991614947328 2,0 To
+prog 1991614947328/1991614947863 2,0 To sur 2,0 To (99 %) 1.000000
+pre 1991614947328 false
+size 12920256225280 13 To
+prog 12920256225280/12920256225566 13 To sur 13 To (99 %) 1.000000
+pre 12920256225280 false
+size 10635913632 11 Go
+prog 10635913632/0 11 Go -
+pre 10635913632 false
+size 34606124000 35 Go
+prog 34606124000/34606124392 35 Go sur 35 Go (99 %) 1.000000
+pre 34606124000 false
+size 608679981568 609 Go
+prog 608679981568/608679982286 609 Go sur 609 Go (99 %) 1.000000
+pre 608679981568 false
+size 273225529819136 273 To
+prog 273225529819136/273225529819883 273 To sur 273 To (99 %) 1.000000
+pre 273225529819136 false
+size 279023767552 279 Go
+prog 279023767552/279023767765 279 Go sur 279 Go (99 %) 1.000000
+pre 279023767552 false
+size 2037134066188288 2037 To
+prog 2037134066188288/2037134066189089 2037 To sur 2037 To (99 %) 1.000000
+pre 2037134066188288 false
+size 8492370864 8,5 Go
+prog 8492370864/8492371167 8,5 Go sur 8,5 Go (99 %) 1.000000
+pre 8492370864 false
+size 1898808974 1,9 Go
+prog 1898808974/1898809171 1,9 Go sur 1,9 Go (99 %) 1.000000
+pre 1898808974 false
+size 1014278072320 1,0 To
+prog 1014278072320/1014278072638 1,0 To sur 1,0 To (99 %) 1.000000
+pre 1014278072320 false
+size 124918595264 125 Go
+prog 124918595264/124918595929 125 Go sur 125 Go (99 %) 1.000000
+pre 124918595264 false
+size 865424965107712 865 To
+prog 865424965107712/865424965108060 865 To sur 865 To (99 %) 1.000000
+pre 865424965107712 false
+size 7322047963136 7,3 To
+prog 7322047963136/0 7,3 To -
+pre 7322047963136 false
+size 26763619697950720 26764 To
+prog 26763619697950720/0 26764 To -
+pre 26763619697950720 false
+size 9364291403776 9,4 To
+prog 9364291403776/9364291404676 9,4 To sur 9,4 To (99 %) 1.000000
+pre 9364291403776 false
+size 706255601152 706 Go
+prog 706255601152/0 706 Go -
+pre 706255601152 false
+size 152271717662720 152 To
+prog 152271717662720/152271717663520 152 To sur 152 To (99 %) 1.000000
+pre 152271717662720 false
+size 249503718309888 250 To
+prog 249503718309888/249503718310610 250 To sur 250 To (99 %) 1.000000
+pre 249503718309888 false
+size 41436604416 41 Go
+prog 41436604416/41436604932 41 Go sur 41 Go (99 %) 1.000000
+pre 41436604416 false
+size 565083307520 565 Go
+prog 565083307520/565083308272 565 Go sur 565 Go (99 %) 1.000000
+pre 565083307520 false
+size 74459508480 74 Go
+prog 74459508480/74459508481 74 Go sur 74 Go (99 %) 1.000000
+pre 74459508480 false
+size 6321518592000 6,3 To
+prog 6321518592000/6321518592403 6,3 To sur 6,3 To (99 %) 1.000000
+pre 6321518592000 false
+size 1099637983805440 1100 To
+prog 1099637983805440/1099637983805732 1100 To sur 1100 To (99 %) 1.000000
+pre 1099637983805440 false
+size 508884477184 509 Go
+prog 508884477184/508884477459 509 Go sur 509 Go (99 %) 1.000000
+pre 508884477184 false
+size 3502567264878592 3503 To
+prog 3502567264878592/3502567264878738 3503 To sur 3503 To (99 %) 1.000000
+pre 3502567264878592 false
+size 2150178227200 2,2 To
+prog 2150178227200/2150178227599 2,2 To sur 2,2 To (99 %) 1.000000
+pre 2150178227200 false
+size 2341023332 2,3 Go
+prog 2341023332/2341023465 2,3 Go sur 2,3 Go (99 %) 1.000000
+pre 2341023332 false
+size 35248026560 35 Go
+prog 35248026560/35248027107 35 Go sur 35 Go (99 %) 1.000000
+pre 35248026560 false
+size 1944936144437248 1945 To
+prog 1944936144437248/1944936144438004 1945 To sur 1945 To (99 %) 1.000000
+pre 1944936144437248 false
+size 1860671028330496 1861 To
+prog 1860671028330496/1860671028331257 1861 To sur 1861 To (99 %) 1.000000
+pre 1860671028330496 false
+size 1599987286016 1,6 To
+prog 1599987286016/0 1,6 To -
+pre 1599987286016 false
+size 125869979840 126 Go
+prog 125869979840/125869979945 126 Go sur 126 Go (99 %) 1.000000
+pre 125869979840 false
+size 7404944604790784 7405 To
+prog 7404944604790784/7404944604791262 7405 To sur 7405 To (99 %) 1.000000
+pre 7404944604790784 false
+size 22983685317853184 22984 To
+prog 22983685317853184/22983685317853190 22984 To sur 22984 To (99 %) 1.000000
+pre 22983685317853184 false
+size 342028104 342 Mo
+prog 342028104/342028462 342 Mo sur 342 Mo (99 %) 0.999999
+pre 342028104 false
+size 23593926311936 24 To
+prog 23593926311936/23593926312728 24 To sur 24 To (99 %) 1.000000
+pre 23593926311936 false
+size 41049480096 41 Go
+prog 41049480096/41049480870 41 Go sur 41 Go (99 %) 1.000000
+pre 41049480096 false
+size 23414257718657024 23414 To
+prog 23414257718657024/23414257718657830 23414 To sur 23414 To (99 %) 1.000000
+pre 23414257718657024 false
+size 14754235312 15 Go
+prog 14754235312/0 15 Go -
+pre 14754235312 false
+alert [] Impossible de copier les fichiers depuis Windows|L'agent de Windows n'a donné aucune explication.\x0a\x0aLes fichiers n'ont pas été copiés sur le Mac. Si le Finder signale que les éléments du presse-papiers ne peuvent pas être collés, c'est la conséquence de cet échec.
+alert [  ] Impossible de copier les fichiers depuis Windows|L'agent de Windows n'a donné aucune explication.\x0a\x0aLes fichiers n'ont pas été copiés sur le Mac. Si le Finder signale que les éléments du presse-papiers ne peuvent pas être collés, c'est la conséquence de cet échec.
+alert [annulé] -
+alert [ annulé 
+] -
+alert [copie impossible (87)] Impossible de copier les fichiers depuis Windows|copie impossible (87)\x0a\x0aLes fichiers n'ont pas été copiés sur le Mac. Si le Finder signale que les éléments du presse-papiers ne peuvent pas être collés, c'est la conséquence de cet échec.
+alert [x
+y] Impossible de copier les fichiers depuis Windows|x\x0ay\x0a\x0aLes fichiers n'ont pas été copiés sur le Mac. Si le Finder signale que les éléments du presse-papiers ne peuvent pas être collés, c'est la conséquence de cet échec.
+title 0 Copie de 0 éléments depuis Windows…
+title 1 Copie d'un élément depuis Windows…
+title 2 Copie de 2 éléments depuis Windows…
+title 17 Copie de 17 éléments depuis Windows…
+# dragout 0
+0 answered ignore
+1 up -
+2 answered ignore
+3 dragged false
+4 dragged false
+5 up -
+6 down
+7 sent probing=3
+8 up 3
+9 dragged false
+10 dragged false
+11 down
+12 dragged true
+13 state true -
+14 started
+15 started
+16 answered ignore
+17 dragged false
+18 dragged false
+19 dragged false
+20 up -
+21 up -
+22 started
+23 dragged false
+24 started
+25 started
+26 started
+27 started
+28 down
+29 answered ignore
+30 answered ignore
+31 started
+32 dragged false
+33 started
+34 down
+35 up -
+36 started
+37 state false -
+38 started
+39 down
+40 started
+41 down
+42 sent probing=0
+43 answered ignore
+44 state true 0
+45 sent probing=2
+46 state true 2
+47 up 2
+48 down
+49 answered ignore
+50 up -
+51 dragged false
+52 down
+53 answered ignore
+54 answered ignore
+55 answered ignore
+56 state true -
+57 started
+58 down
+59 started
+60 answered ignore
+61 dragged false
+62 dragged false
+63 up -
+64 dragged false
+65 down
+66 sent probing=1
+67 down
+68 sent probing=0
+69 started
+70 dragged false
+71 state false -
+72 dragged false
+73 down
+74 down
+75 dragged false
+76 sent probing=1
+77 answered ignore
+78 started
+79 dragged false
+# dragout 1
+0 dragged false
+1 state false -
+2 up -
+3 down
+4 up -
+5 state false -
+6 started
+7 started
+8 up -
+9 answered ignore
+10 answered ignore
+11 state false -
+12 sent probing=2
+13 started
+14 started
+15 answered ignore
+16 state false -
+17 started
+18 state false -
+19 answered ignore
+20 dragged false
+21 started
+22 started
+23 started
+24 down
+25 started
+26 state false -
+27 started
+28 dragged false
+29 up -
+30 started
+31 sent probing=4
+32 state false 4
+33 answered ignore
+34 down
+35 answered ignore
+36 answered begin
+37 state true -
+38 up -
+39 started
+40 state false -
+41 started
+42 sent probing=1
+43 down
+44 dragged false
+45 started
+46 sent probing=0
+47 answered ignore
+48 sent probing=2
+49 state false 2
+50 down
+51 answered ignore
+52 started
+53 state false -
+54 down
+55 answered ignore
+56 state true -
+57 dragged true
+58 sent probing=0
+59 sent probing=2
+60 answered ignore
+61 dragged false
+62 up -
+63 down
+64 down
+65 up -
+66 dragged false
+67 started
+68 dragged false
+69 started
+70 down
+71 started
+72 down
+73 sent probing=0
+74 started
+75 answered ignore
+76 started
+77 started
+78 down
+79 state true -
+# dragout 2
+0 started
+1 started
+2 sent probing=3
+3 state false 3
+4 started
+5 answered ignore
+6 state false -
+7 sent probing=1
+8 dragged false
+9 answered ignore
+10 down
+11 started
+12 up -
+13 answered ignore
+14 state false -
+15 down
+16 state true -
+17 down
+18 answered ignore
+19 sent probing=2
+20 up 2
+21 up -
+22 up -
+23 state false -
+24 started
+25 sent probing=3
+26 started
+27 state false -
+28 down
+29 dragged true
+30 answered ignore
+31 state true -
+32 state true -
+33 answered ignore
+34 started
+35 down
+36 dragged true
+37 dragged false
+38 up -
+39 answered ignore
+40 sent probing=3
+41 sent probing=4
+42 state false 4
+43 answered ignore
+44 down
+45 up 4
+46 down
+47 sent probing=1
+48 started
+49 started
+50 up -
+51 sent probing=4
+52 state false 4
+53 state false 4
+54 down
+55 started
+56 sent probing=4
+57 state false 4
+58 down
+59 state true 4
+60 dragged false
+61 sent probing=1
+62 state true 1
+63 up 1
+64 down
+65 up -
+66 answered ignore
+67 up -
+68 up -
+69 answered ignore
+70 down
+71 answered ignore
+72 sent probing=3
+73 up 3
+74 up -
+75 answered ignore
+76 up -
+77 dragged false
+78 started
+79 up -
+# dragout 3
+0 up -
+1 started
+2 up -
+3 up -
+4 started
+5 state false -
+6 sent probing=1
+7 sent probing=0
+8 sent probing=1
+9 down
+10 sent probing=0
+11 state true 0
+12 dragged false
+13 dragged false
+14 dragged false
+15 started
+16 started
+17 answered ignore
+18 down
+19 answered ignore
+20 sent probing=0
+21 dragged false
+22 answered begin
+23 dragged false
+24 down
+25 up -
+26 sent probing=4
+27 dragged false
+28 dragged false
+29 up 4
+30 state false -
+31 down
+32 dragged true
+33 started
+34 dragged false
+35 up -
+36 started
+37 sent probing=3
+38 state false 3
+39 up 3
+40 state false -
+41 state false -
+42 up -
+43 state false -
+44 started
+45 started
+46 started
+47 state false -
+48 dragged false
+49 started
+50 started
+51 answered ignore
+52 sent probing=0
+53 answered ignore
+54 up 0
+55 state false -
+56 dragged false
+57 started
+58 state false -
+59 started
+60 dragged false
+61 dragged false
+62 sent probing=3
+63 up 3
+64 started
+65 down
+66 down
+67 down
+68 answered ignore
+69 dragged true
+70 state true -
+71 sent probing=0
+72 started
+73 up -
+74 answered ignore
+75 sent probing=1
+76 started
+77 answered ignore
+78 started
+79 down
+# dragout 4
+0 sent probing=1
+1 down
+2 up 1
+3 sent probing=2
+4 down
+5 down
+6 dragged false
+7 dragged false
+8 up 2
+9 up -
+10 down
+11 answered ignore
+12 state true -
+13 down
+14 up -
+15 state false -
+16 down
+17 state true -
+18 up -
+19 down
+20 started
+21 started
+22 down
+23 started
+24 answered ignore
+25 down
+26 answered ignore
+27 started
+28 down
+29 started
+30 down
+31 sent probing=0
+32 started
+33 state false -
+34 answered ignore
+35 sent probing=0
+36 started
+37 started
+38 started
+39 answered ignore
+40 state false -
+41 started
+42 state false -
+43 state false -
+44 up -
+45 dragged false
+46 state false -
+47 up -
+48 down
+49 up -
+50 state false -
+51 up -
+52 sent probing=1
+53 sent probing=3
+54 answered ignore
+55 up 3
+56 dragged false
+57 state false -
+58 up -
+59 up -
+60 dragged false
+61 down
+62 answered ignore
+63 dragged true
+64 down
+65 state true -
+66 down
+67 answered ignore
+68 sent probing=3
+69 started
+70 down
+71 answered ignore
+72 state true -
+73 dragged true
+74 down
+75 started
+76 dragged false
+77 state false -
+78 dragged false
+79 down
+# clip 0
+0 cc=0 text:t2
+1 cc=0 -
+2 cc=0 -
+3 cc=0 -
+4 cc=0 -
+5 cc=1 -
+6 cc=1 -
+7 cc=1 -
+8 cc=1 -
+9 cc=2 files:/tmp/f0
+10 cc=2 -
+11 cc=2 -
+12 cc=2 -
+13 cc=3 files:/tmp/f2
+14 cc=5 -
+15 cc=5 -
+16 own
+16 cc=7 files:/tmp/f2
+17 cc=7 -
+18 cc=9 files:/tmp/f0
+19 cc=11 text:t0
+20 cc=11 -
+21 cc=11 -
+22 cc=11 -
+23 cc=12 -
+24 cc=12 -
+25 cc=12 -
+26 cc=13 text:t1
+27 cc=15 text:t2
+28 cc=15 -
+29 own
+29 cc=15 -
+30 cc=15 -
+31 own
+31 cc=15 -
+32 cc=17 text:t1
+33 own
+33 cc=17 -
+34 cc=17 -
+35 cc=17 -
+36 cc=17 -
+37 cc=17 -
+38 cc=17 -
+39 cc=17 -
+40 cc=17 -
+41 cc=17 -
+42 cc=18 -
+43 cc=18 -
+44 own
+44 cc=18 -
+45 cc=18 -
+46 cc=20 text:t0
+47 own
+47 cc=20 -
+48 cc=20 -
+49 cc=20 -
+50 cc=20 -
+51 cc=20 -
+52 own
+52 cc=20 -
+53 cc=20 -
+54 cc=22 text:t1
+55 own
+55 cc=24 text:t0
+56 own
+56 cc=24 -
+57 cc=24 -
+58 cc=24 -
+59 cc=24 -
+60 cc=24 -
+61 cc=24 -
+62 cc=25 -
+63 cc=26 text:t2
+64 cc=26 -
+65 own
+65 cc=26 -
+66 cc=26 -
+67 cc=26 -
+68 cc=26 -
+69 cc=26 -
+70 cc=26 -
+71 cc=26 -
+72 own
+72 cc=26 -
+73 cc=26 -
+74 cc=28 files:/tmp/f0
+75 cc=28 -
+76 cc=28 -
+77 cc=28 -
+78 cc=29 files:/tmp/f1
+79 cc=29 -
+# clip 1
+0 cc=0 -
+1 cc=0 -
+2 own
+2 cc=0 -
+3 own
+3 cc=0 -
+4 cc=0 -
+5 own
+5 cc=0 -
+6 own
+6 cc=1 -
+7 cc=2 files:/tmp/f0
+8 cc=2 -
+9 cc=2 -
+10 cc=2 -
+11 cc=2 -
+12 cc=3 -
+13 cc=4 -
+14 cc=4 -
+15 cc=6 files:/tmp/f2
+16 cc=6 -
+17 cc=6 -
+18 cc=6 -
+19 cc=6 -
+20 own
+20 cc=7 -
+21 cc=7 -
+22 cc=8 files:/tmp/f1
+23 cc=10 text:t0
+24 cc=10 -
+25 own
+25 cc=10 -
+26 own
+26 cc=10 -
+27 cc=10 -
+28 own
+28 cc=10 -
+29 cc=10 -
+30 cc=10 -
+31 cc=11 -
+32 cc=11 -
+33 cc=13 files:/tmp/f1
+34 cc=13 -
+35 cc=13 -
+36 cc=15 files:/tmp/f1
+37 cc=15 -
+38 cc=15 -
+39 cc=17 -
+40 cc=17 -
+41 cc=17 -
+42 cc=17 -
+43 cc=17 -
+44 cc=17 -
+45 cc=17 -
+46 cc=17 -
+47 own
+47 cc=19 -
+48 own
+48 cc=19 -
+49 cc=21 files:/tmp/f2
+50 cc=23 -
+51 cc=23 -
+52 cc=23 -
+53 cc=23 -
+54 cc=23 -
+55 cc=23 -
+56 cc=23 -
+57 cc=24 files:/tmp/f1
+58 own
+58 cc=26 -
+59 own
+59 cc=27 text:t2
+60 cc=27 -
+61 cc=27 -
+62 cc=29 text:t0
+63 own
+63 cc=29 -
+64 own
+64 cc=29 -
+65 cc=29 -
+66 cc=29 -
+67 own
+67 cc=29 -
+68 cc=30 files:/tmp/f0
+69 cc=32 files:/tmp/f2
+70 cc=32 -
+71 cc=32 -
+72 cc=32 -
+73 cc=32 -
+74 cc=32 -
+75 cc=32 -
+76 cc=33 text:t0
+77 cc=34 files:/tmp/f1
+78 own
+78 cc=35 -
+79 cc=35 -
+# clip 2
+0 cc=0 text:t2
+1 cc=1 files:/tmp/f2
+2 cc=1 -
+3 own
+3 cc=1 -
+4 cc=1 -
+5 cc=1 -
+6 cc=2 -
+7 cc=2 -
+8 cc=2 -
+9 cc=2 -
+10 cc=2 -
+11 cc=2 -
+12 cc=2 -
+13 cc=3 files:/tmp/f1
+14 cc=3 -
+15 cc=3 -
+16 cc=3 -
+17 cc=5 -
+18 cc=7 -
+19 cc=9 text:t1
+20 cc=9 -
+21 cc=11 files:/tmp/f0
+22 cc=11 -
+23 cc=11 -
+24 cc=11 -
+25 cc=11 -
+26 cc=12 files:/tmp/f2
+27 cc=12 -
+28 cc=12 -
+29 cc=12 -
+30 own
+30 cc=14 files:/tmp/f1
+31 cc=16 text:t1
+32 cc=16 -
+33 own
+33 cc=16 -
+34 cc=16 -
+35 cc=16 -
+36 cc=17 files:/tmp/f0
+37 cc=17 -
+38 cc=17 -
+39 cc=19 text:t2
+40 cc=19 -
+41 own
+41 cc=19 -
+42 cc=20 files:/tmp/f0
+43 cc=20 -
+44 cc=20 -
+45 cc=22 text:t0
+46 cc=24 files:/tmp/f0
+47 cc=24 -
+48 cc=24 -
+49 cc=26 text:t0
+50 own
+50 cc=28 -
+51 cc=28 -
+52 cc=28 -
+53 cc=28 -
+54 cc=28 -
+55 own
+55 cc=28 -
+56 cc=28 -
+57 cc=28 -
+58 cc=30 text:t2
+59 cc=31 -
+60 cc=31 -
+61 cc=31 -
+62 own
+62 cc=31 -
+63 own
+63 cc=31 -
+64 cc=31 -
+65 cc=31 -
+66 cc=31 -
+67 cc=31 -
+68 cc=31 -
+69 cc=31 -
+70 own
+70 cc=31 -
+71 cc=33 files:/tmp/f1
+72 cc=34 files:/tmp/f2
+73 cc=34 -
+74 cc=34 -
+75 own
+75 cc=35 files:/tmp/f2
+76 own
+76 cc=35 -
+77 cc=35 -
+78 own
+78 cc=36 text:t0
+79 cc=36 -
+# clip 3
+0 cc=2 files:/tmp/f1
+1 cc=2 -
+2 cc=2 -
+3 cc=2 -
+4 cc=2 -
+5 cc=2 -
+6 cc=4 text:t0
+7 cc=4 -
+8 cc=4 -
+9 cc=6 files:/tmp/f2
+10 own
+10 cc=8 text:t0
+11 cc=8 -
+12 cc=9 files:/tmp/f2
+13 own
+13 cc=10 -
+14 cc=12 files:/tmp/f1
+15 cc=12 -
+16 cc=14 text:t2
+17 cc=14 -
+18 own
+18 cc=14 -
+19 cc=14 -
+20 cc=14 -
+21 cc=16 -
+22 cc=17 -
+23 cc=17 -
+24 cc=17 -
+25 cc=17 -
+26 cc=17 -
+27 cc=18 text:t2
+28 own
+28 cc=18 -
+29 cc=19 -
+30 cc=19 -
+31 cc=21 text:t1
+32 cc=21 -
+33 cc=21 -
+34 cc=22 text:t0
+35 cc=22 -
+36 cc=22 -
+37 own
+37 cc=22 -
+38 cc=22 -
+39 cc=23 text:t1
+40 cc=25 files:/tmp/f2
+41 own
+41 cc=25 -
+42 cc=26 files:/tmp/f1
+43 cc=26 -
+44 cc=26 -
+45 cc=26 -
+46 cc=27 files:/tmp/f0
+47 cc=28 files:/tmp/f0
+48 own
+48 cc=28 -
+49 cc=28 -
+50 cc=28 -
+51 own
+51 cc=28 -
+52 cc=28 -
+53 cc=28 -
+54 cc=30 files:/tmp/f0
+55 own
+55 cc=31 -
+56 cc=31 -
+57 cc=31 -
+58 cc=31 -
+59 cc=31 -
+60 cc=31 -
+61 cc=31 -
+62 cc=31 -
+63 cc=31 -
+64 cc=32 files:/tmp/f1
+65 cc=33 text:t0
+66 cc=33 -
+67 cc=33 -
+68 cc=33 -
+69 cc=33 -
+70 cc=33 -
+71 own
+71 cc=33 -
+72 cc=34 text:t0
+73 own
+73 cc=34 -
+74 cc=34 -
+75 cc=36 -
+76 cc=37 text:t0
+77 cc=39 text:t1
+78 cc=41 -
+79 own
+79 cc=42 -
+# clip 4
+0 cc=0 -
+1 cc=0 -
+2 cc=1 -
+3 cc=1 -
+4 cc=1 -
+5 cc=2 text:t1
+6 cc=2 -
+7 cc=2 -
+8 own
+8 cc=2 -
+9 cc=4 files:/tmp/f2
+10 cc=4 -
+11 cc=4 -
+12 cc=4 -
+13 cc=4 -
+14 cc=4 -
+15 cc=6 files:/tmp/f0
+16 cc=6 -
+17 cc=8 -
+18 cc=9 files:/tmp/f1
+19 cc=9 -
+20 own
+20 cc=9 -
+21 cc=9 -
+22 cc=10 -
+23 cc=12 -
+24 cc=13 text:t0
+25 cc=13 -
+26 cc=13 -
+27 cc=14 text:t1
+28 cc=16 files:/tmp/f0
+29 cc=16 -
+30 cc=16 -
+31 cc=16 -
+32 own
+32 cc=17 files:/tmp/f2
+33 cc=17 -
+34 cc=17 -
+35 cc=17 -
+36 cc=17 -
+37 cc=17 -
+38 cc=17 -
+39 cc=17 -
+40 cc=17 -
+41 cc=17 -
+42 cc=17 -
+43 cc=19 files:/tmp/f1
+44 own
+44 cc=21 -
+45 cc=22 -
+46 cc=22 -
+47 cc=22 -
+48 cc=22 -
+49 cc=22 -
+50 own
+50 cc=23 text:t2
+51 cc=23 -
+52 cc=24 text:t1
+53 cc=24 -
+54 cc=24 -
+55 cc=26 files:/tmp/f0
+56 cc=27 text:t1
+57 own
+57 cc=27 -
+58 own
+58 cc=27 -
+59 cc=28 -
+60 cc=30 text:t2
+61 cc=31 text:t1
+62 own
+62 cc=31 -
+63 cc=31 -
+64 cc=31 -
+65 cc=31 -
+66 cc=33 files:/tmp/f2
+67 cc=33 -
+68 own
+68 cc=33 -
+69 cc=33 -
+70 cc=33 -
+71 own
+71 cc=33 -
+72 cc=33 -
+73 cc=33 -
+74 cc=33 -
+75 cc=33 -
+76 cc=33 -
+77 cc=33 -
+78 own
+78 cc=33 -
+79 cc=35 -

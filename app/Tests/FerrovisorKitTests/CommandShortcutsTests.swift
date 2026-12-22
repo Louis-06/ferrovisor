@@ -98,13 +98,13 @@ import Testing
 
     @Test func reservesDeCoherenceParCaractere() {
         // ⌘Q reste au Mac quelle que soit la position (AZERTY : code 0x00), ⌘A (code 0x0C) part vers Windows.
-        #expect(CoherenceShortcuts.reservedByMac(keyCode: 0x00, characters: "q", flags: cmd))
-        #expect(!CoherenceShortcuts.reservedByMac(keyCode: 0x0C, characters: "a", flags: cmd))
-        #expect(CoherenceShortcuts.reservedByMac(keyCode: 0x04, characters: "h", flags: cmd))
-        #expect(CoherenceShortcuts.reservedByMac(keyCode: 0x31, characters: " ", flags: cmd))
-        #expect(CoherenceShortcuts.reservedByMac(keyCode: 0x30, characters: "\t", flags: cmd))
-        #expect(CoherenceShortcuts.reservedByMac(keyCode: 0x08, characters: "c", flags: [.command, .control]))
-        #expect(!CoherenceShortcuts.reservedByMac(keyCode: 0x08, characters: "c", flags: cmd))
-        #expect(!CoherenceShortcuts.reservedByMac(keyCode: 0x08, characters: "c", flags: []))
+        #expect(shortcutReservedByMac(keyCode: 0x00, characters: "q", command: true, control: false))
+        #expect(!shortcutReservedByMac(keyCode: 0x0C, characters: "a", command: true, control: false))
+        #expect(shortcutReservedByMac(keyCode: 0x04, characters: "h", command: true, control: false))
+        #expect(shortcutReservedByMac(keyCode: 0x31, characters: " ", command: true, control: false))
+        #expect(shortcutReservedByMac(keyCode: 0x30, characters: "\t", command: true, control: false))
+        #expect(shortcutReservedByMac(keyCode: 0x08, characters: "c", command: true, control: true))
+        #expect(!shortcutReservedByMac(keyCode: 0x08, characters: "c", command: true, control: false))
+        #expect(!shortcutReservedByMac(keyCode: 0x08, characters: "c", command: false, control: false))
     }
 }

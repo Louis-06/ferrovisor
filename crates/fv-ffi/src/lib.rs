@@ -11,6 +11,7 @@ use fv_core::{CoreError, CreateRequest, Manager, VmInfo as CoreInfo};
 
 mod agent;
 mod capture;
+mod coherence;
 mod convert;
 mod display;
 mod images;

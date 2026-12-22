@@ -47,7 +47,7 @@ final class AppModel {
     var displaySizes: [String: PixelSize] = [:]
 
     /// Chemin de redimensionnement qui a fonctionné, par VM (en mémoire seulement).
-    @ObservationIgnored var resizePaths: [String: ResizePath] = [:]
+    @ObservationIgnored var resizePaths: [String: ResizePathKind] = [:]
     /// Surface maximale (pixels) apprise par VM après le refus d'une taille trop grande (pilote 2D).
     @ObservationIgnored var resizeLimits: [String: Int] = [:]
 

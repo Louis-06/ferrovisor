@@ -34,7 +34,7 @@ final class AgentModel {
     @ObservationIgnored private var client: AgentClient?
     @ObservationIgnored private var poller: Task<Void, Never>?
     @ObservationIgnored private var detailsPoller: Task<Void, Never>?
-    @ObservationIgnored private var sync: ClipboardSyncState
+    @ObservationIgnored private let sync: ClipboardSyncState
     @ObservationIgnored private var clipboardEnabled: Bool
     @ObservationIgnored private var sentScale: Int?
     /// Exports de fichiers de Windows en cours (presse-papiers, glisser).
@@ -56,7 +56,7 @@ final class AgentModel {
     init(name: String, clipboardEnabled: Bool) {
         self.name = name
         self.clipboardEnabled = clipboardEnabled
-        sync = ClipboardSyncState(initialChangeCount: NSPasteboard.general.changeCount)
+        sync = ClipboardSyncState(initialChangeCount: Int64(NSPasteboard.general.changeCount))
         open()
     }
 
@@ -187,10 +187,10 @@ final class AgentModel {
     }
 
     @discardableResult
-    func setCoherence(enabled: Bool, workArea: WinRect?, restore: PixelSize?) -> Bool {
+    func setCoherence(enabled: Bool, workArea: PixelRect?, restore: PixelSize?) -> Bool {
         coherenceCommand {
             try $0.setCoherence(
-                enabled: enabled, workArea: workArea, leaseMs: CoherenceFlow.leaseMs,
+                enabled: enabled, workArea: workArea, leaseMs: coherenceLeaseMs(),
                 restore: restore)
         }
     }
@@ -219,9 +219,9 @@ final class AgentModel {
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.writeObjects(pbItems)
-        sync.recordOwnWrite(changeCount: pb.changeCount)
+        sync.recordOwnWrite(changeCount: Int64(pb.changeCount))
         ownFilesChange = pb.changeCount
-        if FileTransferFlow.shouldPrecopy(totalSize: total) {
+        if transferShouldPrecopy(totalSize: total) {
             Task.detached { coordinator.start() }
         }
     }
@@ -339,7 +339,7 @@ final class AgentModel {
                 let job = ExportJob(id: id)
                 registry.register(job)
                 defer { registry.remove(id: id) }
-                guard let outcome = job.wait(timeout: FileTransferFlow.exportTimeout, pumpRunLoop: false)
+                guard let outcome = job.wait(timeout: transferExportTimeout(), pumpRunLoop: false)
                 else {
                     try? client.exportCancel(id: id)
                     client.discardExport(id: id)
@@ -417,11 +417,12 @@ final class AgentModel {
         let files: [URL] = own ? [] : (pb.readObjects(
             forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? [])
         let change = sync.localChange(
-            changeCount: count, text: own ? nil : pb.string(forType: .string), files: files)
+            changeCount: Int64(count), text: own ? nil : pb.string(forType: .string), files: files.map(\.path))
         guard let change, clipboardEnabled, isConnected, let client else { return }
         switch change {
         case .text(let text): try? client.setClipboard(text)
-        case .files(let urls):
+        case .files(let paths):
+            let urls = paths.map { URL(fileURLWithPath: $0) }
             Task.detached { _ = try? client.putClipboardFiles(urls: urls) }
         }
     }
@@ -433,7 +434,7 @@ final class AgentModel {
         if pb.string(forType: .string) == text { return }
         pb.clearContents()
         pb.setString(text, forType: .string)
-        sync.recordOwnWrite(changeCount: pb.changeCount)
+        sync.recordOwnWrite(changeCount: Int64(pb.changeCount))
     }
 
     /// Arrêt ou redémarrage de Windows par l'agent ; `false` si l'agent n'est pas joignable.

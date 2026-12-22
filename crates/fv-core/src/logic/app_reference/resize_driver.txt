@@ -1,0 +1,682 @@
+# driver seed 0
+0 - rem=- busy=false
+   | en attente : aucune taille voulue
+1 - rem=- busy=false
+2 - rem=- busy=false
+3 - rem=- busy=false
+4 - rem=- busy=false
+5 - rem=- busy=false
+6 - rem=- busy=false
+   | taille voulue 2400x1500 (avant : aucune)
+7 V:2400x1500 rem=- busy=true
+   | envoi virtio : 2400x1500, framebuffer 1280x720, agent absent
+8 V:2400x1500 rem=virtio busy=true
+   | réussi par virtio : 2400x1500 demandé, framebuffer 2760x1688 après 6.0 s
+   | envoi virtio : 2400x1500, framebuffer 2760x1688, agent absent
+9 - rem=virtio busy=true
+10 - rem=virtio busy=true
+11 - rem=virtio busy=true
+12 - rem=virtio busy=false
+   | virtio sans effet après 12.2 s pour 2400x1500 (agent absent)
+13 V:2400x1500 rem=virtio busy=true
+   | nouvelle tentative de 2400x1500 (échec n° 1)
+   | envoi virtio : 2400x1500, framebuffer 2760x1688, agent absent
+14 - rem=virtio busy=true
+15 - rem=virtio busy=true
+   | taille voulue 1280x720 (avant : 2400x1500)
+16 - rem=virtio busy=true
+17 - rem=virtio busy=false
+   | virtio sans effet après 7.4 s pour 2400x1500 (agent absent)
+18 V:1280x720 rem=virtio busy=true
+   | nouvelle tentative de 2400x1500 (échec n° 1)
+   | envoi virtio : 1280x720, framebuffer 2760x1688, agent absent
+19 - rem=virtio busy=true
+   | taille voulue 1024x768 (avant : 1280x720)
+20 - rem=virtio busy=false
+   | virtio sans effet après 4.0 s pour 1280x720 (agent absent)
+21 V:1024x768 rem=virtio busy=true
+   | envoi virtio : 1024x768, framebuffer 2760x1688, agent absent
+22 - rem=virtio busy=false
+   | virtio sans effet après 12.0 s pour 1024x768 (agent absent)
+23 - rem=virtio busy=false
+   | en attente : 1024x768 refusée (2 échec(s)), prochaine tentative automatique plus tard
+24 - rem=virtio busy=false
+25 - rem=virtio busy=false
+26 - rem=virtio busy=false
+27 - rem=virtio busy=false
+28 V:1024x768 rem=virtio busy=true
+   | l'invité a changé de taille (3840x2400) : nouvelle tentative
+   | envoi virtio : 1024x768, framebuffer 3840x2400, agent absent
+29 - rem=virtio busy=false
+   | réussi par virtio : 1024x768 demandé, framebuffer 1024x768 après 1.0 s
+   | en attente : framebuffer déjà à 1024x768
+30 - rem=virtio busy=false
+31 - rem=virtio busy=false
+   | agent connecté
+   | nouvelle tentative demandée (refusée : aucune)
+32 - rem=virtio busy=false
+33 - rem=virtio busy=false
+34 - rem=virtio busy=false
+35 - rem=virtio busy=false
+36 - rem=virtio busy=false
+37 - rem=virtio busy=false
+38 - rem=virtio busy=false
+39 - rem=virtio busy=false
+40 - rem=virtio busy=false
+41 - rem=virtio busy=false
+42 - rem=virtio busy=false
+43 - rem=virtio busy=false
+44 - rem=virtio busy=false
+   | taille voulue 1280x720 (avant : 1024x768)
+45 - rem=virtio busy=false
+46 - rem=virtio busy=false
+47 V:1280x720 rem=virtio busy=true
+   | l'agent a refusé la résolution (refus cumulés : 1)
+   | envoi virtio : 1280x720, framebuffer 1024x768, agent joignable
+48 A:1280x720 rem=virtio busy=true
+   | virtio sans effet après 6.0 s : repli sur l'agent pour 1280x720
+49 - rem=virtio busy=true
+50 - rem=- busy=false
+   | agent déconnecté
+   | agent sans effet après 13.0 s pour 1280x720 (agent absent)
+51 - rem=- busy=false
+   | en attente : 1280x720 refusée (1 échec(s)), prochaine tentative automatique plus tard
+52 - rem=- busy=false
+53 V:1280x720 rem=- busy=true
+   | l'invité a changé de taille (2760x1688) : nouvelle tentative
+   | envoi virtio : 1280x720, framebuffer 2760x1688, agent absent
+54 - rem=- busy=true
+55 - rem=- busy=false
+   | virtio sans effet après 12.3 s pour 1280x720 (agent absent)
+56 - rem=- busy=false
+   | en attente : 1280x720 refusée (1 échec(s)), prochaine tentative automatique plus tard
+57 - rem=- busy=false
+58 V:1280x720 rem=- busy=true
+   | l'invité a changé de taille (2400x1500) : nouvelle tentative
+   | envoi virtio : 1280x720, framebuffer 2400x1500, agent absent
+59 - rem=- busy=true
+# driver seed 1
+0 - rem=agent busy=false
+   | en attente : aucune taille voulue
+1 - rem=agent busy=false
+   | taille voulue 1280x720 (avant : aucune)
+   | en attente : framebuffer déjà à 1280x720
+2 - rem=agent busy=false
+3 - rem=agent busy=false
+4 - rem=agent busy=false
+5 - rem=agent busy=false
+   | agent déconnecté
+6 - rem=agent busy=false
+7 - rem=agent busy=false
+8 V:1280x720 rem=agent busy=true
+   | envoi virtio : 1280x720, framebuffer 2760x1688, agent absent
+9 - rem=agent busy=true
+10 - rem=agent busy=false
+   | virtio sans effet après 13.0 s pour 1280x720 (agent absent)
+11 V:1280x720 rem=agent busy=true
+   | nouvelle tentative de 1280x720 (échec n° 1)
+   | envoi virtio : 1280x720, framebuffer 2760x1688, agent absent
+12 - rem=agent busy=true
+13 - rem=agent busy=true
+   | agent connecté
+   | nouvelle tentative demandée mais une demande est en vol : ignorée
+14 - rem=agent busy=true
+15 - rem=agent busy=false
+   | agent déconnecté
+   | virtio sans effet après 13.2 s pour 1280x720 (agent absent)
+16 - rem=agent busy=false
+   | en attente : 1280x720 refusée (2 échec(s)), prochaine tentative automatique plus tard
+17 - rem=agent busy=false
+   | taille voulue 1600x900 (avant : 1280x720)
+18 - rem=agent busy=false
+19 V:1600x900 rem=agent busy=true
+   | envoi virtio : 1600x900, framebuffer 2400x1500, agent absent
+20 - rem=agent busy=true
+21 - rem=virtio busy=false
+   | l'agent a refusé la résolution (refus cumulés : 1)
+   | réussi par virtio : 1600x900 demandé, framebuffer 1600x900 après 1.0 s
+   | en attente : framebuffer déjà à 1600x900
+22 - rem=virtio busy=false
+23 - rem=virtio busy=false
+24 - rem=virtio busy=false
+   | l'agent a refusé la résolution (refus cumulés : 2)
+25 - rem=virtio busy=false
+   | taille voulue 1280x720 (avant : 1600x900)
+26 - rem=virtio busy=false
+27 V:1280x720 rem=virtio busy=true
+   | envoi virtio : 1280x720, framebuffer 1600x900, agent absent
+28 - rem=virtio busy=true
+   | l'agent a refusé la résolution (refus cumulés : 3)
+29 - rem=virtio busy=false
+   | virtio sans effet après 12.0 s pour 1280x720 (agent absent)
+30 V:1280x720 rem=virtio busy=true
+   | nouvelle tentative de 1280x720 (échec n° 1)
+   | envoi virtio : 1280x720, framebuffer 1600x900, agent absent
+31 - rem=virtio busy=false
+   | virtio sans effet après 6.0 s pour 1280x720 (agent absent)
+32 - rem=virtio busy=false
+   | en attente : 1280x720 refusée (2 échec(s)), prochaine tentative automatique plus tard
+33 - rem=virtio busy=false
+   | agent connecté
+   | nouvelle tentative demandée (refusée : 1280x720)
+   | l'agent a refusé la résolution (refus cumulés : 4)
+34 V:1280x720 rem=virtio busy=true
+   | l'agent a refusé la résolution (refus cumulés : 5)
+   | envoi virtio : 1280x720, framebuffer 1600x900, agent joignable
+35 - rem=virtio busy=true
+36 V:1280x720 rem=virtio busy=true
+   | réussi par virtio : 1280x720 demandé, framebuffer 1024x768 après 1.2 s
+   | envoi virtio : 1280x720, framebuffer 1024x768, agent joignable
+37 - rem=virtio busy=true
+38 - rem=virtio busy=true
+39 - rem=virtio busy=true
+40 A:1280x720 rem=virtio busy=true
+   | virtio sans effet après 3.2 s : repli sur l'agent pour 1280x720
+41 - rem=virtio busy=true
+42 - rem=- busy=false
+   | agent sans effet après 6.3 s pour 1280x720 (agent joignable)
+43 - rem=- busy=false
+   | en attente : 1280x720 refusée (1 échec(s)), prochaine tentative automatique plus tard
+44 V:1280x720 rem=- busy=true
+   | nouvelle tentative de 1280x720 (échec n° 1)
+   | envoi virtio : 1280x720, framebuffer 1024x768, agent joignable
+45 V:1280x720 rem=virtio busy=true
+   | réussi par virtio : 1280x720 demandé, framebuffer 3840x2400 après 0.1 s
+   | envoi virtio : 1280x720, framebuffer 3840x2400, agent joignable
+46 - rem=virtio busy=true
+47 - rem=virtio busy=true
+48 - rem=virtio busy=true
+49 A:1280x720 rem=virtio busy=true
+   | virtio sans effet après 6.4 s : repli sur l'agent pour 1280x720
+50 - rem=agent busy=false
+   | taille voulue 1024x768 (avant : 1280x720)
+   | réussi par agent : 1280x720 demandé, framebuffer 1600x900 après 0.1 s
+51 A:1024x768 rem=agent busy=true
+   | envoi à l'agent (chemin mémorisé) : 1024x768, framebuffer 1600x900
+52 - rem=agent busy=true
+53 - rem=- busy=false
+   | agent sans effet après 6.3 s pour 1024x768 (agent joignable)
+54 - rem=- busy=false
+   | en attente : 1024x768 refusée (1 échec(s)), prochaine tentative automatique plus tard
+55 - rem=- busy=false
+56 - rem=- busy=false
+   | l'agent a refusé la résolution (refus cumulés : 6)
+57 V:1024x768 rem=- busy=true
+   | nouvelle tentative de 1024x768 (échec n° 1)
+   | envoi virtio : 1024x768, framebuffer 1600x900, agent joignable
+58 A:1024x768 rem=- busy=true
+   | virtio sans effet après 3.0 s : repli sur l'agent pour 1024x768
+59 - rem=- busy=false
+   | agent sans effet après 3.0 s pour 1024x768 (agent joignable)
+# driver seed 2
+0 - rem=- busy=false
+   | en attente : aucune taille voulue
+1 - rem=- busy=false
+2 - rem=- busy=false
+3 - rem=- busy=false
+4 - rem=- busy=false
+5 - rem=- busy=false
+6 - rem=- busy=false
+7 - rem=- busy=false
+8 - rem=- busy=false
+9 - rem=- busy=false
+10 - rem=- busy=false
+11 - rem=- busy=false
+12 - rem=- busy=false
+13 - rem=- busy=false
+   | taille voulue 2400x1500 (avant : aucune)
+14 V:2400x1500 rem=- busy=true
+   | envoi virtio : 2400x1500, framebuffer 3840x2400, agent joignable
+15 A:2400x1500 rem=- busy=true
+   | l'agent a refusé la résolution (refus cumulés : 1)
+   | virtio sans effet après 6.0 s : repli sur l'agent pour 2400x1500
+16 - rem=- busy=false
+   | agent sans effet après 12.0 s pour 2400x1500 (agent joignable)
+17 - rem=- busy=false
+   | en attente : 2400x1500 refusée (1 échec(s)), prochaine tentative automatique plus tard
+18 - rem=- busy=false
+   | agent déconnecté
+19 - rem=- busy=false
+   | l'invité a changé de taille (2400x1500) : nouvelle tentative
+   | en attente : framebuffer déjà à 2400x1500
+20 - rem=- busy=false
+   | l'agent a refusé la résolution (refus cumulés : 2)
+21 - rem=- busy=false
+22 - rem=- busy=false
+23 - rem=- busy=false
+24 - rem=- busy=false
+25 - rem=- busy=false
+   | agent connecté
+   | nouvelle tentative demandée (refusée : aucune)
+26 V:2400x1500 rem=- busy=true
+   | agent déconnecté
+   | envoi virtio : 2400x1500, framebuffer 1280x720, agent absent
+27 - rem=- busy=true
+28 - rem=- busy=true
+29 - rem=- busy=false
+   | virtio sans effet après 6.6 s pour 2400x1500 (agent absent)
+30 - rem=- busy=false
+   | en attente : 2400x1500 refusée (1 échec(s)), prochaine tentative automatique plus tard
+31 - rem=- busy=false
+   | nouvelle tentative de 2400x1500 (échec n° 1)
+32 V:2400x1500 rem=- busy=true
+   | envoi virtio : 2400x1500, framebuffer 1280x720, agent absent
+33 - rem=- busy=false
+   | taille voulue 3840x2400 (avant : 2400x1500)
+   | virtio sans effet après 3.0 s pour 2400x1500 (agent absent)
+34 - rem=- busy=false
+35 V:3840x2400 rem=- busy=true
+   | envoi virtio : 3840x2400, framebuffer 1280x720, agent absent
+36 V:3840x2400 rem=virtio busy=true
+   | réussi par virtio : 3840x2400 demandé, framebuffer 2400x1500 après 3.0 s
+   | envoi virtio : 3840x2400, framebuffer 2400x1500, agent absent
+37 - rem=virtio busy=false
+   | virtio sans effet après 3.0 s pour 3840x2400 (agent absent)
+   | taille supérieure à la limite du pilote 2D : essai de la version réduite
+38 V:2584x1619 rem=virtio busy=true
+   | l'agent a refusé la résolution (refus cumulés : 3)
+   | envoi virtio : 2584x1619, framebuffer 2400x1500, agent absent
+39 V:2584x1619 rem=virtio busy=true
+   | réussi par virtio : 2584x1619 demandé, framebuffer 1024x768 après 6.0 s
+   | limite de surface du pilote retenue : 4194304 pixels
+   | envoi virtio : 2584x1619, framebuffer 1024x768, agent absent
+40 - rem=virtio busy=true
+41 - rem=virtio busy=true
+   | agent connecté
+   | nouvelle tentative demandée mais une demande est en vol : ignorée
+42 V:2584x1619 rem=virtio busy=true
+   | l'agent a refusé la résolution (refus cumulés : 4)
+   | réussi par virtio : 2584x1619 demandé, framebuffer 2760x1688 après 0.6 s
+   | envoi virtio : 2584x1619, framebuffer 2760x1688, agent joignable
+43 A:2584x1619 rem=virtio busy=true
+   | virtio sans effet après 12.0 s : repli sur l'agent pour 2584x1619
+44 - rem=virtio busy=true
+45 - rem=- busy=false
+   | agent sans effet après 3.2 s pour 2584x1619 (agent joignable)
+46 - rem=- busy=false
+   | en attente : 2584x1619 refusée (1 échec(s)), prochaine tentative automatique plus tard
+47 - rem=- busy=false
+48 - rem=- busy=false
+49 - rem=- busy=false
+   | agent déconnecté
+50 - rem=- busy=false
+51 - rem=- busy=false
+52 - rem=- busy=false
+53 V:2584x1619 rem=- busy=true
+   | nouvelle tentative de 2584x1619 (échec n° 1)
+   | envoi virtio : 2584x1619, framebuffer 2760x1688, agent absent
+54 V:2584x1619 rem=virtio busy=true
+   | réussi par virtio : 2584x1619 demandé, framebuffer 3840x2400 après 0.3 s
+   | envoi virtio : 2584x1619, framebuffer 3840x2400, agent absent
+55 - rem=virtio busy=false
+   | virtio sans effet après 6.0 s pour 2584x1619 (agent absent)
+56 V:2584x1619 rem=virtio busy=true
+   | nouvelle tentative de 2584x1619 (échec n° 1)
+   | envoi virtio : 2584x1619, framebuffer 3840x2400, agent absent
+57 - rem=virtio busy=false
+   | virtio sans effet après 12.0 s pour 2584x1619 (agent absent)
+58 - rem=virtio busy=false
+   | en attente : 2584x1619 refusée (2 échec(s)), prochaine tentative automatique plus tard
+59 - rem=virtio busy=false
+# driver seed 3
+0 - rem=agent busy=false
+   | en attente : aucune taille voulue
+1 - rem=agent busy=false
+2 - rem=agent busy=false
+   | taille voulue 2760x1688 (avant : aucune)
+3 V:2760x1688 rem=agent busy=true
+   | envoi virtio : 2760x1688, framebuffer 1280x720, agent absent
+4 - rem=agent busy=true
+5 - rem=agent busy=false
+   | taille voulue 1600x900 (avant : 2760x1688)
+   | virtio sans effet après 12.3 s pour 2760x1688 (agent absent)
+6 V:1600x900 rem=agent busy=true
+   | envoi virtio : 1600x900, framebuffer 1280x720, agent absent
+7 - rem=agent busy=true
+8 V:1600x900 rem=virtio busy=true
+   | réussi par virtio : 1600x900 demandé, framebuffer 2760x1688 après 1.1 s
+   | envoi virtio : 1600x900, framebuffer 2760x1688, agent absent
+9 - rem=virtio busy=true
+   | l'agent a refusé la résolution (refus cumulés : 1)
+10 - rem=virtio busy=false
+   | taille voulue 1280x720 (avant : 1600x900)
+   | virtio sans effet après 6.3 s pour 1600x900 (agent absent)
+11 - rem=virtio busy=false
+   | l'agent a refusé la résolution (refus cumulés : 2)
+12 V:1280x720 rem=virtio busy=true
+   | l'agent a refusé la résolution (refus cumulés : 3)
+   | envoi virtio : 1280x720, framebuffer 2760x1688, agent absent
+13 V:1280x720 rem=virtio busy=true
+   | agent connecté
+   | nouvelle tentative demandée mais une demande est en vol : ignorée
+   | réussi par virtio : 1280x720 demandé, framebuffer 3840x2400 après 0.1 s
+   | envoi virtio : 1280x720, framebuffer 3840x2400, agent joignable
+14 - rem=virtio busy=true
+   | taille voulue 3840x2400 (avant : 1280x720)
+   | l'agent a refusé la résolution (refus cumulés : 4)
+15 A:1280x720 rem=virtio busy=true
+   | l'agent a refusé la résolution (refus cumulés : 5)
+   | virtio sans effet après 3.1 s : repli sur l'agent pour 1280x720
+16 - rem=virtio busy=true
+   | taille voulue 1600x900 (avant : 3840x2400)
+17 - rem=virtio busy=true
+18 - rem=virtio busy=true
+19 - rem=- busy=false
+   | agent sans effet après 3.5 s pour 1280x720 (agent joignable)
+20 V:1600x900 rem=- busy=true
+   | nouvelle tentative de 1280x720 (échec n° 1)
+   | envoi virtio : 1600x900, framebuffer 3840x2400, agent joignable
+21 - rem=- busy=true
+22 V:1600x900 rem=virtio busy=true
+   | agent déconnecté
+   | réussi par virtio : 1600x900 demandé, framebuffer 2760x1688 après 3.0 s
+   | envoi virtio : 1600x900, framebuffer 2760x1688, agent absent
+23 V:1600x900 rem=virtio busy=true
+   | réussi par virtio : 1600x900 demandé, framebuffer 1280x720 après 1.0 s
+   | envoi virtio : 1600x900, framebuffer 1280x720, agent absent
+24 - rem=virtio busy=false
+   | virtio sans effet après 3.0 s pour 1600x900 (agent absent)
+25 - rem=virtio busy=false
+   | l'agent a refusé la résolution (refus cumulés : 6)
+   | en attente : 1600x900 refusée (1 échec(s)), prochaine tentative automatique plus tard
+26 - rem=virtio busy=false
+27 - rem=virtio busy=false
+   | l'invité a changé de taille (1600x900) : nouvelle tentative
+   | en attente : framebuffer déjà à 1600x900
+28 - rem=virtio busy=false
+29 - rem=virtio busy=false
+   | l'agent a refusé la résolution (refus cumulés : 7)
+30 - rem=virtio busy=false
+   | taille voulue 1024x768 (avant : 1600x900)
+31 V:1024x768 rem=virtio busy=true
+   | envoi virtio : 1024x768, framebuffer 1600x900, agent absent
+32 - rem=virtio busy=true
+   | taille voulue 1280x720 (avant : 1024x768)
+   | l'agent a refusé la résolution (refus cumulés : 8)
+33 - rem=virtio busy=false
+   | taille voulue 3840x2400 (avant : 1280x720)
+   | virtio sans effet après 4.0 s pour 1024x768 (agent absent)
+34 V:3840x2400 rem=virtio busy=true
+   | l'invité a changé de taille (2760x1688) : nouvelle tentative
+   | envoi virtio : 3840x2400, framebuffer 2760x1688, agent absent
+35 - rem=virtio busy=false
+   | taille voulue 2760x1688 (avant : 3840x2400)
+   | virtio sans effet après 6.0 s pour 3840x2400 (agent absent)
+36 - rem=virtio busy=false
+   | en attente : framebuffer déjà à 2760x1688
+37 - rem=virtio busy=false
+38 V:2760x1688 rem=virtio busy=true
+   | l'invité a changé de taille (1600x900) : nouvelle tentative
+   | envoi virtio : 2760x1688, framebuffer 1600x900, agent absent
+39 - rem=virtio busy=false
+   | virtio sans effet après 12.0 s pour 2760x1688 (agent absent)
+   | taille supérieure à la limite du pilote 2D : essai de la version réduite
+40 - rem=virtio busy=false
+   | taille voulue 2400x1500 (avant : 2760x1688)
+41 V:2400x1500 rem=virtio busy=true
+   | envoi virtio : 2400x1500, framebuffer 3840x2400, agent absent
+42 V:2400x1500 rem=virtio busy=true
+   | réussi par virtio : 2400x1500 demandé, framebuffer 3840x2400 après 0.2 s
+   | envoi virtio : 2400x1500, framebuffer 3840x2400, agent absent
+43 - rem=virtio busy=false
+   | virtio sans effet après 12.0 s pour 2400x1500 (agent absent)
+44 - rem=virtio busy=false
+   | en attente : 2400x1500 refusée (1 échec(s)), prochaine tentative automatique plus tard
+45 - rem=virtio busy=false
+   | l'agent a refusé la résolution (refus cumulés : 9)
+46 V:2400x1500 rem=virtio busy=true
+   | nouvelle tentative de 2400x1500 (échec n° 1)
+   | envoi virtio : 2400x1500, framebuffer 3840x2400, agent absent
+47 - rem=virtio busy=true
+48 - rem=virtio busy=true
+49 V:2400x1500 rem=virtio busy=true
+   | réussi par virtio : 2400x1500 demandé, framebuffer 1024x768 après 0.3 s
+   | envoi virtio : 2400x1500, framebuffer 1024x768, agent absent
+50 - rem=virtio busy=true
+   | l'agent a refusé la résolution (refus cumulés : 10)
+51 - rem=virtio busy=true
+52 - rem=virtio busy=false
+   | virtio sans effet après 3.4 s pour 2400x1500 (agent absent)
+53 V:2400x1500 rem=virtio busy=true
+   | nouvelle tentative de 2400x1500 (échec n° 1)
+   | envoi virtio : 2400x1500, framebuffer 1024x768, agent absent
+54 - rem=virtio busy=true
+55 - rem=virtio busy=false
+   | virtio sans effet après 13.0 s pour 2400x1500 (agent absent)
+56 - rem=virtio busy=false
+   | en attente : 2400x1500 refusée (2 échec(s)), prochaine tentative automatique plus tard
+57 V:2400x1500 rem=virtio busy=true
+   | l'invité a changé de taille (1280x720) : nouvelle tentative
+   | envoi virtio : 2400x1500, framebuffer 1280x720, agent absent
+58 - rem=virtio busy=true
+59 - rem=virtio busy=true
+# driver seed 4
+0 - rem=- busy=false
+   | en attente : aucune taille voulue
+1 - rem=- busy=false
+2 - rem=- busy=false
+3 - rem=- busy=false
+   | agent déconnecté
+4 - rem=- busy=false
+5 - rem=- busy=false
+6 - rem=- busy=false
+   | l'agent a refusé la résolution (refus cumulés : 1)
+7 - rem=- busy=false
+   | taille voulue 1280x720 (avant : aucune)
+8 V:1280x720 rem=- busy=true
+   | envoi virtio : 1280x720, framebuffer 1024x768, agent absent
+9 - rem=- busy=true
+10 - rem=- busy=true
+11 V:1280x720 rem=virtio busy=true
+   | réussi par virtio : 1280x720 demandé, framebuffer 2760x1688 après 13.1 s
+   | envoi virtio : 1280x720, framebuffer 2760x1688, agent absent
+12 - rem=virtio busy=false
+   | l'agent a refusé la résolution (refus cumulés : 2)
+   | virtio sans effet après 3.0 s pour 1280x720 (agent absent)
+13 - rem=virtio busy=false
+   | en attente : 1280x720 refusée (1 échec(s)), prochaine tentative automatique plus tard
+14 - rem=virtio busy=false
+15 - rem=virtio busy=false
+16 V:1280x720 rem=virtio busy=true
+   | nouvelle tentative de 1280x720 (échec n° 1)
+   | envoi virtio : 1280x720, framebuffer 2760x1688, agent absent
+17 - rem=virtio busy=true
+   | agent connecté
+   | nouvelle tentative demandée mais une demande est en vol : ignorée
+18 A:1280x720 rem=virtio busy=true
+   | virtio sans effet après 12.3 s : repli sur l'agent pour 1280x720
+19 - rem=virtio busy=true
+20 - rem=agent busy=false
+   | réussi par agent : 1280x720 demandé, framebuffer 1280x720 après 4.0 s
+   | en attente : framebuffer déjà à 1280x720
+21 - rem=agent busy=false
+22 - rem=agent busy=false
+   | l'agent a refusé la résolution (refus cumulés : 3)
+23 - rem=agent busy=false
+24 - rem=agent busy=false
+25 - rem=agent busy=false
+26 - rem=agent busy=false
+27 - rem=agent busy=false
+28 - rem=agent busy=false
+29 - rem=agent busy=false
+30 - rem=agent busy=false
+31 A:1280x720 rem=agent busy=true
+   | envoi à l'agent (chemin mémorisé) : 1280x720, framebuffer 2400x1500
+32 - rem=- busy=false
+   | agent sans effet après 3.0 s pour 1280x720 (agent joignable)
+33 V:1280x720 rem=- busy=true
+   | nouvelle tentative de 1280x720 (échec n° 1)
+   | envoi virtio : 1280x720, framebuffer 2400x1500, agent joignable
+34 - rem=- busy=true
+35 A:1280x720 rem=- busy=true
+   | virtio sans effet après 12.3 s : repli sur l'agent pour 1280x720
+36 - rem=- busy=true
+37 V:1280x720 rem=- busy=true
+   | l'agent a refusé la résolution (refus cumulés : 4)
+   | l'agent refuse 1280x720
+   | l'invité a changé de taille (2760x1688) : nouvelle tentative
+   | envoi virtio : 1280x720, framebuffer 2760x1688, agent joignable
+38 - rem=- busy=true
+39 V:1280x720 rem=virtio busy=true
+   | agent déconnecté
+   | réussi par virtio : 1280x720 demandé, framebuffer 2760x1688 après 1.1 s
+   | envoi virtio : 1280x720, framebuffer 2760x1688, agent absent
+40 - rem=virtio busy=false
+   | virtio sans effet après 12.0 s pour 1280x720 (agent absent)
+41 - rem=virtio busy=false
+   | taille voulue 2400x1500 (avant : 1280x720)
+42 - rem=virtio busy=false
+43 - rem=virtio busy=false
+   | agent connecté
+   | nouvelle tentative demandée (refusée : aucune)
+44 - rem=virtio busy=false
+   | taille voulue 3840x2400 (avant : 2400x1500)
+45 V:3840x2400 rem=virtio busy=true
+   | envoi virtio : 3840x2400, framebuffer 2760x1688, agent joignable
+46 A:3840x2400 rem=virtio busy=true
+   | virtio sans effet après 3.0 s : repli sur l'agent pour 3840x2400
+47 A:2584x1619 rem=agent busy=true
+   | l'agent a refusé la résolution (refus cumulés : 5)
+   | l'agent refuse 3840x2400
+   | taille supérieure à la limite du pilote 2D : essai de la version réduite
+   | envoi à l'agent (chemin mémorisé) : 2584x1619, framebuffer 2760x1688
+48 - rem=agent busy=true
+49 - rem=agent busy=true
+50 - rem=- busy=false
+   | agent sans effet après 8.0 s pour 2584x1619 (agent joignable)
+51 - rem=- busy=false
+   | en attente : 2584x1619 refusée (1 échec(s)), prochaine tentative automatique plus tard
+52 V:2584x1619 rem=- busy=true
+   | nouvelle tentative de 2584x1619 (échec n° 1)
+   | envoi virtio : 2584x1619, framebuffer 2760x1688, agent joignable
+53 A:2584x1619 rem=- busy=true
+   | virtio sans effet après 12.0 s : repli sur l'agent pour 2584x1619
+54 - rem=- busy=true
+55 - rem=- busy=false
+   | agent sans effet après 3.2 s pour 2584x1619 (agent joignable)
+56 - rem=- busy=false
+   | en attente : 2584x1619 refusée (2 échec(s)), prochaine tentative automatique plus tard
+57 - rem=- busy=false
+58 - rem=- busy=false
+   | taille voulue 1024x768 (avant : 3840x2400)
+59 V:1024x768 rem=- busy=true
+   | envoi virtio : 1024x768, framebuffer 2760x1688, agent joignable
+# driver seed 5
+0 - rem=agent busy=false
+   | agent déconnecté
+   | en attente : aucune taille voulue
+1 - rem=agent busy=false
+2 - rem=agent busy=false
+   | agent connecté
+   | nouvelle tentative demandée (refusée : aucune)
+3 - rem=agent busy=false
+   | agent déconnecté
+4 - rem=agent busy=false
+5 - rem=agent busy=false
+6 - rem=agent busy=false
+   | taille voulue 1600x900 (avant : aucune)
+   | en attente : framebuffer déjà à 1600x900
+7 - rem=agent busy=false
+   | l'agent a refusé la résolution (refus cumulés : 1)
+8 - rem=agent busy=false
+9 - rem=agent busy=false
+   | taille voulue 3840x2400 (avant : 1600x900)
+10 V:3840x2400 rem=agent busy=true
+   | envoi virtio : 3840x2400, framebuffer 1280x720, agent absent
+11 - rem=agent busy=true
+12 - rem=agent busy=false
+   | virtio sans effet après 9.0 s pour 3840x2400 (agent absent)
+13 - rem=agent busy=false
+   | en attente : 3840x2400 refusée (1 échec(s)), prochaine tentative automatique plus tard
+14 - rem=agent busy=false
+   | taille voulue 2400x1500 (avant : 3840x2400)
+   | l'agent a refusé la résolution (refus cumulés : 2)
+15 V:2400x1500 rem=agent busy=true
+   | envoi virtio : 2400x1500, framebuffer 1280x720, agent absent
+16 - rem=agent busy=true
+   | l'agent a refusé la résolution (refus cumulés : 3)
+17 - rem=agent busy=true
+18 - rem=agent busy=true
+19 V:2400x1500 rem=virtio busy=true
+   | agent connecté
+   | nouvelle tentative demandée mais une demande est en vol : ignorée
+   | réussi par virtio : 2400x1500 demandé, framebuffer 3840x2400 après 3.6 s
+   | envoi virtio : 2400x1500, framebuffer 3840x2400, agent absent
+20 - rem=virtio busy=false
+   | virtio sans effet après 12.0 s pour 2400x1500 (agent absent)
+21 V:2400x1500 rem=virtio busy=true
+   | agent déconnecté
+   | l'invité a changé de taille (2760x1688) : nouvelle tentative
+   | envoi virtio : 2400x1500, framebuffer 2760x1688, agent absent
+22 - rem=virtio busy=false
+   | virtio sans effet après 12.0 s pour 2400x1500 (agent absent)
+23 V:2400x1500 rem=virtio busy=true
+   | nouvelle tentative de 2400x1500 (échec n° 1)
+   | envoi virtio : 2400x1500, framebuffer 2760x1688, agent absent
+24 - rem=virtio busy=true
+25 - rem=virtio busy=true
+26 - rem=virtio busy=true
+27 - rem=virtio busy=false
+   | virtio sans effet après 19.2 s pour 2400x1500 (agent absent)
+28 - rem=virtio busy=false
+   | en attente : 2400x1500 refusée (2 échec(s)), prochaine tentative automatique plus tard
+29 - rem=virtio busy=false
+   | agent connecté
+   | nouvelle tentative demandée (refusée : 2400x1500)
+30 - rem=virtio busy=false
+   | taille voulue 2760x1688 (avant : 2400x1500)
+31 V:2760x1688 rem=virtio busy=true
+   | envoi virtio : 2760x1688, framebuffer 1024x768, agent absent
+32 V:2760x1688 rem=virtio busy=true
+   | réussi par virtio : 2760x1688 demandé, framebuffer 1024x768 après 3.0 s
+   | envoi virtio : 2760x1688, framebuffer 1024x768, agent absent
+33 - rem=virtio busy=true
+34 - rem=virtio busy=true
+35 - rem=virtio busy=true
+36 - rem=virtio busy=true
+37 - rem=virtio busy=false
+   | agent déconnecté
+   | virtio sans effet après 13.1 s pour 2760x1688 (agent absent)
+38 - rem=virtio busy=false
+   | en attente : 2760x1688 refusée (1 échec(s)), prochaine tentative automatique plus tard
+39 - rem=virtio busy=false
+   | taille voulue 3840x2400 (avant : 2760x1688)
+   | agent connecté
+   | nouvelle tentative demandée (refusée : aucune)
+40 - rem=virtio busy=false
+   | l'agent a refusé la résolution (refus cumulés : 4)
+   | en attente : framebuffer déjà à 3840x2400
+41 - rem=virtio busy=false
+   | taille voulue 1280x720 (avant : 3840x2400)
+42 V:1280x720 rem=virtio busy=true
+   | envoi virtio : 1280x720, framebuffer 3840x2400, agent absent
+43 - rem=virtio busy=false
+   | virtio sans effet après 12.0 s pour 1280x720 (agent absent)
+44 - rem=virtio busy=false
+   | en attente : 1280x720 refusée (1 échec(s)), prochaine tentative automatique plus tard
+45 - rem=virtio busy=false
+46 - rem=virtio busy=false
+47 - rem=virtio busy=false
+48 - rem=virtio busy=false
+   | taille voulue 1024x768 (avant : 1280x720)
+49 V:1024x768 rem=virtio busy=true
+   | agent déconnecté
+   | envoi virtio : 1024x768, framebuffer 3840x2400, agent absent
+50 - rem=virtio busy=true
+51 - rem=virtio busy=true
+52 - rem=virtio busy=true
+53 - rem=virtio busy=false
+   | virtio sans effet après 18.2 s pour 1024x768 (agent absent)
+54 - rem=virtio busy=false
+   | l'agent a refusé la résolution (refus cumulés : 5)
+   | en attente : 1024x768 refusée (1 échec(s)), prochaine tentative automatique plus tard
+55 - rem=virtio busy=false
+   | l'agent a refusé la résolution (refus cumulés : 6)
+56 - rem=virtio busy=false
+57 - rem=virtio busy=false
+   | taille voulue 1600x900 (avant : 1024x768)
+58 V:1600x900 rem=virtio busy=true
+   | l'agent a refusé la résolution (refus cumulés : 7)
+   | envoi virtio : 1600x900, framebuffer 3840x2400, agent absent
+59 - rem=virtio busy=false
+   | virtio sans effet après 12.0 s pour 1600x900 (agent absent)

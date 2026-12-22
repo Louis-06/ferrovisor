@@ -89,13 +89,18 @@ Conception : `docs/conception-linux.md`. Distributions : Ubuntu, Fedora, Debian 
   (`fvctl convert-backend`, sans QEMU). Voir `docs/plan-retrait-qemu.md` (« 17j fait »).
 - **Dossiers partagés de Windows sans Samba : fait (étape 19k, 2026-12-22).** Serveur SMB 3 en Rust `fv-smbd`
   (défaut `windows_backend = rust`, Samba en repli explicite). Voir `docs/phase-19k.md`.
-- **Logique de l'app descendue en Rust, lots 1 et 2 : faits (étape 19h, 2026-12-22).** Lot 1 : création Linux, tunnels, réseau,
+- **Logique de l'app descendue en Rust, lots 1, 2 et 3 : faits (étape 19h, 2026-12-22).** Lot 1 : création Linux, tunnels, réseau,
   catalogue d'images, instantanés, résumé du moteur et bandeau d'outils manquants (`fvctl doctor` propose la même commande
   d'installation). Lot 2 : la topologie du réseau (graphe, disposition, règles d'action) est dans `fv-core` (`logic::topology*`),
   exposée par `fv-ffi`, et décrite par `fvctl network topology` ; positions identiques à l'ancien code Swift sur 8 topologies de
   référence ; mise en page 0,1 / 0,5 / 2,2 ms pour 12 / 49 / 187 nœuds (plus longue qu'en Swift pur à cause de la liaison, sans
-  lenteur perceptible). Le lot 3 (cohérence, redimensionnement, agent, transfert de fichiers, capture) n'est pas commencé. Voir
-  `docs/phase-19h.md`.
+  lenteur perceptible). Lot 3 : le mode Cohérence (coordonnées, fenêtres, déroulement, souris, raccourcis), le redimensionnement,
+  les groupes d'applications et relais du Dock, les règles des transferts de fichiers et du presse-papiers, et les textes, l'arbre,
+  l'hexadécimal et les flux de la capture sont dans `fv-core` (`logic::coherence`, `resize`, `app_groups`, `file_transfer`,
+  `capture`) ; 113 tests portés avec les mêmes valeurs, plus des références figées produites par l'ancien Swift (11 fichiers,
+  comparés ligne à ligne) ; `AgentClient` n'était déjà qu'une enveloppe du protocole Rust ; part de Rust ≈ 91 % ; chaque appel
+  coûte de 0,3 à 25 µs de plus qu'en Swift pur (0,18 ms pour 60 fenêtres), sans effet visible. Le mode Cohérence et le
+  glisser-déposer restent à essayer à la main avec une VM Windows de test. Voir `docs/phase-19h.md`.
 - **Assistant réseau sans code C : construit, essais réels à faire (étape 19i, 2026-12-22).** Le shim C de vmnet est
   remplacé par du Rust pur (blocs Objective-C écrits à la main, libdispatch en FFI) ; `build.rs` et `csrc/` sont
   supprimés. Testé sans root avec un faux vmnet ; l'installation avec `sudo` et l'essai de VM en pont/hôte seul restent

@@ -106,9 +106,9 @@ import Testing
     @Test func surbrillanceHexadecimale() {
         let bytes = [UInt8](repeating: 0x41, count: 40)
         let l = CaptureLogic.hexLines(bytes, highlight: 14..<20)
-        #expect(l[0].highlight == 14...15)
-        #expect(l[1].highlight == 0...3)
-        #expect(l[2].highlight == nil)
+        #expect(l[0].highlightFrom == 14 && l[0].highlightTo == 15)
+        #expect(l[1].highlightFrom == 0 && l[1].highlightTo == 3)
+        #expect(l[2].highlightFrom == nil && l[2].highlightTo == nil)
     }
 
     @Test func fluxTcp() {

@@ -1,0 +1,448 @@
+tone [DNS] [pass] dns - - tcp=false
+tone [DNS] [firewall] blocked bloqué Ce paquet a été bloqué par le pare-feu de la carte : il n'a pas atteint sa destination. tcp=false
+tone [DNS] [cable] cable câble débranché Ce paquet a été perdu parce que le câble virtuel de la carte est débranché. tcp=false
+tone [DNS] [loss] lost perte simulée Ce paquet a été perdu volontairement par le lien dégradé de la carte (perte simulée, réglage « Qualité du lien »). tcp=false
+tone [DNS] [] dns - - tcp=false
+tone [DNS] [other] dns - - tcp=false
+tone [HTTP] [pass] web - - tcp=true
+tone [HTTP] [firewall] blocked bloqué Ce paquet a été bloqué par le pare-feu de la carte : il n'a pas atteint sa destination. tcp=true
+tone [HTTP] [cable] cable câble débranché Ce paquet a été perdu parce que le câble virtuel de la carte est débranché. tcp=true
+tone [HTTP] [loss] lost perte simulée Ce paquet a été perdu volontairement par le lien dégradé de la carte (perte simulée, réglage « Qualité du lien »). tcp=true
+tone [HTTP] [] web - - tcp=true
+tone [HTTP] [other] web - - tcp=true
+tone [TLS] [pass] secure - - tcp=true
+tone [TLS] [firewall] blocked bloqué Ce paquet a été bloqué par le pare-feu de la carte : il n'a pas atteint sa destination. tcp=true
+tone [TLS] [cable] cable câble débranché Ce paquet a été perdu parce que le câble virtuel de la carte est débranché. tcp=true
+tone [TLS] [loss] lost perte simulée Ce paquet a été perdu volontairement par le lien dégradé de la carte (perte simulée, réglage « Qualité du lien »). tcp=true
+tone [TLS] [] secure - - tcp=true
+tone [TLS] [other] secure - - tcp=true
+tone [QUIC] [pass] secure - - tcp=false
+tone [QUIC] [firewall] blocked bloqué Ce paquet a été bloqué par le pare-feu de la carte : il n'a pas atteint sa destination. tcp=false
+tone [QUIC] [cable] cable câble débranché Ce paquet a été perdu parce que le câble virtuel de la carte est débranché. tcp=false
+tone [QUIC] [loss] lost perte simulée Ce paquet a été perdu volontairement par le lien dégradé de la carte (perte simulée, réglage « Qualité du lien »). tcp=false
+tone [QUIC] [] secure - - tcp=false
+tone [QUIC] [other] secure - - tcp=false
+tone [ARP] [pass] local - - tcp=false
+tone [ARP] [firewall] blocked bloqué Ce paquet a été bloqué par le pare-feu de la carte : il n'a pas atteint sa destination. tcp=false
+tone [ARP] [cable] cable câble débranché Ce paquet a été perdu parce que le câble virtuel de la carte est débranché. tcp=false
+tone [ARP] [loss] lost perte simulée Ce paquet a été perdu volontairement par le lien dégradé de la carte (perte simulée, réglage « Qualité du lien »). tcp=false
+tone [ARP] [] local - - tcp=false
+tone [ARP] [other] local - - tcp=false
+tone [DHCP] [pass] local - - tcp=false
+tone [DHCP] [firewall] blocked bloqué Ce paquet a été bloqué par le pare-feu de la carte : il n'a pas atteint sa destination. tcp=false
+tone [DHCP] [cable] cable câble débranché Ce paquet a été perdu parce que le câble virtuel de la carte est débranché. tcp=false
+tone [DHCP] [loss] lost perte simulée Ce paquet a été perdu volontairement par le lien dégradé de la carte (perte simulée, réglage « Qualité du lien »). tcp=false
+tone [DHCP] [] local - - tcp=false
+tone [DHCP] [other] local - - tcp=false
+tone [ICMP] [pass] icmp - - tcp=false
+tone [ICMP] [firewall] blocked bloqué Ce paquet a été bloqué par le pare-feu de la carte : il n'a pas atteint sa destination. tcp=false
+tone [ICMP] [cable] cable câble débranché Ce paquet a été perdu parce que le câble virtuel de la carte est débranché. tcp=false
+tone [ICMP] [loss] lost perte simulée Ce paquet a été perdu volontairement par le lien dégradé de la carte (perte simulée, réglage « Qualité du lien »). tcp=false
+tone [ICMP] [] icmp - - tcp=false
+tone [ICMP] [other] icmp - - tcp=false
+tone [ICMPv6] [pass] icmp - - tcp=false
+tone [ICMPv6] [firewall] blocked bloqué Ce paquet a été bloqué par le pare-feu de la carte : il n'a pas atteint sa destination. tcp=false
+tone [ICMPv6] [cable] cable câble débranché Ce paquet a été perdu parce que le câble virtuel de la carte est débranché. tcp=false
+tone [ICMPv6] [loss] lost perte simulée Ce paquet a été perdu volontairement par le lien dégradé de la carte (perte simulée, réglage « Qualité du lien »). tcp=false
+tone [ICMPv6] [] icmp - - tcp=false
+tone [ICMPv6] [other] icmp - - tcp=false
+tone [SMB] [pass] windows - - tcp=true
+tone [SMB] [firewall] blocked bloqué Ce paquet a été bloqué par le pare-feu de la carte : il n'a pas atteint sa destination. tcp=true
+tone [SMB] [cable] cable câble débranché Ce paquet a été perdu parce que le câble virtuel de la carte est débranché. tcp=true
+tone [SMB] [loss] lost perte simulée Ce paquet a été perdu volontairement par le lien dégradé de la carte (perte simulée, réglage « Qualité du lien »). tcp=true
+tone [SMB] [] windows - - tcp=true
+tone [SMB] [other] windows - - tcp=true
+tone [SMB2] [pass] windows - - tcp=true
+tone [SMB2] [firewall] blocked bloqué Ce paquet a été bloqué par le pare-feu de la carte : il n'a pas atteint sa destination. tcp=true
+tone [SMB2] [cable] cable câble débranché Ce paquet a été perdu parce que le câble virtuel de la carte est débranché. tcp=true
+tone [SMB2] [loss] lost perte simulée Ce paquet a été perdu volontairement par le lien dégradé de la carte (perte simulée, réglage « Qualité du lien »). tcp=true
+tone [SMB2] [] windows - - tcp=true
+tone [SMB2] [other] windows - - tcp=true
+tone [TCP] [pass] plain - - tcp=true
+tone [TCP] [firewall] blocked bloqué Ce paquet a été bloqué par le pare-feu de la carte : il n'a pas atteint sa destination. tcp=true
+tone [TCP] [cable] cable câble débranché Ce paquet a été perdu parce que le câble virtuel de la carte est débranché. tcp=true
+tone [TCP] [loss] lost perte simulée Ce paquet a été perdu volontairement par le lien dégradé de la carte (perte simulée, réglage « Qualité du lien »). tcp=true
+tone [TCP] [] plain - - tcp=true
+tone [TCP] [other] plain - - tcp=true
+tone [UDP] [pass] plain - - tcp=false
+tone [UDP] [firewall] blocked bloqué Ce paquet a été bloqué par le pare-feu de la carte : il n'a pas atteint sa destination. tcp=false
+tone [UDP] [cable] cable câble débranché Ce paquet a été perdu parce que le câble virtuel de la carte est débranché. tcp=false
+tone [UDP] [loss] lost perte simulée Ce paquet a été perdu volontairement par le lien dégradé de la carte (perte simulée, réglage « Qualité du lien »). tcp=false
+tone [UDP] [] plain - - tcp=false
+tone [UDP] [other] plain - - tcp=false
+tone [] [pass] plain - - tcp=false
+tone [] [firewall] blocked bloqué Ce paquet a été bloqué par le pare-feu de la carte : il n'a pas atteint sa destination. tcp=false
+tone [] [cable] cable câble débranché Ce paquet a été perdu parce que le câble virtuel de la carte est débranché. tcp=false
+tone [] [loss] lost perte simulée Ce paquet a été perdu volontairement par le lien dégradé de la carte (perte simulée, réglage « Qualité du lien »). tcp=false
+tone [] [] plain - - tcp=false
+tone [] [other] plain - - tcp=false
+tone [xx] [pass] plain - - tcp=false
+tone [xx] [firewall] blocked bloqué Ce paquet a été bloqué par le pare-feu de la carte : il n'a pas atteint sa destination. tcp=false
+tone [xx] [cable] cable câble débranché Ce paquet a été perdu parce que le câble virtuel de la carte est débranché. tcp=false
+tone [xx] [loss] lost perte simulée Ce paquet a été perdu volontairement par le lien dégradé de la carte (perte simulée, réglage « Qualité du lien »). tcp=false
+tone [xx] [] plain - - tcp=false
+tone [xx] [other] plain - - tcp=false
+dir [out] VM →
+dir [in] → VM
+dir [network] réseau réel
+dir [gw] passerelle
+dir [] passerelle
+time 78096981376 7092508304 71,004473
+grouped 0 0
+time 47852512256 32570341312 15,282170
+grouped 0 0
+time 32386168946688 875082438656 31511,086508
+grouped 3229 3 229
+time 14490636304 188572838144 0,000000
+grouped 27021 27 021
+time 109510205112320 4580986744 109505,624125
+grouped 27880957 27 880 957
+time 128279492736 227019301888 0,000000
+grouped 0 0
+time 396142113792 16416018079744 0,000000
+grouped 0 0
+time 3797145896960 26737248992 3770,408647
+grouped 6 6
+time 245444935417856 137466578688 245307,468839
+grouped 0 0
+time 571447784 5445498344 0,000000
+grouped 0 0
+time 31519447285760 480999705411584 0,000000
+grouped 0 0
+time 33909726896 1121669464 32,788057
+grouped 0 0
+time 6379285774336 858126436 6378,427647
+grouped 12898 12 898
+time 50245441472 294553714688000 0,000000
+grouped 0 0
+time 3175649136 8909261217792 0,000000
+grouped 0 0
+time 507091362512896 7246809497600 499844,553015
+grouped 0 0
+time 470096640000 12861348397056 0,000000
+grouped 61 61
+time 29976494656 2524619292672 0,000000
+grouped 32893693 32 893 693
+time 45575961772032 516109538164736 0,000000
+grouped 1 1
+time 372098278621184 2051856416 372096,226764
+grouped 243547 243 547
+time 27043686944 2906625704 24,137061
+grouped 19721 19 721
+time 2132580773888 750391663616 1382,189110
+grouped 47400484 47 400 484
+time 50708307902464 1934962836480 48773,345065
+grouped 15227043 15 227 043
+time 1286592128 7738514415616 0,000000
+grouped 1860 1 860
+time 35914568160 1153462822 34,761105
+grouped 6 6
+time 208751094530048 1734202264 208749,360327
+grouped 10 10
+time 12151543744 13716804232 0,000000
+grouped 1082 1 082
+time 25360251264 33173555953664 0,000000
+grouped 12661 12 661
+time 355515629043712 22888928247808 332626,700795
+grouped 10511564 10 511 564
+time 34311170464 249380815372288 0,000000
+grouped 1078451 1 078 451
+grouped 0 0
+grouped 1 1
+grouped 9 9
+grouped 10 10
+grouped 99 99
+grouped 100 100
+grouped 999 999
+grouped 1000 1 000
+grouped 1001 1 001
+grouped 12345 12 345
+grouped 123456 123 456
+grouped 1234567 1 234 567
+grouped 18446744073709551615 18 446 744 073 709 551 615
+export [Capture · app3d] capture-capture-app3d.pcapng
+export [···] capture-reseau.pcapng
+export [VM app3d carte 1] capture-vm-app3d-carte-1.pcapng
+export [réseau Été] capture-réseau-été.pcapng
+export [A  B--C] capture-a-b-c.pcapng
+export [-x-] capture-x.pcapng
+export [] capture-reseau.pcapng
+export [日本語 test] capture-日本語-test.pcapng
+export [Ünï] capture-ünï.pcapng
+status En cours · 562 309 vus · 5 retenus · 77 777 plus anciens écartés (tampon plein) · erreur fichier : disque plein
+status En cours · 562 309 vus · 77 777 plus anciens écartés (tampon plein) · erreur fichier : disque plein
+status Arrêtée · 0 vus · 39 515 256 retenus · fichier : c.pcapng (268 093 888 paquets) · 3 000 paquets non écrits (disque trop lent)
+status Arrêtée · 0 vus · 39 515 256 retenus · fichier : c.pcapng (268 093 888 paquets) · 3 000 paquets non écrits (disque trop lent)
+status En cours · 2 448 vus · 0 retenus · 77 777 plus anciens écartés (tampon plein) · fichier : rel.pcapng (3 736 paquets) · 3 000 paquets non écrits (disque trop lent)
+status En cours · 2 448 vus · 0 retenus · 77 777 plus anciens écartés (tampon plein) · fichier : rel.pcapng (3 736 paquets) · 3 000 paquets non écrits (disque trop lent)
+status Arrêtée · 597 vus · 1 368 905 retenus · 77 777 plus anciens écartés (tampon plein) · 3 000 paquets non écrits (disque trop lent)
+status Arrêtée · 597 vus · 1 368 905 retenus · 77 777 plus anciens écartés (tampon plein) · 3 000 paquets non écrits (disque trop lent)
+status En cours · 0 vus · 5 retenus · fichier : c.pcapng (9 367 074 paquets) · 3 000 paquets non écrits (disque trop lent)
+status En cours · 0 vus · fichier : c.pcapng (9 367 074 paquets) · 3 000 paquets non écrits (disque trop lent)
+status Arrêtée · 4 vus · 8 353 retenus · 77 777 plus anciens écartés (tampon plein) · fichier : rel.pcapng (15 696 193 paquets) · 3 000 paquets non écrits (disque trop lent) · erreur fichier : disque plein
+status Arrêtée · 4 vus · 8 353 retenus · 77 777 plus anciens écartés (tampon plein) · fichier : rel.pcapng (15 696 193 paquets) · 3 000 paquets non écrits (disque trop lent) · erreur fichier : disque plein
+status En cours · 23 045 501 vus · 0 retenus · 3 000 paquets non écrits (disque trop lent)
+status En cours · 23 045 501 vus · 0 retenus · 3 000 paquets non écrits (disque trop lent)
+status Arrêtée · 53 vus · 69 387 retenus · 77 777 plus anciens écartés (tampon plein) · fichier : c.pcapng (22 484 339 paquets) · 3 000 paquets non écrits (disque trop lent)
+status Arrêtée · 53 vus · 69 387 retenus · 77 777 plus anciens écartés (tampon plein) · fichier : c.pcapng (22 484 339 paquets) · 3 000 paquets non écrits (disque trop lent)
+status En cours · 0 vus · 5 retenus · 77 777 plus anciens écartés (tampon plein) · fichier : rel.pcapng (1 368 323 131 paquets) · 3 000 paquets non écrits (disque trop lent)
+status En cours · 0 vus · 77 777 plus anciens écartés (tampon plein) · fichier : rel.pcapng (1 368 323 131 paquets) · 3 000 paquets non écrits (disque trop lent)
+status Arrêtée · 0 vus · 3 727 retenus
+status Arrêtée · 0 vus · 3 727 retenus
+status En cours · 398 785 737 vus · 0 retenus · fichier : c.pcapng (275 404 526 paquets) · erreur fichier : disque plein
+status En cours · 398 785 737 vus · 0 retenus · fichier : c.pcapng (275 404 526 paquets) · erreur fichier : disque plein
+status Arrêtée · 2 706 116 vus · 877 366 retenus · 77 777 plus anciens écartés (tampon plein) · fichier : rel.pcapng (940 880 848 paquets)
+status Arrêtée · 2 706 116 vus · 877 366 retenus · 77 777 plus anciens écartés (tampon plein) · fichier : rel.pcapng (940 880 848 paquets)
+status En cours · 135 291 202 vus · 5 retenus · 77 777 plus anciens écartés (tampon plein) · 3 000 paquets non écrits (disque trop lent)
+status En cours · 135 291 202 vus · 77 777 plus anciens écartés (tampon plein) · 3 000 paquets non écrits (disque trop lent)
+status Arrêtée · 0 vus · 564 retenus · 77 777 plus anciens écartés (tampon plein) · fichier : c.pcapng (4 846 paquets) · 3 000 paquets non écrits (disque trop lent)
+status Arrêtée · 0 vus · 564 retenus · 77 777 plus anciens écartés (tampon plein) · fichier : c.pcapng (4 846 paquets) · 3 000 paquets non écrits (disque trop lent)
+status En cours · 23 vus · 56 retenus · 77 777 plus anciens écartés (tampon plein) · fichier : rel.pcapng (2 932 paquets) · 3 000 paquets non écrits (disque trop lent)
+status En cours · 23 vus · 56 retenus · 77 777 plus anciens écartés (tampon plein) · fichier : rel.pcapng (2 932 paquets) · 3 000 paquets non écrits (disque trop lent)
+status Arrêtée · 0 vus · 77 777 plus anciens écartés (tampon plein) · erreur fichier : disque plein
+status Arrêtée · 0 vus · 77 777 plus anciens écartés (tampon plein) · erreur fichier : disque plein
+status En cours · 597 726 334 vus · 5 retenus · fichier : c.pcapng (423 329 paquets)
+status En cours · 597 726 334 vus · fichier : c.pcapng (423 329 paquets)
+status Arrêtée · 22 874 vus · 31 201 875 retenus · fichier : rel.pcapng (227 270 168 paquets)
+status Arrêtée · 22 874 vus · 31 201 875 retenus · fichier : rel.pcapng (227 270 168 paquets)
+status En cours · 0 vus · 674 retenus · 77 777 plus anciens écartés (tampon plein) · 3 000 paquets non écrits (disque trop lent)
+status En cours · 0 vus · 674 retenus · 77 777 plus anciens écartés (tampon plein) · 3 000 paquets non écrits (disque trop lent)
+status Arrêtée · 0 vus · 227 retenus · 77 777 plus anciens écartés (tampon plein) · fichier : c.pcapng (310 803 372 paquets) · 3 000 paquets non écrits (disque trop lent)
+status Arrêtée · 0 vus · 227 retenus · 77 777 plus anciens écartés (tampon plein) · fichier : c.pcapng (310 803 372 paquets) · 3 000 paquets non écrits (disque trop lent)
+tree 0 (0 n0 36 17 [(1 n1 88 12)]) (2 n2 46 1 [(3 n3 48 13 [(4 n4 76 16)])])
+tree 1 (0 n0 80 27) (1 n1 72 3 [(2 n2 51 16 [(3 n3 89 28 [(4 n4 28 11)]) (5 n5 84 27) (6 n6 55 16 [(7 n7 55 15)]) (8 n8 9 16 [(9 n9 82 22)]) (10 n10 74 5) (11 n11 57 14)]) (12 n12 18 6)])
+tree 2 (0 n0 24 21 [(1 n1 54 15 [(2 n2 13 22)])]) (3 n3 73 10)
+tree 3 (0 n0 13 21 [(1 n1 65 21 [(2 n2 98 18 [(3 n3 1 20)])])])
+tree 4 (0 n0 74 27 [(1 n1 20 17)])
+tree 5 (0 n0 90 27 [(1 n1 63 8 [(2 n2 45 26)])]) (3 n3 77 18 [(4 n4 41 2) (5 n5 3 3 [(6 n6 51 12 [(7 n7 43 28) (8 n8 14 0 [(9 n9 9 16)])]) (10 n10 87 21)])])
+tree 6 (0 n0 42 8 [(1 n1 79 27 [(2 n2 88 22) (3 n3 58 10 [(4 n4 56 23) (5 n5 70 26)])])]) (6 n6 13 22) (7 n7 38 8 [(8 n8 83 19)]) (9 n9 23 23 [(10 n10 82 12)])
+tree 7 
+tree 8 (0 n0 70 16) (1 n1 87 15)
+tree 9 (0 n0 71 24) (1 n1 14 22 [(2 n2 47 10 [(3 n3 69 3)])])
+tree 10 (0 n0 93 7 [(1 n1 3 17 [(2 n2 63 21 [(3 n3 44 4 [(4 n4 27 5)])]) (5 n5 14 6)]) (6 n6 20 26 [(7 n7 72 22)]) (8 n8 53 27 [(9 n9 54 20)])]) (10 n10 13 22)
+tree 11 (0 n0 31 10 [(1 n1 30 9 [(2 n2 98 11)])]) (3 n3 18 17) (4 n4 61 15 [(5 n5 11 7)])
+tree 12 
+tree 13 
+tree 14 (0 n0 79 29 [(1 n1 79 2 [(2 n2 8 15 [(3 n3 89 1 [(4 n4 88 9)])])])]) (5 n5 36 27 [(6 n6 85 29)])
+tree 15 (0 n0 36 9) (1 n1 65 6 [(2 n2 25 4) (3 n3 45 4 [(4 n4 1 24 [(5 n5 42 26)]) (6 n6 62 1)])])
+tree 16 (0 n0 33 5 [(1 n1 8 8 [(2 n2 53 27 [(3 n3 22 5)]) (4 n4 5 7) (5 n5 72 25)])])
+tree 17 (0 n0 23 1 [(1 n1 24 21)]) (2 n2 70 25 [(3 n3 57 7) (4 n4 50 2)]) (5 n5 50 1)
+tree 18 (0 n0 18 27 [(1 n1 28 29 [(2 n2 11 9 [(3 n3 45 9)])]) (4 n4 92 20 [(5 n5 63 20)])]) (6 n6 34 28 [(7 n7 84 28 [(8 n8 55 25)])]) (9 n9 53 20) (10 n10 98 25 [(11 n11 23 24)])
+tree 19 (0 n0 21 18 [(1 n1 8 6)]) (2 n2 3 26 [(3 n3 43 26 [(4 n4 15 28 [(5 n5 70 19)])])]) (6 n6 61 20 [(7 n7 87 19)]) (8 n8 83 12 [(9 n9 78 29 [(10 n10 77 9 [(11 n11 73 26)]) (12 n12 96 13)])])
+tree 20 (0 n0 61 9 [(1 n1 41 26 [(2 n2 79 22) (3 n3 73 6)])]) (4 n4 68 19)
+tree 21 (0 n0 4 3) (1 n1 71 18)
+tree 22 (0 n0 85 7 [(1 n1 72 22)]) (2 n2 33 0 [(3 n3 42 26) (4 n4 46 18 [(5 n5 47 8)])])
+tree 23 (0 n0 11 27 [(1 n1 62 7 [(2 n2 86 29 [(3 n3 25 11) (4 n4 62 21 [(5 n5 21 27)]) (6 n6 5 13)])])]) (7 n7 5 22 [(8 n8 80 26 [(9 n9 21 29 [(10 n10 31 29)]) (11 n11 78 20)])]) (12 n12 6 4)
+tree 24 
+tree 25 (0 n0 3 1 [(1 n1 28 10 [(2 n2 30 9)])]) (3 n3 57 2) (4 n4 89 25 [(5 n5 12 0 [(6 n6 52 16 [(7 n7 7 2)])])])
+tree 26 (0 n0 96 27 [(1 n1 75 2 [(2 n2 87 1) (3 n3 19 12 [(4 n4 90 19)])])])
+tree 27 
+tree 28 
+tree 29 (0 n0 89 28 [(1 n1 7 21)]) (2 n2 64 8) (3 n3 26 21 [(4 n4 98 4 [(5 n5 23 22) (6 n6 21 24)])])
+hex 0 -
+  0|0000|7a                                              |z|-
+hex 1 55..<79
+  0|0000|85 05 e8 7e 9c b2 21 77  46 89 8b 26 32 b4 cf de|...~..!wF..&2...|-
+  1|0010|f2 00 24 09 45 5e f0 00  d1 14 50 0f 79 6c c9 77|..$.E^....P.yl.w|-
+  2|0020|d9 72 41 e6 60 78 e2 15  71 f0 5b 2b 94 e2 07 31|.rA.`x..q.[+...1|-
+  3|0030|b2 c1 d9 df 5c 0e f0 94  6b ef 38 b8 26 fc d4 e5|....\...k.8.&...|7...15
+  4|0040|69 f3 41 69 67                                  |i.Aig|0...4
+hex 2 44..<70
+  0|0000|f6 a6 ac 79 a3 4a 04 2b  cb 48 76 3a 30 ff e1 47|...y.J.+.Hv:0..G|-
+  1|0010|63 71 4f 50 a0 e4 d7 4c  1a 43 80 11 d6 5a cd ac|cqOP...L.C...Z..|-
+  2|0020|da e8 53 2a 92                                  |..S*.|-
+hex 3 51..<51
+  0|0000|0d 4e 58 a4 46 ba 79 fc  73 ec 78 5f 87 bb 88 67|.NX.F.y.s.x_...g|-
+  1|0010|5b f9 8d 13 79 ee 0a 8e  d2 59 46 b7 21 57 f9 17|[...y....YF.!W..|-
+  2|0020|f9 9f d0 d4 e5 08 dc 85  75 6f d5               |........uo.|-
+hex 4 36..<36
+  0|0000|5c 6b 5e a4 0f a2 dc 78  79 7f 94 a7 0d e3 7f 9e|\k^....xy.......|-
+  1|0010|47 6a ff 66 ec de bb 22  0b e5 c1 7a 78 0e eb 5b|Gj.f..."...zx..[|-
+  2|0020|21 c4 dc f2 eb 46 8c e3  ad 30 f4 bf 92 1f a5 fe|!....F...0......|-
+  3|0030|d9 25 86 00 80 7d 3f 63  58 63 9d f4 f3 f7      |.%...}?cXc....|-
+hex 5 -
+  0|0000|a1 aa 7c 08 1d 14 aa 82  8d 7e d6 0c af f1 25 ae|..|......~....%.|-
+  1|0010|76                                              |v|-
+hex 6 -
+  0|0000|44 71 30 f0 38 d3 6a e5  0f eb 47 17 b0 c8 d8 b1|Dq0.8.j...G.....|-
+  1|0010|df 09 07 98 27 1d ac 06  56 f3 4c 24 22 5b 27 14|....'...V.L$"['.|-
+  2|0020|4e 16 23 8e 4f 0c 42 b7                         |N.#.O.B.|-
+hex 7 5..<15
+  0|0000|38 4b 53 bb 1f 87 c7 dc  ba 03 22 0a d3 77 ea 85|8KS......."..w..|5...14
+  1|0010|cd c3 8f b5 cd 67 3f cc  f2 1f b0 10 3e b2 4d 5f|.....g?.....>.M_|-
+  2|0020|bb 11 0f 17 fe 71 e6 67  7d 1b 7e ef 97 b9 3d 15|.....q.g}.~...=.|-
+  3|0030|8d c8 ce 1b 2a b5 a8 85                         |....*...|-
+hex 8 76..<103
+  0|0000|1e 4a cf 42 aa 74 bc 15  8d 48 32 75 c4 70      |.J.B.t...H2u.p|-
+hex 9 -
+  0|0000|14 3d f0 2b db dd f6 4c  f2 75 61 4d 50 55 c3   |.=.+...L.uaMPU.|-
+hex 10 24..<43
+  0|0000|b4 53 4e b2 6a c1 b7 a0  03 7a 2d 85 9e ea c2 d0|.SN.j....z-.....|-
+  1|0010|58 19 f2 af 30 92 6f c5  8c 88 b0 6a 31 cf 60 ec|X...0.o....j1.`.|8...15
+  2|0020|28 27 6b e1 b0 2c 26 c9  f2                     |('k..,&..|0...8
+hex 11 -
+  0|0000|c3 2f 36 d7 d9 92 99                            |./6....|-
+hex 12 -
+  0|0000|88 f7 6a 3a 0e f5 14 c4  64 e1 c4 f2 20 6b 47 3b|..j:....d... kG;|-
+  1|0010|2b 14 3c 86 8c 2d 18 10  4e b5 17 1f c9 15 12 ab|+.<..-..N.......|-
+  2|0020|d3 eb d3 31 af 1c f0 a6  2b d2 71 86 6b be bf   |...1....+.q.k..|-
+hex 13 3..<22
+  0|0000|60 ad d0 b9 c8 00 3b 03  33 b6 ec fc 27 b9 d4 8c|`.....;.3...'...|3...15
+  1|0010|84 a4 25 7a 79 ef 1f                            |..%zy..|0...5
+hex 14 17..<32
+  0|0000|8f 2c b8 61 37 2b 11 93  5f 2b a5 95 38 54 66 bf|.,.a7+.._+..8Tf.|-
+  1|0010|14 35 e8 a9 9b 87 49 5f  75 13 40 1d f4 8a 84 18|.5....I_u.@.....|1...15
+  2|0020|31 02 4c f5 18 3e                               |1.L..>|-
+hex 15 6..<27
+  0|0000|89 30 6a 44 42 8e d9 5c  e1 f9 c1 89 b1 cd c5 d2|.0jDB..\........|6...15
+  1|0010|59 f1 f2 fa 57 1b f7 26  f0 29 a0 d2 bf         |Y...W..&.)...|0...10
+hex 16 14..<25
+  0|0000|48                                              |H|-
+hex 17 -
+  0|0000|d4 4f 25 c4 47 53 c4 8e  26 7e ba f6 c3 4a c3 cd|.O%.GS..&~...J..|-
+  1|0010|a0 2a d9 10 23 3b 96 3a  9f 50 d5 1c 59 17 85 49|.*..#;.:.P..Y..I|-
+  2|0020|a5 a8 19 42 26 d0                               |...B&.|-
+hex 18 -
+  0|0000|e8 32 37 ad 81 b0                               |.27...|-
+hex 19 0..<28
+  0|0000|a7 eb e4 a1 2e 14 64 71  c9 96 94 57 de 08 35 d1|......dq...W..5.|0...15
+  1|0010|e8 c9 2a 5a bc 71 a2 70  73 5a b8 5e f7 97 2d 4b|..*Z.q.psZ.^..-K|0...11
+  2|0020|5d a4 fa 7a 76 e2 a6 90  3b 04 c9 ea 89 f2 cf ea|]..zv...;.......|-
+title 10.0.2.15:5000 ⇄ 93.184.216.34:80 · 6 paquets · 18 Kio vers le serveur, 5 o vers le client
+blk false 0 0 14 Héllo wörld\x0d\x0a\x09
+blk false 1 1 14 .
+blk false 2 0 7 ok\x7f\x0a
+blk false 3 1 14 .(A.\x0a\x09
+blk false 4 0 7 Héllo wörld\x0d\x0a\x09
+blk false 5 1 14 >j.......DB.wZe.q
+blk false 6 0 7 ok\x7f\x0a
+blk false 7 1 7 .(A.\x0a\x09
+blk false 8 0 7 Héllo wörld\x0d\x0a\x09
+blk false 9 1 0 R....j.B..\x0a.b..t...a....r..
+blk false 10 0 7 ok\x7f\x0a
+blk false 11 1 14 .(A.\x0a\x09
+blk false 12 0 0 Héllo wörld\x0d\x0a\x09
+blk false 13 1 7 ...-M`....,!
+blk false 14 0 0 ok\x7f\x0a
+blk false 15 1 0 .(A.\x0a\x09
+blk false 16 0 0 Héllo wörld\x0d\x0a\x09
+blk false 17 1 7 {=..$(.
+blk false 18 0 14 ok\x7f\x0a
+blk false 19 1 14 .(A.\x0a\x09
+blk false 20 0 7 Héllo wörld\x0d\x0a\x09
+blk false 21 1 0 ...
+blk false 22 0 0 ok\x7f\x0a
+blk false 23 1 14 .(A.\x0a\x09
+blk false 24 0 14 Héllo wörld\x0d\x0a\x09
+blk false 25 1 14 i.H./X..H...{.B..)...
+blk false 26 0 0 ok\x7f\x0a
+blk false 27 1 7 .(A.\x0a\x09
+blk false 28 0 7 Héllo wörld\x0d\x0a\x09
+blk false 29 1 0 ^...^z
+blk true 0 0 14 0000  48 c3 a9 6c 6c 6f 20 77  c3 b6 72 6c 64 0d 0a 09  H..llo w..rld...
+blk true 1 1 14 0000  1c                                                .
+blk true 2 0 7 0000  6f 6b 7f 0a                                       ok..
+blk true 3 1 14 0000  c3 28 41 0d 0a 09                                 .(A...
+blk true 4 0 7 0000  48 c3 a9 6c 6c 6f 20 77  c3 b6 72 6c 64 0d 0a 09  H..llo w..rld...
+blk true 5 1 14 0000  3e 6a ab 10 00 85 8d f2  1a 44 42 9c 77 5a 65 e5  >j.......DB.wZe.\x0a0010  71                                                q
+blk true 6 0 7 0000  6f 6b 7f 0a                                       ok..
+blk true 7 1 7 0000  c3 28 41 0d 0a 09                                 .(A...
+blk true 8 0 7 0000  48 c3 a9 6c 6c 6f 20 77  c3 b6 72 6c 64 0d 0a 09  H..llo w..rld...
+blk true 9 1 0 0000  52 e6 0b e9 90 6a 12 42  8f f5 0a eb 62 fd 18 74  R....j.B....b..t\x0a0010  ef fa ab 61 8f fb f9 c3  72 d1 15                 ...a....r..
+blk true 10 0 7 0000  6f 6b 7f 0a                                       ok..
+blk true 11 1 14 0000  c3 28 41 0d 0a 09                                 .(A...
+blk true 12 0 0 0000  48 c3 a9 6c 6c 6f 20 77  c3 b6 72 6c 64 0d 0a 09  H..llo w..rld...
+blk true 13 1 7 0000  f4 e5 86 2d 4d 60 01 15  bd de 2c 21              ...-M`....,!
+blk true 14 0 0 0000  6f 6b 7f 0a                                       ok..
+blk true 15 1 0 0000  c3 28 41 0d 0a 09                                 .(A...
+blk true 16 0 0 0000  48 c3 a9 6c 6c 6f 20 77  c3 b6 72 6c 64 0d 0a 09  H..llo w..rld...
+blk true 17 1 7 0000  7b 3d 85 0e 24 28 91                              {=..$(.
+blk true 18 0 14 0000  6f 6b 7f 0a                                       ok..
+blk true 19 1 14 0000  c3 28 41 0d 0a 09                                 .(A...
+blk true 20 0 7 0000  48 c3 a9 6c 6c 6f 20 77  c3 b6 72 6c 64 0d 0a 09  H..llo w..rld...
+blk true 21 1 0 0000  1b 11 96                                          ...
+blk true 22 0 0 0000  6f 6b 7f 0a                                       ok..
+blk true 23 1 14 0000  c3 28 41 0d 0a 09                                 .(A...
+blk true 24 0 14 0000  48 c3 a9 6c 6c 6f 20 77  c3 b6 72 6c 64 0d 0a 09  H..llo w..rld...
+blk true 25 1 14 0000  69 f4 48 11 2f 58 95 2e  48 b2 f7 b8 7b 89 42 92  i.H./X..H...{.B.\x0a0010  dc 29 10 ee 84                                    .)...
+blk true 26 0 0 0000  6f 6b 7f 0a                                       ok..
+blk true 27 1 7 0000  c3 28 41 0d 0a 09                                 .(A...
+blk true 28 0 7 0000  48 c3 a9 6c 6c 6f 20 77  c3 b6 72 6c 64 0d 0a 09  H..llo w..rld...
+blk true 29 1 0 0000  5e eb db 99 5e 7a                                 ^...^z
+plain Héllo wörld\x0d\x0a\x09.ok\x7f\x0a.(A.\x0a\x09Héllo wörld\x0d\x0a\x09>j.......DB.wZe.qok\x7f\x0a.(A.\x0a\x09Héllo wörld\x0d\x0a\x09R....j.B..\x0a.b..t...a....r..ok\x7f\x0a.(A.\x0a\x09Héllo wörld\x0d\x0a\x09...-M`....,!ok\x7f\x0a.(A.\x0a\x09Héllo wörld\x0d\x0a\x09{=..$(.ok\x7f\x0a.(A.\x0a\x09Héllo wörld\x0d\x0a\x09...ok\x7f\x0a.(A.\x0a\x09Héllo wörld\x0d\x0a\x09i.H./X..H...{.B..)...ok\x7f\x0a.(A.\x0a\x09Héllo wörld\x0d\x0a\x09^...^z
+title 10.0.2.15:5000 ⇄ 93.184.216.34:80 · 6 paquets · 18 Kio vers le serveur, 5 o vers le client · flux tronqué (limite d'affichage)
+blk false 0 0 14 Héllo wörld\x0d\x0a\x09
+blk false 1 1 14 .
+blk false 2 0 7 ok\x7f\x0a
+blk false 3 1 14 .(A.\x0a\x09
+blk false 4 0 7 Héllo wörld\x0d\x0a\x09
+blk false 5 1 14 >j.......DB.wZe.q
+blk false 6 0 7 ok\x7f\x0a
+blk false 7 1 7 .(A.\x0a\x09
+blk false 8 0 7 Héllo wörld\x0d\x0a\x09
+blk false 9 1 0 R....j.B..\x0a.b..t...a....r..
+blk false 10 0 7 ok\x7f\x0a
+blk false 11 1 14 .(A.\x0a\x09
+blk false 12 0 0 Héllo wörld\x0d\x0a\x09
+blk false 13 1 7 ...-M`....,!
+blk false 14 0 0 ok\x7f\x0a
+blk false 15 1 0 .(A.\x0a\x09
+blk false 16 0 0 Héllo wörld\x0d\x0a\x09
+blk false 17 1 7 {=..$(.
+blk false 18 0 14 ok\x7f\x0a
+blk false 19 1 14 .(A.\x0a\x09
+blk false 20 0 7 Héllo wörld\x0d\x0a\x09
+blk false 21 1 0 ...
+blk false 22 0 0 ok\x7f\x0a
+blk false 23 1 14 .(A.\x0a\x09
+blk false 24 0 14 Héllo wörld\x0d\x0a\x09
+blk false 25 1 14 i.H./X..H...{.B..)...
+blk false 26 0 0 ok\x7f\x0a
+blk false 27 1 7 .(A.\x0a\x09
+blk false 28 0 7 Héllo wörld\x0d\x0a\x09
+blk false 29 1 0 ^...^z
+blk true 0 0 14 0000  48 c3 a9 6c 6c 6f 20 77  c3 b6 72 6c 64 0d 0a 09  H..llo w..rld...
+blk true 1 1 14 0000  1c                                                .
+blk true 2 0 7 0000  6f 6b 7f 0a                                       ok..
+blk true 3 1 14 0000  c3 28 41 0d 0a 09                                 .(A...
+blk true 4 0 7 0000  48 c3 a9 6c 6c 6f 20 77  c3 b6 72 6c 64 0d 0a 09  H..llo w..rld...
+blk true 5 1 14 0000  3e 6a ab 10 00 85 8d f2  1a 44 42 9c 77 5a 65 e5  >j.......DB.wZe.\x0a0010  71                                                q
+blk true 6 0 7 0000  6f 6b 7f 0a                                       ok..
+blk true 7 1 7 0000  c3 28 41 0d 0a 09                                 .(A...
+blk true 8 0 7 0000  48 c3 a9 6c 6c 6f 20 77  c3 b6 72 6c 64 0d 0a 09  H..llo w..rld...
+blk true 9 1 0 0000  52 e6 0b e9 90 6a 12 42  8f f5 0a eb 62 fd 18 74  R....j.B....b..t\x0a0010  ef fa ab 61 8f fb f9 c3  72 d1 15                 ...a....r..
+blk true 10 0 7 0000  6f 6b 7f 0a                                       ok..
+blk true 11 1 14 0000  c3 28 41 0d 0a 09                                 .(A...
+blk true 12 0 0 0000  48 c3 a9 6c 6c 6f 20 77  c3 b6 72 6c 64 0d 0a 09  H..llo w..rld...
+blk true 13 1 7 0000  f4 e5 86 2d 4d 60 01 15  bd de 2c 21              ...-M`....,!
+blk true 14 0 0 0000  6f 6b 7f 0a                                       ok..
+blk true 15 1 0 0000  c3 28 41 0d 0a 09                                 .(A...
+blk true 16 0 0 0000  48 c3 a9 6c 6c 6f 20 77  c3 b6 72 6c 64 0d 0a 09  H..llo w..rld...
+blk true 17 1 7 0000  7b 3d 85 0e 24 28 91                              {=..$(.
+blk true 18 0 14 0000  6f 6b 7f 0a                                       ok..
+blk true 19 1 14 0000  c3 28 41 0d 0a 09                                 .(A...
+blk true 20 0 7 0000  48 c3 a9 6c 6c 6f 20 77  c3 b6 72 6c 64 0d 0a 09  H..llo w..rld...
+blk true 21 1 0 0000  1b 11 96                                          ...
+blk true 22 0 0 0000  6f 6b 7f 0a                                       ok..
+blk true 23 1 14 0000  c3 28 41 0d 0a 09                                 .(A...
+blk true 24 0 14 0000  48 c3 a9 6c 6c 6f 20 77  c3 b6 72 6c 64 0d 0a 09  H..llo w..rld...
+blk true 25 1 14 0000  69 f4 48 11 2f 58 95 2e  48 b2 f7 b8 7b 89 42 92  i.H./X..H...{.B.\x0a0010  dc 29 10 ee 84                                    .)...
+blk true 26 0 0 0000  6f 6b 7f 0a                                       ok..
+blk true 27 1 7 0000  c3 28 41 0d 0a 09                                 .(A...
+blk true 28 0 7 0000  48 c3 a9 6c 6c 6f 20 77  c3 b6 72 6c 64 0d 0a 09  H..llo w..rld...
+blk true 29 1 0 0000  5e eb db 99 5e 7a                                 ^...^z
+plain Héllo wörld\x0d\x0a\x09.ok\x7f\x0a.(A.\x0a\x09Héllo wörld\x0d\x0a\x09>j.......DB.wZe.qok\x7f\x0a.(A.\x0a\x09Héllo wörld\x0d\x0a\x09R....j.B..\x0a.b..t...a....r..ok\x7f\x0a.(A.\x0a\x09Héllo wörld\x0d\x0a\x09...-M`....,!ok\x7f\x0a.(A.\x0a\x09Héllo wörld\x0d\x0a\x09{=..$(.ok\x7f\x0a.(A.\x0a\x09Héllo wörld\x0d\x0a\x09...ok\x7f\x0a.(A.\x0a\x09Héllo wörld\x0d\x0a\x09i.H./X..H...{.B..)...ok\x7f\x0a.(A.\x0a\x09Héllo wörld\x0d\x0a\x09^...^z
+start true true -
+start true false -
+start false true -
+start false false Démarrez la VM : une capture ne voit que le trafic de ses cartes en marche.
+filter [] -
+filter [   ] -
+filter [port 53 and host 10.0.2.15] -
+filter [host 10.0.2] filtre invalide (colonne 6) : adresse IP invalide « 10.0.2 » après « host »
+  host 10.0.2
+       ^
+filter [tcp and (port 80] filtre invalide (colonne 9) : parenthèse ouvrante sans « ) » correspondante
+  tcp and (port 80
+          ^
+filter [  tcp  ] -

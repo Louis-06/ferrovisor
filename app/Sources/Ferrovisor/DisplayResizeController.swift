@@ -1,5 +1,6 @@
 import AppKit
 import FerrovisorKit
+import os
 
 /// Fait suivre à la résolution de l'invité la taille de la vue Écran (thread principal).
 ///
@@ -8,11 +9,9 @@ import FerrovisorKit
 /// Une boucle légère (150 ms) interroge l'état du framebuffer tant que l'écran est attaché.
 @MainActor
 final class DisplayResizeController {
-    private var driver: ResizeDriver
-    private var planner: ResizePlanner {
-        get { driver.planner }
-        set { driver.planner = newValue }
-    }
+    /// Planificateur et pilote de redimensionnement : en Rust (`fv_core::logic::resize`).
+    private let driver: ResizeDriver
+    private static let logger = Logger(subsystem: "io.github.ferrovisor.app", category: "resize")
     private var display: VMDisplay?
     private var auto = true
     private var retina = true
@@ -22,7 +21,7 @@ final class DisplayResizeController {
     private var metrics: (points: CGSize, scale: CGFloat)?
     private var task: Task<Void, Never>?
     private var lastReported: PixelSize?
-    private var lastRemembered: ResizePath?
+    private var lastRemembered: ResizePathKind?
     /// Mode Cohérence : taille de bureau imposée (pixels) et mise à l'échelle de Windows (%) ;
     /// ils priment sur la fenêtre et sur le mode Fixe tant qu'ils sont posés.
     private var coherence: (size: PixelSize, scalePercent: Int)?
@@ -31,7 +30,7 @@ final class DisplayResizeController {
 
     private let name: String
     private let agent: () -> AgentModel?
-    private let remember: (ResizePath?) -> Void
+    private let remember: (ResizePathKind?) -> Void
     private let onSize: (PixelSize?) -> Void
     private let virtioOnly: () -> Bool
     private let rememberLimit: (Int?) -> Void
@@ -43,19 +42,17 @@ final class DisplayResizeController {
     /// la fermeture).
     init(
         name: String = "",
-        remembered: ResizePath?,
+        remembered: ResizePathKind?,
         agent: @escaping () -> AgentModel?,
-        remember: @escaping (ResizePath?) -> Void,
+        remember: @escaping (ResizePathKind?) -> Void,
         onSize: @escaping (PixelSize?) -> Void,
         virtioOnly: @escaping () -> Bool = { false },
         pixelLimit: Int? = nil,
         rememberLimit: @escaping (Int?) -> Void = { _ in }
     ) {
-        var planner = ResizePlanner(
+        driver = ResizeDriver(
             remembered: virtioOnly() ? nil : remembered, virtioOnly: virtioOnly(),
-            pixelLimit: pixelLimit)
-        planner.label = name
-        driver = ResizeDriver(planner: planner)
+            pixelLimit: pixelLimit.map { UInt64(max(0, $0)) })
         self.name = name
         lastLimit = pixelLimit
         self.rememberLimit = rememberLimit
@@ -72,14 +69,15 @@ final class DisplayResizeController {
         self.display = display
         let frame = display.frameState
         note(
-            "écran attaché : framebuffer \(frame.size.width)x\(frame.size.height), agent "
+            "écran attaché : framebuffer \(frame.width)x\(frame.height), agent "
                 + "\(agent()?.isConnected == true ? "connecté" : "non connecté"), vue "
                 + "\(metrics.map { "\(Int($0.points.width))x\(Int($0.points.height)) pt @\($0.scale)x" } ?? "pas encore mesurée"), "
                 + "mode \(auto ? "auto" : "fixe"), Retina \(retina)")
         refreshWanted()
         driver.attach(
             now: now(), agentConnected: agent()?.isConnected ?? false,
-            failures: agent()?.resolutionFailures ?? 0)
+            failures: UInt64(agent()?.resolutionFailures ?? 0))
+        flushNotes()
         task?.cancel()
         task = Task { [weak self] in
             while !Task.isCancelled {
@@ -130,15 +128,19 @@ final class DisplayResizeController {
         coherenceNotBefore = notBefore
         refreshWanted()
         if value == nil, !auto, let size = restoreSize {
-            planner.want(clampedDisplaySize(size), now: now())
+            driver.want(size: clampedDisplaySize(size).display, now: now())
+            flushNotes()
         }
     }
 
     /// Refait la demande de taille refusée (après le réveil de l'écran de l'invité).
-    func retryRejected() { planner.retryRejected(now: now()) }
+    func retryRejected() {
+        driver.retryRejected(now: now())
+        flushNotes()
+    }
 
     /// Une demande de redimensionnement est en vol (réponse de Windows pas encore vue).
-    var isBusy: Bool { planner.isBusy }
+    var isBusy: Bool { driver.isBusy() }
 
     /// Taille de la vue (points) et facteur d'échelle de son écran.
     func viewChanged(points: CGSize, scale: CGFloat) {
@@ -151,29 +153,38 @@ final class DisplayResizeController {
 
     private func note(_ text: String) {
         let label = self.name
-        ResizePlanner.logger.notice("[\(label, privacy: .public)] \(text, privacy: .public)")
+        Self.logger.notice("[\(label, privacy: .public)] \(text, privacy: .public)")
+    }
+
+    /// Journal des décisions du planificateur (phrases produites côté Rust).
+    private func flushNotes() {
+        for text in driver.takeNotes() { note(text) }
     }
 
     private func now() -> Double { ProcessInfo.processInfo.systemUptime }
 
     private func refreshWanted() {
         if let coherence {
-            planner.want(clampedDisplaySize(coherence.size), now: max(now(), coherenceNotBefore))
+            driver.want(size: clampedDisplaySize(coherence.size).display, now: max(now(), coherenceNotBefore))
+            flushNotes()
             return
         }
         // Résolution fixe choisie dans les réglages : imposée telle quelle, la fenêtre met
         // l'écran à l'échelle.
         if !auto, let fixedSize {
-            planner.want(clampedDisplaySize(fixedSize), now: now())
+            driver.want(size: clampedDisplaySize(fixedSize).display, now: now())
+            flushNotes()
             return
         }
         guard auto, let m = metrics, m.points.width > 0, m.points.height > 0 else {
-            planner.clearWanted()
+            driver.clearWanted()
+            flushNotes()
             return
         }
         let target = DisplayGeometry.targetPixelSize(
             points: m.points, backingScale: m.scale, retina: retina)
-        planner.want(clampedDisplaySize(target), now: now())
+        driver.want(size: clampedDisplaySize(target).display, now: now())
+        flushNotes()
     }
 
     private func tick() {
@@ -188,13 +199,14 @@ final class DisplayResizeController {
         pushScale(to: agent)
         let action = driver.tick(
             now: now(), frame: frame, agentConnected: connected,
-            failures: agent?.resolutionFailures ?? 0, virtioOnly: virtioOnly(),
+            failures: UInt64(agent?.resolutionFailures ?? 0), virtioOnly: virtioOnly(),
             allowsReduction: coherence == nil && (auto || fixedSize == nil))
         // Un écran de l'invité éteint (veille) ignore les changements de résolution : une entrée
         // inoffensive (Maj, au plus une fois toutes les 10 s) le rallume avant chaque demande.
         if action != nil { display.wakeGuest() }
         switch action {
-        case .sendVirtio(let size):
+        case .sendVirtio(let wanted):
+            let size = PixelSize(wanted)
             do {
                 let sent = try display.requestSize(size)
                 note("SetDesktopSize \(sent.width)x\(sent.height) envoyé")
@@ -204,19 +216,23 @@ final class DisplayResizeController {
                 FileHandle.standardError.write(
                     Data("[affichage] SetDesktopSize \(size) impossible : \(message(for: error))\n".utf8))
             }
-        case .sendAgent(let size):
+        case .sendAgent(let wanted):
+            let size = PixelSize(wanted)
             note("SetResolution \(size.width)x\(size.height) envoyé à l'agent")
             agent?.requestResolution(width: size.width, height: size.height)
         case nil:
             break
         }
-        if planner.pixelLimit != lastLimit {
-            lastLimit = planner.pixelLimit
-            rememberLimit(lastLimit)
+        flushNotes()
+        let limit = driver.pixelLimit().map { Int($0) }
+        if limit != lastLimit {
+            lastLimit = limit
+            rememberLimit(limit)
         }
-        if planner.remembered != lastRemembered {
-            lastRemembered = planner.remembered
-            remember(planner.remembered)
+        let remembered = driver.remembered()
+        if remembered != lastRemembered {
+            lastRemembered = remembered
+            remember(remembered)
         }
     }
 

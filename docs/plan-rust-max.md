@@ -372,7 +372,7 @@ Rapport estimé = (retrait de dépendance ou de surface d'attaque) / effort. Cha
 
 - Lot 1 : `LinuxCreation`, `TunnelLogic`, `NetworkLogic*`, `ImageCatalogLogic`, `SnapshotLogic`, `EngineSummary`, `MissingToolsHint` (≈ 1 400 lignes + tests).
 - Lot 2 : `TopologyLogic`, `TopologyLayout`, `TopologyActions` (≈ 920). **Fait** (2026-12-22) : voir `docs/phase-19h.md`, partie « Lot 2 ».
-- Lot 3 : `CoherenceLogic`, `ResizePlanner`, `AgentClient`, `FileTransferFlow`, `CaptureLogic`, `AppGroups` (≈ 2 300).
+- Lot 3 : `CoherenceLogic`, `ResizePlanner`, `AgentClient`, `FileTransferFlow`, `CaptureLogic`, `AppGroups` (≈ 2 300). **Fait** (2026-12-22) : voir `docs/phase-19h.md`, partie « Lot 3 » et bilan (`AgentClient` était déjà une enveloppe du protocole Rust).
 - **Critères par lot** : (1) les tests Swift du lot sont portés en `#[test]` avec **les mêmes valeurs attendues** ; (2) l'app compile sans l'ancien
   fichier Swift et l'interface se comporte à l'identique (captures comparées pour `Topology`, essai manuel du mode Cohérence) ; (3) mesure : le
   temps d'un rafraîchissement de la topologie (nombre de nœuds de test) ne dépasse pas l'ancien ; (4) la taille de `Generated/fv_ffi.swift` est notée (elle
