@@ -69,6 +69,7 @@ fn print_states(s: &Settings) -> Result<String, String> {
 }
 
 /// Sert avec un moteur donné (réel, ou faux dans les tests). Renvoie le code de sortie.
+#[cfg_attr(not(fv_libtpms), allow(dead_code))] // construit sans libtpms : seuls les tests l'appellent
 pub fn serve<E: Engine>(engine: E, nv: NvDir, s: Settings) -> Result<(), String> {
     let ctrl = s.ctrl.clone().ok_or("canal de contrôle manquant")?;
     let mut d = Daemon::new(engine, nv, s.clone());
