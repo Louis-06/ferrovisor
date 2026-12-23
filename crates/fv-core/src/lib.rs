@@ -1218,7 +1218,7 @@ impl Manager {
         // Secure Boot et 3D s'excluent (pilote signé par un certificat de test, voir
         // `set_secure_boot` et `set_display_gpu`) : refus explicite aussi au démarrage, quel que
         // soit le moteur, si une configuration modifiée à la main les combine.
-        if config.is_windows()
+        if config.gpu3d_excludes_secure_boot()
             && config.firmware.secure_boot
             && config.display.gpu == fv_config::GpuMode::Virgl
         {
@@ -1652,7 +1652,7 @@ impl Manager {
             // Linux (étape 20c) : pas de pilote signé par un certificat de test, donc pas de contrainte
             // sur Secure Boot ; la 3D est le moteur OpenGL/Venus de `fv-vmm` (expérimental).
             if gpu == fv_config::GpuMode::Virgl
-                && config.is_windows()
+                && config.gpu3d_excludes_secure_boot()
                 && config.firmware.secure_boot
             {
                 // Le pilote 3D est signé par un certificat de test : Windows ne le charge qu'en
@@ -1679,6 +1679,9 @@ impl Manager {
         let mut config = bundle.load()?;
         if config.display.gpu_driver_installed != installed {
             config.display.gpu_driver_installed = installed;
+            if !installed {
+                config.display.gpu_driver_signed = false;
+            }
             bundle.save(&config)?;
         }
         self.info(bundle)

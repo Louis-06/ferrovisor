@@ -820,6 +820,30 @@ impl AgentLink {
         self.inner.update_agent(&exe).map(UpdateCheck::Updated)
     }
 
+    /// Attend que l'agent de l'invité soit celui de l'app (mis à jour ici, ou déjà en cours de mise à
+    /// jour par ailleurs), `timeout` au plus. À appeler avant une opération qu'un agent ancien ne
+    /// connaît pas ; si la mise à jour n'aboutit pas, l'opération est tentée quand même.
+    pub fn ensure_current_agent(&self, timeout: Duration) {
+        if matches!(
+            self.update_agent_if_needed(),
+            Ok(UpdateCheck::UpToDate | UpdateCheck::NoExe | UpdateCheck::Unsupported)
+        ) {
+            return;
+        }
+        let start = std::time::Instant::now();
+        while start.elapsed() < timeout {
+            let current = self.agent_info().is_some_and(|i| {
+                embedded_agent(i.is_linux())
+                    .and_then(|exe| fv_backend::tools_media::sha256_file(&exe).ok())
+                    .is_some_and(|h| i.agent_build.eq_ignore_ascii_case(&h))
+            });
+            if current {
+                return;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+
     /// Envoie un `Ping` et renvoie son identifiant (la réponse arrive en `AgentEvent::Pong`).
     pub fn ping(&self) -> Result<u64, AgentError> {
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);

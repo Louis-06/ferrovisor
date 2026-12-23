@@ -119,6 +119,7 @@ Conception : `docs/conception-linux.md`. Distributions : Ubuntu, Fedora, Debian 
   `d3d11_mapstress`), Vulkan (`vk_probe`, crate `ash`) et les essais DXMT du Mac sont en Rust. Dans Windows 11 ARM, sorties
   identiques octet pour octet à celles des sondes C. Reste en C : `virgl-neptune-probe.c`. Voir `docs/phase-19j.md`.
 - **App en anglais, avis de nouvelle version, granule de 4 Kio pour la 3D Windows : fait (phase 26, 2026-12-23).**
+  Pilote 3D signé par Microsoft pris en charge (Secure Boot actif, sans mode test), pas encore livré.
   Voir `docs/phase-26.md`.
 - **Le maximum en Rust** : la logique, les services et les outils invités en Rust ; Swift limité à
   l'interface macOS.

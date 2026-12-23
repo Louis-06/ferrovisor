@@ -445,7 +445,7 @@ pub fn service_state_name(s: u32) -> &'static str {
 
 /// Fichiers acceptés dans le paquet du pilote 3D (`GpuDriverFile`) : liste fermée, jamais de
 /// chemin.
-pub const GPU_DRIVER_FILES: [&str; 9] = [
+pub const GPU_DRIVER_FILES: [&str; 14] = [
     "viogpu3d.sys",
     "viogpu3d.inf",
     "viogpu3d.cat",
@@ -455,6 +455,11 @@ pub const GPU_DRIVER_FILES: [&str; 9] = [
     "virtio_icd.json",
     "vgpusrv.exe",
     "viogpuap.exe",
+    "neptune_umd_arm64.dll",
+    "neptune_umd_ec.dll",
+    "neptune_umd_x86.dll",
+    "vulkan_virtio_arm64.dll",
+    "vulkan_virtio_ec.dll",
 ];
 
 /// Nom de fichier du paquet 3D autorisé ?

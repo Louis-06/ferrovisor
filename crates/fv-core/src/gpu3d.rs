@@ -251,6 +251,8 @@ enum RebootWait {
 pub trait Gpu3dGuest {
     /// L'agent s'est-il annoncé ?
     fn connected(&self) -> bool;
+    /// Avant l'installation : l'agent doit connaître les fichiers du paquet.
+    fn prepare(&self) {}
     /// Opération sur le pilote 3D (`Status` doit répondre vite).
     fn driver(
         &self,
@@ -266,6 +268,9 @@ pub trait Gpu3dGuest {
 impl Gpu3dGuest for AgentLink {
     fn connected(&self) -> bool {
         self.agent_info().is_some()
+    }
+    fn prepare(&self) {
+        self.ensure_current_agent(Duration::from_secs(90));
     }
     fn driver(
         &self,
@@ -392,6 +397,17 @@ impl Manager {
     /// avec, Secure Boot est coupé (la VM garde le souvenir de l'avoir eu, voir
     /// `restore_secure_boot`). Refus propre si la pile 3D ou le paquet du pilote manquent.
     pub fn enable_3d(&self, name: &str, cut_secure_boot: bool) -> Result<VmInfo, CoreError> {
+        // Pilote signé par Microsoft : retenu avant le reste, Secure Boot n'est alors pas touché. Un
+        // pilote de test déjà dans Windows garde ses contraintes jusqu'à sa désinstallation.
+        let signed = fv_backend::tools_media::gpu_driver_package_signed();
+        let bundle = self.existing_bundle(name)?;
+        let config = bundle.load()?;
+        if !config.display.gpu_driver_installed
+            && config.display.gpu_driver_signed != signed
+            && matches!(self.backend.status(&bundle), VmState::Stopped)
+        {
+            self.update_config(&bundle, |c| c.display.gpu_driver_signed = signed)?;
+        }
         self.enable_3d_checked(name, cut_secure_boot, host_problem())
     }
 
@@ -410,7 +426,7 @@ impl Manager {
             return Err(CoreError::Gpu3d(problem));
         }
         let had_secure_boot = config.firmware.secure_boot;
-        if had_secure_boot {
+        if had_secure_boot && config.gpu3d_excludes_secure_boot() {
             if !cut_secure_boot {
                 return Err(CoreError::Gpu3dNeedsSecureBootOff(name.to_string()));
             }
@@ -418,7 +434,7 @@ impl Manager {
         }
         self.set_display_gpu(name, GpuMode::Virgl)?;
         self.update_config(&bundle, |c| {
-            c.display.restore_secure_boot |= had_secure_boot;
+            c.display.restore_secure_boot |= had_secure_boot && !c.firmware.secure_boot;
             c.display.gpu_driver_error = None;
             // Pilote déjà installé et chargé lors d'une activation précédente : rien à refaire.
             c.display.gpu_driver_task = if c.display.gpu_driver_installed {
@@ -558,7 +574,8 @@ impl Manager {
         on_event: &mut impl FnMut(Gpu3dEvent),
     ) -> Result<Gpu3dOutcome, CoreError> {
         let config = bundle.load()?;
-        if config.display.gpu != GpuMode::Virgl || config.firmware.secure_boot {
+        let signed = config.display.gpu_driver_signed;
+        if config.display.gpu != GpuMode::Virgl || (config.firmware.secure_boot && !signed) {
             return Ok(Gpu3dOutcome::Failed(
                 "la VM doit être en 3D et sans Secure Boot pour installer le pilote (fvctl gpu \
                  <vm> virgl --auto-driver)"
@@ -576,6 +593,7 @@ impl Manager {
                 )
             });
         }
+        guest.prepare();
         info!(%name, "installation automatique du pilote 3D");
         // Le mode test que l'agent active par `bcdedit` n'est effectif qu'au démarrage suivant : si
         // `pnputil` refuse le catalogue (éditeur non approuvé) alors que le mode test est inscrit
@@ -584,7 +602,7 @@ impl Manager {
         loop {
             on_event(Gpu3dEvent::Installing);
             let r = guest
-                .driver(GpuDriverAction::Install, true)
+                .driver(GpuDriverAction::Install, !signed)
                 .map_err(|e| CoreError::Gpu3d(format!("agent : {e}")))?;
             if r.ok {
                 break;
@@ -763,7 +781,10 @@ impl Manager {
             )));
         }
         // Le pilote n'est plus dans Windows : le retour au 2D n'est plus dangereux.
-        self.update_config(bundle, |c| c.display.gpu_driver_installed = false)?;
+        self.update_config(bundle, |c| {
+            c.display.gpu_driver_installed = false;
+            c.display.gpu_driver_signed = false;
+        })?;
         on_event(Gpu3dEvent::ShuttingDown);
         let _ = guest.power(false);
         let start = Instant::now();
@@ -1049,6 +1070,21 @@ mod tests {
             "rien n'a changé sans confirmation"
         );
         assert_eq!(r.cfg().display.gpu, GpuMode::Virtio);
+    }
+
+    /// Pilote signé par Microsoft : Secure Boot reste actif, sans confirmation.
+    #[test]
+    fn activation_pilote_signe_garde_secure_boot() {
+        let r = rig();
+        r.set(|c| {
+            c.firmware.secure_boot = true;
+            c.display.gpu_driver_signed = true;
+        });
+        let info = r.m.enable_3d_checked("g", false, None).unwrap();
+        assert!(info.config.firmware.secure_boot);
+        assert!(!info.config.display.restore_secure_boot);
+        assert_eq!(info.config.display.gpu, GpuMode::Virgl);
+        assert_eq!(info.config.display.gpu_driver_task, GpuDriverTask::Install);
     }
 
     #[test]

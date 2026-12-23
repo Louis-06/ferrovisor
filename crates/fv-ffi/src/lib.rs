@@ -326,6 +326,8 @@ pub struct VmInfo {
     pub secure_boot: bool,
     /// Pilote 3D installé dans Windows d'après Ferrovisor.
     pub gpu_driver_installed: bool,
+    /// Pilote 3D signé par Microsoft : celui de la VM en 3D, sinon celui que l'app installerait.
+    pub gpu_driver_signed: bool,
     /// Dossier du Mac partagé avec l'invité (Samba), s'il y en a un.
     pub share_folder: Option<String>,
     pub share_read_only: bool,
@@ -403,6 +405,13 @@ impl From<CoreInfo> for VmInfo {
             firmware_ferrovisor: c.firmware.ferrovisor,
             secure_boot: c.firmware.secure_boot,
             gpu_driver_installed: c.display.gpu_driver_installed,
+            gpu_driver_signed: if c.display.gpu == fv_config::GpuMode::Virgl
+                || c.display.gpu_driver_installed
+            {
+                c.display.gpu_driver_signed
+            } else {
+                fv_backend::tools_media::gpu_driver_package_signed()
+            },
             share_folder: c
                 .sharing
                 .folder()

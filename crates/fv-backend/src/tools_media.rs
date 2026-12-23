@@ -220,7 +220,7 @@ pub fn build_linux_tools_iso(tools_dir: &Path, agent: &Path) -> Result<PathBuf, 
 pub const GPU_DRIVER_DIR_NAME: &str = "viogpu3d-arm64";
 /// Fichiers du paquet envoyés à l'agent (`scripts/build-viogpu3d.sh`) ; les quatre premiers
 /// sont indispensables, les autres complètent le pilote en mode utilisateur (UMD, service).
-pub const GPU_DRIVER_FILES: [&str; 9] = [
+pub const GPU_DRIVER_FILES: [&str; 14] = [
     "viogpu3d.sys",
     "viogpu3d.inf",
     "viogpu3d.cat",
@@ -230,7 +230,22 @@ pub const GPU_DRIVER_FILES: [&str; 9] = [
     "virtio_icd.json",
     "vgpusrv.exe",
     "viogpuap.exe",
+    "neptune_umd_arm64.dll",
+    "neptune_umd_ec.dll",
+    "neptune_umd_x86.dll",
+    "vulkan_virtio_arm64.dll",
+    "vulkan_virtio_ec.dll",
 ];
+
+/// Certificat de test joint au paquet construit par `scripts/build-viogpu3d.sh`. **Absent** : le
+/// paquet est signé par Microsoft (ni mode test ni certificat à ajouter). Un paquet non signé dont
+/// le certificat manquerait est simplement refusé par Windows.
+pub const GPU_DRIVER_TEST_CERT: &str = "fv-test-signing.cer";
+
+/// Le paquet du pilote 3D trouvé sur cet hôte est-il signé par Microsoft ?
+pub fn gpu_driver_package_signed() -> bool {
+    find_gpu_driver_dir().is_some_and(|d| !d.join(GPU_DRIVER_TEST_CERT).exists())
+}
 
 /// Cherche le paquet du pilote 3D : `FV_GPU_DRIVER_DIR`, puis `<exécutable>/../Resources/viogpu3d-arm64`
 /// (app), puis `<exécutable>/../guest/viogpu3d-arm64` (layout `target/release` → `target/guest`).
@@ -249,7 +264,11 @@ pub fn find_gpu_driver_dir_in(
     env: Option<&std::ffi::OsStr>,
     exe_dir: Option<&Path>,
 ) -> Option<PathBuf> {
-    let complete = |d: &Path| GPU_DRIVER_FILES[..5].iter().all(|f| d.join(f).is_file());
+    let complete = |d: &Path| {
+        GPU_DRIVER_FILES[..5]
+            .iter()
+            .all(|f| *f == GPU_DRIVER_TEST_CERT || d.join(f).is_file())
+    };
     if let Some(p) = env.filter(|p| !p.is_empty()) {
         let p = PathBuf::from(p);
         return complete(&p).then_some(p);

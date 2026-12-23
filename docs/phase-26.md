@@ -26,5 +26,25 @@ refusait ces blobs, et Windows affichait un écran noir (erreur 43).
 Correction : pour une VM Windows en 3D, l'espace d'adresses de l'invité est créé avec un granule de 4 Kio
 (`hv_vm_config_set_ipa_granule`, **macOS 26 ou plus récent**, cherché à l'exécution). Les autres VM gardent 16 Kio.
 
-Essai du 2026-12-23, VM jetable, macOS 27.3, **sans mode test** : bureau affiché, périphérique « OK », Direct3D 11
-niveau 11_0 matériel, pixel relu exact. Le pilote signé n'est pas livré dans l'app : décision à prendre.
+## 26d. Pilote 3D signé par Microsoft
+
+Un paquet de pilote **sans** `fv-test-signing.cer` est traité comme signé par Microsoft : ni certificat ajouté, ni
+mode test, et Secure Boot reste actif. Un paquet non signé dont le certificat manquerait est refusé par Windows.
+L'agent invité est mis à jour avant l'installation (un agent ancien ne connaît pas tous les fichiers).
+
+Essais du 2026-12-23, VM jetables, macOS 27.3, Secure Boot actif, sans mode test :
+
+| Essai | Résultat |
+|---|---|
+| Installation automatique, redémarrage, bureau | OK, périphérique « OK », aucun blob refusé |
+| Direct3D 11 (niveau 11_0, GPU du Mac) | pixel relu exact |
+| Certificats de test retirés de Windows | le pilote se charge toujours |
+| Désinstallation, retour au 2D | OK, Secure Boot toujours actif |
+
+À vérifier dans la fenêtre de l'app : sans elle (`fvctl` seul), Windows en 3D s'est mis en 3840×2400 à 100 %.
+
+Pas essayé : jeux et logiciels 3D réels, longues séances, Vulkan (aucun pilote Vulkan côté Mac dans la pile livrée),
+Direct3D 12.
+
+**Le pilote signé n'est pas livré dans l'app** : il installe un service Windows à privilèges complets, la décision
+reste à prendre. Pour l'essayer : `FV_GPU_DRIVER_DIR=<dossier du paquet>`.

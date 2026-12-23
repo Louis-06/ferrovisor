@@ -19,8 +19,9 @@ public enum Gpu3dFlow {
         case disable
     }
 
-    public static func toggleAction(turningOn: Bool, secureBoot: Bool, driverInstalled: Bool) -> ToggleAction {
-        if turningOn { return secureBoot ? .confirmSecureBootCut : .enable(cutSecureBoot: false) }
+    public static func toggleAction(turningOn: Bool, secureBoot: Bool, driverInstalled: Bool, driverSigned: Bool = false) -> ToggleAction {
+        // Pilote signé par Microsoft : compatible avec Secure Boot, rien à couper.
+        if turningOn { return secureBoot && !driverSigned ? .confirmSecureBootCut : .enable(cutSecureBoot: false) }
         return driverInstalled ? .confirmUninstall : .disable
     }
 

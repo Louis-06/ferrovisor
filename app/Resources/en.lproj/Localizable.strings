@@ -356,6 +356,7 @@
 "Personnalisé…" = "Custom…";
 "Perte (%)" = "Loss (%)";
 "Pilote 3D : %@" = "3D driver: %@";
+"Direct3D 11 accéléré par le GPU du Mac. Le pilote 3D est signé par Microsoft : Secure Boot peut rester actif et Windows n'est pas mis en mode test. L'installation est automatique (Windows redémarre une fois). Fonctionnalité expérimentale." = "Direct3D 11 accelerated by the Mac’s GPU. The 3D driver is signed by Microsoft: Secure Boot can stay on and Windows is not put in test mode. Installation is automatic (Windows restarts once). Experimental feature.";
 "Pilote 3D : installé dans Windows" = "3D driver: installed in Windows";
 "Pilote 3D : pas encore installé" = "3D driver: not installed yet";
 "Pilote 3D…" = "3D driver…";

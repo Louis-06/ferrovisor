@@ -396,6 +396,10 @@ pub struct DisplayConfig {
     /// sans le désinstaller donnerait l'erreur 43 (même périphérique PCI).
     #[serde(default)]
     pub gpu_driver_installed: bool,
+    /// Le pilote 3D installé, ou à installer, est signé par Microsoft : ni mode test ni certificat, et compatible
+    /// avec Secure Boot. Absent (`false`) : pilote signé par notre certificat de test.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gpu_driver_signed: bool,
     /// Opération à mener sur le pilote 3D dès que l'agent est connecté (phase 14).
     #[serde(default)]
     pub gpu_driver_task: GpuDriverTask,
@@ -420,6 +424,7 @@ impl Default for DisplayConfig {
             retina: true,
             gpu: GpuMode::default(),
             gpu_driver_installed: false,
+            gpu_driver_signed: false,
             gpu_driver_task: GpuDriverTask::None,
             gpu_driver_error: None,
             restore_secure_boot: false,
@@ -839,6 +844,12 @@ impl VmConfig {
             linux: None,
             created_at: Utc::now(),
         }
+    }
+
+    /// La 3D de cette VM et Secure Boot s'excluent : Windows avec le pilote signé par un certificat
+    /// de test (mode test, ignoré sous Secure Boot).
+    pub fn gpu3d_excludes_secure_boot(&self) -> bool {
+        self.is_windows() && !self.display.gpu_driver_signed
     }
 
     /// Invité Windows 11 ARM ?

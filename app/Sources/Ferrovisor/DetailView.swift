@@ -418,6 +418,8 @@ struct DetailView: View {
     /// (le pilote 3D est signé par un certificat de test : mode test de Windows requis).
     private func secureBootSection(idle: Bool) -> some View {
         let info = model.secureBoot[vm.name]
+        // Pilote 3D signé par notre certificat de test seulement.
+        let gpu3dBlocks = vm.displayGpu3d && !vm.isLinux && !vm.gpuDriverSigned
         let missingFirmware = info.map { !$0.firmwareAvailable } ?? false
         return Section("Secure Boot") {
             Toggle(
@@ -426,11 +428,11 @@ struct DetailView: View {
                     get: { vm.secureBoot },
                     set: { on in Task { await model.setSecureBoot(vm.name, on) } })
             )
-            .disabled(!idle || !isStopped || (missingFirmware && !vm.secureBoot) || (vm.displayGpu3d && !vm.isLinux && !vm.secureBoot))
+            .disabled(!idle || !isStopped || (missingFirmware && !vm.secureBoot) || (gpu3dBlocks && !vm.secureBoot))
             .help("VM arrêtée. Bascule sur le firmware Ferrovisor et enrôle les clés (Ferrovisor + Microsoft).")
             Text(
                 String(localized: "Le firmware vérifie les signatures du chargeur de démarrage. Les clés sont propres à Ferrovisor (PK, KEK) ; les certificats officiels de Microsoft sont enrôlés dans KEK et db.")
-                    + (vm.isLinux ? "" : String(localized: " Incompatible avec la 3D expérimentale (mode test de Windows)."))
+                    + (vm.isLinux || vm.gpuDriverSigned ? "" : String(localized: " Incompatible avec la 3D expérimentale (mode test de Windows)."))
             )
             .font(.callout).foregroundStyle(.secondary).fullText()
             if missingFirmware {
@@ -438,7 +440,7 @@ struct DetailView: View {
                     "Firmware Ferrovisor non construit : scripts/build-firmware.sh", systemImage: "exclamationmark.triangle"
                 ).foregroundStyle(.orange)
             }
-            if vm.displayGpu3d && !vm.isLinux && !vm.secureBoot {
+            if gpu3dBlocks && !vm.secureBoot {
                 Label("La 3D est activée : désactivez-la pour utiliser Secure Boot.", systemImage: "info.circle")
                     .foregroundStyle(.secondary).fullText()
             }
@@ -515,7 +517,8 @@ struct DetailView: View {
                     get: { vm.displayGpu3d },
                     set: { on in
                         switch Gpu3dFlow.toggleAction(
-                            turningOn: on, secureBoot: vm.secureBoot, driverInstalled: vm.gpuDriverInstalled)
+                            turningOn: on, secureBoot: vm.secureBoot, driverInstalled: vm.gpuDriverInstalled,
+                            driverSigned: vm.gpuDriverSigned)
                         {
                         case .confirmSecureBootCut: confirmingSecureBootCut = true
                         case .enable(let cut): Task { await model.enableGpu3d(vm.name, cutSecureBoot: cut) }
@@ -530,7 +533,9 @@ struct DetailView: View {
                     phase: vm.gpu3dPhase, idle: idle, hostAvailable: unavailable == nil))
             .help("VM arrêtée pour l'activer. Le pilote s'installe tout seul au démarrage suivant.")
             Text(
-                String(localized: "Vulkan et Direct3D 11 accélérés par le GPU du Mac. Le pilote 3D n'est pas signé par Microsoft : Windows passe en mode test (filigrane « Mode test ») et Secure Boot est coupé. L'installation est automatique. Fonctionnalité expérimentale.")
+                vm.gpuDriverSigned
+                    ? String(localized: "Direct3D 11 accéléré par le GPU du Mac. Le pilote 3D est signé par Microsoft : Secure Boot peut rester actif et Windows n'est pas mis en mode test. L'installation est automatique (Windows redémarre une fois). Fonctionnalité expérimentale.")
+                    : String(localized: "Vulkan et Direct3D 11 accélérés par le GPU du Mac. Le pilote 3D n'est pas signé par Microsoft : Windows passe en mode test (filigrane « Mode test ») et Secure Boot est coupé. L'installation est automatique. Fonctionnalité expérimentale.")
             )
             .font(.callout).foregroundStyle(.secondary).fullText()
             if let reason = unavailable {

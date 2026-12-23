@@ -338,14 +338,8 @@ fn install(
         Ok(d) => d,
         Err(m) => return fail(id, "fichiers", m),
     };
-    // 1. Fichiers : tous présents, taille et empreinte conformes, les cinq indispensables compris.
-    for needed in [
-        "viogpu3d.sys",
-        INF,
-        "viogpu3d.cat",
-        CERT_FILE,
-        "neptune_umd.dll",
-    ] {
+    // 1. Fichiers : tous présents, taille et empreinte conformes, les quatre indispensables compris.
+    for needed in ["viogpu3d.sys", INF, "viogpu3d.cat", "neptune_umd.dll"] {
         if !files.iter().any(|f| f.name == needed) {
             return fail(
                 id,
@@ -377,9 +371,12 @@ fn install(
             Err(e) => return fail(id, "fichiers", e),
         }
     }
+    // Pas de certificat de test dans le paquet : pilote signé par Microsoft. Rien à changer dans
+    // Windows (ni mode test, ni certificat) ; un paquet non signé serait refusé par `pnputil`.
+    let signed = !files.iter().any(|f| f.name == CERT_FILE);
     // 2. Mode test : impossible avec Secure Boot (bcdedit échoue, ou le mode test est ignoré).
     let status = read_status();
-    if status.secure_boot == Some(true) {
+    if !signed && status.secure_boot == Some(true) {
         return result(
             id,
             false,
@@ -422,7 +419,9 @@ fn install(
                     l'installation."
             .to_string();
     }
-    if !status.ci_policies.is_empty() {
+    // Pilote signé par Microsoft : la politique n'est pas un refus certain (essai du 2026-12-23 : une
+    // politique de drivers appliquée le laisse charger) ; la vérification finale tranche.
+    if !status.ci_policies.is_empty() && (!signed || remove_ci_policy) {
         let list = status
             .ci_policies
             .iter()
@@ -475,7 +474,7 @@ fn install(
              redémarrage)."
         );
     }
-    if !status.testsigning {
+    if !signed && !status.testsigning {
         if !testsigning {
             return result(
                 id,
@@ -498,7 +497,12 @@ fn install(
     // 3. Certificat de test : Root + TrustedPublisher.
     let cer = dir.join(CERT_FILE);
     let cer = cer.to_string_lossy().to_string();
-    for store in ["Root", "TrustedPublisher"] {
+    let stores: &[&str] = if signed {
+        &[]
+    } else {
+        &["Root", "TrustedPublisher"]
+    };
+    for store in stores {
         let (code, out) = run_cmd("certutil.exe", &["-addstore", "-f", store, &cer]);
         if code != 0 {
             return fail(

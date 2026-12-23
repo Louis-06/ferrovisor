@@ -1550,20 +1550,24 @@ fn gpu_auto_driver(
             let info = manager.enable_3d(name, true)?;
             if json_out {
                 print_json(&json!({
-                    "name": name, "gpu": "virgl", "secure_boot_cut": had_sb,
+                    "name": name, "gpu": "virgl", "secure_boot_cut": had_sb && !info.config.firmware.secure_boot,
                     "gpu3d_phase": info.gpu3d,
                 }));
             } else {
-                if had_sb {
+                if had_sb && !info.config.firmware.secure_boot {
                     println!(
                         "Secure Boot coupé pour « {name} » (le pilote 3D exige le mode test de \
                          Windows : filigrane « Mode test » sur le bureau)."
                     );
                 }
+                let mode = if info.config.display.gpu_driver_signed {
+                    "pilote signé par Microsoft"
+                } else {
+                    "mode test"
+                };
                 println!(
                     "3D activée pour « {name} » : au prochain `fvctl start {name}`, dès que l'agent \
-                     est connecté, le pilote s'installe tout seul (mode test, redémarrage de \
-                     Windows)."
+                     est connecté, le pilote s'installe tout seul ({mode}, redémarrage de Windows)."
                 );
             }
             Ok(())
@@ -1619,7 +1623,7 @@ fn watch_gpu3d(manager: &Manager, name: &str, json_out: bool) -> Result<(), Core
         |ev| match ev {
             Gpu3dEvent::WaitingAgent => say("Attente de l'agent Ferrovisor dans Windows…"),
             Gpu3dEvent::Installing => {
-                say("Installation du pilote 3D (certificat de test, mode test, pnputil)…");
+                say("Installation du pilote 3D…");
             }
             Gpu3dEvent::Rebooting => say("Pilote installé : redémarrage de Windows…"),
             Gpu3dEvent::Verifying => say("Vérification : pilote « 3D controller » chargé ?"),
