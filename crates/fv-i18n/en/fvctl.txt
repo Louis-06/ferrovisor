@@ -2593,3 +2593,51 @@ en: unavailable
 
 fr: inactive
 en: inactive
+
+fr: Matériel d'une VM : processeurs, mémoire, taille du disque. VM arrêtée. Le disque ne fait que grandir ; la partition du système est étendue au démarrage suivant par l'agent. Sans option, affiche les valeurs
+en: Hardware of a VM: processors, memory, disk size. VM stopped. The disk can only grow; the agent extends the system partition at the next start. With no option, shows the values
+
+fr: Taille du disque en Gio
+en: Disk size in GiB
+
+fr: « {=} » : {} vCPU, {} Mio de mémoire, disque de {} Gio
+en: “{1}”: {2} vCPUs, {3} MiB of memory, {4} GiB disk
+
+fr: La partition du système sera étendue au prochain démarrage.
+en: The system partition will be extended at the next start.
+
+fr: Partition du système non étendue : {}
+en: System partition not extended: {1}
+
+fr: Extension de la partition du système en cours (quelques minutes au plus)…
+en: Extending the system partition (a few minutes at most)…
+
+fr: « {} » est en pause.
+en: “{1}” is paused.
+
+fr: « {} » a repris.
+en: “{1}” has resumed.
+
+fr: État suspendu de « {} » abandonné : elle démarrera normalement.
+en: Suspended state of “{1}” discarded: it will start normally.
+
+fr: « {} » est suspendue : `fvctl start {}` la reprend.
+en: “{1}” is suspended: `fvctl start {2}` resumes it.
+
+fr: suspendue
+en: suspended
+
+fr: en pause
+en: paused
+
+fr: Enregistre la mémoire de la VM sur le disque puis l'éteint : le démarrage suivant la reprend où elle en était. Impossible avec la 3D (utilisez `pause`)
+en: Saves the VM's memory to disk, then turns it off: the next start resumes it where it left off. Not possible with 3D (use `pause`)
+
+fr: Fige une VM : elle garde sa mémoire et ne consomme plus de processeur (`resume` la relance)
+en: Freezes a VM: it keeps its memory and uses no more CPU (`resume` restarts it)
+
+fr: Relance une VM en pause, ou reprend une VM suspendue
+en: Continues a paused VM, or resumes a suspended VM
+
+fr: VM déjà suspendue : abandonne la mémoire enregistrée (démarrage normal ensuite)
+en: VM already suspended: discards the saved memory (normal start afterwards)

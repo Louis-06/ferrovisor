@@ -182,6 +182,15 @@ impl VmBundle {
     pub fn virtiofs_active_marker(&self) -> PathBuf {
         self.run_dir().join("virtiofs.active")
     }
+    /// Configuration avec laquelle la séance en cours a démarré (elle a pu être modifiée depuis).
+    pub fn session_config(&self) -> PathBuf {
+        self.run_dir().join("session.json")
+    }
+    /// Dossiers virtio-fs imposés au prochain démarrage : ceux que décrit la mémoire à recharger.
+    /// Même format que [`Self::virtiofs_active_marker`] ; vide : aucun.
+    pub fn virtiofs_resume(&self) -> PathBuf {
+        self.root.join("virtiofs-resume")
+    }
     /// Marqueur durable : le dernier `Hello` de l'agent Linux annonçait `virtiofs` (agent à jour et
     /// noyau capable). Sert au réglage « auto » des dossiers partagés ; absent : CIFS comme avant.
     pub fn virtiofs_support_marker(&self) -> PathBuf {

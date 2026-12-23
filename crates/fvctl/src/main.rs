@@ -332,6 +332,33 @@ enum Command {
         #[arg(long)]
         restore_secure_boot: bool,
     },
+    /// Fige une VM : elle garde sa mémoire et ne consomme plus de processeur (`resume` la relance)
+    Pause { name: String },
+    /// Relance une VM en pause, ou reprend une VM suspendue
+    Resume { name: String },
+    /// Enregistre la mémoire de la VM sur le disque puis l'éteint : le démarrage suivant la reprend
+    /// où elle en était. Impossible avec la 3D (utilisez `pause`)
+    Suspend {
+        name: String,
+        /// VM déjà suspendue : abandonne la mémoire enregistrée (démarrage normal ensuite)
+        #[arg(long)]
+        discard: bool,
+    },
+    /// Matériel d'une VM : processeurs, mémoire, taille du disque. VM arrêtée. Le disque ne fait que
+    /// grandir ; la partition du système est étendue au démarrage suivant par l'agent. Sans option,
+    /// affiche les valeurs.
+    Hardware {
+        name: String,
+        /// Nombre de vCPU
+        #[arg(long)]
+        cpus: Option<u32>,
+        /// Mémoire en Mio
+        #[arg(long)]
+        memory: Option<u64>,
+        /// Taille du disque en Gio
+        #[arg(long)]
+        disk: Option<u64>,
+    },
     /// Carte son de la VM (sortie sur les haut-parleurs du Mac, pas de micro) : `on` ou `off`, VM
     /// arrêtée. Sans argument, affiche le réglage.
     Audio {
@@ -1331,6 +1358,26 @@ enum InstallCommand {
 
 fn vm_json(v: &VmInfo) -> serde_json::Value {
     serde_json::to_value(v).unwrap_or(serde_json::Value::Null)
+}
+
+/// Attend la fin de l'extension de la partition du système que l'ouverture du lien a déclenchée :
+/// partir avant perdrait son résultat.
+struct WaitDiskGrow<'a>(&'a fv_core::agent::AgentLink);
+
+impl Drop for WaitDiskGrow<'_> {
+    fn drop(&mut self) {
+        if !self.0.is_growing_disk() {
+            return;
+        }
+        alerter!("Extension de la partition du système en cours (quelques minutes au plus)…");
+        let end = std::time::Instant::now() + Duration::from_secs(1200);
+        while self.0.is_growing_disk()
+            && self.0.is_socket_connected()
+            && std::time::Instant::now() < end
+        {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
 }
 
 /// Surveille l'installation automatique d'une VM en marche jusqu'au bout : à l'extinction par
@@ -4267,6 +4314,8 @@ fn run_agent(
         }
         Ok(ExitCode::from(u8::from(!ok)))
     };
+    // Déclaré après `link` : libéré avant lui, quelle que soit la sortie.
+    let _grow = WaitDiskGrow(&link);
     if !wait_for(|| link.is_socket_connected()) {
         return report(
             false,
@@ -6473,7 +6522,13 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                     println!(
                         "{:<24} {:<14} {:<9} {:>5} {:>6} {} {:>5} {}",
                         v.config.name,
-                        fv_i18n::tr(v.state.to_string()),
+                        if v.suspended {
+                            t!("suspendue")
+                        } else if v.paused {
+                            t!("en pause")
+                        } else {
+                            fv_i18n::tr(v.state.to_string())
+                        },
                         match v.config.backend {
                             fv_config::BackendKind::Native => t!("natif"),
                             fv_config::BackendKind::Qemu => t!("ancien moteur"),
@@ -6886,6 +6941,75 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 print_json(&vm_json(&info));
             } else {
                 dire!("ISO d'installation et média unattend retirés de « {name} ».");
+            }
+        }
+        Command::Pause { name } => {
+            manager.pause(&name)?;
+            if json_out {
+                print_json(&vm_json(&manager.get(&name)?));
+            } else {
+                dire!("« {name} » est en pause.");
+            }
+        }
+        Command::Resume { name } => {
+            if manager.get(&name)?.suspended {
+                manager.start(&name)?;
+            } else {
+                manager.unpause(&name)?;
+            }
+            if json_out {
+                print_json(&vm_json(&manager.get(&name)?));
+            } else {
+                dire!("« {name} » a repris.");
+            }
+        }
+        Command::Suspend { name, discard } => {
+            if discard {
+                manager.discard_suspended(&name)?;
+            } else {
+                manager.suspend(&name, &|_| {})?;
+            }
+            if json_out {
+                print_json(&vm_json(&manager.get(&name)?));
+            } else if discard {
+                dire!("État suspendu de « {name} » abandonné : elle démarrera normalement.");
+            } else {
+                dire!("« {name} » est suspendue : `fvctl start {name}` la reprend.");
+            }
+        }
+        Command::Hardware {
+            name,
+            cpus,
+            memory,
+            disk,
+        } => {
+            let info = manager.update_hardware(
+                &name,
+                &fv_core::HardwareUpdate {
+                    cpus,
+                    memory_mib: memory,
+                    disk_gib: disk,
+                },
+            )?;
+            if json_out {
+                print_json(&vm_json(&info));
+            } else {
+                let c = &info.config;
+                dire!(
+                    "« {name} » : {} vCPU, {} Mio de mémoire, disque de {} Gio",
+                    c.cpus,
+                    c.memory_mib,
+                    c.disk_gib
+                );
+                match &info.disk_grow {
+                    fv_core::GrowState::None => {}
+                    fv_core::GrowState::Pending => {
+                        dire!("La partition du système sera étendue au prochain démarrage.")
+                    }
+                    fv_core::GrowState::Failed(reason) => {
+                        dire!("Partition du système non étendue : {}", fv_i18n::tr(reason))
+                    }
+                }
             }
         }
         Command::Audio { name, state } => {

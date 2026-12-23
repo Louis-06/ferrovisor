@@ -416,6 +416,9 @@ final class AppModel {
         }
     }
 
+    /// VM dont l'abandon de l'état suspendu attend une confirmation.
+    var discarding: String?
+
     func run(_ name: String, _ label: String, _ work: () async throws -> Void) async {
         pending[name] = label
         defer { pending[name] = nil }
@@ -432,11 +435,36 @@ final class AppModel {
     func start(_ name: String) async -> Bool {
         var ok = false
         finishTried.remove(name)
-        await run(name, String(localized: "Démarrage… appui automatique sur la touche de boot")) {
+        let resuming = vms.first { $0.name == name }?.suspended == true
+        let label =
+            resuming
+            ? String(localized: "Reprise de la mémoire…")
+            : String(localized: "Démarrage… appui automatique sur la touche de boot")
+        await run(name, label) {
             try await service.start(name)
             ok = true
         }
         return ok
+    }
+
+    func pause(_ name: String) async {
+        await run(name, String(localized: "Mise en pause…")) { try await service.pause(name) }
+    }
+
+    func unpause(_ name: String) async {
+        await run(name, String(localized: "Reprise…")) { try await service.unpause(name) }
+    }
+
+    func suspend(_ name: String) async {
+        await run(name, String(localized: "Enregistrement de la mémoire…")) {
+            try await service.suspend(name)
+        }
+    }
+
+    func discardSuspended(_ name: String) async {
+        await run(name, String(localized: "Abandon de l'état suspendu…")) {
+            try await service.discardSuspended(name)
+        }
     }
 
     func displayModel(for name: String) -> DisplayModel {
@@ -531,6 +559,18 @@ final class AppModel {
     }
 
     /// Carte son : VM arrêtée, prise en compte au prochain démarrage.
+    /// Renvoie le message d'erreur à afficher dans la feuille, `nil` si c'est fait.
+    func updateHardware(_ name: String, cpus: UInt32, memoryMib: UInt64, diskGib: UInt64) async -> String? {
+        var failure: String?
+        do {
+            try await service.updateHardware(name, cpus: cpus, memoryMib: memoryMib, diskGib: diskGib)
+        } catch {
+            failure = message(for: error)
+        }
+        await refresh()
+        return failure
+    }
+
     func setAudio(_ name: String, _ on: Bool) async {
         do {
             try await service.setAudio(name, on)

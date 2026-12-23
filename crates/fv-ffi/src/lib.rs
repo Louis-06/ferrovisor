@@ -294,6 +294,12 @@ pub struct VmInfo {
     pub cpus: u32,
     pub memory_mib: u64,
     pub disk_gib: u64,
+    /// Disque agrandi, partition du système pas encore étendue.
+    pub disk_grow_pending: bool,
+    /// La partition du système n'a pas pu être étendue : raison à afficher.
+    pub disk_grow_error: Option<String>,
+    pub paused: bool,
+    pub suspended: bool,
     pub install_iso: Option<String>,
     /// Média « Outils Ferrovisor » attaché (lecteur FV_TOOLS dans l'invité).
     pub tools_attached: bool,
@@ -388,6 +394,13 @@ impl From<CoreInfo> for VmInfo {
             cpus: c.cpus,
             memory_mib: c.memory_mib,
             disk_gib: c.disk_gib,
+            paused: v.paused,
+            suspended: v.suspended,
+            disk_grow_pending: v.disk_grow == fv_core::GrowState::Pending,
+            disk_grow_error: match v.disk_grow {
+                fv_core::GrowState::Failed(reason) => Some(fv_i18n::tr(&reason).to_string()),
+                _ => None,
+            },
             install_iso: c.install_iso.map(|p| p.to_string_lossy().into_owned()),
             tools_attached: c.tools_media,
             keyboard_mode: c.keyboard.mode.into(),
@@ -630,6 +643,7 @@ impl From<CoreError> for FvError {
             CoreError::NotFound(name) => Self::NotFound { name },
             CoreError::AlreadyExists(name) => Self::AlreadyExists { name },
             CoreError::Running(_)
+            | CoreError::Suspend(_)
             | CoreError::GpuDriverInstalled(_)
             | CoreError::Gpu3d(_)
             | CoreError::Gpu3dNeedsSecureBootOff(_)
@@ -638,7 +652,7 @@ impl From<CoreError> for FvError {
             | CoreError::LegacyEngine(_)
             | CoreError::Install(_)
             | CoreError::Network(_) => Self::Backend { message },
-            CoreError::Display(_) => Self::InvalidConfig { message },
+            CoreError::Hardware(_) | CoreError::Display(_) => Self::InvalidConfig { message },
             CoreError::SnapshotNotFound(_) | CoreError::Snapshot(_) => Self::Backend { message },
             CoreError::SnapshotExists(_) | CoreError::InvalidSnapshotName(_) => {
                 Self::InvalidConfig { message }
@@ -976,6 +990,51 @@ impl FvManager {
                 width: r.width,
                 height: r.height,
             }))
+    }
+
+    /// Fige la VM (elle garde sa mémoire).
+    pub fn pause_vm(&self, name: String) -> Result<(), FvError> {
+        Ok(self.manager.pause(&name)?)
+    }
+
+    pub fn unpause_vm(&self, name: String) -> Result<(), FvError> {
+        Ok(self.manager.unpause(&name)?)
+    }
+
+    /// Enregistre la mémoire puis éteint ; `start_vm` reprend.
+    pub fn suspend_vm(&self, name: String) -> Result<(), FvError> {
+        Ok(self.manager.suspend(&name, &|_| {})?)
+    }
+
+    pub fn discard_suspended(&self, name: String) -> Result<(), FvError> {
+        Ok(self.manager.discard_suspended(&name)?)
+    }
+
+    /// Pourquoi la VM ne peut pas être suspendue (`None` : elle le peut).
+    pub fn suspend_blocker(&self, name: String) -> Option<String> {
+        self.manager
+            .suspend_support(&name)
+            .err()
+            .map(|e| fv_i18n::tr(&e).to_string())
+    }
+
+    /// Change vCPU, mémoire et taille du disque (VM arrêtée ; le disque ne fait que grandir).
+    pub fn update_hardware(
+        &self,
+        name: String,
+        cpus: u32,
+        memory_mib: u64,
+        disk_gib: u64,
+    ) -> Result<(), FvError> {
+        self.manager.update_hardware(
+            &name,
+            &fv_core::HardwareUpdate {
+                cpus: Some(cpus),
+                memory_mib: Some(memory_mib),
+                disk_gib: Some(disk_gib),
+            },
+        )?;
+        Ok(())
     }
 
     /// Ajoute ou retire la carte son (VM arrêtée ; persisté).

@@ -183,7 +183,20 @@ pub(crate) struct OpLock {
 }
 
 impl OpLock {
+    /// Refusé sur une VM suspendue : sa mémoire décrit le disque tel qu'il est.
     pub(crate) fn acquire(bundle: &VmBundle, name: &str) -> Result<Self, CoreError> {
+        let lock = Self::acquire_suspended(bundle, name)?;
+        if crate::suspend::suspended_id(bundle).is_some() {
+            return Err(CoreError::Suspend(format!(
+                "« {name} » est suspendue : reprenez-la, ou abandonnez son état suspendu, avant \
+                 cette opération"
+            )));
+        }
+        Ok(lock)
+    }
+
+    /// Verrou seul, pour la reprise d'une VM suspendue et ce qui ne touche pas à son disque.
+    pub(crate) fn acquire_suspended(bundle: &VmBundle, name: &str) -> Result<Self, CoreError> {
         let dir = bundle.snapshots_dir();
         fs::create_dir_all(&dir)
             .map_err(|e| io_err(format!("création de {}", dir.display()), e))?;
@@ -331,6 +344,9 @@ fn find<'a>(metas: &'a [Snapshot], key: &str) -> Result<&'a Snapshot, CoreError>
         .ok_or_else(|| CoreError::SnapshotNotFound(key.to_string()))
 }
 
+/// Dossiers virtio-fs branchés pendant un instantané à chaud (vide : aucun).
+const SHARES_FILE: &str = "virtiofs";
+
 fn hardware_of(config: &VmConfig, tools_attached: bool) -> SnapshotHardware {
     SnapshotHardware {
         cpus: config.cpus,
@@ -414,7 +430,7 @@ fn media_of(dir: &Path) -> SnapshotMedia {
 /// Une installation automatique d'une VM Linux est-elle en cours ? Son média de réponses
 /// (`answers.iso`, qui contient le hachage du mot de passe et qui est effacé à la fin) ne peut pas
 /// entrer dans un instantané : un retour en arrière ne pourrait plus la poursuivre.
-fn unattended_install_running(config: &VmConfig) -> bool {
+pub(crate) fn unattended_install_running(config: &VmConfig) -> bool {
     config.is_linux() && config.unattended && config.install_iso.is_some()
 }
 
@@ -560,8 +576,10 @@ fn restore_cold_inner(
         // avec elles, même sans restauration de la configuration.
         let snap = VmBundle::at(&dir).load()?;
         let mut cur = bundle.load()?;
-        (cur.firmware != snap.firmware).then(|| {
+        // La taille du disque revient avec lui (il a pu être agrandi depuis).
+        (cur.firmware != snap.firmware || cur.disk_gib != snap.disk_gib).then(|| {
             cur.firmware = snap.firmware;
+            cur.disk_gib = snap.disk_gib;
             cur
         })
     };
@@ -686,7 +704,10 @@ impl Manager {
     /// Instantanés d'une VM, du plus ancien au plus récent.
     pub fn snapshots(&self, name: &str) -> Result<Vec<crate::SnapshotEntry>, CoreError> {
         let bundle = self.existing_bundle(name)?;
-        let metas = read_metas(&bundle);
+        let mut metas = read_metas(&bundle);
+        if let Some(id) = crate::suspend::suspended_id(&bundle) {
+            metas.retain(|m| m.id != id);
+        }
         let current = read_current(&bundle);
         let disk = self.backend.list_disk_snapshots(&bundle);
         if let Err(e) = &disk {
@@ -841,7 +862,7 @@ impl Manager {
     }
 
     /// Supprime l'instantané interne du disque, à froid ou à chaud selon l'état de la VM.
-    fn drop_disk_snapshot(&self, bundle: &VmBundle, tag: &str) {
+    pub(crate) fn drop_disk_snapshot(&self, bundle: &VmBundle, tag: &str) {
         let r = if self.backend.status(bundle) == VmState::Stopped {
             self.backend.delete_disk_snapshot(bundle, tag)
         } else {
@@ -853,7 +874,7 @@ impl Manager {
     }
 
     /// Instantané à chaud : pause, copie UEFI/TPM/config, `snapshot-save`, reprise.
-    fn take_live(
+    pub(crate) fn take_live(
         &self,
         bundle: &VmBundle,
         config: &VmConfig,
@@ -891,6 +912,17 @@ impl Manager {
         if let Err(e) = copy_state_files(bundle, &tmp) {
             let _ = remove_any(&tmp);
             return Err(e);
+        }
+        // Le matériel décrit par la mémoire est celui du démarrage, pas les réglages modifiés
+        // depuis ; de même pour les dossiers virtio-fs réellement branchés.
+        let session = fs::read_to_string(bundle.session_config())
+            .ok()
+            .and_then(|t| serde_json::from_str::<VmConfig>(&t).ok());
+        let config = session.as_ref().unwrap_or(config);
+        let shares = fs::read(bundle.virtiofs_active_marker()).unwrap_or_default();
+        if let Err(e) = fs::write(tmp.join(SHARES_FILE), shares) {
+            let _ = remove_any(&tmp);
+            return Err(io_err("enregistrement des dossiers partagés".into(), e));
         }
         let saved = self.backend.live_snapshot_save(bundle, &id, progress);
         guard.resume();
@@ -1054,8 +1086,8 @@ impl Manager {
     /// donc l'heure murale retarde de la durée de l'absence. L'agent la remet à l'heure de l'hôte.
     /// Au mieux : sans agent (ou agent ancien, qui ignore le message), chrony / timesyncd
     /// corrigent plus tard. Attend l'agent au plus 15 s (il se ré-annonce juste après la reprise).
-    fn sync_linux_clock(&self, bundle: &VmBundle) {
-        if !bundle.load().is_ok_and(|c| c.is_linux()) || !bundle.agent_socket().exists() {
+    pub(crate) fn sync_guest_clock(&self, bundle: &VmBundle) {
+        if !bundle.agent_socket().exists() {
             return;
         }
         let link = crate::agent::AgentLink::connect(bundle, |_| {});
@@ -1080,12 +1112,12 @@ impl Manager {
 
     /// Démarre la VM en pause avec le matériel de l'instantané puis charge la mémoire (processus
     /// neuf : seul cas où le chargement de la mémoire est fiable). Sur échec, la VM est coupée.
-    fn reload_memory(
+    pub(crate) fn reload_memory(
         &self,
         bundle: &VmBundle,
         meta: &Snapshot,
         progress: ProgressFn<'_>,
-    ) -> Result<(), String> {
+    ) -> Result<fv_backend::RunningVm, String> {
         let want_tools = meta.hardware.as_ref().is_some_and(|h| h.tools_media);
         let mut config = bundle.load().map_err(|e| e.to_string())?;
         // Un instantané sans carte son se recharge sans elle (à réactiver ensuite, VM arrêtée).
@@ -1096,10 +1128,16 @@ impl Manager {
             bundle.save(&config).map_err(|e| e.to_string())?;
         }
         progress(Progress::new("Démarrage de la VM en pause", None));
+        // Dossiers virtio-fs de l'époque : ils font partie du matériel. Absent d'un instantané
+        // ancien : les réglages actuels décident, comme avant.
+        let shares = bundle.snapshot_dir(&meta.id).join(SHARES_FILE);
+        if shares.is_file() {
+            fs::copy(&shares, bundle.virtiofs_resume()).map_err(|e| e.to_string())?;
+        }
         let opts_start = StartOptions { paused: true };
-        self.backend
-            .start(bundle, &opts_start)
-            .map_err(|e| format!("la VM n'a pas pu démarrer : {e}"))?;
+        let started = self.backend.start(bundle, &opts_start);
+        let _ = fs::remove_file(bundle.virtiofs_resume());
+        let vm = started.map_err(|e| format!("la VM n'a pas pu démarrer : {e}"))?;
         let r = self
             .backend
             .live_snapshot_load(bundle, &meta.disk_snapshot, progress);
@@ -1107,7 +1145,7 @@ impl Manager {
             let _ = self.backend.stop(bundle, false);
             return Err(format!("chargement de la mémoire en échec : {e}"));
         }
-        Ok(())
+        Ok(vm)
     }
 
     /// VM arrêtée. Instantané à froid : disque, UEFI, TPM. Instantané à chaud : par défaut la
@@ -1155,8 +1193,8 @@ impl Manager {
             return Ok(out);
         }
         match self.reload_memory(bundle, meta, progress) {
-            Ok(()) => {
-                self.sync_linux_clock(bundle);
+            Ok(_) => {
+                self.sync_guest_clock(bundle);
                 let _ = remove_any(&bundle.snapshots_dir().join(BACKUP_DIR));
                 write_current(bundle, Some(&meta.id));
                 out.resumed_memory = true;
@@ -1183,7 +1221,7 @@ impl Manager {
     pub fn delete_snapshot(&self, name: &str, key: &str) -> Result<(), CoreError> {
         let bundle = self.existing_bundle(name)?;
         self.refuse_legacy(&bundle)?;
-        let _lock = OpLock::acquire(&bundle, name)?;
+        let _lock = OpLock::acquire_suspended(&bundle, name)?;
         let metas = read_metas(&bundle);
         let meta = find(&metas, key)?.clone();
         let stopped = match self.backend.status(&bundle) {

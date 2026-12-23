@@ -119,6 +119,30 @@ public final class VmService: Sendable {
         }.value
     }
 
+    public func pause(_ name: String) async throws {
+        try await Task.detached { [manager] in try manager.pauseVm(name: name) }.value
+    }
+
+    public func unpause(_ name: String) async throws {
+        try await Task.detached { [manager] in try manager.unpauseVm(name: name) }.value
+    }
+
+    /// Enregistre la mémoire puis éteint ; `start` reprend.
+    public func suspend(_ name: String) async throws {
+        try await Task.detached { [manager] in try manager.suspendVm(name: name) }.value
+    }
+
+    public func discardSuspended(_ name: String) async throws {
+        try await Task.detached { [manager] in try manager.discardSuspended(name: name) }.value
+    }
+
+    /// Processeurs, mémoire et disque (VM arrêtée ; le disque ne fait que grandir).
+    public func updateHardware(_ name: String, cpus: UInt32, memoryMib: UInt64, diskGib: UInt64) async throws {
+        try await Task.detached { [manager] in
+            try manager.updateHardware(name: name, cpus: cpus, memoryMib: memoryMib, diskGib: diskGib)
+        }.value
+    }
+
     /// Ajoute ou retire la carte son (VM arrêtée ; persisté).
     public func setAudio(_ name: String, _ on: Bool) async throws {
         try await Task.detached { [manager] in

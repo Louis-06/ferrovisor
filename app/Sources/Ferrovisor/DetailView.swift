@@ -41,6 +41,7 @@ struct DetailView: View {
     @State private var confirmingGpuDisable = false
     @State private var confirmingSecureBootCut = false
     @State private var confirmingForceStop = false
+    @State private var editingHardware = false
 
     private var busyLabel: String? { model.pending[vm.name] }
     private var idle: Bool { busyLabel == nil }
@@ -48,7 +49,8 @@ struct DetailView: View {
     private var bannerLabel: String? {
         busyLabel ?? InstallProgress.label(vm.installPhase, detail: vm.installDetail) ?? vm.gpu3dLabel
     }
-    private var isStopped: Bool { vm.state == .stopped }
+    /// Arrêtée et modifiable : le matériel d'une VM suspendue est celui de sa mémoire.
+    private var isStopped: Bool { vm.state == .stopped && !vm.suspended }
     private var isRunning: Bool { vm.state == .running }
 
     var body: some View {
@@ -92,8 +94,8 @@ struct DetailView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(vm.name).font(.title2.bold()).lineLimit(1).truncationMode(.middle)
                 HStack(spacing: 6) {
-                    Circle().fill(vm.state.color).frame(width: 8, height: 8)
-                    Text(vm.state.label).foregroundStyle(.secondary).lineLimit(1)
+                    Circle().fill(vm.stateColor).frame(width: 8, height: 8)
+                    Text(vm.stateLabel).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             Spacer(minLength: 12)
@@ -106,7 +108,7 @@ struct DetailView: View {
         HStack(spacing: 8) {
             if isRunning || vm.state == .stopping {
                 Menu {
-                    Button("Éteindre proprement") { Task { await model.stop(vm.name, force: false) } }
+                    PowerMenu(vm: vm, model: model)
                     Divider()
                     Button("Forcer l'arrêt…", role: .destructive) { confirmingForceStop = true }
                 } label: {
@@ -114,8 +116,16 @@ struct DetailView: View {
                 } primaryAction: {
                     Task { await model.stop(vm.name, force: false) }
                 }
-                .help("Éteindre la VM proprement ; la flèche propose de forcer l'arrêt")
+                .help("Éteindre la VM proprement ; la flèche propose la pause, la suspension et l'arrêt forcé")
                 .disabled(!idle || !isRunning)
+                if vm.paused {
+                    Button {
+                        Task { await model.unpause(vm.name) }
+                    } label: {
+                        Label("Reprendre", systemImage: "play.fill")
+                    }
+                    .disabled(!idle)
+                }
                 Button {
                     openWindow(id: "display", value: vm.name)
                 } label: {
@@ -130,15 +140,15 @@ struct DetailView: View {
                         if await model.start(vm.name) { openWindow(id: "display", value: vm.name) }
                     }
                 } label: {
-                    Label("Démarrer", systemImage: "play.fill")
+                    Label(vm.startLabel, systemImage: "play.fill")
                 }
                 .buttonStyle(.borderedProminent)
                 .help(
                     vm.engineNative
-                        ? "Démarrer la VM"
+                        ? (vm.suspended ? "Reprendre la VM où elle en était" : "Démarrer la VM")
                         : "VM de l'ancien moteur : elle ne démarre plus"
                 )
-                .disabled(!idle || !isStopped || !vm.engineNative)
+                .disabled(!idle || vm.state != .stopped || !vm.engineNative)
             }
         }
         .controlSize(.large)
@@ -262,6 +272,19 @@ struct DetailView: View {
             row(String(localized: "Processeur"), String(localized: "\(Int(vm.cpus)) cœurs"))
             row(String(localized: "Mémoire"), String(localized: "\(String(vm.memoryMib / 1024)) Gio"))
             row(String(localized: "Disque"), String(localized: "\(String(vm.diskGib)) Gio"))
+            if let reason = vm.diskGrowError {
+                Text("Espace ajouté au disque pas encore utilisable : \(reason)")
+                    .font(.callout).foregroundStyle(.orange)
+            } else if vm.diskGrowPending {
+                Text("L'espace ajouté au disque sera donné au système au prochain démarrage.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            LabeledContent("Matériel") {
+                Button("Modifier…") { editingHardware = true }
+                    .help("Processeurs, mémoire et disque (VM arrêtée)")
+                    .disabled(!idle || !isStopped || !vm.engineNative)
+            }
+            .sheet(isPresented: $editingHardware) { HardwareSheet(vm: vm) }
             if isRunning, !addresses.isEmpty { row(String(localized: "Adresse IP"), addresses.joined(separator: ", ")) }
         }
         Section("État") {
@@ -301,7 +324,7 @@ struct DetailView: View {
                 Spacer()
                 Button("Supprimer…", role: .destructive) { model.confirmingDelete = true }
                     .help("VM arrêtée seulement")
-                    .disabled(!idle || !isStopped)
+                    .disabled(!idle || vm.state != .stopped)
             }
         }
     }

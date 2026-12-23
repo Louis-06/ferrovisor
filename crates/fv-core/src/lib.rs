@@ -6,6 +6,7 @@ pub mod capture;
 mod clone;
 mod fsutil;
 pub mod gpu3d;
+pub mod hardware;
 pub mod install;
 pub mod linux_install;
 #[cfg(test)]
@@ -14,6 +15,7 @@ pub mod logic;
 pub mod network;
 mod secureboot;
 mod snapshot;
+mod suspend;
 #[cfg(test)]
 mod testutil;
 pub mod tunnel;
@@ -27,6 +29,7 @@ pub use fv_image::linuxinstall::{
     Arch as IsoArch, Installer,
 };
 pub use gpu3d::{Gpu3dEvent, Gpu3dOutcome, Gpu3dPhase, Gpu3dTimings};
+pub use hardware::{GrowState, HardwareUpdate};
 pub use install::{InstallEvent, InstallOutcome, InstallPhase};
 pub use secureboot::{SbEnv, SecureBootChoice, SecureBootReport};
 pub use snapshot::{
@@ -119,6 +122,12 @@ pub enum CoreError {
     /// Réglage d'écran refusé (résolution ou échelle hors bornes, mode incohérent).
     #[error("écran : {0}")]
     Display(String),
+    /// Pause ou suspension refusée ou en échec ; ou opération interdite sur une VM suspendue.
+    #[error("{0}")]
+    Suspend(String),
+    /// Mémoire, processeurs ou disque refusés.
+    #[error("{0}")]
+    Hardware(String),
     #[error("instantané « {0} » introuvable")]
     SnapshotNotFound(String),
     #[error("un instantané nommé « {0} » existe déjà")]
@@ -302,6 +311,12 @@ pub struct VmInfo {
     pub install_detail: Option<String>,
     /// Étape de l'activation/désactivation automatique de la 3D (`none` hors opération).
     pub gpu3d: Gpu3dPhase,
+    /// Extension de la partition du système après l'agrandissement du disque.
+    pub disk_grow: GrowState,
+    /// VM figée (elle tourne, mais l'invité ne s'exécute pas).
+    pub paused: bool,
+    /// VM éteinte dont la mémoire est enregistrée : le prochain démarrage la reprend.
+    pub suspended: bool,
     /// La VM s'est arrêtée de façon inattendue pendant sa dernière séance (plantage du moteur) :
     /// dernière ligne d'erreur et journal. `None` : en marche, arrêt demandé ou extinction normale.
     pub unexpected_stop: Option<UnexpectedStop>,
@@ -814,6 +829,7 @@ impl Manager {
         let unexpected_stop = (state == VmState::Stopped)
             .then(|| fv_backend::crash::unexpected_stop(&bundle))
             .flatten();
+        let paused = suspend::is_paused(&bundle, &state);
         Ok(VmInfo {
             config: config.clone(),
             path: bundle.root().to_path_buf(),
@@ -821,6 +837,9 @@ impl Manager {
             install_detail: install.label_for(&config, &bundle),
             install,
             gpu3d,
+            disk_grow: hardware::grow_state(&bundle),
+            paused,
+            suspended: suspend::suspended_id(&bundle).is_some(),
             unexpected_stop,
         })
     }
@@ -1137,6 +1156,12 @@ impl Manager {
         let bundle = self.existing_bundle(name)?;
         // VM de l'ancien moteur : refus net avant tout effet de bord (jamais de repli silencieux).
         self.refuse_legacy(&bundle)?;
+        if self.backend.status(&bundle) == VmState::Stopped {
+            suspend::clear_paused(&bundle);
+            if let Some(id) = suspend::suspended_id(&bundle) {
+                return self.resume_suspended(&bundle, name, &id);
+            }
+        }
         // Première configuration terminée à la séance précédente : le média `cidata` est retiré
         // avant ce démarrage (jamais pendant la séance : le lecteur est branché à chaud).
         self.finish_cidata_quiet(&bundle);
@@ -1234,6 +1259,10 @@ impl Manager {
     /// Arrête une VM (`graceful` : extinction ACPI ; sinon arrêt immédiat).
     pub fn stop(&self, name: &str, graceful: bool) -> Result<(), CoreError> {
         let bundle = self.existing_bundle(name)?;
+        if graceful {
+            // Un invité figé ne répondrait pas à la demande d'extinction.
+            self.unpause_bundle(&bundle)?;
+        }
         self.backend.stop(&bundle, graceful)?;
         // Extinction immédiate : le média de première configuration peut partir tout de suite.
         if self.backend.status(&bundle) == VmState::Stopped {
@@ -1295,6 +1324,7 @@ impl Manager {
         agent_timeout: Duration,
     ) -> Result<StopMethod, CoreError> {
         let bundle = self.existing_bundle(name)?;
+        self.unpause_bundle(&bundle)?;
         if self.backend.status(&bundle) == VmState::Running && bundle.agent_socket().exists() {
             let link = agent::AgentLink::connect(&bundle, |_| {});
             // Le relais rejoue le dernier `Hello` à tout nouveau lien : l'agent est là ou non.

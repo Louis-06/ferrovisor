@@ -811,3 +811,9 @@ fr: {=} n'est pas un dossier
 en: {1} is not a folder
 fr: dossier non sûr écarté : {}
 en: unsafe folder set aside: {1}
+
+fr: horloge remise à l'heure du Mac (écart {} s)
+en: clock set to the Mac's time (offset {1} s)
+
+fr: horloge : réglage refusé par Windows
+en: clock: setting refused by Windows

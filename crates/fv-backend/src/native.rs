@@ -460,17 +460,14 @@ impl NativeBackend {
                 return Err(LIVE_SNAPSHOT_3D_UNSUPPORTED.into());
             }
         }
-        // Windows : comportement historique, pas d'instantané avec un CD-ROM branché (installation
-        // en cours). Linux : le lecteur AHCI est sauvegardé (étape 16h).
-        if config.is_windows() {
-            let tools = tools_iso_for(bundle, &config).filter(|p| p.is_file());
-            if !cdrom_images(&config, bundle, tools.as_deref()).is_empty() {
-                return Err(
-                    "un média CD-ROM est branché (ISO d'installation, média des outils) : \
-                    terminez l'installation et éjectez-le avant l'instantané avec la mémoire"
-                        .into(),
-                );
-            }
+        // Le lecteur AHCI est sauvegardé (étape 16h) : le média des outils ne gêne pas. Une
+        // installation de Windows en cours, si : son ISO partira avant la reprise.
+        if config.is_windows() && !cdrom_images(&config, bundle, None).is_empty() {
+            return Err(
+                "un ISO d'installation est branché : terminez l'installation et \
+                 éjectez-le avant l'instantané avec la mémoire"
+                    .into(),
+            );
         }
         Ok(())
     }
@@ -802,6 +799,12 @@ impl Backend for NativeBackend {
         Self::clean_run_dir(bundle);
         crate::process::reset_session_markers(bundle);
         let config = bundle.load()?;
+        // Reprise d'une VM suspendue : il faut exactement ce matériel, même si les réglages ont
+        // changé entre-temps.
+        let _ = fs::copy(bundle.config_path(), bundle.session_config());
+        if !opts.paused {
+            let _ = fs::remove_file(bundle.virtiofs_resume());
+        }
         // Ce que cette séance utilise réellement (3D expérimentale de Linux) : lu plus tard par
         // `live_snapshot_support`, qui ne doit pas dépendre de l'environnement de l'appelant.
         let _ = fs::remove_file(bundle.linux_3d_marker());
@@ -987,9 +990,15 @@ impl Backend for NativeBackend {
         Ok(md.blocks() * 512)
     }
 
-    /// Le VMM natif n'a pas de média des outils.
-    fn tools_media_attached(&self, _bundle: &VmBundle) -> Result<bool, BackendError> {
-        Ok(false)
+    /// Le média des outils ne se branche qu'au démarrage : la configuration fait foi.
+    fn tools_media_attached(&self, bundle: &VmBundle) -> Result<bool, BackendError> {
+        let session = fs::read_to_string(bundle.session_config())
+            .ok()
+            .and_then(|t| serde_json::from_str::<VmConfig>(&t).ok());
+        Ok(match session {
+            Some(c) => c.tools_media,
+            None => bundle.load()?.tools_media,
+        })
     }
 
     /// Instantané à chaud : la machine est déjà en pause (`vm_pause`) ; `fv-vmm` écrit l'état, la
@@ -1280,7 +1289,7 @@ mod tests {
     }
 
     #[test]
-    fn instantane_a_chaud_windows_refuse_toujours_un_cdrom() {
+    fn instantane_a_chaud_windows_refuse_un_iso_d_installation() {
         let d = tempfile::tempdir().unwrap();
         let bundle = VmBundle::at(d.path().join("t.fvm"));
         let mut cfg = VmConfig::new("t");
@@ -1290,8 +1299,10 @@ mod tests {
         bundle.save(&cfg).unwrap();
         let be = NativeBackend::new();
         let why = be.live_snapshot_support(&bundle).unwrap_err();
-        assert!(why.contains("CD-ROM"), "{why}");
+        assert!(why.contains("ISO d'installation"), "{why}");
+        // Le média des outils, lui, reste branché en temps normal : il ne gêne pas.
         cfg.install_iso = None;
+        cfg.tools_media = true;
         bundle.save(&cfg).unwrap();
         assert!(be.live_snapshot_support(&bundle).is_ok());
     }

@@ -315,6 +315,8 @@ struct Inner {
     gpu_busy: Mutex<()>,
     /// Empreintes d'exécutable déjà proposées pendant cette connexion au relais.
     update_tried: Mutex<Vec<String>>,
+    /// Extension de la partition du système en cours dans l'invité.
+    growing: AtomicBool,
     closed: AtomicBool,
     writer: Mutex<Option<UnixStream>>,
     info: Mutex<Option<AgentInfo>>,
@@ -370,6 +372,7 @@ impl AgentLink {
             gpu_busy: Mutex::new(()),
             updating: Mutex::new(()),
             update_tried: Mutex::new(Vec::new()),
+            growing: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             writer: Mutex::new(None),
             info: Mutex::new(None),
@@ -586,6 +589,11 @@ impl AgentLink {
         self.send(&HostMessage::UnmountShare {
             letter: letter.to_string(),
         })
+    }
+
+    /// La partition du système est en cours d'extension (voir [`crate::hardware`]).
+    pub fn is_growing_disk(&self) -> bool {
+        self.inner.growing.load(Ordering::SeqCst)
     }
 
     /// L'invité annoncé par l'agent est-il un Linux ?
@@ -1204,6 +1212,20 @@ impl Inner {
         }
     }
 
+    /// Disque agrandi pendant l'arrêt : fait étendre la partition du système (réponse traitée
+    /// dans `handle`, rien ne bloque la lecture).
+    fn request_disk_grow(&self) {
+        let Some(bundle) = &self.bundle else { return };
+        if let Some(command) = crate::hardware::grow_command(bundle, self.is_linux()) {
+            let sent = self.send(&HostMessage::Exec {
+                id: crate::hardware::GROW_EXEC_ID,
+                command,
+                timeout_ms: crate::hardware::GROW_TIMEOUT_MS,
+            });
+            self.growing.store(sent.is_ok(), Ordering::SeqCst);
+        }
+    }
+
     fn is_linux(&self) -> bool {
         lock(&self.info).as_ref().is_some_and(AgentInfo::is_linux)
     }
@@ -1417,6 +1439,9 @@ impl Inner {
                 // partagé et connecter le partage de transfert. Idempotent côté agent.
                 self.request_mount();
                 self.request_transfer();
+                if changed {
+                    self.request_disk_grow();
+                }
             }
             GuestMessage::Pong { id } => self.emit(AgentEvent::Pong(id)),
             GuestMessage::ClipboardChanged { text } => self.emit(AgentEvent::Clipboard(text)),
@@ -1647,6 +1672,17 @@ impl Inner {
                 timed_out,
                 output,
             } => {
+                if id == crate::hardware::GROW_EXEC_ID {
+                    self.growing.store(false, Ordering::SeqCst);
+                    if let Some(bundle) = &self.bundle {
+                        let state = crate::hardware::grow_finished(bundle, &output);
+                        info!(
+                            ?state,
+                            output = output.trim(),
+                            "extension de la partition du système"
+                        );
+                    }
+                }
                 if let Some(tx) = lock(&self.exec_wait).get(&id) {
                     let mut text = output.clone();
                     if timed_out {

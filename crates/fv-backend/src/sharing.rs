@@ -871,6 +871,9 @@ pub fn linux_uses_virtiofs(bundle: &VmBundle, config: &VmConfig) -> bool {
     if !config.is_linux() {
         return false;
     }
+    if let Some(shares) = read_shares(&bundle.virtiofs_resume()) {
+        return !shares.is_empty();
+    }
     match config.sharing.linux_backend {
         B::Virtiofs => true,
         B::Cifs => false,
@@ -896,7 +899,10 @@ pub fn record_virtiofs_support(bundle: &VmBundle, supported: bool) {
 pub fn virtiofs_shares(bundle: &VmBundle, config: &VmConfig) -> Vec<FsShare> {
     let layout = ShareLayout::new(bundle);
     let mut v = Vec::new();
-    if let Some(f) = config.sharing.folder() {
+    if let Some(shares) = read_shares(&bundle.virtiofs_resume()) {
+        // Les dossiers de transfert suivent le bundle : seul celui de l'utilisateur est repris.
+        v.extend(shares.into_iter().filter(|s| s.tag == FS_TAG_FOLDER));
+    } else if let Some(f) = config.sharing.folder() {
         match validate_folder(&f.path) {
             Ok(()) => v.push(FsShare {
                 tag: FS_TAG_FOLDER.into(),
@@ -949,7 +955,11 @@ pub fn write_virtiofs_marker(bundle: &VmBundle, shares: &[FsShare]) {
 
 /// Dossiers virtio-fs avec lesquels la VM en marche a été lancée (`None` : pas en mode virtio-fs).
 pub fn virtiofs_active(bundle: &VmBundle) -> Option<Vec<FsShare>> {
-    let text = fs::read_to_string(bundle.virtiofs_active_marker()).ok()?;
+    read_shares(&bundle.virtiofs_active_marker())
+}
+
+fn read_shares(path: &Path) -> Option<Vec<FsShare>> {
+    let text = fs::read_to_string(path).ok()?;
     Some(
         text.lines()
             .filter_map(|l| {

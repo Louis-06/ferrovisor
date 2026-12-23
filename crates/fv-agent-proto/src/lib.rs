@@ -198,7 +198,7 @@ pub enum HostMessage {
         sha256: String,
         size: u64,
     },
-    /// Remet l'horloge murale (CLOCK_REALTIME) de l'invité Linux à `unix_ms` (millisecondes
+    /// Remet l'horloge murale de l'invité (CLOCK_REALTIME sous Linux) à `unix_ms` (millisecondes
     /// depuis 1970). Envoyé par l'hôte après la restauration d'un instantané à chaud : l'horloge
     /// monotone de l'invité n'avance pas pendant l'absence (sinon `systemd` croit ses services
     /// bloqués et les tue, étape 18a), donc l'heure murale retarde de la durée écoulée. L'agent

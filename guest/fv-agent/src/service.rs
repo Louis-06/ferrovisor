@@ -332,6 +332,7 @@ fn handle_host_line(line: &str) {
                 Action::Diagnose => spawn("fv-diagnose", diagnose_job),
                 Action::Update => crate::update::handle(&msg, send_port),
                 Action::Exec => crate::exec::handle(&msg, send_port),
+                Action::SyncClock { unix_ms } => sync_clock(unix_ms),
                 Action::GpuDriver => crate::gpudriver::handle(&msg, send_port),
             }
         }
@@ -1154,5 +1155,40 @@ pub fn run() {
             ),
         );
         std::process::exit(1);
+    }
+}
+
+/// Remet l'horloge de Windows à l'heure du Mac après une pause ou une reprise (elle n'a pas avancé
+/// pendant l'absence). Écart de moins d'une seconde : rien à faire.
+fn sync_clock(unix_ms: u64) {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows_sys::Win32::System::SystemInformation::SetSystemTime;
+    use windows_sys::Win32::System::Time::FileTimeToSystemTime;
+    let local_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i128);
+    let diff = i128::from(unix_ms) - local_ms;
+    if diff.abs() < 1000 {
+        return;
+    }
+    // FILETIME : centaines de nanosecondes depuis 1601.
+    let ticks = unix_ms
+        .saturating_add(11_644_473_600_000)
+        .saturating_mul(10_000);
+    let ft = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    // SAFETY: structure de sortie simple, remplie par l'appel suivant.
+    let mut st: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    // SAFETY: deux pointeurs valides ; Windows ne les conserve pas.
+    let ok = unsafe { FileTimeToSystemTime(&ft, &mut st) != 0 && SetSystemTime(&st) != 0 };
+    if ok {
+        log(
+            "INFO",
+            &format!("horloge remise à l'heure du Mac (écart {} s)", diff / 1000),
+        );
+    } else {
+        log("WARN", "horloge : réglage refusé par Windows");
     }
 }

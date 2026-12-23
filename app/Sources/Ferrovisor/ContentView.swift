@@ -50,6 +50,19 @@ struct ContentView: View {
             message: { Text(model.errorMessage ?? "") }
         )
         .alert(
+            "Abandonner l'état suspendu ?",
+            isPresented: Binding(
+                get: { model.discarding != nil }, set: { if !$0 { model.discarding = nil } }),
+            presenting: model.discarding,
+            actions: { name in
+                Button("Abandonner", role: .destructive) { Task { await model.discardSuspended(name) } }
+                Button("Annuler", role: .cancel) {}
+            },
+            message: { name in
+                Text("« \(name) » démarrera comme après une coupure de courant : le travail non enregistré dans ses logiciels sera perdu.")
+            }
+        )
+        .alert(
             model.updates.outcome == .upToDate ? "Ferrovisor est à jour" : "Recherche impossible",
             isPresented: Binding(
                 get: { model.updates.outcome != nil },
@@ -183,17 +196,16 @@ struct SidebarView: View {
         let idle = model.pending[vm.name] == nil
         if vm.state == .running {
             Button("Afficher l'écran") { openWindow(id: "display", value: vm.name) }
-            Button("Arrêter") { Task { await model.stop(vm.name, force: false) } }
-                .disabled(!idle)
         } else {
-            Button("Démarrer") { start(vm) }.disabled(!canStart(vm))
+            Button(vm.startLabel) { start(vm) }.disabled(!canStart(vm))
         }
+        PowerMenu(vm: vm, model: model)
         Divider()
         Button("Instantanés…") { openWindow(id: "snapshots", value: vm.name) }
         Button("Cloner…") {
             model.cloneUI.start(source: vm.name, existing: model.vms.map(\.name))
         }
-        .disabled(vm.state != .stopped || !idle)
+        .disabled(vm.state != .stopped || vm.suspended || !idle)
         Divider()
         Button("Afficher dans le Finder") { model.revealInFinder(vm.name) }
     }
@@ -212,14 +224,14 @@ private struct SidebarRow: View {
                 if let tag = engineLegacyTag(native: vm.engineNative) {
                     Text(tag).font(.caption).foregroundStyle(.orange)
                 } else {
-                    Text(vm.state.label).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(vm.stateLabel).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             Spacer(minLength: 4)
             if busy {
                 ProgressView().controlSize(.small)
-            } else if vm.state != .stopped {
-                Circle().fill(vm.state.color).frame(width: 8, height: 8)
+            } else if vm.state != .stopped || vm.suspended {
+                Circle().fill(vm.stateColor).frame(width: 8, height: 8)
             }
         }
         .padding(.vertical, 3)

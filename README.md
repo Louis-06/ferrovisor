@@ -43,6 +43,7 @@ More pictures in the [networking guide](docs/en/networking-guide.md).
 | Area | State |
 |---|---|
 | Native Rust engine (UEFI, Secure Boot, TPM 2.0, snapshots, clones) | works, lightly tested |
+| Changing processors, memory and disk size (growing only) after creation; pausing a VM; suspending it to disk (not with 3D) | new |
 | Windows 11 ARM: unattended install, guest agent, clipboard, file sharing, drag and drop, Windows apps in macOS windows | works, lightly tested |
 | Linux (Ubuntu, Debian, Fedora, Kali): cloud image or ISO, guest agent, shared folder, clipboard, drag and drop | recent, lightly tested |
 | Sound: output to the Mac's speakers, no driver to install | new |

@@ -84,7 +84,7 @@ struct MachineCommands: Commands {
 
     private var canSnapshot: Bool {
         guard let n = targetVM, let vm = model.vms.first(where: { $0.name == n }) else { return false }
-        return (vm.state == .running || vm.state == .stopped) && model.pending[n] == nil
+        return (vm.state == .running || vm.state == .stopped) && !vm.suspended && model.pending[n] == nil
     }
 
     private var running: Bool {
@@ -97,6 +97,10 @@ struct MachineCommands: Commands {
 
     var body: some Commands {
         CommandMenu("Machine") {
+            if let n = targetVM, let vm = model.vms.first(where: { $0.name == n }) {
+                PowerMenu(vm: vm, model: model, offersStop: false)
+                Divider()
+            }
             Button("Arrêter la VM") {
                 if let n = model.menuTarget(focused: vmName) { Task { await model.shutdownWindows(n) } }
             }

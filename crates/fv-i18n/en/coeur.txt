@@ -1365,3 +1365,47 @@ fr: l'assistant réseau doit être installé
 en: the network helper must be installed
 fr: la 3D demande macOS {}.{} ou plus récent (ce Mac : {}.{}).
 en: 3D needs macOS {1}.{2} or later (this Mac: {3}.{4}).
+fr: une autre partition suit celle du système : attribuez l'espace ajouté depuis l'outil de disques du système
+en: another partition follows the system one: assign the added space from the system's disk tool
+fr: ce découpage du disque (LVM, chiffrement ou autre) n'est pas étendu automatiquement : attribuez l'espace ajouté depuis le système
+en: this disk layout (LVM, encryption or other) is not extended automatically: assign the added space from within the system
+fr: la partition n'a pas pu être étendue : {}
+en: the partition could not be extended: {1}
+fr: mémoire trop petite : {} Mio (au moins {=})
+en: not enough memory: {1} MiB (at least {2})
+fr: le disque fait {} Gio et ne peut que grandir : le réduire effacerait des données
+en: the disk is {1} GiB and can only grow: shrinking it would erase data
+fr: disque trop grand : {} Gio (au plus {=})
+en: disk too large: {1} GiB (at most {2})
+fr: agrandissement du disque {}
+en: enlarging disk {1}
+
+fr: « {} » est suspendue : reprenez-la, ou abandonnez son état suspendu, avant cette opération
+en: “{1}” is suspended: resume it, or discard its suspended state, before this operation
+
+fr: enregistrement des dossiers partagés
+en: saving the shared folders
+
+fr: enregistrement de la pause
+en: saving the pause
+
+fr: la VM n'est pas en marche
+en: the VM is not running
+
+fr: l'installation automatique est en cours : attendez qu'elle soit terminée
+en: automatic installation is in progress: wait until it is finished
+
+fr: cette VM ne peut pas être suspendue : {}. Vous pouvez la mettre en pause
+en: this VM cannot be suspended: {1}. You can pause it instead
+
+fr: enregistrement de la suspension
+en: saving the suspended state
+
+fr: la VM n'a pas pu reprendre : {}. Réessayez, ou abandonnez l'état suspendu pour la démarrer normalement (le travail non enregistré sera perdu)
+en: the VM could not resume: {1}. Try again, or discard the suspended state to start it normally (unsaved work will be lost)
+
+fr: la mémoire enregistrée est introuvable
+en: the saved memory cannot be found
+
+fr: un ISO d'installation est branché : terminez l'installation et éjectez-le avant l'instantané avec la mémoire
+en: an installation ISO is attached: finish the installation and eject it before a snapshot with memory

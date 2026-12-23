@@ -154,6 +154,10 @@ pub enum Action {
     Update,
     /// Exécution de test (`Exec`, phase 7a) : toujours traitée par le service lui-même.
     Exec,
+    /// Horloge (`SyncClock`) : seul le service a le droit de la régler.
+    SyncClock {
+        unix_ms: u64,
+    },
     /// Pilote 3D (`GpuDriverFile` / `GpuDriver`) : traité par le service lui-même.
     GpuDriver,
 }
@@ -172,6 +176,7 @@ pub fn route_host_message(msg: &HostMessage, assistant: bool) -> Vec<Action> {
             vec![Action::Update]
         }
         HostMessage::Exec { .. } => vec![Action::Exec],
+        HostMessage::SyncClock { unix_ms } => vec![Action::SyncClock { unix_ms: *unix_ms }],
         HostMessage::GpuDriverFile { .. } | HostMessage::GpuDriver { .. } => {
             vec![Action::GpuDriver]
         }
@@ -3972,6 +3977,13 @@ mod tests {
         };
         assert_eq!(route_host_message(&m, true), vec![Action::Exec]);
         assert_eq!(route_host_message(&m, false), vec![Action::Exec]);
+        let h = HostMessage::SyncClock { unix_ms: 7 };
+        for assistant in [true, false] {
+            assert_eq!(
+                route_host_message(&h, assistant),
+                vec![Action::SyncClock { unix_ms: 7 }]
+            );
+        }
     }
 
     #[test]

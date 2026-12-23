@@ -171,6 +171,20 @@ struct DisplayWindow: View {
                 VMDisplayView(
                     display: display, vmName: name, resizer: dm.resizer,
                     agent: { [weak model] in model?.agents[name] })
+                if model.vms.first(where: { $0.name == name })?.paused == true {
+                    // Le voile prend les clics : l'invité figé ne répondrait pas.
+                    Color.black.opacity(0.55).contentShape(Rectangle())
+                    VStack(spacing: 14) {
+                        Text("Machine virtuelle en pause").font(.title2.weight(.semibold))
+                        Button("Reprendre", systemImage: "play.fill") {
+                            Task { await model.unpause(name) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .disabled(model.pending[name] != nil)
+                    }
+                    .foregroundStyle(.white)
+                }
             case .waiting(let reason):
                 waiting(reason)
             }
@@ -252,7 +266,12 @@ struct DisplayWindow: View {
         VStack(spacing: 14) {
             switch reason {
             case .stopped(let afterStop):
-                Text(afterStop ? "Machine virtuelle arrêtée" : "En attente du démarrage de la VM…")
+                let vm = model.vms.first { $0.name == name }
+                Text(
+                    vm?.suspended == true
+                        ? "Machine virtuelle suspendue"
+                        : afterStop ? "Machine virtuelle arrêtée" : "En attente du démarrage de la VM…"
+                )
                     .font(.title2.weight(.semibold))
                 if let label = model.pending[name] {
                     HStack(spacing: 8) {
@@ -260,7 +279,7 @@ struct DisplayWindow: View {
                         Text(label)
                     }
                 } else {
-                    Button("Démarrer", systemImage: "play.fill") {
+                    Button(vm?.startLabel ?? String(localized: "Démarrer"), systemImage: "play.fill") {
                         Task { await model.start(name) }
                     }
                     .buttonStyle(.borderedProminent)
