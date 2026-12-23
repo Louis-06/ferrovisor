@@ -102,7 +102,7 @@ fn tls_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
     std::sync::Arc::new(rustls::crypto::ring::default_provider())
 }
 
-fn agent(allow_http: bool) -> ureq::Agent {
+pub(crate) fn agent(allow_http: bool) -> ureq::Agent {
     ureq::Agent::config_builder()
         .http_status_as_error(false)
         .https_only(!allow_http)
@@ -110,7 +110,7 @@ fn agent(allow_http: bool) -> ureq::Agent {
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
         .timeout_recv_body(Some(Duration::from_secs(30)))
-        .user_agent("Ferrovisor/0.1 (+https://github.com/ferrovisor)")
+        .user_agent("Ferrovisor (+https://github.com/Louis-06/ferrovisor)")
         .tls_config(
             ureq::tls::TlsConfig::builder()
                 .provider(ureq::tls::TlsProvider::Rustls)

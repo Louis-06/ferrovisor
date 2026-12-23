@@ -5,7 +5,7 @@
 //!   programme d'installation et l'obligation de compte réseau à l'OOBE. Ni licence, ni clé,
 //!   ni partitionnement, ni compte : l'utilisateur conduit l'installateur ;
 //! - **entièrement automatique** (`VmConfig::unattended`, `fvctl create --unattended`) : en plus,
-//!   langue française, disque 0 effacé et partitionné (EFI, MSR, Windows), édition Windows 11 Pro
+//!   langue de l'ISO, formats et clavier du Mac, disque 0 effacé et partitionné (EFI, MSR, Windows), édition Windows 11 Pro
 //!   sans clé, compte local administrateur « ferrovisor » sans mot de passe avec ouverture de
 //!   session automatique, puis, à la première ouverture de session, installation des pilotes et
 //!   de l'agent depuis le média des outils (`Installer.cmd /silent`) et extinction de la VM, qui
@@ -16,6 +16,7 @@ use std::fs;
 use fv_config::{GuestOs, VmBundle, VmConfig};
 use tracing::info;
 
+use crate::winlocale::WinLocale;
 use crate::BackendError;
 
 /// Étiquette de volume du média unattend.
@@ -29,7 +30,8 @@ pub fn applies_to(config: &VmConfig) -> bool {
 /// Contenu de `autounattend.xml` pour cette VM.
 pub fn autounattend_xml_for(config: &VmConfig) -> String {
     if config.unattended {
-        autounattend_full_xml()
+        let iso = config.install_iso.as_deref().map(std::path::Path::new);
+        autounattend_full_xml(&WinLocale::detect(iso))
     } else {
         autounattend_xml()
     }
@@ -50,12 +52,15 @@ pub const FULL_EDITION: &str = "Windows 11 Pro";
 pub const FULL_ACCOUNT: &str = "ferrovisor";
 
 /// Installation entièrement automatique (voir l'en-tête du module).
-pub fn autounattend_full_xml() -> String {
+fn autounattend_full_xml(loc: &WinLocale) -> String {
     const COMPONENT: &str = r#"processorArchitecture="arm64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance""#;
-    let locale = r#"<InputLocale>040c:0000040c</InputLocale>
-      <SystemLocale>fr-FR</SystemLocale>
-      <UILanguage>fr-FR</UILanguage>
-      <UserLocale>fr-FR</UserLocale>"#;
+    let WinLocale { ui, user, input } = loc;
+    let locale = format!(
+        r#"<InputLocale>{input}</InputLocale>
+      <SystemLocale>{ui}</SystemLocale>
+      <UILanguage>{ui}</UILanguage>
+      <UserLocale>{user}</UserLocale>"#
+    );
     let run = |order: u32, cmd: &str| {
         format!(
             r#"        <RunSynchronousCommand wcm:action="add">
@@ -108,7 +113,7 @@ pub fn autounattend_full_xml() -> String {
         r#"  <settings pass="windowsPE">
     <component name="Microsoft-Windows-International-Core-WinPE" {COMPONENT}>
       <SetupUILanguage>
-        <UILanguage>fr-FR</UILanguage>
+        <UILanguage>{ui}</UILanguage>
       </SetupUILanguage>
       {locale}
     </component>
@@ -430,7 +435,11 @@ mod tests {
                 .collect::<String>()
         };
         assert_eq!(
-            h(autounattend_full_xml()),
+            h(autounattend_full_xml(&WinLocale {
+                ui: "fr-FR",
+                user: "fr-FR",
+                input: "040c:0000040c",
+            })),
             "6a9500c1a66f99b7d675853abf958681b5b8902558ac882b7abde2360725bc96"
         );
         assert_eq!(

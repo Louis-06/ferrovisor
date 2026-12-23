@@ -260,11 +260,11 @@ pub fn stage_label(stage: Option<&str>) -> (&'static str, u8) {
 /// pas un échec : certaines étapes (mises à jour d'Ubuntu) sont longues et silencieuses.
 pub fn silence_hint(silent_secs: u64) -> Option<String> {
     (silent_secs >= SILENCE_SECS).then(|| {
-        format!(
+        fv_i18n::tr(format!(
             " ; aucune nouvelle depuis {} min : regardez l'écran de la VM, l'installateur attend \
              peut-être une réponse",
             silent_secs / 60
-        )
+        ))
     })
 }
 
@@ -295,16 +295,17 @@ pub fn progress_label(config: &VmConfig, bundle: &VmBundle, phase: InstallPhase)
         InstallPhase::Installing => {
             let (l, pct) = stage_label(serial.stage.as_deref());
             let hint = match &serial.question {
-                Some(q) if serial.silent_secs >= QUESTION_HINT_SECS => format!(
+                Some(q) if serial.silent_secs >= QUESTION_HINT_SECS => fv_i18n::tr(format!(
                     " ; l'installateur attend peut-être une réponse (« {q} ») depuis {} min : \
                      répondez à l'écran de la VM, sinon l'installation sera déclarée en échec \
                      après {} min de silence",
                     serial.silent_secs / 60,
                     STALL_SECS / 60
-                ),
+                )),
                 _ => silence_hint(serial.silent_secs).unwrap_or_default(),
             };
-            format!("installation automatique de {who} : {l}, environ {pct} %{elapsed}{hint}")
+            let tail = format!("{elapsed}{hint}");
+            format!("installation automatique de {who} : {l}, environ {pct} %{tail}")
         }
         InstallPhase::Pending => format!(
             "installation automatique de {who} prête, ou interrompue (le prochain démarrage la \

@@ -9,6 +9,8 @@ struct FerrovisorApp: App {
 
     init() {
         AppDelegate.model = model
+        // Langue retenue par macOS pour cette app : les textes venus de Rust la suivent.
+        setDisplayEnglish(on: Bundle.main.preferredLocalizations.first != "fr")
     }
 
     var body: some Scene {
@@ -29,6 +31,7 @@ struct FerrovisorApp: App {
                     }
                 }
             }
+            UpdateCommands(updates: model.updates)
             MachineCommands(model: model)
             PresentationCommands(model: model)
         }

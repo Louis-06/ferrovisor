@@ -72,32 +72,27 @@ public enum Gpu3dFlow {
             return nil  // le bandeau parle
         case .none, .failed:
             return driverInstalled
-                ? "Pilote 3D : installé dans Windows"
-                : "Pilote 3D : pas encore installé"
+                ? String(localized: "Pilote 3D : installé dans Windows")
+                : String(localized: "Pilote 3D : pas encore installé")
         }
     }
 
-    public static let secureBootDialogTitle = "Activer la 3D coupe Secure Boot"
-    public static let secureBootDialogConfirm = "Couper Secure Boot et activer la 3D"
+    public static let secureBootDialogTitle = String(localized: "Activer la 3D coupe Secure Boot")
+    public static let secureBootDialogConfirm = String(localized: "Couper Secure Boot et activer la 3D")
     public static let secureBootDialogMessage =
-        "Le pilote 3D n'est pas signé par Microsoft : Windows ne l'accepte qu'en mode test, "
-        + "incompatible avec Secure Boot. Secure Boot sera donc coupé pour cette VM et Windows "
-        + "affichera le filigrane « Mode test » sur le bureau. Au prochain démarrage, le pilote "
-        + "s'installera tout seul (Windows redémarrera une fois). Vous pourrez revenir en arrière "
-        + "en désactivant la 3D."
+        String(localized: "Le pilote 3D n'est pas signé par Microsoft : Windows ne l'accepte qu'en mode test, incompatible avec Secure Boot. Secure Boot sera donc coupé pour cette VM et Windows affichera le filigrane « Mode test » sur le bureau. Au prochain démarrage, le pilote s'installera tout seul (Windows redémarrera une fois). Vous pourrez revenir en arrière en désactivant la 3D.")
 
-    public static let uninstallDialogTitle = "Désactiver la 3D ?"
-    public static let uninstallDialogConfirm = "Désinstaller le pilote et revenir au 2D"
+    public static let uninstallDialogTitle = String(localized: "Désactiver la 3D ?")
+    public static let uninstallDialogConfirm = String(localized: "Désinstaller le pilote et revenir au 2D")
     public static func uninstallDialogMessage(running: Bool) -> String {
         (running
-            ? "Le pilote 3D sera désinstallé de Windows, puis Windows s'arrêtera et la VM repassera en 2D."
-            : "La VM va démarrer pour désinstaller le pilote 3D de Windows, puis elle s'arrêtera et repassera en 2D.")
-            + " Sans cela, l'écran resterait noir (erreur 43)."
+            ? String(localized: "Le pilote 3D sera désinstallé de Windows, puis Windows s'arrêtera et la VM repassera en 2D.")
+            : String(localized: "La VM va démarrer pour désinstaller le pilote 3D de Windows, puis elle s'arrêtera et repassera en 2D."))
+            + String(localized: " Sans cela, l'écran resterait noir (erreur 43).")
     }
 
-    public static let restoreSecureBootTitle = "Réactiver Secure Boot ?"
-    public static let restoreSecureBootConfirm = "Réactiver Secure Boot"
+    public static let restoreSecureBootTitle = String(localized: "Réactiver Secure Boot ?")
+    public static let restoreSecureBootConfirm = String(localized: "Réactiver Secure Boot")
     public static let restoreSecureBootMessage =
-        "La 3D est coupée et le pilote retiré : Secure Boot, que l'activation de la 3D avait coupé, "
-        + "peut être réactivé pour cette VM."
+        String(localized: "La 3D est coupée et le pilote retiré : Secure Boot, que l'activation de la 3D avait coupé, peut être réactivé pour cette VM.")
 }

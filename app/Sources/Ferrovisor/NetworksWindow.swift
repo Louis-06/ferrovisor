@@ -14,7 +14,7 @@ struct NetworksWindow: View {
                 List(selection: $ui.selected) {
                     ForEach(ui.networks, id: \.name) { n in
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(n.name).font(.headline)
+                            Text(networkLabel(n.name)).font(.headline)
                             Text(networkSummaryLine(network: n)).font(.caption).foregroundStyle(.secondary)
                         }
                         .tag(n.name)
@@ -70,14 +70,14 @@ struct NetworksWindow: View {
         } else if let d = ui.detail {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text(d.summary.name).font(.title2).bold()
+                    Text(networkLabel(d.summary.name)).font(.title2).bold()
                     Text(networkKindExplanation(kind: d.summary.kind)).foregroundStyle(.secondary)
                     if netHelperNeedsHelper(kind: d.summary.kind) {
                         passiveInfo(d)
                     } else {
                         Text(
-                            "Sous-réseau \(d.summary.subnet) · passerelle \(d.gateway) · DNS \(d.dns)"
-                                + (d.daemonRunning ? "" : " · démon réseau arrêté (baux enregistrés)")
+                            String(localized: "Sous-réseau \(d.summary.subnet) · passerelle \(d.gateway) · DNS \(d.dns)")
+                                + (d.daemonRunning ? "" : String(localized: " · démon réseau arrêté (baux enregistrés)"))
                         )
                         .font(.callout)
                         Text("Les VM se résolvent par « nom-de-la-vm.ferrovisor ».").font(.callout).foregroundStyle(.secondary)
@@ -134,7 +134,7 @@ struct NetworksWindow: View {
                         ForEach(d.cards, id: \.mac) { c in
                             HStack {
                                 Text(
-                                    "\(c.vm) (carte \(c.nic + 1)) · \(c.ip ?? "sans adresse") · reçu \(networkBytesText(bytes: c.rxBytes)), émis \(networkBytesText(bytes: c.txBytes))"
+                                    "\(c.vm) (carte \(Int(c.nic) + 1)) · \(c.ip ?? String(localized: "sans adresse")) · reçu \(networkBytesText(bytes: c.rxBytes)), émis \(networkBytesText(bytes: c.txBytes))"
                                 )
                                 Spacer()
                                 Button {

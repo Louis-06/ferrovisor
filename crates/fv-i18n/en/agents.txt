@@ -1,0 +1,813 @@
+# Français -> anglais : agents invités et leur protocole (format : voir src/lib.rs).
+
+# fv-agent-core
+fr: résolution {=}x{=} refusée : {}
+en: resolution {1}x{2} refused: {3}
+fr: tube de sortie absent
+en: output pipe missing
+fr: attente impossible : {}
+en: could not wait: {1}
+fr: morceau hors séquence (offset {=}, attendu {=}) : mise à jour abandonnée
+en: chunk out of sequence (offset {1}, expected {2}): update abandoned
+fr: exécutable trop gros
+en: executable too large
+fr: aucun morceau reçu
+en: no chunk received
+fr: {=} octets reçus, {=} annoncés
+en: {1} bytes received, {2} announced
+fr: empreinte reçue {=}, annoncée {=}
+en: received checksum {1}, announced {2}
+fr: pas un exécutable Linux (en-tête ELF absent)
+en: not a Linux executable (ELF header missing)
+fr: ELF qui n'est pas 64 bits little-endian
+en: ELF file is not 64-bit little-endian
+fr: architecture ELF {=} au lieu d'AArch64 (183)
+en: ELF architecture {1} instead of AArch64 (183)
+
+# fv-agent-linux : session
+fr: écran inconnu
+en: unknown screen
+fr: mode {=}x{=} absent de la liste de Mutter (l'EDID de l'hôte le crée)
+en: mode {1}x{2} is not in Mutter’s list (the host’s EDID creates it)
+fr: pas de mode courant
+en: no current mode
+fr: aucun écran
+en: no screen
+fr: bus de session : {}
+en: session bus: {1}
+fr: Mutter (DisplayConfig) ne répond pas
+en: Mutter (DisplayConfig) is not responding
+fr: extension GNOME Shell de Ferrovisor non active (elle se charge à l'ouverture de session : fermer puis rouvrir la session)
+en: Ferrovisor’s GNOME Shell extension is not active (it loads at sign-in: sign out and back in)
+fr: extension (mise à jour de l'extension, puis nouvelle session ?) : {}
+en: extension (was it updated without signing in again?): {1}
+fr: aucune échelle prise en charge
+en: no supported scale
+fr: échelle {=} % refusée : {}
+en: scale {1}% refused: {2}
+fr: copie de fichiers non disponible sur ce bureau
+en: file copy is not available on this desktop
+fr: presse-papiers partagé désactivé pour cette VM
+en: shared clipboard is turned off for this VM
+fr: aucun accès au bureau (ni GNOME, ni X11)
+en: no access to the desktop (neither GNOME nor X11)
+fr: désactivé
+en: disabled
+fr: presse-papiers : aucun accès au bureau
+en: clipboard: no access to the desktop
+fr: copie de fichiers : aucun chemin valide
+en: file copy: no valid path
+fr: copie de fichiers : {}
+en: file copy: {1}
+fr: copie de fichiers : aucun accès au bureau
+en: file copy: no access to the desktop
+fr: aucun accès au bureau
+en: no access to the desktop
+fr: non pris en charge par l'assistant de session Linux (dossiers partagés : étape 16e)
+en: not supported by the Linux session assistant (shared folders: step 16e)
+fr: la propriété du presse-papiers n'a pas été obtenue
+en: could not take ownership of the clipboard
+fr: échelle : xfconf (Xfce) absent de ce bureau
+en: scale: xfconf (Xfce) is missing on this desktop
+fr: aucun écran connecté
+en: no screen connected
+fr: taille d'écran : {}
+en: screen size: {1}
+fr: mode refusé (état {=})
+en: mode refused (status {1})
+fr: création du mode {=}x{=} : {}
+en: creating mode {1}x{2}: {3}
+fr: ajout du mode {=}x{=} : {}
+en: adding mode {1}x{2}: {3}
+
+# bureau, identité, installation
+fr: bureau {=} non prévu pour la distribution « {=} »
+en: the {1} desktop is not planned for the “{2}” distribution
+fr: configuration des paquets : {=}/{=}
+en: configuring packages: {1}/{2}
+fr: installation des paquets : {=}/{=}
+en: installing packages: {1}/{2}
+fr: téléchargement des paquets : {=}/{=}
+en: downloading packages: {1}/{2}
+fr: sortie illisible
+en: unreadable output
+fr: bureau attendu : gnome ou xfce
+en: expected desktop: gnome or xfce
+fr: --user demande un nom
+en: --user requires a name
+fr: --keyboard demande une disposition
+en: --keyboard requires a layout
+fr: --user est obligatoire
+en: --user is required
+fr: disposition de clavier invalide : {=}
+en: invalid keyboard layout: {1}
+fr: nom d'utilisateur invalide : {=}
+en: invalid user name: {1}
+fr: installation du bureau en attente du réseau
+en: desktop installation is waiting for the network
+fr: écriture de l'unité : {}
+en: writing the unit: {1}
+fr: démarrage de l'unité d'installation impossible
+en: could not start the installation unit
+fr: installé ; redémarrage pour le nouveau noyau
+en: installed; restarting for the new kernel
+fr: installé
+en: installed
+fr: préparation
+en: preparing
+fr: mise à jour des listes
+en: updating package lists
+fr: réseau ou dépôts inaccessibles : {}
+en: network or repositories unreachable: {1}
+fr: attente du réseau (essai {=}/5)
+en: waiting for the network (attempt {1}/5)
+fr: noyau complet (le noyau cloud n'a pas de pilote d'affichage)
+en: full kernel (the cloud kernel has no display driver)
+fr: retrait du noyau cloud
+en: removing the cloud kernel
+fr: paquets du bureau
+en: desktop packages
+fr: paquets du bureau (dnf)
+en: desktop packages (dnf)
+fr: modules du noyau
+en: kernel modules
+fr: démarrage du bureau
+en: starting the desktop
+fr: configuration (clavier, session, extension)
+en: configuring (keyboard, session, extension)
+fr: systemctl set-default graphical.target a échoué
+en: systemctl set-default graphical.target failed
+fr: fil d'exécution impossible : {}
+en: could not start a thread: {1}
+fr: lancement impossible : {}
+en: could not start: {1}
+fr: nom d'hôte refusé : « {=} »
+en: host name refused: “{1}”
+fr: nom d'hôte du noyau non appliqué
+en: kernel host name not applied
+fr: ssh-keygen -A a échoué : clés d'hôte SSH absentes
+en: ssh-keygen -A failed: SSH host keys are missing
+fr: pas de serveur SSH ; 
+en: no SSH server; 
+fr: pas de /etc/ssh ; 
+en: no /etc/ssh; 
+fr: identité appliquée
+en: identity applied
+fr: pas de serveur SSH ; identité appliquée
+en: no SSH server; identity applied
+fr: pas de /etc/ssh ; identité appliquée
+en: no /etc/ssh; identity applied
+fr: --root demande un dossier
+en: --root requires a folder
+fr: doit être lancé en root (sudo)
+en: must be run as root (sudo)
+fr: systemd n'est pas le gestionnaire de services de cette machine : lancez « fv-agent run » depuis votre propre service
+en: systemd is not this machine’s service manager: run “fv-agent run” from your own service
+fr: exécutable en cours illisible : {}
+en: could not read the running executable: {1}
+fr: le service ne démarre pas :\n{}
+en: the service does not start:\n{1}
+fr: systemctl introuvable
+en: systemctl not found
+fr: nmcli connection up refusé
+en: nmcli connection up refused
+fr: ifup refusé
+en: ifup refused
+fr: {} (hors gestionnaire : non persistant)
+en: {1} (outside a network manager: not persistent)
+fr: {=} sans bail
+en: {1} has no lease
+fr: aucun gestionnaire réseau ni client DHCP connu
+en: no known network manager or DHCP client
+fr: cloud-init en cours
+en: cloud-init is running
+fr: installation du bureau en cours
+en: desktop installation in progress
+fr: installation du bureau : {}
+en: desktop installation: {1}
+fr: paquets de langue en cours
+en: language packages in progress
+fr: paquets de langue non installés (réseau ?)
+en: language packages not installed (network?)
+fr: première configuration en attente
+en: first-run setup pending
+fr: {=} demande une valeur
+en: {1} requires a value
+fr: --locale est obligatoire
+en: --locale is required
+fr: paquets de langue en attente du réseau
+en: language packages are waiting for the network
+fr: écriture de l'unité impossible
+en: could not write the unit
+fr: demande illisible
+en: unreadable request
+fr: paquets de langue
+en: language packages
+fr: locale {=} prête
+en: locale {1} ready
+fr: la locale {=} n'existe pas dans l'invité
+en: locale {1} does not exist in the guest
+fr: fuseau {=} inconnu dans l'invité
+en: time zone {1} is unknown in the guest
+fr: pas de pilote 3D à installer sous Linux (noyau virtio_gpu et Mesa suffisent)
+en: no 3D driver to install on Linux (the virtio_gpu kernel driver and Mesa are enough)
+fr: aucune session graphique reliée à l'agent (bureau non installé ou utilisateur non connecté)
+en: no graphical session is connected to the agent (desktop not installed or user not signed in)
+
+# partage et transferts
+fr: le noyau n'a pas virtiofs : réglez les dossiers partagés de la VM sur « cifs » (fvctl share backend)
+en: the kernel has no virtiofs: set the VM’s shared folders to “cifs” (fvctl share backend)
+fr: périphérique virtio-fs « {=} » introuvable : redémarrez la VM pour l'activer
+en: virtio-fs device “{1}” not found: restart the VM to turn it on
+fr: le noyau n'a pas le module CIFS (paquet noyau « extra » ou cifs-utils à installer)
+en: the kernel has no CIFS module (install the “extra” kernel package or cifs-utils)
+fr: identifiants refusés par le serveur SMB
+en: the SMB server refused the credentials
+fr: partage introuvable côté Mac
+en: share not found on the Mac
+fr: serveur SMB du Mac injoignable (Samba absent ou réseau non prêt)
+en: the Mac’s SMB server is unreachable (Samba missing or network not ready)
+fr: étiquette virtio-fs invalide
+en: invalid virtio-fs tag
+fr: chemin SMB invalide
+en: invalid SMB path
+fr: nom d'utilisateur SMB invalide
+en: invalid SMB user name
+fr: mot de passe SMB invalide
+en: invalid SMB password
+fr: état du partage non enregistré : {}
+en: share state not saved: {1}
+fr: démontage de {=} : {}
+en: unmounting {1}: {2}
+fr: aucun utilisateur ordinaire dans l'invité
+en: no regular user in the guest
+fr: dossier partagé monté : {}
+en: shared folder mounted: {1}
+fr: montage de « {=} » : {}
+en: mounting “{1}”: {2}
+fr: dossier partagé mémorisé : « {=} »
+en: shared folder remembered: “{1}”
+fr: démonté
+en: unmounted
+fr: transferts prêts
+en: transfers ready
+fr: demande de connexion invalide
+en: invalid connection request
+fr: transferts prêts (virtio-fs)
+en: transfers ready (virtio-fs)
+fr: étiquettes virtio-fs invalides
+en: invalid virtio-fs tags
+fr: changement d'identité refusé
+en: identity change refused
+fr: écriture
+en: writing
+fr: dossiers trop imbriqués
+en: folders nested too deeply
+fr: nom ignoré : {=}
+en: name skipped: {1}
+fr: élément spécial ignoré : {=}
+en: special item skipped: {1}
+fr: nom refusé : {=}
+en: name refused: {1}
+fr: partage de transfert non connecté (identifiants non reçus)
+en: transfer share not connected (credentials not received)
+fr: fil de transfert impossible
+en: could not start the transfer thread
+fr: sur le Bureau
+en: to the Desktop
+fr: dans {=}
+en: to {1}
+fr: {=} copié {}
+en: {1} copied {2}
+fr: {=} éléments copiés {}
+en: {1} items copied {2}
+fr: chemin de transfert refusé : {=}
+en: transfer path refused: {1}
+fr: aucun fichier
+en: no files
+fr: identité de l'utilisateur : {}
+en: user identity: {1}
+fr: panique du fil de copie
+en: the copy thread crashed
+fr: identifiant d'export invalide
+en: invalid export identifier
+fr: nom illisible : {=}
+en: unreadable name: {1}
+fr: boîte d'envoi : {}
+en: outbox: {1}
+fr: {=} élément(s) copié(s)
+en: {1} item(s) copied
+fr: copiés dans {=}
+en: copied to {1}
+fr: copiés dans {=} et dans le presse-papiers
+en: copied to {1} and to the clipboard
+fr: copiés dans {=} (aucun bureau ouvert : presse-papiers non modifié)
+en: copied to {1} (no desktop open: clipboard unchanged)
+fr: --root doit désigner le système cible (jamais /)
+en: --root must point to the target system (never /)
+fr: --locale et --keyboard sont obligatoires
+en: --locale and --keyboard are required
+fr: installation de l'agent impossible
+en: could not install the agent
+
+# mise à jour
+fr: chemin de l'exécutable illisible : {}
+en: could not read the executable path: {1}
+fr: mise à jour de l'agent : {}
+en: agent update: {1}
+fr: aucun morceau reçu avant la validation
+en: no chunk received before commit
+fr: une mise à jour est déjà en cours d'application
+en: an update is already being applied
+fr: fil de mise à jour impossible : {}
+en: could not start the update thread: {1}
+fr: morceau illisible : {}
+en: unreadable chunk: {1}
+fr: morceau hors séquence (offset {=}, attendu 0) : mise à jour abandonnée
+en: chunk out of sequence (offset {1}, expected 0): update abandoned
+fr: relecture de {=} : {}
+en: could not read back {1}: {2}
+fr: {=} octets sur le disque, {=} annoncés
+en: {1} bytes on disk, {2} announced
+fr: empreinte sur le disque {=}, annoncée {=}
+en: checksum on disk {1}, announced {2}
+fr: remplacement de {=} : {}
+en: could not replace {1}: {2}
+fr: relance impossible : {}
+en: could not restart: {1}
+fr: agent remplacé ({=} octets, {=})
+en: agent replaced ({1} bytes, {2})
+
+# protocole
+fr: ligne trop longue ({=} octets)
+en: line too long ({1} bytes)
+fr: JSON invalide : {}
+en: invalid JSON: {1}
+fr: version de protocole non gérée : {=}
+en: unsupported protocol version: {1}
+fr: le message n'est pas un objet
+en: the message is not an object
+fr: champ « v » absent
+en: field “v” is missing
+fr: base64 invalide
+en: invalid base64
+fr: locale invalide : « {=} » (attendu : fr_FR ou fr_FR.UTF-8)
+en: invalid locale: “{1}” (expected: fr_FR or fr_FR.UTF-8)
+fr: fuseau horaire invalide : « {=} » (attendu : Europe/Paris, UTC…)
+en: invalid time zone: “{1}” (expected: Europe/Paris, UTC…)
+fr: disposition de clavier invalide : « {=} » (attendu : fr, us, de…)
+en: invalid keyboard layout: “{1}” (expected: fr, us, de…)
+fr: variante de clavier invalide : « {=} »
+en: invalid keyboard variant: “{1}”
+
+# fv-agent (Windows) : Cohérence
+fr: fil de la Cohérence impossible : {}
+en: could not start the Coherence thread: {1}
+fr: {=} lancé
+en: {1} started
+fr: ShellExecute a échoué (code {=})
+en: ShellExecute failed (code {1})
+fr: fil de lancement impossible : {}
+en: could not start the launch thread: {1}
+fr: état laissé par une session précédente
+en: state left over from a previous session
+fr: état de restauration non écrit ({})
+en: restore state not written ({1})
+fr: zone de travail mise à jour
+en: work area updated
+fr: zone de travail appliquée ({})
+en: work area applied ({1})
+fr: hôte perdu (bail expiré)
+en: host lost (lease expired)
+fr: désactivée par l'hôte
+en: turned off by the host
+
+# glisser-déposer et export
+fr: délai dépassé à l'étape « {} »
+en: timed out at step “{1}”
+fr: fil de glisser-déposer terminé de façon inattendue à l'étape « {} »
+en: the drag and drop thread ended unexpectedly at step “{1}”
+fr: fil de glisser-déposer impossible : {}
+en: could not start the drag and drop thread: {1}
+fr: fil de glisser-déposer indisponible
+en: drag and drop thread unavailable
+fr: fil STA de glisser-déposer impossible : {}
+en: could not start the drag and drop STA thread: {1}
+fr: fil de glisser-déposer impossible
+en: could not start the drag and drop thread
+fr: fil de glisser-déposer disparu
+en: the drag and drop thread is gone
+fr: OleInitialize a échoué : {}
+en: OleInitialize failed: {1}
+fr: panique pendant le dépôt (voir le journal)
+en: crash during the drop (see the log)
+fr: partage de transfert non connecté (MountTransfer non reçu)
+en: transfer share not connected (MountTransfer not received)
+fr: glisser-déposer impossible : {}
+en: drag and drop failed: {1}
+fr: glisser-déposer impossible ({})
+en: drag and drop failed ({1})
+fr: la cible a refusé le dépôt
+en: the target refused the drop
+fr: glisser annulé
+en: drag cancelled
+fr: DoDragDrop a échoué (0x{=})
+en: DoDragDrop failed (0x{1})
+fr: déposé
+en: dropped
+fr: déposé (copie de la cible terminée)
+en: dropped (the target finished copying)
+fr: déposé (copie en cours côté cible)
+en: dropped (the target is still copying)
+fr: la copie de la cible a échoué (EndOperation {=})
+en: the target’s copy failed (EndOperation {1})
+fr: EndOperation sans effet
+en: EndOperation had no effect
+fr: la copie du dépôt {=} a échoué côté Windows : {} ; {}
+en: copying drop {1} failed in Windows: {2}; {3}
+fr: DROPFILES tronqué
+en: truncated DROPFILES
+fr: décalage DROPFILES invalide
+en: invalid DROPFILES offset
+fr: Explorateur de fichiers
+en: File Explorer
+fr: RegisterClassW (fenêtre de départ) a échoué
+en: RegisterClassW (start window) failed
+fr: CreateWindowExW a échoué (code {=})
+en: CreateWindowExW failed (code {1})
+fr: la fenêtre de départ n'est pas sous le pointeur ({}) : appui tenté quand même
+en: the start window is not under the pointer ({1}): pressing anyway
+fr: le bouton n'est pas arrivé à la fenêtre de départ en 2 s (sous le pointeur : {})
+en: the button press did not reach the start window within 2 s (under the pointer: {1})
+fr: classe « {=} », processus {=}
+en: class “{1}”, process {2}
+fr: le glisser ne s'est pas terminé dans le délai
+en: the drag did not finish in time
+fr: fil d'entrées impossible : {}
+en: could not start the input thread: {1}
+fr: aucun résultat du glisser
+en: the drag returned no result
+fr: repli sur le Bureau : {}
+en: falling back to the Desktop: {1}
+fr: {} ; Bureau introuvable pour le repli
+en: {1}; Desktop not found for the fallback
+fr: {} : éléments copiés sur le Bureau ({=})
+en: {1}: items copied to the Desktop ({2})
+fr: {} ; la copie sur le Bureau a échoué (code {=})
+en: {1}; copying to the Desktop failed (code {2})
+fr: validation des chemins
+en: checking paths
+fr: connexion au partage de transfert
+en: connecting to the transfer share
+fr: création de la fenêtre de départ
+en: creating the start window
+fr: placement du pointeur sur la fenêtre
+en: moving the pointer onto the window
+fr: appui du bouton (attente de WM_LBUTTONDOWN)
+en: pressing the button (waiting for WM_LBUTTONDOWN)
+fr: DoDragDrop (glisser en cours)
+en: DoDragDrop (drag in progress)
+fr: déplacement du pointeur vers le point de dépôt
+en: moving the pointer to the drop point
+fr: relâchement du bouton
+en: releasing the button
+fr: dépôt livré à la cible (Drop en cours côté cible)
+en: drop delivered to the target (Drop in progress)
+fr: repli : copie sur le Bureau
+en: fallback: copying to the Desktop
+fr: identifiant de dépôt invalide : « {=} »
+en: invalid drop identifier: “{1}”
+fr: aucun fichier à déposer
+en: no files to drop
+fr: chemin hors du dépôt : « {=} »
+en: path outside the drop: “{1}”
+fr: pas de CF_HDROP ({})
+en: no CF_HDROP ({1})
+fr: CF_HDROP illisible ({})
+en: unreadable CF_HDROP ({1})
+fr: CF_HDROP illisible : {}
+en: unreadable CF_HDROP: {1}
+fr: objet de données absent
+en: data object missing
+fr: RegisterClassW (cible de glisser) a échoué
+en: RegisterClassW (drag target) failed
+fr: glisser {=} : RegisterDragDrop a échoué : {}
+en: drag {1}: RegisterDragDrop failed: {2}
+fr: OleInitialize (cible de glisser) a échoué : {}
+en: OleInitialize (drag target) failed: {1}
+fr: remplacée par une nouvelle sonde
+en: replaced by a new probe
+fr: sonde périmée
+en: stale probe
+fr: terminé
+en: done
+fr: aucun glisser
+en: no drag
+fr: le presse-papiers de Windows a changé depuis la copie
+en: the Windows clipboard has changed since the copy
+fr: le presse-papiers de Windows ne contient plus de fichiers
+en: the Windows clipboard no longer contains files
+fr: glisser inconnu ou trop ancien
+en: unknown or expired drag
+fr: trop d'éléments (plus de {=})
+en: too many items (more than {1})
+fr: « {=} » illisible : {}
+en: “{1}” cannot be read: {2}
+fr: dossier « {=} » illisible : {}
+en: folder “{1}” cannot be read: {2}
+fr: « {=} » inaccessible : {}
+en: “{1}” cannot be accessed: {2}
+fr: ouverture de la source
+en: opening the source
+fr: création de la destination
+en: creating the destination
+fr: lecture de la source
+en: reading the source
+fr: écriture de la destination
+en: writing the destination
+fr: création de « {=} » impossible (code {=})
+en: could not create “{1}” (code {2})
+fr: recherche des fichiers
+en: looking for the files
+fr: aucun fichier à copier
+en: no files to copy
+fr: connexion à la boîte d'envoi
+en: connecting to the outbox
+fr: boîte d'envoi indisponible : {}
+en: outbox unavailable: {1}
+fr: plan de copie
+en: planning the copy
+fr: élément sans nom (racine de lecteur ?) : copie refusée
+en: item with no name (a drive root?): copy refused
+fr: création du dossier d'export
+en: creating the export folder
+fr: copie de « {=} » impossible ({}, code Windows {=})
+en: could not copy “{1}” ({2}, Windows code {3})
+fr: {=} lien(s) ou fichier(s) spéciaux ignoré(s)
+en: {1} link(s) or special file(s) skipped
+fr: nom invalide « {=} »
+en: invalid name “{1}”
+fr: dossier impossible : {}
+en: could not create the folder: {1}
+fr: création impossible : {}
+en: could not create: {1}
+fr: panique pendant l'export (voir le journal)
+en: crash during the export (see the log)
+
+# pilote 3D
+fr: fil de lecture impossible : {}
+en: could not start the reader thread: {1}
+fr: occupé
+en: busy
+fr: fil d'installation impossible : {}
+en: could not start the installation thread: {1}
+fr: fichier « {=} » hors du paquet du pilote 3D
+en: file “{1}” is not part of the 3D driver package
+fr: création de {=} impossible : {}
+en: could not create {1}: {2}
+fr: morceau de {=} sans début (offset 0 manquant)
+en: chunk of {1} with no start (offset 0 missing)
+fr: morceau de {=} à l'offset {=} : attendu {=} à {=}
+en: chunk of {1} at offset {2}: expected {3} to {4}
+fr: écriture de {=} impossible : {}
+en: could not write {1}: {2}
+fr: lancement de {=} impossible : {}
+en: could not start {1}: {2}
+fr: état lu
+en: status read
+fr: {=} absent de la liste du paquet
+en: {1} is not in the package list
+fr: fichier « {=} » non autorisé
+en: file “{1}” not allowed
+fr: {=} : reçu {=} octets, {=} (attendu {=} octets, {=})
+en: {1}: received {2} bytes, {3} (expected {4} bytes, {5})
+fr: Secure Boot est actif : Windows refuse le mode test. Désactivez Secure Boot dans le micrologiciel de la VM, ou n'activez pas la 3D.
+en: Secure Boot is on: Windows refuses test mode. Turn off Secure Boot in the VM firmware, or do not turn on 3D.
+fr: impossible de lire les politiques Code Integrity (citool.exe --list-policies --json illisible ; fichiers .cip actifs : {}). Rien n'a été modifié.
+en: could not read the Code Integrity policies (unreadable citool.exe --list-policies --json output; active .cip files: {1}). Nothing was changed.
+fr: aucun lu
+en: none read
+fr:  Politiques Code Integrity non lues (citool illisible) : non vérifiées avant l'installation.
+en:  Code Integrity policies were not read (citool output unreadable): not checked before installing.
+fr: une politique Code Integrity est appliquée dans Windows : {}. Elle empêche Windows de charger le pilote 3D (viogpu3d.sys : erreur 39, événements CodeIntegrity 3077 / 3004). Rien n'a été modifié. Pour la retirer explicitement : fvctl agent <vm> gpu-driver install --testsigning --remove-ci-policy (ou, dans Windows, citool --remove-policy <id> puis redémarrage). Sinon, n'activez pas la 3D sur cette VM.
+en: a Code Integrity policy is enforced in Windows: {1}. It prevents Windows from loading the 3D driver (viogpu3d.sys: error 39, CodeIntegrity events 3077 / 3004). Nothing was changed. To remove it explicitly: fvctl agent <vm> gpu-driver install --testsigning --remove-ci-policy (or, in Windows, citool --remove-policy <id> and restart). Otherwise, do not turn on 3D for this VM.
+fr:  Politique Code Integrity retirée à votre demande : {} (effet complet au redémarrage).
+en:  Code Integrity policy removed at your request: {1} (takes full effect after a restart).
+fr: le mode test de Windows est inactif et n'a pas été autorisé
+en: Windows test mode is off and was not allowed
+fr: la politique Code Integrity est retirée du disque mais reste appliquée jusqu'au redémarrage de Windows ; mode test et certificat sont prêts. Redémarrez Windows (--reboot), puis relancez la même commande pour installer le pilote.{}
+en: the Code Integrity policy is removed from disk but stays in force until Windows restarts; test mode and the certificate are ready. Restart Windows (--reboot), then run the same command again to install the driver.{1}
+fr: pilote 3D installé ; redémarrez Windows. {}
+en: 3D driver installed; restart Windows. {1}
+fr: sauvegarde 2D impossible : {}
+en: could not back up the 2D driver: {1}
+fr: pilote {=} retiré
+en: driver {1} removed
+fr: pilote 3D absent du magasin
+en: 3D driver not in the driver store
+fr: mode test désactivé
+en: test mode turned off
+fr:  ; redémarrez Windows
+en: ; restart Windows
+fr: sauvegarde 2D illisible : {}
+en: unreadable 2D backup: {1}
+fr: service de résolution 2D remis en place
+en: 2D resolution service restored
+
+# service, partage, mise à jour, affichage Windows
+fr: assistant de session absent (aucun utilisateur connecté dans Windows ?)
+en: session assistant not running (is anyone signed in to Windows?)
+fr: accès refusé
+en: access denied
+fr: partage introuvable (la VM a-t-elle été redémarrée depuis le réglage ?)
+en: share not found (has the VM been restarted since it was set up?)
+fr: réseau indisponible
+en: network unavailable
+fr: la lettre de lecteur est déjà utilisée
+en: the drive letter is already in use
+fr: identifiants refusés par le serveur
+en: the server refused the credentials
+fr: aucun fournisseur réseau n'accepte ce chemin
+en: no network provider accepts this path
+fr: connexion multiple au même serveur avec d'autres identifiants
+en: multiple connections to the same server with different credentials
+fr: réseau absent
+en: no network
+fr: erreur réseau
+en: network error
+fr: connexion inexistante
+en: no such connection
+fr: pas un exécutable Windows (en-tête MZ absent)
+en: not a Windows executable (MZ header missing)
+fr: en-tête PE tronqué
+en: truncated PE header
+fr: signature PE absente
+en: PE signature missing
+fr: architecture 0x{=} au lieu d'ARM64 (0xAA64)
+en: architecture 0x{1} instead of ARM64 (0xAA64)
+fr: assistant injoignable ou trop lent : déconnecté
+en: assistant unreachable or too slow: disconnected
+fr: l'assistant n'a pas répondu à temps
+en: the assistant did not answer in time
+fr: assistant déconnecté pendant le diagnostic
+en: assistant disconnected during diagnostics
+fr: aucun assistant connecté dans la session de l'utilisateur
+en: no assistant connected in the user’s session
+fr: chemin réseau invalide : « {=} »
+en: invalid network path: “{1}”
+fr: transfert : {}
+en: transfer: {1}
+fr: fil de transfert impossible : {}
+en: could not start the transfer thread: {1}
+fr: fil de vérification impossible : {}
+en: could not start the check thread: {1}
+fr: délai dépassé ({=} s) : partage de transfert injoignable ou connexion SMB bloquée
+en: timed out ({1} s): transfer share unreachable or SMB connection stuck
+fr: dépôt introuvable dans le partage de transfert (nettoyé par l'hôte ?)
+en: drop not found in the transfer share (cleaned up by the host?)
+fr: partage de transfert non configuré
+en: transfer share not set up
+fr: boîte d'envoi non connectée : {}
+en: outbox not connected: {1}
+fr: connecté à {=}
+en: connected to {1}
+fr: montage de {=} : {}
+en: mounting {1}: {2}
+fr: fil de montage impossible : {}
+en: could not start the mount thread: {1}
+fr: lettre de lecteur refusée : « {=} »
+en: drive letter refused: “{1}”
+fr: déjà monté sur {=}:
+en: already mounted on {1}:
+fr: {=}: occupé, déconnexion impossible : {}
+en: {1}: in use, cannot disconnect: {2}
+fr: monté sur {=}:
+en: mounted on {1}:
+fr: {=}: démonté
+en: {1}: unmounted
+fr: {=}: n'était pas monté
+en: {1}: was not mounted
+fr: étiquette du lecteur non écrite (code {=})
+en: drive label not written (code {1})
+fr: morceau reçu sans début (offset 0 manquant) : mise à jour abandonnée
+en: chunk received with no start (offset 0 missing): update abandoned
+fr: fichier écrit : {=} octets au lieu de {=}
+en: file written: {1} bytes instead of {2}
+fr: fichier écrit : empreinte {=} au lieu de {=}
+en: file written: checksum {1} instead of {2}
+fr: écriture de {=} non terminée : {}
+en: writing {1} did not finish: {2}
+fr: fichier reçu inattendu
+en: unexpected file received
+fr: renommage de {=} en {=} impossible : {}
+en: could not rename {1} to {2}: {3}
+fr: mise en place de {=} impossible : {} (retour arrière : {})
+en: could not put {1} in place: {2} (rollback: {3})
+fr: ÉCHEC
+en: FAILED
+fr: agent remplacé ({=} octets, SHA-256 {=}…) ; le service redémarre
+en: agent replaced ({1} bytes, SHA-256 {2}…); the service is restarting
+fr: CreateDCW a échoué
+en: CreateDCW failed
+fr: D3DKMTOpenAdapterFromHdc a échoué (NTSTATUS 0x{=})
+en: D3DKMTOpenAdapterFromHdc failed (NTSTATUS 0x{1})
+fr: GetDisplayConfigBufferSizes a échoué (code {=})
+en: GetDisplayConfigBufferSizes failed (code {1})
+fr: QueryDisplayConfig a échoué (code {=})
+en: QueryDisplayConfig failed (code {1})
+fr: aucun chemin actif pour {=}
+en: no active path for {1}
+fr: SetDisplayConfig a échoué (code {=})
+en: SetDisplayConfig failed (code {1})
+fr: {=}×{=} dépasse 16 bits (limite du pilote)
+en: {1}×{2} exceeds 16 bits (driver limit)
+fr: aucun adaptateur virtio-gpu (PCI\VEN_1AF4&DEV_1050) actif
+en: no active virtio-gpu adapter (PCI\VEN_1AF4&DEV_1050)
+fr: {=} : escape SET_CUSTOM_RESOLUTION refusé (NTSTATUS 0x{=} ; pilote viogpudo trop ancien ?)
+en: {1}: SET_CUSTOM_RESOLUTION escape refused (NTSTATUS 0x{2}; viogpudo driver too old?)
+fr: pilote 3D : taille demandée {=}×{=} (mode {=}×{=}) → {}
+en: 3D driver: requested size {1}×{2} (mode {3}×{4}) → {5}
+fr: échec : {}
+en: failed: {1}
+fr: appliquée
+en: applied
+fr: mode d'affichage courant illisible
+en: could not read the current display mode
+fr: viogpudo : appliqué sans effet (en vigueur {=}×{=})
+en: viogpudo: applied with no effect (current {1}×{2})
+fr: ChangeDisplaySettingsEx : accepté sans effet (en vigueur {=}×{=})
+en: ChangeDisplaySettingsEx: accepted with no effect (current {1}×{2})
+fr: mode listé : code {=} ({})
+en: listed mode: code {1} ({2})
+fr: mode listé : la taille n'est pas dans la liste du pilote
+en: listed mode: the size is not in the driver’s list
+fr: via un mode listé
+en: via a listed mode
+fr: DisplayConfigGetDeviceInfo(DPI, type -3) a échoué (code {=})
+en: DisplayConfigGetDeviceInfo(DPI, type -3) failed (code {1})
+fr: DisplayConfigSetDeviceInfo(DPI, type -4) a échoué (code {=})
+en: DisplayConfigSetDeviceInfo(DPI, type -4) failed (code {1})
+fr: aucun écran actif (QueryDisplayConfig)
+en: no active screen (QueryDisplayConfig)
+fr: valeurs d'échelle incohérentes (min {=}, courante {=}, max {=})
+en: inconsistent scale values (min {1}, current {2}, max {3})
+fr: échelle {=} % : Windows n'accepte que {=} % à cette résolution
+en: scale {1}%: Windows only allows {2}% at this resolution
+fr: partage de transfert non connecté
+en: transfer share not connected
+fr: fenêtre du presse-papiers absente
+en: clipboard window missing
+fr: fil du presse-papiers de fichiers impossible : {}
+en: could not start the file clipboard thread: {1}
+fr: GlobalAlloc a échoué
+en: GlobalAlloc failed
+fr: GlobalLock a échoué
+en: GlobalLock failed
+fr: presse-papiers occupé
+en: clipboard busy
+fr: SetClipboardData(CF_HDROP) a échoué
+en: SetClipboardData(CF_HDROP) failed
+fr: presse-papiers occupé (lecture)
+en: clipboard busy (reading)
+fr: presse-papiers occupé (écriture)
+en: clipboard busy (writing)
+fr: SetClipboardData a échoué
+en: SetClipboardData failed
+fr: texte du presse-papiers tronqué (8 Mio)
+en: clipboard text truncated (8 MiB)
+fr: texte du presse-papiers tronqué
+en: clipboard text truncated
+fr: EndOperation(hresult {=}, effet {=}) après {=} ms
+en: EndOperation(hresult {1}, effect {2}) after {3} ms
+fr: descripteur de sécurité refusé
+en: security descriptor refused
+fr: création de {=} : code {=}
+en: could not create {1}: code {2}
+fr: {=} n'est pas sûr et reste en place : {}
+en: {1} is not safe and stays in place: {2}
+fr: {=} : recréé sans cesse par un tiers
+en: {1}: another program keeps recreating it
+fr: sauvegarde 2D non reprise : {}
+en: 2D backup not restored: {1}
+fr: sauvegarde 2D : {=} absent ou non sûr, non repris
+en: 2D backup: {1} is missing or unsafe, not restored
+fr: sauvegarde 2D : {=} non repris : {}
+en: 2D backup: {1} not restored: {2}
+fr: dossier de données non sûr écarté : {}
+en: unsafe data folder set aside: {1}
+fr: ExitWindowsEx a échoué (code {=})
+en: ExitWindowsEx failed (code {1})
+fr: jeton lié illisible (code {=}) : l'assistant ne sera pas lancé élevé
+en: unreadable linked token (code {1}): the assistant will not run elevated
+fr: aucune session console
+en: no console session
+fr: aucun utilisateur connecté dans la session {=} (code {=})
+en: no user signed in to session {1} (code {2})
+fr: chemin de l'exécutable illisible
+en: could not read the executable path
+fr: {} : {} (taille du pilote : {=}×{=})
+en: {1}: {2} (driver size: {3}×{4})
+fr: {=} n'est pas un dossier
+en: {1} is not a folder
+fr: dossier non sûr écarté : {}
+en: unsafe folder set aside: {1}

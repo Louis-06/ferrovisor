@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::mem::{HostRegion, PAGE};
+use crate::mem::HostRegion;
 
 /// Mappage dans l'espace d'adresses de l'invité (HVF en production, simulé dans les tests).
 pub trait Mapper: Send {
@@ -52,6 +52,8 @@ struct Overlay {
 
 struct Inner {
     size: u64,
+    /// Granule de mappage.
+    page: u64,
     background: HostRegion,
     base: Option<u64>,
     /// Plages occupées par un blob : décalage → pointeur hôte et taille.
@@ -111,10 +113,12 @@ pub enum MapError {
 }
 
 impl HostMem {
-    pub fn new(size: u64, mapper: Box<dyn Mapper>) -> Result<Self, String> {
+    /// `page` : granule accepté par `mapper` (16 Kio, ou 4 Kio avec [`crate::hvf::ipa_page`]).
+    pub fn new(size: u64, mapper: Box<dyn Mapper>, page: u64) -> Result<Self, String> {
         let background = HostRegion::anonymous(size as usize).map_err(|e| e.to_string())?;
         Ok(Self(Arc::new(Mutex::new(Inner {
             size,
+            page,
             background,
             base: None,
             blobs: BTreeMap::new(),
@@ -143,7 +147,7 @@ impl HostMem {
         if ipa < base || ipa >= base + g.size {
             return false;
         }
-        let page = PAGE as u64;
+        let page = g.page;
         let off = (ipa - base) & !(page - 1);
         let blob = g
             .blobs
@@ -156,7 +160,7 @@ impl HostMem {
             None => (g.bg_ptr(off), "fond"),
         };
         // SAFETY: pointeur dans le blob (valide tant qu'il existe, verrou tenu) ou dans le fond.
-        let r = unsafe { g.mapper.map(ptr, base + off, PAGE) };
+        let r = unsafe { g.mapper.map(ptr, base + off, page as usize) };
         let n = {
             let mut n = HEALED_LOGGED.get_or_init(|| Mutex::new(0)).lock().unwrap();
             *n += 1;
@@ -199,7 +203,7 @@ impl HostMem {
 
     /// Fait apparaître `len` octets hôte à `offset` dans la fenêtre.
     ///
-    /// L'adresse hôte et le décalage doivent être alignés sur la page hôte (16 Kio). **La taille,
+    /// L'adresse hôte et le décalage doivent être alignés sur le granule (16 Kio, ou 4 Kio). **La taille,
     /// non** : elle est arrondie à la page hôte supérieure (étape 16g). Le mappage d'un blob ne
     /// peut de toute façon pas être plus fin que la page hôte, la fin de la dernière page de
     /// l'objet mappé par `mmap` existe (page entière) et un invité dont la page est de 16 Kio ou
@@ -211,7 +215,7 @@ impl HostMem {
     /// voit donc que des octets de ce même objet, jamais une autre allocation de `fv-vmm`.
     pub fn map_blob(&self, offset: u64, host: usize, len: u64) -> Result<(), MapError> {
         let mut g = self.0.lock().unwrap();
-        let mask = PAGE as u64 - 1;
+        let mask = g.page - 1;
         if (offset | host as u64) & mask != 0 || len == 0 {
             return Err(MapError::Unaligned);
         }
@@ -325,6 +329,7 @@ impl Inner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mem::PAGE;
 
     #[derive(Default)]
     struct Log(Vec<String>);
@@ -351,9 +356,29 @@ mod tests {
 
     fn rig(size: u64) -> (HostMem, Arc<Mutex<Log>>, HostRegion) {
         let log = Arc::new(Mutex::new(Log::default()));
-        let hm = HostMem::new(size, Box::new(Rec(log.clone()))).unwrap();
+        let hm = HostMem::new(size, Box::new(Rec(log.clone())), PAGE as u64).unwrap();
         let blob = HostRegion::anonymous(4 * PAGE).unwrap();
         (hm, log, blob)
+    }
+
+    /// Pilote 3D signé de Windows : décalages multiples de 4 Kio seulement.
+    #[test]
+    fn granule_de_4_kio() {
+        let log = Arc::new(Mutex::new(Log::default()));
+        let hm = HostMem::new(16 * PAGE as u64, Box::new(Rec(log.clone())), 4096).unwrap();
+        let blob = HostRegion::anonymous(4 * PAGE).unwrap();
+        hm.set_base(Some(0x80_0000_0000));
+        log.lock().unwrap().0.clear();
+        hm.map_blob(0x1000, blob.as_ptr() as usize, 0x1800).unwrap();
+        assert_eq!(
+            log.lock().unwrap().0,
+            ["unmap 0x8000001000+0x2000", "map 0x8000001000+0x2000"]
+        );
+        // Voisin immédiat : accepté ; à cheval : refusé.
+        let p = blob.as_ptr() as usize;
+        assert_eq!(hm.map_blob(0x2000, p, 0x1000), Err(MapError::Overlap));
+        hm.map_blob(0x3000, p, 0x1000).unwrap();
+        assert_eq!(hm.map_blob(0x4800, p, 0x1000), Err(MapError::Unaligned));
     }
 
     #[test]

@@ -419,16 +419,16 @@ final class CoherenceController {
 
     /// Pourquoi la Cohérence est impossible pour cette VM (`nil` : possible).
     func unavailableReason(for vm: String?) -> String? {
-        guard let vm, let model else { return "aucune machine virtuelle sélectionnée" }
-        if let active = activeVM { return active == vm ? nil : "la Cohérence est active sur « \(active) »" }
+        guard let vm, let model else { return String(localized: "aucune machine virtuelle sélectionnée") }
+        if let active = activeVM { return active == vm ? nil : String(localized: "la Cohérence est active sur « \(active) »") }
         guard model.vms.first(where: { $0.name == vm })?.state == .running else {
-            return "la machine virtuelle n'est pas en marche"
+            return String(localized: "la machine virtuelle n'est pas en marche")
         }
         guard model.agents[vm]?.isConnected == true else {
-            return "l'agent Windows n'est pas connecté (installez les outils Ferrovisor dans Windows)"
+            return String(localized: "l'agent Windows n'est pas connecté (installez les outils Ferrovisor dans Windows)")
         }
         guard case .live = model.displayModel(for: vm).phase else {
-            return "ouvrez d'abord la fenêtre Écran de la machine"
+            return String(localized: "ouvrez d'abord la fenêtre Écran de la machine")
         }
         return nil
     }
@@ -436,7 +436,7 @@ final class CoherenceController {
     /// Entrée depuis le menu : sans VM visée on le dit au lieu de ne rien faire.
     func enterFromMenu(_ vm: String?) {
         guard let vm else {
-            model?.errorMessage = "Cohérence impossible : \(unavailableReason(for: nil) ?? "aucune machine virtuelle")."
+            model?.errorMessage = String(localized: "Cohérence impossible : \(unavailableReason(for: nil) ?? String(localized: "aucune machine virtuelle")).")
             return
         }
         enter(vm)
@@ -453,14 +453,14 @@ final class CoherenceController {
         // Reste d'une entrée précédente : l'Écran doit être visible avant toute chose.
         restoreAppWindows()
         if let reason = unavailableReason(for: vm) {
-            model.errorMessage = "Cohérence impossible : \(reason)."
+            model.errorMessage = String(localized: "Cohérence impossible : \(reason).")
             return
         }
         guard let agent = model.agents[vm], let screen = NSScreen.screens.first,
             case .live(let display) = model.displayModel(for: vm).phase
         else { return }
         if NSApp.windows.contains(where: { $0.styleMask.contains(.fullScreen) }) {
-            model.errorMessage = "Cohérence impossible : quittez d'abord le plein écran."
+            model.errorMessage = String(localized: "Cohérence impossible : quittez d'abord le plein écran.")
             return
         }
         let target = CoherenceLayout.desktopSize(
@@ -474,7 +474,7 @@ final class CoherenceController {
         savedSize = display.frameState.size
         activeVM = vm
         activated = false
-        progress = "Passage à la résolution de l'écran du Mac…"
+        progress = String(localized: "Passage à la résolution de l'écran du Mac…")
         flow = CoherenceFlow()
         flow.begin(target: target.display, now: now())
         // Écran de Windows peut-être en veille (il n'applique alors pas la résolution) : le
@@ -548,7 +548,7 @@ final class CoherenceController {
         guard let screen = NSScreen.screens.first, screen.frame == layout.screenFrame,
             let agent
         else {
-            exit("la configuration des écrans a changé")
+            exit(String(localized: "la configuration des écrans a changé"))
             return
         }
         guard activated else { return }
@@ -559,7 +559,7 @@ final class CoherenceController {
     private func tick() {
         guard let display, let agent, activeVM != nil else { return }
         if display.isClosed {
-            exit("la machine virtuelle s'est arrêtée")
+            exit(String(localized: "la machine virtuelle s'est arrêtée"))
             return
         }
         // Tant qu'une demande de redimensionnement de la fenêtre Écran est en vol, on n'envoie pas
@@ -580,7 +580,7 @@ final class CoherenceController {
         case .sendEnable:
             let area = layout.workArea(metrics: Self.screenMetrics(layout.screenFrame))
             if !agent.setCoherence(enabled: true, workArea: area, restore: savedSize) {
-                exit("l'agent Windows est injoignable")
+                exit(String(localized: "l'agent Windows est injoignable"))
             }
         case .activated:
             lastListRequest = now()
@@ -1043,7 +1043,7 @@ final class CoherenceController {
         let refusal = DropFlow.refusal(
             agentConnected: agent?.isConnected ?? false, reason: agent?.dropUnavailableReason)
         dropAllowed = refusal == nil
-        if let refusal { model?.errorMessage = "Glisser-déposer indisponible : \(refusal)" }
+        if let refusal { model?.errorMessage = String(localized: "Glisser-déposer indisponible : \(refusal)") }
         return dropFollow()
     }
 
@@ -1264,7 +1264,7 @@ final class CoherenceController {
         agent = nil
         displayModel = nil
         activeVM = nil
-        if let reason { model?.errorMessage = "La Cohérence s'est arrêtée : \(reason)." }
+        if let reason { model?.errorMessage = String(localized: "La Cohérence s'est arrêtée : \(reason).") }
     }
 
     // MARK: Menu du Dock
@@ -1274,7 +1274,7 @@ final class CoherenceController {
         let menu = NSMenu()
         for s in specs where s.kind == .normal || s.kind == .dialog {
             let id = s.id
-            let item = ClosureMenuItem(title: s.title.isEmpty ? "Sans titre" : s.title) { [weak self] in
+            let item = ClosureMenuItem(title: s.title.isEmpty ? String(localized: "Sans titre") : s.title) { [weak self] in
                 self?.agent?.windowActivate(id)
             }
             if let image = icons[id]?.copy() as? NSImage {
@@ -1284,8 +1284,8 @@ final class CoherenceController {
             menu.addItem(item)
         }
         if !menu.items.isEmpty { menu.addItem(.separator()) }
-        menu.addItem(ClosureMenuItem(title: "Menu Démarrer") { [weak self] in self?.agent?.startMenu() })
-        menu.addItem(ClosureMenuItem(title: "Quitter la Cohérence") { [weak self] in self?.exit(nil) })
+        menu.addItem(ClosureMenuItem(title: String(localized: "Menu Démarrer")) { [weak self] in self?.agent?.startMenu() })
+        menu.addItem(ClosureMenuItem(title: String(localized: "Quitter la Cohérence")) { [weak self] in self?.exit(nil) })
         return menu
     }
 }

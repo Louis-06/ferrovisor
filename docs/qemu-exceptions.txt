@@ -68,3 +68,6 @@ FICHIER crates/fv-config/tests/legacy_configs.rs  # TEST : lisibilité des ancie
 FICHIER crates/fv-config/tests/fixtures/qemu-windows-usb-fenetre.json  # TEST : config au format réel de l'ancien moteur (usb, qemu_window, sans champ backend)
 FICHIER crates/fv-config/tests/fixtures/qemu-linux-minimal-phase-5.json  # TEST : config minimale de phase 5 (qemu_window, sans champ backend)
 MOTIF crates/fv-core/src/logic/engine.rs qemu ¦ QEMU  # TEST : les textes de l'app ne doivent plus contenir le mot (tests portés de Swift à l'étape 19h)
+
+# --- Traduction de l'app (V1) : les clés du dictionnaire reprennent les messages de migration.
+FICHIER crates/fv-i18n/en/coeur.txt  # MIGRATION : traductions des messages de l'ancien moteur

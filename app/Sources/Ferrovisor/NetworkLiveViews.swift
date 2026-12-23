@@ -161,7 +161,7 @@ struct ShapeSheet: View {
     var body: some View {
         @Bindable var ui = model.networkUI
         VStack(alignment: .leading, spacing: 12) {
-            Text("Qualité du lien · \(ui.shapeTarget?.vm ?? "") · carte \((ui.shapeTarget?.index ?? 0) + 1)")
+            Text("Qualité du lien · \(ui.shapeTarget?.vm ?? "") · carte \(Int(ui.shapeTarget?.index ?? 0) + 1)")
                 .font(.title3).bold()
             Text("Retarde, perd ou limite volontairement les paquets de la carte (aussi entre VM). Appliqué tout de suite si la VM tourne. Sortant : de la VM vers le réseau ; entrant : vers la VM. Champ vide : pas de dégradation.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -182,7 +182,7 @@ struct ShapeSheet: View {
         .frame(width: ui.shapeSameBoth ? 430 : 720)
     }
 
-    private func form(_ title: String, _ f: Binding<ShapeForm>) -> some View {
+    private func form(_ title: LocalizedStringKey, _ f: Binding<ShapeForm>) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.headline)
             Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
@@ -196,7 +196,7 @@ struct ShapeSheet: View {
         }
     }
 
-    private func row(_ label: String, _ v: Binding<String>) -> some View {
+    private func row(_ label: LocalizedStringKey, _ v: Binding<String>) -> some View {
         GridRow {
             Text(label).foregroundStyle(.secondary)
             TextField("", text: v).frame(width: 90).multilineTextAlignment(.trailing)
@@ -211,7 +211,7 @@ struct ProxySheet: View {
     var body: some View {
         @Bindable var ui = model.networkUI
         VStack(alignment: .leading, spacing: 12) {
-            Text("Sortie par un proxy · \(ui.egressTarget?.vm ?? "") · carte \((ui.egressTarget?.index ?? 0) + 1)")
+            Text("Sortie par un proxy · \(ui.egressTarget?.vm ?? "") · carte \(Int(ui.egressTarget?.index ?? 0) + 1)")
                 .font(.title3).bold()
             Text(networkEgressNotice()).font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -267,9 +267,7 @@ struct NicStatsView: View {
                 rateBlock("↓ Entrant", networkRateText(bps: stats.inBps), stats.historyIn, .green)
             }
             Text(
-                "Envoyé \(networkBytesText(bytes: stats.outBytes)) (\(stats.outFrames) paquets) · "
-                    + "reçu \(networkBytesText(bytes: stats.inBytes)) (\(stats.inFrames) paquets) · "
-                    + "pertes \(networkDropsText(stats: stats)) · connexions NAT \(stats.connections)"
+                String(localized: "Envoyé \(networkBytesText(bytes: stats.outBytes)) (\(String(stats.outFrames)) paquets) · reçu \(networkBytesText(bytes: stats.inBytes)) (\(String(stats.inFrames)) paquets) · pertes \(networkDropsText(stats: stats)) · connexions NAT \(String(stats.connections))")
             )
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -287,7 +285,7 @@ struct NicStatsView: View {
         }
     }
 
-    private func rateBlock(_ title: String, _ value: String, _ history: [UInt64], _ color: Color) -> some View {
+    private func rateBlock(_ title: LocalizedStringKey, _ value: String, _ history: [UInt64], _ color: Color) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
                 Text(title).font(.caption).foregroundStyle(.secondary)
@@ -342,7 +340,7 @@ struct FirewallSheet: View {
         let live = target.flatMap { t in model.networkUI.stats[t.vm]?.first { $0.nic == t.index }?.firewall }
         let fw = live ?? ui.firewall
         VStack(alignment: .leading, spacing: 12) {
-            Text("Pare-feu · \(target?.vm ?? "") · carte \((target?.index ?? 0) + 1)").font(.title3).bold()
+            Text("Pare-feu · \(target?.vm ?? "") · carte \(Int(target?.index ?? 0) + 1)").font(.title3).bold()
             Text("Les règles sont évaluées dans l'ordre ; la première qui correspond l'emporte. Sortant : depuis la VM, entrant : vers la VM. Le réseau et les ports sont ceux de l'adresse distante et du port de destination.")
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -357,10 +355,9 @@ struct FirewallSheet: View {
                 }
             }
             if let fw {
-                Text("Actuel : \(networkFirewallTitle(template: fw.template, rules: UInt32(fw.rules.count)))"
-                    + " · par défaut entrant \(networkActionTitle(action: fw.defaultIn).lowercased()), sortant \(networkActionTitle(action: fw.defaultOut).lowercased())"
-                    + (fw.blockOther ? " · IPv6 et autres protocoles bloqués" : "")
-                    + (fw.blockedTotal > 0 ? " · \(fw.blockedTotal) paquet(s) bloqué(s)" : ""))
+                Text(String(localized: "Actuel : \(networkFirewallTitle(template: fw.template, rules: UInt32(fw.rules.count))) · par défaut entrant \(networkActionTitle(action: fw.defaultIn).lowercased()), sortant \(networkActionTitle(action: fw.defaultOut).lowercased())")
+                    + (fw.blockOther ? String(localized: " · IPv6 et autres protocoles bloqués") : "")
+                    + (fw.blockedTotal > 0 ? String(localized: " · \(String(fw.blockedTotal)) paquet(s) bloqué(s)") : ""))
                     .font(.callout)
                     .lineLimit(2, reservesSpace: true)
                     .fixedSize(horizontal: false, vertical: true)

@@ -1,0 +1,368 @@
+# Chaînes françaises jamais affichées dans l'app (une par ligne, valeurs : {}).
+# app Swift : journaux (stderr, traces), fatalError et le relais du Dock (traduit dans son code)
+[affichage] échelle refusée\n
+init(coder:) non supporté
+réveil de l'écran de l'invité, demande de résolution refaite
+liste #{} périmée ignorée
+fenêtre fantôme {} fermée
+activation en attente : fenêtre {} apparue, mise devant
+activation en attente de la fenêtre {} : délai dépassé
+fenêtre {} « {} » : cadre {} au lieu de {}
+[cohérence] {}\n
+maj {} « {} » {} z={}
+fenêtre {} devenue clé sans action de l'utilisateur : pas de window_activate
+fenêtre {} activée par un clic : pas de window_activate
+window_activate {} (fenêtre devenue clé)
+relais « {} » : fenêtre {}{}
+relâchement {}
+déplacement
+souris {} fenêtre={} local={}{} -> windows ({}, {})
+glisser : relâchement manqué (boutons {}), relâché
+glisser vers le Mac : sonde {} en ({}, {})
+glisser vers le Mac : réponse {}, {} élément(s)
+glisser vers le Mac : fin, déposé={} dans Windows={}
+relais du Dock indisponibles (socket) : {}
+relais « {} » connecté (pid {})
+relais « {} » non lancé : {}
+relais « {} » : lancement refusé : {}
+écran attaché : framebuffer {}x{}, agent 
+écran détaché
+réglages : mode {}, Retina {}, résolution fixe 
+{}, échelle 
+Cohérence : taille imposée {}x{}, échelle {} %
+Cohérence terminée
+SetDesktopSize {}x{} envoyé
+SetDesktopSize {}x{} impossible : {}
+[affichage] SetDesktopSize {} impossible : {}\n
+SetResolution {}x{} envoyé à l'agent
+touche morte en attente
+aucun caractère
+caractère inconnu {} : repli positionnel
+init(coder:) non pris en charge
+{} (réduite)
+Fermer les fenêtres de {}
+Fenêtre
+usage : FerrovisorAppProxy --socket <chemin> --key <clé> --parent <pid>\n
+
+# Système, réseau, agents : journaux (tracing et journaux des démons et des agents), rapports
+# affichés par `fvctl` seulement, scripts et fichiers générés, aide en ligne de commande,
+# modèles couverts ligne à ligne ou par des variantes plus précises du dictionnaire.
+    VIOGPU_GET_CUSTOM_RESOLUTION refusé (NTSTATUS 0x{}) : pilote sans l'escape de redimensionnement (trop ancien ?)
+    VIOGPU_GET_DEVICE_ID refusé (NTSTATUS 0x{})
+    identifiant d'adaptateur du pilote : {}
+    moniteur : « {} » ({})
+    taille personnalisée du pilote (VIOGPU_GET_CUSTOM_RESOLUTION) : {}×{}  <- la taille demandée par l'hôte arrive ici
+    événement Global\VioGpuResolutionEvent{} : inaccessible pour l'agent (code {}; 5 = accès refusé : normal pour un processus non administrateur, viogpuap est lancé élevé)
+    événement Global\VioGpuResolutionEvent{} : présent et ouvert par l'agent
+  (plus grand mode listé : {} pixels = {} Mio à 32 bits)
+ (aucun bureau ouvert : presse-papiers non modifié)
+ (lancé hors du gestionnaire de services : utilisez « sc start FerrovisorAgent »)
+ (état 0x{})
+ et dans le presse-papiers
+# Généré par Ferrovisor (étape 16f) : installation sans menu.\nset timeout=0\nset default=0\nsearch --no-floppy --file --set=fvroot /{}\nsearch --no-floppy --file --set=isoroot {}\necho "Ferrovisor : installation automatique ({})"\nlinux ($isoroot){} {}\ninitrd ($isoroot){}{}\nboot\necho "Ferrovisor : le démarrage de l'installateur a échoué."\nsleep 30\n
+# Généré par Ferrovisor (étape 16f). Mot de passe : hachage SHA-512, jamais en clair.\nd-i debian-installer/locale string {}\n# Langue de l'installateur : `en` (la console série n'offre que C et English ; une autre\n# langue serait ignorée et la question posée). La langue du système installé est celle de `locale`.\nd-i debian-installer/language string en\nd-i debian-installer/country string {}\nd-i keyboard-configuration/xkb-keymap select {}\nd-i keyboard-configuration/layoutcode string {}\n{}d-i console-setup/ask_detect boolean false\nd-i netcfg/choose_interface select auto\nd-i netcfg/get_hostname string {}\nd-i netcfg/hostname string {}\nd-i netcfg/get_domain string\nd-i netcfg/wireless_wep string\nd-i hw-detect/load_firmware boolean false\nd-i mirror/country string manual\nd-i mirror/http/hostname string {}\nd-i mirror/http/directory string {}\nd-i mirror/http/proxy string\nd-i passwd/root-login boolean false\nd-i passwd/make-user boolean true\nd-i passwd/user-fullname string {}\nd-i passwd/username string {}\nd-i passwd/user-password-crypted password {}\nd-i user-setup/allow-password-weak boolean true\nd-i user-setup/encrypt-home boolean false\nd-i clock-setup/utc boolean true\nd-i clock-setup/ntp boolean true\nd-i time/zone string {}\nd-i partman-auto/method string regular\nd-i partman-auto/choose_recipe select atomic\nd-i partman/default_filesystem string ext4\nd-i partman-partitioning/confirm_write_new_label boolean true\nd-i partman/choose_partition select finish\nd-i partman/confirm boolean true\nd-i partman/confirm_nooverwrite boolean true\nd-i partman-md/device_remove_md boolean true\nd-i partman-lvm/device_remove_lvm boolean true\nd-i partman-lvm/confirm boolean true\nd-i partman-lvm/confirm_nooverwrite boolean true\nd-i apt-setup/cdrom/set-first boolean false\nd-i apt-setup/use_mirror boolean true\n{}tasksel tasksel/first multiselect {}\nd-i pkgsel/include string openssh-server\nd-i pkgsel/upgrade select none\npopularity-contest popularity-contest/participate boolean false\nd-i grub-installer/only_debian boolean true\nd-i grub-installer/with_other_os boolean false\nd-i grub-installer/force-efi-extra-removable boolean true\nd-i preseed/early_command string sh /fv.sh early\nd-i partman/early_command string sh /fv.sh part\nd-i preseed/late_command string sh /fv.sh late /target\nd-i debian-installer/exit/poweroff boolean true\nd-i finish-install/reboot_in_progress note\n
+# Généré par Ferrovisor (étape 16f). Mot de passe : hachage SHA-512, jamais en clair.\ntext\nlang {}\nkeyboard --xlayouts='{}'\ntimezone {} --utc\nnetwork --bootproto=dhcp --device=link --activate --hostname={}\nrootpw --lock\nuser --name={} --groups=wheel --iscrypted --password={} --gecos={}\nfirstboot --disabled\neula --agreed\nselinux --enforcing\nfirewall --enabled --service=ssh\nservices --enabled=sshd\nzerombr\nclearpart --all --initlabel\nautopart\npoweroff\n\n%packages\n@core\nopenssh-server\nsudo\n%end\n\n%pre --erroronfail\necho '{} stage=start' > /dev/ttyAMA0 || true\n%end\n\n%post --nochroot\nmkdir -p /fvm\nfor d in /dev/disk/by-label/OEMDRV /dev/sr0 /dev/sr1 /dev/sr2 /dev/sr3; do\nx20 [ -b "$d" ] || continue\nx20 mount -t iso9660 -o ro "$d" /fvm 2>/dev/null || continue\nx20 [ -f /fvm/fv.sh ] && break\nx20 umount /fvm 2>/dev/null\ndone\nsh /fvm/fv.sh late /mnt/sysimage || {{ echo '{} result=fail' > /dev/ttyAMA0; exit 1; }}\n%end\n\n%onerror\necho '{} result=fail' > /dev/ttyAMA0 || true\n%end\n
+# Généré par Ferrovisor : ne pas modifier (réécrit à chaque démarrage).\n[global]\nserver role = standalone server\nworkgroup = WORKGROUP\nnetbios name = FERROVISOR\nserver min protocol = SMB2_10\nserver signing = mandatory\nmap to guest = Never\nsecurity = user\npassdb backend = tdbsam:{}/passdb.tdb\nprivate dir = {}\npid directory = {}\nstate directory = {}\ncache directory = {}\nlock directory = {}\nncalrpc dir = {}\nlog file = {}/log.smbd\nmax log size = 1000\nsmb ports = {}\ninterfaces = 127.0.0.1\nbind interfaces only = yes\nload printers = no\nprinting = bsd\nprintcap name = /dev/null\ndisable spoolss = yes\nusershare max shares = 0\nunix extensions = no\nwide links = no\nfollow symlinks = yes\nea support = yes\n# Samba 4.25 crée les dossiers sous un nom temporaire de mode 000 puis les renomme, ce que\n# macOS refuse (mkdir SMB en « accès refusé ») : pas d'attributs DOS dans les xattr.\nstore dos attributes = no\nvfs objects = fruit streams_xattr\nfruit:metadata = stream\n\n# Glisser-déposer Mac → Windows : l'hôte y clone les éléments déposés, Windows ne fait que lire.\n[{}]\npath = {}\nread only = yes\nbrowseable = no\nguest ok = no\nvalid users = {}\nforce user = {}\n\n# Fichiers de Windows vers le Mac : l'agent y copie les éléments copiés ou glissés, l'hôte les\n# déplace ensuite vers leur destination (rename, même volume).\n[{}]\npath = {}\nread only = no\nbrowseable = no\nguest ok = no\nvalid users = {}\nforce user = {}\ncreate mask = 0644\ndirectory mask = 0755\n{}
+# Écrit par Ferrovisor (fv-agent regional)\nSection "InputClass"\n        Identifier "system-keyboard"\n        MatchIsKeyboard "on"\n        Option "XkbLayout" "{}"\n
+# Écrit par l'agent Ferrovisor (étape 18a) : DHCP sur une carte virtio-net que personne\n# d'autre ne configurait (carte ajoutée après l'installation).\n[Match]\nName={}\nDriver=virtio_net\n\n[Network]\nDHCP=yes\n\n[DHCPv4]\nClientIdentifier=mac\n
+# Écrit par l'agent Ferrovisor (étape 18a)\nallow-hotplug {}\niface {} inet dhcp\n
+#!/bin/sh\n# Généré par Ferrovisor (étape 16f). Aucun secret ici.\nsay() {{\nx20 for tty in /dev/ttyAMA0 /dev/console; do\nx20   if echo "{} $1" > $tty 2>/dev/null; then return 0; fi\nx20 done\nx20 return 0\n}}\ncase "$1" in\nearly) say stage=start ;;\npart)\nx20 say stage=partition\n{}x20 ;;\nfail) say result=fail ;;\nlate)\nx20 t="${{2:-/target}}"\nx20 say stage=agent\nx20 m=/tmp/fvmedia\nx20 mkdir -p "$m"\nx20 ok=\nx20 agent="$m/fv-agent"\nx20 if [ -x /tmp/fv-agent ]; then\nx20   ok=1\nx20   agent=/tmp/fv-agent\nx20 else\nx20   for d in /dev/disk/by-label/{} /dev/sr0 /dev/sr1 /dev/sr2 /dev/sr3; do\nx20     [ -b "$d" ] || continue\nx20     mount -t iso9660 -o ro "$d" "$m" 2>/dev/null || continue\nx20     if [ -f "$m/fv-agent" ]; then ok=1; break; fi\nx20     umount "$m" 2>/dev/null\nx20   done\nx20 fi\n{}x20 # Carte réseau : son nom (enp0sN) dépend de l'emplacement PCI, qui change quand les lecteurs\nx20 # optiques disparaissent au redémarrage (enp0s5 dans l'installateur, enp0s4 ensuite) : la\nx20 # configuration réseau écrite par l'installateur ne s'appliquerait plus. On fige le nom de\nx20 # l'installateur par le pilote (virtio_net), pas par l'adresse MAC : un clone, qui reçoit\nx20 # une autre MAC, garde son réseau.\nx20 for n in /sys/class/net/*; do\nx20   i="${{n##*/}}"\nx20   case "$i" in lo|*[!a-z0-9]*) continue ;; esac\nx20   drv=$(readlink "$n/device/driver" 2>/dev/null)\nx20   drv="${{drv##*/}}"\nx20   case "$drv" in ''|*[!a-z0-9_]*) continue ;; esac\nx20   mkdir -p "$t/etc/systemd/network"\nx20   printf '[Match]\nDriver=%s\n\n[Link]\nName=%s\n' "$drv" "$i" > "$t/etc/systemd/network/10-ferrovisor-nic.link"\nx20   break\nx20 done\nx20 # OpenSSH installé : actif au démarrage (Kali l'installe mais le laisse désactivé).\nx20 for u in ssh sshd; do\nx20   for d in usr/lib lib; do\nx20     if [ -e "$t/$d/systemd/system/$u.service" ]; then\nx20       chroot "$t" systemctl enable "$u.service" >/dev/null 2>&1\nx20       break\nx20     fi\nx20   done\nx20 done\nx20 # SELinux (Fedora) : étiquettes des fichiers posés depuis l'extérieur du système.\nx20 if [ -x "$t/usr/sbin/restorecon" ]; then\nx20   chroot "$t" /usr/sbin/restorecon -RF /usr/local/sbin /etc/systemd/system /etc/systemd/network /etc/ferrovisor /var/lib/ferrovisor /etc/xdg/autostart 2>/dev/null\nx20 fi\nx20 umount "$m" 2>/dev/null\nx20 rm -f /tmp/fv-agent\nx20 say result=ok ;;\nesac\nexit 0\n
+(ce processus est dans la session {} ; viogpuap doit être dans la session de la console)
+(chemin indéterminé)
+(fil de diagnostic impossible à créer)\n
+(illisible : {})
+(la section a échoué : panique)\n
+, ERROR_SERVICE_DOES_NOT_EXIST : non installé
+--- {} ({} octets) ---\n
+<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\nx20   <key>Label</key><string>{}</string>\nx20   <key>ProgramArguments</key>\nx20   <array>\nx20       <string>{}</string>\nx20       <string>--uid</string>\nx20       <string>{}</string>\n{}x20   </array>\nx20   <key>RunAtLoad</key><true/>\nx20   <key>KeepAlive</key><true/>\nx20   <key>ThrottleInterval</key><integer>10</integer>\nx20   <key>ProcessType</key><string>Interactive</string>\nx20   <key>StandardOutPath</key><string>/dev/null</string>\nx20   <key>StandardErrorPath</key><string>/dev/null</string>\n</dict>\n</plist>\n
+=== séance Ferrovisor
+ACL du tube impossible (code {}) : pas d'assistant
+AddClipboardFormatListener a échoué
+Assistant de session : {}\n
+Assistant fv-agent {} : diagnostic de l'affichage\n
+Aucun adaptateur PCI\VEN_1AF4&DEV_1050 (virtio-gpu) : le pilote viogpudo n'est pas installé ou pas actif. viogpuap/vgpusrv ne peuvent rien faire sans lui.
+Aucun écran actif (QueryDisplayConfig)
+Cohérence : fenêtre maximisée « {} » {} recadrée sur {}
+Cohérence : fenêtre {} disparue
+Cohérence : fenêtre {} « {} » {} ramenée dans la zone {} (cadre {})
+Cohérence : fenêtre {} « {} » {} {}
+Cohérence : icône de l'application « {} » ({} octets)
+Cohérence : l'hôte ne renouvelle plus son bail, restauration
+Cohérence : le pointeur de Windows n'a pas pu être masqué (voir agent.log)
+Cohérence : masquage des pointeurs incomplet ({}/{} ; premier échec : {} pointeur {}, erreur {})
+Cohérence : pas d'icône pour l'application « {} » ({})
+Cohérence : pointeurs système rechargés
+Cohérence : restauration ({})
+Cohérence : zone de travail demandée {}
+Cohérence : zone de travail mise à jour {}
+Cohérence : {} pointeurs système ne sont pas ceux qu'on vient de poser
+Cohérence : {} pointeurs système rechargés par Windows, masqués de nouveau
+Cohérence : {} pointeurs système remplacés par un pointeur transparent
+Cohérence : état de la barre des tâches non rétabli (barre absente ou refus d'Explorateur)
+Cohérence : état de la barre des tâches rétabli (essai {})
+Cohérence activée : barre des tâches {}, zone {}, écran {}×{}
+CreateToolhelp32Snapshot a échoué (code {})
+DisplayConfigGetDeviceInfo(-3) : recommandée {} %, courante {} %, maximale permise {} % (relatifs : min {}, courante {}, max {})
+DoDragDrop est revenu : HRESULT 0x{}, effet {}
+DoDragDrop ne rend pas la main : WM_QUIT posté au fil STA
+Drop livré
+Démarrage : {} (code {}) ; chemin : {}
+Flux TCP {} (client) <-> {} (serveur) : {} paquets, {} octets vers le serveur, {} octets vers le client{}\n
+GetDpiForSystem : {} ({} %) — fixé à l'ouverture de session de l'utilisateur
+HTTP authentification refusée
+Installation du bureau : {} {}\n
+Journaux de la session
+Journaux du service
+Mode courant : illisible (EnumDisplaySettingsW a échoué)
+Modes énumérés : {} entrées, {} tailles distinctes
+Mémoire de l'agent : {} Kio\n
+OpenSCManager a échoué (code {})
+Outils Ferrovisor pour Linux (agent invite)\n===========================================\n\nInstallation (dans la VM, en root) :\n\nx20   sudo mount -o ro /dev/disk/by-label/{} /mnt\nx20   sudo /mnt/{} install\nx20   sudo umount /mnt\n\nSi le media est monte sans droit d'execution (noexec) :\n\nx20   sudo install -m755 /mnt/{} /tmp/fv-agent && sudo /tmp/fv-agent install\n\nL'agent se copie dans {}/{}, ecrit l'unite systemd {} (copie de\nreference : {} sur ce media), la demarre et l'active au demarrage. SELinux reste\nactif (contextes restaures). Une version plus recente deja installee est conservee.\n\nCommandes : {} install | uninstall | status | version\nDesinstallation : sudo {} uninstall\n
+Pas de rapport de l'assistant : 
+Processus viogpuap.exe, vgpusrv.exe et fv-agent.exe
+QueryServiceConfigW a échoué (code {})
+QueryServiceStatusEx a échoué (code {})
+Requête standard 0x{}{} {}
+Réponse standard 0x{}{} {}{}{}
+SOCKS5 UDP ASSOCIATE refusé
+SOCKS5 UDP {} ({} octets)
+Service vgpusrv absent ou inaccessible (OpenService : code {}{})
+SetWinEventHook {}-{} a échoué
+Shell IDList Array : SHParseDisplayName « {} » a échoué : {}
+Shell IDList Array : désactivé (ENABLE_SHELL_IDLIST)
+Shell IDList Array : non disponible, CF_HDROP seul est proposé
+Shell IDList Array : {} élément(s), dossier « {} », PIDL parent {} octet(s)
+Système : {} ({}), noyau {} {}, hôte {}, en marche depuis {} s\n
+[... {} octets manquants ...]\n
+[Desktop Entry]\nType=Application\nName=Ferrovisor (session)\nComment=Presse-papiers et affichage partages avec le Mac\nExec={}/{} session\nTerminal=false\nNoDisplay=true\n
+[Unit]\nDescription=Agent Ferrovisor (canal avec l'hote)\nAfter=local-fs.target systemd-udevd.service\n\n[Service]\nType=simple\nExecStart={}/{} run\nRestart=always\nRestartSec=2\nKillMode=control-group\n\n[Install]\nWantedBy=multi-user.target\n
+[Unit]\nDescription=Installation du bureau graphique (Ferrovisor)\nAfter=network-online.target cloud-init.target\nWants=network-online.target\n\n[Service]\nType=oneshot\nExecStart={} desktop run {} --user {} --keyboard {}{}\nTimeoutStartSec=infinity\nStandardOutput=journal\nStandardError=journal\n
+[Unit]\nDescription=Paquets de langue (Ferrovisor)\nAfter=network-online.target ferrovisor-desktop.service cloud-final.service\nWants=network-online.target\nConditionPathExists={}\n\n[Service]\nType=oneshot\nExecStart={} regional run\nTimeoutStartSec=infinity\n\n[Install]\nWantedBy=multi-user.target\n
+\nJournal de l'agent :\n
+\n\n##### Assistant de session (session de l'utilisateur) #####\n
+activé
+agent Ferrovisor {} (protocole v{}) démarré
+agent.log de l'assistant, {} dernières lignes
+alimentation : écran et veille réglés sur « jamais »
+arrêt
+arrêt : referme {}
+arrêt demandé
+arrêt impossible : ni systemctl ni shutdown n'ont réussi
+arrêt reçu : traité par le service
+arrêté
+assistant connecté (session {})
+assistant de session connecté (session {})
+assistant de session déconnecté
+assistant de session refusé (uid {}, pid {}) : pas la session active
+assistant de session relié (uid {}, pid {})
+assistant de session {} (bureau « {} », session {}, wayland {}, x11 {})
+assistant déconnecté ({})
+assistant lancé dans la session {}
+assistant non lancé : {}
+aucun adaptateur
+aucun affichage reconnu (ni GNOME, ni X11)
+bac à sable NON appliqué : {}
+bac à sable actif (ni exec, ni fork, écritures limitées)
+bac à sable désactivé (--no-sandbox)
+carte {} (VM {}, carte {}) -> réseau {}
+carte {} déconnectée
+connecté au service
+connexion au tube : code {}
+connexion refusée (session {}, console {})
+copiés dans {}{}
+création de la fenêtre impossible
+création du tube impossible (code {})
+demande de {} de l'hôte
+diagnostic impossible : {}
+dossier non sûr écarté : {}
+duplication du port : {}
+délai dépassé ({} s) : un appel système de cette section ne rend pas la main\n
+démarrage (pilote)
+démarrage en cours
+démarrage v{} (euid {}, uid autorisé {}, socket {})
+démarré (pid {}, {})
+démontage demandé : {}
+dépôt {} : EndOperation déjà reçu (hresult {}, effet {})
+dépôt {} : EndOperation jamais reçu en {} s, objet de données libéré
+dépôt {} : chien de garde après {} s, bloqué à l'étape « {} » : fil STA abandonné, un nouveau sera créé
+dépôt {} : copie terminée côté cible, {}
+dépôt {} : la cible copie en asynchrone (StartOperation reçu, EndOperation attendu au plus {} s)
+dépôt {} : ok={} effet={} {}
+dépôt {} : {} : {}
+dépôt {} : étape « {} »
+dépôt {} demandé : {} élément(s) en ({}, {})
+en marche
+en pause
+exec reçu par l'assistant : traité par le service
+export {} : annulation demandée
+export {} : ok={} en {} s {}
+export {} : {} entrée(s), {} octet(s), {} ignorée(s)
+export {} : étape « {} »
+export {} demandé ({})
+extension GNOME : abonnement refusé : {}
+extension GNOME Shell du presse-papiers reliée
+extension GNOME Shell {} absente du bus : activation demandée ({})
+fenêtre de départ {}×{} centrée en ({}, {}) (demandé : ({}, {}))
+fichier d'état de la Cohérence illisible : supprimé
+fichier de test : {}
+fichier de test {} ({} octets, flux Zone.Identifier) annoncé, séquence {}
+fichiers de session : {}
+fil d'export impossible : {}
+fil de description impossible : {}
+fil de diagnostic impossible : {}
+fil de la cible de glisser impossible : {}
+fil du fichier de test impossible : {}
+fil « {} » impossible : {}
+fv-agent terminé
+fv-agent {} démarré (assistant de session), empreinte {}
+fv-agent.old ou fv-agent.new n'a pas pu être supprimé
+glisser : bouton resté enfoncé, relâché par l'agent
+glisser Windows → Mac {} : sonde en ({}, {})
+glisser {} : DragEnter avec {} élément(s)
+glisser {} : aucun glisser de fichiers sous le pointeur
+glisser {} : cible posée en ({}, {})
+glisser {} : fin de la cible ({})
+glisser {} : fin de la session Mac (déposé : {})
+glisser {} : fin ignorée (séquence périmée)
+glisser {} : pas de fichiers ({})
+horloge : clock_settime refusé ({})
+horloge : lecture impossible
+horloge remise à l'heure de l'hôte (écart {} s)
+hôte Ferrovisor {}
+hôte → {}
+identité du clone : nom d'hôte {}, machine-id {}, clés SSH {}
+identité du clone : {}
+impossible de créer le socket : {}
+interface {} ({}) refermée
+interface {} ouverte pour {} : réseau {}, {} {}, MAC {}, MTU {}
+l'assistant ne tourne pas en root : vmnet et BPF échoueront
+la fenêtre de départ est encore visible après 400 ms
+lancement demandé : {}
+le glisser dure plus de {} s : fin forcée
+lecture du port : {}
+liaison avec le service fermée ({})
+lien avec le service perdu : reconnexion
+lien refusé (uid {}, pid {}) : ce n'est pas l'agent installé
+ligne de l'assistant ignorée : {}
+ligne ignorée : {}
+message de l'assistant ignoré : {}
+message de l'hôte ignoré : {}
+message du service ignoré : {}
+message ignoré : {}
+message non envoyé : {}
+mise à jour de l'agent : nouvel exécutable en place ({}), relance
+mise à jour de l'agent : réception vers {}
+mise à jour de l'agent : {} assistant(s) terminé(s)
+mise à jour de l'agent : {} octets, SHA-256 {} vérifiés (réseau et disque)
+mise à jour de l'agent : {} remplacé (ancien : {}), redémarrage du service
+mise à jour reçue par l'assistant : traitée par le service
+mode préféré refusé : {}
+montage : demande identique déjà en cours, ignorée
+montage : demande identique récente, résultat rejoué
+montage demandé : {} sur {} (utilisateur {})
+nouvel assistant : l'ancien est déconnecté
+opération refusée ({}) : {}
+panique pendant le traitement d'un message (ignorée)
+pause en cours
+pilote 3D installé ; redémarrez Windows. {}{}
+pilote 3D reçu par l'assistant : traité par le service
+pilote 3D {} : ok={} étape={} {}
+port fermé : réouverture
+port indisponible (code {}), nouvelle tentative toutes les 2 s
+port virtio-série de l'agent absent : attente
+port virtio-série fermé ({})
+port virtio-série ouvert
+premier plan refusé pour la fenêtre {}
+presse-papiers : {} fichier(s) ou dossier(s) (séquence {})
+presse-papiers au démarrage : {} fichier(s) (séquence {})
+presse-papiers de fichiers {} : ok={} {}
+presse-papiers de fichiers {} : {}
+presse-papiers de fichiers {} : {} élément(s)
+presse-papiers hôte -> invité ({} octets)
+presse-papiers invité -> hôte ({} octets)
+presse-papiers partagé {}
+redémarrage demandé
+referme {} ({}) à la demande de {}
+relais {} : fv-netd a fermé son bout
+relais {} arrêté
+relance détachée impossible ({}) : reprise par « sc failure » (5 s)
+relance détachée programmée (sc start dans ~3 s)
+relié (utilisateur {}, bureau {} sur {}, presse-papiers {}{}, écran {}x{} à {} %)
+relié au service
+reprise en cours
+requête illisible ({}) : {}
+requête invalide ({}) : {}
+restauration de {} : {}
+réapplication de l'échelle {} % : {}
+réseau : {} mise en DHCP : {}
+réseau : {} sans adresse, configuration impossible : {}
+réseau : {} sans câble, laissée telle quelle
+réseau {} : interface {} ouverte ({}, MAC {}, MTU {})
+réseau {} supprimé mais des cartes y sont connectées
+réseau-réel/{}
+résolution d'avant {}×{} : ok={} ({}×{}) {}
+résolution passée à {}x{} : échelle {} % réappliquée (effective {} %)
+résolution {}x{} : ok={} (effective {}x{}) {}
+service arrêté
+service fv-agent {} démarré, empreinte {}
+service injoignable (code {}), nouvelle tentative toutes les 2 s
+service.log, {} dernières lignes
+socket de l'assistant de session : {}
+système (pilote)
+trame invalide ignorée
+transfert : demande identique déjà en cours, ignorée
+transfert : demande identique récente, résultat rejoué
+transfert demandé : {} (utilisateur {})
+usage :
+version de protocole {} non gérée
+viogpuap.log, {} dernières lignes
+viogpusc.log (service vgpusrv), {} dernières lignes
+vmnet hôte seul : {}
+vmnet sur {} : {}
+zone de travail non appliquée ({}, écran {}×{}) ; nouvel essai au prochain changement d'écran
+zone de travail non rétablie (erreur {}, écran {})
+{} : fil impossible ({})
+{} demandé par {} (réseau {}, repli BPF {})
+{} demandé par {} (réseau {}, sous-réseau {})
+{} fichier(s) dans le presse-papiers
+{} pour {}
+{} refusé ({}) : {}
+{} refusée ({}) : {}
+{} supprimé
+« {}{} » attendu (et/ou), pas « {} » seul
+Échelle DPI
+État : {} (code {}), PID {}, code de sortie Win32 {}
+échap={} touches=0x{} (appel n°{})
+échelle rétablie à {} %
+échelle {} % : ok={} (effective {} %)
+échelle {} % : {}
+écran passé au mode préféré {}x{}
+écriture sur le port : {}
+écriture sur le port impossible (code {})
+écriture vers le service impossible (code {})
+# Cœur : données d'essai, clés comparées, morceaux couverts par des modèles au pluriel.
+ annulé \n
+copie impossible (87)
+réseau Été
+Ünï
+Héllo wörldr\nt
+Personnalisé ({} règle{})
+autorisé
+déjà utilisé
+privilèges
+{} connexion{} · {} en cours · vers la VM {} · depuis la VM {}
+{} paquet{} retardé{}
+{} perdu{} (file du débit pleine)
+{} refusé{} par la coupure
+{} coupé{}
+{} redirection{} vers le Mac
+Wi-Fi (en0)
+Ethernet USB (en7)
+Ethernet (en5)
+Été
+Wi-Fi (en0)
+carte ajoutée
+âêîôûÂÊÎÔÛ
+äëïöüÿÄËÏÖÜ
+àèìòùÀÈÌÒÙ
+{} : {} sur {}

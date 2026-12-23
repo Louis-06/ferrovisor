@@ -78,13 +78,13 @@ public enum DisplayGeometry {
         var notes: [String] = []
         if auto && retina { notes.append("Retina") }
         if auto {
-            notes.append("ajusté à la fenêtre")
+            notes.append(String(localized: "ajusté à la fenêtre"))
         } else if let fixedSize {
-            notes.append("résolution fixe \(fixedSize)")
+            notes.append(String(localized: "résolution fixe \(fixedSize.description)"))
         } else {
-            notes.append("taille fixe")
+            notes.append(String(localized: "taille fixe"))
         }
-        if let scalePercent { notes.append("échelle \(scalePercent) %") }
+        if let scalePercent { notes.append(String(localized: "échelle \(scalePercent) %")) }
         let detail = notes.joined(separator: ", ")
         guard let size else { return detail.prefix(1).uppercased() + detail.dropFirst() }
         return "\(size) (\(detail))"

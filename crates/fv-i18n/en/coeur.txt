@@ -1,0 +1,1563 @@
+# Français -> anglais : fv-core, fv-config, fv-ffi, fv-display (format : voir src/lib.rs).
+
+fr: pas de connexion au canal de l'agent (la VM est-elle en marche ?)
+en: No connection to the guest agent channel (is the VM running?)
+fr: échec d'envoi à l'agent : {}
+en: Could not send to the guest agent: {1}
+fr: message invalide : {}
+en: Invalid message: {1}
+fr: pas de réponse de l'agent à la commande
+en: The guest agent did not respond to the command
+fr: lien sans bundle de VM
+en: Link has no VM bundle
+fr: aucun fv-agent-linux embarqué (FV_AGENT_LINUX, ou lancer scripts/build-guest-linux.sh)
+en: No fv-agent-linux is bundled (set FV_AGENT_LINUX, or run scripts/build-guest-linux.sh)
+fr: aucun fv-agent.exe embarqué (FV_AGENT_EXE, ou lancer scripts/build-guest.sh)
+en: No fv-agent.exe is bundled (set FV_AGENT_EXE, or run scripts/build-guest.sh)
+fr: une opération sur le pilote 3D est déjà en cours
+en: A 3D driver operation is already in progress
+fr: paquet du pilote 3D introuvable (FV_GPU_DRIVER_DIR, ou                              scripts/build-viogpu3d.sh : target/guest/viogpu3d-arm64)
+en: 3D driver package not found (FV_GPU_DRIVER_DIR, or scripts/build-viogpu3d.sh: target/guest/viogpu3d-arm64)
+fr: pas de réponse de l'agent dans les {=} s (agent trop ancien ? : « fvctl agent <vm> update »)
+en: No response from the guest agent after {1} s (agent too old? Run “fvctl agent <vm> update”)
+fr: une mise à jour de l'agent est déjà en cours
+en: An agent update is already in progress
+fr: l'agent n'est pas connecté
+en: The guest agent is not connected
+fr: cet agent est antérieur à la mise à jour par l'hôte : lancez Installer.cmd (média des outils) dans Windows une dernière fois
+en: This agent is too old to be updated from the Mac: run Installer.cmd (tools media) in Windows one last time
+fr: lecture de {=} : {}
+en: Reading {1}: {2}
+fr: {=} n'est pas un exécutable {=}
+en: {1} is not a {2} executable
+fr: un autre programme vient d'installer cette version
+en: Another program just installed this version
+fr: une autre mise à jour de l'agent est en cours ({})
+en: Another agent update is in progress ({1})
+fr: pas de réponse de l'agent dans les {=} s (mise à jour peut-être appliquée : vérifiez « fvctl agent <vm> status »)
+en: No response from the guest agent after {1} s (the update may have been applied: check “fvctl agent <vm> status”)
+fr: l'agent invité n'est pas connecté
+en: The guest agent is not connected
+fr: l'agent de l'invité ne gère pas virtio-fs : mettez-le à jour
+en: The guest agent does not support virtio-fs: update it
+fr: la VM a été démarrée avant l'existence de la boîte d'envoi : redémarrez-la pour copier des fichiers de Windows vers le Mac
+en: The VM was started before the outbox existed: restart it to copy files from Windows to the Mac
+fr: \n[délai dépassé]
+en: \n[timed out]
+fr: \n[code de sortie {=}]
+en: \n[exit code {1}]
+fr: « {=} » est à la fois une VM et un réseau : écrivez `vm:{=}` ou `net:{=}`
+en: “{1}” is both a VM and a network: write `vm:{2}` or `net:{3}`
+fr: « {=} » n'est ni une VM ni un réseau
+en: “{1}” is neither a VM nor a network
+fr: la VM « {=} » est en réseau « user » historique : migrez-la d'abord (`fvctl network use {=} partage`)
+en: VM “{1}” uses the legacy “user” network: migrate it first (`fvctl network use {2} partage`)
+fr: la VM « {=} » n'a que {=} carte(s)
+en: VM “{1}” only has {2} network adapter(s)
+fr: réseau « {=} » inconnu
+en: Unknown network “{1}”
+fr: le numéro de carte n'a de sens que pour une VM
+en: A network adapter number only applies to a VM
+fr: le démon réseau ne tourne pas : démarrez d'abord la VM (aucun trafic à capturer)
+en: The network daemon is not running: start the VM first (no traffic to capture)
+fr: nettoyage d'un clone interrompu
+en: Cleaning up an interrupted clone
+fr: Clonage du bundle
+en: Cloning the bundle
+fr: clonage de {=}
+en: Cloning {1}
+fr: Nouvelle identité du clone
+en: New identity for the clone
+fr: nettoyage de {=}
+en: Cleaning up {1}
+fr: création de {=}
+en: Creating {1}
+fr: réinitialisation du TPM
+en: Resetting the TPM
+fr: création du dossier TPM
+en: Creating the TPM folder
+fr: Retrait des instantanés du clone
+en: Removing snapshots from the clone
+fr: suppression des instantanés du clone
+en: Deleting the clone's snapshots
+fr: lecture de {=}
+en: Reading {1}
+fr: remplacement de cidata.iso
+en: Replacing cidata.iso
+fr: écriture de {=}
+en: Writing {1}
+fr: écriture de clone-identity.json
+en: Writing clone-identity.json
+fr: publication du clone
+en: Publishing the clone
+fr: Terminé
+en: Done
+fr: le retour vers QEMU n'est pas proposé : QEMU n'existe plus dans Ferrovisor et la conversion ne va que dans un sens (vers le moteur natif). Pour annuler une conversion récente, utilisez --revert tant que la sauvegarde conversion-backup/ existe
+en: Converting back to QEMU is not offered: QEMU no longer exists in Ferrovisor, and conversion only goes one way (to the native engine). To undo a recent conversion, use --revert while the conversion-backup/ folder exists
+fr: conversion annulée : la VM n'a pas été modifiée
+en: Conversion canceled: the VM was not modified
+fr: Disque : contrôleur NVMe dans les deux moteurs (Windows ne voit pas de changement du contrôleur de démarrage : pas d'écran bleu INACCESSIBLE_BOOT_DEVICE)
+en: Disk: NVMe controller in both engines (Windows sees no boot controller change, so no INACCESSIBLE_BOOT_DEVICE blue screen)
+fr: Firmware UEFI : mêmes variables (efi-vars.fd : entrées de démarrage, clés)
+en: UEFI firmware: same variables (efi-vars.fd: boot entries, keys)
+fr: TPM 2.0 : même état swtpm (dossier tpm/)
+en: TPM 2.0: same swtpm state (tpm/ folder)
+fr: Dossier partagé SMB, presse-papiers : même configuration, même canal d'agent
+en: SMB shared folder and clipboard: same configuration, same agent channel
+fr: Réseau virtio-net (NAT utilisateur), écran virtio-gpu
+en: virtio-net network (user NAT), virtio-gpu screen
+fr: Interface du TPM : TIS (QEMU) ↔ CRB (natif), même TPM logiciel
+en: TPM interface: TIS (QEMU) ↔ CRB (native), same software TPM
+fr: Windows redétecte brièvement le matériel au premier démarrage
+en: Windows briefly redetects hardware on first startup
+fr: Absents du moteur natif : contrôleur USB xHCI, ballon mémoire, outils USB
+en: Not in the native engine: xHCI USB controller, memory balloon, USB tools
+fr: Le firmware devient celui de Ferrovisor (EDK2 compilé par le projet)
+en: The firmware becomes Ferrovisor's (EDK2 built by the project)
+fr: à froid
+en: cold
+fr: à chaud, état mémoire non récupérable
+en: live, memory state cannot be recovered
+fr: la table des instantanés du disque est illisible : {}
+en: The disk's snapshot table cannot be read: {1}
+fr: snapshots/{=} n'est pas un instantané lisible (reste d'une restauration ou d'une opération interrompue ?) : traitez-le avant de convertir
+en: snapshots/{1} is not a readable snapshot (left over from an interrupted restore or operation?): deal with it before converting
+fr: --keep-snapshot « {=} » : aucun instantané de ce nom ou de cet identifiant (fvctl snapshot list)
+en: --keep-snapshot “{1}”: no snapshot with this name or ID (fvctl snapshot list)
+fr: --keep-snapshot « {=} » : l'instantané « {=} » n'existe plus dans le disque qcow2 (fiche orpheline), il ne peut pas être converti
+en: --keep-snapshot “{1}”: snapshot “{2}” no longer exists in the qcow2 disk (orphaned record), so it cannot be converted
+fr: --keep-snapshot « {=} » : plusieurs instantanés du disque portent l'étiquette {=} : conversion refusée par prudence
+en: --keep-snapshot “{1}”: several snapshots on the disk have the tag {2}: conversion refused to be safe
+fr: {=} (sans fiche Ferrovisor)
+en: {1} (no Ferrovisor record)
+fr: le disque contient {=} instantané(s) interne(s) qcow2 : un disque brut n'en a pas, ils ne peuvent pas suivre sans que vous choisissiez :\n      --drop-snapshots : les abandonner tous (le qcow2 d'origine reste dans conversion-backup/ tant que vous ne validez pas avec --discard-backup ; --revert les rend) ;\n      --keep-snapshot ID_OU_NOM (répétable) : convertir le disque de cet instantané en instantané à froid natif (état mémoire perdu s'il était à chaud) ; les autres exigent alors aussi --drop-snapshots.\n      Instantanés :\n        - {}
+en: The disk contains {1} internal qcow2 snapshot(s). A raw disk has none, so they cannot carry over unless you choose:\n      --drop-snapshots: drop them all (the original qcow2 stays in conversion-backup/ until you confirm with --discard-backup; --revert brings them back);\n      --keep-snapshot ID_OR_NAME (repeatable): convert that snapshot's disk into a native cold snapshot (memory state is lost if it was live); the others then also require --drop-snapshots.\n      Snapshots:\n        - {2}
+fr: {=} instantané(s) ne seraient pas gardés et seraient abandonnés : ajoutez --drop-snapshots pour le confirmer, ou gardez-les aussi avec --keep-snapshot :\n        - {}
+en: {1} snapshot(s) would not be kept and would be discarded: add --drop-snapshots to confirm, or keep them too with --keep-snapshot:\n        - {2}
+fr: {=} instantané(s) interne(s) abandonné(s) (un disque brut n'en a pas) : {} ; le qcow2 d'origine reste dans conversion-backup/ (--revert les rend, --discard-backup les supprime pour de bon)
+en: {1} internal snapshot(s) discarded (a raw disk has none): {2}; the original qcow2 stays in conversion-backup/ (--revert brings them back, --discard-backup deletes them for good)
+fr: {=} instantané(s) gardé(s) comme instantané(s) à froid natif(s) : seul le disque est repris (avec ses variables UEFI, son TPM et sa configuration) ; le retour à l'un d'eux démarre Windows comme après une coupure de courant{}. Chacun occupe un disque complet (pas de partage de place avec le disque courant dans cette version)
+en: {1} snapshot(s) kept as native cold snapshot(s): only the disk is carried over (with its UEFI variables, TPM, and configuration); going back to one starts Windows as after a power cut{2}. Each one takes up a full disk (no space is shared with the current disk in this version)
+fr:  ({=} était à chaud : état mémoire perdu)
+en:  ({1} was live: memory state lost)
+fr: « {=} » utilise déjà le moteur {}
+en: “{1}” already uses the {2} engine
+fr: la VM doit être arrêtée
+en: The VM must be stopped
+fr: une sauvegarde de conversion précédente existe : validez-la (--discard-backup) ou annulez-la (--revert) avant de convertir de nouveau
+en: A previous conversion backup exists: confirm it (--discard-backup) or undo it (--revert) before converting again
+fr: {=} n'est pas lisible comme un disque qcow2 : {}
+en: {1} cannot be read as a qcow2 disk: {2}
+fr: disque qcow2 non pris en charge : {}
+en: Unsupported qcow2 disk: {1}
+fr: le disque qcow2 porte le marqueur « non fermé proprement » (arrêt brutal de QEMU) : ses tables restent lisibles et Windows rejouera son journal au démarrage
+en: The qcow2 disk is marked “not closed cleanly” (QEMU stopped abruptly): its tables are still readable, and Windows will replay its journal at startup
+fr: {=} existe déjà (reste d'une conversion interrompue ?) : par prudence il n'est jamais écrasé ; supprimez-le s'il est inutile
+en: {1} already exists (left over from an interrupted conversion?): to be safe it is never overwritten; delete it if it is not needed
+fr: le média « Outils Ferrovisor » n'est pas branché par le moteur natif (les pilotes déjà installés dans Windows continuent de servir)
+en: The native engine does not attach the “Ferrovisor Tools” media (drivers already installed in Windows keep working)
+fr: une image ISO d'installation est encore associée à la VM ; elle sera présentée en lecteur NVMe en lecture seule : éjectez-la (fvctl eject) si Windows est installé
+en: An installation ISO image is still attached to the VM; it will appear as a read-only NVMe drive: eject it (fvctl eject) if Windows is installed
+fr: affichage 3D (virgl) remplacé par virtio-gpu 2D (--gpu virtio) : si le pilote 3D est installé dans Windows, il restera sans effet
+en: 3D display (virgl) replaced by 2D virtio-gpu (--gpu virtio): if the 3D driver is installed in Windows, it will have no effect
+fr: affichage 3D (virgl, expérimental) conservé : il exige la pile 3D de Ferrovisor sur ce Mac (--gpu virtio pour repasser en 2D)
+en: 3D display (virgl, experimental) kept: it requires Ferrovisor's 3D stack on this Mac (--gpu virtio to go back to 2D)
+fr:  ; pour convertir sans la 3D, ajoutez --gpu virtio (affichage 2D)
+en:  ; to convert without 3D, add --gpu virtio (2D display)
+fr: le moteur {} ne pourrait pas démarrer sur ce Mac, il manque : {}
+en: The {1} engine could not start on this Mac. Missing: {2}
+fr: place insuffisante : le nouveau disque{} occupera environ {=} Gio, {=} Gio libres
+en: Not enough space: the new disk{1} will take about {2} GiB, {3} GiB free
+fr:  et {=} instantané(s) gardé(s)
+en:  and {1} kept snapshot(s)
+fr: conversion de « {=} » vers {} refusée :\n  - {}
+en: Conversion of “{1}” to {2} refused:\n  - {3}
+fr: Vérification du disque
+en: Checking the disk
+fr: disque illisible
+en: Disk cannot be read
+fr: instantanés illisibles
+en: Snapshots cannot be read
+fr: l'instantané « {=} » a disparu
+en: Snapshot “{1}” is gone
+fr: « {=} » absent du disque qcow2
+en: “{1}” is missing from the qcow2 disk
+fr: conversion du disque échouée
+en: Disk conversion failed
+fr: {} : vérification
+en: {1}: verifying
+fr: le nouveau disque diffère de l'ancien
+en: The new disk differs from the old one
+fr: Conversion du disque
+en: Converting the disk
+fr: lecture du nouveau disque
+en: Reading the new disk
+fr: le nouveau disque a une taille différente ({=} octets au lieu de {=})
+en: The new disk has a different size ({1} bytes instead of {2})
+fr: Instantané « {=} »
+en: Snapshot “{1}”
+fr: écriture du nouveau disque sur le disque dur
+en: Writing the new disk to the hard drive
+fr: Sauvegarde de l'état d'avant
+en: Saving the previous state
+fr: création de conversion-backup/
+en: Creating conversion-backup/
+fr: sauvegarde de config.json
+en: Backing up config.json
+fr: sauvegarde des variables UEFI
+en: Backing up the UEFI variables
+fr: sauvegarde de l'état du TPM
+en: Backing up the TPM state
+fr: création de la sauvegarde des instantanés
+en: Creating the snapshot backup
+fr: sauvegarde de l'instantané {=}
+en: Backing up snapshot {1}
+fr: sauvegarde de l'instantané courant
+en: Backing up the current snapshot
+fr: Bascule du moteur
+en: Switching engines
+fr: mise en place du nouveau disque
+en: Putting the new disk in place
+fr: mise de côté de l'ancien disque
+en: Setting the old disk aside
+fr: conversion échouée, la VM est restée sur le moteur {} : {}
+en: Conversion failed; the VM stayed on the {1} engine: {2}
+fr: « {=} » n'a pas de conversion à annuler
+en: “{1}” has no conversion to undo
+fr: Retour à l'état d'avant la conversion
+en: Returning to the state before conversion
+fr: « {=} » n'a pas de sauvegarde de conversion
+en: “{1}” has no conversion backup
+fr: la conversion n'est pas allée jusqu'au bout : utilisez --revert pour revenir à l'état d'avant
+en: The conversion did not finish: use --revert to return to the previous state
+fr: suppression de la sauvegarde
+en: Deleting the backup
+fr: mise de côté de l'instantané {=}
+en: Setting snapshot {1} aside
+fr: écriture de meta.json
+en: Writing meta.json
+fr: sauvegarde de conversion illisible (meta.json)
+en: Conversion backup cannot be read (meta.json)
+fr: restitution de l'ancien disque
+en: Restoring the old disk
+fr: l'ancien disque ({=}) est introuvable : rien n'est supprimé, restauration arrêtée
+en: The old disk ({1}) was not found: nothing is deleted, restore stopped
+fr: restitution de config.json
+en: Restoring config.json
+fr: restitution des variables UEFI
+en: Restoring the UEFI variables
+fr: mise de côté du TPM
+en: Setting the TPM aside
+fr: restitution de l'état du TPM
+en: Restoring the TPM state
+fr: création de snapshots/
+en: Creating snapshots/
+fr: lecture de la sauvegarde des instantanés
+en: Reading the snapshot backup
+fr: nettoyage d'un instantané
+en: Cleaning up a snapshot
+fr: restitution d'un instantané
+en: Restoring a snapshot
+fr: restitution de l'instantané courant
+en: Restoring the current snapshot
+fr: chemin contenant un NUL
+en: Path contains a NUL character
+fr: désinstallation du pilote 3D prête : elle commence dès que Windows tourne avec l'agent connecté
+en: 3D driver removal is ready: it starts as soon as Windows is running with the guest agent connected
+fr: pilote 3D installé : vérification dès que Windows a redémarré
+en: 3D driver installed: it will be checked once Windows has restarted
+fr: pilote 3D à installer : l'installation commence dès que Windows tourne avec l'agent connecté
+en: 3D driver waiting to be installed: installation starts as soon as Windows is running with the guest agent connected
+fr: installation du pilote 3D dans Windows (mode test, certificat), puis redémarrage…
+en: Installing the 3D driver in Windows (test mode, certificate), then restarting…
+fr: vérification du pilote 3D après le redémarrage…
+en: Checking the 3D driver after restart…
+fr: désinstallation du pilote 3D, arrêt de Windows puis retour à l'affichage 2D…
+en: Uninstalling the 3D driver, shutting down Windows, then returning to 2D display…
+fr: pile 3D incomplète : {=} est absent de {=} (scripts/build-3d-stack.sh ou scripts/package-3d-stack.sh).
+en: Incomplete 3D stack: {1} is missing from {2} (scripts/build-3d-stack.sh or scripts/package-3d-stack.sh).
+fr: paquet du pilote 3D introuvable (target/guest/viogpu3d-arm64, scripts/build-viogpu3d.sh, ou FV_GPU_DRIVER_DIR).
+en: 3D driver package not found (target/guest/viogpu3d-arm64, scripts/build-viogpu3d.sh, or FV_GPU_DRIVER_DIR).
+fr: La politique Code Integrity est retirée mais Windows la garde jusqu'au redémarrage ({}) : redémarrez Windows puis relancez fvctl agent {=} gpu-driver install --testsigning.
+en: The Code Integrity policy has been removed, but Windows keeps it until restart ({1}): restart Windows, then run fvctl agent {2} gpu-driver install --testsigning again.
+fr: Une politique Code Integrity de Windows refuse les pilotes de test ({}). Rien n'a été modifié. Pour la retirer (VM jetable seulement) : fvctl agent {=} gpu-driver install --testsigning --remove-ci-policy
+en: A Windows Code Integrity policy blocks test drivers ({1}). Nothing was changed. To remove it (disposable VM only): fvctl agent {2} gpu-driver install --testsigning --remove-ci-policy
+fr: Windows refuse le mode test ({}) : Secure Boot est encore actif dans l'invité. Éteignez la VM, vérifiez fvctl firmware {=} secure-boot status (doit être coupé) puis relancez.
+en: Windows refuses test mode ({1}): Secure Boot is still on in the guest. Shut down the VM, check that fvctl firmware {2} secure-boot status says it is off, then try again.
+fr: Windows a installé le pilote 3D mais refuse de le charger : une politique Code Integrity (événements 3077/3004) bloque viogpu3d.sys ({}). Retirez la politique avec fvctl agent {=} gpu-driver install --testsigning --remove-ci-policy --reboot (VM jetable) : après le redémarrage Windows charge le pilote déjà installé (vérifiez avec fvctl agent {=} gpu-driver status ; l'échec affiché ici s'efface). Sinon revenez au 2D.
+en: Windows installed the 3D driver but refuses to load it: a Code Integrity policy (events 3077/3004) blocks viogpu3d.sys ({1}). Remove the policy with fvctl agent {2} gpu-driver install --testsigning --remove-ci-policy --reboot (disposable VM): after the restart, Windows loads the installed driver (check with fvctl agent {3} gpu-driver status; the failure shown here will clear). Otherwise, go back to 2D.
+fr: Le pilote 3D est installé mais Windows ne l'a pas chargé ({}). Si l'écran reste noir : fvctl gpu {=} virtio --auto-driver (retour au 2D) ; détails : fvctl agent {=} gpu-driver status.
+en: The 3D driver is installed but Windows did not load it ({1}). If the screen stays black: fvctl gpu {2} virtio --auto-driver (back to 2D); details: fvctl agent {3} gpu-driver status.
+fr: Installation du pilote 3D impossible (étape « {=} ») : {}
+en: Could not install the 3D driver (step “{1}”): {2}
+fr: la 3D n'est pas activée pour « {=} »
+en: 3D is not turned on for “{1}”
+fr: la VM doit être en 3D et sans Secure Boot pour installer le pilote (fvctl gpu <vm> virgl --auto-driver)
+en: The VM must use 3D without Secure Boot to install the driver (fvctl gpu <vm> virgl --auto-driver)
+fr: l'agent Ferrovisor ne s'est pas connecté (Windows arrêté ou agent absent) : redémarrez la VM, l'installation reprendra
+en: The Ferrovisor agent did not connect (Windows is stopped or the agent is missing): restart the VM and installation will resume
+fr: pilote installé, mais le redémarrage de Windows a échoué ({}) : redémarrez Windows, la vérification reprendra
+en: Driver installed, but Windows failed to restart ({1}): restart Windows and the check will resume
+fr: le redémarrage de Windows a échoué ({}) : redémarrez Windows puis fvctl gpu <vm> retry
+en: Windows failed to restart ({1}): restart Windows, then run fvctl gpu <vm> retry
+fr: Windows n'est pas revenu après le redémarrage (agent muet)
+en: Windows did not come back after restarting (agent not responding)
+fr: aucun adaptateur virtio lu
+en: No virtio adapter found
+fr: l'agent Ferrovisor ne s'est pas connecté : démarrez Windows pour désinstaller le pilote (sinon l'affichage 2D donnerait l'erreur 43)
+en: The Ferrovisor agent did not connect: start Windows to uninstall the driver (otherwise 2D display would show error 43)
+fr: désinstallation du pilote 3D impossible (étape « {=} ») : {}
+en: Could not uninstall the 3D driver (step “{1}”): {2}
+fr: Windows ne s'est pas arrêté après la désinstallation : arrêtez la VM, puis fvctl gpu <vm> virtio
+en: Windows did not shut down after uninstalling: shut down the VM, then run fvctl gpu <vm> virtio
+fr: installation automatique de Windows prête, ou interrompue (le prochain démarrage la relance depuis le début)
+en: Automatic Windows installation is ready or was interrupted (the next startup runs it again from the beginning)
+fr: installation de Windows en cours…
+en: Installing Windows…
+fr: finalisation : éjection de l'ISO et redémarrage
+en: Finishing up: ejecting the ISO and restarting
+fr: l'installation automatique a échoué
+en: Automatic installation failed
+fr: l'installation automatique n'a pas abouti dans le délai
+en: Automatic installation did not finish in time
+fr: remise à zéro du disque {=}
+en: Resetting disk {1}
+fr: l'installation de « {=} » n'est pas terminée (état : {=}) : rien n'est éjecté
+en: Installation of “{1}” is not finished (state: {2}): nothing is ejected
+fr: éjection du média autounattend : {}
+en: Ejecting the autounattend media: {1}
+fr: suppression du média de réponses impossible
+en: Could not delete the answer media
+fr: enregistrement de la configuration : {}
+en: Saving the configuration: {1}
+fr: Windows est installé et l'ISO éjectée, mais le redémarrage a échoué : {}. Relancez la VM (fvctl start {=}).
+en: Windows is installed and the ISO ejected, but the restart failed: {1}. Restart the VM (fvctl start {2}).
+fr: le système est installé et l'ISO éjectée, mais le redémarrage a échoué : {}. Relancez la VM (fvctl start {=}).
+en: The system is installed and the ISO ejected, but the restart failed: {1}. Restart the VM (fvctl start {2}).
+fr: « {=} » n'a pas d'installation automatique Linux à reprendre
+en: “{1}” has no automatic Linux installation to resume
+fr: le média de réponses n'existe plus : reprenez en manuel (fvctl install NOM manual)
+en: The answer media no longer exists: continue manually (fvctl install NOM manual)
+fr: l'installation de « {=} » n'est pas en échec (état : {=})
+en: Installation of “{1}” has not failed (state: {2})
+fr: « {=} » n'a pas d'installation automatique Linux en cours
+en: “{1}” has no automatic Linux installation in progress
+fr: démarrage de l'installateur
+en: Starting the installer
+fr: l'installateur a démarré (disque, réseau, paquets)
+en: Installer started (disk, network, packages)
+fr: partitionnement, puis installation des paquets
+en: Partitioning, then installing packages
+fr: installation de l'agent Ferrovisor dans le système
+en: Installing the Ferrovisor agent in the system
+fr: installation en cours
+en: Installation in progress
+fr:  ; aucune nouvelle depuis {=} min : regardez l'écran de la VM, l'installateur attend peut-être une réponse
+en:  ; no news for {1} min: check the VM's screen, the installer may be waiting for an answer
+fr:  ; l'installateur attend peut-être une réponse (« {} ») depuis {=} min : répondez à l'écran de la VM, sinon l'installation sera déclarée en échec après {=} min de silence
+en:  ; the installer may have been waiting for an answer (“{1}”) for {2} min: answer on the VM's screen, or the installation will be marked failed after {3} min of silence
+fr: installation automatique de {=} : {}, environ {=} %{}
+en: Automatic installation of {1}: {2}, about {3}%{4}
+fr: installation automatique de {=} prête, ou interrompue (le prochain démarrage la relance depuis le début)
+en: Automatic installation of {1} is ready or was interrupted (the next startup runs it again from the beginning)
+fr: installation terminée : éjection de l'ISO, effacement du média de réponses et redémarrage
+en: Installation finished: ejecting the ISO, erasing the answer media, and restarting
+fr: l'installation de {=} est bloquée : l'installateur attend une réponse (« {} ») et la console est muette depuis {=} min : journal série conservé (fvctl install NOM log), reprise possible par fvctl install NOM retry ou en manuel (fvctl install NOM manual)
+en: Installation of {1} is stuck: the installer is waiting for an answer (“{2}”) and the console has been silent for {3} min. Serial log kept (fvctl install NOM log); you can retry with fvctl install NOM retry or continue manually (fvctl install NOM manual)
+fr: l'installation de {=} a échoué ({}) : journal série conservé (fvctl install NOM log), reprise possible par fvctl install NOM retry ou en manuel (fvctl install NOM manual)
+en: Installation of {1} failed ({2}). Serial log kept (fvctl install NOM log); you can retry with fvctl install NOM retry or continue manually (fvctl install NOM manual)
+fr: installation de {=} sans résultat après {=} min{} : dernière étape connue : {} (fvctl install NOM log, retry, manual ou cancel)
+en: Installation of {1} got no result after {2} min{3}. Last known step: {4} (fvctl install NOM log, retry, manual, or cancel)
+fr: annulé
+en: Canceled
+fr: réseau réel
+en: real network
+fr: bloqué
+en: blocked
+fr: câble débranché
+en: cable unplugged
+fr: perte simulée
+en: simulated loss
+fr: Ce paquet a été bloqué par le pare-feu de la carte : il n'a pas atteint sa destination.
+en: This packet was blocked by the network adapter's firewall: it did not reach its destination.
+fr: Ce paquet a été perdu parce que le câble virtuel de la carte est débranché.
+en: This packet was lost because the adapter's virtual cable is unplugged.
+fr: Ce paquet a été perdu volontairement par le lien dégradé de la carte (perte simulée, réglage « Qualité du lien »).
+en: This packet was deliberately dropped by the adapter's degraded link (simulated loss, “Link quality” setting).
+fr: En cours
+en: Running
+fr: Arrêtée
+en: Stopped
+fr: {=} bloqués ou perdus
+en: {1} blocked or lost
+fr: {=} plus anciens écartés (tampon plein)
+en: {1} oldest discarded (buffer full)
+fr: {=} paquets non écrits (disque trop lent)
+en: {1} packets not written (disk too slow)
+fr: Démarrez la VM : une capture ne voit que le trafic de ses cartes en marche.
+en: Start the VM: a capture only sees traffic from its running network adapters.
+fr: {=} ⇄ {=} · {=} paquets · {=} vers le serveur, {=} vers le client{}
+en: {1} ⇄ {2} · {3} packets · {4} to the server, {5} to the client{6}
+fr:  · flux tronqué (limite d'affichage)
+en:  · stream truncated (display limit)
+fr: Dans le cache · {=}
+en: In cache · {1}
+fr: Téléchargement interrompu ({=} sur {=}) : reprise possible
+en: Download interrupted ({1} of {2}): it can be resumed
+fr: Fichier du cache inutilisable (taille inattendue) : à supprimer
+en: Unusable cache file (unexpected size): delete it
+fr: À télécharger · {=}
+en: Ready to download · {1}
+fr: « {=} » est le compte que l'image {=} crée elle-même : choisissez un autre nom.
+en: “{1}” is the account the {2} image creates itself: choose another name.
+fr: Secure Boot sera désactivé pour cette image (chargeur non signé).
+en: Secure Boot will be turned off for this image (unsigned boot loader).
+fr: Archive compressée : l'image est extraite à la création.
+en: Compressed archive: the image is extracted when the VM is created.
+fr: Adresse « latest » : si le fichier a été renouvelé, la somme épinglée ne correspondra plus et Ferrovisor devra être mis à jour.
+en: “latest” URL: if the file has been replaced, the pinned checksum will no longer match and Ferrovisor will need an update.
+fr: Connexion au serveur…
+en: Connecting to the server…
+fr: Téléchargement
+en: Downloading
+fr: Vérification de la somme
+en: Verifying checksum
+fr: l'agent Windows est déconnecté
+en: The Windows guest agent is disconnected
+fr: l'agent a refusé la Cohérence
+en: The guest agent refused Coherence
+fr: l'agent a quitté la Cohérence
+en: The guest agent left Coherence
+fr: l'agent a quitté la Cohérence ({})
+en: The guest agent left Coherence ({1})
+fr: Windows n'a pas pris la résolution {} (en vigueur : {})
+en: Windows did not switch to the {1} resolution (current: {2})
+fr: la résolution de Windows a changé ({})
+en: The Windows resolution changed ({1})
+fr: l'agent Windows n'a pas répondu
+en: The Windows guest agent did not respond
+fr: À migrer : ancien moteur, qui ne démarre plus
+en: To migrate: old engine, which no longer starts
+fr: à migrer
+en: to migrate
+fr: Cette VM utilise l'ancien moteur, que Ferrovisor ne démarre plus. Convertissez-la au moteur natif : l'ancien disque est conservé jusqu'à votre validation.
+en: This VM uses the old engine, which Ferrovisor no longer starts. Convert it to the native engine: the old disk is kept until you confirm.
+fr: Cette VM utilise le moteur natif (fv-vmm). Une conversion récente peut encore être validée ou annulée ci-dessous.
+en: This VM uses the native engine (fv-vmm). A recent conversion can still be confirmed or undone below.
+fr: Une VM ne change jamais de moteur toute seule. La conversion vers le moteur natif réécrit le disque (VM arrêtée) et garde l'ancien jusqu'à votre validation. Il n'y a pas de retour, seulement l'annulation d'une conversion récente.
+en: A VM never changes engines on its own. Converting to the native engine rewrites the disk (with the VM stopped) and keeps the old one until you confirm. There is no way back, only undoing a recent conversion.
+fr: EDK2 de Homebrew
+en: Homebrew EDK2
+fr: Convertir vers le moteur natif…
+en: Convert to native engine…
+fr: « {=} » sera convertie vers le moteur natif (fv-vmm). Le disque est réécrit (qcow2 vers brut) puis comparé à l'original : l'opération relit tout le disque (une à plusieurs minutes) et occupe environ {} de plus.
+en: “{1}” will be converted to the native engine (fv-vmm). The disk is rewritten (qcow2 to raw) and then compared with the original: this reads the whole disk (one to several minutes) and uses about {2} more space.
+fr: L'ancien disque est conservé jusqu'à ce que vous validiez la conversion, ou pour l'annuler (« Annuler la conversion »).
+en: The old disk is kept until you confirm the conversion, or to undo it (“Undo conversion”).
+fr: À noter : {}
+en: Note: {1}
+fr: Conversion impossible :\n{}
+en: Cannot convert:\n{1}
+fr: \n\nLes instantanés internes se traitent avec « fvctl convert-backend » (Terminal), qui propose de les abandonner ou d'en garder.
+en: \n\nUse “fvctl convert-backend” (Terminal) to deal with internal snapshots: it offers to discard them or keep some.
+fr: Conversion interrompue (ancien moteur : {}) : « Annuler la conversion » remet l'état d'avant.
+en: Conversion interrupted (old engine: {1}): “Undo conversion” restores the previous state.
+fr: Ancien disque ({}) conservé : {}. Validez la conversion pour le supprimer.
+en: Old disk ({1}) kept: {2}. Confirm the conversion to delete it.
+fr: La VM reviendra à son ancien moteur, avec son ancien disque, sa configuration, ses variables UEFI et son TPM d'avant la conversion. Tout ce qui a été fait dans Windows depuis la conversion sera perdu.
+en: The VM will go back to its old engine, with its old disk, configuration, UEFI variables, and TPM from before the conversion. Everything done in Windows since the conversion will be lost.
+fr: L'ancien disque ({}) sera supprimé : le retour arrière ne sera plus possible.
+en: The old disk ({1}) will be deleted: going back will no longer be possible.
+fr: {=} octets
+en: {1} bytes
+fr: {} sur {} ({=} %)
+en: {1} of {2} ({3}%)
+fr: L'agent de Windows n'a donné aucune explication.
+en: The Windows guest agent gave no explanation.
+fr: Impossible de copier les fichiers depuis Windows
+en: Couldn't copy the files from Windows
+fr: {}\n\nLes fichiers n'ont pas été copiés sur le Mac. Si le Finder signale que les éléments du presse-papiers ne peuvent pas être collés, c'est la conséquence de cet échec.
+en: {1}\n\nThe files were not copied to the Mac. If the Finder says the clipboard items can't be pasted, this failure is the reason.
+fr: Copie d'un élément depuis Windows…
+en: Copying one item from Windows…
+fr: Copie de {=} éléments depuis Windows…
+en: Copying {1} items from Windows…
+fr: Image officielle (téléchargée)
+en: Official image (downloaded)
+fr: Nom de compte invalide : minuscules, chiffres, « - » et « _ », sans « root ».
+en: Invalid account name: use lowercase letters, digits, “-”, and “_”, and not “root”.
+fr: Choisissez un mot de passe.
+en: Choose a password.
+fr: Le bureau
+en: The desktop
+fr: {} demande un disque d'au moins {=} Gio.
+en: {1} needs a disk of at least {2} GiB.
+fr: {} demande au moins {=} Gio de mémoire (4 Gio conseillés).
+en: {1} needs at least {2} GiB of memory (4 GiB recommended).
+fr: Choisissez une image du catalogue.
+en: Choose an image from the catalog.
+fr: Le fichier de « {=} » dans le cache est inutilisable : supprimez-le puis retéléchargez-le.
+en: The cached file for “{1}” is unusable: delete it and download it again.
+fr: Choisissez une image ISO.
+en: Choose an ISO image.
+fr: Choisissez une image disque cloud (.img, .qcow2).
+en: Choose a cloud disk image (.img, .qcow2).
+fr: Partagé (NAT)
+en: Shared (NAT)
+fr: Isolé
+en: Isolated
+fr: Hôte seul
+en: Host-only
+fr: Internet par le Mac (NAT), DHCP et DNS ; les VM se voient entre elles.
+en: Internet through the Mac (NAT), with DHCP and DNS; VMs can see each other.
+fr: Les VM se voient entre elles, sans Internet ; DHCP et DNS.
+en: VMs can see each other, with no internet; DHCP and DNS.
+fr: Les VM se voient entre elles seulement ; DHCP au choix, pas de DNS vers l'extérieur.
+en: VMs can only see each other; optional DHCP, no outside DNS.
+fr: Les VM sont sur le réseau réel d'une interface du Mac (Wi-Fi, Ethernet, Ethernet USB) et en reçoivent leur adresse. Pas de DHCP ni de NAT de Ferrovisor ; pare-feu, qualité du lien, statistiques et capture s'appliquent. Exige l'assistant réseau.
+en: VMs join the real network of one of the Mac's interfaces (Wi-Fi, Ethernet, USB Ethernet) and get their address from it. No Ferrovisor DHCP or NAT; firewall, link quality, statistics, and capture still apply. Requires the network helper.
+fr: Une vraie interface côté Mac : le Mac joint les VM directement, sans Internet. DHCP de vmnet. Exige l'assistant réseau.
+en: A real interface on the Mac side: the Mac reaches the VMs directly, with no internet. DHCP from vmnet. Requires the network helper.
+fr: {} · sur {=}
+en: {1} · on {2}
+fr: {} · {} · DHCP de vmnet
+en: {1} · {2} · vmnet DHCP
+fr: sous-réseau choisi par vmnet
+en: subnet chosen by vmnet
+fr: sans DHCP
+en: no DHCP
+fr: Le réseau « {=} » est le réseau par défaut : il ne se supprime pas.
+en: The “{1}” network is the default network: it cannot be deleted.
+fr: Utilisé par : {=}.
+en: Used by: {1}.
+fr: Donnez un nom au réseau.
+en: Give the network a name.
+fr: Nom trop long (32 caractères au plus).
+en: Name too long (32 characters max).
+fr: Lettres sans accent, chiffres, « - » et « _ » seulement.
+en: Use only unaccented letters, digits, “-”, and “_”.
+fr: Ce nom existe déjà.
+en: This name already exists.
+fr: Arrêtez la VM pour modifier ses cartes réseau.
+en: Stop the VM to change its network adapters.
+fr: Cette VM utilise le réseau historique (« user ») : rien n'a changé pour elle. Ajoutez une carte pour la passer sur les réseaux Ferrovisor (son adresse IP changera).
+en: This VM uses the legacy “user” network: nothing has changed for it. Add an adapter to move it to Ferrovisor networks (its IP address will change).
+fr: en attente d'adresse…
+en: waiting for address…
+fr: Aucun filtrage (défaut).
+en: No filtering (default).
+fr: Internet oui ; les autres VM, le réseau local du Mac et le Mac lui-même (hors DHCP, DNS et dossier partagé) bloqués.
+en: Internet allowed; other VMs, the Mac's local network, and the Mac itself (except DHCP, DNS, and the shared folder) blocked.
+fr: Internet et le Mac oui ; les autres VM et le réseau local bloqués.
+en: Internet and the Mac allowed; other VMs and the local network blocked.
+fr: Tout est bloqué, dans les deux sens (le câble reste branché).
+en: Everything is blocked in both directions (the cable stays plugged in).
+fr: Personnalisé
+en: Custom
+fr: Réseau invalide : « 10.0.0.0/8 » ou une adresse attendu.
+en: Invalid network: “10.0.0.0/8” or an address expected.
+fr: Les ports n'ont pas de sens pour ICMP.
+en: Ports don't apply to ICMP.
+fr: Ports invalides : « 80 », « 80,443 » ou « 1000-2000 » attendu.
+en: Invalid ports: “80”, “80,443”, or “1000-2000” expected.
+fr: Câble débranché
+en: Cable unplugged
+fr: Câble branché
+en: Cable plugged in
+fr: Rebrancher le câble
+en: Plug cable back in
+fr: Couper le câble
+en: Unplug cable
+fr: Débranche le câble virtuel : Windows voit « câble réseau débranché ». Fonctionne VM en marche et reste en place au redémarrage.
+en: Disconnects the virtual cable: Windows shows “network cable unplugged.” Works while the VM is running and persists after restart.
+fr: Écouter sur 0.0.0.0 rend ce port joignable depuis tout le réseau local du Mac (Wi-Fi, Ethernet), pas seulement depuis ce Mac. À éviter sauf besoin précis.
+en: Listening on 0.0.0.0 makes this port reachable from the Mac's whole local network (Wi-Fi, Ethernet), not just from this Mac. Avoid unless you really need it.
+fr: Les redirections de ports ne concernent pas les VM en réseau historique (« user ») : passez la VM sur un réseau Ferrovisor.
+en: Port forwarding doesn't apply to VMs on the legacy “user” network: move the VM to a Ferrovisor network.
+fr: aucune connexion
+en: no connections
+fr: Port du Mac : un nombre de 1 à 65535.
+en: Mac port: a number from 1 to 65535.
+fr: Choisissez la VM (ou une adresse IPv4).
+en: Choose the VM (or an IPv4 address).
+fr: Port de la VM : un nombre de 1 à 65535.
+en: VM port: a number from 1 to 65535.
+fr: Le port {=} ({=}) du Mac est déjà redirigé.
+en: Mac port {1} ({2}) is already forwarded.
+fr: câble {=}
+en: cable {1}
+fr: Qualité du lien : {}
+en: Link quality: {1}
+fr: {} de perte
+en: {1} loss
+fr: {} dupliqués
+en: {1} duplicated
+fr: {} réordonnés
+en: {1} reordered
+fr: aucune dégradation
+en: no degradation
+fr: Lien sans dégradation.
+en: No link degradation.
+fr: Dans les deux sens : {}
+en: Both directions: {1}
+fr: Sortant (VM → réseau) : {} · entrant (réseau → VM) : {}
+en: Outbound (VM → network): {1} · inbound (network → VM): {2}
+fr: {} : un nombre entier de 0 à {=} est attendu.
+en: {1}: a whole number from 0 to {2} is expected.
+fr: {} : un pourcentage de 0 à 100 est attendu.
+en: {1}: a percentage from 0 to 100 is expected.
+fr: Débit (kbit/s)
+en: Rate (kbit/s)
+fr: Réordonnancement
+en: Reordering
+fr: Débit : 8 kbit/s au moins (vide : illimité).
+en: Rate: at least 8 kbit/s (empty: unlimited).
+fr: Le réordonnancement exige une latence.
+en: Reordering requires latency.
+fr: Sortie imposée — état affiché quand la VM tourne
+en: Forced egress — status shown while the VM is running
+fr: Sortie imposée active
+en: Forced egress active
+fr: COUPURE DE SÉCURITÉ — trafic bloqué{}
+en: SAFETY CUTOFF — traffic blocked{1}
+fr: UDP par le proxy
+en: UDP through the proxy
+fr: UDP bloqué (le proxy ne le permet pas)
+en: UDP blocked (the proxy doesn't allow it)
+fr: Le trafic de cette carte sort par l'interface ou le proxy choisi, jamais autrement : si l'interface disparaît ou si le proxy ne répond plus, le trafic est bloqué (coupure de sécurité) et reprend tout seul au retour. Le DNS de la VM suit la même sortie (résolveur 1.1.1.1 par défaut), sans passer par le Mac.
+en: This adapter's traffic leaves through the chosen interface or proxy, never any other way: if the interface disappears or the proxy stops responding, traffic is blocked (safety cutoff) and resumes on its own when it returns. The VM's DNS follows the same egress (resolver 1.1.1.1 by default) without going through the Mac.
+fr: La sortie par interface ou proxy n'existe que sur les réseaux Partagés (avec accès Internet par le Mac).
+en: Interface or proxy egress only exists on shared networks (with internet access through the Mac).
+fr:  · route par défaut
+en:  · default route
+fr:  · sans lien
+en:  · no link
+fr: Hôte du proxy : un nom ou une adresse (127.0.0.1) est attendu.
+en: Proxy host: a name or an address (127.0.0.1) is expected.
+fr: Port du proxy : un nombre de 1 à 65535.
+en: Proxy port: a number from 1 to 65535.
+fr: Nom d'utilisateur trop long (255 octets au plus).
+en: User name too long (255 bytes max).
+fr: Saisissez le mot de passe du proxy (rangé dans le Trousseau, jamais dans un fichier).
+en: Enter the proxy password (stored in the Keychain, never in a file).
+fr: Résolveur DNS : une adresse IPv4 (1.1.1.1) est attendue, ou laissez vide.
+en: DNS resolver: enter an IPv4 address (1.1.1.1), or leave it empty.
+fr: Le mot de passe est rangé dans le Trousseau macOS ; il n'est écrit ni dans la configuration de la VM ni dans un journal.
+en: The password is stored in the macOS Keychain; it is never written to the VM configuration or a log.
+fr: Assistant réseau prêt (version {=})
+en: Network helper ready (version {1})
+fr: Assistant réseau à mettre à jour (version {=} installée)
+en: Network helper needs an update (version {1} installed)
+fr: Assistant réseau installé mais injoignable
+en: Network helper installed but not reachable
+fr: Assistant réseau non installé
+en: Network helper not installed
+fr: L'assistant réseau est un petit programme lancé en administrateur (démon launchd) qui fait une seule chose : ouvrir pour Ferrovisor une interface vmnet (pont sur une interface du Mac, ou « hôte seul ») et lui relayer les trames des VM. Il n'exécute aucune commande, ne change aucun réglage du Mac, n'accepte que votre compte et le démon réseau de Ferrovisor, refuse tout ce qui n'est pas une interface Ethernet ou Wi-Fi physique, et journalise dans /Library/Logs/Ferrovisor. macOS vous demandera votre mot de passe administrateur ; Ferrovisor ne le voit jamais.
+en: The network helper is a small program run with administrator rights (a launchd daemon) that does one thing: open a vmnet interface for Ferrovisor (a bridge on a Mac interface, or “host-only”) and relay VM frames to it. It runs no commands, changes no Mac settings, accepts only your account and Ferrovisor's network daemon, refuses anything that isn't a physical Ethernet or Wi-Fi interface, and logs to /Library/Logs/Ferrovisor. macOS will ask for your administrator password; Ferrovisor never sees it.
+fr: Attention : l'assistant tourne sans bac à sable (installation de diagnostic).
+en: Warning: the helper is running without a sandbox (diagnostic installation).
+fr: Cette interface porte la connexion du Mac à Internet : un pont dessus peut gêner le Mac. Préférez un adaptateur dédié.
+en: This interface carries the Mac's internet connection: bridging it may disrupt the Mac. Prefer a dedicated adapter.
+fr: Pont Wi-Fi : beaucoup de points d'accès refusent les adresses MAC des VM. Non confirmé sur ce Mac ; préférez un adaptateur Ethernet USB.
+en: Wi-Fi bridge: many access points reject VM MAC addresses. Not confirmed on this Mac; prefer a USB Ethernet adapter.
+fr: Adaptateur Ethernet USB : idéal pour un réseau dédié aux VM (laissez-le sans configuration réseau côté Mac).
+en: USB Ethernet adapter: ideal for a network dedicated to VMs (leave it unconfigured on the Mac).
+fr: Choisissez l'interface du pont.
+en: Choose the bridge interface.
+fr: L'interface {=} est déjà utilisée par le pont « {=} ».
+en: Interface {1} is already used by the “{2}” bridge.
+fr: Sous-réseau attendu : a.b.c.0/24.
+en: Subnet expected: a.b.c.0/24.
+fr: Adresses privées seulement (10.x, 172.16-31.x, 192.168.x).
+en: Private addresses only (10.x, 172.16-31.x, 192.168.x).
+fr: Interface non ouverte : {}
+en: Interface not opened: {1}
+fr:  sur {=}
+en:  on {1}
+fr: nouvelle tentative demandée mais une demande est en vol : ignorée
+en: new attempt requested, but a request is in flight: ignored
+fr: nouvelle tentative demandée (refusée : {})
+en: new attempt requested (refused: {1})
+fr: fenêtre ouverte
+en: window opened
+fr: plus de taille voulue (mode fixe ou vue sans taille)
+en: no desired size any more (fixed mode or view without a size)
+fr: réussi par {=} : {=} demandé, framebuffer {=} après {=} s
+en: succeeded via {1}: {2} requested, framebuffer {3} after {4} s
+fr: limite de surface du pilote retenue : {=} pixels
+en: driver surface limit kept: {1} pixels
+fr: virtio sans effet après {=} s : repli sur l'agent pour {=}
+en: virtio had no effect after {1} s: falling back to the agent for {2}
+fr: {=} sans effet après {=} s pour {=} (agent {})
+en: {1} had no effect after {2} s for {3} (agent {4})
+fr: l'invité a changé de taille ({=}) : nouvelle tentative
+en: the guest changed size ({1}): new attempt
+fr: nouvelle tentative de {=} (échec n° {=})
+en: new attempt at {1} (failure no. {2})
+fr: envoi à l'agent (chemin mémorisé) : {=}, framebuffer {=}
+en: sent to the agent (remembered path): {1}, framebuffer {2}
+fr: aucune taille voulue
+en: no desired size
+fr: framebuffer déjà à {=}
+en: framebuffer already at {1}
+fr: {=} refusée ({=} échec(s)), prochaine tentative automatique plus tard
+en: {1} refused ({2} failure(s)), next automatic attempt later
+fr: en attente : {}
+en: waiting: {1}
+fr: taille supérieure à la limite du pilote 2D : essai de la version réduite
+en: size above the 2D driver limit: trying the reduced version
+fr: agent connecté
+en: agent connected
+fr: agent déconnecté
+en: agent disconnected
+fr: l'agent a refusé la résolution (refus cumulés : {=})
+en: the agent refused the resolution (total refusals: {1})
+fr: À froid
+en: Cold
+fr: Avec mémoire
+en: With memory
+fr: Avec mémoire ({=})
+en: With memory ({1})
+fr: VM en marche : l'instantané inclura la mémoire (retour sans redémarrer le système).
+en: VM running: the snapshot will include memory (you can return without restarting the system).
+fr: VM arrêtée : instantané à froid (disque, UEFI et TPM).
+en: VM stopped: cold snapshot (disk, UEFI, and TPM).
+fr: L'instantané n'existe plus dans le disque : supprimez-le de la liste.
+en: This snapshot no longer exists in the disk: delete it from the list.
+fr: Instantané à froid : arrêtez la VM d'abord.
+en: Cold snapshot: stop the VM first.
+fr: La VM est en cours de démarrage ou d'arrêt.
+en: The VM is starting or shutting down.
+fr: L'état actuel non sauvegardé de la VM sera perdu.
+en: The VM's current unsaved state will be lost.
+fr:  La VM démarrera dans l'état exact de l'instantané (mémoire rechargée).
+en:  The VM will start in the snapshot's exact state (memory reloaded).
+fr:  La VM sera arrêtée puis relancée dans l'état de l'instantané : le système reprendra là où il en était, sans redémarrer.
+en:  The VM will be stopped and restarted in the snapshot's state: the system resumes where it left off, without rebooting.
+fr: Seul le disque sera restauré : le système redémarrera comme après une coupure de courant (la mémoire de l'instantané ne sera pas rechargée) et peut signaler un arrêt incorrect.
+en: Only the disk will be restored: the system will start as after a power cut (the snapshot's memory is not reloaded) and may report an improper shutdown.
+fr: L'instantané sera supprimé. La place n'est pas toujours rendue tout de suite au Mac : le disque de la VM la réutilise.
+en: The snapshot will be deleted. Space is not always returned to the Mac right away: the VM's disk reuses it.
+fr: Si Windows a activé le chiffrement de l'appareil (BitLocker), un TPM neuf lui fera demander la clé de récupération au premier démarrage.
+en: If Windows has turned on device encryption (BitLocker), a new TPM will make it ask for the recovery key on first startup.
+fr: Windows sera en double (même nom de machine et même SID) : sans conséquence pour un usage personnel, à éviter sur un même domaine.
+en: Windows will be duplicated (same computer name and SID): harmless for personal use, avoid it on the same domain.
+fr: Au premier démarrage, le clone prend son propre nom d'hôte (dérivé de son nom), un nouvel identifiant machine et de nouvelles clés SSH ; sa carte réseau reçoit une nouvelle adresse MAC. Le compte et son mot de passe ne changent pas. L'agent invité doit être installé et à jour.
+en: On first startup, the clone takes its own host name (derived from its name), a new machine ID, and new SSH keys; its network adapter gets a new MAC address. The account and password don't change. The guest agent must be installed and up to date.
+fr: Arrêter la VM et prendre l'instantané
+en: Stop VM and take snapshot
+fr: Arrêter Windows et prendre l'instantané
+en: Shut down Windows and take snapshot
+fr: {=} sera arrêté proprement, l'instantané pris à froid, puis la VM redémarrée.
+en: {1} will be shut down cleanly, the cold snapshot taken, then the VM restarted.
+fr: expiré
+en: expired
+fr: dans moins d'une minute
+en: in less than a minute
+fr: dans {=} min
+en: in {1} min
+fr: dans {=} h {=} min
+en: in {1} h {2} min
+fr: Démarrage…
+en: Starting…
+fr: En marche
+en: Running
+fr: Arrêt…
+en: Stopping…
+fr: En erreur
+en: Error
+fr: Ce Mac
+en: This Mac
+fr: hôte des machines virtuelles
+en: virtual machine host
+fr: Ce Mac, hôte des machines virtuelles
+en: This Mac, virtual machine host
+fr: route par défaut
+en: default route
+fr: sans lien
+en: no link
+fr: sortie imposée
+en: forced egress
+fr: , aucune machine
+en: no machines
+fr: , l'assistant réseau doit être installé
+en: the network helper must be installed
+fr: Réseau {=}, NAT par le Mac vers Internet
+en: Network {1}, NAT through the Mac to the internet
+fr: Réseau {=}, interface hôte seul du Mac
+en: Network {1}, Mac host-only interface
+fr: Sortie imposée du réseau {=} pour {=}
+en: Forced egress from the {1} network for {2}
+fr: sortie imposée · {=}
+en: forced egress · {1}
+fr: réseau historique
+en: legacy network
+fr: {=} câbles coupés
+en: {1} cables unplugged
+fr: câble coupé
+en: cable unplugged
+fr: , public sur Internet
+en: public on the internet
+fr: , réservé à votre tailnet
+en: private to your tailnet
+fr: Tunnel vers le port {=} de {=}
+en: Tunnel to port {1} of {2}
+fr: câble branché
+en: cable plugged in
+fr: « {=} » est en marche : arrêtez-la pour {}. Le réseau d'une carte ne change pas à chaud.
+en: “{1}” is running: stop it to {2}. A network adapter's network can't be changed live.
+fr: « {=} » est en train de s'arrêter : réessayez dans un instant.
+en: “{1}” is shutting down: try again in a moment.
+fr: « {=} » est en erreur : arrêtez-la ou réparez-la avant de {}.
+en: “{1}” has an error: stop or repair it before you {2}.
+fr: L'assistant réseau n'est pas installé : ce réseau ne fonctionnera qu'après son installation.
+en: The network helper isn't installed: this network will only work once it is.
+fr: déplacer sa carte
+en: move its adapter
+fr: Le réseau « {=} » n'existe pas.
+en: The “{1}” network doesn't exist.
+fr: La carte {=} est déjà sur « {=} ».
+en: Adapter {1} is already on “{2}”.
+fr: La carte {=} porte le tunnel « {=} » : supprimez-le d'abord (il est lié à ce réseau).
+en: Adapter {1} carries the tunnel “{2}”: delete it first (it is tied to this network).
+fr: Son adresse IP changera (nouvelle adresse du réseau « {=} »).
+en: Its IP address will change (new address from the “{1}” network).
+fr: La sortie imposée (VPN ou proxy) sera retirée : elle n'existe que sur les réseaux Partagés.
+en: The forced egress (VPN or proxy) will be removed: it only exists on shared networks.
+fr: Le modèle de pare-feu « {} » n'existe pas sur ce type de réseau : vérifiez le pare-feu de la carte.
+en: The firewall template “{1}” doesn't exist on this type of network: check the adapter's firewall.
+fr: ajouter une carte
+en: add an adapter
+fr: Une VM a 4 cartes au plus.
+en: A VM has at most 4 adapters.
+fr: « {=} » utilise le réseau historique : elle passe d'abord sur « {=} » (son adresse IP changera), puis reçoit cette seconde carte.
+en: “{1}” uses the legacy network: it first moves to “{2}” (its IP address will change), then gets this second adapter.
+fr: retirer une carte
+en: remove an adapter
+fr: Une VM garde au moins une carte (utilisez un autre réseau pour la déplacer).
+en: A VM keeps at least one adapter (to move it, use another network).
+fr: La carte {=} porte le tunnel « {=} » : supprimez-le d'abord.
+en: Adapter {1} carries the tunnel “{2}”: delete it first.
+fr: La carte {=} et son adresse sur « {=} » sont retirées.
+en: Adapter {1} and its address on “{2}” are removed.
+fr: Cette VM utilise le réseau historique : ajoutez-lui d'abord une carte.
+en: This VM uses the legacy network: add an adapter first.
+fr: « {=} » est en train de s'arrêter.
+en: “{1}” is shutting down.
+fr: Les baux et réservations DHCP de « {=} » sont supprimés (aucune VM n'y est branchée).
+en: The DHCP leases and reservations for “{1}” are deleted (no VM is connected to it).
+fr: Cette VM utilise le réseau historique : pas de capture ni de statistiques.
+en: This VM uses the legacy network: no capture or statistics.
+fr: Une carte se branche sur un réseau : lâchez le lien sur un réseau, pas sur « {=} ».
+en: An adapter connects to a network: drop the link on a network, not on “{1}”.
+fr: Carte {=} de « {=} » branchée sur « {=} » (elle était sur « {=} »).
+en: Adapter {1} of “{2}” connected to “{3}” (it was on “{4}”).
+fr: Nouvelle carte de « {=} » branchée sur « {=} ».
+en: New adapter for “{1}” connected to “{2}”.
+fr: Retirer la carte {=} de « {=} » ?
+en: Remove adapter {1} from “{2}”?
+fr: Supprimer le réseau « {=} » ?
+en: Delete the “{1}” network?
+fr: Cloudflare, tunnel rapide (sans compte)
+en: Cloudflare, quick tunnel (no account)
+fr: Cloudflare, tunnel nommé (jeton)
+en: Cloudflare, named tunnel (token)
+fr: Cloudflare nommé{}
+en: Named Cloudflare{1}
+fr:  de la carte {=}
+en:  on adapter {1}
+fr: Connecté
+en: Connected
+fr: En attente
+en: Waiting
+fr: Arrêté
+en: Stopped
+fr: Arrêté (VM arrêtée)
+en: Stopped (VM stopped)
+fr: Toujours (avec la VM)
+en: Always (with the VM)
+fr: À la demande
+en: On demand
+fr: Démarrez la VM : un tunnel ne tourne que pendant que la VM tourne.
+en: Start the VM: a tunnel only runs while the VM is running.
+fr: Jeton absent du Trousseau.
+en: The token is missing from the Keychain.
+fr: Ce service est PUBLIC sur Internet : toute personne qui connaît l'URL peut l'atteindre, sans authentification de Ferrovisor. Seuls HTTP et HTTPS sont relayés. Protégez le service (mot de passe, Cloudflare Access).
+en: This service is PUBLIC on the internet: anyone who knows the URL can reach it, with no authentication by Ferrovisor. Only HTTP and HTTPS are relayed. Protect the service (password, Cloudflare Access).
+fr: Visible seulement des appareils de votre tailnet Tailscale.
+en: Visible only to devices on your Tailscale tailnet.
+fr: {=} : non installé
+en: {1}: not installed
+fr: détecté automatiquement
+en: detected automatically
+fr: Choisissez un fichier (chemin complet attendu).
+en: Choose a file (a full path is expected).
+fr: Le fichier « {=} » ne ressemble pas à {=} : choisissez l'exécutable {=}.
+en: The file “{1}” doesn't look like {2}: choose the {3} executable.
+fr: Ferrovisor ne télécharge ni n'installe rien : si l'outil est installé ailleurs que dans les dossiers habituels, indiquez son chemin.
+en: Ferrovisor doesn't download or install anything: if the tool is installed outside the usual folders, give its path.
+fr: {=} n'est pas installé.
+en: {1} is not installed.
+fr: Nom d'hôte public : minuscules, chiffres, tirets et points (ex. app.exemple.fr), tel que configuré dans Cloudflare.
+en: Public host name: lowercase letters, digits, hyphens, and dots (e.g. app.example.com), as configured in Cloudflare.
+fr: Collez le jeton du tunnel (Cloudflare Zero Trust, Réseaux, Tunnels). Il est rangé dans le Trousseau.
+en: Paste the tunnel token (Cloudflare Zero Trust, Networks, Tunnels). It is stored in the Keychain.
+fr: Port côté tailnet : un nombre de 1 à 65535.
+en: Tailnet-side port: a number from 1 to 65535.
+fr: Funnel ne sert que le web en HTTPS.
+en: Funnel only serves the web over HTTPS.
+fr: Funnel n'accepte que les ports 443, 8443 et 10000.
+en: Funnel only accepts ports 443, 8443, and 10000.
+fr: Cochez la confirmation : ce service deviendra public sur Internet.
+en: Check the confirmation box: this service will become public on the internet.
+fr: Dans Cloudflare Zero Trust, le nom d'hôte public « {=} » doit pointer vers le service {=} (type HTTP).
+en: In Cloudflare Zero Trust, the public host name “{1}” must point to the service {2} (type HTTP).
+fr: interface non ouverte (aucune VM connectée)
+en: interface not opened (no VM connected)
+fr: inactive : le démon réseau n'est pas lancé (aucune VM démarrée)
+en: inactive: the network daemon isn't running (no VM started)
+fr: pont : ni sous-réseau ni DHCP (c'est le réseau réel)
+en: bridge: no subnet or DHCP (it's the real network)
+fr: pont : interface physique requise (--interface en7)
+en: bridge: a physical interface is required (--interface en7)
+fr: l'interface physique ne sert qu'aux réseaux en pont
+en: a physical interface is only used by bridged networks
+fr: plus de sous-réseau libre
+en: no free subnet left
+fr: le réseau « {=} » est utilisé par la VM « {=} »
+en: network “{1}” is used by VM “{2}”
+fr: adresse MAC invalide : {=}
+en: invalid MAC address: {1}
+fr: réseau « {=} » inconnu (voir `fvctl network list`)
+en: unknown network “{1}” (see `fvctl network list`)
+fr: 4 cartes au plus par VM
+en: 4 adapters at most per VM
+fr: la carte {=} n'existe pas
+en: adapter {1} doesn't exist
+fr: une VM garde au moins une carte
+en: a VM keeps at least one adapter
+fr: ATTENTION : écouter sur 0.0.0.0 rend le port {=} joignable depuis tout le réseau local du Mac (Wi-Fi, Ethernet), pas seulement depuis ce Mac. Confirmez explicitement (fvctl : --confirm-exposure) ; sinon utilisez 127.0.0.1 (défaut).
+en: WARNING: listening on 0.0.0.0 makes port {1} reachable from the Mac's whole local network (Wi-Fi, Ethernet), not just from this Mac. Confirm explicitly (fvctl: --confirm-exposure); otherwise use 127.0.0.1 (default).
+fr: les redirections de ports ne servent que sur les réseaux Partagé et Interne
+en: port forwarding only works on shared and internal networks
+fr: VM « {=} » inconnue (donnez un nom de VM existante ou une adresse IPv4)
+en: unknown VM “{1}” (give an existing VM name or an IPv4 address)
+fr: la VM « {=} » est en mode réseau `user` historique : les redirections de ports ne la concernent pas (migrez-la d'abord : fvctl network use {=} {=})
+en: VM “{1}” uses the legacy `user` network mode: port forwarding doesn't apply (migrate it first: fvctl network use {2} {3})
+fr: la VM « {=} » n'a aucune carte sur le réseau « {=} »
+en: VM “{1}” has no adapter on network “{2}”
+fr: la redirection du port {=} appartient à un tunnel ({=}) : supprimez le tunnel (fvctl tunnel remove {=})
+en: the forwarding for port {1} belongs to a tunnel ({2}): delete the tunnel (fvctl tunnel remove {3})
+fr: la VM « {=} » est en mode réseau `user` historique : pare-feu, coupure et statistiques ne la concernent pas (migrez-la : fvctl network use {=} partage)
+en: VM “{1}” uses the legacy `user` network mode: firewall, cutoff, and statistics don't apply (migrate it: fvctl network use {2} partage)
+fr: la carte {=} n'existe pas (ou VM en mode `user` historique)
+en: adapter {1} doesn't exist (or the VM uses the legacy `user` mode)
+fr: modèle « {=} » inconnu (allow_all, internet_only, local_blocked, cut)
+en: unknown template “{1}” (allow_all, internet_only, local_blocked, cut)
+fr: sur un pont ou un réseau hôte seul, seuls les modèles « tout autoriser » et « coupé » existent (pas de passerelle Ferrovisor) ; ajoutez des règles personnalisées
+en: on a bridged or host-only network, only the “allow all” and “cut” templates exist (no Ferrovisor gateway); add custom rules
+fr: la règle {=} n'existe pas
+en: rule {1} doesn't exist
+fr: le moteur n'a pas pris le changement de câble : {}
+en: the engine did not apply the cable change: {1}
+fr: profil « {=} » inconnu (none, 3g, 4g, wifi_poor, satellite, lossy10)
+en: unknown profile “{1}” (none, 3g, 4g, wifi_poor, satellite, lossy10)
+fr: « personnalisé » n'est pas un profil : donnez les réglages (latence, gigue, perte, débit)
+en: “custom” is not a profile: give the settings (latency, jitter, loss, rate)
+fr: la sortie par interface ou proxy n'existe que sur les réseaux Partagés (la carte est sur « {=} »)
+en: interface or proxy egress only exists on shared networks (the adapter is on “{1}”)
+fr: firmware Ferrovisor introuvable : construisez-le avec scripts/build-firmware.sh
+en: Ferrovisor firmware not found: build it with scripts/build-firmware.sh
+fr: {} (créez la VM sans Secure Boot avec --secure-boot off si besoin)
+en: {1} (create the VM without Secure Boot with --secure-boot off if needed)
+fr: « {=} » utilise la 3D (pilote signé par un certificat de test, mode test de Windows) : Secure Boot l'empêcherait de charger le pilote (erreur 52, écran inactif). Désinstallez le pilote 3D et repassez en 2D d'abord (fvctl agent {=} gpu-driver uninstall, puis fvctl gpu {=} virtio), ou gardez Secure Boot coupé.
+en: “{1}” uses 3D (driver signed with a test certificate, Windows test mode): Secure Boot would stop it from loading the driver (error 52, screen off). Uninstall the 3D driver and go back to 2D first (fvctl agent {2} gpu-driver uninstall, then fvctl gpu {3} virtio), or keep Secure Boot off.
+fr: sauvegarde de {=}
+en: Backing up {1}
+fr: firmware Ferrovisor introuvable : la VM ne démarrera pas (scripts/build-firmware.sh)
+en: Ferrovisor firmware not found: the VM won't start (scripts/build-firmware.sh)
+fr: configuré actif mais aucune clé enrôlée dans efi-vars.fd
+en: configured on, but no key is enrolled in efi-vars.fd
+fr: des clés sont enrôlées mais le firmware de Homebrew ne les vérifie pas
+en: keys are enrolled, but the Homebrew firmware doesn't check them
+fr: écriture de
+en: Writing
+fr: remplacement de
+en: Replacing
+fr: converti depuis un instantané QEMU ; état mémoire perdu (il était à chaud)
+en: converted from a QEMU snapshot; memory state lost (it was live)
+fr: converti depuis un instantané QEMU (à froid)
+en: converted from a QEMU snapshot (cold)
+fr: ouverture de {=}
+en: Opening {1}
+fr: verrou des instantanés
+en: Snapshot lock
+fr: le nom est vide
+en: the name is empty
+fr: plus de {=} caractères
+en: more than {1} characters
+fr: caractères de contrôle interdits
+en: control characters are not allowed
+fr: sérialisation de {=}
+en: Serializing {1}
+fr: mémoire : {=} → {=} Mio
+en: memory: {1} → {2} MiB
+fr: ISO d'installation branché ou retiré
+en: installation ISO attached or removed
+fr: le matériel de la VM a changé depuis l'instantané ({})
+en: the VM's hardware has changed since the snapshot ({1})
+fr: copie de {=}
+en: Copying {1}
+fr: copie de config.json
+en: Copying config.json
+fr: retour arrière ({})
+en: Rolling back ({1})
+fr: {} : la sauvegarde de l'état d'origine est conservée dans {=}
+en: {1}: the backup of the original state is kept in {2}
+fr: état du TPM
+en: TPM state
+fr: l'instantané « {=} » est incomplet ({} manquant) : rien n'a été modifié
+en: snapshot “{1}” is incomplete ({2} missing): nothing was changed
+fr: sauvegarde de l'état actuel
+en: Backing up the current state
+fr: restauration des variables UEFI
+en: Restoring the UEFI variables
+fr: restauration de l'état du TPM
+en: Restoring the TPM state
+fr: restauration de {=}
+en: Restoring {1}
+fr: retour arrière du disque
+en: Rolling back the disk
+fr: description trop longue (plus de {=} caractères)
+en: description too long (more than {1} characters)
+fr: l'installation automatique de Linux est en cours : attendez qu'elle soit terminée (ou annulez-la) avant de prendre un instantané
+en: an automatic Linux installation is in progress: wait for it to finish (or cancel it) before taking a snapshot
+fr: la VM est dans l'état « {=} » : réessayez dans un instant
+en: the VM is in the “{1}” state: try again in a moment
+fr: Copie des variables UEFI et du TPM
+en: Copying the UEFI variables and TPM
+fr: Instantané du disque
+en: Disk snapshot
+fr: publication de l'instantané
+en: Publishing the snapshot
+fr: l'instantané avec la mémoire est impossible sur cette VM : {}. Arrêtez la VM puis prenez un instantané à froid
+en: a snapshot with memory isn't possible on this VM: {1}. Stop the VM and take a cold snapshot
+fr: la VM n'est pas dans un état permettant l'instantané (« {=} »)
+en: the VM's state doesn't allow a snapshot (“{1}”)
+fr: Mise en pause de la VM
+en: Pausing the VM
+fr: Arrêt de la VM
+en: Stopping the VM
+fr: Redémarrage de la VM
+en: Restarting the VM
+fr: « {=} » est un instantané à froid : arrêtez la VM avant de le restaurer
+en: “{1}” is a cold snapshot: stop the VM before restoring it
+fr: la restauration « disque seul » demande une VM arrêtée
+en: a “disk only” restore requires a stopped VM
+fr: Arrêt de la VM avant le retour en arrière
+en: Stopping the VM before going back
+fr: l'instantané « {=} » n'existe plus dans le disque : supprimez-le de la liste
+en: snapshot “{1}” no longer exists in the disk: delete it from the list
+fr: {} : impossible de recharger la mémoire de l'instantané « {=} ». Rien n'a été modifié. Pour ne restaurer que le disque (l'invité redémarrera comme après une coupure de courant), demandez explicitement la restauration « disque seul »
+en: {1}: the memory of snapshot “{2}” can't be reloaded. Nothing was changed. To restore only the disk (the guest will start as after a power cut), explicitly ask for a “disk only” restore
+fr: le média des outils de l'instantané est introuvable (réattachez les outils)
+en: the snapshot's tools media was not found (reattach the tools)
+fr: Démarrage de la VM en pause
+en: Starting the VM paused
+fr: la VM n'a pas pu démarrer : {}
+en: the VM could not start: {1}
+fr: chargement de la mémoire en échec : {}
+en: loading memory failed: {1}
+fr: Restauration du disque, de l'UEFI et du TPM
+en: Restoring the disk, UEFI, and TPM
+fr: disque seul : la mémoire de l'instantané n'a pas été rechargée, l'invité démarrera comme après une coupure de courant
+en: disk only: the snapshot's memory was not reloaded, the guest will start as after a power cut
+fr: {} ; le retour à l'état d'origine a échoué aussi ({})
+en: {1}; returning to the original state failed too ({2})
+fr: {}. La VM est arrêtée et son disque, son UEFI, son TPM et sa configuration sont revenus à l'état d'avant la restauration. Pour ne restaurer que le disque (l'invité redémarrera comme après une coupure de courant), demandez explicitement la restauration « disque seul »
+en: {1}. The VM is stopped, and its disk, UEFI, TPM, and configuration are back to their state before the restore. To restore only the disk (the guest will start as after a power cut), explicitly ask for a “disk only” restore
+fr: suppression du dossier de l'instantané
+en: Deleting the snapshot folder
+fr: aucun port local libre : {}
+en: no free local port: {1}
+fr: Tailscale n'est pas connecté (état : {=}) : ouvrez l'app Tailscale
+en: Tailscale is not connected (state: {1}): open the Tailscale app
+fr: outil inconnu (cloudflared ou tailscale)
+en: unknown tool (cloudflared or tailscale)
+fr: VM arrêtée
+en: VM stopped
+fr: tunnel « {=} » inconnu (voir `fvctl tunnel list`)
+en: unknown tunnel “{1}” (see `fvctl tunnel list`)
+fr: la VM « {=} » est en mode réseau `user` historique : les tunnels exigent le réseau de Ferrovisor (migrez-la : fvctl network use {=} partage)
+en: VM “{1}” uses the legacy `user` network mode: tunnels require Ferrovisor's network (migrate it: fvctl network use {2} partage)
+fr: {} Confirmez explicitement (fvctl : --confirm-public) pour créer ce tunnel.
+en: {1} Confirm explicitly (fvctl: --confirm-public) to create this tunnel.
+fr: tunnel nommé : le jeton est obligatoire (tableau de bord Cloudflare Zero Trust > Réseaux > Tunnels ; fvctl le lit sur l'entrée standard avec --token-stdin)
+en: named tunnel: the token is required (Cloudflare Zero Trust dashboard > Networks > Tunnels; fvctl reads it from standard input with --token-stdin)
+fr: réseau « {=} » : {}
+en: network “{1}”: {2}
+fr: les tunnels ne servent que sur les réseaux Partagé, Interne, Pont et Hôte seul
+en: tunnels only work on shared, internal, bridged, and host-only networks
+fr: le tunnel {=} ({=}) est lié à la carte {=} de la VM : supprimez-le d'abord (fvctl tunnel remove {=})
+en: tunnel {1} ({2}) is tied to VM adapter {3}: delete it first (fvctl tunnel remove {4})
+fr: tunnel « {=} » inconnu
+en: unknown tunnel “{1}”
+fr: la VM « {=} » n'est pas démarrée : un tunnel ne tourne que pendant que la VM tourne
+en: VM “{1}” is not started: a tunnel only runs while the VM is running
+fr: jeton absent du Trousseau (fvctl tunnel set-token <id> --token-stdin)
+en: the token is missing from the Keychain (fvctl tunnel set-token <id> --token-stdin)
+fr: seuls les tunnels nommés Cloudflare ont un jeton
+en: only named Cloudflare tunnels have a token
+fr: remplacement de {=}
+en: Replacing {1}
+fr: la VM « {=} » est à migrer : elle utilise l'ancien moteur QEMU, que Ferrovisor ne démarre plus. Convertissez-la d'abord au moteur natif : {=} (l'ancien disque est gardé : --revert annule tant que la conversion n'est pas validée)
+en: VM “{1}” needs migration: it uses the old QEMU engine, which Ferrovisor no longer starts. Convert it to the native engine first: {2} (the old disk is kept: --revert undoes it until you confirm the conversion)
+fr: résolution {=}x{=} trop petite (minimum {=}x{=})
+en: resolution {1}x{2} is too small (minimum {3}x{4})
+fr: résolution {=}x{=} trop grande (maximum {=}x{=})
+en: resolution {1}x{2} is too large (maximum {3}x{4})
+fr: résolution {=}x{=} au-delà de la mémoire du GPU virtuel (maximum {=} pixels, soit 3840x2400)
+en: resolution {1}x{2} exceeds the virtual GPU's memory (maximum {3} pixels, i.e. 3840x2400)
+fr: échelle {=} % non prise en charge (100, 125, 150 ou 200)
+en: scale {1}% is not supported (100, 125, 150, or 200)
+fr: pile « {=} » inconnue : auto, virtiofs ou cifs attendu
+en: unknown stack “{1}”: auto, virtiofs, or cifs expected
+fr: serveur « {=} » inconnu : rust ou samba attendu
+en: unknown server “{1}”: rust or samba expected
+fr: nom de VM invalide « {=} » : 1 à 64 caractères parmi A-Z a-z 0-9 espace _ -
+en: invalid VM name “{1}”: 1 to 64 characters among A-Z a-z 0-9 space _ -
+fr: nombre de vCPU invalide : {=} (attendu entre 1 et {=})
+en: invalid vCPU count: {1} (expected between 1 and {2})
+fr: mémoire invalide : {=} Mio (attendu entre 1 et {=} Mio, soit 75 % de la RAM de l'hôte)
+en: invalid memory: {1} MiB (expected between 1 and {2} MiB, i.e. 75% of the host's RAM)
+fr: taille de disque invalide : {=} Gio (doit être > 0)
+en: invalid disk size: {1} GiB (must be > 0)
+fr: le bundle existe déjà : {=}
+en: the bundle already exists: {1}
+fr: configuration illisible ({=}) : {}
+en: configuration cannot be read ({1}): {2}
+fr: lettre de lecteur invalide : « {=} »
+en: invalid drive letter: “{1}”
+fr: agent trop ancien pour se mettre à jour seul : lancer Installer.cmd une dernière fois
+en: The agent is too old to update itself: run Installer.cmd one last time
+fr: Pilote 3D installé et chargé : {=}
+en: 3D driver installed and loaded: {1}
+fr: Pilote 3D désinstallé, VM repassée en 2D
+en: 3D driver uninstalled, VM switched back to 2D
+fr: l'écran de la VM n'est pas disponible (VM arrêtée)
+en: The VM's screen is not available (VM stopped)
+fr: VM « {=} » introuvable
+en: VM “{1}” not found
+fr: une VM nommée « {=} » existe déjà
+en: A VM named “{1}” already exists
+fr: la VM est déjà en cours d'exécution
+en: The VM is already running
+fr: la VM n'est pas en cours d'exécution
+en: The VM is not running
+fr: ISO illisible : {}. L'installation assistée (manuelle) reste possible.
+en: The ISO cannot be read: {1}. Assisted (manual) installation is still possible.
+fr: dbx : {=} révocations
+en: dbx: {1} revocations
+fr: adresse IPv4 invalide : {=}
+en: Invalid IPv4 address: {1}
+fr: résolveur DNS invalide : « {=} »
+en: Invalid DNS resolver: “{1}”
+fr: mode de sortie inconnu : « {=} »
+en: Unknown egress mode: “{1}”
+fr: instantané {=} introuvable après sa création
+en: Snapshot {1} was not found after it was created
+fr: nom d'hôte manquant
+en: The host name is missing
+fr: type de tunnel inconnu : {=}
+en: Unknown tunnel type: {1}
+fr: connexion à l'écran : {}
+en: Screen connection: {1}
+fr: le serveur n'a pas annoncé ExtendedDesktopSize
+en: the server did not announce ExtendedDesktopSize
+fr: taille d'écran invalide {=}x{=}
+en: invalid screen size {1}x{2}
+fr: bannière RFB invalide
+en: invalid RFB banner
+fr: version RFB 3.{=} non supportée (3.7 minimum)
+en: RFB version 3.{1} is not supported (3.7 minimum)
+fr: connexion refusée : {}
+en: connection refused: {1}
+fr: aucun type de sécurité « None » (proposés : {=})
+en: no “None” security type (offered: {1})
+fr: échec de l'authentification
+en: authentication failed
+fr: curseur invalide ({=}x{=}, encodage {=})
+en: invalid cursor ({1}x{2}, encoding {3})
+fr: encodage non supporté {=}
+en: unsupported encoding {1}
+fr: rectangle {=}x{=}+{=}+{=} hors de l'écran {=}x{=}
+en: rectangle {1}x{2}+{3}+{4} is outside the {5}x{6} screen
+fr: la VM « {=} » est en cours d'exécution ; arrêtez-la d'abord
+en: VM “{1}” is running; stop it first
+fr: le pilote 3D est installé dans Windows de « {=} » : désinstallez-le d'abord (démarrez la VM en 3D, puis « fvctl agent {=} gpu-driver uninstall » ou le réglage de l'app), sinon l'affichage échouera (erreur 43)
+en: The 3D driver is installed in Windows on “{1}”: uninstall it first (start the VM in 3D, then “fvctl agent {2} gpu-driver uninstall” or the setting in the app), or the display will fail (error 43)
+fr: la 3D de « {=} » exige de couper Secure Boot : le pilote 3D n'est signé que par un certificat de test, que Windows n'accepte qu'en mode test (filigrane « Mode test » sur le bureau). Confirmez pour couper Secure Boot et activer la 3D
+en: 3D for “{1}” requires turning off Secure Boot: the 3D driver is only signed with a test certificate, which Windows accepts only in test mode (“Test Mode” watermark on the desktop). Confirm to turn off Secure Boot and turn on 3D
+fr: Secure Boot : {}
+en: Secure Boot: {1}
+fr: réseau : {}
+en: Network: {1}
+fr: écran : {}
+en: Screen: {1}
+fr: instantané « {=} » introuvable
+en: Snapshot “{1}” not found
+fr: un instantané nommé « {=} » existe déjà
+en: A snapshot named “{1}” already exists
+fr: nom d'instantané invalide : {}
+en: Invalid snapshot name: {1}
+fr: une opération d'instantané est déjà en cours sur la VM « {=} »
+en: A snapshot operation is already in progress on VM “{1}”
+fr: image ISO invalide ({=}) : {}
+en: Invalid ISO image ({1}): {2}
+fr: installation depuis l'ISO : le firmware du moteur natif n'a pas encore le lecteur de CD-ROM (reconstruisez-le avec scripts/build-firmware.sh)
+en: installing from the ISO: the native engine's firmware doesn't have the CD-ROM drive yet (rebuild it with scripts/build-firmware.sh)
+fr: le moteur natif ne gère pas cette combinaison : {}.
+en: The native engine doesn't support this combination: {1}.
+fr: création du disque {=}
+en: Creating disk {1}
+fr: dimensionnement du disque {=}
+en: Sizing disk {1}
+fr: n'est pas un fichier
+en: is not a file
+fr: une image cloud exige {} (compte créé au premier démarrage)
+en: a cloud image requires {1} (account created on first startup)
+fr: un nom d'utilisateur (--user)
+en: a user name (--user)
+fr: un mot de passe
+en: a password
+fr: le compte « {=} » est celui que l'image {=} crée elle-même : choisissez un autre nom
+en: account “{1}” is the one the {2} image creates itself: choose another name
+fr: un bureau est installé par l'agent Linux, introuvable (FV_AGENT_LINUX, Resources, guest ; scripts/build-guest-linux.sh)
+en: a desktop is installed by the Linux agent, which was not found (FV_AGENT_LINUX, Resources, guest; scripts/build-guest-linux.sh)
+fr: l'installation automatique exige un nom d'utilisateur (--user)
+en: automatic installation requires a user name (--user)
+fr: l'installation automatique exige un mot de passe
+en: automatic installation requires a password
+fr: agent Linux introuvable (FV_AGENT_LINUX, Resources, guest ; scripts/build-guest-linux.sh) : l'installation automatique l'installe dans le système
+en: Linux agent not found (FV_AGENT_LINUX, Resources, guest; scripts/build-guest-linux.sh): automatic installation installs it in the system
+fr: agent Linux illisible : {}
+en: Linux agent cannot be read: {1}
+fr: ouverture du disque
+en: Opening the disk
+fr: agrandissement du disque
+en: Growing the disk
+fr: écriture du média cidata
+en: Writing the cidata media
+fr: une image du catalogue exclut --image et --iso
+en: a catalog image excludes --image and --iso
+fr: l'image {=} n'est pas dans le cache : téléchargez-la d'abord (fvctl images pull {=})
+en: the {1} image is not in the cache: download it first (fvctl images pull {2})
+fr: l'image {=} du cache a une taille inattendue ({=} octets) : supprimez-la (fvctl images remove {=})
+en: the cached {1} image has an unexpected size ({2} bytes): delete it (fvctl images remove {3})
+fr: la création depuis une image cloud n'existe que sous le moteur natif
+en: creating from a cloud image only works with the native engine
+fr: une VM Linux se crée depuis une ISO (--iso) ou une image cloud (--image), pas les deux
+en: a Linux VM is created from an ISO (--iso) or a cloud image (--image), not both
+fr: --unattended pour Linux exige une ISO d'installateur (--iso) ; une image cloud se configure déjà seule (cloud-init)
+en: --unattended for Linux requires an installer ISO (--iso); a cloud image already configures itself (cloud-init)
+fr: l'installation automatique de Linux n'existe que sous le moteur natif
+en: automatic Linux installation only works with the native engine
+fr: --unattended exige une image ISO d'installation (--iso)
+en: --unattended requires an installation ISO image (--iso)
+fr: l'image {=} exige un disque d'au moins {=} Gio (demandé : {=} Gio)
+en: the {1} image requires a disk of at least {2} GiB (requested: {3} GiB)
+fr: un bureau s'installe par cloud-init ou par l'installation automatique : il exige une image cloud (--cloud ou --image) ou --unattended avec une ISO
+en: a desktop is installed by cloud-init or by automatic installation: it requires a cloud image (--cloud or --image) or --unattended with an ISO
+fr: le bureau {=} n'est pas proposé pour {=} (bureau par défaut : {=})
+en: desktop {1} is not offered for {2} (default desktop: {3})
+fr: un bureau demande un disque d'au moins {=} Gio (demandé : {=} Gio)
+en: a desktop requires a disk of at least {1} GiB (requested: {2} GiB)
+fr: un bureau demande au moins {=} Mio de mémoire, 4096 conseillés (demandé : {=} Mio)
+en: a desktop requires at least {1} MiB of memory, 4096 recommended (requested: {2} MiB)
+fr: écriture de l'état d'installation
+en: Writing the installation state
+fr: l'installation automatique de « {=} » a échoué ou n'a pas abouti : `fvctl install {=} log` pour comprendre, `fvctl install {=} retry` pour recommencer, `fvctl install {=} manual` pour installer à la main
+en: Automatic installation of “{1}” failed or did not finish: `fvctl install {2} log` to understand why, `fvctl install {3} retry` to try again, `fvctl install {4} manual` to install by hand
+fr: « {=} » combine la 3D et Secure Boot : le pilote 3D (mode test de Windows) ne se charge pas avec Secure Boot. Coupez l'un des deux : fvctl firmware {=} secure-boot off, ou fvctl gpu {=} virtio
+en: “{1}” combines 3D and Secure Boot: the 3D driver (Windows test mode) does not load with Secure Boot. Turn off one of them: fvctl firmware {2} secure-boot off, or fvctl gpu {3} virtio
+fr: agent Linux introuvable (FV_AGENT_LINUX, ou scripts/build-guest-linux.sh)
+en: Linux agent not found (FV_AGENT_LINUX, or scripts/build-guest-linux.sh)
+fr: le média des outils ne concerne que Windows 11 ARM et Linux
+en: the tools media only applies to Windows 11 ARM and Linux
+fr: le mode « résolution fixe » demande une résolution (--resolution 1920x1080)
+en: “fixed resolution” mode requires a resolution (--resolution 1920x1080)
+fr: la 3D de « {=} » exige le mode test de Windows (pilote signé par un certificat de test), incompatible avec Secure Boot ; coupez-le d'abord : fvctl firmware {=} secure-boot off
+en: 3D for “{1}” requires Windows test mode (driver signed with a test certificate), which is incompatible with Secure Boot; turn it off first: fvctl firmware {2} secure-boot off
+fr: le serveur SMB de Windows ne concerne pas les VM Linux (voir « share backend »)
+en: the Windows SMB server does not apply to Linux VMs (see “share backend”)
+fr: la pile des dossiers partagés ne concerne que les VM Linux
+en: the shared folder stack only applies to Linux VMs
+fr: suppression de {=}
+en: Deleting {1}
+# Compléments : textes sans accent et pluriels.
+fr: Trousseau : {}
+en: Keychain: {1}
+fr: jeton vide
+en: empty token
+fr: disque introuvable : {=}
+en: disk not found: {1}
+fr: question inconnue
+en: unknown question
+fr: erreur
+en: error
+fr: Cloudflare rapide
+en: Quick Cloudflare
+fr: Tailscale Funnel (public)
+en: Tailscale Funnel (public)
+fr: Erreur
+en: Error
+fr: Outil manquant.
+en: Missing tool.
+fr: {=} introuvable.
+en: {1} not found.
+fr: chemin choisi
+en: chosen path
+fr: introuvable
+en: not found
+fr: Choisir {=}…
+en: Choose {1}…
+fr: Changer…
+en: Change…
+fr: Groupe administrateur : {=}.
+en: Administrator group: {1}.
+fr: Image disque cloud (fichier)
+en: Cloud disk image (file)
+fr: Image ISO (installateur)
+en: ISO image (installer)
+fr: Autre
+en: Other
+fr: Application Windows
+en: Windows app
+fr: Interface {=} vers Internet
+en: {1} interface to the internet
+fr: Interface {=}, introuvable
+en: Interface {1}, not found
+fr: Proxy vers Internet
+en: Proxy to the internet
+fr: assistant requis
+en: helper required
+fr: assistant absent
+en: helper missing
+fr: Machine virtuelle {=}
+en: Virtual machine {1}
+fr: Réseau {=}
+en: Network {1}
+fr: pont sur {=}
+en: bridge on {1}
+fr: Interface du Mac : {=}
+en: Mac interface: {1}
+fr: {=} machine
+en: {1} machine
+fr: {=} machines
+en: {1} machines
+fr: aucune machine
+en: no machines
+fr: {=} carte
+en: {1} adapter
+fr: {=} cartes
+en: {1} adapters
+fr: carte {=}
+en: adapter {1}
+fr: réseau historique, sans carte Ferrovisor
+en: legacy network, no Ferrovisor adapter
+fr: Tunnel {=} vers le port {=} de {=}
+en: Tunnel {1} to port {2} of {3}
+fr: public sur Internet
+en: public on the internet
+fr: réservé à votre tailnet
+en: private to your tailnet
+fr: Carte {=} de {=} sur le réseau {=}
+en: Adapter {1} of {2} on network {3}
+fr: adresse {=}
+en: address {1}
+fr: débit {=}
+en: throughput {1}
+fr: Pare-feu : {}
+en: Firewall: {1}
+fr: Lien : {}
+en: Link: {1}
+fr: Sortie : {}
+en: Egress: {1}
+fr: Aucun
+en: None
+fr: Interne
+en: Internal
+fr: Pont
+en: Bridged
+fr: Carte {=} · {=} · {=}
+en: Adapter {1} · {2} · {3}
+fr: adresse inconnue
+en: unknown address
+fr: Entrant
+en: Inbound
+fr: Sortant
+en: Outbound
+fr: Bloquer
+en: Block
+fr: Autoriser
+en: Allow
+fr: Tous
+en: All
+fr: ports {=}
+en: ports {1}
+fr: pare-feu {=}
+en: firewall {1}
+fr: file pleine {=}
+en: queue full {1}
+fr: Latence (ms)
+en: Latency (ms)
+fr: Gigue (ms)
+en: Jitter (ms)
+fr: Perte
+en: Loss
+fr: Duplication
+en: Duplication
+fr: Normale (Mac)
+en: Normal (Mac)
+fr: Sortie normale
+en: Normal egress
+fr: Interface {=}
+en: Interface {1}
+fr: plage {=}–{=}, masque {=}
+en: range {1}–{2}, mask {3}
+fr: erreur fichier : {}
+en: file error: {1}
+fr: fichier : {=} ({=} paquets)
+en: file: {1} ({2} packets)
+fr: {=} vus
+en: {1} seen
+fr: {=} retenus
+en: {1} matched
+fr: passerelle
+en: gateway
+fr: Natif (fv-vmm, Hypervisor.framework)
+en: Native (fv-vmm, Hypervisor.framework)
+fr: Identique : {}
+en: Unchanged: {1}
+fr: Change : {}
+en: Changes: {1}
+fr: {} · Secure Boot actif
+en: {1} · Secure Boot on
+fr: {} · Secure Boot inactif
+en: {1} · Secure Boot off
+fr: Secure Boot actif
+en: Secure Boot on
+fr: Secure Boot inactif
+en: Secure Boot off
+fr: ancien moteur
+en: old engine
+fr: natif
+en: native
+fr: natif (fv-vmm)
+en: native (fv-vmm)
+fr: bundle introuvable : {=}
+en: bundle not found: {1}
+fr: mode inconnu : {=}
+en: unknown mode: {1}
+fr: protocole inconnu : {=}
+en: unknown protocol: {1}
+fr: sens inconnu : {=}
+en: unknown direction: {1}
+fr: action inconnue : {=}
+en: unknown action: {1}
+fr: message serveur inconnu {=}
+en: unknown server message {1}
+fr: variables UEFI
+en: UEFI variables
+fr: configuration
+en: configuration
+# Pluriels (français : pluriel à partir de 2 ; anglais : zéro aussi).
+fr: Personnalisé (0 règle)
+en: Custom (0 rules)
+fr: Personnalisé ({=} règle)
+en: Custom ({1} rule)
+fr: Personnalisé ({=} règles)
+en: Custom ({1} rules)
+fr: {=} bloqué
+en: {1} blocked
+fr: {=} bloqués
+en: {1} blocked
+fr: {=} autorisé
+en: {1} allowed
+fr: {=} autorisés
+en: {1} allowed
+fr: {=} connexion · {=} en cours · vers la VM {=} · depuis la VM {=}
+en: {1} connection · {2} active · to VM {3} · from VM {4}
+fr: {=} connexions · {=} en cours · vers la VM {=} · depuis la VM {=}
+en: {1} connections · {2} active · to VM {3} · from VM {4}
+fr: 0 paquet retardé
+en: 0 packets delayed
+fr: {=} paquet retardé
+en: {1} packet delayed
+fr: {=} paquets retardés
+en: {1} packets delayed
+fr: {=} perdu volontairement
+en: {1} dropped on purpose
+fr: {=} perdus volontairement
+en: {1} dropped on purpose
+fr: {=} perdu (file du débit pleine)
+en: {1} lost (rate queue full)
+fr: {=} perdus (file du débit pleine)
+en: {1} lost (rate queue full)
+fr: 0 flux ouvert
+en: 0 flows opened
+fr: {=} flux ouvert
+en: {1} flow opened
+fr: {=} flux ouverts
+en: {1} flows opened
+fr: {=} refusé par la coupure
+en: {1} refused by the cutoff
+fr: {=} refusés par la coupure
+en: {1} refused by the cutoff
+fr: {=} coupé
+en: {1} cut off
+fr: {=} coupés
+en: {1} cut off
+fr: {=} redirection
+en: {1} forward
+fr: {=} redirections
+en: {1} forwards
+fr: {=} VM
+en: {1} VM
+fr: 1 redirection vers le Mac
+en: 1 forward to the Mac
+fr: {=} redirection vers le Mac
+en: {1} forward to the Mac
+fr: {=} redirections vers le Mac
+en: {1} forwards to the Mac
+fr: reste {=}
+en: {1} left
+fr: Téléchargement : {=} sur {=} ({=} %)
+en: Downloading: {1} of {2} ({3}%)
+fr: Vérification de la somme : {=} sur {=} ({=} %)
+en: Verifying checksum: {1} of {2} ({3}%)
+fr: Extraction : {=} sur {=} ({=} %)
+en: Extracting: {1} of {2} ({3}%)
+fr: Extraction
+en: Extracting
+fr: {} ({=} relance)
+en: {1} ({2} restart)
+fr: {} ({=} relances)
+en: {1} ({2} restarts)
+fr: port {=} de la carte {=}
+en: port {1} on adapter {2}
+fr: port {=}
+en: port {1}
+fr: Interface ouverte ({=} sur {=}, MAC {=}, MTU {=})
+en: Interface open ({1} on {2}, MAC {3}, MTU {4})
+fr: Interface ouverte ({=}, MAC {=}, MTU {=})
+en: Interface open ({1}, MAC {2}, MTU {3})
+# Mêmes textes, vus ligne par ligne.
+fr: [délai dépassé]
+en: [timed out]
+fr: [code de sortie {=}]
+en: [exit code {1}]
+fr: Les instantanés internes se traitent avec « fvctl convert-backend » (Terminal), qui propose de les abandonner ou d'en garder.
+en: Use “fvctl convert-backend” (Terminal) to deal with internal snapshots: it offers to discard them or keep some.
+fr: l'assistant réseau doit être installé
+en: the network helper must be installed

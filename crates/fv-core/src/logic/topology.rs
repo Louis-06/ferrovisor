@@ -6,6 +6,7 @@
 //! Les types d'entrée (`Net`, `Nic`, `Iface`…) sont des « faits » minimaux : `fv-ffi` les remplit
 //! depuis ses enregistrements, `fvctl` depuis le cœur.
 
+use fv_i18n::tr;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use fv_backend::VmState;
@@ -535,13 +536,13 @@ pub fn build(input: &Input) -> Graph {
     nodes.push(Node {
         id: MAC_ID.into(),
         kind: Kind::Mac,
-        title: "Ce Mac".into(),
-        subtitle: "hôte des machines virtuelles".into(),
+        title: tr("Ce Mac"),
+        subtitle: tr("hôte des machines virtuelles"),
         icon: "desktopcomputer".into(),
         tone: Tone::Neutral,
         state: State::On,
         badges: vec![],
-        accessibility: "Ce Mac, hôte des machines virtuelles".into(),
+        accessibility: tr("Ce Mac, hôte des machines virtuelles"),
         column: 0,
         network_kind: None,
     });
@@ -576,14 +577,14 @@ pub fn build(input: &Input) -> Graph {
         let unusable = !i.up;
         let mut badges = vec![];
         if i.is_default {
-            badges.push("route par défaut".to_string());
+            badges.push(tr("route par défaut"));
         }
         nodes.push(Node {
             id: iface_id(&i.name),
             kind: Kind::Iface,
             title: i.label.clone(),
             subtitle: if unusable {
-                "sans lien".into()
+                tr("sans lien")
             } else {
                 i.addresses.first().cloned().unwrap_or_default()
             },
@@ -591,16 +592,16 @@ pub fn build(input: &Input) -> Graph {
             tone: interface_tone(&i.kind),
             state: if unusable { State::Off } else { State::On },
             badges,
-            accessibility: format!(
-                "Interface du Mac : {}{}{}",
-                i.label,
+            accessibility: {
+                let mut say = tr(format!("Interface du Mac : {}", i.label));
                 if i.is_default {
-                    ", route par défaut"
-                } else {
-                    ""
-                },
-                if unusable { ", sans lien" } else { "" }
-            ),
+                    say.push_str(&format!(", {}", tr("route par défaut")));
+                }
+                if unusable {
+                    say.push_str(&format!(", {}", tr("sans lien")));
+                }
+                say
+            },
             column: 0,
             network_kind: None,
         });
@@ -612,7 +613,7 @@ pub fn build(input: &Input) -> Graph {
                 EdgeKind::Uplink,
                 Tone::Gray,
                 false,
-                format!("Interface {} vers Internet", i.label),
+                tr(format!("Interface {} vers Internet", i.label)),
                 String::new(),
             ));
         }
@@ -629,12 +630,12 @@ pub fn build(input: &Input) -> Graph {
             id: iface_id(name),
             kind: Kind::Iface,
             title: name.into(),
-            subtitle: "introuvable".into(),
+            subtitle: tr("introuvable"),
             icon: "network".into(),
             tone: Tone::Gray,
             state: State::Error,
             badges: vec![],
-            accessibility: format!("Interface {name}, introuvable"),
+            accessibility: tr(format!("Interface {name}, introuvable")),
             column: 0,
             network_kind: None,
         });
@@ -657,7 +658,7 @@ pub fn build(input: &Input) -> Graph {
                 id: id.clone(),
                 kind: Kind::Proxy,
                 title: title.clone(),
-                subtitle: "sortie imposée".into(),
+                subtitle: tr("sortie imposée"),
                 icon: "arrow.triangle.branch".into(),
                 tone: Tone::Purple,
                 state: State::On,
@@ -673,7 +674,7 @@ pub fn build(input: &Input) -> Graph {
                 EdgeKind::Uplink,
                 Tone::Purple,
                 false,
-                "Proxy vers Internet".into(),
+                tr("Proxy vers Internet"),
                 String::new(),
             ));
         }
@@ -688,17 +689,17 @@ pub fn build(input: &Input) -> Graph {
         let fwds = input.forwards.iter().filter(|f| **f == n.name).count();
         let mut badges = vec![];
         if !used.is_empty() {
-            badges.push(format!("{} VM", used.len()));
+            badges.push(tr(format!("{} VM", used.len())));
         }
         if fwds > 0 {
-            badges.push(format!("{fwds} redirection{}", s_if(fwds)));
+            badges.push(tr(format!("{fwds} redirection{}", s_if(fwds))));
         }
         let mut state = State::On;
         if needs_helper(n.kind) && !input.helper_ready {
-            badges.push("assistant requis".into());
+            badges.push(tr("assistant requis"));
             state = State::Warning;
         }
-        let kind_text = kind_title(n.kind);
+        let kind_text = tr(kind_title(n.kind));
         nodes.push(Node {
             id: network_id(&n.name),
             kind: Kind::Network,
@@ -715,25 +716,26 @@ pub fn build(input: &Input) -> Graph {
             tone: network_tone(n.kind),
             state,
             badges,
-            accessibility: format!(
-                "Réseau {}, {kind_text}{}{}{}",
-                n.name,
-                if n.subnet.is_empty() {
-                    String::new()
-                } else {
-                    format!(", {}", n.subnet)
-                },
-                if used.is_empty() {
-                    ", aucune machine".to_string()
-                } else {
-                    format!(", {} machine{}", used.len(), s_if(used.len()))
-                },
-                if state == State::Warning {
-                    ", l'assistant réseau doit être installé"
-                } else {
-                    ""
+            accessibility: {
+                let mut say = tr(format!("Réseau {}", n.name));
+                say.push_str(&format!(", {kind_text}"));
+                if !n.subnet.is_empty() {
+                    say.push_str(&format!(", {}", n.subnet));
                 }
-            ),
+                say.push_str(", ");
+                say.push_str(&if used.is_empty() {
+                    tr("aucune machine")
+                } else {
+                    tr(format!("{} machine{}", used.len(), s_if(used.len())))
+                });
+                if state == State::Warning {
+                    say.push_str(&format!(
+                        ", {}",
+                        tr("l'assistant réseau doit être installé")
+                    ));
+                }
+                say
+            },
             column: 1,
             network_kind: Some(n.kind),
         });
@@ -754,7 +756,7 @@ pub fn build(input: &Input) -> Graph {
                     EdgeKind::Nat,
                     Tone::Blue,
                     false,
-                    format!("Réseau {}, NAT par le Mac vers Internet", n.name),
+                    tr(format!("Réseau {}, NAT par le Mac vers Internet", n.name)),
                     String::new(),
                 ));
             }
@@ -767,15 +769,14 @@ pub fn build(input: &Input) -> Graph {
                         EdgeKind::Bridge,
                         Tone::Indigo,
                         !input.helper_ready,
-                        format!(
-                            "Réseau {}, pont sur {i}{}",
-                            n.name,
-                            if input.helper_ready {
-                                ""
-                            } else {
-                                ", assistant absent"
+                        {
+                            let mut say = tr(format!("Réseau {}", n.name));
+                            say.push_str(&format!(", {}", tr(format!("pont sur {i}"))));
+                            if !input.helper_ready {
+                                say.push_str(&format!(", {}", tr("assistant absent")));
                             }
-                        ),
+                            say
+                        },
                         String::new(),
                     ));
                 }
@@ -788,7 +789,7 @@ pub fn build(input: &Input) -> Graph {
                     EdgeKind::HostLink,
                     Tone::Brown,
                     !input.helper_ready,
-                    format!("Réseau {}, interface hôte seul du Mac", n.name),
+                    tr(format!("Réseau {}, interface hôte seul du Mac", n.name)),
                     String::new(),
                 ));
             }
@@ -802,9 +803,9 @@ pub fn build(input: &Input) -> Graph {
                         Tone::Teal,
                         true,
                         format!(
-                            "Réseau {}, {fwds} redirection{} vers le Mac",
-                            n.name,
-                            s_if(fwds)
+                            "{}, {}",
+                            tr(format!("Réseau {}", n.name)),
+                            tr(format!("{fwds} redirection{} vers le Mac", s_if(fwds)))
                         ),
                         String::new(),
                     ));
@@ -820,9 +821,9 @@ pub fn build(input: &Input) -> Graph {
                 Tone::Blue,
                 true,
                 format!(
-                    "Réseau {}, {fwds} redirection{} vers le Mac",
-                    n.name,
-                    s_if(fwds)
+                    "{}, {}",
+                    tr(format!("Réseau {}", n.name)),
+                    tr(format!("{fwds} redirection{} vers le Mac", s_if(fwds)))
                 ),
                 String::new(),
             ));
@@ -866,8 +867,8 @@ pub fn build(input: &Input) -> Graph {
             EdgeKind::Egress,
             Tone::Purple,
             true,
-            format!("Sortie imposée du réseau {network} pour {names}"),
-            format!("sortie imposée · {names}"),
+            tr(format!("Sortie imposée du réseau {network} pour {names}")),
+            tr(format!("sortie imposée · {names}")),
         ));
     }
 
@@ -877,24 +878,24 @@ pub fn build(input: &Input) -> Graph {
         let stats: &[Stat] = input.stats.get(&vm.name).map(Vec::as_slice).unwrap_or(&[]);
         let mut badges = vec![];
         if list.is_empty() {
-            badges.push("réseau historique".to_string());
+            badges.push(tr("réseau historique"));
         }
         let first_ip = list
             .iter()
             .filter_map(|n| n.ip.as_deref())
             .find(|ip| !ip.is_empty());
-        let mut subtitle = vm_state_title(&vm.state).to_string();
+        let mut subtitle = tr(vm_state_title(&vm.state));
         if let (true, Some(ip)) = (vm.is_running(), first_ip) {
             subtitle.push_str(" · ");
             subtitle.push_str(ip);
         }
         let cut = list.iter().filter(|n| n.link_down).count();
         if cut > 0 {
-            badges.push(if cut > 1 {
+            badges.push(tr(if cut > 1 {
                 format!("{cut} câbles coupés")
             } else {
                 "câble coupé".into()
-            });
+            }));
         }
         nodes.push(Node {
             id: vm_id(&vm.name),
@@ -910,13 +911,13 @@ pub fn build(input: &Input) -> Graph {
             state: vm_node_state(&vm.state),
             badges,
             accessibility: format!(
-                "Machine virtuelle {}, {}{}",
-                vm.name,
-                vm_state_title(&vm.state),
+                "{}, {}, {}",
+                tr(format!("Machine virtuelle {}", vm.name)),
+                tr(vm_state_title(&vm.state)),
                 if list.is_empty() {
-                    ", réseau historique, sans carte Ferrovisor".to_string()
+                    tr("réseau historique, sans carte Ferrovisor")
                 } else {
-                    format!(", {} carte{}", list.len(), s_if(list.len()))
+                    tr(format!("{} carte{}", list.len(), s_if(list.len())))
                 }
             ),
             column: 2,
@@ -939,13 +940,17 @@ pub fn build(input: &Input) -> Graph {
     for vm in &input.vms {
         for t in input.tunnels.get(&vm.name).into_iter().flatten() {
             let tone = if t.is_public { Tone::Red } else { Tone::Purple };
-            let title = tunnel_title(&t.kind, t.hostname.as_deref(), t.mode.as_deref());
-            let state_text = tunnel_state_title(&t.state);
+            let title = tr(tunnel_title(
+                &t.kind,
+                t.hostname.as_deref(),
+                t.mode.as_deref(),
+            ));
+            let state_text = tr(tunnel_state_title(&t.state));
             nodes.push(Node {
                 id: tunnel_id(&t.id),
                 kind: Kind::Tunnel,
                 title: title.clone(),
-                subtitle: state_text.into(),
+                subtitle: state_text.clone(),
                 icon: if t.is_public {
                     "cloud"
                 } else {
@@ -961,14 +966,16 @@ pub fn build(input: &Input) -> Graph {
                 },
                 badges: vec![if t.is_public { "public" } else { "tailnet" }.into()],
                 accessibility: format!(
-                    "Tunnel {title} vers le port {} de {}, {state_text}{}",
-                    t.port,
-                    vm.name,
-                    if t.is_public {
-                        ", public sur Internet"
+                    "{}, {state_text}, {}",
+                    tr(format!(
+                        "Tunnel {title} vers le port {} de {}",
+                        t.port, vm.name
+                    )),
+                    tr(if t.is_public {
+                        "public sur Internet"
                     } else {
-                        ", réservé à votre tailnet"
-                    }
+                        "réservé à votre tailnet"
+                    })
                 ),
                 column: 3,
                 network_kind: None,
@@ -980,8 +987,8 @@ pub fn build(input: &Input) -> Graph {
                 EdgeKind::Tunnel { id: t.id.clone() },
                 tone,
                 t.state != "connected",
-                format!("Tunnel vers le port {} de {}", t.port, vm.name),
-                format!("port {}", t.port),
+                tr(format!("Tunnel vers le port {} de {}", t.port, vm.name)),
+                tr(format!("port {}", t.port)),
             ));
         }
     }
@@ -1001,7 +1008,7 @@ fn nic_edge(
         chips.push(Chip {
             role: ChipRole::Cable,
             icon: "cable.connector.slash".into(),
-            text: "Câble débranché".into(),
+            text: tr("Câble débranché"),
             tone: Tone::Orange,
         });
     }
@@ -1010,10 +1017,10 @@ fn nic_edge(
         chips.push(Chip {
             role: ChipRole::Firewall,
             icon: "flame".into(),
-            text: format!(
+            text: tr(format!(
                 "Pare-feu : {}",
                 firewall_title(template, nic.firewall_rules)
-            ),
+            )),
             tone: if template == Some("cut") {
                 Tone::Red
             } else {
@@ -1025,7 +1032,7 @@ fn nic_edge(
         chips.push(Chip {
             role: ChipRole::Shaping,
             icon: "speedometer".into(),
-            text: format!("Lien : {}", nic.shaping_label),
+            text: tr(format!("Lien : {}", nic.shaping_label)),
             tone: Tone::Indigo,
         });
     }
@@ -1033,7 +1040,7 @@ fn nic_edge(
         chips.push(Chip {
             role: ChipRole::Egress,
             icon: "lock.shield".into(),
-            text: format!(
+            text: tr(format!(
                 "Sortie : {}",
                 egress_title(
                     &nic.egress.mode,
@@ -1041,7 +1048,7 @@ fn nic_edge(
                     nic.egress.port,
                     interfaces
                 )
-            ),
+            )),
             tone: Tone::Purple,
         });
     }
@@ -1053,30 +1060,33 @@ fn nic_edge(
     } else if let Some(ip) = ip {
         ip.to_string()
     } else if many {
-        format!("carte {}", nic.index + 1)
+        tr(format!("carte {}", nic.index + 1))
     } else {
         String::new()
     };
     let mut say = format!(
-        "Carte {} de {} sur le réseau {}, {}",
-        nic.index + 1,
-        vm.name,
-        nic.network,
-        if nic.link_down {
+        "{}, {}",
+        tr(format!(
+            "Carte {} de {} sur le réseau {}",
+            nic.index + 1,
+            vm.name,
+            nic.network
+        )),
+        tr(if nic.link_down {
             "câble débranché"
         } else {
             "câble branché"
-        }
+        })
     );
     for c in chips.iter().filter(|c| c.role != ChipRole::Cable) {
         say.push_str(", ");
         say.push_str(&lowercase_first(&c.text));
     }
     if let Some(ip) = ip {
-        say.push_str(&format!(", adresse {ip}"));
+        say.push_str(&format!(", {}", tr(format!("adresse {ip}"))));
     }
     if vm.is_running() && !nic.link_down {
-        say.push_str(&format!(", débit {}", rate_text(rate)));
+        say.push_str(&format!(", {}", tr(format!("débit {}", rate_text(rate)))));
     }
     Edge {
         id: nic_edge_id(&vm.name, nic.index),

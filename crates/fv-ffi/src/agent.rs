@@ -85,10 +85,10 @@ impl From<fv_agent_proto::SessionInfo> for GuestSession {
             height: s.height,
             scale_percent: s.scale_percent,
             install_state: s.install_state,
-            install_detail: s.install_detail,
+            install_detail: fv_i18n::tr(s.install_detail),
             provision: s.provision,
-            provision_detail: s.provision_detail,
-            note: s.note,
+            provision_detail: fv_i18n::tr(s.provision_detail),
+            note: fv_i18n::tr(s.note),
         }
     }
 }
@@ -319,7 +319,7 @@ impl From<fv_core::agent::GpuDriverReport> for GpuDriverInfo {
         Self {
             ok: r.ok,
             step: r.step,
-            message: r.message,
+            message: fv_i18n::tr(r.message),
             reboot_required: r.reboot_required,
             testsigning: r.status.testsigning,
             secure_boot: r.status.secure_boot,
@@ -344,19 +344,19 @@ impl AgentSession {
                 width,
                 height,
                 message,
-            } => listener.on_resolution_result(ok, width, height, message),
+            } => listener.on_resolution_result(ok, width, height, fv_i18n::tr(message)),
             AgentEvent::ScaleResult { ok, percent } => listener.on_scale_result(ok, percent),
             AgentEvent::MountResult {
                 ok,
                 letter,
                 message,
-            } => listener.on_mount_result(ok, letter, message),
+            } => listener.on_mount_result(ok, letter, fv_i18n::tr(message)),
             AgentEvent::DropResult {
                 id,
                 ok,
                 effect,
                 message,
-            } => listener.on_drop_result(id, ok, effect, message),
+            } => listener.on_drop_result(id, ok, effect, fv_i18n::tr(message)),
             AgentEvent::ClipboardFiles {
                 seq,
                 items,
@@ -373,14 +373,14 @@ impl AgentSession {
                 ok,
                 message,
                 items,
-            } => listener.on_export_result(id, ok, message, items),
+            } => listener.on_export_result(id, ok, fv_i18n::tr(message), items),
             AgentEvent::DragFiles {
                 seq,
                 items,
                 total_size,
             } => listener.on_drag_files(seq, entries(items), total_size),
             AgentEvent::ClipboardPutResult { id, ok, message } => {
-                listener.on_clipboard_put_result(id, ok, message)
+                listener.on_clipboard_put_result(id, ok, fv_i18n::tr(message))
             }
             AgentEvent::WindowsUpdate { seq, windows } => {
                 listener.on_windows_update(seq, windows.into_iter().map(Into::into).collect())
@@ -395,7 +395,7 @@ impl AgentSession {
                 ok,
                 enabled,
                 message,
-            } => listener.on_coherence_result(ok, enabled, message),
+            } => listener.on_coherence_result(ok, enabled, fv_i18n::tr(message)),
             AgentEvent::Pong(_)
             | AgentEvent::GuestInfo(_)
             | AgentEvent::Session(_)
@@ -485,7 +485,7 @@ impl AgentSession {
         let c = letter.trim().trim_end_matches(':').chars().next();
         let Some(c) = c.filter(|c| c.is_ascii_alphabetic()) else {
             return Err(FvError::InvalidConfig {
-                message: format!("lettre de lecteur invalide : « {letter} »"),
+                message: fv_i18n::tr(format!("lettre de lecteur invalide : « {letter} »")),
             });
         };
         self.link
@@ -496,7 +496,7 @@ impl AgentSession {
     /// Le glisser-déposer est-il possible ? `None` si oui, sinon la raison (texte lisible :
     /// agent absent, Samba absent, VM à redémarrer).
     pub fn drop_unavailable_reason(&self) -> Option<String> {
-        self.link.drop_availability().err()
+        fv_i18n::tr_opt(self.link.drop_availability().err())
     }
 
     /// Prépare un dépôt : clone `file_urls` (URL `file://` du Finder ou chemins absolus) dans le
@@ -524,7 +524,7 @@ impl AgentSession {
 
     /// L'export de fichiers de Windows est-il possible ? `None` si oui, sinon la raison.
     pub fn export_unavailable_reason(&self) -> Option<String> {
-        self.link.export_availability().err()
+        fv_i18n::tr_opt(self.link.export_availability().err())
     }
 
     /// Copie les fichiers du presse-papiers de Windows (`seq` de `on_clipboard_files`) dans la
@@ -679,7 +679,10 @@ impl AgentSession {
             ),
             UpdateCheck::Updated(m) => (true, m),
         };
-        Ok(AgentUpdateOutcome { updated, message })
+        Ok(AgentUpdateOutcome {
+            updated,
+            message: fv_i18n::tr(message),
+        })
     }
 
     /// Le paquet du pilote 3D est-il disponible (embarqué dans l'app ou `target/guest`) ?
@@ -722,17 +725,17 @@ impl AgentSession {
             Gpu3dOutcome::Installed(a) => Gpu3dRunResult {
                 finished: true,
                 error: None,
-                message: format!("Pilote 3D installé et chargé : {a}"),
+                message: fv_i18n::tr(format!("Pilote 3D installé et chargé : {a}")),
             },
             Gpu3dOutcome::Uninstalled => Gpu3dRunResult {
                 finished: true,
                 error: None,
-                message: "Pilote 3D désinstallé, VM repassée en 2D".into(),
+                message: fv_i18n::tr("Pilote 3D désinstallé, VM repassée en 2D"),
             },
             Gpu3dOutcome::Failed(m) => Gpu3dRunResult {
                 finished: true,
-                error: Some(m.clone()),
-                message: m,
+                error: Some(fv_i18n::tr(m.clone())),
+                message: fv_i18n::tr(m),
             },
             Gpu3dOutcome::NothingToDo | Gpu3dOutcome::Busy | Gpu3dOutcome::Cancelled => {
                 Gpu3dRunResult {
@@ -773,7 +776,7 @@ fn agent_err(e: fv_core::agent::AgentError) -> FvError {
     match e {
         fv_core::agent::AgentError::NotConnected => FvError::NotRunning,
         other => FvError::Io {
-            message: other.to_string(),
+            message: fv_i18n::tr(other.to_string()),
         },
     }
 }

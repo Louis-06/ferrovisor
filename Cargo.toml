@@ -11,6 +11,7 @@ members = [
     "crates/fv-smbd",
     "crates/fv-tpmd",
     "crates/fv-helper-common",
+    "crates/fv-i18n",
     "crates/fv-image",
     "crates/fv-macos",
     "crates/fv-net",
@@ -56,6 +57,7 @@ fv-agent-proto = { path = "crates/fv-agent-proto" }
 fv-config = { path = "crates/fv-config" }
 fv-backend = { path = "crates/fv-backend" }
 fv-catalog = { path = "crates/fv-catalog" }
+fv-i18n = { path = "crates/fv-i18n" }
 fv-core = { path = "crates/fv-core" }
 fv-display = { path = "crates/fv-display" }
 fv-fspass = { path = "crates/fv-fspass" }

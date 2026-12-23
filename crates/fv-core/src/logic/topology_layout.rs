@@ -80,7 +80,8 @@ fn center_x(col: u32) -> f64 {
 fn ordered_column0(g: &Graph) -> Vec<&Node> {
     let of = |k: Kind| g.nodes.iter().filter(move |n| n.kind == k);
     let rank = |n: &Node| -> u8 {
-        if n.badges.iter().any(|b| b == "route par défaut") {
+        let default_route = fv_i18n::tr("route par défaut");
+        if n.badges.contains(&default_route) {
             0
         } else if n.state == State::On {
             1

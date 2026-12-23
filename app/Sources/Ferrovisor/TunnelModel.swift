@@ -59,8 +59,8 @@ extension AppModel {
     /// Ouvre le sélecteur de fichiers pour choisir l'exécutable d'un outil.
     func chooseTunnelTool(_ tool: String) async {
         let panel = NSOpenPanel()
-        panel.title = "Choisir l'exécutable \(tool)"
-        panel.message = "Sélectionnez le programme \(tool) installé sur ce Mac."
+        panel.title = String(localized: "Choisir l'exécutable \(tool)")
+        panel.message = String(localized: "Sélectionnez le programme \(tool) installé sur ce Mac.")
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false

@@ -113,7 +113,7 @@ struct TunnelRow: View {
                 } else {
                     Button("Lancer") { Task { await model.startTunnel(t) } }
                         .disabled(block != nil)
-                        .help(block ?? "Lance le tunnel maintenant")
+                        .help(block ?? String(localized: "Lance le tunnel maintenant"))
                 }
                 Button {
                     Task { await model.showTunnelLog(t) }
@@ -249,7 +249,7 @@ struct TunnelLogSheet: View {
             Text("Journal du tunnel").font(.title2.bold())
             if let t = ui.logTarget { Text(t.logPath).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
             ScrollView {
-                Text(ui.logLines.isEmpty ? "(journal vide)" : ui.logLines.joined(separator: "\n"))
+                Text(ui.logLines.isEmpty ? String(localized: "(journal vide)") : ui.logLines.joined(separator: "\n"))
                     .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }

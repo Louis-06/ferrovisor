@@ -932,6 +932,7 @@ dependencies = [
  "libc",
  "lzma-rust2",
  "rustls",
+ "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "thiserror",
@@ -961,6 +962,7 @@ dependencies = [
  "fv-backend",
  "fv-catalog",
  "fv-config",
+ "fv-i18n",
  "fv-image",
  "fv-macos",
  "fv-net",
@@ -994,6 +996,7 @@ dependencies = [
  "fv-config",
  "fv-core",
  "fv-display",
+ "fv-i18n",
  "tempfile",
  "thiserror",
  "uniffi",
@@ -1014,6 +1017,10 @@ dependencies = [
  "libc",
  "tempfile",
 ]
+
+[[package]]
+name = "fv-i18n"
+version = "1.0.0-alpha.1"
 
 [[package]]
 name = "fv-image"
@@ -2929,6 +2936,7 @@ dependencies = [
 name = "xtask"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "fv-i18n",
  "fv-macos",
  "fv-net-helper-setup",
  "object",

@@ -15,7 +15,7 @@ public enum DropOutcome: Equatable, Sendable {
     /// de Windows ; sous Linux, l'agent dit où les fichiers sont arrivés.
     public static func from(ok: Bool, effect: UInt32, message: String, linux: Bool = false) -> DropOutcome {
         let guest = linux ? "Linux" : "Windows"
-        if !ok { return .failed(message.isEmpty ? "dépôt refusé par \(guest)" : message) }
+        if !ok { return .failed(message.isEmpty ? String(localized: "dépôt refusé par \(guest)") : message) }
         if linux { return .arrived(message) }
         return effect == 0 ? .fallback(message) : .dropped
     }
@@ -25,8 +25,8 @@ public enum DropOutcome: Equatable, Sendable {
         switch self {
         case .dropped: return nil
         case .arrived(let message): return message
-        case .fallback: return "Dépôt refusé par la cible : fichiers copiés sur le Bureau de Windows"
-        case .failed(let why): return "Dépôt impossible : \(why)"
+        case .fallback: return String(localized: "Dépôt refusé par la cible : fichiers copiés sur le Bureau de Windows")
+        case .failed(let why): return String(localized: "Dépôt impossible : \(why)")
         }
     }
 }
@@ -34,7 +34,7 @@ public enum DropOutcome: Equatable, Sendable {
 public enum DropFlow {
     /// Texte de la barre d'état pendant la copie.
     public static func copyingNotice(linux: Bool) -> String {
-        linux ? "Copie vers Linux…" : "Copie vers Windows…"
+        linux ? String(localized: "Copie vers Linux…") : String(localized: "Copie vers Windows…")
     }
 
     /// Chaîne passée au cœur Rust pour un élément déposé : URL `file://` du chemin réel (les URL
@@ -47,7 +47,7 @@ public enum DropFlow {
     /// Refus à afficher quand le dépôt n'est pas possible (`nil` : possible). `reason` vient du
     /// cœur (transfert indisponible, agent absent) ; sans lecteur d'agent la raison est générique.
     public static func refusal(agentConnected: Bool, reason: String?) -> String? {
-        if !agentConnected { return "l'agent de la VM n'est pas connecté" }
+        if !agentConnected { return String(localized: "l'agent de la VM n'est pas connecté") }
         return reason
     }
 }

@@ -43,6 +43,41 @@ pub fn version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
+/// Traduit un texte que l'app a reçu sans passer par le cœur (sortie de l'installateur réseau ou
+/// d'`osascript`), ligne par ligne.
+#[uniffi::export]
+pub fn translate_text(text: String) -> String {
+    fv_i18n::tr(text)
+}
+
+/// Langue des textes venus de Rust : à appeler au lancement, avant tout autre appel.
+#[uniffi::export]
+pub fn set_display_english(on: bool) {
+    fv_i18n::set_english(on);
+}
+
+/// Version plus récente publiée sur GitHub.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NewRelease {
+    pub version: String,
+    /// Page à ouvrir dans le navigateur (rien n'est téléchargé par l'app).
+    pub url: String,
+}
+
+/// Cherche une version plus récente (requête réseau : jamais sur le fil de l'interface).
+#[uniffi::export]
+pub fn check_new_release() -> Result<Option<NewRelease>, FvError> {
+    match fv_catalog::release::check(env!("CARGO_PKG_VERSION")) {
+        Ok(r) => Ok(r.map(|r| NewRelease {
+            version: r.version,
+            url: r.url,
+        })),
+        Err(e) => Err(FvError::Backend {
+            message: fv_i18n::tr(e.to_string()),
+        }),
+    }
+}
+
 /// État d'exécution d'une VM.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum VmState {
@@ -60,7 +95,9 @@ impl From<CoreState> for VmState {
             CoreState::Starting => Self::Starting,
             CoreState::Running => Self::Running,
             CoreState::Stopping => Self::Stopping,
-            CoreState::Error(message) => Self::Error { message },
+            CoreState::Error(message) => Self::Error {
+                message: fv_i18n::tr(message),
+            },
         }
     }
 }
@@ -220,7 +257,9 @@ pub fn normalize_resolution(width: u32, height: u32) -> Result<DisplaySize, FvEr
             width: r.width,
             height: r.height,
         })
-        .map_err(|message| FvError::InvalidConfig { message })
+        .map_err(|message| FvError::InvalidConfig {
+            message: fv_i18n::tr(message),
+        })
 }
 
 /// Résolutions courantes proposées dans les réglages.
@@ -372,12 +411,14 @@ impl From<CoreInfo> for VmInfo {
             share_drive_letter: c.sharing.drive_letter.to_string(),
             state: v.state.into(),
             install_phase: v.install.into(),
-            install_detail: v.install_detail.clone(),
+            install_detail: fv_i18n::tr_opt(v.install_detail.clone()),
             gpu3d_phase: v.gpu3d.into(),
-            gpu3d_label: v.gpu3d.label(task).map(str::to_string),
-            gpu3d_error: c.display.gpu_driver_error,
+            gpu3d_label: fv_i18n::tr_opt(v.gpu3d.label(task).map(str::to_string)),
+            gpu3d_error: fv_i18n::tr_opt(c.display.gpu_driver_error),
             restore_secure_boot: c.display.restore_secure_boot,
-            unexpected_stop_detail: v.unexpected_stop.as_ref().map(|u| u.detail.clone()),
+            unexpected_stop_detail: fv_i18n::tr_opt(
+                v.unexpected_stop.as_ref().map(|u| u.detail.clone()),
+            ),
             unexpected_stop_log: v
                 .unexpected_stop
                 .map(|u| u.log.to_string_lossy().into_owned()),
@@ -569,7 +610,7 @@ pub enum FvError {
 
 impl From<CoreError> for FvError {
     fn from(e: CoreError) -> Self {
-        let message = e.to_string();
+        let message = fv_i18n::tr(e.to_string());
         match e {
             CoreError::NotFound(name) => Self::NotFound { name },
             CoreError::AlreadyExists(name) => Self::AlreadyExists { name },
@@ -686,7 +727,7 @@ impl FvManager {
                 recognized: i.installer.is_some(),
                 supported: i.supported(),
                 distro: i.installer.map(|x| x.key().to_string()).unwrap_or_default(),
-                description: i.description.clone(),
+                description: fv_i18n::tr(i.description.clone()),
                 label: i.label.clone(),
                 arch: match i.arch {
                     fv_core::IsoArch::Aarch64 => "aarch64",
@@ -694,7 +735,7 @@ impl FvManager {
                     fv_core::IsoArch::Unknown => "",
                 }
                 .to_string(),
-                message: i.message(),
+                message: fv_i18n::tr(i.message()),
             },
             Err(e) => IsoInspection {
                 recognized: false,
@@ -703,9 +744,9 @@ impl FvManager {
                 description: String::new(),
                 label: String::new(),
                 arch: String::new(),
-                message: format!(
+                message: fv_i18n::tr(format!(
                     "ISO illisible : {e}. L'installation assistée (manuelle) reste possible."
-                ),
+                )),
             },
         }
     }
@@ -807,12 +848,12 @@ impl FvManager {
     /// La 3D est-elle utilisable sur cet hôte ? (`None` : oui ; sinon le message à afficher :
     /// pile de rendu ou paquet du pilote absents.)
     pub fn gpu3d_unavailable_reason(&self) -> Option<String> {
-        fv_core::gpu3d::host_problem()
+        fv_i18n::tr_opt(fv_core::gpu3d::host_problem())
     }
 
     /// Idem pour une VM **Linux** : seule la pile de rendu est requise (aucun pilote à installer).
     pub fn gpu3d_linux_unavailable_reason(&self) -> Option<String> {
-        fv_core::gpu3d::linux_host_problem()
+        fv_i18n::tr_opt(fv_core::gpu3d::linux_host_problem())
     }
 
     /// Active la 3D (VM arrêtée) et arme l'installation automatique du pilote : au prochain
@@ -860,8 +901,8 @@ impl FvManager {
             configured: r.configured,
             firmware_available: r.firmware_available,
             firmware_version: r.firmware_version,
-            certificates,
-            notes: r.notes,
+            certificates: fv_i18n::tr_all(certificates),
+            notes: fv_i18n::tr_all(r.notes),
         })
     }
 

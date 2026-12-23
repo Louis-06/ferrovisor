@@ -85,7 +85,7 @@ struct SnapshotsWindow: View {
             }
             Button("Annuler", role: .cancel) {}
         } message: { offer in
-            Text("\(offer.reason)\n\(running ? "Arrêtez la VM pour pouvoir restaurer le disque seul." : snapshotDiskOnlyConfirmation())")
+            Text("\(offer.reason)\n\(running ? String(localized: "Arrêtez la VM pour pouvoir restaurer le disque seul.") : snapshotDiskOnlyConfirmation())")
         }
         .confirmationDialog(
             "Supprimer cet instantané ?",
@@ -125,7 +125,7 @@ struct SnapshotsWindow: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Instantanés de « \(name) »").font(.title2.bold())
                 Text(snapshotTakeDescription(running: running, stopped: stopped)
-                    ?? "La VM est en cours de démarrage ou d'arrêt.")
+                    ?? String(localized: "La VM est en cours de démarrage ou d'arrêt."))
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
@@ -185,7 +185,7 @@ struct SnapshotsWindow: View {
             Button("Revenir…") {
                 model.snapshotUI.restoreTarget = SnapshotTarget(vm: name, snapshot: snap)
             }
-            .help(block ?? "Revenir à cet état")
+            .help(block ?? String(localized: "Revenir à cet état"))
             .disabled(busy != nil || block != nil)
             Button("Supprimer…", role: .destructive) {
                 model.snapshotUI.deleteTarget = SnapshotTarget(vm: name, snapshot: snap)
@@ -208,7 +208,7 @@ struct TakeSnapshotSheet: View {
             Text("Prendre un instantané").font(.title2.bold())
             Text(
                 snapshotTakeDescription(running: vm?.state == .running, stopped: vm?.state == .stopped)
-                    ?? "La VM est en cours de démarrage ou d'arrêt."
+                    ?? String(localized: "La VM est en cours de démarrage ou d'arrêt.")
             )
             .foregroundStyle(.secondary)
             Form {

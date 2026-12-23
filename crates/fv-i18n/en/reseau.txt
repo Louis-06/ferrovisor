@@ -1,0 +1,947 @@
+# Français -> anglais : fv-net, fv-net-proto (format : voir src/lib.rs).
+
+# fv-net : analyse de paquets
+fr: {} [tronqué]
+en: {1} [truncated]
+fr: [tronqué]
+en: [truncated]
+fr:  [tronqué]
+en:  [truncated]
+fr: inconnu
+en: unknown
+fr: aucun
+en: none
+fr: autre
+en: other
+fr: requête
+en: request
+fr: réponse
+en: response
+fr: Trame trop courte ({=} octets)
+en: Frame too short ({1} bytes)
+fr: Ethernet [tronqué]
+en: Ethernet [truncated]
+fr: Type : [tronqué]
+en: Type: [truncated]
+fr: Trame tronquée
+en: Truncated frame
+fr: EtherType 0x{=}, {=} octets
+en: EtherType 0x{1}, {2} bytes
+fr: Destination : {=}
+en: Destination: {1}
+fr: Source : {=}
+en: Source: {1}
+fr: Type : {} (0x{=})
+en: Type: {1} (0x{2})
+fr: Type : {=} ({=})
+en: Type: {1} ({2})
+fr: Type de matériel : {=}
+en: Hardware type: {1}
+fr: Type de protocole : 0x{=}
+en: Protocol type: 0x{1}
+fr: Opération : {} ({=})
+en: Operation: {1} ({2})
+fr: ARP (matériel {=}, tailles {=}/{=})
+en: ARP (hardware {1}, sizes {2}/{3})
+fr: Adresse MAC de l'émetteur : {=}
+en: Sender MAC address: {1}
+fr: Adresse IP de l'émetteur : {=}
+en: Sender IP address: {1}
+fr: Adresse MAC de la cible : {=}
+en: Target MAC address: {1}
+fr: Adresse IP de la cible : {=}
+en: Target IP address: {1}
+fr: ARP Announcement pour {=}
+en: ARP Announcement for {1}
+fr: Qui a {=} ? Dites-le à {=}
+en: Who has {1}? Tell {2}
+fr: {=} est à {=}
+en: {1} is at {2}
+fr: ARP opération {=}
+en: ARP operation {1}
+fr: Address Resolution Protocol (requête) {=} -> {=}
+en: Address Resolution Protocol (request) {1} -> {2}
+fr: Address Resolution Protocol (réponse)
+en: Address Resolution Protocol (reply)
+fr: ARP [tronqué]
+en: ARP [truncated]
+fr: IPv4 : version {=} incohérente
+en: IPv4: inconsistent version {1}
+fr: Version : 4, longueur d'en-tête : {=} octets
+en: Version: 4, header length: {1} bytes
+fr: Longueur totale : {=}
+en: Total length: {1}
+fr: Services différenciés : 0x{=} (DSCP {=}, ECN {=})
+en: Differentiated services: 0x{1} (DSCP {2}, ECN {3})
+fr: Ne pas fragmenter
+en: Don’t fragment
+fr: Fragments suivants
+en: More fragments
+fr: Drapeaux : 0x{=} {}
+en: Flags: 0x{1} {2}
+fr: Décalage de fragment : {=}
+en: Fragment offset: {1}
+fr: Durée de vie : {=}
+en: Time to live: {1}
+fr: Protocole : {} ({=})
+en: Protocol: {1} ({2})
+fr: Somme de contrôle : 0x{=}
+en: Checksum: 0x{1}
+fr: IPv4 : longueur d'en-tête {=} / totale {=} incohérente
+en: IPv4: inconsistent header length {1} / total length {2}
+fr: Fragment IPv4 (protocole {=}, décalage {=})
+en: IPv4 fragment (protocol {1}, offset {2})
+fr: {=} -> {=} protocole {=}
+en: {1} -> {2} protocol {3}
+fr: IPv6 : version {=} incohérente
+en: IPv6: inconsistent version {1}
+fr: Version : 6, classe de trafic : 0x{=}, étiquette de flux : 0x{=}
+en: Version: 6, traffic class: 0x{1}, flow label: 0x{2}
+fr: Longueur des données : {=}
+en: Payload length: {1}
+fr: En-tête suivant : {} ({=})
+en: Next header: {1} ({2})
+fr: Limite de sauts : {=}
+en: Hop limit: {1}
+fr: En-tête d'extension {=} ({=} octets)
+en: Extension header {1} ({2} bytes)
+fr: En-tête de fragment (décalage {=})
+en: Fragment header (offset {1})
+fr: Fragment IPv6 (protocole {=})
+en: IPv6 fragment (protocol {1})
+fr: {=} octets de données (protocole {=})
+en: {1} bytes of data (protocol {2})
+fr: Réponse d'écho (ping)
+en: Echo (ping) reply
+fr: Requête d'écho (ping)
+en: Echo (ping) request
+fr: Réponse d'écho (ping), id=0x{=}, seq={=}
+en: Echo (ping) reply, id=0x{1}, seq={2}
+fr: Requête d'écho (ping), id=0x{=}, seq={=}
+en: Echo (ping) request, id=0x{1}, seq={2}
+fr: Destination inaccessible
+en: Destination unreachable
+fr: Destination inaccessible (réseau)
+en: Destination unreachable (network)
+fr: Destination inaccessible (hôte)
+en: Destination unreachable (host)
+fr: Destination inaccessible (port)
+en: Destination unreachable (port)
+fr: Destination inaccessible (fragmentation requise)
+en: Destination unreachable (fragmentation needed)
+fr: Destination inaccessible (code {=})
+en: Destination unreachable (code {1})
+fr: Durée de vie dépassée
+en: Time to live exceeded
+fr: Temps de réassemblage dépassé
+en: Reassembly time exceeded
+fr: Problème de paramètre
+en: Parameter problem
+fr: Paquet trop grand
+en: Packet too big
+fr: Identifiant : 0x{=} ({=})
+en: Identifier: 0x{1} ({2})
+fr: Identification : 0x{=} ({=})
+en: Identification: 0x{1} ({2})
+fr: Numéro de séquence : {=}
+en: Sequence number: {1}
+fr: ICMP [tronqué]
+en: ICMP [truncated]
+fr: Requête MLD
+en: MLD query
+fr: Rapport MLD
+en: MLD report
+fr: Fin MLD
+en: MLD done
+fr: Sollicitation de routeur
+en: Router solicitation
+fr: Annonce de routeur
+en: Router advertisement
+fr: Sollicitation de voisin
+en: Neighbor solicitation
+fr: Annonce de voisin
+en: Neighbor advertisement
+fr: Sollicitation de voisin pour {=}
+en: Neighbor solicitation for {1}
+fr: Annonce de voisin pour {=}
+en: Neighbor advertisement for {1}
+fr: Adresse cible : {=}
+en: Target address: {1}
+fr: Identifiant : 0x{=}, séquence : {=}
+en: Identifier: 0x{1}, sequence: {2}
+fr: ICMPv6 [tronqué]
+en: ICMPv6 [truncated]
+fr: {=} -> {=} longueur d'en-tête TCP incohérente ({=})
+en: {1} -> {2} inconsistent TCP header length ({3})
+fr: Port source : {=}
+en: Source port: {1}
+fr: Port de destination : {=}
+en: Destination port: {1}
+fr: Numéro d'acquittement : {=}
+en: Acknowledgment number: {1}
+fr: Longueur d'en-tête : {=} octets
+en: Header length: {1} bytes
+fr: Longueur : {=}
+en: Length: {1}
+fr: Drapeaux : 0x{=} ({})
+en: Flags: 0x{1} ({2})
+fr: Fenêtre : {=}
+en: Window: {1}
+fr: Pointeur d'urgence : {=}
+en: Urgent pointer: {1}
+fr: Transmission Control Protocol, port source {=}, destination {=}, séq {=}, len {=}
+en: Transmission Control Protocol, source port {1}, destination {2}, seq {3}, len {4}
+fr: User Datagram Protocol, port source {=}, destination {=}
+en: User Datagram Protocol, source port {1}, destination {2}
+fr: SMB (v1) {=} octets
+en: SMB (v1) {1} bytes
+fr: {} (données : {=} octets)
+en: {1} (data: {2} bytes)
+fr: , récursion demandée
+en: , recursion desired
+fr: , récursion disponible
+en: , recursion available
+fr: , autoritaire
+en: , authoritative
+fr: Drapeaux : 0x{=} (requête)
+en: Flags: 0x{1} (query)
+fr: Drapeaux : 0x{=} (réponse)
+en: Flags: 0x{1} (response)
+fr: Drapeaux : 0x{=} (requête, récursion demandée)
+en: Flags: 0x{1} (query, recursion desired)
+fr: Drapeaux : 0x{=} (réponse, récursion demandée, récursion disponible)
+en: Flags: 0x{1} (response, recursion desired, recursion available)
+fr: Drapeaux : 0x{=} (réponse, récursion demandée)
+en: Flags: 0x{1} (response, recursion desired)
+fr: Drapeaux : 0x{=} (réponse, autoritaire)
+en: Flags: 0x{1} (response, authoritative)
+fr: Drapeaux : 0x{=} (réponse, autoritaire, récursion demandée)
+en: Flags: 0x{1} (response, authoritative, recursion desired)
+fr: Drapeaux : 0x{=} (réponse, autoritaire, récursion demandée, récursion disponible)
+en: Flags: 0x{1} (response, authoritative, recursion desired, recursion available)
+fr: Drapeaux : 0x{=} (réponse, récursion disponible)
+en: Flags: 0x{1} (response, recursion available)
+fr: Identifiant : 0x{=}
+en: Identifier: 0x{1}
+fr: Questions : {=}, réponses : {=}, autorité : {=}, additionnels : {=}
+en: Questions: {1}, answers: {2}, authority: {3}, additional: {4}
+fr: erreur de format
+en: format error
+fr: échec du serveur
+en: server failure
+fr: nom inexistant
+en: no such name
+fr: refusé
+en: refused
+fr: Question : {=}, type {=}, classe {=}
+en: Question: {1}, type {2}, class {3}
+fr: Réponse
+en: Answer
+fr: Autorité
+en: Authority
+fr: Additionnel
+en: Additional
+fr: Réponse : {=}, type {=}, {=}
+en: Answer: {1}, type {2}, {3}
+fr: Autorité : {=}, type {=}, {=}
+en: Authority: {1}, type {2}, {3}
+fr: Additionnel : {=}, type {=}, {=}
+en: Additional: {1}, type {2}, {3}
+fr: Réponse standard 0x{=}
+en: Standard response 0x{1}
+fr: Requête standard 0x{=}
+en: Standard query 0x{1}
+fr: Domain Name System (requête)
+en: Domain Name System (query)
+fr: Domain Name System (réponse)
+en: Domain Name System (response)
+fr: Identifiant de transaction : 0x{=}
+en: Transaction ID: 0x{1}
+fr: Adresse du client : {=}
+en: Client address: {1}
+fr: Adresse proposée (votre) : {=}
+en: Offered (your) address: {1}
+fr: Adresse du serveur : {=}
+en: Server address: {1}
+fr: MAC du client : {=}
+en: Client MAC: {1}
+fr: Type de message DHCP : {=} ({=})
+en: DHCP message type: {1} ({2})
+fr: Masque de sous-réseau : {=}
+en: Subnet mask: {1}
+fr: Routeur : {=}
+en: Router: {1}
+fr: Serveurs DNS : {=}
+en: DNS servers: {1}
+fr: Nom d'hôte : {=}
+en: Host name: {1}
+fr: Nom de domaine : {=}
+en: Domain name: {1}
+fr: Adresse demandée : {=}
+en: Requested address: {1}
+fr: Durée du bail : {=} s
+en: Lease time: {1} s
+fr: Identifiant du serveur : {=}
+en: Server identifier: {1}
+fr: Liste des paramètres demandés : {=} options
+en: Parameter request list: {1} options
+fr: Classe du fournisseur : {=}
+en: Vendor class: {1}
+fr: Identifiant du client : {=} octets
+en: Client identifier: {1} bytes
+fr: Option {=} ({=} octets)
+en: Option {1} ({2} bytes)
+fr: DHCP {=} - identifiant de transaction 0x{=}
+en: DHCP {1} - transaction ID 0x{2}
+fr: DHCP {=} - identifiant de transaction 0x{=} ({=})
+en: DHCP {1} - transaction ID 0x{2} ({3})
+fr: DHCP {=} - identifiant de transaction 0x{=} demande {=}
+en: DHCP {1} - transaction ID 0x{2} requests {3}
+fr: DHCP {=} - identifiant de transaction 0x{=} ({=}) demande {=}
+en: DHCP {1} - transaction ID 0x{2} ({3}) requests {4}
+fr: DHCP {=} - identifiant de transaction 0x{=} adresse {=}
+en: DHCP {1} - transaction ID 0x{2} address {3}
+fr: DHCP {=} - identifiant de transaction 0x{=} ({=}) adresse {=}
+en: DHCP {1} - transaction ID 0x{2} ({3}) address {4}
+fr: DHCP [tronqué]
+en: DHCP [truncated]
+fr: Hypertext Transfer Protocol (requête)
+en: Hypertext Transfer Protocol (request)
+fr: Hypertext Transfer Protocol (réponse)
+en: Hypertext Transfer Protocol (response)
+fr: Couche d'enregistrement TLS : {=}, {=}
+en: TLS record layer: {1}, {2}
+fr: Version (champ du message) : {}
+en: Version (message field): {1}
+fr: version incomplète
+en: incomplete version
+fr: Extension SNI : {=}
+en: SNI extension: {1}
+fr: Taille de structure : {=}
+en: Structure size: {1}
+fr: État : 0x{=}
+en: Status: 0x{1}
+fr: commande inconnue
+en: unknown command
+fr: Commande : {} ({=})
+en: Command: {1} ({2})
+fr: Identifiant de message : {=}
+en: Message ID: {1}
+fr: Drapeaux : 0x{=} (requête, autoritaire)
+en: Flags: 0x{1} (query, authoritative)
+fr: {=} (état 0x{=})
+en: {1} (status 0x{2})
+fr: SMB2 [tronqué]
+en: SMB2 [truncated]
+fr: QUIC IETF, paquet {=}
+en: QUIC IETF, {1} packet
+fr: En-tête long, version 0x{=}
+en: Long header, version 0x{1}
+
+# filtre de capture
+fr: filtre invalide (colonne {=}) : {}
+en: invalid filter (column {1}): {2}
+fr: « {=} » attendu (et/ou), pas « {=} » seul
+en: expected “{1}” (and/or), not a single “{2}”
+fr: caractère inattendu « {=} »
+en: unexpected character “{1}”
+fr: fin du filtre
+en: the end of the filter
+fr: « not »
+en: “not”
+fr: « and »
+en: “and”
+fr: « or »
+en: “or”
+fr: parenthèse ouvrante sans « ) » correspondante
+en: opening parenthesis with no matching “)”
+fr: « ) » sans « ( » correspondante
+en: “)” with no matching “(”
+fr: expression attendue avant {}
+en: expected an expression before {1}
+fr: expression attendue (filtre incomplet)
+en: expected an expression (incomplete filter)
+fr: {} après « {=} », reçu {}
+en: {1} after “{2}”, got {3}
+fr: mot-clé attendu
+en: expected a keyword
+fr: longueur attendue
+en: expected a length
+fr: adresse IP attendue
+en: expected an IP address
+fr: adresse MAC attendue
+en: expected a MAC address
+fr: host, net, port ou mac attendu après « {=} », reçu {}
+en: expected host, net, port, or mac after “{1}”, got {2}
+fr: host, net, port ou mac attendu après « {=} », reçu « {=} »
+en: expected host, net, port, or mac after “{1}”, got “{2}”
+fr: longueur invalide « {=} » (nombre d'octets attendu)
+en: invalid length “{1}” (expected a number of bytes)
+fr: mot inconnu « {=} » (attendu : host, net, port, mac, tcp, udp, icmp, icmp6, arp, ip, ip6, dns, dhcp, http, quic, broadcast, multicast, less, greater, blocked, cable, lost, src, dst)
+en: unknown word “{1}” (expected: host, net, port, mac, tcp, udp, icmp, icmp6, arp, ip, ip6, dns, dhcp, http, quic, broadcast, multicast, less, greater, blocked, cable, lost, src, dst)
+fr: adresse IP invalide « {=} » après « host »
+en: invalid IP address “{1}” after “host”
+fr: réseau (adresse/préfixe) attendu
+en: expected a network (address/prefix)
+fr: adresse de réseau invalide « {=} » (exemple : 10.0.0.0/8)
+en: invalid network address “{1}” (example: 10.0.0.0/8)
+fr: préfixe invalide dans « {=} » (0 à {=} attendu)
+en: invalid prefix in “{1}” (expected 0 to {2})
+fr: numéro de port attendu
+en: expected a port number
+fr: port invalide « {=} » (1 à 65535, ou plage 1000-2000)
+en: invalid port “{1}” (1 to 65535, or a range like 1000-2000)
+fr: adresse MAC invalide « {=} » (aa:bb:cc:dd:ee:ff attendu)
+en: invalid MAC address “{1}” (expected aa:bb:cc:dd:ee:ff)
+fr: {=} inattendu (« and » ou « or » manquant ?)
+en: unexpected {1} (missing “and” or “or”?)
+
+# capture
+fr: VM {=} (toutes les cartes)
+en: VM {1} (all adapters)
+fr: VM {=} carte {=}
+en: VM {1} adapter {2}
+fr: {=} carte {=}
+en: {1} adapter {2}
+fr: réseau {=}
+en: network {1}
+fr: BLOQUÉ par le pare-feu ({})
+en: BLOCKED by the firewall ({1})
+fr: ABANDONNÉ : câble débranché ({})
+en: DROPPED: cable unplugged ({1})
+fr: PERDU : perte simulée du lien dégradé ({})
+en: LOST: simulated loss on the degraded link ({1})
+fr: le paquet {=} n'est plus dans le tampon (le plus ancien est le {=})
+en: packet {1} is no longer in the buffer (the oldest is {2})
+fr: le paquet {=} n'existe pas (dernier : {=})
+en: packet {1} does not exist (last: {2})
+fr: ce paquet n'est pas un segment TCP
+en: this packet is not a TCP segment
+fr: {=} existe déjà (utilisez l'option d'écrasement)
+en: {1} already exists (use the overwrite option)
+fr: {=} captures simultanées au plus
+en: no more than {1} captures at once
+fr: le fichier de capture doit être un chemin absolu
+en: the capture file must be an absolute path
+fr: chemin absolu requis
+en: an absolute path is required
+fr: capture {=} inconnue
+en: unknown capture {1}
+fr: Flux TCP {=} (client) <-> {=} (serveur) : {=} paquets, {=} octets vers le serveur, {=} octets vers le client{}
+en: TCP stream {1} (client) <-> {2} (server): {3} packets, {4} bytes to the server, {5} bytes to the client{6}
+fr:  [tronqué à 4 Mio]
+en:  [truncated at 4 MiB]
+fr: [... {=} octets manquants ...]
+en: [... {1} bytes missing ...]
+fr: --- {} ({=} octets) ---
+en: --- {1} ({2} bytes) ---
+fr: client -> serveur
+en: client -> server
+fr: serveur -> client
+en: server -> client
+
+# client et démon
+fr: réponse inattendue : {}
+en: unexpected response: {1}
+fr: fv-netd introuvable (FV_NETD, à côté de l'exécutable ou ~/.ferrovisor/bin)
+en: fv-netd not found (FV_NETD, next to the executable, or ~/.ferrovisor/bin)
+fr: fv-netd n'a pas démarré (voir {=})
+en: fv-netd did not start (see {1})
+fr: fv-netd injoignable : {}
+en: fv-netd unreachable: {1}
+fr: assistant réseau déconnecté (l'interface a été refermée)
+en: network helper disconnected (the interface was closed)
+fr: réseau {=} : {}
+en: network {1}: {2}
+fr: adresse MAC invalide
+en: invalid MAC address
+fr: chemin de socket trop long ({=} octets) : {=}
+en: socket path too long ({1} bytes): {2}
+fr: l'adresse MAC {=} est déjà connectée
+en: MAC address {1} is already connected
+fr: lien dégradé : {}
+en: degraded link: {1}
+fr: pare-feu : {}
+en: firewall: {1}
+fr: socket {=} : {}
+en: socket {1}: {2}
+fr: la sortie par interface ou proxy n'existe que sur les réseaux Partagés
+en: egress through an interface or proxy is only available on shared networks
+fr: aucune carte {=} pour la VM {=}
+en: no network adapter {1} for VM {2}
+fr: aucune carte {=} connectée pour la VM {=}
+en: no network adapter {1} connected for VM {2}
+fr: la carte {=} de la VM « {=} » n'est pas connectée (VM arrêtée, ou en mode « user » historique)
+en: network adapter {1} of VM “{2}” is not connected (VM stopped, or in legacy “user” mode)
+fr: aucune carte de la VM « {=} » n'est connectée (VM arrêtée, ou en mode « user » historique)
+en: no network adapter of VM “{1}” is connected (VM stopped, or in legacy “user” mode)
+fr: inactive : aucune VM connectée à ce réseau
+en: inactive: no VM is connected to this network
+fr: inactive : la VM « {=} » n'est pas démarrée
+en: inactive: VM “{1}” is not running
+fr: version de protocole {=} non prise en charge (attendu {=})
+en: protocol version {1} is not supported (expected {2})
+fr: requête invalide : {}
+en: invalid request: {1}
+fr: chemin du socket de contrôle trop long : {=}
+en: control socket path too long: {1}
+
+# définitions de réseaux
+fr: partagé (NAT)
+en: shared (NAT)
+fr: isolé
+en: isolated
+fr: partagé
+en: shared
+fr: hôte-seul
+en: host-only
+fr: les ports vont de 1 à 65535
+en: ports range from 1 to 65535
+fr: adresse d'écoute {=} refusée : 127.0.0.1 ou 0.0.0.0 seulement
+en: listen address {1} refused: only 127.0.0.1 or 0.0.0.0
+fr: cible : nom de VM ou adresse IPv4 attendu
+en: target: expected a VM name or an IPv4 address
+fr: sous-réseau : seul a.b.c.0/24 est pris en charge
+en: subnet: only a.b.c.0/24 is supported
+fr: sous-réseau invalide : {}
+en: invalid subnet: {1}
+fr: les réservations DHCP ne servent que sur les réseaux Partagé, Interne et Isolé (ici, c'est le réseau réel ou vmnet qui attribue les adresses)
+en: DHCP reservations only apply to Shared, Internal, and Isolated networks (here the real network or vmnet assigns the addresses)
+fr: pont : interface physique attendue (en0, en7…), reçu « {=} »
+en: bridged: expected a physical interface (en0, en7…), got “{1}”
+fr: pont : pas de sous-réseau (c'est le réseau réel)
+en: bridged: no subnet (it is the real network)
+fr: pont : le DHCP est celui du réseau réel
+en: bridged: DHCP comes from the real network
+fr: hôte seul : pas d'interface physique
+en: host-only: no physical interface
+fr: sous-réseau invalide : {=} (attendu a.b.c.0/24)
+en: invalid subnet: {1} (expected a.b.c.0/24)
+fr: repli BPF : interface requise
+en: BPF fallback: an interface is required
+fr: MAC invalide : {=}
+en: invalid MAC: {1}
+fr: réservation {=} hors du sous-réseau {=} (ou réservée)
+en: reservation {1} is outside subnet {2} (or reserved)
+fr: adresse {=} réservée deux fois
+en: address {1} is reserved twice
+fr: cible {=} hors du sous-réseau {=}
+en: target {1} is outside subnet {2}
+fr: redirection en double : {=}
+en: duplicate forwarding rule: {1}
+fr: nom de réseau invalide : « {=} » (lettres, chiffres, - et _)
+en: invalid network name: “{1}” (letters, digits, - and _)
+fr: le réseau « {=} » existe déjà
+en: network “{1}” already exists
+fr: le sous-réseau {=} est déjà utilisé par « {=} »
+en: subnet {1} is already used by “{2}”
+fr: l'interface {=} est déjà utilisée par le pont « {=} »
+en: interface {1} is already used by the bridged network “{2}”
+fr: le réseau « partage » ne peut pas être supprimé
+en: the “partage” network cannot be deleted
+fr: le port {=} ({=}) du Mac est déjà redirigé : {=} (réseau « {=} »)
+en: Mac port {1} ({2}) is already forwarded: {3} (network “{4}”)
+fr: aucune redirection du port {=} ({=})
+en: no forwarding rule for port {1} ({2})
+
+# sortie (egress)
+fr: Pont ({=})
+en: Bridge ({1})
+fr: nom d'interface invalide : « {=} »
+en: invalid interface name: “{1}”
+fr: hôte du proxy invalide
+en: invalid proxy host
+fr: port du proxy invalide
+en: invalid proxy port
+fr: nom d'utilisateur du proxy invalide (1 à 255 octets)
+en: invalid proxy user name (1 to 255 bytes)
+fr: « {=} » : attendu hôte:port
+en: “{1}”: expected host:port
+fr: « {=} » : port invalide « {=} »
+en: “{1}”: invalid port “{2}”
+fr: « {=} » : hôte manquant
+en: “{1}”: missing host
+fr: l'interface {=} n'existe pas
+en: interface {1} does not exist
+fr: l'interface {=} n'a pas de lien
+en: interface {1} has no link
+fr: l'interface {=} n'a pas d'adresse IPv4
+en: interface {1} has no IPv4 address
+fr: proxy {=} : aucune adresse IPv4
+en: proxy {1}: no IPv4 address
+fr: proxy {=} introuvable : {}
+en: proxy {1} not found: {2}
+fr: proxy {=} injoignable
+en: proxy {1} unreachable
+fr: SOCKS5 : réponse
+en: SOCKS5: reply
+fr: SOCKS5 : envoi
+en: SOCKS5: send
+fr: SOCKS5 : authentification
+en: SOCKS5: authentication
+fr: SOCKS5 : connexion
+en: SOCKS5: connection
+fr: SOCKS5 : type d'adresse inattendu
+en: SOCKS5: unexpected address type
+fr: ce n'est pas un proxy SOCKS5
+en: this is not a SOCKS5 proxy
+fr: le proxy exige un nom d'utilisateur et un mot de passe
+en: the proxy requires a user name and password
+fr: nom d'utilisateur ou mot de passe trop long pour SOCKS5
+en: user name or password too long for SOCKS5
+fr: authentification refusée par le proxy
+en: the proxy refused authentication
+fr: le proxy n'accepte aucune méthode d'authentification proposée
+en: the proxy accepts none of the offered authentication methods
+fr: méthode SOCKS5 inattendue : {=}
+en: unexpected SOCKS5 method: {1}
+fr: échec général du proxy
+en: general proxy failure
+fr: connexion interdite par le proxy
+en: connection not allowed by the proxy
+fr: réseau injoignable
+en: network unreachable
+fr: hôte injoignable
+en: host unreachable
+fr: connexion refusée
+en: connection refused
+fr: TTL expiré
+en: TTL expired
+fr: commande non prise en charge
+en: command not supported
+fr: type d'adresse non pris en charge
+en: address type not supported
+fr: HTTP CONNECT : envoi
+en: HTTP CONNECT: send
+fr: HTTP CONNECT : réponse trop longue
+en: HTTP CONNECT: response too long
+fr: HTTP CONNECT : réponse
+en: HTTP CONNECT: response
+fr: ce n'est pas un proxy HTTP
+en: this is not an HTTP proxy
+fr: HTTP CONNECT refusé : {}
+en: HTTP CONNECT refused: {1}
+fr: UDP non pris en charge par le proxy ({})
+en: the proxy does not support UDP ({1})
+fr: COUPÉE ({})
+en: CUT ({1})
+
+# pare-feu
+fr:  réseau {=}
+en:  network {1}
+fr: Réseau local bloqué
+en: Local network blocked
+fr: Coupé
+en: Cut off
+fr: Tout autoriser
+en: Allow all
+fr: Internet seulement
+en: Internet only
+fr: DHCP et DNS de la passerelle
+en: gateway DHCP and DNS
+fr: ping de la passerelle
+en: ping to the gateway
+fr: dossier partagé (Samba)
+en: shared folder (Samba)
+fr: le Mac (passerelle) reste joignable
+en: the Mac (gateway) stays reachable
+fr: le Mac (passerelle) : services interdits
+en: the Mac (gateway): services blocked
+fr: réseaux privés, lien-local, boucle locale
+en: private networks, link-local, loopback
+fr: multicast (découverte d'autres machines)
+en: multicast (discovering other machines)
+fr: passerelle et DNS
+en: gateway and DNS
+fr: dossier partagé
+en: shared folder
+fr: autres machines des réseaux privés
+en: other machines on private networks
+fr: 200 règles au plus
+en: no more than 200 rules
+fr: règle {=} : {}
+en: rule {1}: {2}
+fr: préfixe invalide : {=}
+en: invalid prefix: {1}
+fr: adresse invalide : {=}
+en: invalid address: {1}
+fr: port invalide : « {=} »
+en: invalid port: “{1}”
+fr: intervalle de ports invalide : « {=} »
+en: invalid port range: “{1}”
+fr: liste de ports vide
+en: empty port list
+fr: des ports n'ont pas de sens pour ICMP
+en: ports have no meaning for ICMP
+fr: la sortie par interface ou proxy n'existe que sur les réseaux Partagés (avec NAT)
+en: egress through an interface or proxy is only available on shared networks (with NAT)
+fr: pool épuisé
+en: address pool exhausted
+fr: --guestfwd : ADRESSE:PORT=COMMANDE attendu
+en: --guestfwd: expected ADDRESS:PORT=COMMAND
+fr: --guestfwd : ADRESSE:PORT attendu
+en: --guestfwd: expected ADDRESS:PORT
+fr: --guestfwd : adresse {=}
+en: --guestfwd: address {1}
+fr: --guestfwd : port {=}
+en: --guestfwd: port {1}
+fr: --guestfwd : commande vide
+en: --guestfwd: empty command
+fr: guillemet simple non fermé
+en: unclosed single quote
+fr: guillemet double non fermé
+en: unclosed double quote
+fr: antislash final
+en: trailing backslash
+fr: commande vide
+en: empty command
+fr: connexions étrangères sur la boucle locale
+en: foreign connections on the loopback
+fr: trop de processus pour cette carte
+en: too many processes for this adapter
+
+# pcapng
+fr: options tronquées
+en: truncated options
+fr: option plus longue que le bloc
+en: option longer than the block
+fr: remplissage d'option manquant
+en: missing option padding
+fr: bloc tronqué
+en: truncated block
+fr: longueur de bloc invalide ({=})
+en: invalid block length ({1})
+fr: longueur de fin de bloc différente
+en: trailing block length differs
+fr: le fichier ne commence pas par un SHB
+en: the file does not start with an SHB
+fr: SHB court
+en: short SHB
+fr: IDB court
+en: short IDB
+fr: EPB court
+en: short EPB
+fr: epb_flags court
+en: short epb_flags
+fr: options manquantes
+en: missing options
+fr: magic d'ordre des octets invalide
+en: invalid byte-order magic
+fr: type de lien inattendu
+en: unexpected link type
+fr: paquet d'une interface inconnue ({=})
+en: packet from an unknown interface ({1})
+fr: données plus longues que le bloc
+en: data longer than the block
+fr: longueur capturée supérieure à la longueur d'origine
+en: captured length exceeds the original length
+
+# redirections
+fr: le port {=} ({=}) est déjà utilisé sur le Mac
+en: port {1} ({2}) is already in use on the Mac
+fr: le port {=} ({=}) exige des privilèges sur le Mac
+en: port {1} ({2}) requires privileges on the Mac
+fr: écoute sur {=}:{=} impossible : {}
+en: could not listen on {1}:{2}: {3}
+fr: en attente
+en: pending
+fr: à l'écoute, mais la VM « {=} » n'a pas encore d'adresse (bail DHCP en attente) : connexions refusées
+en: listening, but VM “{1}” has no address yet (waiting for a DHCP lease): connections refused
+fr: la VM « {=} » n'a pas encore d'adresse
+en: VM “{1}” has no address yet
+fr: active ; dernier refus : {}
+en: active; last refusal: {1}
+
+# Trousseau
+fr: le Trousseau attend une autorisation : répondez à la fenêtre « Accès au trousseau » (Toujours autoriser) puis réessayez
+en: Keychain is waiting for permission: answer the Keychain access window (Always Allow), then try again
+fr: accès au Trousseau refusé sans interaction (autoriser Ferrovisor dans l'Accès au trousseau)
+en: Keychain access denied without user interaction (allow Ferrovisor in Keychain Access)
+fr: authentification du Trousseau refusée
+en: Keychain authentication failed
+fr: accès au Trousseau annulé
+en: Keychain access cancelled
+fr: aucun trousseau par défaut
+en: no default keychain
+fr: trousseau verrouillé ou indisponible
+en: keychain locked or unavailable
+fr: erreur du Trousseau
+en: Keychain error
+fr: {} (code {=})
+en: {1} (code {2})
+fr: texte invalide (octet nul)
+en: invalid text (NUL byte)
+fr: chaîne Core Foundation non créée
+en: could not create the Core Foundation string
+
+# lien dégradé
+fr: latence : 60000 ms au plus
+en: latency: 60000 ms at most
+fr: gigue : 60000 ms au plus
+en: jitter: 60000 ms at most
+fr: réordonnancement
+en: reordering
+fr: {=} : un pourcentage entre 0 et 100 est attendu
+en: {1}: expected a percentage between 0 and 100
+fr: débit : 8 kbit/s au moins (0 : illimité)
+en: rate: at least 8 kbit/s (0: unlimited)
+fr: le réordonnancement exige une latence (les trames non retardées doublent les autres)
+en: reordering requires latency (frames that are not delayed overtake the others)
+fr: sens sortant : {}
+en: outbound: {1}
+fr: sens entrant : {}
+en: inbound: {1}
+fr: Lien sans dégradation
+en: Link with no degradation
+fr: 100 ms par sens, gigue 20 ms, 0,5 % de perte, 1,5 Mbit/s en réception et 750 kbit/s en émission
+en: 100 ms each way, 20 ms jitter, 0.5% loss, 1.5 Mbit/s down and 750 kbit/s up
+fr: 30 ms par sens, gigue 10 ms, 0,1 % de perte, 20 Mbit/s en réception et 10 Mbit/s en émission
+en: 30 ms each way, 10 ms jitter, 0.1% loss, 20 Mbit/s down and 10 Mbit/s up
+fr: Wi-Fi médiocre
+en: Poor Wi-Fi
+fr: 15 ms par sens, gigue 40 ms, 5 % de perte, 8 Mbit/s dans les deux sens
+en: 15 ms each way, 40 ms jitter, 5% loss, 8 Mbit/s both ways
+fr: 300 ms par sens (600 ms aller-retour), gigue 30 ms, 1 % de perte, 10 Mbit/s en réception et 2 Mbit/s en émission
+en: 300 ms each way (600 ms round trip), 30 ms jitter, 1% loss, 10 Mbit/s down and 2 Mbit/s up
+fr: Ligne perdue à 10 %
+en: 10% lossy line
+fr: 5,13 % de perte par sens : environ 10 % de pings sans réponse (aller-retour)
+en: 5.13% loss each way: about 10% of pings get no reply (round trip)
+fr: Réglages libres, par sens
+en: Your own settings, per direction
+
+# proxy de test
+fr: SOCKS5 authentification refusée
+en: SOCKS5 authentication refused
+
+# tunnels
+fr: VM manquante
+en: missing VM
+fr: nom d'hôte « {=} » invalide (minuscules, chiffres, tirets et points ; ex. app.exemple.fr)
+en: invalid host name “{1}” (lowercase letters, digits, hyphens, and dots; e.g. app.example.com)
+fr: le port d'écoute va de 1 à 65535
+en: the listen port ranges from 1 to 65535
+fr: Tailscale Funnel ne sert que le web en HTTPS (--mode https)
+en: Tailscale Funnel only serves HTTPS web traffic (--mode https)
+fr: Funnel n'accepte que les ports 443, 8443 et 10000 (reçu {=})
+en: Funnel only accepts ports 443, 8443, and 10000 (got {1})
+fr: ATTENTION : le service de la VM « {=} » (port {=}) devient PUBLIC sur Internet, sans authentification de Ferrovisor : toute personne qui connaît l'URL peut l'atteindre. Seuls HTTP et HTTPS sont relayés.
+en: WARNING: the service of VM “{1}” (port {2}) becomes PUBLIC on the internet, with no authentication by Ferrovisor: anyone who knows the URL can reach it. Only HTTP and HTTPS are relayed.
+fr: ATTENTION : Tailscale Funnel rend le service de la VM « {=} » (port {=}) PUBLIC sur Internet, pas seulement sur votre tailnet.
+en: WARNING: Tailscale Funnel makes the service of VM “{1}” (port {2}) PUBLIC on the internet, not just on your tailnet.
+fr: un tunnel identique existe déjà ({=}, identifiant {=})
+en: an identical tunnel already exists ({1}, identifier {2})
+fr: le port {=} ({=}) du tailnet est déjà utilisé par le tunnel {=} (VM {=})
+en: tailnet port {1} ({2}) is already used by tunnel {3} (VM {4})
+fr: cloudflared n'est pas installé. Installation (Homebrew) : brew install cloudflared
+en: cloudflared is not installed. To install (Homebrew): brew install cloudflared
+fr: Tailscale n'est pas installé. Installez l'app Tailscale depuis https://tailscale.com/download (la commande tailscale est alors fournie par l'app) ou, avec Homebrew : brew install tailscale
+en: Tailscale is not installed. Install the Tailscale app from https://tailscale.com/download (the app then provides the tailscale command) or, with Homebrew: brew install tailscale
+fr: chemin configuré pour {=} inutilisable : {}
+en: the path set for {1} cannot be used: {2}
+fr: {=} pointe vers un fichier inutilisable : {}
+en: {1} points to a file that cannot be used: {2}
+fr: {=} : pas de réponse en {=} s
+en: {1}: no response within {2} s
+fr: tailscale status --json invalide : {}
+en: invalid tailscale status --json output: {1}
+fr: tailscale status a échoué (code {=}) : {}
+en: tailscale status failed (code {1}): {2}
+fr: jeton refusé par Cloudflare (révoqué ou incorrect)
+en: Cloudflare refused the token (revoked or wrong)
+fr: jeton illisible (il doit être celui du tableau de bord Cloudflare Zero Trust)
+en: unreadable token (it must be the one from the Cloudflare Zero Trust dashboard)
+fr: connecté
+en: connected
+fr: la VM « {=} » n'est pas démarrée (carte {=} non connectée)
+en: VM “{1}” is not running (network adapter {2} not connected)
+fr: adresse de la VM inconnue (aucune trame IP/ARP vue encore ; ouvrez une connexion dans la VM)
+en: VM address unknown (no IP/ARP frame seen yet; open a connection inside the VM)
+fr: pas de redirection locale pour ce tunnel (supprimez-le et recréez-le)
+en: no local forwarding for this tunnel (delete it and create it again)
+fr: tunnel {=} : processus {=} {=} orphelin arrêté
+en: tunnel {1}: orphaned {2} process {3} stopped
+fr: tunnel {=} : publication Tailscale orpheline retirée
+en: tunnel {1}: orphaned Tailscale publication removed
+fr: tunnel {=} : {}
+en: tunnel {1}: {2}
+fr: la VM « {=} » n'est pas démarrée (un tunnel ne tourne que pendant que la VM tourne)
+en: VM “{1}” is not running (a tunnel only runs while the VM is running)
+fr: ce tunnel est déjà lancé
+en: this tunnel is already running
+fr: jeton du tunnel absent du Trousseau (fvctl tunnel set-token <id>, ou rajoutez le tunnel)
+en: the tunnel token is not in Keychain (fvctl tunnel set-token <id>, or add the tunnel again)
+fr: démarrage…
+en: starting…
+fr: connexion à Cloudflare…
+en: connecting to Cloudflare…
+fr: arrêt : {}
+en: stop: {1}
+fr: tunnel arrêté
+en: tunnel stopped
+fr: cloudflared s'est arrêté (code {=}) : {}
+en: cloudflared stopped (code {1}): {2}
+fr: cloudflared s'est arrêté (code {=})
+en: cloudflared stopped (code {1})
+fr: {} ; abandon après {=} relances en {=} min
+en: {1}; giving up after {2} restarts in {3} min
+fr: {} ; relance {=} dans {=} s
+en: {1}; restart {2} in {3} s
+fr: vérification de Tailscale…
+en: checking Tailscale…
+fr: Tailscale n'est pas connecté (état : {=}) : ouvrez l'app Tailscale et connectez-vous
+en: Tailscale is not connected (state: {1}): open the Tailscale app and sign in
+fr: tailscale a refusé la publication (code {=}) : {}
+en: tailscale refused to publish (code {1}): {2}
+fr: Tailscale n'est plus connecté (état : {=})
+en: Tailscale is no longer connected (state: {1})
+fr: retrait en échec (code {=}) : {}
+en: removal failed (code {1}): {2}
+fr: retrait en échec : {}
+en: removal failed: {1}
+fr: lancement : {=} {}
+en: starting: {1} {2}
+
+# assistant réseau (côté client)
+fr: {} : {}. Installation : « Installer l'assistant réseau… » (fenêtre Réseaux de l'app) ou `fvctl net-helper install-command`
+en: {1}: {2}. To install: “Install Network Helper…” (the app’s Networks window) or `fvctl net-helper install-command`
+fr: réseau {=} : pas d'interface privilégiée
+en: network {1}: no privileged interface
+fr: assistant réseau injoignable : {}
+en: network helper unreachable: {1}
+fr: assistant réseau non fiable : {}
+en: untrusted network helper: {1}
+fr: assistant réseau : réponse invalide ({})
+en: network helper: invalid response ({1})
+fr: assistant réseau : {}
+en: network helper: {1}
+fr: refusé par l'assistant réseau
+en: refused by the network helper
+fr: description de l'interface absente
+en: interface description missing
+fr: assistant réseau non installé (sudo scripts/install-net-helper.sh)
+en: network helper not installed (sudo scripts/install-net-helper.sh)
+fr: assistant réseau installé mais injoignable : {}
+en: network helper installed but unreachable: {1}
+fr: assistant réseau en version {=}, {=} attendue : relancer sudo scripts/install-net-helper.sh
+en: network helper is version {1}, {2} expected: run sudo scripts/install-net-helper.sh again
+fr: assistant réseau installé et prêt (version {=}, {})
+en: network helper installed and ready (version {1}, {2})
+fr: bac à sable actif
+en: sandbox active
+fr: SANS bac à sable
+en: NO sandbox
+fr: « {=} » n'est pas une interface Ethernet ou Wi-Fi physique (attendu : en0, en7…)
+en: “{1}” is not a physical Ethernet or Wi-Fi interface (expected: en0, en7…)
+fr: {=} n'est pas une interface Ethernet ou Wi-Fi (tunnel, pont, boucle locale…)
+en: {1} is not an Ethernet or Wi-Fi interface (tunnel, bridge, loopback…)
+fr: BPF n'est pas permis sur le Wi-Fi (la carte rejette les trames d'adresse étrangère) : Ethernet filaire seulement
+en: BPF is not allowed on Wi-Fi (the card drops frames with foreign addresses): wired Ethernet only
+fr: BPF : interface Ethernet filaire seulement
+en: BPF: wired Ethernet interfaces only
+fr: sous-réseau « {=} » invalide (attendu : a.b.c.0/24)
+en: invalid subnet “{1}” (expected: a.b.c.0/24)
+fr: sous-réseau {=} refusé : adresses privées seulement (10/8, 172.16/12, 192.168/16)
+en: subnet {1} refused: private addresses only (10/8, 172.16/12, 192.168/16)
+fr: sous-réseau {=} refusé : recouvre un réseau du Mac ({=}/{=})
+en: subnet {1} refused: it overlaps a Mac network ({2}/{3})

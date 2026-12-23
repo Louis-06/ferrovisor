@@ -113,7 +113,7 @@ fn info(e: &Entry, s: CacheState) -> CatalogImage {
         secure_boot: e.secure_boot,
         rolling: e.rolling,
         archive: e.is_archive(),
-        note: e.note.into(),
+        note: fv_i18n::tr(e.note),
     }
 }
 

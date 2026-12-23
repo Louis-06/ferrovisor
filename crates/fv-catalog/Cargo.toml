@@ -9,6 +9,7 @@ rust-version = "1.85" # lzma-rust2, ureq/rustls : édition 2024
 [dependencies]
 fv-config.workspace = true
 lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "xz", "optimization"] }
+serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 # TLS : rustls avec le fournisseur `ring` (pas aws-lc, qui exige cmake et une grosse partie en C).

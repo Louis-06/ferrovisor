@@ -8,6 +8,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+fv-i18n.workspace = true
 fv-macos.workspace = true
 # Lecture des en-têtes ELF, PE et Mach-O (remplace `od`, `objdump`, `file`, `otool`, `nm`).
 object = { version = "0.39", default-features = false, features = ["read_core", "std", "elf", "pe", "macho"] }

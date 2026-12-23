@@ -1,0 +1,1067 @@
+# Français -> anglais : fv-backend, fv-catalog, fv-image, fv-secureboot, assistant réseau (format : voir src/lib.rs).
+
+# fv-backend
+fr: la commande {=} a échoué ({=}) : {}
+en: the command {1} failed ({2}): {3}
+fr: délai dépassé : {}
+en: timed out: {1}
+fr: opération non prise en charge par ce backend : {}
+en: operation not supported by this backend: {1}
+fr: empreinte SHA-256 inattendue pour {=} : obtenu {=}, attendu {=}
+en: unexpected SHA-256 checksum for {1}: got {2}, expected {3}
+fr: outils manquants : {=} (voir `fvctl doctor`)
+en: missing tools: {1} (see `fvctl doctor`)
+fr: erreur QMP : {}
+en: QMP error: {1}
+fr: média des outils : {}
+en: tools media: {1}
+fr: chemin de socket trop long ({=} octets, maximum {=}) : {=}
+en: socket path too long ({1} bytes, maximum {2}): {3}
+fr: instantané à chaud impossible : {}
+en: live snapshot not possible: {1}
+fr: instantané : {}
+en: snapshot: {1}
+fr: dossier partagé : {}
+en: shared folder: {1}
+fr: elle est livrée dans l'app (Contents/Resources/3d) ; en développement, construisez-la avec scripts/build-3d-stack.sh (elle s'installe dans ~/.ferrovisor/3d), ou extrayez-la d'une pile déjà construite avec scripts/package-3d-stack.sh <préfixe>, puis indiquez son préfixe avec FV_3D_PREFIX (ou placez-la dans ~/.ferrovisor/3d)
+en: it ships inside the app (Contents/Resources/3d); in development, build it with scripts/build-3d-stack.sh (it installs into ~/.ferrovisor/3d), or extract it from an already built stack with scripts/package-3d-stack.sh <prefix>, then set its prefix with FV_3D_PREFIX (or put it in ~/.ferrovisor/3d)
+fr: arrêtée
+en: Stopped
+fr: démarrage
+en: starting
+fr: en cours
+en: Running
+fr: arrêt en cours
+en: shutting down
+fr: résolution à chaud
+en: live resolution change
+fr: branchement à chaud
+en: live attach
+fr: débranchement à chaud
+en: live detach
+fr: instantanés
+en: snapshots
+fr: état d'exécution
+en: run state
+fr: média des outils
+en: tools media
+fr: instantané à chaud
+en: live snapshot
+fr: l'accélération 3D est active, et l'état de la carte graphique ne peut pas être sauvegardé
+en: 3D acceleration is on, and the graphics card state cannot be saved
+fr: firmware Ferrovisor du moteur natif (scripts/build-firmware.sh)
+en: Ferrovisor firmware for the native engine (scripts/build-firmware.sh)
+fr: firmware avec la pile AHCI pour l'ISO d'installation (scripts/build-firmware.sh)
+en: firmware with the AHCI stack for the installation ISO (scripts/build-firmware.sh)
+fr: pile 3D ({}) : la VM est en 3D
+en: 3D stack ({1}): the VM uses 3D
+fr: fv-vmm introuvable : il est livré dans l'app (Contents/MacOS) ; en développement, scripts/build-vmm.sh (installé dans ~/.ferrovisor/bin) ou FV_VMM
+en: fv-vmm not found: it ships inside the app (Contents/MacOS); in development, scripts/build-vmm.sh (installed in ~/.ferrovisor/bin) or FV_VMM
+fr: firmware du VMM natif introuvable : il est livré dans l'app (Contents/Resources/firmware) ; en développement, scripts/build-firmware.sh (installé dans ~/.ferrovisor/firmware) ou FV_VMM_FIRMWARE_DIR
+en: native VMM firmware not found: it ships inside the app (Contents/Resources/firmware); in development, scripts/build-firmware.sh (installed in ~/.ferrovisor/firmware) or FV_VMM_FIRMWARE_DIR
+fr: un média CD-ROM est branché (ISO d'installation, média des outils) : terminez l'installation et éjectez-le avant l'instantané avec la mémoire
+en: a CD-ROM is attached (installation ISO or tools media): finish the installation and eject it before taking a snapshot with memory
+fr: délai QMP
+en: QMP timeout
+fr: connexion QMP
+en: QMP connection
+fr: délai dépassé
+en: timed out
+fr: fv-tpmd (cargo xtask tpm --install : TPM 2.0 de Windows 11)
+en: fv-tpmd (cargo xtask tpm --install: TPM 2.0 for Windows 11)
+fr: création du dossier tpm
+en: creating the tpm folder
+fr: le média des outils est activé mais son ISO est introuvable : fvctl tools attach <vm> la reconstruit
+en: tools media is turned on but its ISO is missing: fvctl tools attach <vm> rebuilds it
+fr: le firmware {=} ne sait pas lire un lecteur de CD-ROM AHCI (installation depuis une ISO, média des outils) : reconstruisez-le avec scripts/build-firmware.sh (pile AHCI ajoutée en phase 12)
+en: the firmware {1} cannot read an AHCI CD-ROM drive (installing from an ISO, tools media): rebuild it with scripts/build-firmware.sh (AHCI stack added in phase 12)
+fr: pile 3D introuvable : elle est nécessaire à l'accélération 3D (expérimental). {} ; sinon repassez la VM en 2D.
+en: 3D stack not found: it is required for 3D acceleration (experimental). {1}; otherwise switch the VM back to 2D.
+fr: fv-vmm (pid {=}) ne s'arrête pas
+en: fv-vmm (pid {1}) will not stop
+fr: création de {=} : {}
+en: could not create {1}: {2}
+fr: copie de {=} : {}
+en: could not copy {1}: {2}
+fr: écriture de {=} : {}
+en: could not write {1}: {2}
+fr: ouverture de {=} : {}
+en: could not open {1}: {2}
+fr: lancement de {=}
+en: starting {1}
+fr: lancement de {=} : {}
+en: could not start {1}: {2}
+fr: suppression de {=} : {}
+en: could not delete {1}: {2}
+fr: l'instantané « {=} » existe déjà
+en: the snapshot “{1}” already exists
+fr: Enregistrement de la mémoire
+en: Saving memory
+fr: l'instantané « {=} » n'a pas d'état de machine enregistré
+en: the snapshot “{1}” has no saved machine state
+fr: Restauration de la mémoire
+en: Restoring memory
+fr: restauration de l'état de la machine refusée : {}
+en: restoring the machine state was refused: {1}
+fr: connexion à la console série
+en: connecting to the serial console
+fr: délai de la console série
+en: serial console timeout
+fr: « {=} » absent de la console série après {=} s
+en: “{1}” did not appear on the serial console after {2} s
+fr: console série fermée (la VM s'est arrêtée)
+en: serial console closed (the VM stopped)
+fr: lecture de la console série
+en: reading the serial console
+fr: écriture sur la console série
+en: writing to the serial console
+fr: étiquette d'instantané invalide : « {=} »
+en: invalid snapshot label: “{1}”
+fr: chemin avec NUL
+en: path contains a NUL byte
+fr: disque brut introuvable : {=}
+en: raw disk not found: {1}
+fr: clonage du disque
+en: cloning the disk
+fr: publication de l'instantané du disque
+en: publishing the disk snapshot
+fr: instantané du disque « {=} » introuvable
+en: disk snapshot “{1}” not found
+fr: clonage de l'instantané
+en: cloning the snapshot
+fr: remplacement du disque
+en: replacing the disk
+fr: suppression de l'état de la machine
+en: deleting the machine state
+fr: suppression de l'instantané du disque
+en: deleting the disk snapshot
+fr: socket de la carte {=} : {}
+en: socket of network adapter {1}: {2}
+fr: connexion de la carte {=} : {}
+en: connecting network adapter {1}: {2}
+fr: l'invité n'a pas éteint la VM après {=} s (Windows attend peut-être une application ouverte : réessayez dans un instant ou avec --force)
+en: the guest did not power off the VM after {1} s (Windows may be waiting for an open app: try again in a moment or with --force)
+fr: duplication du journal
+en: duplicating the log
+fr: connexion fermée par le moteur
+en: connection closed by the engine
+fr: réponse invalide : {}
+en: invalid response: {1}
+fr: écriture QMP
+en: writing to QMP
+fr: lecture QMP
+en: reading from QMP
+fr: salutation QMP absente
+en: no QMP greeting
+fr: connexion fermée
+en: connection closed
+fr: Samba est introuvable : installez-le avec « brew install samba » (le dossier partagé est indisponible, la VM démarre quand même).
+en: Samba not found: install it with “brew install samba” (the shared folder is unavailable, the VM still starts).
+fr: impossible de déterminer l'utilisateur courant
+en: could not determine the current user
+fr: nom d'utilisateur Unix non pris en charge pour Samba : « {=} »
+en: Unix user name not supported by Samba: “{1}”
+fr: chemin non UTF-8 : {=}
+en: path is not UTF-8: {1}
+fr: caractère de contrôle dans le chemin : {=}
+en: control character in the path: {1}
+fr: « % » non pris en charge dans {=}
+en: “%” is not supported in {1}
+fr: espace ou « \ » en bordure du chemin : {=}
+en: leading or trailing space or “\” in the path: {1}
+fr: nom de partage invalide : « {=} »
+en: invalid share name: “{1}”
+fr: ouverture de /dev/urandom
+en: opening /dev/urandom
+fr: lecture de /dev/urandom
+en: reading /dev/urandom
+fr: droits de {=}
+en: setting permissions on {1}
+fr: droits de {=} : {}
+en: could not set permissions on {1}: {2}
+fr: lien {=}
+en: linking {1}
+fr: lien {=} : {}
+en: could not link {1}: {2}
+fr: le dossier partagé doit être un chemin absolu : {=}
+en: the shared folder must be an absolute path: {1}
+fr: le dossier partagé n'existe pas : {=}
+en: the shared folder does not exist: {1}
+fr: lancement de pdbedit
+en: starting pdbedit
+fr: envoi du mot de passe à pdbedit
+en: sending the password to pdbedit
+fr: attente de pdbedit
+en: waiting for pdbedit
+fr: pdbedit a échoué ({=}) : {}
+en: pdbedit failed ({1}): {2}
+fr: configuration fv-smbd : {}
+en: fv-smbd configuration: {1}
+fr: fv-smbd (serveur SMB de Ferrovisor) est introuvable : cargo build --release -p fv-smbd (ou cargo xtask app) ; le dossier partagé est indisponible, la VM démarre quand même.
+en: fv-smbd (Ferrovisor’s SMB server) not found: cargo build --release -p fv-smbd (or cargo xtask app); the shared folder is unavailable, the VM still starts.
+fr: la VM a été démarrée sans le partage de transfert : redémarrez-la pour activer le glisser-déposer
+en: the VM was started without the transfer share: restart it to turn on drag and drop
+fr: mot de passe du partage de transfert introuvable
+en: transfer share password not found
+fr: le chemin du dossier doit être absolu
+en: the folder path must be absolute
+fr: « {=} » n'est pas un dossier
+en: “{1}” is not a folder
+fr: partager la racine du disque n'est pas permis
+en: sharing the root of the disk is not allowed
+fr: chemin de dossier non pris en charge
+en: unsupported folder path
+fr: moteur natif introuvable : il est livré dans l'app (Contents/MacOS) ; en développement, scripts/build-vmm.sh (installé dans ~/.ferrovisor/bin) ou FV_VMM
+en: native engine not found: it ships inside the app (Contents/MacOS); in development, scripts/build-vmm.sh (installed in ~/.ferrovisor/bin) or FV_VMM
+fr: introuvable : il est livré dans l'app (Contents/Resources/firmware) ; en développement, scripts/build-firmware.sh (installé dans ~/.ferrovisor/firmware)
+en: not found: it ships inside the app (Contents/Resources/firmware); in development, scripts/build-firmware.sh (installed in ~/.ferrovisor/firmware)
+fr: construire le TPM : {} (ou définir FV_TPMD)
+en: build the TPM: {1} (or set FV_TPMD)
+fr: serveur SMB introuvable : il est livré dans l'app (Contents/MacOS) ; en développement, cargo build --release -p fv-smbd (ou cargo xtask app) ; FV_SMBD pour un autre emplacement
+en: SMB server not found: it ships inside the app (Contents/MacOS); in development, cargo build --release -p fv-smbd (or cargo xtask app); FV_SMBD for another location
+fr: démon réseau introuvable : il est livré dans l'app (Contents/MacOS) ; en développement, cargo build --release -p fv-net (ou cargo xtask app) ; FV_NETD pour un autre emplacement
+en: network daemon not found: it ships inside the app (Contents/MacOS); in development, cargo build --release -p fv-net (or cargo xtask app); FV_NETD for another location
+fr: fv-agent-relay introuvable : il est livré dans l'app (Contents/MacOS) ; en développement, cargo build --release -p fv-agent-relay ; FV_AGENT_RELAY pour un autre emplacement
+en: fv-agent-relay not found: it ships inside the app (Contents/MacOS); in development, cargo build --release -p fv-agent-relay; FV_AGENT_RELAY for another location
+fr: agent invité Windows
+en: Windows guest agent
+fr: fv-agent.exe introuvable : il est livré dans l'app (Contents/Resources) ; en développement, cargo xtask guest-win ; FV_AGENT_EXE pour un autre emplacement
+en: fv-agent.exe not found: it ships inside the app (Contents/Resources); in development, cargo xtask guest-win; FV_AGENT_EXE for another location
+fr: agent invité Linux
+en: Linux guest agent
+fr: fv-agent-linux introuvable : il est livré dans l'app (Contents/Resources) ; en développement, cargo xtask guest-linux ; FV_AGENT_LINUX pour un autre emplacement
+en: fv-agent-linux not found: it ships inside the app (Contents/Resources); in development, cargo xtask guest-linux; FV_AGENT_LINUX for another location
+fr: relais d'agent
+en: agent relay
+fr: firmware Ferrovisor
+en: Ferrovisor firmware
+fr: pile 3D
+en: 3D stack
+fr: Samba (repli facultatif)
+en: Samba (optional fallback)
+fr: swtpm de Homebrew : lancer {=} (binaire précompilé par un tiers)
+en: Homebrew swtpm: run {1} (binary prebuilt by a third party)
+fr: ancien swtpm (dépend de glib) : lancer {=} pour installer fv-tpmd
+en: old swtpm (depends on glib): run {1} to install fv-tpmd
+fr: absente : {} (exigée par les VM en 3D)
+en: missing: {1} (required by 3D VMs)
+fr: pilote 3D de Windows
+en: Windows 3D driver
+fr: paquet viogpu3d-arm64 introuvable : il est livré dans l'app (Contents/Resources) ; en développement, scripts/build-viogpu3d.sh ; FV_GPU_DRIVER_DIR (exigé par les VM Windows en 3D)
+en: viogpu3d-arm64 package not found: it ships inside the app (Contents/Resources); in development, scripts/build-viogpu3d.sh; FV_GPU_DRIVER_DIR (required by Windows VMs using 3D)
+fr: VM à migrer : {=}
+en: VM to migrate: {1}
+fr: fvctl convert-backend NOM --to native (ces VM ne démarrent plus)
+en: fvctl convert-backend NAME --to native (these VMs no longer start)
+fr: {=} n'est pas dans le cache {=}
+en: {1} is not in the cache {2}
+fr: aucun pilote w11/ARM64 dans l'ISO virtio-win
+en: no w11/ARM64 driver in the virtio-win ISO
+fr: ISO virtio-win : {}
+en: virtio-win ISO: {1}
+fr: pilotes virtio-win anormalement volumineux
+en: virtio-win drivers are abnormally large
+fr: sans nom
+en: unnamed
+fr: ni URL de fichier ni chemin absolu : {=}
+en: neither a file URL nor an absolute path: {1}
+fr: URL de fichier non locale : {=}
+en: not a local file URL: {1}
+fr: pourcentage-encodage invalide : {=}
+en: invalid percent encoding: {1}
+fr: octet nul dans le chemin
+en: NUL byte in the path
+fr: aucun fichier à transférer
+en: no files to transfer
+fr: dossier de transfert {=}
+en: transfer folder {1}
+fr: dossier de transfert {=} : {}
+en: transfer folder {1}: {2}
+fr: chemin non absolu : {=}
+en: path is not absolute: {1}
+fr: {=} se trouve dans le dossier de transfert
+en: {1} is inside the transfer folder
+fr: élément sans nom : {=}
+en: item with no name: {1}
+fr: nom d'élément exporté refusé : « {=} »
+en: exported item name refused: “{1}”
+fr: identifiant d'export invalide : {=}
+en: invalid export identifier: {1}
+fr: élément exporté « {=} »
+en: exported item “{1}”
+fr: élément exporté « {=} » : {}
+en: exported item “{1}”: {2}
+fr: « {=} » est ou contient un lien symbolique ou un élément incontrôlable ({}) : refusé
+en: “{1}” is or contains a symbolic link or an item that cannot be checked ({2}): refused
+fr: marquage de {=}
+en: tagging {1}
+fr: marquage de {=} : {}
+en: could not tag {1}: {2}
+fr: {=} existe déjà
+en: {1} already exists
+fr: identifiant de dépôt invalide : {=}
+en: invalid drop identifier: {1}
+fr: Pilotes et agent Ferrovisor
+en: Ferrovisor drivers and agent
+fr: Fin de l'installation
+en: Finishing setup
+
+# fv-catalog
+fr: suppression de
+en: deleting
+fr: lecture de
+en: reading
+fr: ouverture de
+en: opening
+fr: création de
+en: creating
+fr: synchronisation de
+en: syncing
+fr: renommage de
+en: renaming
+fr: synchronisation de {=}
+en: syncing {1}
+fr: synchronisation de {=} : {}
+en: could not sync {1}: {2}
+fr: renommage de {=}
+en: renaming {1}
+fr: renommage de {=} : {}
+en: could not rename {1}: {2}
+fr: Debian 13 « trixie » (genericcloud)
+en: Debian 13 “trixie” (genericcloud)
+fr: L'adresse « latest » change à chaque publication : si la somme ne correspond plus, le catalogue de Ferrovisor doit être mis à jour.
+en: The “latest” address changes with every release: if the checksum no longer matches, the Ferrovisor catalog needs an update.
+fr: Archive tar.xz : l'image (25 Gio, creuse) est extraite à la création. Secure Boot désactivé (chargeur non signé). La console série de l'image ouvre un shell root sans mot de passe.
+en: tar.xz archive: the image (25 GiB, sparse) is extracted when the VM is created. Secure Boot is off (unsigned boot loader). The image’s serial console opens a root shell with no password.
+fr: identifiant en double : {=}
+en: duplicate identifier: {1}
+fr: {=} : URL HTTPS exigées
+en: {1}: HTTPS URLs required
+fr: {=} : somme mal formée
+en: {1}: malformed checksum
+fr: {=} : l'URL ne finit pas par {=}
+en: {1}: the URL does not end with {2}
+fr: {=} : nom de fichier suspect
+en: {1}: suspicious file name
+fr: {=} : empreinte de clé invalide
+en: {1}: invalid key fingerprint
+fr: {=} : champ manquant
+en: {1}: missing field
+fr: {=} doit désigner un serveur local (http://127.0.0.1:port/), pas « {=} »
+en: {1} must point to a local server (http://127.0.0.1:port/), not “{2}”
+fr: téléchargement de {=} impossible : {}
+en: could not download {1}: {2}
+fr: {} (essai {=}) : {}
+en: {1} (attempt {2}): {3}
+fr: connexion impossible ({})
+en: could not connect ({1})
+fr: connexion interrompue ({})
+en: connection interrupted ({1})
+fr: taille annoncée {=} au lieu de {=} (page de blocage ou autre fichier ?)
+en: announced size is {1} instead of {2} (a block page or another file?)
+fr: réponse partielle incohérente
+en: inconsistent partial response
+fr: plage refusée, reprise depuis le début
+en: range refused, starting over
+fr: le serveur envoie plus que la taille épinglée
+en: the server sends more than the pinned size
+fr: flux terminé trop tôt ({=} octets sur {=})
+en: stream ended too early ({1} of {2} bytes)
+fr: image « {=} » inconnue du catalogue
+en: image “{1}” is not in the catalog
+fr: téléchargement annulé
+en: download cancelled
+fr: {=} : somme {=} incorrecte (attendue {=}, obtenue {=}) : fichier refusé{}
+en: {1}: wrong {2} checksum (expected {3}, got {4}): file refused{5}
+fr: {=} : taille inattendue ({=} octets au lieu de {=})
+en: {1}: unexpected size ({2} bytes instead of {3})
+fr: archive : {}
+en: archive: {1}
+fr: réponse de GitHub illisible
+en: unreadable response from GitHub
+fr: GitHub a répondu {=}
+en: GitHub answered {1}
+fr: nombre trop grand dans l'en-tête tar
+en: number too large in the tar header
+fr: nombre octal invalide dans l'en-tête tar : « {=} »
+en: invalid octal number in the tar header: “{1}”
+fr: décompression xz : {}
+en: xz decompression: {1}
+fr: archive tronquée (bloc incomplet)
+en: truncated archive (incomplete block)
+fr: archive tronquée
+en: truncated archive
+fr: archive tronquée (en-tête creux)
+en: truncated archive (sparse header)
+fr: écriture de l'image
+en: writing the image
+fr: « {=} » absent de l'archive
+en: “{1}” is missing from the archive
+fr: nom de membre démesuré
+en: oversized member name
+fr: dimensionnement de l'image
+en: sizing the image
+fr: segment creux hors de l'image
+en: sparse segment outside the image
+fr: table creuse incohérente avec la taille stockée
+en: sparse map does not match the stored size
+fr: fichier creux au format POSIX (GNU.sparse) non pris en charge
+en: POSIX sparse files (GNU.sparse) are not supported
+
+# fv-image
+fr: nom d'utilisateur Linux invalide : « {=} » (minuscules, chiffres, - et _ ; pas root)
+en: invalid Linux user name: “{1}” (lowercase letters, digits, - and _; not root)
+fr: mot de passe vide ou contenant un caractère de contrôle
+en: password is empty or contains a control character
+fr: hachage de mot de passe invalide
+en: invalid password hash
+fr: nom d'hôte invalide : « {=} »
+en: invalid host name: “{1}”
+fr: média cidata inattendu : {=} absent
+en: unexpected cidata media: {1} missing
+fr: user-data n'est pas de l'UTF-8
+en: user-data is not UTF-8
+fr: meta-data n'est pas de l'UTF-8
+en: meta-data is not UTF-8
+fr: média cidata inattendu : {}
+en: unexpected cidata media: {1}
+fr: pas de ligne hostname
+en: no hostname line
+fr: pas d'instance-id
+en: no instance-id
+fr: pas de local-hostname
+en: no local-hostname
+fr: chemin cpio invalide : {=}
+en: invalid cpio path: {1}
+fr: compression de l'initrd
+en: compressing the initrd
+fr: nom FAT 8.3 invalide : « {=} »
+en: invalid FAT 8.3 name: “{1}”
+fr: un fichier se trouve sur le chemin d'un dossier
+en: a file is in the way of a folder path
+fr: chemin vide
+en: empty path
+fr: « {=} » existe déjà
+en: “{1}” already exists
+fr: contenu trop gros pour une image FAT16
+en: content too large for a FAT16 image
+fr: image FAT pleine
+en: the FAT image is full
+fr: trop d'éléments à la racine de l'image FAT
+en: too many items at the root of the FAT image
+fr: image FAT illisible
+en: unreadable FAT image
+fr: image FAT tronquée
+en: truncated FAT image
+fr: image FAT incohérente
+en: inconsistent FAT image
+fr: boucle dans la chaîne de clusters FAT
+en: loop in the FAT cluster chain
+fr: cluster hors de l'image FAT
+en: cluster outside the FAT image
+fr: table FAT tronquée
+en: truncated FAT table
+fr: racine FAT hors de l'image
+en: FAT root outside the image
+fr: dossier FAT « {=} » introuvable
+en: FAT folder “{1}” not found
+fr: fichier de l'image FAT trop gros
+en: file in the FAT image is too large
+fr: fichier de l'image FAT tronqué
+en: file in the FAT image is truncated
+fr: deux entrées de même nom dans « {=} »
+en: two entries with the same name in “{1}”
+fr: trop de répertoires
+en: too many directories
+fr: ISO illisible : {}
+en: unreadable ISO: {1}
+fr: image trop courte
+en: image too short
+fr: pas de descripteur Joliet
+en: no Joliet descriptor
+fr: nom non UTF-16
+en: name is not UTF-16
+fr: répertoire racine hors de l'image
+en: root directory outside the image
+fr: entrée de répertoire invalide
+en: invalid directory entry
+fr: fichier hors de l'image
+en: file outside the image
+fr: image d'amorçage vide ou de taille non multiple de 2048
+en: boot image is empty or its size is not a multiple of 2048
+fr: nom de volume invalide : {=}
+en: invalid volume name: {1}
+fr: nom de fichier invalide : {=}
+en: invalid file name: {1}
+fr: fichier trop gros pour une ISO simple : {=}
+en: file too large for a simple ISO: {1}
+fr: taille de l'ISO
+en: reading the ISO size
+fr: lecture de l'ISO
+en: reading the ISO
+fr: ce fichier n'est pas une image ISO 9660
+en: this file is not an ISO 9660 image
+fr: taille de bloc ISO 9660 non prise en charge
+en: unsupported ISO 9660 block size
+fr: descripteur de volume principal absent
+en: primary volume descriptor missing
+fr: lecture refusée : {=} octets (maximum {=})
+en: read refused: {1} bytes (maximum {2})
+fr: l'ISO est tronquée ou corrompue (zone hors du fichier)
+en: the ISO is truncated or corrupt (region outside the file)
+fr: l'ISO n'a pas de descripteur Joliet
+en: the ISO has no Joliet descriptor
+fr: « {=} » n'est pas un répertoire
+en: “{1}” is not a directory
+fr: « {=} » est introuvable dans l'ISO
+en: “{1}” was not found in the ISO
+fr: « {=} » est un répertoire
+en: “{1}” is a directory
+fr: chemin refusé : « {=} »
+en: path refused: “{1}”
+fr: opération annulée
+en: operation cancelled
+fr: clavier du bureau
+en: desktop keyboard
+fr: un bureau est installé par l'agent Linux, absent du média
+en: a desktop is installed by the Linux agent, which is missing from the media
+fr: bureau inconnu : {=}
+en: unknown desktop: {1}
+fr: étiquette de l'ISO
+en: ISO label
+fr: étiquette d'ISO inutilisable dans inst.stage2
+en: ISO label cannot be used in inst.stage2
+fr: ISO reconnue : {=} ({=}). Installation automatique possible ({=}).
+en: ISO recognized: {1} ({2}). Automatic installation is available ({3}).
+fr: ISO reconnue : {=}, mais l'installation automatique est impossible : {}. L'installation assistée (manuelle) reste possible.
+en: ISO recognized: {1}, but automatic installation is not possible: {2}. Assisted (manual) installation is still available.
+fr: ISO non reconnue{} : {}. L'installation automatique n'est pas disponible ; l'installation assistée (manuelle) reste possible.
+en: ISO not recognized{1}: {2}. Automatic installation is not available; assisted (manual) installation is still possible.
+fr: ni Debian, Kali, Ubuntu Server ni Fedora (pas de .disk/info ni de .treeinfo reconnaissable)
+en: not Debian, Kali, Ubuntu Server, or Fedora (no recognizable .disk/info or .treeinfo)
+fr: ISO x86_64 : Ferrovisor ne virtualise que l'ARM64 (Apple Silicon), il faut l'ISO arm64/aarch64 de la distribution
+en: x86_64 ISO: Ferrovisor only virtualizes ARM64 (Apple silicon), so you need the distribution’s arm64/aarch64 ISO
+fr: seule l'ISO Ubuntu Server (Subiquity) est prise en charge, pas Ubuntu Desktop
+en: only the Ubuntu Server ISO (Subiquity) is supported, not Ubuntu Desktop
+fr: ISO « live » (installateur graphique Calamares) : prenez l'image netinst ou l'installateur
+en: “live” ISO (Calamares graphical installer): use the netinst or installer image instead
+fr: noyau et initrd de l'installateur introuvables dans l'ISO (cherché : {=})
+en: installer kernel and initrd not found in the ISO (searched: {1})
+fr: l'ISO n'a pas de démarrage UEFI arm64
+en: the ISO cannot boot with arm64 UEFI
+fr: BOOTAA64.EFI (shim ou GRUB signé) introuvable dans l'ISO : démarrage UEFI arm64 absent
+en: BOOTAA64.EFI (signed shim or GRUB) not found in the ISO: no arm64 UEFI boot
+fr: noyau de l'installateur inconnu
+en: unknown installer kernel
+fr: chemin du noyau
+en: kernel path
+fr: chemin de l'initrd
+en: initrd path
+fr: le plan et le média ne s'accordent pas sur la présence de l'agent
+en: the plan and the media disagree on whether the agent is included
+fr: BOOTAA64.EFI manquant : pas de démarrage UEFI arm64
+en: BOOTAA64.EFI is missing: no arm64 UEFI boot
+fr: l'ISO n'est pas celle de l'installateur du plan
+en: the ISO does not match the installer in the plan
+fr: {=} invalide pour l'installateur : {=}
+en: invalid {1} for the installer: {2}
+fr: hachage de mot de passe invalide (SHA-512 crypt attendu)
+en: invalid password hash (SHA-512 crypt expected)
+fr: nom d'hôte invalide : {=}
+en: invalid host name: {1}
+fr: ce fichier n'est pas une image qcow2
+en: this file is not a qcow2 image
+fr: qcow2 version {=} non prise en charge
+en: qcow2 version {1} is not supported
+fr: taille de cluster invalide (2^{=})
+en: invalid cluster size (2^{1})
+fr: taille virtuelle {=} octets au-delà de la limite de {=} (64 Tio)
+en: virtual size of {1} bytes exceeds the limit of {2} (64 TiB)
+fr: {=} instantanés déclarés : au-delà de la limite de {=}
+en: {1} snapshots declared: above the limit of {2}
+fr: en-tête qcow2 v3 tronqué
+en: truncated qcow2 v3 header
+fr: longueur d'en-tête qcow2 v3 invalide
+en: invalid qcow2 v3 header length
+fr: qcow2 avec type de compression déclaré mais en-tête trop court
+en: qcow2 declares a compression type but the header is too short
+fr: image qcow2 avec fichier de base (backing file) : non prise en charge, aplatissez-la
+en: qcow2 images with a backing file are not supported: flatten it first
+fr: image qcow2 chiffrée : non prise en charge
+en: encrypted qcow2 images are not supported
+fr: image qcow2 marquée corrompue : à réparer avant avec l'outil de référence des qcow2 (`check -r all`)
+en: qcow2 image is marked corrupt: repair it first with the reference qcow2 tool (`check -r all`)
+fr: qcow2 à données externes : non pris en charge
+en: qcow2 with external data is not supported
+fr: qcow2 à tables L2 étendues : non pris en charge
+en: qcow2 with extended L2 tables is not supported
+fr: qcow2 compressé en zstd : non pris en charge (zlib seulement)
+en: zstd-compressed qcow2 is not supported (zlib only)
+fr: qcow2 avec type de compression inconnu ({=}) : non pris en charge
+en: qcow2 with an unknown compression type ({1}) is not supported
+fr: qcow2 avec bits incompatibles inconnus ({=}) : non pris en charge
+en: qcow2 with unknown incompatible bits ({1}) is not supported
+fr: lecture de l'en-tête qcow2
+en: reading the qcow2 header
+fr: table d'instantanés qcow2 hors du fichier ou mal alignée
+en: qcow2 snapshot table is outside the file or misaligned
+fr: lecture de la table d'instantanés
+en: reading the snapshot table
+fr: table d'instantanés qcow2 tronquée ou trop grande
+en: qcow2 snapshot table is truncated or too large
+fr: données supplémentaires d'instantané qcow2 démesurées
+en: oversized qcow2 snapshot extra data
+fr: plusieurs instantanés s'appellent « {=} » : utilisez l'identifiant
+en: several snapshots are named “{1}”: use the identifier
+fr: instantané interne « {=} » introuvable (disponibles : {=})
+en: internal snapshot “{1}” not found (available: {2})
+fr: instantané « {=} » : taille de disque {=} au-delà de la limite
+en: snapshot “{1}”: disk size {2} is above the limit
+fr: table L1 trop petite ({=} entrées pour {=} nécessaires) : image incohérente
+en: L1 table too small ({1} entries, {2} needed): inconsistent image
+fr: table L1 de {=} octets au-delà de la limite de {=}
+en: L1 table of {1} bytes is above the limit of {2}
+fr: table L1 qcow2 hors du fichier ou mal alignée : image tronquée ou corrompue
+en: qcow2 L1 table is outside the file or misaligned: truncated or corrupt image
+fr: lecture de la table L1
+en: reading the L1 table
+fr: table L2 hors du fichier ou mal alignée (offset invité {=}) : image corrompue
+en: L2 table is outside the file or misaligned (guest offset {1}): corrupt image
+fr: lecture d'une table L2
+en: reading an L2 table
+fr: cluster mal aligné à l'offset invité {=} : image corrompue
+en: misaligned cluster at guest offset {1}: corrupt image
+fr: cluster hors du fichier à l'offset invité {=} : image tronquée
+en: cluster outside the file at guest offset {1}: truncated image
+fr: lecture d'un cluster
+en: reading a cluster
+fr: cluster compressé hors du fichier à l'offset invité {=}
+en: compressed cluster outside the file at guest offset {1}
+fr: lecture d'un cluster compressé
+en: reading a compressed cluster
+fr: cluster compressé corrompu à l'offset invité {=} : {}
+en: corrupt compressed cluster at guest offset {1}: {2}
+fr: cluster compressé tronqué à l'offset invité {=}
+en: truncated compressed cluster at guest offset {1}
+fr: {=} existe déjà : refus de l'écraser
+en: {1} already exists: will not overwrite it
+fr: dimensionnement du disque brut
+en: sizing the raw disk
+fr: écriture du disque brut
+en: writing the raw disk
+fr: synchronisation du disque brut
+en: syncing the raw disk
+fr: publication de {=}
+en: publishing {1}
+fr: publication de {=} : {}
+en: could not publish {1}: {2}
+fr: le fichier brut ({=} octets) est plus court que le disque ({=} octets)
+en: the raw file ({1} bytes) is shorter than the disk ({2} bytes)
+fr: lecture du disque brut
+en: reading the raw disk
+fr: différence à l'offset {=} (qcow2 : {=}, brut : {=})
+en: difference at offset {1} (qcow2: {2}, raw: {3})
+
+# fv-secureboot
+fr: certificat Ferrovisor (d'une autre installation)
+en: Ferrovisor certificate (from another installation)
+fr: certificat inconnu {=}
+en: unknown certificate {1}
+fr: liste de signatures tronquée ou incohérente
+en: truncated or inconsistent signature list
+fr: trop courte
+en: too short
+fr: variable authentifiée invalide : {}
+en: invalid authenticated variable: {1}
+fr: type de certificat inattendu
+en: unexpected certificate type
+fr: longueur incohérente
+en: inconsistent length
+fr: permissions de {=}
+en: setting permissions on {1}
+fr: permissions de {=} : {}
+en: could not set permissions on {1}: {2}
+fr: clé publique
+en: public key
+fr: algorithme de signature
+en: signature algorithm
+fr: numéro de série
+en: serial number
+fr: validité
+en: validity
+fr: identifiant de clé
+en: key identifier
+fr: signature du certificat
+en: certificate signature
+fr: clé privée {=} illisible, laissée telle quelle : {}
+en: private key {1} is unreadable, left as is: {2}
+fr: génération de la clé RSA
+en: generating the RSA key
+fr: encodage de la clé
+en: encoding the key
+fr: encodage PEM
+en: PEM encoding
+fr: installation de la clé
+en: installing the key
+fr: clé Ferrovisor « {=} » absente ({=}) : `fvctl firmware keys init`
+en: Ferrovisor key “{1}” is missing ({2}): `fvctl firmware keys init`
+fr: {=} : droits {=} (attendu 700)
+en: {1}: permissions {2} (expected 700)
+fr: {=} : droits {=} (attendu 600)
+en: {1}: permissions {2} (expected 600)
+fr: intégrité : {}
+en: integrity: {1}
+fr: Liste de révocation dbx (arm64, Microsoft secureboot_objects v1.7.2)
+en: dbx revocation list (arm64, Microsoft secureboot_objects v1.7.2)
+fr: {=} : empreinte SHA-256 {=} différente de celle attendue {=} (fichier modifié ?)
+en: {1}: SHA-256 checksum {2} differs from the expected {3} (file modified?)
+fr: création du cache Microsoft
+en: creating the Microsoft cache
+fr: écriture du cache Microsoft
+en: writing the Microsoft cache
+fr: installation dans le cache
+en: installing into the cache
+fr: téléchargement de {=} impossible ({=}) : {}
+en: could not download {1} ({2}): {3}
+fr: magasin de variables : {}
+en: variable store: {1}
+fr: en-tête de volume _FVH introuvable
+en: _FVH volume header not found
+fr: en-tête de magasin hors de l'image
+en: store header outside the image
+fr: GUID de magasin inconnu
+en: unknown store GUID
+fr: magasin non formaté ou corrompu
+en: store is unformatted or corrupt
+fr: taille du magasin incohérente
+en: inconsistent store size
+fr: variable débordant du magasin
+en: variable overflows the store
+fr: magasin de variables plein
+en: variable store is full
+
+# fv-net-helper
+fr: ouverture de /dev/bpf : {}
+en: opening /dev/bpf: {1}
+fr: nom d'interface trop long
+en: interface name too long
+fr: écriture : {}
+en: write: {1}
+fr: lecture : {}
+en: read: {1}
+fr: non autorisé
+en: not allowed
+fr: requête invalide
+en: invalid request
+fr: non autorisé pour cette opération
+en: not allowed for this operation
+fr: identifiant invalide
+en: invalid identifier
+fr: étiquette invalide
+en: invalid label
+fr: un (et un seul) descripteur de socket est attendu
+en: exactly one socket descriptor is expected
+fr: le descripteur joint n'est pas un socket Unix en mode datagramme
+en: the attached descriptor is not a Unix datagram socket
+fr: interface inconnue
+en: unknown interface
+fr: trop d'interfaces ouvertes
+en: too many open interfaces
+fr: {=} est déjà ouverte
+en: {1} is already open
+fr:  ; le bac à sable de l'assistant est actif (si vmnet y échoue, réinstaller avec --no-sandbox pour comparer)
+en: ; the helper’s sandbox is active (if vmnet fails there, reinstall with --no-sandbox to compare)
+fr: {} ; le bac à sable de l'assistant est actif (si vmnet y échoue, réinstaller avec --no-sandbox pour comparer)
+en: {1}; the helper’s sandbox is active (if vmnet fails there, reinstall with --no-sandbox to compare)
+fr: {} ; repli BPF impossible : {}
+en: {1}; BPF fallback not possible: {2}
+fr: {} ; repli BPF échoué : {}
+en: {1}; BPF fallback failed: {2}
+fr: repli BPF sur {=} (vmnet a échoué)
+en: BPF fallback on {1} (vmnet failed)
+fr: hôte seul
+en: host-only
+fr: ce sous-réseau est déjà utilisé
+en: this subnet is already in use
+fr: choisi par vmnet
+en: chosen by vmnet
+fr: fil de relais : {}
+en: relay thread: {1}
+fr: vmnet : échec général (VMNET_FAILURE) (code 1001)
+en: vmnet: general failure (VMNET_FAILURE) (code 1001)
+fr: BPF : refusé
+en: BPF: refused
+fr: échec général (VMNET_FAILURE) : sans le droit d'utiliser vmnet, macOS répond 1001
+en: general failure (VMNET_FAILURE): without permission to use vmnet, macOS returns 1001
+fr: mémoire insuffisante
+en: not enough memory
+fr: argument invalide
+en: invalid argument
+fr: configuration incomplète
+en: incomplete configuration
+fr: accès refusé (VMNET_INVALID_ACCESS)
+en: access denied (VMNET_INVALID_ACCESS)
+fr: paquet trop grand
+en: packet too large
+fr: tampon épuisé
+en: buffers exhausted
+fr: trop de paquets
+en: too many packets
+fr: service de partage occupé
+en: sharing service busy
+fr: non autorisé (VMNET_NOT_AUTHORIZED)
+en: not authorized (VMNET_NOT_AUTHORIZED)
+fr: ressources insuffisantes
+en: not enough resources
+fr: pas de réponse de vmnet dans le délai
+en: vmnet did not answer in time
+fr: démarrage refusé immédiatement
+en: start refused immediately
+fr: code inconnu
+en: unknown code
+fr: vmnet : {} (code {=})
+en: vmnet: {1} (code {2})
+
+# fv-net-helper-setup
+fr: install-net-helper : {}
+en: install-net-helper: {1}
+fr: --binary demande un chemin
+en: --binary requires a path
+fr: --uid demande un nombre
+en: --uid requires a number
+fr: uid de l'utilisateur autorisé illisible : {=}
+en: unreadable uid for the allowed user: {1}
+fr: uid de l'utilisateur autorisé inconnu : --uid N
+en: the allowed user’s uid is unknown: --uid N
+fr: l'utilisateur autorisé ne peut pas être root
+en: the allowed user cannot be root
+fr: uid trop grand : {=}
+en: uid too large: {1}
+fr: option inconnue : {=}
+en: unknown option: {1}
+fr: commande inconnue : {=}
+en: unknown command: {1}
+fr: NUL dans un nom
+en: NUL byte in a name
+fr: nom de fichier refusé : {=}
+en: file name refused: {1}
+fr: {=} : lien symbolique ou type inattendu (refusé)
+en: {1}: symbolic link or unexpected type (refused)
+fr: chemin non UTF-8
+en: path is not UTF-8
+fr: dossier sans parent
+en: folder has no parent
+fr: nom de dossier invalide
+en: invalid folder name
+fr: {=} n'est pas un fichier ordinaire (lien symbolique ou autre) : refusé
+en: {1} is not a regular file (symbolic link or other): refused
+fr: pas un fichier ordinaire
+en: not a regular file
+fr: fichier trop grand (plus de {=} octets)
+en: file too large (more than {1} bytes)
+fr: chemin sans dossier
+en: path has no folder
+fr: nom invalide
+en: invalid name
+fr: pas un exécutable Mach-O 64 bits (little-endian) : ni binaire universel ni autre format accepté
+en: not a 64-bit (little-endian) Mach-O executable: universal binaries and other formats are not accepted
+fr: fichier trop court
+en: file too short
+fr: pas un exécutable arm64
+en: not an arm64 executable
+fr: pas un exécutable (type de fichier Mach-O différent de EXECUTE)
+en: not an executable (Mach-O file type is not EXECUTE)
+fr: en-tête tronqué
+en: truncated header
+fr: nombre de commandes de chargement incohérent
+en: inconsistent number of load commands
+fr: commandes de chargement hors du fichier
+en: load commands outside the file
+fr: commande tronquée
+en: truncated command
+fr: taille de commande de chargement incohérente
+en: inconsistent load command size
+fr: bibliothèque tronquée
+en: truncated library entry
+fr: nom de bibliothèque hors borne
+en: library name out of bounds
+fr: nom de bibliothèque non terminé
+en: unterminated library name
+fr: table des symboles tronquée
+en: truncated symbol table
+fr: table de chaînes hors du fichier
+en: string table outside the file
+fr: table des symboles trop grande
+en: symbol table too large
+fr: table des symboles hors du fichier
+en: symbol table outside the file
+fr: dépendances dynamiques refusées (le démon root ne charge rien hors du système) : {=}
+en: dynamic dependencies refused (the root daemon loads nothing from outside the system): {1}
+fr: binaire sans appel à vmnet (_vmnet_start_interface absent ; cargo xtask net-helper)
+en: binary never calls vmnet (_vmnet_start_interface missing; cargo xtask net-helper)
+fr: vmnet.framework n'est pas lié
+en: vmnet.framework is not linked
+fr: exécutable courant : {}
+en: current executable: {1}
+fr: dossier de l'installateur introuvable
+en: installer folder not found
+fr: binaire introuvable : lancer cargo xtask net-helper d'abord (ou --binary)
+en: binary not found: run cargo xtask net-helper first (or use --binary)
+fr: chemin du démon non UTF-8
+en: daemon path is not UTF-8
+fr: caractère interdit dans le plist : {=}
+en: character not allowed in the plist: {1}
+fr: créer un dossier de travail privé {=}/.fv-net-helper.XXXXXX (root, 0700)  [mktemp -d]
+en: create a private work folder {1}/.fv-net-helper.XXXXXX (root, 0700)  [mktemp -d]
+fr: copier le binaire contrôlé dans le dossier de travail (0755)  [cp ; chmod 755]
+en: copy the checked binary into the work folder (0755)  [cp ; chmod 755]
+fr: exécuter la copie avec --version (attendu : N.N.N)  ["$STAGE/helper" --version]
+en: run the copy with --version (expected: N.N.N)  ["$STAGE/helper" --version]
+fr: signer la copie (ad hoc) : /usr/bin/codesign --force -s - ; échec ignoré  [codesign --force -s -]
+en: sign the copy (ad hoc): /usr/bin/codesign --force -s -; failure ignored  [codesign --force -s -]
+fr: lire la version de l'assistant déjà installé : {=} --version, s'il existe  [OLD_VERSION=…]
+en: read the version of the installed helper: {1} --version, if it exists  [OLD_VERSION=…]
+fr: /bin/launchctl bootout {=} ; échec ignoré  [launchctl bootout]
+en: /bin/launchctl bootout {1}; failure ignored  [launchctl bootout]
+fr: dossier {=} : créé si absent, propriétaire root:wheel, mode 755, refus d'un lien symbolique  [install -d -o root -g wheel -m 755]
+en: folder {1}: created if missing, owner root:wheel, mode 755, symbolic links refused  [install -d -o root -g wheel -m 755]
+fr: {=} : mode 644 s'il existe (refus d'un lien symbolique)  [chmod 644]
+en: {1}: mode 644 if it exists (symbolic links refused)  [chmod 644]
+fr: installer le binaire en {=} (root:wheel, 755), écriture atomique, empreinte SHA-256 relue  [install -o root -g wheel -m 755]
+en: install the binary as {1} (root:wheel, 755), atomic write, SHA-256 checksum verified  [install -o root -g wheel -m 755]
+fr: écrire {=} (root:wheel, 644), atomique  [install -o root -g wheel -m 644 ; plutil -lint]
+en: write {1} (root:wheel, 644), atomically  [install -o root -g wheel -m 644 ; plutil -lint]
+fr: /bin/launchctl bootstrap system {=} ; échec fatal  [launchctl bootstrap]
+en: /bin/launchctl bootstrap system {1}; failure is fatal  [launchctl bootstrap]
+fr: /bin/launchctl kickstart -k {=} ; échec ignoré  [launchctl kickstart -k]
+en: /bin/launchctl kickstart -k {1}; failure ignored  [launchctl kickstart -k]
+fr: attendre le socket {=} (5 s au plus)  [seq 1 50 ; sleep 0.1]
+en: wait for the socket {1} (5 s at most)  [seq 1 50 ; sleep 0.1]
+fr: exécuter {=} --selftest avec l'identité de l'uid {=} (groupes réduits), sans sudo  [sudo -u "#UID" … --selftest]
+en: run {1} --selftest as uid {2} (reduced groups), without sudo  [sudo -u "#UID" … --selftest]
+fr: supprimer le dossier de travail  [trap 'rm -rf "$STAGE"' EXIT]
+en: delete the work folder  [trap 'rm -rf "$STAGE"' EXIT]
+fr: supprimer {=} (sans suivre de lien)  [rm -f]
+en: delete {1} (without following links)  [rm -f]
+fr: supprimer {=} récursivement (sans suivre de lien)  [rm -rf]
+en: delete {1} recursively (without following links)  [rm -rf]
+fr: supprimer le dossier {=} s'il est vide  [rmdir]
+en: delete the folder {1} if it is empty  [rmdir]
+fr: dossier de travail absent
+en: work folder missing
+fr: dossier de travail
+en: work folder
+fr: dossier {=}
+en: folder {1}
+fr: dossier {=} : {}
+en: folder {1}: {2}
+fr: création du dossier de travail
+en: creating the work folder
+fr: impossible de créer le dossier de travail
+en: could not create the work folder
+fr: copie du binaire
+en: copying the binary
+fr: le binaire ne répond pas à --version
+en: the binary does not answer --version
+fr: version illisible : {}
+en: unreadable version: {1}
+fr: relecture de la copie signée
+en: reading back the signed copy
+fr: copie signée refusée : {}
+en: signed copy refused: {1}
+fr: journal sans dossier
+en: log file has no folder
+fr: nom de journal invalide
+en: invalid log file name
+fr: relecture de la copie
+en: reading back the copy
+fr: la copie de travail a changé : installation abandonnée
+en: the working copy changed: installation aborted
+fr: installation de {=}
+en: installing {1}
+fr: installation de {=} : {}
+en: could not install {1}: {2}
+fr: relecture du binaire installé
+en: reading back the installed binary
+fr: l'empreinte SHA-256 du binaire installé diffère de celle de la copie
+en: the SHA-256 checksum of the installed binary differs from the copy’s
+fr: launchctl bootstrap a échoué
+en: launchctl bootstrap failed
+fr: le démon n'a pas créé son socket ({=}) : voir {=}
+en: the daemon did not create its socket ({1}): see {2}
+fr: le démon ne répond pas correctement : {} (voir {=})
+en: the daemon does not answer correctly: {1} (see {2})
+fr: à lancer avec les droits administrateur : sudo {=}
+en: run this with administrator rights: sudo {1}
+fr: aucun utilisateur d'uid {=}
+en: no user with uid {1}
+fr: binaire illisible ({=}) : {}
+en: unreadable binary ({1}): {2}
+fr: [essai à blanc] rien n'est modifié. Binaire contrôlé : {=} (SHA-256 {=})
+en: [dry run] nothing is changed. Checked binary: {1} (SHA-256 {2})
+fr: [essai à blanc] utilisateur autorisé : uid {=} (gid {=})
+en: [dry run] allowed user: uid {1} (gid {2})
+fr: --- contenu du plist ---\n{=}--- fin du plist ---
+en: --- plist contents ---\n{1}--- end of plist ---
+fr: Assistant réseau mis à jour : {=} -> {=} (utilisateur autorisé : uid {=}).
+en: Network helper updated: {1} -> {2} (allowed user: uid {3}).
+fr: Assistant réseau installé : version {=} (utilisateur autorisé : uid {=}).
+en: Network helper installed: version {1} (allowed user: uid {2}).
+fr: ATTENTION : démon lancé SANS bac à sable (--no-sandbox, diagnostic) ; relancer sans l'option pour le rétablir.
+en: WARNING: daemon started WITHOUT a sandbox (--no-sandbox, diagnostics); run again without the option to restore it.
+fr: Journal : {=} ; état : fvctl net-helper status ; retrait : fv-net-helper-setup uninstall
+en: Log: {1}; status: fvctl net-helper status; removal: fv-net-helper-setup uninstall
+fr: [essai à blanc] rien n'est modifié.
+en: [dry run] nothing is changed.
+fr: Assistant réseau retiré. Les réseaux en pont ou hôte seul ne fonctionneront plus tant qu'il n'est pas réinstallé.
+en: Network helper removed. Bridged and host-only networks will not work until it is installed again.
+
+# fv-helper-common
+fr: chemin invalide
+en: invalid path
+fr: chemin refusé dans le profil : {=}
+en: path refused in the profile: {1}
+fr: expression refusée dans le profil : {=}
+en: expression refused in the profile: {1}
+fr: erreur inconnue
+en: unknown error
+fr: {=} existe mais n'est pas un dossier de l'assistant
+en: {1} exists but is not a helper folder
+fr: création du dossier
+en: creating the folder
+fr: droits du dossier
+en: folder permissions
+fr: {=} existe et n'est pas un socket
+en: {1} exists and is not a socket
+fr: ancien socket
+en: old socket
+fr: chown du socket
+en: socket chown
+fr: droits du socket
+en: socket permissions
+fr: socket non bloquant
+en: non-blocking socket
+fr: uid {=} non autorisé
+en: uid {1} not allowed
+fr: exécutable « {=} » non autorisé
+en: executable “{1}” not allowed
+fr: exécutable de l'appelant introuvable
+en: caller’s executable not found
+fr: identité du pair : {}
+en: peer identity: {1}
+fr: pid du pair : {}
+en: peer pid: {1}
+fr: uid {=} non autorisé (pid {=})
+en: uid {1} not allowed (pid {2})
+fr: le dossier {=} n'appartient pas à l'assistant ou est modifiable par d'autres
+en: the folder {1} does not belong to the helper or others can write to it
+fr: le socket est un lien
+en: the socket is a link
+fr: le socket est servi par l'uid {=}, pas {=}
+en: the socket is served by uid {1}, not {2}
+fr: trop de descripteurs joints
+en: too many attached descriptors
+fr: message trop long
+en: message too long
+fr: ligne trop longue
+en: line too long

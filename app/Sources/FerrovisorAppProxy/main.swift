@@ -1,6 +1,11 @@
 import AppKit
 import ProxyKit
 
+/// Le relais a son propre bundle, sans `.lproj` : il choisit lui-même sa langue.
+private func tr(_ fr: String, _ en: String) -> String {
+    Locale.preferredLanguages.first?.hasPrefix("fr") == true ? fr : en
+}
+
 // Relais du Dock (phase 6b). Ce processus n'a aucune fenêtre : il donne à une application
 // Windows son icône dans le Dock et dans ⌘Tab, son menu du Dock (fenêtres, Fermer), et transmet
 // à Ferrovisor ce que l'utilisateur fait avec (clic, ⌘Q). Ferrovisor possède les fenêtres : le
@@ -154,8 +159,8 @@ final class ProxyDelegate: NSObject, NSApplicationDelegate {
     // MARK: Menus
 
     private func title(of w: ProxyWindow) -> String {
-        let t = w.title.isEmpty ? "Sans titre" : w.title
-        return w.minimized ? "\(t) (réduite)" : t
+        let t = w.title.isEmpty ? tr("Sans titre", "Untitled") : w.title
+        return w.minimized ? tr("\(t) (réduite)", "\(t) (minimized)") : t
     }
 
     private func windowItems() -> [NSMenuItem] {
@@ -171,7 +176,7 @@ final class ProxyDelegate: NSObject, NSApplicationDelegate {
         for item in windowItems() { menu.addItem(item) }
         if let target = windows.first(where: \.frontmost) ?? windows.first {
             if !menu.items.isEmpty { menu.addItem(.separator()) }
-            menu.addItem(ActionItem("Fermer") { [weak self] in self?.send(.close(id: target.id)) })
+            menu.addItem(ActionItem(tr("Fermer", "Close")) { [weak self] in self?.send(.close(id: target.id)) })
         }
         return menu
     }
@@ -184,13 +189,13 @@ final class ProxyDelegate: NSObject, NSApplicationDelegate {
         main.addItem(appItem)
         let appMenu = NSMenu(title: name)
         appMenu.addItem(
-            ActionItem("Fermer les fenêtres de \(name)", key: "q") { [weak self] in
+            ActionItem(tr("Fermer les fenêtres de \(name)", "Close \(name) windows"), key: "q") { [weak self] in
                 self?.send(.quit)
             })
         appItem.submenu = appMenu
         let windowItem = NSMenuItem()
         main.addItem(windowItem)
-        let windowMenu = NSMenu(title: "Fenêtre")
+        let windowMenu = NSMenu(title: tr("Fenêtre", "Window"))
         for item in windowItems() { windowMenu.addItem(item) }
         windowItem.submenu = windowMenu
         NSApp.mainMenu = main

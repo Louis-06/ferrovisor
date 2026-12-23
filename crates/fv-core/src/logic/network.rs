@@ -415,13 +415,13 @@ pub fn drops_text(queue: u64, link: u64, firewall: u64) -> String {
     }
     let mut parts = Vec::new();
     if firewall > 0 {
-        parts.push(format!("pare-feu {firewall}"));
+        parts.push(fv_i18n::tr(format!("pare-feu {firewall}")));
     }
     if link > 0 {
-        parts.push(format!("câble {link}"));
+        parts.push(fv_i18n::tr(format!("câble {link}")));
     }
     if queue > 0 {
-        parts.push(format!("file pleine {queue}"));
+        parts.push(fv_i18n::tr(format!("file pleine {queue}")));
     }
     format!("{total} ({})", parts.join(", "))
 }
@@ -481,7 +481,7 @@ pub fn shape_dir_text(d: &DirShape) -> String {
     if parts.is_empty() {
         "aucune dégradation".into()
     } else {
-        parts.join(", ")
+        fv_i18n::tr_all(parts).join(", ")
     }
 }
 

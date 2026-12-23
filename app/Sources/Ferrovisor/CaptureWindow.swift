@@ -74,7 +74,7 @@ private struct CaptureContent: View {
                     if nics.count > 1 {
                         Picker("", selection: $model.nic) {
                             Text("Toutes les cartes").tag(UInt32?.none)
-                            ForEach(nics, id: \.index) { Text("Carte \($0.index + 1)").tag(UInt32?.some($0.index)) }
+                            ForEach(nics, id: \.index) { Text("Carte \(Int($0.index) + 1)").tag(UInt32?.some($0.index)) }
                         }
                         .labelsHidden().frame(width: 160)
                     }
@@ -184,7 +184,7 @@ private struct PacketList: View {
         .background(.bar)
     }
 
-    private func cell(_ t: String, _ w: CGFloat) -> some View { Text(t).frame(width: w, alignment: .leading) }
+    private func cell(_ t: LocalizedStringKey, _ w: CGFloat) -> some View { Text(t).frame(width: w, alignment: .leading) }
 }
 
 private struct PacketRowView: View {
@@ -229,7 +229,7 @@ private struct DetailPane: View {
                         if let why = CaptureLogic.verdictExplanation(d.row) {
                             Label(why, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
                         }
-                        Text("\(CaptureLogic.directionText(d.row)) · \(d.row.iface) · \(d.row.len) octets (conservés : \(d.row.caplen))")
+                        Text("\(CaptureLogic.directionText(d.row)) · \(d.row.iface) · \(Int(d.row.len)) octets (conservés : \(Int(d.row.caplen)))")
                             .font(.caption).foregroundStyle(.secondary)
                         OutlineGroup(CaptureLogic.tree(d.tree), children: \.children) { item in
                             Text(item.label).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)

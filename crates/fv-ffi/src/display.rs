@@ -89,16 +89,16 @@ impl DisplaySession {
     pub fn open(vm_name: String) -> Result<Arc<Self>, FvError> {
         let bundle =
             VmBundle::named(&vms_root(), &vm_name).map_err(|e| FvError::InvalidConfig {
-                message: e.to_string(),
+                message: fv_i18n::tr(e.to_string()),
             })?;
         let sock = bundle.vnc_socket();
         if !sock.exists() {
             return Err(FvError::Backend {
-                message: "l'écran de la VM n'est pas disponible (VM arrêtée)".into(),
+                message: fv_i18n::tr("l'écran de la VM n'est pas disponible (VM arrêtée)"),
             });
         }
         let source = VncSource::connect(&sock).map_err(|e| FvError::Backend {
-            message: e.to_string(),
+            message: fv_i18n::tr(e.to_string()),
         })?;
         let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
         registry()
@@ -205,7 +205,7 @@ impl DisplaySession {
         self.source
             .request_desktop_size(width, height)
             .map_err(|e| FvError::Backend {
-                message: e.to_string(),
+                message: fv_i18n::tr(e.to_string()),
             })?;
         Ok(clamp_display_size(width, height))
     }

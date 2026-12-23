@@ -26,10 +26,10 @@ impl From<ConvertPlan> for ConvertPlanInfo {
         Self {
             to_native: p.to == BackendKind::Native,
             possible: p.possible(),
-            blockers: p.blockers,
-            warnings: p.warnings,
-            unchanged: p.unchanged,
-            changed: p.changed,
+            blockers: fv_i18n::tr_all(p.blockers),
+            warnings: fv_i18n::tr_all(p.warnings),
+            unchanged: fv_i18n::tr_all(p.unchanged),
+            changed: fv_i18n::tr_all(p.changed),
             source_bytes: p.source_bytes,
             free_bytes: p.free_bytes,
         }
@@ -51,7 +51,7 @@ impl From<ConversionOutcome> for ConversionInfo {
     fn from(o: ConversionOutcome) -> Self {
         Self {
             to_native: o.to == BackendKind::Native,
-            warnings: o.warnings,
+            warnings: fv_i18n::tr_all(o.warnings),
             backup_bytes: o.backup_bytes,
             new_disk_bytes: o.new_disk_bytes,
             seconds: o.seconds,
@@ -73,8 +73,10 @@ impl FvManager {
     /// Ce que le moteur natif ne peut pas honorer pour cette demande sur cette machine (vide :
     /// rien ne s'oppose). À afficher dans l'assistant ; la création refuse de toute façon.
     pub fn new_vm_blockers(&self, req: CreateVmRequest) -> Vec<String> {
-        let req: CreateRequest = req.into();
-        fv_core::native_blockers(&req)
+        fv_i18n::tr_all({
+            let req: CreateRequest = req.into();
+            fv_core::native_blockers(&req)
+        })
     }
 
     /// Ce que ferait la conversion de la VM vers le moteur natif (rien n'est modifié). Si le disque

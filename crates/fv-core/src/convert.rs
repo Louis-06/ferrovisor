@@ -619,10 +619,10 @@ impl Manager {
                 } else {
                     ""
                 };
+                let tail = format!("{}{}", missing.join(", "), fv_i18n::tr(hint));
                 blockers.push(format!(
-                    "le moteur {} ne pourrait pas démarrer sur ce Mac, il manque : {}{hint}",
-                    to.label(),
-                    missing.join(", ")
+                    "le moteur {} ne pourrait pas démarrer sur ce Mac, il manque : {tail}",
+                    to.label()
                 ));
             }
         }

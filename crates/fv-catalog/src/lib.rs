@@ -5,6 +5,7 @@
 pub mod cache;
 pub mod catalog;
 pub mod fetch;
+pub mod release;
 pub mod tarxz;
 #[doc(hidden)]
 pub mod testserver;

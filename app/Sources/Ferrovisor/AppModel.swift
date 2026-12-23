@@ -20,6 +20,7 @@ final class AppModel {
     var shareHint: [String: String] = [:]
     /// Message d'aide affiché après l'attache du média des outils, par nom de VM.
     var toolsHint: [String: String] = [:]
+    let updates = UpdateCheck()
     var errorMessage: String?
     var toolChecks: [ToolCheck] = []
     var showNewVM = false
@@ -169,12 +170,12 @@ final class AppModel {
 
     /// Reprend une installation automatique Linux en échec (disque vierge, redémarrage).
     func retryInstall(_ name: String) async {
-        await run(name, "Reprise de l'installation…") { try await service.retryInstall(name) }
+        await run(name, String(localized: "Reprise de l'installation…")) { try await service.retryInstall(name) }
     }
 
     /// Abandonne l'installation automatique Linux : installation assistée, média de réponses effacé.
     func revertInstallToManual(_ name: String) async {
-        await run(name, "Retour à l'installation manuelle…") {
+        await run(name, String(localized: "Retour à l'installation manuelle…")) {
             try await service.revertInstallToManual(name)
         }
     }
@@ -242,8 +243,8 @@ final class AppModel {
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = true
-        panel.prompt = "Partager"
-        panel.message = "Dossier du Mac à partager avec Windows (lecteur \(vm.shareDriveLetter):)"
+        panel.prompt = String(localized: "Partager")
+        panel.message = String(localized: "Dossier du Mac à partager avec Windows (lecteur \(vm.shareDriveLetter):)")
         panel.directoryURL = vm.shareFolder.map { URL(fileURLWithPath: $0, isDirectory: true) }
             ?? FileManager.default.homeDirectoryForCurrentUser
         guard panel.runModal() == .OK, let url = panel.url else { return }
@@ -258,10 +259,10 @@ final class AppModel {
 
     static func shareHintText(_ ch: ShareChange) -> String? {
         if ch.sambaMissing {
-            return "Installez Samba : brew install samba (le dossier ne sera pas partagé sans lui)."
+            return String(localized: "Installez Samba : brew install samba (le dossier ne sera pas partagé sans lui).")
         }
         if ch.restartNeeded {
-            return "Redémarrez la VM pour activer le partage (le moteur ne l'ajoute pas à chaud)."
+            return String(localized: "Redémarrez la VM pour activer le partage (le moteur ne l'ajoute pas à chaud).")
         }
         return nil
     }
@@ -286,7 +287,7 @@ final class AppModel {
     /// Active ou coupe la 3D expérimentale d'une VM Linux (étape 20c : OpenGL par virgl, Vulkan par
     /// Venus ; VM arrêtée, effet au prochain démarrage ; aucun pilote à installer).
     func setLinuxGpu3d(_ name: String, _ on: Bool) async {
-        await run(name, on ? "Activation de la 3D…" : "Désactivation de la 3D…") {
+        await run(name, on ? String(localized: "Activation de la 3D…") : String(localized: "Désactivation de la 3D…")) {
             try await service.setDisplayGpu3d(name, on)
         }
     }
@@ -300,7 +301,7 @@ final class AppModel {
 
     /// Active ou coupe Secure Boot (VM arrêtée) ; refusé par le cœur si la 3D est utilisée.
     func setSecureBoot(_ name: String, _ enabled: Bool) async {
-        await run(name, enabled ? "Activation de Secure Boot…" : "Désactivation de Secure Boot…") {
+        await run(name, enabled ? String(localized: "Activation de Secure Boot…") : String(localized: "Désactivation de Secure Boot…")) {
             try await service.setSecureBoot(name, enabled)
         }
         await refreshSecureBoot(name)
@@ -319,7 +320,7 @@ final class AppModel {
     func enableGpu3d(_ name: String, cutSecureBoot: Bool, thenStart: Bool = false) async {
         gpu3dTried.remove(name)
         gpuDriverMessage[name] = nil
-        await run(name, "Activation de la 3D…") {
+        await run(name, String(localized: "Activation de la 3D…")) {
             try await service.enableGpu3d(name, cutSecureBoot: cutSecureBoot)
         }
         await refreshSecureBoot(name)
@@ -333,7 +334,7 @@ final class AppModel {
         gpu3dTried.remove(name)
         gpuDriverMessage[name] = nil
         var needsStart = false
-        await run(name, "Désactivation de la 3D…") {
+        await run(name, String(localized: "Désactivation de la 3D…")) {
             let uninstall = try await service.disableGpu3d(name)
             needsStart = uninstall && vms.first(where: { $0.name == name })?.state == .stopped
         }
@@ -343,13 +344,13 @@ final class AppModel {
     /// Relance l'installation automatique après un échec.
     func retryGpu3d(_ name: String) async {
         gpu3dTried.remove(name)
-        await run(name, "Nouvel essai…") { try await service.retryGpu3d(name) }
+        await run(name, String(localized: "Nouvel essai…")) { try await service.retryGpu3d(name) }
     }
 
     /// Réactive Secure Boot (VM arrêtée, 3D coupée) et ferme la proposition.
     func restoreSecureBoot(_ name: String) async {
         secureBootOffer = nil
-        await run(name, "Réactivation de Secure Boot…") { try await service.restoreSecureBoot(name) }
+        await run(name, String(localized: "Réactivation de Secure Boot…")) { try await service.restoreSecureBoot(name) }
         await refreshSecureBoot(name)
     }
 
@@ -371,7 +372,7 @@ final class AppModel {
             else { continue }
             let name = vm.name
             gpu3dTried.insert(name)
-            pending[name] = vm.gpu3dLabel ?? "Pilote 3D…"
+            pending[name] = vm.gpu3dLabel ?? String(localized: "Pilote 3D…")
             Task { await runGpu3dTask(name, client) }
         }
     }
@@ -405,14 +406,14 @@ final class AppModel {
     /// redémarrage de Windows. `testsigning` : l'utilisateur a confirmé l'activation du mode test.
     func installGpuDriver(_ name: String, testsigning: Bool) async {
         guard let client = agents[name]?.gpuClient else {
-            errorMessage = "L'agent Ferrovisor n'est pas connecté : démarrez Windows et attendez l'agent."
+            errorMessage = String(localized: "L'agent Ferrovisor n'est pas connecté : démarrez Windows et attendez l'agent.")
             return
         }
         gpuDriverMessage[name] = nil
-        await run(name, "Installation du pilote 3D dans Windows… (quelques minutes)") {
+        await run(name, String(localized: "Installation du pilote 3D dans Windows… (quelques minutes)")) {
             let r = try await Task.detached { try client.installGpuDriver(testsigning: testsigning) }.value
             gpuDriverMessage[name] = r.message
-            if !r.ok { errorMessage = "Pilote 3D : \(r.message)" }
+            if !r.ok { errorMessage = String(localized: "Pilote 3D : \(r.message)") }
             else if r.rebootRequired { rebootWindows(name) }
         }
     }
@@ -433,7 +434,7 @@ final class AppModel {
     func start(_ name: String) async -> Bool {
         var ok = false
         finishTried.remove(name)
-        await run(name, "Démarrage… appui automatique sur la touche de boot") {
+        await run(name, String(localized: "Démarrage… appui automatique sur la touche de boot")) {
             try await service.start(name)
             ok = true
         }
@@ -463,13 +464,13 @@ final class AppModel {
     }
 
     func stop(_ name: String, force: Bool) async {
-        await run(name, force ? "Arrêt forcé…" : "Arrêt en cours…") {
+        await run(name, force ? String(localized: "Arrêt forcé…") : String(localized: "Arrêt en cours…")) {
             try await service.stop(name, force: force)
         }
     }
 
     func eject(_ name: String) async {
-        await run(name, "Éjection de l'ISO…") { try await service.eject(name) }
+        await run(name, String(localized: "Éjection de l'ISO…")) { try await service.eject(name) }
     }
 
     /// Attache le média des outils ; renvoie `true` si réussi. Le premier appel télécharge
@@ -479,7 +480,7 @@ final class AppModel {
         var ok = false
         await run(
             name,
-            "Préparation du média des outils… (le premier téléchargement pèse ~880 Mo)"
+            String(localized: "Préparation du média des outils… (le premier téléchargement pèse ~880 Mo)")
         ) {
             try await service.attachTools(name)
             ok = true
@@ -490,10 +491,10 @@ final class AppModel {
 
     func detachTools(_ name: String) async {
         toolsHint[name] = nil
-        await run(name, "Retrait du média des outils…") { try await service.detachTools(name) }
+        await run(name, String(localized: "Retrait du média des outils…")) { try await service.detachTools(name) }
     }
 
-    static let toolsHintText = "Dans Windows, ouvrez le lecteur FV_TOOLS et lancez Installer.cmd."
+    static let toolsHintText = String(localized: "Dans Windows, ouvrez le lecteur FV_TOOLS et lancez Installer.cmd.")
 
     /// Change le mode clavier : appliqué tout de suite à l'écran ouvert, puis persisté.
     func setKeyboardMode(_ name: String, _ mode: KeyboardMode) async {
@@ -553,7 +554,7 @@ final class AppModel {
     }
 
     func delete(_ name: String) async {
-        await run(name, "Suppression…") { try await service.delete(name) }
+        await run(name, String(localized: "Suppression…")) { try await service.delete(name) }
     }
 
     /// Crée une VM ; renvoie `true` si réussi (les erreurs Rust font foi).

@@ -7,8 +7,8 @@ use std::path::Path;
 use crate::util::*;
 
 /// Contenu du fichier LISEZ-MOI.txt de l'image disque (`{version}` est remplacé).
-const READ_ME: &str = "Ferrovisor {version} (arm64, macOS 27)
-====================================
+const READ_ME: &str = "Ferrovisor {version} (arm64, macOS 15 ou plus récent)
+=====================================================
 
 Ferrovisor est un hyperviseur open source pour Mac Apple Silicon : machines virtuelles Windows 11 ARM
 et Linux, sans QEMU. Cette version est une préversion (alpha), signée « ad hoc » : elle n'est pas
@@ -25,8 +25,7 @@ Windows sont dans l'app. Rien d'autre n'est à installer.
 ---------------------------------------
 macOS peut refuser d'ouvrir l'app en double-cliquant. Dans ce cas, après ce premier essai :
 Réglages Système > Confidentialité et sécurité > « Ouvrir quand même » (en bas de la page).
-Si l'image disque a été téléchargée par un navigateur, vous pouvez aussi retirer la quarantaine :
-  xattr -dr com.apple.quarantine /Applications/Ferrovisor.app
+Ne le faites que pour une copie téléchargée depuis la page officielle du projet.
 
 Au démarrage, l'app vérifie son environnement (comme la commande « fvctl doctor ») : un bandeau jaune
 « Outils manquants » apparaît s'il manque quelque chose. Les téléchargements (ISO virtio-win, images
@@ -63,6 +62,38 @@ puis ajoutez ~/.local/bin au PATH.) Essai : fvctl doctor
   4. Facultatif et définitif : supprimez ~/Library/Application Support/Ferrovisor (toutes vos VM !).
 
 Licence Apache-2.0. Code source et signalement de problèmes : dépôt GitHub du projet Ferrovisor.
+";
+
+/// Le même en anglais, plus court (READ ME.txt).
+const READ_ME_EN: &str = "Ferrovisor {version} (arm64, macOS 15 or later)
+================================================
+
+Ferrovisor runs Windows 11 ARM and arm64 Linux virtual machines on Apple Silicon Macs. This is an alpha
+version: expect bugs and back up anything important. It has only been tested on an M5 Mac with macOS 27.
+
+1. Install
+----------
+Drag Ferrovisor.app to the Applications folder of this disk image, then eject the image. Nothing else is
+needed. You provide the Windows ISO and license yourself.
+
+2. First launch
+---------------
+The app is not notarized by Apple, so macOS blocks the first launch. After that first attempt, open
+System Settings > Privacy & Security, scroll down and click \"Open Anyway\". Only do this for a copy
+downloaded from the official project page.
+
+3. Network helper (optional)
+----------------------------
+Standard networking works without it. Bridged and host-only networks need a small privileged service,
+installed only at your request from the Networks window, with your administrator password.
+
+4. Uninstall
+------------
+Uninstall the network helper from the Networks window if you installed it, then move Ferrovisor.app to the
+Trash. Your virtual machines stay in ~/Library/Application Support/Ferrovisor: delete that folder only if
+you no longer need them.
+
+Project page, licenses and bug reports: https://github.com/Louis-06/ferrovisor
 ";
 
 /// Texte du LISEZ-MOI pour une version.
@@ -124,6 +155,11 @@ pub fn run(args: &[&str]) -> Res<()> {
         return Err("LISEZ-MOI : chemin personnel".into());
     }
     fs::write(stage.join("LISEZ-MOI.txt"), text).map_err(ctx("écriture de LISEZ-MOI.txt"))?;
+    fs::write(
+        stage.join("READ ME.txt"),
+        READ_ME_EN.replace("{version}", &version),
+    )
+    .map_err(ctx("écriture de READ ME.txt"))?;
     let link = stage.join("Applications");
     let _ = fs::remove_file(&link);
     std::os::unix::fs::symlink("/Applications", &link).map_err(ctx("lien Applications"))?;
@@ -186,6 +222,7 @@ mod tests {
 
     #[test]
     fn le_lisez_moi_porte_la_version_et_aucun_chemin_personnel() {
+        assert!(!READ_ME_EN.contains("/Users/") && READ_ME_EN.contains("Open Anyway"));
         let t = read_me("1.0.0-alpha.1");
         assert!(t.starts_with("Ferrovisor 1.0.0-alpha.1"));
         assert!(!t.contains("{version}") && !t.contains("/Users/"));

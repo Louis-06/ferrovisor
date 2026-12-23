@@ -11,6 +11,17 @@ enum DetailTab: String, CaseIterable {
     case sharing = "Partage"
     case advanced = "Avancé"
 
+    /// Titre de l'onglet dans la langue affichée (`rawValue` sert d'identifiant).
+    var label: String {
+        switch self {
+        case .summary: String(localized: "Résumé")
+        case .display: String(localized: "Écran et son")
+        case .network: String(localized: "Réseau")
+        case .sharing: String(localized: "Partage")
+        case .advanced: String(localized: "Avancé")
+        }
+    }
+
     var icon: String {
         switch self {
         case .summary: "info.circle"
@@ -147,14 +158,14 @@ struct DetailView: View {
     private var tabBar: some View {
         @Bindable var model = model
         return Picker("Rubrique", selection: $model.detailTab) {
-            ForEach(DetailTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            ForEach(DetailTab.allCases, id: \.self) { Text($0.label).tag($0) }
         }
         .pickerStyle(.segmented)
         .labelsHidden()
         // ⌘1 à ⌘5, seulement quand cette fenêtre est active (jamais pris à l'écran d'une VM).
         .background {
             ForEach(Array(DetailTab.allCases.enumerated()), id: \.element) { i, tab in
-                Button(tab.rawValue) { model.detailTab = tab }
+                Button(tab.label) { model.detailTab = tab }
                     .keyboardShortcut(KeyEquivalent(Character("\(i + 1)")), modifiers: .command)
             }
             .opacity(0)
@@ -262,17 +273,17 @@ struct DetailView: View {
 
     @ViewBuilder private var summaryTab: some View {
         Section("Machine") {
-            row("Système", vm.linuxDistro.map { "Linux · \($0)" } ?? vm.os)
-            row("Processeur", "\(vm.cpus) cœurs")
-            row("Mémoire", "\(vm.memoryMib / 1024) Gio")
-            row("Disque", "\(vm.diskGib) Gio")
-            if isRunning, !addresses.isEmpty { row("Adresse IP", addresses.joined(separator: ", ")) }
+            row(String(localized: "Système"), vm.linuxDistro.map { "Linux · \($0)" } ?? vm.os)
+            row(String(localized: "Processeur"), String(localized: "\(Int(vm.cpus)) cœurs"))
+            row(String(localized: "Mémoire"), String(localized: "\(String(vm.memoryMib / 1024)) Gio"))
+            row(String(localized: "Disque"), String(localized: "\(String(vm.diskGib)) Gio"))
+            if isRunning, !addresses.isEmpty { row(String(localized: "Adresse IP"), addresses.joined(separator: ", ")) }
         }
         Section("État") {
-            row("Agent Ferrovisor", agentText)
+            row(String(localized: "Agent Ferrovisor"), agentText)
             if vm.isLinux, let g = linuxDetails {
-                row("Distribution", "\(g.distro) · noyau \(g.kernel)")
-                row("Nom d'hôte", g.hostname)
+                row(String(localized: "Distribution"), String(localized: "\(g.distro) · noyau \(g.kernel)"))
+                row(String(localized: "Nom d'hôte"), g.hostname)
             }
             if vm.isLinux, isRunning, model.agents[vm.name]?.info != nil {
                 ForEach(
@@ -284,7 +295,7 @@ struct DetailView: View {
                     row(line.label, line.text, tone: line.tone)
                 }
             } else if vm.isLinux, let d = vm.linuxDesktop {
-                row("Bureau", "\(d == "xfce" ? "Xfce" : "GNOME") (installé au premier démarrage)")
+                row(String(localized: "Bureau"), String(localized: "\(d == "xfce" ? "Xfce" : "GNOME") (installé au premier démarrage)"))
             }
         }
         if vm.installIso != nil || !vm.isLinux { mediaSection }
@@ -372,20 +383,20 @@ struct DetailView: View {
 
     private var technicalSection: some View {
         Section("Détails techniques") {
-            row("Moteur", engineLabel(native: vm.engineNative))
-            if let b = backup { row("Conversion", engineBackupLine(backup: b)) }
-            row("Firmware", firmwareText)
+            row(String(localized: "Moteur"), engineLabel(native: vm.engineNative))
+            if let b = backup { row(String(localized: "Conversion"), engineBackupLine(backup: b)) }
+            row(String(localized: "Firmware"), firmwareText)
             row(
-                "Clavier",
+                String(localized: "Clavier"),
                 vm.keyboardMode == .translate
                     ? (vm.isLinux
-                        ? "Traduction des caractères (clavier français)"
-                        : "Traduction des caractères (Windows Français)")
-                    : "Positions physiques")
+                        ? String(localized: "Traduction des caractères")
+                        : String(localized: "Traduction des caractères (Windows Français)"))
+                    : String(localized: "Positions physiques"))
             ForEach(linuxDetails?.interfaces ?? [], id: \.name) { n in
-                row("Carte \(n.name)", (n.ipv4 + n.ipv6).joined(separator: ", "))
+                row(String(localized: "Carte \(n.name)"), (n.ipv4 + n.ipv6).joined(separator: ", "))
             }
-            row("Identifiant", vm.id)
+            row(String(localized: "Identifiant"), vm.id)
         }
     }
 
@@ -418,9 +429,8 @@ struct DetailView: View {
             .disabled(!idle || !isStopped || (missingFirmware && !vm.secureBoot) || (vm.displayGpu3d && !vm.isLinux && !vm.secureBoot))
             .help("VM arrêtée. Bascule sur le firmware Ferrovisor et enrôle les clés (Ferrovisor + Microsoft).")
             Text(
-                "Le firmware vérifie les signatures du chargeur de démarrage. Les clés sont propres à "
-                    + "Ferrovisor (PK, KEK) ; les certificats officiels de Microsoft sont enrôlés dans KEK et db."
-                    + (vm.isLinux ? "" : " Incompatible avec la 3D expérimentale (mode test de Windows).")
+                String(localized: "Le firmware vérifie les signatures du chargeur de démarrage. Les clés sont propres à Ferrovisor (PK, KEK) ; les certificats officiels de Microsoft sont enrôlés dans KEK et db.")
+                    + (vm.isLinux ? "" : String(localized: " Incompatible avec la 3D expérimentale (mode test de Windows)."))
             )
             .font(.callout).foregroundStyle(.secondary).fullText()
             if missingFirmware {
@@ -451,8 +461,8 @@ struct DetailView: View {
     }
 
     private var agentText: String {
-        guard isRunning else { return "VM arrêtée" }
-        return model.agents[vm.name]?.statusText ?? "non connecté"
+        guard isRunning else { return String(localized: "VM arrêtée") }
+        return model.agents[vm.name]?.statusText ?? String(localized: "non connecté")
     }
 
     /// Section « Accélération 3D (expérimental) » d'une VM Linux (étape 20c) : un interrupteur, VM
@@ -471,10 +481,7 @@ struct DetailView: View {
             .disabled(!idle || !isStopped || (unavailable != nil && !vm.displayGpu3d))
             .help("VM arrêtée pour le changer ; pris en compte au prochain démarrage.")
             Text(
-                "OpenGL 4.1 accéléré par le GPU du Mac (virgl) et Vulkan (Venus, noyau invité 7.2 ou plus "
-                    + "récent). Fonctionnalité expérimentale : le rendu est traduit puis exécuté dans le processus "
-                    + "de la VM sur l'OpenGL d'Apple ; les instantanés avec la mémoire ne sont pas pris en charge "
-                    + "en 3D ; désactivée par défaut. Aucun pilote à installer."
+                String(localized: "OpenGL 4.1 accéléré par le GPU du Mac (virgl) et Vulkan (Venus, noyau invité 7.2 ou plus récent). Fonctionnalité expérimentale : le rendu est traduit puis exécuté dans le processus de la VM sur l'OpenGL d'Apple ; les instantanés avec la mémoire ne sont pas pris en charge en 3D ; désactivée par défaut. Aucun pilote à installer.")
             )
             .font(.callout).foregroundStyle(.secondary).fullText()
             if let reason = unavailable {
@@ -523,9 +530,7 @@ struct DetailView: View {
                     phase: vm.gpu3dPhase, idle: idle, hostAvailable: unavailable == nil))
             .help("VM arrêtée pour l'activer. Le pilote s'installe tout seul au démarrage suivant.")
             Text(
-                "Vulkan et Direct3D 11 accélérés par le GPU du Mac. Le pilote 3D n'est pas signé par Microsoft : "
-                    + "Windows passe en mode test (filigrane « Mode test ») et Secure Boot est coupé. "
-                    + "L'installation est automatique. Fonctionnalité expérimentale."
+                String(localized: "Vulkan et Direct3D 11 accélérés par le GPU du Mac. Le pilote 3D n'est pas signé par Microsoft : Windows passe en mode test (filigrane « Mode test ») et Secure Boot est coupé. L'installation est automatique. Fonctionnalité expérimentale.")
             )
             .font(.callout).foregroundStyle(.secondary).fullText()
             if let reason = unavailable {
@@ -601,14 +606,14 @@ struct DetailView: View {
             ForEach(nics, id: \.index) { nic in
               VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
-                    Text("Carte \(nic.index + 1)").frame(width: 60, alignment: .leading)
+                    Text("Carte \(Int(nic.index) + 1)").frame(width: 60, alignment: .leading)
                     Picker(
                         "", selection: Binding(
                             get: { nic.network },
                             set: { net in Task { await model.setNicNetwork(vm.name, index: nic.index, network: net) } })
                     ) {
                         ForEach(networkMenuChoices(networks: model.networkUI.networks, current: nic.network), id: \.self) {
-                            Text($0).tag($0)
+                            Text(networkLabel($0)).tag($0)
                         }
                     }
                     .labelsHidden()
@@ -757,28 +762,28 @@ struct DetailView: View {
 
     private func fetchFromGuest() {
         let alert = NSAlert()
-        alert.messageText = "Chemin du fichier ou du dossier dans la VM"
-        alert.informativeText = "Chemin absolu, par exemple /home/utilisateur/Documents/rapport.pdf. Il est lu avec les droits de l'utilisateur de la VM."
+        alert.messageText = String(localized: "Chemin du fichier ou du dossier dans la VM")
+        alert.informativeText = String(localized: "Chemin absolu, par exemple /home/utilisateur/Documents/rapport.pdf. Il est lu avec les droits de l'utilisateur de la VM.")
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 360, height: 24))
         field.placeholderString = "/home/…"
         alert.accessoryView = field
-        alert.addButton(withTitle: "Choisir le dossier d'arrivée…")
-        alert.addButton(withTitle: "Annuler")
+        alert.addButton(withTitle: String(localized: "Choisir le dossier d'arrivée…"))
+        alert.addButton(withTitle: String(localized: "Annuler"))
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         let path = field.stringValue.trimmingCharacters(in: .whitespaces)
         guard path.hasPrefix("/") else {
-            fetchResult = "Le chemin doit être absolu (commencer par /)."
+            fetchResult = String(localized: "Le chemin doit être absolu (commencer par /).")
             return
         }
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
-        panel.prompt = "Copier ici"
+        panel.prompt = String(localized: "Copier ici")
         guard panel.runModal() == .OK, let folder = panel.url, let agent = model.agents[vm.name] else {
             return
         }
-        fetchResult = "Copie en cours…"
+        fetchResult = String(localized: "Copie en cours…")
         Task { fetchResult = await agent.fetchFromGuest(paths: [path], into: folder) }
     }
 
@@ -786,14 +791,14 @@ struct DetailView: View {
     private var shareStatusText: String {
         let target = vm.isLinux ? "/media/ferrovisor-Mac" : "\(vm.shareDriveLetter):"
         guard isRunning else {
-            return "Sera monté sur \(target) au prochain démarrage de \(vm.isLinux ? "la VM" : "Windows")."
+            return String(localized: "Sera monté sur \(target) au prochain démarrage de \(vm.isLinux ? String(localized: "la VM") : "Windows").")
         }
         guard let agent = model.agents[vm.name], agent.isConnected else {
-            return "Agent non connecté : montage en attente."
+            return String(localized: "Agent non connecté : montage en attente.")
         }
-        guard let m = agent.mount else { return "Montage en attente de l'agent…" }
-        if vm.isLinux { return m.ok ? "Monté sur \(m.message)" : "Échec du montage : \(m.message)" }
-        return m.ok ? "Monté sur \(m.letter): (\(m.message))" : "Échec du montage : \(m.message)"
+        guard let m = agent.mount else { return String(localized: "Montage en attente de l'agent…") }
+        if vm.isLinux { return m.ok ? String(localized: "Monté sur \(m.message)") : String(localized: "Échec du montage : \(m.message)") }
+        return m.ok ? String(localized: "Monté sur \(m.letter): (\(m.message))") : String(localized: "Échec du montage : \(m.message)")
     }
 
     private func row(
@@ -901,8 +906,7 @@ private struct Gpu3dDialogs: ViewModifier {
             }
         } message: {
             Text(
-                "Windows redémarrera. Le certificat de test est ajouté aux autorités de confiance de Windows "
-                    + "et le mode test (filigrane « Mode test ») reste actif.")
+                String(localized: "Windows redémarrera. Le certificat de test est ajouté aux autorités de confiance de Windows et le mode test (filigrane « Mode test ») reste actif."))
         }
         .confirmationDialog(
             Gpu3dFlow.uninstallDialogTitle, isPresented: $confirmingGpuDisable, titleVisibility: .visible

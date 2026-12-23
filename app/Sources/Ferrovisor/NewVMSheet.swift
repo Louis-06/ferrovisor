@@ -50,7 +50,7 @@ struct NewVMSheet: View {
                         draft.isLinux && draft.linuxSource == .cloudImage ? "Image disque" : "Image ISO"
                     ) {
                         HStack {
-                            Text(draft.isoURL?.lastPathComponent ?? "Aucune")
+                            Text(draft.isoURL?.lastPathComponent ?? String(localized: "Aucune"))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
@@ -74,12 +74,8 @@ struct NewVMSheet: View {
                     SecureField("Mot de passe", text: $draft.linuxPassword)
                     Text(
                         draft.linuxSource == .iso
-                            ? "L'installateur crée le compte, en français, avec le clavier et l'heure du Mac, "
-                                + "sans aucune question (root verrouillé, SSH installé). Le mot de passe n'est "
-                                + "jamais enregistré en clair : seule son empreinte est écrite dans le dossier de "
-                                + "la VM, effacée à la fin de l'installation."
-                            : "Le compte est créé au premier démarrage (cloud-init). Le mot de passe n'est "
-                                + "jamais enregistré en clair : seule son empreinte est écrite dans le dossier de la VM."
+                            ? String(localized: "L'installateur crée le compte, avec la langue, le clavier et l'heure du Mac, sans aucune question (root verrouillé, SSH installé). Le mot de passe n'est jamais enregistré en clair : seule son empreinte est écrite dans le dossier de la VM, effacée à la fin de l'installation.")
+                            : String(localized: "Le compte est créé au premier démarrage (cloud-init). Le mot de passe n'est jamais enregistré en clair : seule son empreinte est écrite dans le dossier de la VM.")
                     )
                     .font(.caption).foregroundStyle(.secondary)
                     desktopSection(draft)
@@ -93,10 +89,8 @@ struct NewVMSheet: View {
                         Toggle("Installation automatique de Windows", isOn: $draft.unattended)
                         Text(
                             draft.unattended
-                                ? "Windows 11 Pro en français, compte local « ferrovisor » sans mot de passe, "
-                                    + "outils Ferrovisor installés : rien à faire, la VM redémarre seule sur le bureau "
-                                    + "(une dizaine de minutes). Activez Windows ensuite avec votre propre clé."
-                                : "Vous répondez vous-même aux questions de l'installation de Windows."
+                                ? String(localized: "Windows 11 Pro dans la langue de l'ISO, compte local « ferrovisor » sans mot de passe, outils Ferrovisor installés : rien à faire, la VM redémarre seule sur le bureau (une dizaine de minutes). Activez Windows ensuite avec votre propre clé.")
+                                : String(localized: "Vous répondez vous-même aux questions de l'installation de Windows.")
                         )
                         .font(.caption).foregroundStyle(.secondary)
                     }
@@ -120,7 +114,7 @@ struct NewVMSheet: View {
 
                 Text(
                     model.service.newVMBlockers(makeRequest(draft)).first
-                        ?? "Moteur : natif (fv-vmm), le seul moteur des nouvelles VM."
+                        ?? String(localized: "Moteur : natif (fv-vmm), le seul moteur des nouvelles VM.")
                 )
                 .font(.caption).foregroundStyle(.secondary)
             }
@@ -193,9 +187,9 @@ struct NewVMSheet: View {
         if draft.isLinux, draft.linuxSource == .catalog, let image = selectedImage(draft),
             imageNeedsDownload(image: image)
         {
-            return "Télécharger et créer"
+            return String(localized: "Télécharger et créer")
         }
-        return "Créer"
+        return String(localized: "Créer")
     }
 
     @ViewBuilder
@@ -315,7 +309,7 @@ struct NewVMSheet: View {
                 try await model.create(request)
                 dismiss()
             } catch FvError.Cancelled {
-                draft.error = "Téléchargement annulé : il reprendra où il s'est arrêté."
+                draft.error = String(localized: "Téléchargement annulé : il reprendra où il s'est arrêté.")
                 await model.loadImageCatalog()
             } catch {
                 draft.error = message(for: error)

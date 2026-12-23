@@ -1801,7 +1801,7 @@ pub fn new_gpu3d(
     {
         return Err("virglrenderer n'offre pas le moteur OpenGL (capsets virgl)".into());
     }
-    let hostmem = HostMem::new(hostmem_size, mapper)?;
+    let hostmem = HostMem::new(hostmem_size, mapper, crate::hvf::ipa_page())?;
     hostmem.register_active();
     let shared = Shared::new(size.0, size.1);
     let (tx, rx) = channel();

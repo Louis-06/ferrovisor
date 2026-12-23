@@ -11,10 +11,10 @@ public enum InstallProgress {
     public static func label(_ phase: InstallPhase) -> String? {
         switch phase {
         case .none, .pending: nil
-        case .installing: "Installation de Windows en cours… (environ 6 minutes, la VM s'éteint puis redémarre toute seule)"
+        case .installing: String(localized: "Installation de Windows en cours… (environ 6 minutes, la VM s'éteint puis redémarre toute seule)")
         case .finalizing: finalizingLabel
-        case .failed: "L'installation automatique a échoué : reprenez-la ou passez en installation manuelle."
-        case .timedOut: "L'installation automatique n'a pas abouti dans le délai : reprenez-la ou passez en manuel."
+        case .failed: String(localized: "L'installation automatique a échoué : reprenez-la ou passez en installation manuelle.")
+        case .timedOut: String(localized: "L'installation automatique n'a pas abouti dans le délai : reprenez-la ou passez en manuel.")
         }
     }
 
@@ -37,7 +37,7 @@ public enum InstallProgress {
     }
 
     /// Libellé de l'opération de finalisation (affiché pendant `finishInstall`).
-    public static let finalizingLabel = "Finalisation : éjection de l'ISO et redémarrage de Windows…"
+    public static let finalizingLabel = String(localized: "Finalisation : éjection de l'ISO et redémarrage de Windows…")
 
     /// Faut-il lancer la finalisation maintenant ? Une seule tentative par passage en `finalizing`
     /// (jamais de boucle si l'éjection ou le redémarrage échoue : l'erreur est affichée).

@@ -67,8 +67,8 @@ final class AgentModel {
     var gpuClient: AgentClient? { isConnected ? client : nil }
 
     var statusText: String {
-        guard let i = info else { return "non connecté" }
-        let base = "connecté (version \(i.agentVersion), \(i.os == "linux" ? "Linux" : "Windows") \(i.osVersion))"
+        guard let i = info else { return String(localized: "non connecté") }
+        let base = String(localized: "connecté (version \(i.agentVersion), \(i.os == "linux" ? "Linux" : "Windows") \(i.osVersion))")
         guard let note = updateNote else { return base }
         return "\(base) — \(note)"
     }
@@ -110,8 +110,8 @@ final class AgentModel {
                         self?.details = nil
                         self?.sentScale = nil
                         self?.mount = nil
-                        self?.failPendingDrops("l'agent s'est déconnecté")
-                        self?.exports.failAll("l'agent s'est déconnecté")
+                        self?.failPendingDrops(String(localized: "l'agent s'est déconnecté"))
+                        self?.exports.failAll(String(localized: "l'agent s'est déconnecté"))
                     }
                 },
                 onResolution: { [weak self] ok, _, _, _ in
@@ -277,12 +277,12 @@ final class AgentModel {
             case .success(let outcome):
                 guard !outcome.message.isEmpty else { return }
                 let line = outcome.updated
-                    ? "agent mis à jour automatiquement (\(outcome.message))"
+                    ? String(localized: "agent mis à jour automatiquement (\(outcome.message))")
                     : outcome.message
                 FileHandle.standardError.write(Data("[agent \(vm)] \(line)\n".utf8))
                 self?.updateNote = line
             case .failure(let error):
-                let line = "mise à jour de l'agent impossible : \(message(for: error))"
+                let line = String(localized: "mise à jour de l'agent impossible : \(message(for: error))")
                 FileHandle.standardError.write(Data("[agent \(vm)] \(line)\n".utf8))
                 self?.updateNote = line
             }
@@ -335,7 +335,7 @@ final class AgentModel {
     /// Linux vers Mac : copie `paths` (chemins absolus dans l'invité) puis les livre dans `folder`
     /// (jamais d'écrasement : « nom (1).ext »). Renvoie un message lisible (réussite ou échec).
     func fetchFromGuest(paths: [String], into folder: URL) async -> String {
-        guard isConnected, let client else { return "L'agent n'est pas connecté." }
+        guard isConnected, let client else { return String(localized: "L'agent n'est pas connecté.") }
         let registry = exports
         return await Task.detached { () -> String in
             do {
@@ -347,17 +347,17 @@ final class AgentModel {
                 else {
                     try? client.exportCancel(id: id)
                     client.discardExport(id: id)
-                    return "Délai dépassé."
+                    return String(localized: "Délai dépassé.")
                 }
                 guard outcome.ok else {
                     client.discardExport(id: id)
-                    return "Échec : \(outcome.message)"
+                    return String(localized: "Échec : \(outcome.message)")
                 }
                 let made = try client.deliverExport(id: id, names: outcome.items, into: folder)
                 client.discardExport(id: id)
-                return made.count == 1 ? "1 élément copié dans \(folder.lastPathComponent)." : "\(made.count) éléments copiés dans \(folder.lastPathComponent)."
+                return made.count == 1 ? String(localized: "1 élément copié dans \(folder.lastPathComponent).") : String(localized: "\(String(made.count)) éléments copiés dans \(folder.lastPathComponent).")
             } catch {
-                return "Échec : \(error.localizedDescription)"
+                return String(localized: "Échec : \(error.localizedDescription)")
             }
         }.value
     }
@@ -379,7 +379,7 @@ final class AgentModel {
     /// (pixels du framebuffer) : clonage dans le partage de transfert hors du fil principal, puis
     /// attente de l'accusé de l'agent (90 s au plus).
     func dropFiles(urls: [URL], x: Int, y: Int) async -> DropOutcome {
-        guard isConnected, let client else { return .failed("l'agent n'est pas connecté") }
+        guard isConnected, let client else { return .failed(String(localized: "l'agent n'est pas connecté")) }
         let ticket: DropTicket
         do {
             ticket = try await Task.detached { try client.prepareDrop(urls: urls) }.value
@@ -397,7 +397,7 @@ final class AgentModel {
             let id = ticket.id
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(90))
-                self?.finishDrop(id, .failed("la VM n'a pas répondu"))
+                self?.finishDrop(id, .failed(String(localized: "la VM n'a pas répondu")))
             }
         }
     }
@@ -460,8 +460,8 @@ final class AgentModel {
         client?.close()
         client = nil
         info = nil
-        failPendingDrops("l'agent est arrêté")
-        exports.failAll("l'agent est arrêté")
+        failPendingDrops(String(localized: "l'agent est arrêté"))
+        exports.failAll(String(localized: "l'agent est arrêté"))
         clipboardExport?.cancelAndDiscard()
     }
 }

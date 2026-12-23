@@ -4,7 +4,7 @@ import Foundation
 /// extinction par Windows). La détection est dans le cœur Rust (`fv_backend::crash`, exposée par
 /// `VmInfo.unexpectedStopDetail`/`unexpectedStopLog`) ; l'app affiche seulement le message.
 public enum UnexpectedStop {
-    public static let title = "La machine virtuelle s'est arrêtée de façon inattendue"
+    public static let title = String(localized: "La machine virtuelle s'est arrêtée de façon inattendue")
 
     /// Ce que la fiche affiche.
     public struct Notice: Equatable, Sendable {

@@ -67,7 +67,7 @@ public enum DisplaySettingsLogic {
 
         public var message: String {
             switch self {
-            case .notANumber: return "Saisissez deux nombres entiers (largeur et hauteur)."
+            case .notANumber: return String(localized: "Saisissez deux nombres entiers (largeur et hauteur).")
             case .rejected(let m): return m
             }
         }
@@ -103,7 +103,7 @@ public enum DisplaySettingsLogic {
 
     /// Libellé d'une échelle : « Automatique » ou « 150 % ».
     public static func scaleLabel(_ percent: Int?) -> String {
-        percent.map { "\($0) %" } ?? "Automatique"
+        percent.map { "\($0) %" } ?? String(localized: "Automatique")
     }
 
     /// Phrase d'état sous les réglages, selon la VM (arrêtée ou en marche) et le mode.
@@ -112,15 +112,15 @@ public enum DisplaySettingsLogic {
         if fixed {
             lines.append(
                 running
-                    ? "Appliquée tout de suite à la VM ; la fenêtre met l'écran à l'échelle (bandes noires si les proportions diffèrent)."
-                    : "Prise au démarrage : le GPU virtuel l'annonce déjà (EDID) au firmware et au premier affichage."
+                    ? String(localized: "Appliquée tout de suite à la VM ; la fenêtre met l'écran à l'échelle (bandes noires si les proportions diffèrent).")
+                    : String(localized: "Prise au démarrage : le GPU virtuel l'annonce déjà (EDID) au firmware et au premier affichage.")
             )
         } else {
-            lines.append("La résolution suit la taille de la fenêtre Écran.")
+            lines.append(String(localized: "La résolution suit la taille de la fenêtre Écran."))
         }
         if gpu3d && !isLinux {
             lines.append(
-                "3D (viogpu3d) : Windows reste en 1024×768 jusqu'à l'ouverture de session, puis prend la résolution."
+                String(localized: "3D (viogpu3d) : Windows reste en 1024×768 jusqu'à l'ouverture de session, puis prend la résolution.")
             )
         }
         return lines.joined(separator: " ")

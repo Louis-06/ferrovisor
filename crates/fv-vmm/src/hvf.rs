@@ -5,6 +5,7 @@
 
 use std::ffi::c_void;
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 type HvReturn = i32;
 type HvIpa = u64;
@@ -162,9 +163,30 @@ pub fn max_ipa_bits() -> Result<u32, HvError> {
 /// Machine virtuelle du processus (une seule par processus). Détruite à la libération.
 pub struct HvVm(());
 
+/// Granule des adresses physiques de l'invité : 16 Kio (défaut), ou 4 Kio (voir [`HvVm::create`]).
+static IPA_PAGE: AtomicU64 = AtomicU64::new(16 * 1024);
+
+/// Plus petit alignement accepté par [`vm_map`] pour la VM du processus.
+pub fn ipa_page() -> u64 {
+    IPA_PAGE.load(Ordering::Relaxed)
+}
+
+/// `hv_vm_config_set_ipa_granule(config, HV_IPA_GRANULE_4KB)` : macOS 26 ou plus récent, donc
+/// cherchée à l'exécution. `false` : absente ou refusée (la VM garde le granule de 16 Kio).
+fn set_4k_granule(cfg: *mut c_void) -> bool {
+    type SetGranule = unsafe extern "C" fn(*mut c_void, u32) -> HvReturn;
+    // SAFETY: nom terminé par un zéro ; la signature est celle de `hv_vm_config.h`.
+    unsafe {
+        let f = libc::dlsym(libc::RTLD_DEFAULT, c"hv_vm_config_set_ipa_granule".as_ptr());
+        !f.is_null() && std::mem::transmute::<*mut c_void, SetGranule>(f)(cfg, 0) == 0
+    }
+}
+
 impl HvVm {
-    /// Crée la VM avec un espace d'adresses physiques de `ipa_bits` bits.
-    pub fn create(ipa_bits: u32) -> Result<Self, HvError> {
+    /// Crée la VM avec un espace d'adresses physiques de `ipa_bits` bits. `small_pages` : granule
+    /// de 4 Kio si macOS le permet (pilote 3D de Windows, qui place ses blobs à 4 Kio près) ; un
+    /// peu moins rapide pour les traductions d'adresses, donc jamais par défaut.
+    pub fn create(ipa_bits: u32, small_pages: bool) -> Result<Self, HvError> {
         // SAFETY: la configuration est un objet OS retenu, libéré juste après la création.
         unsafe {
             let cfg = hv_vm_config_create();
@@ -178,6 +200,18 @@ impl HvVm {
                 hv_vm_config_set_ipa_size(cfg, ipa_bits),
                 "hv_vm_config_set_ipa_size",
             )
+            .map(|()| {
+                if small_pages {
+                    if set_4k_granule(cfg) {
+                        IPA_PAGE.store(4096, Ordering::Relaxed);
+                    } else {
+                        eprintln!(
+                            "fv-vmm: granule de 4 Kio indisponible (macOS 26 requis) : \
+                             le pilote 3D de Windows peut échouer"
+                        );
+                    }
+                }
+            })
             .and_then(|()| check(hv_vm_create(cfg), "hv_vm_create"));
             os_release(cfg);
             r?;

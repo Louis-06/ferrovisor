@@ -1,0 +1,96 @@
+name: Bug report
+description: Something does not work as expected (English or French)
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the report. English and French are both fine.
+        **This page is public**: remove user names, IP addresses, passwords and file names from logs and screenshots.
+        For a security vulnerability, stop here and follow the [security policy](https://github.com/Louis-06/ferrovisor/security/policy).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead? Copy the exact error message if there is one.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to reproduce it
+      placeholder: |
+        1. Start the VM
+        2. Open the Network tab
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Ferrovisor version
+      description: Shown in Ferrovisor > About Ferrovisor. If you built it yourself, give the commit.
+      placeholder: 1.0.0-alpha.1
+    validations:
+      required: true
+  - type: input
+    id: mac
+    attributes:
+      label: Mac model and chip
+      description: Apple menu > About This Mac.
+      placeholder: MacBook Pro, M4, 16 GB
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+      placeholder: "27.3"
+    validations:
+      required: true
+  - type: dropdown
+    id: guest
+    attributes:
+      label: System running in the VM
+      options:
+        - Windows 11 ARM
+        - Ubuntu
+        - Debian
+        - Fedora
+        - Kali Linux
+        - Another Linux
+        - Not related to a VM
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      multiple: true
+      options:
+        - Installing or opening the app
+        - Creating a VM
+        - Starting or stopping a VM
+        - Display, resolution or 3D
+        - Sound
+        - Keyboard or mouse
+        - Clipboard, drag and drop, shared folders
+        - Windows apps in macOS windows (Coherence)
+        - Network
+        - Snapshots or clones
+        - Other
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log extract (optional)
+      description: |
+        The engine log is `~/Library/Application Support/Ferrovisor/VMs/<name>.fvm/logs/vmm.log`.
+        The last 50 lines are usually enough. Read them before pasting.
+      render: text
+  - type: checkboxes
+    id: check
+    attributes:
+      label: Before sending
+      options:
+        - label: I removed personal data from the text, logs and screenshots.
+          required: true

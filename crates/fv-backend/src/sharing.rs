@@ -146,9 +146,7 @@ impl ShareLayout {
             h ^= u64::from(*b);
             h = h.wrapping_mul(0x0100_0000_01b3);
         }
-        home_dir()
-            .join(".ferrovisor/sock")
-            .join(format!("{h:016x}"))
+        sock_base().join(format!("{h:016x}"))
     }
     /// Dossier `<sock_root>/<nom>`.
     pub fn sock_dir(&self, name: &str) -> PathBuf {
@@ -157,6 +155,16 @@ impl ShareLayout {
     /// Lien symbolique vers le dossier partagé (quand son chemin contient `%`).
     pub fn folder_link(&self) -> PathBuf {
         self.root.join("folder")
+    }
+}
+
+/// Parent des dossiers courts. Construction de développement (tests) : dossier temporaire de
+/// l'utilisateur, vidé par macOS ; sinon chaque passage laisserait des restes dans `~/.ferrovisor`.
+fn sock_base() -> PathBuf {
+    if cfg!(debug_assertions) {
+        std::env::temp_dir().join("fv-sock")
+    } else {
+        home_dir().join(".ferrovisor/sock")
     }
 }
 
@@ -537,7 +545,7 @@ pub fn stop_share_processes(bundle: &VmBundle) -> fv_net::smbreap::Reaped {
 pub fn remove_sock_dirs(bundle: &VmBundle) {
     let layout = ShareLayout::new(bundle);
     let root = layout.sock_root();
-    if root != layout.root() && root.starts_with(home_dir().join(".ferrovisor/sock")) {
+    if root != layout.root() && root.starts_with(sock_base()) {
         let _ = fs::remove_dir_all(root);
     }
 }

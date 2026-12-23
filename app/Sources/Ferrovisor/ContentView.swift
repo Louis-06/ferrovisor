@@ -11,6 +11,9 @@ struct ContentView: View {
             if !model.missingTools.isEmpty {
                 MissingToolsBanner(tools: model.missingTools)
             }
+            if let release = model.updates.available {
+                UpdateBanner(release: release, updates: model.updates)
+            }
             NavigationSplitView {
                 SidebarView()
                     .navigationSplitViewColumnWidth(min: 200, ideal: 240)
@@ -51,6 +54,17 @@ struct ContentView: View {
             actions: { Button("OK", role: .cancel) {} },
             message: { Text(model.errorMessage ?? "") }
         )
+        .alert(
+            model.updates.outcome == .upToDate ? "Ferrovisor est à jour" : "Recherche impossible",
+            isPresented: Binding(
+                get: { model.updates.outcome != nil },
+                set: { if !$0 { model.updates.outcome = nil } }),
+            actions: { Button("OK", role: .cancel) {} },
+            message: {
+                if case .failed(let text) = model.updates.outcome { Text(text) }
+            }
+        )
+        .task { await model.updates.checkIfDue() }
         // Rafraîchissement toutes les 2 s tant que la fenêtre est visible.
         .task { await model.loadDoctor() }
         .task {
@@ -101,11 +115,11 @@ struct MissingToolsBanner: View {
 extension VmState {
     var label: String {
         switch self {
-        case .stopped: "Arrêtée"
-        case .starting: "Démarrage"
-        case .running: "En cours"
-        case .stopping: "Arrêt en cours"
-        case .error(let message): "Erreur : \(message)"
+        case .stopped: String(localized: "Arrêtée")
+        case .starting: String(localized: "Démarrage")
+        case .running: String(localized: "En cours")
+        case .stopping: String(localized: "Arrêt en cours")
+        case .error(let message): String(localized: "Erreur : \(message)")
         }
     }
 

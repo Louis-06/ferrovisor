@@ -258,6 +258,16 @@ pub fn build(complete: bool, app: &Path) -> Res<PathBuf> {
     )
     .map_err(ctx("écriture de Info.plist"))?;
 
+    // Langues : les clés sont les textes français du code ; anglais pour toute autre langue.
+    let en = fs::read_to_string(r.join("app/Resources/en.lproj/Localizable.strings"))
+        .map_err(ctx("lecture des textes anglais"))?;
+    let fr = crate::i18n::french_table(&en)?;
+    for (lang, text) in [("en", &en), ("fr", &fr)] {
+        let dir = app.join(format!("Contents/Resources/{lang}.lproj"));
+        fs::create_dir_all(&dir).map_err(ctx("dossier de langue"))?;
+        fs::write(dir.join("Localizable.strings"), text).map_err(ctx("textes de l'app"))?;
+    }
+
     // Icône de l'app (dessin source : app/Resources/icone.svg).
     copy_file(
         &r.join("app/Resources/AppIcon.icns"),

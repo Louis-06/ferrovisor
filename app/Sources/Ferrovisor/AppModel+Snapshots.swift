@@ -44,7 +44,7 @@ extension AppModel {
     func takeSnapshot(_ name: String, snapshotName: String, description: String) async {
         let live = vms.first { $0.name == name }?.state == .running
         await runLong(
-            name, live ? "Instantané avec la mémoire…" : "Instantané…",
+            name, live ? String(localized: "Instantané avec la mémoire…") : String(localized: "Instantané…"),
             { progress in
                 _ = try await service.takeSnapshot(
                     name, snapshotName: snapshotName, description: description, progress: progress)
@@ -59,7 +59,7 @@ extension AppModel {
 
     /// Repli : arrête la VM proprement, instantané à froid, puis redémarre la VM.
     func takeSnapshotAfterShutdown(_ offer: ShutdownOffer) async {
-        await runLong(offer.vm, "Arrêt de la VM…") { progress in
+        await runLong(offer.vm, String(localized: "Arrêt de la VM…")) { progress in
             _ = try await service.takeSnapshotAfterShutdown(
                 offer.vm, snapshotName: offer.snapshotName, description: offer.description, restart: true,
                 progress: progress)
@@ -72,7 +72,7 @@ extension AppModel {
         snapshotUI.notice[name] = nil
         snapshotUI.unstable.remove(name)
         await runLong(
-            name, "Restauration de « \(target.snapshot.name) »…",
+            name, String(localized: "Restauration de « \(target.snapshot.name) »…"),
             { progress in
                 let r = try await service.restoreSnapshot(
                     name, snapshot: target.snapshot.id, resumeMemory: !diskOnly, progress: progress)
@@ -90,7 +90,7 @@ extension AppModel {
     }
 
     func deleteSnapshot(_ target: SnapshotTarget) async {
-        await run(target.vm, "Suppression de « \(target.snapshot.name) »…") {
+        await run(target.vm, String(localized: "Suppression de « \(target.snapshot.name) »…")) {
             try await service.deleteSnapshot(target.vm, snapshot: target.snapshot.id)
         }
         await loadSnapshots(target.vm)

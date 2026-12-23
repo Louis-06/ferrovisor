@@ -64,7 +64,7 @@ impl From<RestoreOutcome> for RestoreResult {
     fn from(o: RestoreOutcome) -> Self {
         Self {
             resumed_memory: o.resumed_memory,
-            warning: o.warning,
+            warning: fv_i18n::tr_opt(o.warning),
         }
     }
 }
@@ -184,7 +184,7 @@ impl FvManager {
             .find(|e| e.meta.id == id)
             .map(Into::into)
             .ok_or_else(|| FvError::Backend {
-                message: format!("instantané {id} introuvable après sa création"),
+                message: fv_i18n::tr(format!("instantané {id} introuvable après sa création")),
             })
     }
 }

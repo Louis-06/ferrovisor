@@ -288,8 +288,8 @@ final class DisplayNSView: NSView {
         }
         window?.subtitle =
             (captured ?? self.captured)
-            ? "Clavier et souris capturés. Ctrl + Option pour les libérer"
-            : "Cliquez dans la fenêtre pour capturer le clavier et la souris"
+            ? String(localized: "Clavier et souris capturés. Ctrl + Option pour les libérer")
+            : String(localized: "Cliquez dans la fenêtre pour capturer le clavier et la souris")
     }
 
     override func resetCursorRects() {
@@ -500,7 +500,7 @@ extension DisplayNSView {
             agentConnected: agent?.isConnected ?? false, reason: agent?.dropUnavailableReason)
         dropAllowed = refusal == nil
         if let refusal {
-            showNotice("Glisser-déposer indisponible : \(refusal)", for: 5)
+            showNotice(String(localized: "Glisser-déposer indisponible : \(refusal)"), for: 5)
             return []
         }
         showNotice(nil)

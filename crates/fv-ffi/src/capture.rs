@@ -13,7 +13,7 @@ use crate::{FvError, FvManager};
 /// (trois lignes : erreur, filtre, repère).
 #[uniffi::export]
 pub fn check_capture_filter(text: String) -> Option<String> {
-    check_filter(&text).err()
+    fv_i18n::tr_opt(check_filter(&text).err())
 }
 
 /// Une capture connue du démon.
@@ -57,7 +57,7 @@ impl From<CaptureInfo> for CaptureStatus {
             overwritten: c.overwritten,
             file_packets: c.file_packets,
             file_dropped: c.file_dropped,
-            file_error: c.file_error,
+            file_error: fv_i18n::tr_opt(c.file_error),
             first_seq: c.first_seq,
             next_seq: c.next_seq,
             snaplen: c.snaplen,
@@ -111,7 +111,7 @@ impl From<PacketRow> for CaptureRow {
             src: r.src,
             dst: r.dst,
             proto: r.proto,
-            info: r.info,
+            info: fv_i18n::tr(r.info),
         }
     }
 }
@@ -151,7 +151,7 @@ pub struct CaptureTreeLine {
 fn flatten(nodes: &[TreeNode], depth: u32, out: &mut Vec<CaptureTreeLine>) {
     for n in nodes {
         out.push(CaptureTreeLine {
-            label: n.label.clone(),
+            label: fv_i18n::tr(n.label.clone()),
             offset: n.offset as u32,
             len: n.len as u32,
             depth,

@@ -254,7 +254,7 @@ extension AppModel {
         do {
             _ = try await service.setNicLink(vm, index: index, up: nic.linkDown)
             await loadNics(vm)
-            t.say(nic.linkDown ? "Câble de la carte \(index + 1) de « \(vm) » rebranché." : "Câble de la carte \(index + 1) de « \(vm) » coupé.")
+            t.say(nic.linkDown ? String(localized: "Câble de la carte \(Int(index) + 1) de « \(vm) » rebranché.") : String(localized: "Câble de la carte \(Int(index) + 1) de « \(vm) » coupé."))
             rebuildTopology()
         } catch { t.say(message(for: error), error: true) }
     }
@@ -283,13 +283,13 @@ extension AppModel {
             do {
                 try await service.removeNic(vm, index: index)
                 await loadNics(vm)
-                t.say("Carte \(index + 1) de « \(vm) » retirée.")
+                t.say(String(localized: "Carte \(Int(index) + 1) de « \(vm) » retirée."))
             } catch { t.say(message(for: error), error: true) }
         case .deleteNetwork(let name):
             do {
                 try await service.deleteNetwork(name)
                 if let list = try? await service.networks() { networkUI.networks = list }
-                t.say("Réseau « \(name) » supprimé.")
+                t.say(String(localized: "Réseau « \(name) » supprimé."))
             } catch { t.say(message(for: error), error: true) }
         }
         rebuildTopology()

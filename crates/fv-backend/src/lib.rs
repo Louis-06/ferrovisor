@@ -9,12 +9,14 @@ mod native_snapshot;
 pub mod netcards;
 mod process;
 mod qmp;
+pub mod regional;
 pub mod relay;
 pub mod sharing;
 mod tools;
 pub mod tools_media;
 pub mod transfer;
 mod unattend;
+mod winlocale;
 
 pub use common::{
     build_relay_args, build_swtpm_args, relay_binary, shell_quote, shell_quote_always,

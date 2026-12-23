@@ -1,0 +1,22 @@
+name: Feature request
+description: Suggest an improvement (English or French)
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What are you trying to do?
+      description: Describe the need first, then the solution you have in mind if you have one.
+    validations:
+      required: true
+  - type: dropdown
+    id: guest
+    attributes:
+      label: Which systems does it concern?
+      options:
+        - Windows
+        - Linux
+        - Both
+        - The app itself
+    validations:
+      required: true

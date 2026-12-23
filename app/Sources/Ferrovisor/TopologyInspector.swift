@@ -62,7 +62,7 @@ struct TopologyInspector: View {
         HStack(spacing: 8) {
             Image(systemName: n.icon).font(.title2).foregroundStyle(n.tone == .neutral ? Color.secondary : n.tone.color)
             VStack(alignment: .leading) {
-                Text(n.title).font(.title3.bold())
+                Text(networkLabel(n.title)).font(.title3.bold())
                 if !n.subtitle.isEmpty { Text(n.subtitle).font(.callout).foregroundStyle(.secondary) }
             }
         }
@@ -112,7 +112,7 @@ struct TopologyInspector: View {
         HStack {
             Menu("Ajouter une carte sur") {
                 ForEach(model.networkUI.networks.map(\.name), id: \.self) { net in
-                    Button(net) { Task { await model.topologyAdd(vm: n.title, to: net) } }
+                    Button(networkLabel(net)) { Task { await model.topologyAdd(vm: n.title, to: net) } }
                 }
             }
             Button("Capturer…") { openWindow(id: "capture", value: CaptureWindowTarget(vm: n.title)) }
@@ -123,8 +123,8 @@ struct TopologyInspector: View {
     private func vmNote(_ n: TopoNode) -> String {
         let running = model.vms.first { $0.name == n.title }?.state == .running
         return running
-            ? "VM en marche : le câble se coupe à chaud, mais on ne déplace ni n'ajoute de carte (arrêtez la VM)."
-            : "VM arrêtée : tirez le rond d'un lien vers un autre réseau pour déplacer une carte."
+            ? String(localized: "VM en marche : le câble se coupe à chaud, mais on ne déplace ni n'ajoute de carte (arrêtez la VM).")
+            : String(localized: "VM arrêtée : tirez le rond d'un lien vers un autre réseau pour déplacer une carte.")
     }
 
     @ViewBuilder private func networkDetail(_ n: TopoNode) -> some View {
@@ -132,7 +132,7 @@ struct TopologyInspector: View {
             Text(networkKindExplanation(kind: kind)).font(.callout).foregroundStyle(.secondary)
         }
         let vms = model.vmsUsing(network: n.title)
-        Text(vms.isEmpty ? "Aucune machine branchée." : "Machines : " + vms.joined(separator: ", ")).font(.callout)
+        Text(vms.isEmpty ? String(localized: "Aucune machine branchée.") : String(localized: "Machines : \(vms.joined(separator: ", "))")).font(.callout)
         if !n.badges.isEmpty { Text(n.badges.joined(separator: " · ")).font(.callout).foregroundStyle(.secondary) }
         HStack {
             Button("Capturer…") { openWindow(id: "capture", value: CaptureWindowTarget(network: n.title)) }
@@ -153,7 +153,7 @@ struct TopologyInspector: View {
 
     @ViewBuilder private func edgeDetail(_ e: TopoEdge) -> some View {
         if let ref = e.nicRef, let nic = model.networkUI.nics[ref.vm]?.first(where: { $0.index == ref.index }) {
-            Text("Carte \(nic.index + 1) de « \(ref.vm) »").font(.title3.bold())
+            Text("Carte \(Int(nic.index) + 1) de « \(ref.vm) »").font(.title3.bold())
             Text(networkNicText(nic: nic)).font(.callout).foregroundStyle(.secondary)
             Label(networkLinkText(down: nic.linkDown), systemImage: nic.linkDown ? "cable.connector.slash" : "cable.connector")
                 .foregroundStyle(nic.linkDown ? .orange : .primary)
@@ -180,7 +180,7 @@ struct TopologyInspector: View {
             }
             Menu("Déplacer la carte vers") {
                 ForEach(model.networkUI.networks.map(\.name).filter { $0 != nic.network }, id: \.self) { n in
-                    Button(n) { Task { await model.topologyMove(vm: ref.vm, index: ref.index, to: n) } }
+                    Button(networkLabel(n)) { Task { await model.topologyMove(vm: ref.vm, index: ref.index, to: n) } }
                 }
             }
             Button("Retirer cette carte…", role: .destructive) { model.topologyAskRemoveNic(vm: ref.vm, index: ref.index) }

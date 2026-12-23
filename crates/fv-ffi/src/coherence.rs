@@ -554,7 +554,9 @@ impl CoherenceFlow {
                 co::FlowAction::SendEnable => FlowActionInfo::SendEnable,
                 co::FlowAction::Wake => FlowActionInfo::Wake,
                 co::FlowAction::Activated => FlowActionInfo::Activated,
-                co::FlowAction::Abort(m) => FlowActionInfo::Abort { message: m },
+                co::FlowAction::Abort(m) => FlowActionInfo::Abort {
+                    message: fv_i18n::tr(m),
+                },
             })
     }
 }
@@ -978,7 +980,12 @@ pub fn app_groups(windows: Vec<WinInfo>) -> Vec<AppGroupInfo> {
             }),
             close_order: g.close_order(),
             key: g.key,
-            name: g.name,
+            // Seul le nom de repli est un texte ; les autres sont des noms d'applications.
+            name: if g.name == "Application Windows" {
+                fv_i18n::tr(g.name)
+            } else {
+                g.name
+            },
             exe_path: g.exe_path,
             app_id: g.app_id,
             windows: g.windows.into_iter().map(app_window).collect(),
@@ -1071,13 +1078,13 @@ pub fn transfer_progress_delay() -> f64 {
 /// Taille lisible (« 1,5 Mo »).
 #[uniffi::export]
 pub fn transfer_size_text(bytes: u64) -> String {
-    ft::size_text(bytes)
+    fv_i18n::tr(ft::size_text(bytes))
 }
 
 /// Texte de progression (« 3 Mo sur 12 Mo »).
 #[uniffi::export]
 pub fn transfer_progress_text(done: u64, total: u64) -> String {
-    ft::progress_text(done, total)
+    fv_i18n::tr(ft::progress_text(done, total))
 }
 
 /// Avancement entre 0 et 1, s'il est connu.
@@ -1089,7 +1096,7 @@ pub fn transfer_fraction(done: u64, total: u64) -> Option<f64> {
 /// Titre de la fenêtre de progression.
 #[uniffi::export]
 pub fn transfer_progress_title(count: u64) -> String {
-    ft::progress_title(count)
+    fv_i18n::tr(ft::progress_title(count))
 }
 
 /// Alerte à montrer pour un échec (vide pour une annulation).
@@ -1102,7 +1109,10 @@ pub struct FailureAlert {
 /// Alerte à montrer pour le message d'échec d'une exportation, `None` si rien à dire.
 #[uniffi::export]
 pub fn transfer_failure_alert(message: String) -> Option<FailureAlert> {
-    ft::failure_alert(&message).map(|(title, text)| FailureAlert { title, text })
+    ft::failure_alert(&message).map(|(title, text)| FailureAlert {
+        title: fv_i18n::tr(title),
+        text: fv_i18n::tr(text),
+    })
 }
 
 /// Ce que le presse-papiers du Mac contient de nouveau.
@@ -1256,32 +1266,34 @@ pub fn capture_relative_time(ts: u64, origin: u64) -> String {
 
 #[uniffi::export]
 pub fn capture_direction_text(dir: String) -> String {
-    cp::direction_text(&dir).to_string()
+    fv_i18n::tr(cp::direction_text(&dir))
 }
 
 #[uniffi::export]
 pub fn capture_verdict_text(verdict: String) -> Option<String> {
-    cp::verdict_text(&verdict).map(str::to_string)
+    fv_i18n::tr_opt(cp::verdict_text(&verdict).map(str::to_string))
 }
 
 #[uniffi::export]
 pub fn capture_verdict_explanation(verdict: String) -> Option<String> {
-    cp::verdict_explanation(&verdict).map(str::to_string)
+    fv_i18n::tr_opt(cp::verdict_explanation(&verdict).map(str::to_string))
 }
 
 /// Texte de la ligne d'état d'une capture.
 #[uniffi::export]
 pub fn capture_status_text(status: crate::capture::CaptureStatus) -> String {
-    cp::status_text(&cp::StatusSummary {
-        running: status.running,
-        seen: status.seen,
-        matched: status.matched,
-        blocked: status.blocked,
-        overwritten: status.overwritten,
-        file: status.file,
-        file_packets: status.file_packets,
-        file_dropped: status.file_dropped,
-        file_error: status.file_error,
+    fv_i18n::tr({
+        cp::status_text(&cp::StatusSummary {
+            running: status.running,
+            seen: status.seen,
+            matched: status.matched,
+            blocked: status.blocked,
+            overwritten: status.overwritten,
+            file: status.file,
+            file_packets: status.file_packets,
+            file_dropped: status.file_dropped,
+            file_error: status.file_error,
+        })
     })
 }
 
@@ -1304,12 +1316,12 @@ pub fn capture_export_name(target: String) -> String {
 /// Problème d'un filtre de capture saisi (vide ou valide : `None`).
 #[uniffi::export]
 pub fn capture_filter_problem(text: String) -> Option<String> {
-    cp::filter_problem(&text)
+    fv_i18n::tr_opt(cp::filter_problem(&text))
 }
 
 #[uniffi::export]
 pub fn capture_start_block(vm_running: bool, is_network_scope: bool) -> Option<String> {
-    cp::start_block(vm_running, is_network_scope).map(str::to_string)
+    fv_i18n::tr_opt(cp::start_block(vm_running, is_network_scope).map(str::to_string))
 }
 
 /// Un nœud de l'arbre de décodage d'un paquet.
@@ -1422,13 +1434,15 @@ pub fn capture_stream_blocks(
 
 #[uniffi::export]
 pub fn capture_stream_title(info: crate::capture::CaptureStreamInfo) -> String {
-    cp::stream_title(&cp::StreamSummary {
-        client: info.client.clone(),
-        server: info.server.clone(),
-        packets: info.packets,
-        client_bytes: info.client_bytes,
-        server_bytes: info.server_bytes,
-        truncated: info.truncated,
+    fv_i18n::tr({
+        cp::stream_title(&cp::StreamSummary {
+            client: info.client.clone(),
+            server: info.server.clone(),
+            packets: info.packets,
+            client_bytes: info.client_bytes,
+            server_bytes: info.server_bytes,
+            truncated: info.truncated,
+        })
     })
 }
 

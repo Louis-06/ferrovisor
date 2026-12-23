@@ -91,24 +91,24 @@ struct TopologyWindow: View {
         switch model.topology.confirm {
         case .removeNic(let vm, let i):
             let nic = model.networkUI.nics[vm]?.first { $0.index == i }
-            return nic.map { topologyRemoveConfirmTitle(vm: vm, nic: $0) } ?? "Retirer cette carte ?"
+            return nic.map { topologyRemoveConfirmTitle(vm: vm, nic: $0) } ?? String(localized: "Retirer cette carte ?")
         case .deleteNetwork(let n): return topologyDeleteNetworkConfirmTitle(name: n)
         case nil: return ""
         }
     }
 
     private var confirmButton: String {
-        if case .deleteNetwork = model.topology.confirm { return "Supprimer le réseau" }
-        return "Retirer la carte"
+        if case .deleteNetwork = model.topology.confirm { return String(localized: "Supprimer le réseau") }
+        return String(localized: "Retirer la carte")
     }
 
     private var confirmMessage: String {
         switch model.topology.confirm {
         case .removeNic(let vm, let i):
             guard let nic = model.networkUI.nics[vm]?.first(where: { $0.index == i }) else { return "" }
-            return "La carte \(i + 1) et son adresse sur « \(nic.network) » sont retirées de la VM. Les VM en marche ne sont jamais modifiées."
+            return String(localized: "La carte \(Int(i) + 1) et son adresse sur « \(nic.network) » sont retirées de la VM. Les VM en marche ne sont jamais modifiées.")
         case .deleteNetwork(let n):
-            return "Le réseau « \(n) » et ses réservations d'adresses sont supprimés. Aucune VM n'y est branchée. Cette action est définitive."
+            return String(localized: "Le réseau « \(n) » et ses réservations d'adresses sont supprimés. Aucune VM n'y est branchée. Cette action est définitive.")
         case nil: return ""
         }
     }
@@ -339,7 +339,7 @@ struct TopologyWindow: View {
 /// Poignée ronde au bout d'un lien (tirer pour déplacer ou ajouter une carte).
 struct HandleView: View {
     let system: String
-    let help: String
+    let help: LocalizedStringKey
     let tone: Color
 
     var body: some View {
@@ -497,7 +497,7 @@ struct NodeMenu: View {
         case .vm:
             let nics = model.networkUI.nics[node.title] ?? []
             ForEach(nics, id: \.index) { nic in
-                Menu("Carte \(nic.index + 1) · \(nic.network)") { NicMenu(vm: node.title, index: nic.index) }
+                Menu("Carte \(Int(nic.index) + 1) · \(nic.network)") { NicMenu(vm: node.title, index: nic.index) }
             }
             Menu("Ajouter une carte sur") {
                 ForEach(model.networkUI.networks.map(\.name), id: \.self) { n in

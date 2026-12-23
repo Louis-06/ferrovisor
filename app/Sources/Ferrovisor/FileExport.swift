@@ -82,7 +82,7 @@ final class FileExportCoordinator: @unchecked Sendable {
                 }, timeout: timeout)
             }
         }
-        return job.wait(timeout: timeout, pumpRunLoop: false) ?? .failure("délai dépassé")
+        return job.wait(timeout: timeout, pumpRunLoop: false) ?? .failure(String(localized: "délai dépassé"))
     }
 
     @MainActor private static func waitOnMain(
@@ -107,7 +107,7 @@ final class FileExportCoordinator: @unchecked Sendable {
                 }
             }
         }
-        return job.outcome ?? .failure("délai dépassé")
+        return job.outcome ?? .failure(String(localized: "délai dépassé"))
     }
 
     func cancelAndDiscard() {
@@ -130,7 +130,7 @@ enum ExportFailureAlert {
         alert.alertStyle = .warning
         alert.messageText = title
         alert.informativeText = text
-        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: String(localized: "OK"))
         NSApp.activate(ignoringOtherApps: true)
         if let window = NSApp.keyWindow ?? NSApp.mainWindow, window.isVisible {
             alert.beginSheetModal(for: window, completionHandler: nil)
@@ -161,7 +161,7 @@ final class ProgressPanel: NSObject {
         bar.style = .bar
         bar.isIndeterminate = true
         bar.startAnimation(nil)
-        let button = NSButton(title: "Annuler", target: self, action: #selector(cancel))
+        let button = NSButton(title: String(localized: "Annuler"), target: self, action: #selector(cancel))
         button.frame = NSRect(x: 280, y: 10, width: 80, height: 28)
         button.keyEquivalent = "\u{1b}"
         for v in [label, bar, button] as [NSView] { content.addSubview(v) }
@@ -171,7 +171,7 @@ final class ProgressPanel: NSObject {
 
     @objc private func cancel() {
         cancelled = true
-        label.stringValue = "Annulation…"
+        label.stringValue = String(localized: "Annulation…")
     }
 
     func update(done: UInt64, total: UInt64) {

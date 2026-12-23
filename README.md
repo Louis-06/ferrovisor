@@ -11,7 +11,12 @@ top of Apple's Hypervisor.framework; the interface is written in SwiftUI.
 This is a personal project, not affiliated with Parallels, Microsoft, Apple or any of the distributions mentioned here.
 Trademarks belong to their owners.
 
-**The app and the detailed documentation are currently in French only.**
+The app is available in English and French and follows the language of your Mac. The `fvctl` command line tool and the
+detailed documentation are in French only for now.
+
+![The Ferrovisor window: list of virtual machines and network settings of the selected one](docs/images/main-window.png)
+
+![Ubuntu desktop running in a virtual machine](docs/images/ubuntu-desktop.png)
 
 ## Status
 
@@ -25,8 +30,17 @@ Trademarks belong to their owners.
 | 3D acceleration | experimental, off by default |
 | Microphone, USB passthrough, nested virtualization, Intel Macs | not available |
 
-Everything is developed and tested on **a single machine**: an M5 Mac running macOS 27. The app is built for macOS 15
-and later, but other chips and versions have not been tried.
+### Which Macs and macOS versions?
+
+| | |
+|---|---|
+| **Tested** | one Mac only: M5, 16 GB, macOS 27.3 |
+| **Should work, never tried** | other Apple Silicon Macs (M1 and later) on macOS 15 or later |
+| **3D acceleration** | the bundled 3D libraries are built for macOS 27.2 or later; leave 3D off on older versions |
+| **Does not work** | Intel Macs; macOS 14 and earlier (the engine needs an interrupt controller added in macOS 15) |
+
+If you try another Mac or macOS version, please
+[tell us how it went](https://github.com/Louis-06/ferrovisor/issues/new/choose), even when everything works.
 
 ## Install
 
@@ -39,7 +53,9 @@ You need an Apple Silicon Mac. For Windows, you must provide the Windows 11 ARM 
 3. The app is **not notarized by Apple**, so macOS blocks the first launch. If you trust the copy you have, go to
    System Settings > Privacy & Security and click **Open Anyway**.
 
-The app is self-contained. It asks before downloading anything. Bridged and host-only networks need a small
+The app is self-contained. It asks before downloading anything. Once a day it asks GitHub whether a newer version exists;
+the request contains no information about you or your Mac, nothing is downloaded, and you can turn it off in the
+Ferrovisor menu (**Check Every Day**). Bridged and host-only networks need a small
 privileged helper, installed only at your request with your administrator password; everything else runs under your
 own account.
 
@@ -121,5 +137,5 @@ Most of the code is written with the help of Claude (Anthropic), under the autho
 ## License
 
 [Apache-2.0](LICENSE), except where stated in [NOTICE](NOTICE). The app includes third-party software under other licenses,
-including DXMT (LGPL-2.1-or-later). Their texts and source locations ship inside the app: **Ferrovisor > Licences des
-composants…**
+including DXMT (LGPL-2.1-or-later). Their texts and source locations ship inside the app: **Ferrovisor > Component
+Licenses…**

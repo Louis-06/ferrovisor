@@ -83,8 +83,8 @@ public struct CaptureWindowTarget: Codable, Hashable, Sendable {
     public init(network: String) { self.network = network }
 
     public var title: String {
-        if let vm { return "Capture · \(vm)" }
-        return "Capture · réseau \(network ?? "?")"
+        if let vm { return String(localized: "Capture · \(vm)") }
+        return String(localized: "Capture · réseau \(network ?? "?")")
     }
 
     public var isNetwork: Bool { vm == nil }

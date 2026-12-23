@@ -96,10 +96,15 @@ pub fn is_valid_vm_name(name: &str) -> bool {
 
 /// Nom proposé pour le clone : « <nom> copie », puis « <nom> copie 2 »…
 pub fn suggest_clone_name(name: &str, existing: &[String]) -> String {
-    let mut candidate = format!("{name} copie");
+    clone_name_in(name, existing, fv_i18n::english())
+}
+
+fn clone_name_in(name: &str, existing: &[String], en: bool) -> String {
+    let copy = if en { "copy" } else { "copie" };
+    let mut candidate = format!("{name} {copy}");
     let mut n = 2;
     while existing.contains(&candidate) {
-        candidate = format!("{name} copie {n}");
+        candidate = format!("{name} {copy} {n}");
         n += 1;
     }
     candidate.chars().take(64).collect()
@@ -108,6 +113,12 @@ pub fn suggest_clone_name(name: &str, existing: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nom_de_clone_anglais() {
+        let taken = vec!["web copy".to_string()];
+        assert_eq!(clone_name_in("web", &taken, true), "web copy 2");
+    }
 
     #[test]
     fn tailles() {

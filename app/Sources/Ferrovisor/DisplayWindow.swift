@@ -105,7 +105,7 @@ final class DisplayModel {
                         ? .waiting(.connecting)
                         : .waiting(
                             .noScreen(
-                                "Écran indisponible : la VM tourne mais son écran ne répond pas. Arrêtez-la puis redémarrez-la pour l'afficher ici."
+                                String(localized: "Écran indisponible : la VM tourne mais son écran ne répond pas. Arrêtez-la puis redémarrez-la pour l'afficher ici.")
                             ))
                 }
             case .starting, .stopping:

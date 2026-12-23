@@ -746,8 +746,8 @@ impl From<act::Verdict> for TopoVerdict {
     fn from(v: act::Verdict) -> Self {
         Self {
             allowed: v.allowed,
-            refusal: v.refusal,
-            notes: v.notes,
+            refusal: fv_i18n::tr_opt(v.refusal),
+            notes: fv_i18n::tr_all(v.notes),
         }
     }
 }
@@ -879,7 +879,9 @@ pub fn topology_drop_action(
             act::LinkDrop::Move { vm, index, to } => TopoDrop::Move { vm, index, to },
             act::LinkDrop::Add { vm, to } => TopoDrop::Add { vm, to },
             act::LinkDrop::Nothing => TopoDrop::Nothing,
-            act::LinkDrop::Refused(message) => TopoDrop::Refused { message },
+            act::LinkDrop::Refused(message) => TopoDrop::Refused {
+                message: fv_i18n::tr(message),
+            },
         },
         verdict: v.into(),
     }
@@ -887,20 +889,20 @@ pub fn topology_drop_action(
 
 #[uniffi::export]
 pub fn topology_move_done(vm: String, nic_: VmNic, to: String) -> String {
-    act::move_done(&vm, &nic(&nic_), &to)
+    fv_i18n::tr(act::move_done(&vm, &nic(&nic_), &to))
 }
 
 #[uniffi::export]
 pub fn topology_add_done(vm: String, to: String) -> String {
-    act::add_done(&vm, &to)
+    fv_i18n::tr(act::add_done(&vm, &to))
 }
 
 #[uniffi::export]
 pub fn topology_remove_confirm_title(vm: String, nic_: VmNic) -> String {
-    act::remove_confirm_title(&vm, &nic(&nic_))
+    fv_i18n::tr(act::remove_confirm_title(&vm, &nic(&nic_)))
 }
 
 #[uniffi::export]
 pub fn topology_delete_network_confirm_title(name: String) -> String {
-    act::delete_network_confirm_title(&name)
+    fv_i18n::tr(act::delete_network_confirm_title(&name))
 }

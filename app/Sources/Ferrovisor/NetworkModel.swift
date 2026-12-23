@@ -2,6 +2,12 @@ import FerrovisorKit
 import Foundation
 import Observation
 
+/// Nom affiché d'un réseau : seul celui créé par Ferrovisor (« partage ») est traduit, les autres sont
+/// ceux de l'utilisateur. Le vrai nom reste l'identifiant partout ailleurs.
+func networkLabel(_ name: String) -> String {
+    name == "partage" ? String(localized: "partage") : name
+}
+
 /// État de la fenêtre « Réseaux » et des cartes réseau des VM (thread principal).
 @MainActor @Observable
 final class NetworkUI {
@@ -172,7 +178,7 @@ extension AppModel {
             let pipe = Pipe()
             p.standardOutput = pipe
             p.standardError = pipe
-            do { try p.run() } catch { return (false, "osascript : \(error.localizedDescription)") }
+            do { try p.run() } catch { return (false, String(localized: "osascript : \(error.localizedDescription)")) }
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
             p.waitUntilExit()
             let out = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -187,7 +193,7 @@ extension AppModel {
             FileManager.default.isExecutableFile(atPath: r.binary)
         else {
             ui.helperMessage =
-                "Cette version de Ferrovisor n'embarque pas l'assistant réseau (lancez scripts/build-net-helper.sh puis scripts/build-app.sh, ou `fvctl net-helper install-command`)."
+                String(localized: "Cette version de Ferrovisor n'embarque pas l'assistant réseau (lancez scripts/build-net-helper.sh puis scripts/build-app.sh, ou `fvctl net-helper install-command`).")
             return
         }
         ui.helperBusy = true
@@ -198,15 +204,15 @@ extension AppModel {
         } else {
             cmd = netHelperInstallCommand(script: r.script, binary: r.binary, uid: getuid())
         }
-        let res = await runAsAdministrator(cmd, prompt: "Ferrovisor installe l'assistant réseau (ponts et hôte seul).")
-        ui.helperMessage = res.ok ? res.output : "Installation non effectuée : \(res.output)"
+        let res = await runAsAdministrator(cmd, prompt: String(localized: "Ferrovisor installe l'assistant réseau (ponts et hôte seul)."))
+        ui.helperMessage = res.ok ? translateText(text: res.output) : String(localized: "Installation non effectuée : \(translateText(text: res.output))")
         await loadNetHelper()
     }
 
     func uninstallNetHelper() async {
         let ui = networkUI
         guard let r = netHelperResources(script: "uninstall-net-helper.sh") else {
-            ui.helperMessage = "Script de désinstallation introuvable dans l'application (`fvctl net-helper uninstall-command`)."
+            ui.helperMessage = String(localized: "Script de désinstallation introuvable dans l'application (`fvctl net-helper uninstall-command`).")
             return
         }
         ui.helperBusy = true
@@ -214,8 +220,8 @@ extension AppModel {
         let cmd =
             netHelperSetup().map { netHelperSetupUninstallCommand(setup: $0) }
             ?? netHelperUninstallCommand(script: r.script)
-        let res = await runAsAdministrator(cmd, prompt: "Ferrovisor retire l'assistant réseau.")
-        ui.helperMessage = res.ok ? res.output : "Retrait non effectué : \(res.output)"
+        let res = await runAsAdministrator(cmd, prompt: String(localized: "Ferrovisor retire l'assistant réseau."))
+        ui.helperMessage = res.ok ? translateText(text: res.output) : String(localized: "Retrait non effectué : \(translateText(text: res.output))")
         await loadNetHelper()
     }
 
@@ -406,7 +412,7 @@ extension AppModel {
             return
         }
         if ui.fwdExpose && !ui.fwdConfirmExpose {
-            ui.forwardError = networkExposeWarning() + " Cochez la confirmation pour continuer."
+            ui.forwardError = networkExposeWarning() + String(localized: " Cochez la confirmation pour continuer.")
             return
         }
         do {

@@ -5,6 +5,8 @@ use fv_core::network::{
     FwAction, FwDirection, FwProto, FwRule, FwdProto, FwdStatus, IfaceInfo, LaneStats, LeaseInfo,
     NetKind, NetworkInfo, NicInfo, ShapeConfig, ShapeStats, ShowInfo,
 };
+use std::collections::BTreeSet;
+use std::sync::Mutex;
 
 use crate::{FvError, FvManager};
 
@@ -189,7 +191,7 @@ impl From<fv_core::network::UplinkStatus> for NetworkUplink {
             start_address: u.start_address,
             end_address: u.end_address,
             subnet_mask: u.subnet_mask,
-            message: u.message,
+            message: fv_i18n::tr(u.message),
             rx_frames: u.rx_frames,
             tx_frames: u.tx_frames,
             rx_bytes: u.rx_bytes,
@@ -297,7 +299,7 @@ impl From<&ShapeConfig> for ShapeInfo {
     fn from(c: &ShapeConfig) -> Self {
         let profile = c.profile_id();
         Self {
-            label: fv_core::network::shape_profile_label(&profile).to_string(),
+            label: fv_i18n::tr(fv_core::network::shape_profile_label(&profile)),
             profile,
             out: c.out.into(),
             inn: c.inn.into(),
@@ -390,7 +392,7 @@ impl EgressInfo {
             port: e.port,
             user: c.user().map(String::from),
             dns: dns.map(|d| d.to_string()),
-            label: c.label(),
+            label: fv_i18n::tr(c.label()),
             has_password,
         }
     }
@@ -413,9 +415,9 @@ pub struct EgressLive {
 impl From<EgressStatus> for EgressLive {
     fn from(e: EgressStatus) -> Self {
         Self {
-            label: e.label,
+            label: fv_i18n::tr(e.label),
             ok: e.ok,
-            reason: e.reason,
+            reason: fv_i18n::tr(e.reason),
             opened: e.opened,
             refused: e.refused,
             cut: e.cut,
@@ -442,7 +444,7 @@ impl From<IfaceInfo> for NetInterface {
         Self {
             name: i.name,
             kind: i.kind,
-            label: i.label,
+            label: fv_i18n::tr(i.label),
             up: i.up,
             addresses: i.addrs.iter().map(|a| a.to_string()).collect(),
             is_default: i.is_default,
@@ -509,6 +511,34 @@ pub struct PortForwardInfo {
     pub bytes_out: u64,
 }
 
+/// Messages traduits qui signalaient un problème : l'état d'une redirection se lit dans le texte
+/// français, que l'app ne reçoit plus une fois traduit.
+static TRANSLATED_PROBLEMS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+fn forward_problem(message: &str) -> bool {
+    fv_core::logic::network::forward_health(false, false, message)
+        == fv_core::logic::network::ForwardHealth::Problem
+}
+
+/// Traduit le message d'une redirection en gardant son caractère de problème.
+pub(crate) fn forward_message(raw: String) -> String {
+    let problem = forward_problem(&raw);
+    let shown = fv_i18n::tr(raw);
+    if problem && !forward_problem(&shown) {
+        if let Ok(mut set) = TRANSLATED_PROBLEMS.lock() {
+            set.insert(shown.clone());
+        }
+    }
+    shown
+}
+
+/// Le message traduit venait-il d'un problème ?
+pub(crate) fn translated_problem(message: &str) -> bool {
+    TRANSLATED_PROBLEMS
+        .lock()
+        .is_ok_and(|set| set.contains(message))
+}
+
 fn forward_info(network: String, st: FwdStatus) -> PortForwardInfo {
     PortForwardInfo {
         network,
@@ -520,7 +550,7 @@ fn forward_info(network: String, st: FwdStatus) -> PortForwardInfo {
         owner: st.forward.label,
         active: st.active,
         target_ip: st.target_ip.map(|i| i.to_string()),
-        message: st.message,
+        message: forward_message(st.message),
         accepted: st.accepted,
         active_conns: st.active_conns,
         bytes_in: st.bytes_in,
@@ -696,7 +726,9 @@ impl From<CardStats> for NicStats {
 }
 
 fn bad(msg: String) -> FvError {
-    FvError::InvalidConfig { message: msg }
+    FvError::InvalidConfig {
+        message: fv_i18n::tr(msg),
+    }
 }
 
 #[uniffi::export]
@@ -786,7 +818,7 @@ impl FvManager {
             .into_iter()
             .map(|i| BridgeInterface {
                 name: i.name,
-                label: i.label,
+                label: fv_i18n::tr(i.label),
                 kind: i.kind,
                 usb: i.usb,
                 up: i.up,
@@ -810,7 +842,7 @@ impl FvManager {
         };
         NetHelperStatus {
             state: state.into(),
-            message: st.describe(),
+            message: fv_i18n::tr(st.describe()),
             version,
             sandboxed,
             ready: st.is_ready(),
@@ -832,7 +864,7 @@ impl FvManager {
         let ip = match ip.as_deref().filter(|s| !s.is_empty()) {
             None => None,
             Some(s) => Some(s.parse().map_err(|_| FvError::InvalidConfig {
-                message: format!("adresse IPv4 invalide : {s}"),
+                message: fv_i18n::tr(format!("adresse IPv4 invalide : {s}")),
             })?),
         };
         Ok(self.manager.network_reserve(&network, &mac, ip)?)
@@ -988,8 +1020,8 @@ impl FvManager {
             .iter()
             .map(|(id, label, d)| ShapeProfileInfo {
                 id: (*id).into(),
-                label: (*label).into(),
-                description: (*d).into(),
+                label: fv_i18n::tr(*label),
+                description: fv_i18n::tr(*d),
             })
             .collect()
     }

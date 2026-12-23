@@ -13,7 +13,6 @@ pub mod linux_install;
 mod linux_tests;
 pub mod logic;
 pub mod network;
-pub mod regional;
 mod secureboot;
 mod snapshot;
 #[cfg(test)]
@@ -26,6 +25,7 @@ pub use convert::{
     ConvertPlan, PlannedSnapshot,
 };
 pub use fv_backend::crash::UnexpectedStop;
+pub use fv_backend::regional;
 pub use fv_backend::{Progress, ProgressFn};
 pub use fv_image::linuxinstall::{
     detect::{inspect as inspect_iso, IsoInfo},

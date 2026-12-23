@@ -17,12 +17,21 @@ pub fn should_precopy(total_size: u64) -> bool {
 /// Taille lisible : « 512 octets », « 1,5 Ko », « 40 Mo », « 2,3 Go » (unités décimales, comme
 /// le Finder).
 pub fn size_text(bytes: u64) -> String {
+    size_in(bytes, fv_i18n::english())
+}
+
+fn size_in(bytes: u64, en: bool) -> String {
     if bytes < 1000 {
-        return format!("{bytes} octets");
+        return format!("{bytes} {}", if en { "bytes" } else { "octets" });
     }
     let mut value = bytes as f64;
     let mut unit = "";
-    for u in ["Ko", "Mo", "Go", "To"] {
+    let units = if en {
+        ["KB", "MB", "GB", "TB"]
+    } else {
+        ["Ko", "Mo", "Go", "To"]
+    };
+    for u in units {
         value /= 1000.0;
         unit = u;
         if value < 1000.0 {
@@ -34,7 +43,8 @@ pub fn size_text(bytes: u64) -> String {
     } else {
         format!("{value:.0}")
     };
-    format!("{} {unit}", text.replace('.', ","))
+    let text = if en { text } else { text.replace('.', ",") };
+    format!("{text} {unit}")
 }
 
 /// « 12 Mo sur 40 Mo (30 %) » ; sans total connu, la quantité copiée seule.
@@ -60,7 +70,8 @@ pub fn fraction(done: u64, total: u64) -> Option<f64> {
 /// l'agent). `None` si l'utilisateur a lui-même annulé : rien à signaler. Renvoie (titre, texte).
 pub fn failure_alert(message: &str) -> Option<(String, String)> {
     let reason = message.trim();
-    if reason == "annulé" {
+    // Le message peut arriver déjà traduit (`fv-ffi`).
+    if reason == "annulé" || reason == fv_i18n::tr("annulé") {
         return None;
     }
     let detail = if reason.is_empty() {
@@ -265,6 +276,13 @@ impl DragOutState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tailles_anglaises() {
+        assert_eq!(size_in(999, true), "999 bytes");
+        assert_eq!(size_in(1_500_000, true), "1.5 MB");
+        assert_eq!(size_in(1_500_000, false), "1,5 Mo");
+    }
 
     #[test]
     fn coherence_la_sonde_attend_une_vraie_sortie() {

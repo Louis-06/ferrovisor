@@ -47,7 +47,7 @@ extension AppModel {
         ui.error = nil
         var failed = false
         await runLong(
-            name, "Conversion du moteur…",
+            name, String(localized: "Conversion du moteur…"),
             { progress in
                 _ = try await service.convertEngine(name, toNative: ui.toNative, progress: progress)
             },
@@ -62,14 +62,14 @@ extension AppModel {
 
     /// Valide la conversion : supprime l'ancien disque.
     func discardConversionBackup(_ name: String) async {
-        await run(name, "Suppression de l'ancien disque…") {
+        await run(name, String(localized: "Suppression de l'ancien disque…")) {
             try await service.discardConversionBackup(name)
         }
     }
 
     /// Annule la conversion : ancien moteur, ancien disque, UEFI et TPM d'avant.
     func revertConversion(_ name: String) async {
-        await runLong(name, "Retour à l'état d'avant la conversion…") { progress in
+        await runLong(name, String(localized: "Retour à l'état d'avant la conversion…")) { progress in
             try await service.revertEngineConversion(name, progress: progress)
         }
     }

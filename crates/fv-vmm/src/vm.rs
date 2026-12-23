@@ -613,13 +613,15 @@ fn map_flash(ptr: usize, ipa: u64, size: usize, write_trap: bool) -> impl FnMut(
 impl Vm {
     /// Construit la machine (rien ne s'exécute avant [`Vm::run`]).
     pub fn new(spec: &VmSpec) -> Result<Self, String> {
+        // Sans moteur OpenGL (Linux), la 3D sert le pilote de Windows, qui ignore `blob_alignment`.
+        let windows_3d = matches!(spec.gpu, GpuSpec::Virgl { .. }) && !spec.gl_opengl;
         let bits = hvf::max_ipa_bits().map_err(|e| e.to_string())?;
         if bits < IPA_BITS {
             return Err(format!(
                 "l'hôte n'offre que {bits} bits d'adresse physique invité ({IPA_BITS} requis)"
             ));
         }
-        let hv = HvVm::create(IPA_BITS).map_err(|e| e.to_string())?;
+        let hv = HvVm::create(IPA_BITS, windows_3d).map_err(|e| e.to_string())?;
 
         // RAM
         let ram_size = spec.ram_mib * 1024 * 1024;

@@ -28,7 +28,7 @@ impl From<ToolStatus> for TunnelTool {
             path: t.path,
             version: t.version,
             configured: t.configured,
-            problem: t.problem,
+            problem: fv_i18n::tr_opt(t.problem),
             backend_state: ts.as_ref().map(|s| s.backend.clone()),
             dns_name: ts
                 .as_ref()
@@ -95,22 +95,24 @@ impl From<TunnelInfo> for TunnelItem {
             autostart: t.def.autostart,
             state: t.state,
             url: t.url,
-            detail: t.detail,
+            detail: fv_i18n::tr(t.detail),
             restarts: t.restarts,
             vm_running: t.vm_running,
             tool_ok: t.tool_ok,
-            tool_problem: t.tool_problem,
+            tool_problem: fv_i18n::tr_opt(t.tool_problem),
             has_token: t.has_token,
             is_public: t.def.kind.is_public(),
-            warning: t.warning,
-            service_hint: t.service_hint,
+            warning: fv_i18n::tr_opt(t.warning),
+            service_hint: fv_i18n::tr_opt(t.service_hint),
             log_path: t.log_path.to_string_lossy().into_owned(),
         }
     }
 }
 
 fn bad(msg: String) -> FvError {
-    FvError::InvalidConfig { message: msg }
+    FvError::InvalidConfig {
+        message: fv_i18n::tr(msg),
+    }
 }
 
 #[uniffi::export]

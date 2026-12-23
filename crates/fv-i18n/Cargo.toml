@@ -1,0 +1,7 @@
+[package]
+name = "fv-i18n"
+description = "Traduction des textes affichés : dictionnaire français -> anglais appliqué juste avant l'affichage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true

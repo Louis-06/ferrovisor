@@ -611,15 +611,15 @@ public func message(for error: Error) -> String {
             .MemoryNotRestorable(let message):
             return message
         case .NotFound(let name):
-            return "VM « \(name) » introuvable."
+            return String(localized: "VM « \(name) » introuvable.")
         case .AlreadyExists(let name):
-            return name.isEmpty ? "Une VM de ce nom existe déjà." : "Une VM nommée « \(name) » existe déjà."
+            return name.isEmpty ? String(localized: "Une VM de ce nom existe déjà.") : String(localized: "Une VM nommée « \(name) » existe déjà.")
         case .AlreadyRunning:
-            return "La VM est déjà en cours d'exécution."
+            return String(localized: "La VM est déjà en cours d'exécution.")
         case .NotRunning:
-            return "La VM n'est pas en cours d'exécution."
+            return String(localized: "La VM n'est pas en cours d'exécution.")
         case .Cancelled:
-            return "Opération annulée."
+            return String(localized: "Opération annulée.")
         }
     }
     return error.localizedDescription

@@ -9,13 +9,11 @@ public enum LinuxDesktopLogic {
 
     /// Conseil affiché sous le réglage du bureau (taille, durée, réseau).
     public static func hint(distro: String, memoryMib: UInt64) -> String {
-        let name = linuxDefaultDesktopName(distro: distro) ?? "Le bureau"
+        let name = linuxDefaultDesktopName(distro: distro) ?? String(localized: "Le bureau")
         var text =
-            "\(name) est installé au premier démarrage depuis les dépôts officiels de la distribution : "
-            + "environ 0,7 à 2 Go à télécharger, 4 à 10 minutes selon la connexion. La VM s'ouvre sur le "
-            + "bureau avec le clavier français et la session ouverte automatiquement."
+            String(localized: "\(name) est installé au premier démarrage depuis les dépôts officiels de la distribution : environ 0,7 à 2 Go à télécharger, 4 à 10 minutes selon la connexion. La VM s'ouvre sur le bureau avec le clavier du Mac et la session ouverte automatiquement.")
         if memoryMib < recommendedMemoryMib {
-            text += " 4 Gio de mémoire sont conseillés."
+            text += String(localized: " 4 Gio de mémoire sont conseillés.")
         }
         return text
     }
@@ -38,9 +36,9 @@ public enum LinuxDesktopLogic {
 
     /// Texte lisible de l'écran d'une session (`1600×900 à 200 %`).
     public static func screenText(_ s: GuestSession) -> String {
-        guard s.width > 0, s.height > 0 else { return "inconnu" }
+        guard s.width > 0, s.height > 0 else { return String(localized: "inconnu") }
         var text = "\(s.width)×\(s.height)"
-        if s.scalePercent > 0 { text += " à \(s.scalePercent) %" }
+        if s.scalePercent > 0 { text += String(localized: " à \(Int(s.scalePercent)) %") }
         return text
     }
 
@@ -48,16 +46,16 @@ public enum LinuxDesktopLogic {
         switch raw {
         case "wayland": "Wayland"
         case "x11": "X11"
-        case "": "serveur inconnu"
+        case "": String(localized: "serveur inconnu")
         default: raw
         }
     }
 
     static func clipboardRoute(_ raw: String) -> String {
         switch raw {
-        case "gnome-extension": "extension GNOME Shell"
+        case "gnome-extension": String(localized: "extension GNOME Shell")
         case "x11": "X11"
-        case "": "aucune"
+        case "": String(localized: "aucune")
         default: raw
         }
     }
@@ -70,70 +68,70 @@ public enum LinuxDesktopLogic {
     {
         var out: [Line] = []
         guard let s = session else {
-            return [Line(label: "Assistant de session", text: "non signalé par cet agent (mise à jour de l'agent nécessaire)", tone: .info)]
+            return [Line(label: String(localized: "Assistant de session"), text: String(localized: "non signalé par cet agent (mise à jour de l'agent nécessaire)"), tone: .info)]
         }
         switch s.provision {
         case "running":
-            out.append(Line(label: "Première configuration", text: s.provisionDetail.isEmpty ? "en cours" : s.provisionDetail, tone: .info))
+            out.append(Line(label: String(localized: "Première configuration"), text: s.provisionDetail.isEmpty ? String(localized: "en cours") : s.provisionDetail, tone: .info))
         case "failed":
             out.append(
                 Line(
-                    label: "Première configuration",
-                    text: "échec : \(s.provisionDetail) (le média cidata est conservé)", tone: .warning))
+                    label: String(localized: "Première configuration"),
+                    text: String(localized: "échec : \(s.provisionDetail) (le média cidata est conservé)"), tone: .warning))
         case "done":
             let note = s.provisionDetail.isEmpty ? "" : " (\(s.provisionDetail))"
-            out.append(Line(label: "Première configuration", text: "terminée\(note)", tone: .ok))
+            out.append(Line(label: String(localized: "Première configuration"), text: String(localized: "terminée\(note)"), tone: .ok))
         default:
             break
         }
         switch s.installState {
         case "pending", "installing":
-            let d = s.installDetail.isEmpty ? "en cours" : s.installDetail
-            out.append(Line(label: "Installation du bureau", text: d, tone: .info))
+            let d = s.installDetail.isEmpty ? String(localized: "en cours") : s.installDetail
+            out.append(Line(label: String(localized: "Installation du bureau"), text: d, tone: .info))
         case "failed":
-            let d = s.installDetail.isEmpty ? "raison inconnue" : s.installDetail
+            let d = s.installDetail.isEmpty ? String(localized: "raison inconnue") : s.installDetail
             out.append(
                 Line(
-                    label: "Installation du bureau",
-                    text: "échec : \(d) (journal : /var/log/ferrovisor-desktop.log dans la VM)",
+                    label: String(localized: "Installation du bureau"),
+                    text: String(localized: "échec : \(d) (journal : /var/log/ferrovisor-desktop.log dans la VM)"),
                     tone: .warning))
         case "done":
-            out.append(Line(label: "Installation du bureau", text: "terminée", tone: .ok))
+            out.append(Line(label: String(localized: "Installation du bureau"), text: String(localized: "terminée"), tone: .ok))
         default:
             break
         }
         if s.assistant {
             let who = s.user.isEmpty ? "" : "\(s.user), "
-            let desk = s.desktop.isEmpty ? "" : "bureau \(s.desktop), "
+            let desk = s.desktop.isEmpty ? "" : String(localized: "bureau \(s.desktop), ")
             out.append(
                 Line(
-                    label: "Assistant de session", text: "actif (\(who)\(desk)\(serverName(s.server)))",
+                    label: String(localized: "Assistant de session"), text: String(localized: "actif (\(who)\(desk)\(serverName(s.server)))"),
                     tone: .ok))
             if !clipboardSharing {
-                out.append(Line(label: "Presse-papiers", text: "désactivé dans les réglages de la VM", tone: .info))
+                out.append(Line(label: String(localized: "Presse-papiers"), text: String(localized: "désactivé dans les réglages de la VM"), tone: .info))
             } else if s.clipboardOk {
                 out.append(
-                    Line(label: "Presse-papiers", text: "partagé (\(clipboardRoute(s.clipboard)))", tone: .ok))
+                    Line(label: String(localized: "Presse-papiers"), text: String(localized: "partagé (\(clipboardRoute(s.clipboard)))"), tone: .ok))
             } else {
                 out.append(
-                    Line(label: "Presse-papiers", text: "indisponible dans cette session", tone: .warning))
+                    Line(label: String(localized: "Presse-papiers"), text: String(localized: "indisponible dans cette session"), tone: .warning))
             }
             var caps: [String] = []
-            caps.append(s.resize ? "taille réglable" : "taille fixe")
-            if s.scale { caps.append("échelle réglable") }
+            caps.append(s.resize ? String(localized: "taille réglable") : String(localized: "taille fixe"))
+            if s.scale { caps.append(String(localized: "échelle réglable")) }
             out.append(
-                Line(label: "Écran invité", text: "\(screenText(s)) (\(caps.joined(separator: ", ")))", tone: .info))
+                Line(label: String(localized: "Écran invité"), text: "\(screenText(s)) (\(caps.joined(separator: ", ")))", tone: .info))
         } else if !installInProgress(s) {
             let waiting = desktopRequested != nil && s.installState == "done"
             out.append(
                 Line(
-                    label: "Assistant de session",
+                    label: String(localized: "Assistant de session"),
                     text: waiting
-                        ? "en attente de l'ouverture de session (redémarrage ou connexion)"
-                        : "aucune session graphique ouverte",
+                        ? String(localized: "en attente de l'ouverture de session (redémarrage ou connexion)")
+                        : String(localized: "aucune session graphique ouverte"),
                     tone: .info))
         }
-        if !s.note.isEmpty { out.append(Line(label: "Remarque", text: s.note, tone: .warning)) }
+        if !s.note.isEmpty { out.append(Line(label: String(localized: "Remarque"), text: s.note, tone: .warning)) }
         return out
     }
 }

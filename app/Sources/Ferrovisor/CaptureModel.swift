@@ -59,7 +59,7 @@ final class CaptureModel {
         if writeFile {
             let panel = NSSavePanel()
             panel.nameFieldStringValue = CaptureLogic.exportName(target: target.title)
-            panel.title = "Fichier de capture continue (pcapng)"
+            panel.title = String(localized: "Fichier de capture continue (pcapng)")
             guard panel.runModal() == .OK, let url = panel.url else { return }
             file = url.path
         }
@@ -184,11 +184,11 @@ final class CaptureModel {
         guard let id = status?.id else { return }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = CaptureLogic.exportName(target: target.title)
-        panel.title = "Exporter en pcapng"
+        panel.title = String(localized: "Exporter en pcapng")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             let n = try await service.exportCapture(id, path: url.path, filter: displayFilterProblem == nil ? displayFilter : "", overwrite: true)
-            message = "\(n) paquet(s) exporté(s) dans \(url.lastPathComponent)."
+            message = String(localized: "\(String(n)) paquet(s) exporté(s) dans \(url.lastPathComponent).")
         } catch { message = FerrovisorKit.message(for: error) }
     }
 

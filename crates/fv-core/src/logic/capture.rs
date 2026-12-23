@@ -41,8 +41,17 @@ pub fn tone(verdict: &str, proto: &str) -> Tone {
 
 /// Heure relative au premier paquet affiché : « 0,001234 » (secondes), comme Wireshark.
 pub fn relative_time(ts: u64, origin: u64) -> String {
+    relative_in(ts, origin, fv_i18n::english())
+}
+
+fn relative_in(ts: u64, origin: u64, en: bool) -> String {
     let d = ts.saturating_sub(origin);
-    format!("{},{:06}", d / 1_000_000_000, (d % 1_000_000_000) / 1000)
+    let sep = if en { '.' } else { ',' };
+    format!(
+        "{}{sep}{:06}",
+        d / 1_000_000_000,
+        (d % 1_000_000_000) / 1000
+    )
 }
 
 /// Clé textuelle d'un verdict (celle qu'attendent `tone`, `verdict_text` et `verdict_explanation`).
@@ -143,12 +152,16 @@ pub fn status_text(s: &StatusSummary) -> String {
 
 /// 1234567 → « 1 234 567 » (espace insécable fine).
 pub fn grouped(n: u64) -> String {
+    grouped_in(n, fv_i18n::english())
+}
+
+fn grouped_in(n: u64, en: bool) -> String {
     let digits = n.to_string();
     let len = digits.len();
     let mut out = String::with_capacity(len + len / 3 * 3);
     for (i, c) in digits.chars().enumerate() {
         if i > 0 && (len - i) % 3 == 0 {
-            out.push('\u{202F}');
+            out.push(if en { ',' } else { '\u{202F}' });
         }
         out.push(c);
     }
@@ -416,6 +429,12 @@ pub fn stream_plain_text(chunks: &[StreamChunk]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nombres_anglais() {
+        assert_eq!(relative_in(3_500_000_000, 1_000_000_000, true), "2.500000");
+        assert_eq!(grouped_in(1_234_567, true), "1,234,567");
+    }
 
     fn status(file: Option<&str>) -> StatusSummary {
         StatusSummary {
