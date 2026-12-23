@@ -4,6 +4,7 @@ pub mod ahci;
 pub mod fuse_server;
 pub mod fwcfg;
 pub mod ged;
+mod gpu_blt;
 pub mod hda;
 pub mod nvme;
 pub mod pflash;

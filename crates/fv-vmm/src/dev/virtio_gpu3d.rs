@@ -21,6 +21,7 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
+use super::gpu_blt::{self, Blt, SharedMap};
 use super::virtio::{BarHook, Chain, Io, VirtioBackend, VirtioCore, VirtioPci};
 use super::virtio_gpu::{
     format_layout, GpuHandle, Hdr, Shared, VirtioGpu, FLAG_FENCE, FLAG_INFO_RING_IDX, HDR_LEN,
@@ -447,6 +448,8 @@ struct Worker {
     gl: bool,
     /// Contextes créés pour `vrend` (parmi `ctxs`) : leurs clôtures sont globales.
     vrend_ctxs: HashSet<u32>,
+    /// Présentation « blt » de Windows (sans moteur OpenGL) : contextes virgl servis ici.
+    blt: Blt,
     vres: GlTable,
     vbacking: HashMap<u32, GlBacking>,
     gl_scan: Option<GlScanout>,
@@ -685,6 +688,7 @@ impl Worker {
         }
         self.vres.clear();
         self.vrend_ctxs.clear();
+        self.blt.clear();
         let ids: Vec<u32> = self.res.keys().copied().collect();
         for id in ids {
             self.drop_blob(id);
@@ -701,6 +705,7 @@ impl Worker {
         let Some(b) = self.res.remove(&id) else {
             return;
         };
+        self.blt.forget(id);
         if b.mapped.is_some() {
             self.unmap(id, &b);
         }
@@ -800,9 +805,10 @@ impl Worker {
             }
             CMD_GET_CAPSET_INFO => self.capset_info(body),
             CMD_GET_CAPSET => self.capset(body),
-            CMD_RESOURCE_CREATE_3D | CMD_TRANSFER_TO_HOST_3D | CMD_TRANSFER_FROM_HOST_3D
-                if !self.gl =>
-            {
+            CMD_TRANSFER_FROM_HOST_3D if !self.gl => {
+                (self.gpu.transfer_from_host(body), Vec::new())
+            }
+            CMD_RESOURCE_CREATE_3D | CMD_TRANSFER_TO_HOST_3D if !self.gl => {
                 // Sans moteur GL, seules les surfaces primaires du pilote (texture 2D
                 // simple) sont servies, par le chemin 2D ; le reste est refusé.
                 let r = match Self::as_2d(h.kind, cmd) {
@@ -955,6 +961,16 @@ impl Worker {
             }
             return RESP_ERR_UNSPEC;
         }
+        if !self.gl && capset == virgl::CAPSET_VIRGL {
+            if h.ctx == 0 || self.ctxs.contains(&h.ctx) || self.blt.len() >= MAX_CTX_NO_GL {
+                return RESP_ERR_INVALID_CONTEXT_ID;
+            }
+            self.blt.create(h.ctx);
+            return RESP_OK_NODATA;
+        }
+        if self.blt.has(h.ctx) {
+            return RESP_ERR_INVALID_CONTEXT_ID;
+        }
         let r = self.api.context_create(h.ctx, init, &name);
         if self.trace {
             eprintln!(
@@ -973,6 +989,9 @@ impl Worker {
     }
 
     fn ctx_destroy(&mut self, h: &Hdr) -> u32 {
+        if self.blt.destroy(h.ctx) {
+            return RESP_OK_NODATA;
+        }
         if !self.ctxs.remove(&h.ctx) {
             return RESP_ERR_INVALID_CONTEXT_ID;
         }
@@ -1044,6 +1063,14 @@ impl Worker {
         let Some(res) = le32(b, 0) else {
             return RESP_ERR_INVALID_PARAMETER;
         };
+        if self.blt.has(h.ctx) {
+            if !self.res.contains_key(&res) && !self.gpu.has_resource(res) {
+                return RESP_ERR_INVALID_RESOURCE_ID;
+            }
+            self.blt
+                .attach(h.ctx, res, h.kind == CMD_CTX_ATTACH_RESOURCE);
+            return RESP_OK_NODATA;
+        }
         if !self.ctxs.contains(&h.ctx) {
             return RESP_ERR_INVALID_CONTEXT_ID;
         }
@@ -1078,13 +1105,18 @@ impl Worker {
         if size > MAX_SUBMIT || b.len() < 8 + size {
             return RESP_ERR_INVALID_PARAMETER;
         }
-        if !self.ctxs.contains(&h.ctx) {
+        let blt = self.blt.has(h.ctx);
+        if !blt && !self.ctxs.contains(&h.ctx) {
             return RESP_ERR_INVALID_CONTEXT_ID;
         }
         // Tampon de mots de 32 bits : aligné sur 4 octets comme l'exige le moteur.
         let mut words = vec![0u32; size / 4];
         for (i, w) in words.iter_mut().enumerate() {
             *w = u32::from_le_bytes(b[8 + 4 * i..12 + 4 * i].try_into().unwrap());
+        }
+        if blt {
+            self.blt_submit(h.ctx, &words);
+            return RESP_OK_NODATA;
         }
         let r = self.api.submit(h.ctx, &mut words);
         if r != 0 && self.trace {
@@ -1095,6 +1127,30 @@ impl Worker {
         }
         // Comme QEMU, le code retour n'est pas remonté à l'invité.
         RESP_OK_NODATA
+    }
+
+    /// Commandes de présentation « blt » du pilote Windows. Comme pour les autres contextes, un échec n'est pas
+    /// remonté à l'invité.
+    fn blt_submit(&mut self, ctx: u32, words: &[u32]) {
+        for c in gpu_blt::parse(words) {
+            let ok = match &c {
+                gpu_blt::Cmd::SetType(res, shape) => {
+                    let api = self.api;
+                    let size = self.res.get(res).map(|b| b.size);
+                    self.blt.attached(ctx, *res)
+                        && self
+                            .blt
+                            .set_type(*res, *shape, || SharedMap::new(api.info(*res)?.fd, size?))
+                }
+                gpu_blt::Cmd::Copy(c) => {
+                    c.resources().iter().all(|r| self.blt.attached(ctx, *r))
+                        && self.blt.copy(c, &mut self.gpu)
+                }
+            };
+            if !ok && self.trace {
+                eprintln!("[fv-vmm] gpu3d : présentation blt refusée : {c:?}");
+            }
+        }
     }
 
     fn create_blob(&mut self, h: &Hdr, b: &[u8]) -> u32 {
@@ -1262,6 +1318,7 @@ impl Worker {
             self.drop_gl_res(id);
             return RESP_OK_NODATA;
         }
+        self.blt.forget(id);
         // Ressource 2D : réponse déjà complète de `VirtioGpu` (type seulement ici).
         let r = self.gpu.handle_ctrl(cmd);
         le32(&r, 0).unwrap_or(RESP_ERR_UNSPEC)
@@ -1713,13 +1770,22 @@ impl Worker {
         }
     }
 
+    /// `(version, taille)` d'un capset. Sans moteur OpenGL, « virgl » n'annonce que la présentation blt : capacités
+    /// vides.
+    fn cap_set(&self, id: u32) -> (u32, u32) {
+        if !self.gl && id == virgl::CAPSET_VIRGL {
+            return (1, 4);
+        }
+        self.api.cap_set(id)
+    }
+
     fn capset_info(&mut self, b: &[u8]) -> (u32, Vec<u8>) {
         let Some(index) = le32(b, 0) else {
             return (RESP_ERR_INVALID_PARAMETER, Vec::new());
         };
         let mut e = vec![0u8; 16];
         if let Some(&id) = self.capsets.get(index as usize) {
-            let (ver, size) = self.api.cap_set(id);
+            let (ver, size) = self.cap_set(id);
             e[0..4].copy_from_slice(&id.to_le_bytes());
             e[4..8].copy_from_slice(&ver.to_le_bytes());
             e[8..12].copy_from_slice(&size.to_le_bytes());
@@ -1731,12 +1797,14 @@ impl Worker {
         let (Some(id), Some(ver)) = (le32(b, 0), le32(b, 4)) else {
             return (RESP_ERR_INVALID_PARAMETER, Vec::new());
         };
-        let (_, size) = self.api.cap_set(id);
-        if size == 0 {
+        let (_, size) = self.cap_set(id);
+        if size == 0 || !self.capsets.contains(&id) {
             return (RESP_ERR_INVALID_PARAMETER, Vec::new());
         }
         let mut data = vec![0u8; size as usize];
-        self.api.fill_caps(id, ver, &mut data);
+        if self.gl || id != virgl::CAPSET_VIRGL {
+            self.api.fill_caps(id, ver, &mut data);
+        }
         (RESP_OK_CAPSET, data)
     }
 }
@@ -1789,13 +1857,17 @@ pub fn new_gpu3d(
     } else {
         &[virgl::CAPSET_VENUS, virgl::CAPSET_NEPTUNE]
     };
-    let capsets: Vec<u32> = wanted
+    let mut capsets: Vec<u32> = wanted
         .iter()
         .copied()
         .filter(|id| api.cap_set(*id).1 > 0)
         .collect();
     if capsets.is_empty() {
         return Err("virglrenderer n'offre ni Venus ni Neptune".into());
+    }
+    if !opengl {
+        // Copies de présentation des programmes Direct3D d'avant 2015 (`gpu_blt`).
+        capsets.push(virgl::CAPSET_VIRGL);
     }
     if opengl && !capsets.contains(&virgl::CAPSET_VIRGL) && !capsets.contains(&virgl::CAPSET_VIRGL2)
     {
@@ -1860,6 +1932,7 @@ pub fn new_gpu3d(
         trace: std::env::var_os("FV_VMM_TRACE_GPU3D").is_some(),
         gl: opengl,
         vrend_ctxs: HashSet::new(),
+        blt: Blt::default(),
         vres: GlTable::default(),
         vbacking: HashMap::new(),
         gl_scan: None,

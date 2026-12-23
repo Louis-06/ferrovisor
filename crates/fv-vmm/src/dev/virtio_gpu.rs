@@ -251,6 +251,15 @@ struct Resource {
 }
 
 impl Resource {
+    /// Octets de `len` octets de la ligne `y` à partir de `x` ; `None` s'ils débordent de la ligne.
+    fn span(&self, x: u32, y: u32, len: usize) -> Option<std::ops::Range<usize>> {
+        let (line, at) = (self.width as usize * 4, x as usize * 4);
+        (y < self.height && at + len <= line).then(|| {
+            let o = y as usize * line + at;
+            o..o + len
+        })
+    }
+
     fn set_backing(&mut self, entries: Vec<(u64, u32)>) {
         let mut at = 0u64;
         self.starts = entries
@@ -271,28 +280,45 @@ impl Resource {
         }
     }
 
-    /// Lit `buf.len()` octets du support de l'invité à partir du décalage `off`.
-    fn read_backing(&self, mem: &GuestMemory, mut off: u64, buf: &mut [u8]) -> bool {
+    /// Appelle `f(adresse, début, fin)` pour chaque morceau contigu des `len` octets du support à partir de `off`.
+    fn each_chunk(
+        &self,
+        mut off: u64,
+        len: usize,
+        mut f: impl FnMut(u64, usize, usize) -> bool,
+    ) -> bool {
         let mut done = 0;
-        while done < buf.len() {
+        while done < len {
             let i = match self.starts.binary_search(&off) {
                 Ok(i) => i,
                 Err(0) => return false,
                 Err(i) => i - 1,
             };
-            let (addr, len) = self.backing[i];
+            let (addr, size) = self.backing[i];
             let inner = off - self.starts[i];
-            if inner >= u64::from(len) {
+            if inner >= u64::from(size) {
                 return false;
             }
-            let n = ((u64::from(len) - inner) as usize).min(buf.len() - done);
-            if !mem.read(addr + inner, &mut buf[done..done + n]) {
+            let n = ((u64::from(size) - inner) as usize).min(len - done);
+            if !addr
+                .checked_add(inner)
+                .is_some_and(|a| f(a, done, done + n))
+            {
                 return false;
             }
             done += n;
             off += n as u64;
         }
         true
+    }
+
+    /// Lit `buf.len()` octets du support de l'invité à partir du décalage `off`.
+    fn read_backing(&self, mem: &GuestMemory, off: u64, buf: &mut [u8]) -> bool {
+        self.each_chunk(off, buf.len(), |a, s, e| mem.read(a, &mut buf[s..e]))
+    }
+
+    fn write_backing(&self, mem: &GuestMemory, off: u64, buf: &[u8]) -> bool {
+        self.each_chunk(off, buf.len(), |a, s, e| mem.write(a, &buf[s..e]))
     }
 }
 
@@ -395,6 +421,86 @@ impl VirtioGpu {
     /// Une ressource 2D de cet identifiant existe-t-elle ?
     pub(super) fn has_resource(&self, id: u32) -> bool {
         self.resources.contains_key(&id)
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_tests() -> Self {
+        Self::state(
+            Shared::new(64, 64),
+            Arc::new(GuestMemory::new(0, 0x4000).unwrap()),
+        )
+    }
+
+    pub(super) fn resource_size(&self, id: u32) -> Option<(u32, u32)> {
+        self.resources.get(&id).map(|r| (r.width, r.height))
+    }
+
+    /// Lit une portion de ligne (BGRX) ; `false` hors de l'image.
+    pub(super) fn read_row(&self, id: u32, x: u32, y: u32, row: &mut [u8]) -> bool {
+        let src = self
+            .resources
+            .get(&id)
+            .and_then(|r| r.pixels.get(r.span(x, y, row.len())?));
+        src.map(|s| row.copy_from_slice(s)).is_some()
+    }
+
+    /// Écrit une portion de ligne (BGRX) ; `false` hors de l'image.
+    pub(super) fn write_row(&mut self, id: u32, x: u32, y: u32, row: &[u8]) -> bool {
+        let dst = self.resources.get_mut(&id).and_then(|r| {
+            let span = r.span(x, y, row.len())?;
+            r.pixels.get_mut(span)
+        });
+        dst.map(|d| d.copy_from_slice(row)).is_some()
+    }
+
+    /// `TRANSFER_FROM_HOST_3D` d'une texture 2D simple : recopie un rectangle dans les pages de l'invité.
+    pub(super) fn transfer_from_host(&self, b: &[u8]) -> u32 {
+        // Boîte (x, y, z, l, h, p), décalage u64, ressource, niveau, pas, pas de couche.
+        let v = |i| le32(b, i);
+        let (Some(x), Some(y), Some(0), Some(w), Some(h), Some(1)) =
+            (v(0), v(4), v(8), v(12), v(16), v(20))
+        else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let (Some(rid), Some(0), Some(stride), Some(off)) = (v(32), v(36), v(40), b.get(24..32))
+        else {
+            return RESP_ERR_INVALID_PARAMETER;
+        };
+        let offset = u64::from_le_bytes(off.try_into().unwrap());
+        let Some(res) = self.resources.get(&rid) else {
+            return RESP_ERR_INVALID_RESOURCE_ID;
+        };
+        if res.backing.is_empty() {
+            return RESP_ERR_UNSPEC;
+        }
+        let stride = match stride {
+            0 => u64::from(res.width) * 4,
+            s => u64::from(s),
+        };
+        let row_bytes = u64::from(w) * 4;
+        if !(Rect { x, y, w, h }).within(res.width, res.height) || stride < row_bytes {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        if w == 0 || h == 0 {
+            return RESP_OK_NODATA;
+        }
+        if !offset
+            .checked_add(stride * u64::from(h - 1) + row_bytes)
+            .is_some_and(|end| end <= res.backing_len())
+        {
+            return RESP_ERR_INVALID_PARAMETER;
+        }
+        let mut row = vec![0u8; row_bytes as usize];
+        for i in 0..h {
+            if !self.read_row(rid, x, y + i, &mut row) {
+                return RESP_ERR_UNSPEC;
+            }
+            super::gpu_blt::swizzle(&mut row, res.layout, true);
+            if !res.write_backing(&self.mem, offset + stride * u64::from(i), &row) {
+                return RESP_ERR_UNSPEC;
+            }
+        }
+        RESP_OK_NODATA
     }
 
     /// Largeur, hauteur et pixels d'une ressource 2D (forme du curseur).
@@ -741,8 +847,8 @@ impl VirtioGpu {
         let stride = u64::from(res.width) * 4;
         let row_bytes = r.w as usize * 4;
         // Dernier octet lu : borné par le support.
-        let last = offset + stride * u64::from(r.h.saturating_sub(1)) + row_bytes as u64;
-        if r.w > 0 && r.h > 0 && last > res.backing_len() {
+        let last = offset.checked_add(stride * u64::from(r.h.saturating_sub(1)) + row_bytes as u64);
+        if r.w > 0 && r.h > 0 && !last.is_some_and(|l| l <= res.backing_len()) {
             return RESP_ERR_INVALID_PARAMETER;
         }
         let mut row = vec![0u8; row_bytes];
@@ -1353,6 +1459,46 @@ mod tests {
         assert_eq!(at(0, 0), 0, "hors rectangle : intact");
         assert_eq!(at(5, 1), 0);
         assert_eq!(at(2, 3), 0);
+    }
+
+    #[test]
+    fn relecture_vers_les_pages_de_l_invite() {
+        let mem = Arc::new(GuestMemory::new(0, 0x4000).unwrap());
+        let mut g = VirtioGpu::state(Shared::new(64, 64), mem.clone());
+        // Texture R8G8B8A8 de 4 × 4, support en deux morceaux.
+        let cmd = |kind, body: &[u32]| [hdr(kind, None), u32s(body)].concat();
+        g.handle_ctrl(&cmd(CMD_RESOURCE_CREATE_2D, &[5, 67, 4, 4]));
+        let support = [5, 2, 0x100, 0, 40, 0, 0x200, 0, 24, 0];
+        g.handle_ctrl(&cmd(CMD_RESOURCE_ATTACH_BACKING, &support));
+        for y in 0..4 {
+            assert!(g.write_row(5, 0, y, &[1, 2, 3, 0xff].repeat(4)));
+        }
+        assert!(!g.write_row(5, 1, 0, &[0; 16]), "ligne débordée");
+        assert!(!g.write_row(5, 0, 4, &[0; 4]), "sous l'image");
+        let t = |v: [u32; 12]| u32s(&v);
+        // Rectangle 2 × 2 en (1, 1) : décalage 20, pas 16.
+        let ok = [1, 1, 0, 2, 2, 1, 20, 0, 5, 0, 16, 0];
+        assert_eq!(g.transfer_from_host(&t(ok)), RESP_OK_NODATA);
+        let mut b = [0u8; 8];
+        assert!(mem.read(0x100 + 20, &mut b));
+        assert_eq!(b, [3, 2, 1, 0xff, 3, 2, 1, 0xff]);
+        // Deuxième ligne : à cheval sur les deux morceaux (36 → 44).
+        assert!(mem.read(0x100 + 36, &mut b[..4]) && mem.read(0x200, &mut b[4..]));
+        assert_eq!(b, [3, 2, 1, 0xff, 3, 2, 1, 0xff]);
+        for (i, v) in [
+            (3, 4),
+            (4, 9),
+            (6, 60),
+            (7, u32::MAX),
+            (9, 1),
+            (10, 4),
+            (2, 1),
+        ] {
+            let mut faux = ok;
+            faux[i] = v;
+            assert_ne!(g.transfer_from_host(&t(faux)), RESP_OK_NODATA, "{i} = {v}");
+        }
+        assert_ne!(g.transfer_from_host(&[0; 20]), RESP_OK_NODATA);
     }
 
     #[test]
