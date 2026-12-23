@@ -183,6 +183,73 @@ index 7e65872..83d1277 100644
          else
            ctx.epilogue.Add([=](llvm::Value *ret, IOHelper &io) -> llvm::Expected<llvm::Value *> {
              return io.PopulateOutput(reg, mask, ret, assigned_index);
+diff --git a/src/airconv/dxil_converter.cpp b/src/airconv/dxil_converter.cpp
+index cba4153..0e6333a 100644
+--- a/src/airconv/dxil_converter.cpp
++++ b/src/airconv/dxil_converter.cpp
+@@ -202,7 +202,9 @@ to_signature_msl_type_with_format(ComponentType type, air::MTLPixelFormat format
+ 
+ uint32_t
+ element_usage_mask(const SignatureElement &element) {
+-  return element.usage_mask != 0 ? element.usage_mask : ((1u << element.cols) - 1u);
++  // Not the optional UsageCompMask tag: Mesa's DXIL (Godot) sets it to 1 for
++  // elements whose four components are read.
++  return (1u << element.cols) - 1u;
+ }
+ 
+ uint32_t
+diff --git a/src/airconv/nt/dxil_converter_base.cpp b/src/airconv/nt/dxil_converter_base.cpp
+index 7e07088..8ab53f2 100644
+--- a/src/airconv/nt/dxil_converter_base.cpp
++++ b/src/airconv/nt/dxil_converter_base.cpp
+@@ -957,6 +957,9 @@ Converter::EmitDxilOp(CallInst &Call) {
+     return EmitAtomicRMW(Call);
+   case kOpAtomicCmpXchg:
+     return EmitAtomicCmpXchg(Call);
++  case kOpCheckAccessFullyMapped:
++    // Every resource is fully resident: tiled resources are not supported.
++    return ir.getTrue();
+   case kOpDiscard:
+     return EmitDiscard(Call);
+   case kOpCalculateLOD:
+@@ -2094,6 +2097,10 @@ Converter::EmitGather(const CallInst &Call, uint32_t OpId) {
+   if (!Component)
+     return Component.takeError();
+ 
++  // Without an offset the operands are undef, and the Metal compiler crashes on
++  // a gather with an undefined offset.
++  auto OffsetOrZero = [this](Value *V) -> Value * { return isa<UndefValue>(V) ? ir.getInt32(0) : V; };
++
+   Value *Offset = nullptr;
+   Value *Coord = nullptr;
+   Value *Array = nullptr;
+@@ -2106,13 +2113,13 @@ Converter::EmitGather(const CallInst &Call, uint32_t OpId) {
+   case Texture::texture2d:
+   case Texture::depth2d:
+     Coord = MakeVec({*C0, *C1});
+-    Offset = MakeVec({*O0, *O1});
++    Offset = MakeVec({OffsetOrZero(*O0), OffsetOrZero(*O1)});
+     break;
+   case Texture::texture2d_array:
+   case Texture::depth2d_array:
+     Coord = MakeVec({*C0, *C1});
+     Array = ConvertArrayIndexFromFloat(*C2);
+-    Offset = MakeVec({*O0, *O1});
++    Offset = MakeVec({OffsetOrZero(*O0), OffsetOrZero(*O1)});
+     break;
+   case Texture::texturecube:
+   case Texture::depthcube:
+@@ -2533,8 +2540,8 @@ Converter::EmitDiscard(const CallInst &Call) {
+   auto Cond = Get(Call.getArgOperand(1));
+   if (!Cond)
+     return Cond.takeError();
+-  if (Call.getNextNonDebugInstruction() && !Call.getNextNonDebugInstruction()->isTerminator())
+-    return unsupported("dxil: discard is not the last instruction in a basic block");
++  // The rest of the block goes to ContinueBB, and TranslateTerminator() gives
++  // the current insertion block to phi nodes, so discard may come anywhere.
+   auto *DiscardBB = llvm::BasicBlock::Create(air.getContext(), "discard", ctx.function);
+   auto *ContinueBB = llvm::BasicBlock::Create(air.getContext(), "continue", ctx.function);
+   ir.CreateCondBr(*Cond, DiscardBB, ContinueBB);
 diff --git a/src/d3d11/d3d11_context_imm.cpp b/src/d3d11/d3d11_context_imm.cpp
 index 9b4105b..d8cd0df 100644
 --- a/src/d3d11/d3d11_context_imm.cpp
@@ -195,6 +262,20 @@ index 9b4105b..d8cd0df 100644
      auto fence = static_cast<MTLD3D11Fence *>(pFence);
  
      /* One hold of the (recursive) device lock over the signal, its flush and
+diff --git a/src/d3d11/d3d11_device.cpp b/src/d3d11/d3d11_device.cpp
+index bc9f802..54912a4 100644
+--- a/src/d3d11/d3d11_device.cpp
++++ b/src/d3d11/d3d11_device.cpp
+@@ -1190,6 +1190,9 @@ public:
+   }
+ 
+   ~MTLD3D11DXGIDevice() {
++    // Chunks refer to cached pipelines and state objects by raw pointer, and
++    // d3d11_device_ (with its caches) is destroyed before the queue.
++    cmd_queue_.WaitForEncoding();
+     if (local_kmt_) {
+       D3DKMT_DESTROYDEVICE destroy = {};
+       destroy.hDevice = local_kmt_;
 diff --git a/src/d3d11/d3d11_shader.cpp b/src/d3d11/d3d11_shader.cpp
 index 78d409f..5a8cb3e 100644
 --- a/src/d3d11/d3d11_shader.cpp
@@ -207,6 +288,20 @@ index 78d409f..5a8cb3e 100644
  
      sm50_bitcode_t compile_result = nullptr;
      sm50_error_t sm50_err = nullptr;
+diff --git a/src/d3d11/d3d11_texture_device.cpp b/src/d3d11/d3d11_texture_device.cpp
+index d3dd002..cde641b 100644
+--- a/src/d3d11/d3d11_texture_device.cpp
++++ b/src/d3d11/d3d11_texture_device.cpp
+@@ -451,6 +451,9 @@ HRESULT CreateDeviceTextureInternal(MTLD3D11Device *pDevice,
+         return hr;
+       texture = std::move(shm_texture);
+       initialize(std::move(shm_allocation));
++      /* Another process or device may draw into the surface as soon as it is
++       * exported: a still pending zero fill would then erase that content. */
++      initializer.wait(initializer.flushToWait());
+       *ppTexture = reinterpret_cast<typename tag::COM_IMPL *>(
+           ref(new DeviceTexture<tag>(&finalDesc, std::move(texture), pod, pDevice))
+       );
 diff --git a/src/d3d12/d3d12.cpp b/src/d3d12/d3d12.cpp
 index 7a658d8..2170900 100644
 --- a/src/d3d12/d3d12.cpp
@@ -228,10 +323,42 @@ index 7a658d8..2170900 100644
  } // namespace dxmt
 \ No newline at end of file
 diff --git a/src/d3d12/d3d12_buffer.cpp b/src/d3d12/d3d12_buffer.cpp
-index 388392e..b649d4e 100644
+index 388392e..13c8c21 100644
 --- a/src/d3d12/d3d12_buffer.cpp
 +++ b/src/d3d12/d3d12_buffer.cpp
-@@ -241,8 +241,7 @@ public:
+@@ -54,7 +54,11 @@ public:
+     if (desc_.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)
+       return E_INVALIDARG;
+ 
+-    if (pHeap) {
++    if (pHeap && pHeap->shared_fd >= 0) {
++      const uint64_t heap_size = pHeap->GetDesc().SizeInBytes;
++      if (!desc_.Width || Offset > heap_size || desc_.Width > heap_size - Offset)
++        return E_INVALIDARG;
++    } else if (pHeap) {
+       auto size_and_align = device_->GetMTLDevice().heapBufferSizeAndAlign(desc_.Width, {});
+       if (size_and_align.size + Offset > pHeap->GetDesc().SizeInBytes)
+         return E_INVALIDARG;
+@@ -63,7 +67,17 @@ public:
+     buffer = new Buffer(desc_.Width, device_->GetMTLDevice());
+ 
+     Flags<BufferAllocationFlag> flags;
+-    if (pHeap)
++    if (pHeap && pHeap->shared_fd >= 0) {
++      auto allocation = buffer->allocateExternal(
++          pHeap->shared_fd, align(desc_.Width, (UINT64)0x4000) /* host page */, flags, BufferAllocation::kNoExternalCookie,
++          pHeap->shared_offset + Offset
++      );
++      if (!allocation.ptr()) {
++        buffer = nullptr;
++        return E_OUTOFMEMORY;
++      }
++      buffer->rename(std::move(allocation));
++    } else if (pHeap)
+       buffer->rename(buffer->allocate(flags, pHeap->heap, Offset));
+     else
+       buffer->rename(buffer->allocate(flags));
+@@ -241,8 +255,7 @@ public:
  
    virtual HRESULT STDMETHODCALLTYPE
    CreateRenderTargetView(const D3D12_RENDER_TARGET_VIEW_DESC *pDesc, D3D12_CPU_DESCRIPTOR_HANDLE Descriptor) {
@@ -241,7 +368,7 @@ index 388392e..b649d4e 100644
    };
  
    virtual HRESULT STDMETHODCALLTYPE
-@@ -254,7 +253,11 @@ public:
+@@ -254,7 +267,11 @@ public:
        UINT *TotalTileCount, D3D12_PACKED_MIP_INFO *PackedMipInfo, D3D12_TILE_SHAPE *StandardTitleShape,
        UINT *SubresourceTilingCount, UINT FirstSubresourceTiling, D3D12_SUBRESOURCE_TILING *SubresourceTilings
    ) {
@@ -401,10 +528,22 @@ index 744adcb..c5608e9 100644
  
    void STDMETHODCALLTYPE
 diff --git a/src/d3d12/d3d12_device.cpp b/src/d3d12/d3d12_device.cpp
-index ef39940..c100dec 100644
+index ef39940..08ef470 100644
 --- a/src/d3d12/d3d12_device.cpp
 +++ b/src/d3d12/d3d12_device.cpp
-@@ -334,10 +334,12 @@ public:
+@@ -276,9 +276,8 @@ public:
+       if (DataSize != sizeof(D3D12_FEATURE_DATA_SHADER_MODEL))
+         return E_INVALIDARG;
+       auto *out = reinterpret_cast<D3D12_FEATURE_DATA_SHADER_MODEL *>(pFeatureData);
+-      if (out->HighestShaderModel > D3D_SHADER_MODEL_6_0)
+-        return E_INVALIDARG;
+-      out->HighestShaderModel = std::min(D3D_SHADER_MODEL_6_0, out->HighestShaderModel);
++      constexpr auto kHighest = D3D_SHADER_MODEL_6_2;
++      out->HighestShaderModel = std::min(kHighest, out->HighestShaderModel);
+       return S_OK;
+     }
+     case D3D12_FEATURE_D3D12_OPTIONS: {
+@@ -334,10 +333,12 @@ public:
        if (DataSize != sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS1))
          return E_INVALIDARG;
        auto *out = reinterpret_cast<D3D12_FEATURE_DATA_D3D12_OPTIONS1 *>(pFeatureData);
@@ -412,7 +551,7 @@ index ef39940..c100dec 100644
 -      out->WaveLaneCountMin = 0;
 -      out->WaveLaneCountMax = 0;
 -      out->TotalLaneCount = 0;
-+      out->WaveOps = FALSE;
++      out->WaveOps = TRUE;
 +      // The Windows runtime rejects an adapter that reports no lanes, even
 +      // without wave operations. 32 is the SIMD-group width of Apple GPUs.
 +      out->WaveLaneCountMin = 32;
@@ -421,7 +560,18 @@ index ef39940..c100dec 100644
        // If CheckFeatureSupport succeeds this value will always be true.
        out->ExpandedComputeResourceStates = TRUE;
        out->Int64ShaderOps = TRUE;
-@@ -684,12 +686,30 @@ public:
+@@ -357,7 +358,9 @@ public:
+         return E_INVALIDARG;
+       auto *out = reinterpret_cast<D3D12_FEATURE_DATA_D3D12_OPTIONS4 *>(pFeatureData);
+       out->MSAA64KBAlignedTextureSupported = TRUE;
+-      out->Native16BitShaderOpsSupported = TRUE;
++      // Requires shader model 6.2: the Windows runtime rejects an adapter that
++      // reports it together with a lower highest shader model.
++      out->Native16BitShaderOpsSupported = FALSE;
+       // TODO(d3d12): revise when d3d12 shared resource is implemented
+       out->SharedResourceCompatibilityTier = D3D12_SHARED_RESOURCE_COMPATIBILITY_TIER_0;
+       return S_OK;
+@@ -684,12 +687,30 @@ public:
    CreateSharedHandle(
        ID3D12DeviceChild *object, const SECURITY_ATTRIBUTES *attributes, DWORD access, const WCHAR *name, HANDLE *handle
    ) {
@@ -452,7 +602,7 @@ index ef39940..c100dec 100644
    };
  
    HRESULT STDMETHODCALLTYPE
-@@ -761,7 +781,7 @@ public:
+@@ -761,7 +782,7 @@ public:
            PlaneFormats[0] = pDesc->Format;
            PlaneBytesPerTexel[0] = FormatDesc.BytesPerTexel;
            if (PlaneBytesPerTexel[0] == 0)
@@ -461,7 +611,7 @@ index ef39940..c100dec 100644
          }
        }
  
-@@ -850,7 +870,11 @@ public:
+@@ -850,7 +871,11 @@ public:
        D3D12_TILE_SHAPE *StandardTileShape, UINT *SubresourceTilingCount, UINT FirstSubresourceTiling,
        D3D12_SUBRESOURCE_TILING *SubresourceTilings
    ) {
@@ -475,7 +625,7 @@ index ef39940..c100dec 100644
  
    LUID *STDMETHODCALLTYPE
 diff --git a/src/d3d12/d3d12_device.hpp b/src/d3d12/d3d12_device.hpp
-index b5ef8da..f403b87 100644
+index b5ef8da..a212c99 100644
 --- a/src/d3d12/d3d12_device.hpp
 +++ b/src/d3d12/d3d12_device.hpp
 @@ -17,6 +17,7 @@
@@ -518,7 +668,33 @@ index b5ef8da..f403b87 100644
  
    virtual HRESULT STDMETHODCALLTYPE
    CreateShaderResourceView(const D3D12_SHADER_RESOURCE_VIEW_DESC *pDesc, D3D12_CPU_DESCRIPTOR_HANDLE Descriptor) = 0;
-@@ -224,6 +243,10 @@ HRESULT CreateCommittedTexture(
+@@ -84,11 +103,25 @@ public:
+   ) = 0;
+ };
+ 
++class MTLD3D12Device;
++
+ class MTLD3D12Heap : public ID3D12Heap {
+ public:
+   WMT::Reference<WMT::Heap> heap;
++
++  /* A window of the embedder's shared memory object instead of a Metal heap
++   * (OpenExistingHeapFromFd): it only holds buffers, each of them a no-copy
++   * MTLBuffer over its own pages. */
++  int shared_fd = -1;
++  uint64_t shared_offset = 0;
+ };
+ 
++/* Import [offset, offset + size) of the shared memory object `fd`, which stays
++ * the caller's. */
++HRESULT OpenExistingHeapFromFd(
++    MTLD3D12Device *pDevice, int fd, uint64_t offset, uint64_t size, D3D12_HEAP_TYPE type, REFIID riid, void **ppHeap
++);
++
+ class MTLD3D12Fence : public ID3D12Fence1 {
+ public:
+   Rc<Fence> fence;
+@@ -224,6 +257,10 @@ HRESULT CreateCommittedTexture(
      REFIID riid, void **ppResource
  );
  
@@ -557,6 +733,87 @@ index 0a594a3..9ec2790 100644
        return S_OK;
      }
      if (!Event) {
+diff --git a/src/d3d12/d3d12_heap.cpp b/src/d3d12/d3d12_heap.cpp
+index eb910d7..dc587d1 100644
+--- a/src/d3d12/d3d12_heap.cpp
++++ b/src/d3d12/d3d12_heap.cpp
+@@ -19,6 +19,10 @@
+ #include "d3d12_device.hpp"
+ #include "d3d12_pageable.hpp"
+ #include "com/com_pointer.hpp"
++#ifdef __APPLE__
++#include <sys/stat.h>
++#include <unistd.h>
++#endif
+ 
+ namespace dxmt {
+ 
+@@ -33,6 +37,10 @@ public:
+     if (heap)
+       device_->UnregisterResidency(heap);
+     heap = {};
++#ifdef __APPLE__
++    if (shared_fd >= 0)
++      close(shared_fd);
++#endif
+   }
+ 
+   HRESULT
+@@ -96,6 +104,36 @@ public:
+     return S_OK;
+   }
+ 
++  HRESULT
++  InitializeShared(int fd, uint64_t offset, uint64_t size, D3D12_HEAP_TYPE type) {
++#ifdef __APPLE__
++    struct stat st;
++    const uint64_t page_mask = (uint64_t)getpagesize() - 1;
++    if (fd < 0 || !size || ((offset | size) & page_mask) || fstat(fd, &st) || st.st_size < 0)
++      return E_INVALIDARG;
++    if (offset > (uint64_t)st.st_size || size > (uint64_t)st.st_size - offset)
++      return E_INVALIDARG;
++
++    desc_ = {};
++    desc_.SizeInBytes = size;
++    desc_.Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
++    desc_.Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS;
++    desc_.Properties = {type, D3D12_CPU_PAGE_PROPERTY_UNKNOWN, D3D12_MEMORY_POOL_UNKNOWN, 1, 1};
++    if (type != D3D12_HEAP_TYPE_UPLOAD && type != D3D12_HEAP_TYPE_READBACK) {
++      /* CUSTOM and GPU_UPLOAD: every buffer here is CPU visible anyway. */
++      desc_.Properties.Type = D3D12_HEAP_TYPE_CUSTOM;
++      desc_.Properties.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_WRITE_BACK;
++      desc_.Properties.MemoryPoolPreference = D3D12_MEMORY_POOL_L0;
++    }
++
++    shared_offset = offset;
++    shared_fd = dup(fd);
++    return shared_fd < 0 ? E_OUTOFMEMORY : S_OK;
++#else
++    return E_NOTIMPL;
++#endif
++  }
++
+   virtual D3D12_HEAP_DESC *STDMETHODCALLTYPE
+   GetDesc(D3D12_HEAP_DESC *__ret) {
+     *__ret = desc_;
+@@ -115,4 +153,16 @@ CreateHeap(MTLD3D12Device *pDevice, const D3D12_HEAP_DESC *pDesc, REFIID riid, v
+   return heap->QueryInterface(riid, ppHeap);
+ }
+ 
++HRESULT
++OpenExistingHeapFromFd(
++    MTLD3D12Device *pDevice, int fd, uint64_t offset, uint64_t size, D3D12_HEAP_TYPE type, REFIID riid, void **ppHeap
++) {
++  InitReturnPtr(ppHeap);
++  auto heap = Com(new MTLD3D12HeapImpl(pDevice));
++  HRESULT hr = heap->InitializeShared(fd, offset, size, type);
++  if (FAILED(hr))
++    return hr;
++  return heap->QueryInterface(riid, ppHeap);
++}
++
+ }; // namespace dxmt
+\ No newline at end of file
 diff --git a/src/d3d12/d3d12_pipeline_compute.cpp b/src/d3d12/d3d12_pipeline_compute.cpp
 index 5d6bb17..d26282b 100644
 --- a/src/d3d12/d3d12_pipeline_compute.cpp
@@ -574,10 +831,27 @@ index 5d6bb17..d26282b 100644
  };
  
 diff --git a/src/d3d12/d3d12_pipeline_graphics.cpp b/src/d3d12/d3d12_pipeline_graphics.cpp
-index ed4c89f..527aeea 100644
+index ed4c89f..c1076f8 100644
 --- a/src/d3d12/d3d12_pipeline_graphics.cpp
 +++ b/src/d3d12/d3d12_pipeline_graphics.cpp
-@@ -658,8 +658,9 @@ public:
+@@ -166,9 +166,13 @@ ExtractMTLInputLayoutElements(
+   uint32_t register_mask = 0;
+ 
+   CSignatureParser parser;
+-  HRESULT hr = DXBCGetInputSignature(pShaderBytecodeWithInputSignature, &parser);
+-  if (FAILED(hr)) {
+-    return hr;
++  if (FAILED(DXBCGetInputSignature(pShaderBytecodeWithInputSignature, &parser))) {
++    // A DXIL container may come with its program part alone: the Windows driver
++    // adds an input signature only when the shader fetches vertex attributes.
++    if (NumElements)
++      WARN("CreateInputLayout: no input signature, ", NumElements, " elements ignored");
++    *pNumElementsOut = 0;
++    return S_OK;
+   }
+   const D3D11_SIGNATURE_PARAMETER *pParameters;
+   auto num_parameters = parser.GetParameters(&pParameters);
+@@ -658,8 +662,9 @@ public:
  
    virtual HRESULT STDMETHODCALLTYPE
    GetCachedBlob(ID3DBlob **blob) {
@@ -604,10 +878,10 @@ index 402bcc9..f4455f0 100644
      D3D12_RESOURCE_STATE_VIDEO_DECODE_WRITE | D3D12_RESOURCE_STATE_VIDEO_PROCESS_WRITE |
 diff --git a/src/d3d12/d3d12_shared_native.cpp b/src/d3d12/d3d12_shared_native.cpp
 new file mode 100644
-index 0000000..8920111
+index 0000000..a7fa92a
 --- /dev/null
 +++ b/src/d3d12/d3d12_shared_native.cpp
-@@ -0,0 +1,210 @@
+@@ -0,0 +1,231 @@
 +/*
 + * This library is free software; you can redistribute it and/or
 + * modify it under the terms of the GNU Lesser General Public
@@ -627,6 +901,7 @@ index 0000000..8920111
 +#ifndef _WIN32
 +
 +#include "d3d12_shared_native.hpp"
++#include "d3d12_device.hpp"
 +#include "dxmt_format.hpp"
 +#include "log/log.hpp"
 +#include "util_math.hpp"
@@ -804,6 +1079,26 @@ index 0000000..8920111
 +
 +} // namespace dxmt
 +
++/* DXN_SYM_OPEN_EXISTING_HEAP_FROM_FD (directx-native/dxn_embedder.h). */
++extern "C" int32_t
++dxmt_open_existing_heap_from_fd(
++    void *device, int fd, uint64_t offset, uint64_t size, uint32_t heap_type, uint32_t heap_flags, const void *iid,
++    void **heap
++) {
++  (void)heap_flags;
++  if (!device || !iid || !heap)
++    return (int32_t)E_INVALIDARG;
++  /* No exception may reach the caller, which is C. */
++  try {
++    return (int32_t)dxmt::OpenExistingHeapFromFd(
++        static_cast<dxmt::MTLD3D12Device *>(static_cast<ID3D12Device *>(device)), fd, offset, size,
++        (D3D12_HEAP_TYPE)heap_type, *static_cast<const GUID *>(iid), heap
++    );
++  } catch (...) {
++    return (int32_t)E_OUTOFMEMORY;
++  }
++}
++
 +extern "C" int
 +shared_handle_close(void *handle) {
 +  auto surface = reinterpret_cast<dxn_shared_texture *>(handle);
@@ -965,7 +1260,7 @@ index 021bcfe..33b0542 100644
  
    HRESULT STDMETHODCALLTYPE
 diff --git a/src/d3d12/d3d12_texture.cpp b/src/d3d12/d3d12_texture.cpp
-index 5d29ca1..e3ea3d4 100644
+index 5d29ca1..f794158 100644
 --- a/src/d3d12/d3d12_texture.cpp
 +++ b/src/d3d12/d3d12_texture.cpp
 @@ -20,6 +20,9 @@
@@ -1079,6 +1374,16 @@ index 5d29ca1..e3ea3d4 100644
  HRESULT
  CreatePlacedTexture(
      MTLD3D12Device *pDevice, MTLD3D12Heap *pHeap, UINT64 HeapOffset, const D3D12_RESOURCE_DESC *pDesc,
+@@ -867,6 +922,9 @@ CreatePlacedTexture(
+   auto texture = Com(new MTLD3D12Texture(pDevice));
+   D3D12_HEAP_DESC heap_desc = pHeap->GetDesc();
+ 
++  if (pHeap->shared_fd >= 0)
++    return E_INVALIDARG; // buffers only
++
+   if (pDesc->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) {
+     if (heap_desc.Flags & D3D12_HEAP_FLAG_DENY_RT_DS_TEXTURES)
+       return E_INVALIDARG;
 diff --git a/src/d3d12/meson.build b/src/d3d12/meson.build
 index 953f5c5..af8172c 100644
 --- a/src/d3d12/meson.build
@@ -1092,21 +1397,52 @@ index 953f5c5..af8172c 100644
    'd3d12_texture.cpp',
    '../d3d10/d3d10_blob.cpp',
 diff --git a/src/dxmt-native/dxmt_native_d3d12.exports b/src/dxmt-native/dxmt_native_d3d12.exports
-index 0d7b799..f2886e6 100644
+index 0d7b799..e6ed746 100644
 --- a/src/dxmt-native/dxmt_native_d3d12.exports
 +++ b/src/dxmt-native/dxmt_native_d3d12.exports
-@@ -6,3 +6,6 @@ _D3D12CreateVersionedRootSignatureDeserializer
+@@ -6,3 +6,7 @@ _D3D12CreateVersionedRootSignatureDeserializer
  _D3D12SerializeRootSignature
  _D3D12SerializeVersionedRootSignature
  _D3D12GetInterface
 +
 +# src/d3d12/d3d12_shared_native.cpp
 +_shared_handle_close
++_dxmt_open_existing_heap_from_fd
 diff --git a/src/dxmt/dxmt_buffer.cpp b/src/dxmt/dxmt_buffer.cpp
-index 3b422ce..a5ac636 100644
+index 3b422ce..3fddc68 100644
 --- a/src/dxmt/dxmt_buffer.cpp
 +++ b/src/dxmt/dxmt_buffer.cpp
-@@ -254,6 +254,26 @@ Buffer::allocateExternal(int fd, uint64_t backing_length, Flags<BufferAllocation
+@@ -202,23 +202,26 @@ Buffer::allocate(Flags<BufferAllocationFlag> flags) {
+ };
+ 
+ Rc<BufferAllocation>
+-Buffer::allocateExternal(int fd, uint64_t backing_length, Flags<BufferAllocationFlag> flags, uint32_t cookie) {
++Buffer::allocateExternal(
++    int fd, uint64_t backing_length, Flags<BufferAllocationFlag> flags, uint32_t cookie, uint64_t backing_offset
++) {
+ #ifndef __APPLE__
+   (void)fd;
+   (void)backing_length;
+   (void)flags;
+   (void)cookie;
++  (void)backing_offset;
+   return {};
+ #else
+   const uint64_t page = (uint64_t)getpagesize();
+-  if (fd < 0 || backing_length < length_ || (backing_length & (page - 1)) ||
++  if (fd < 0 || backing_length < length_ || ((backing_length | backing_offset) & (page - 1)) ||
+       flags.test(BufferAllocationFlag::CpuInvisible))
+     return {};
+ 
+   int owned_fd = dup(fd);
+   if (owned_fd < 0)
+     return {};
+-  void *mapping = mmap(nullptr, backing_length, PROT_READ | PROT_WRITE, MAP_SHARED, owned_fd, 0);
++  void *mapping = mmap(nullptr, backing_length, PROT_READ | PROT_WRITE, MAP_SHARED, owned_fd, (off_t)backing_offset);
+   if (mapping == MAP_FAILED) {
+     close(owned_fd);
+     return {};
+@@ -254,6 +257,26 @@ Buffer::allocateExternal(int fd, uint64_t backing_length, Flags<BufferAllocation
  #endif
  }
  
@@ -1133,6 +1469,25 @@ index 3b422ce..a5ac636 100644
  Rc<BufferAllocation>
  Buffer::rename(Rc<BufferAllocation> &&newAllocation) {
    Rc<BufferAllocation> old = std::move(current_);
+diff --git a/src/dxmt/dxmt_buffer.hpp b/src/dxmt/dxmt_buffer.hpp
+index 0d3f127..345c0de 100644
+--- a/src/dxmt/dxmt_buffer.hpp
++++ b/src/dxmt/dxmt_buffer.hpp
+@@ -215,9 +215,12 @@ public:
+ 
+   /* An allocation whose storage is the embedder's shared memory fd (mapped
+    * here, wrapped as a no-copy MTLBuffer) instead of fresh device memory.
+-   * backing_length must cover the buffer and be page aligned.  Empty on
++   * backing_length must cover the buffer and be page aligned, and so must
++   * backing_offset, the start of the storage in the object.  Empty on
+    * failure, and for CpuInvisible flags, which have no CPU storage to share. */
+-  Rc<BufferAllocation> allocateExternal(int fd, uint64_t backing_length, Flags<BufferAllocationFlag> flags, uint32_t cookie);
++  Rc<BufferAllocation> allocateExternal(
++      int fd, uint64_t backing_length, Flags<BufferAllocationFlag> flags, uint32_t cookie, uint64_t backing_offset = 0
++  );
+ 
+   Rc<BufferAllocation> rename(Rc<BufferAllocation> &&newAllocation);
+ 
 diff --git a/src/dxmt/dxmt_command.cpp b/src/dxmt/dxmt_command.cpp
 index 9761d3b..1aace63 100644
 --- a/src/dxmt/dxmt_command.cpp
@@ -1330,6 +1685,44 @@ index 0b87a00..3e9dcc0 100644
  /* One subresource rectangle drawn onto another with a sampler: what a blit
   * encoder cannot do (scale, filter, convert, turn).  The pass is its own;
   * the caller has ended whatever pass was open. */
+diff --git a/src/dxmt/dxmt_command_queue.cpp b/src/dxmt/dxmt_command_queue.cpp
+index 89ffc37..355dda5 100644
+--- a/src/dxmt/dxmt_command_queue.cpp
++++ b/src/dxmt/dxmt_command_queue.cpp
+@@ -161,7 +161,15 @@ CommandQueue::CommitChunkInternal(CommandChunk &chunk, uint64_t seq) {
+   cmdbuf.commit();
+ 
+   ready_for_commit.fetch_add(1, std::memory_order_release);
+-  ready_for_commit.notify_one();
++  ready_for_commit.notify_all();
++}
++
++void
++CommandQueue::WaitForEncoding() {
++  auto target = ready_for_encode.load(std::memory_order_acquire);
++  for (auto done = ready_for_commit.load(std::memory_order_acquire); done < target;
++       done = ready_for_commit.load(std::memory_order_acquire))
++    ready_for_commit.wait(done, std::memory_order_acquire);
+ }
+ 
+ uint32_t
+diff --git a/src/dxmt/dxmt_command_queue.hpp b/src/dxmt/dxmt_command_queue.hpp
+index e109af7..007951a 100644
+--- a/src/dxmt/dxmt_command_queue.hpp
++++ b/src/dxmt/dxmt_command_queue.hpp
+@@ -276,6 +276,12 @@ public:
+ 
+   void SetMaxLatency(uint32_t value) { max_latency_ = value; };
+ 
++  /**
++  Wait until every chunk committed so far is encoded (not executed). To call
++  before destroying objects that chunks refer to by raw pointer.
++  */
++  void WaitForEncoding();
++
+   void
+   WaitCPUFence(uint64_t seq) {
+     cpu_coherent.wait(seq);
 diff --git a/src/dxmt/dxmt_context.cpp b/src/dxmt/dxmt_context.cpp
 index 274710a..e4f5c84 100644
 --- a/src/dxmt/dxmt_context.cpp
@@ -1663,130 +2056,3 @@ index a072468..ff5b617 100644
 +  params.bytes_per_image = bytes_per_image;
 +  UNIX_CALL(145, &params);
  }
-diff --git a/src/d3d11/d3d11_texture_device.cpp b/src/d3d11/d3d11_texture_device.cpp
-index d3dd002..cde641b 100644
---- a/src/d3d11/d3d11_texture_device.cpp
-+++ b/src/d3d11/d3d11_texture_device.cpp
-@@ -451,6 +451,9 @@ HRESULT CreateDeviceTextureInternal(MTLD3D11Device *pDevice,
-         return hr;
-       texture = std::move(shm_texture);
-       initialize(std::move(shm_allocation));
-+      /* Another process or device may draw into the surface as soon as it is
-+       * exported: a still pending zero fill would then erase that content. */
-+      initializer.wait(initializer.flushToWait());
-       *ppTexture = reinterpret_cast<typename tag::COM_IMPL *>(
-           ref(new DeviceTexture<tag>(&finalDesc, std::move(texture), pod, pDevice))
-       );
-diff --git a/src/airconv/nt/dxil_converter_base.cpp b/src/airconv/nt/dxil_converter_base.cpp
-index 7e07088..2613703 100644
---- a/src/airconv/nt/dxil_converter_base.cpp
-+++ b/src/airconv/nt/dxil_converter_base.cpp
-@@ -957,6 +957,9 @@ Converter::EmitDxilOp(CallInst &Call) {
-     return EmitAtomicRMW(Call);
-   case kOpAtomicCmpXchg:
-     return EmitAtomicCmpXchg(Call);
-+  case kOpCheckAccessFullyMapped:
-+    // Every resource is fully resident: tiled resources are not supported.
-+    return ir.getTrue();
-   case kOpDiscard:
-     return EmitDiscard(Call);
-   case kOpCalculateLOD:
-@@ -2533,8 +2536,8 @@ Converter::EmitDiscard(const CallInst &Call) {
-   auto Cond = Get(Call.getArgOperand(1));
-   if (!Cond)
-     return Cond.takeError();
--  if (Call.getNextNonDebugInstruction() && !Call.getNextNonDebugInstruction()->isTerminator())
--    return unsupported("dxil: discard is not the last instruction in a basic block");
-+  // The rest of the block goes to ContinueBB, and TranslateTerminator() gives
-+  // the current insertion block to phi nodes, so discard may come anywhere.
-   auto *DiscardBB = llvm::BasicBlock::Create(air.getContext(), "discard", ctx.function);
-   auto *ContinueBB = llvm::BasicBlock::Create(air.getContext(), "continue", ctx.function);
-   ir.CreateCondBr(*Cond, DiscardBB, ContinueBB);
-diff --git a/src/d3d12/d3d12_device.cpp b/src/d3d12/d3d12_device.cpp
-index c100dec..ab64f34 100644
---- a/src/d3d12/d3d12_device.cpp
-+++ b/src/d3d12/d3d12_device.cpp
-@@ -359,7 +359,9 @@ public:
-         return E_INVALIDARG;
-       auto *out = reinterpret_cast<D3D12_FEATURE_DATA_D3D12_OPTIONS4 *>(pFeatureData);
-       out->MSAA64KBAlignedTextureSupported = TRUE;
--      out->Native16BitShaderOpsSupported = TRUE;
-+      // Requires shader model 6.2: the Windows runtime rejects an adapter that
-+      // reports it together with a lower highest shader model.
-+      out->Native16BitShaderOpsSupported = FALSE;
-       // TODO(d3d12): revise when d3d12 shared resource is implemented
-       out->SharedResourceCompatibilityTier = D3D12_SHARED_RESOURCE_COMPATIBILITY_TIER_0;
-       return S_OK;
-diff --git a/src/d3d12/d3d12_pipeline_graphics.cpp b/src/d3d12/d3d12_pipeline_graphics.cpp
-index 527aeea..c1076f8 100644
---- a/src/d3d12/d3d12_pipeline_graphics.cpp
-+++ b/src/d3d12/d3d12_pipeline_graphics.cpp
-@@ -166,9 +166,13 @@ ExtractMTLInputLayoutElements(
-   uint32_t register_mask = 0;
- 
-   CSignatureParser parser;
--  HRESULT hr = DXBCGetInputSignature(pShaderBytecodeWithInputSignature, &parser);
--  if (FAILED(hr)) {
--    return hr;
-+  if (FAILED(DXBCGetInputSignature(pShaderBytecodeWithInputSignature, &parser))) {
-+    // A DXIL container may come with its program part alone: the Windows driver
-+    // adds an input signature only when the shader fetches vertex attributes.
-+    if (NumElements)
-+      WARN("CreateInputLayout: no input signature, ", NumElements, " elements ignored");
-+    *pNumElementsOut = 0;
-+    return S_OK;
-   }
-   const D3D11_SIGNATURE_PARAMETER *pParameters;
-   auto num_parameters = parser.GetParameters(&pParameters);
-diff --git a/src/d3d11/d3d11_device.cpp b/src/d3d11/d3d11_device.cpp
-index bc9f802..54912a4 100644
---- a/src/d3d11/d3d11_device.cpp
-+++ b/src/d3d11/d3d11_device.cpp
-@@ -1190,6 +1190,9 @@ public:
-   }
- 
-   ~MTLD3D11DXGIDevice() {
-+    // Chunks refer to cached pipelines and state objects by raw pointer, and
-+    // d3d11_device_ (with its caches) is destroyed before the queue.
-+    cmd_queue_.WaitForEncoding();
-     if (local_kmt_) {
-       D3DKMT_DESTROYDEVICE destroy = {};
-       destroy.hDevice = local_kmt_;
-diff --git a/src/dxmt/dxmt_command_queue.cpp b/src/dxmt/dxmt_command_queue.cpp
-index 89ffc37..355dda5 100644
---- a/src/dxmt/dxmt_command_queue.cpp
-+++ b/src/dxmt/dxmt_command_queue.cpp
-@@ -161,7 +161,15 @@ CommandQueue::CommitChunkInternal(CommandChunk &chunk, uint64_t seq) {
-   cmdbuf.commit();
- 
-   ready_for_commit.fetch_add(1, std::memory_order_release);
--  ready_for_commit.notify_one();
-+  ready_for_commit.notify_all();
-+}
-+
-+void
-+CommandQueue::WaitForEncoding() {
-+  auto target = ready_for_encode.load(std::memory_order_acquire);
-+  for (auto done = ready_for_commit.load(std::memory_order_acquire); done < target;
-+       done = ready_for_commit.load(std::memory_order_acquire))
-+    ready_for_commit.wait(done, std::memory_order_acquire);
- }
- 
- uint32_t
-diff --git a/src/dxmt/dxmt_command_queue.hpp b/src/dxmt/dxmt_command_queue.hpp
-index e109af7..007951a 100644
---- a/src/dxmt/dxmt_command_queue.hpp
-+++ b/src/dxmt/dxmt_command_queue.hpp
-@@ -276,6 +276,12 @@ public:
- 
-   void SetMaxLatency(uint32_t value) { max_latency_ = value; };
- 
-+  /**
-+  Wait until every chunk committed so far is encoded (not executed). To call
-+  before destroying objects that chunks refer to by raw pointer.
-+  */
-+  void WaitForEncoding();
-+
-   void
-   WaitCPUFence(uint64_t seq) {
-     cpu_coherent.wait(seq);
