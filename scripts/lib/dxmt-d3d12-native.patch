@@ -40,6 +40,41 @@ index aeab5ff..e3dbe64 100644
  };
  
  struct SM50_IA_INPUT_ELEMENT {
+diff --git a/src/airconv/dxbc_binding_rootsig.cpp b/src/airconv/dxbc_binding_rootsig.cpp
+index ad93df1..148026f 100644
+--- a/src/airconv/dxbc_binding_rootsig.cpp
++++ b/src/airconv/dxbc_binding_rootsig.cpp
+@@ -562,6 +562,30 @@ setup_binding_rootsig(
+     }
+   }
+ 
++  // Shader model 6.6: the addresses of the descriptor heaps follow the parameters.
++  // MTLD3D12RootSignature::HeapQwordOffset must agree.
++  if (root_sig.Flags & (D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED |
++                        D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED)) {
++    auto resource_heap = builder.DefineBuffer(
++        "resource_heap", AddressSpace::constant, MemoryAccess::read, msl_int, inc_attribute_index++
++    );
++    auto sampler_heap = builder.DefineBuffer(
++        "sampler_heap", AddressSpace::constant, MemoryAccess::read, msl_int, inc_attribute_index++
++    );
++    auto bind = [](auto &infos, auto &bound, unsigned arg_index) {
++      for (auto &[_, info] : infos) {
++        if (info.range.space != dxil::kDescriptorHeapSpace)
++          continue;
++        bound[info.range.range_id] = {info, 0};
++        bound[info.range.range_id].first.arg_index = arg_index;
++      }
++    };
++    bind(shader_info->srvMap, binding_map->SRVs, resource_heap);
++    bind(shader_info->uavMap, binding_map->UAVs, resource_heap);
++    bind(shader_info->cbufferMap, binding_map->ConstantBuffers, resource_heap);
++    bind(shader_info->samplerMap, binding_map->Samplers, sampler_heap);
++  }
++
+   auto [type, metadata] = builder.Build(module.getContext(), module.getDataLayout());
+ 
+   binding_map->RootSignatureArgumentIndex = func_signature.DefineInput(air::ArgumentBindingIndirectBuffer{
 diff --git a/src/airconv/dxbc_converter.cpp b/src/airconv/dxbc_converter.cpp
 index 5a6f837..b3112bd 100644
 --- a/src/airconv/dxbc_converter.cpp
@@ -110,6 +145,122 @@ index 20cffad..c4e19f4 100644
  };
  
  RegisterComponentType component_type_from_pixel_format(air::MTLPixelFormat format);
+diff --git a/src/airconv/dxbc_root_signature.hpp b/src/airconv/dxbc_root_signature.hpp
+index 0a73f60..024bd20 100644
+--- a/src/airconv/dxbc_root_signature.hpp
++++ b/src/airconv/dxbc_root_signature.hpp
+@@ -98,6 +98,16 @@ public:
+     return ptr;
+   }
+ 
++  /// `Count` elements at `Offset` of the serialized root signature, or null if they do not fit in it:
++  /// offsets and counts come from the application.
++  template <typename T>
++  const T *
++  At(uint32_t Offset, uint32_t Count = 1) {
++    if (Offset % alignof(uint32_t) || Offset > raw_size_ || Count > (raw_size_ - Offset) / sizeof(T))
++      return nullptr;
++    return reinterpret_cast<const T *>(reinterpret_cast<const char *>(raw_root_sig_) + Offset);
++  }
++
+   template <typename ROOT_SIGNATURE_DESC>
+   HRESULT
+   DeserializeVersionedRootSignatureImpl(ROOT_SIGNATURE_DESC &Output) {
+@@ -107,7 +117,9 @@ public:
+ 
+     Output.Flags = (D3D12_ROOT_SIGNATURE_FLAGS)raw_root_sig_->Flags;
+     /* Root Parameters */
+-    auto Parameters = (const RawRootParameter *)((char *)raw_root_sig_ + raw_root_sig_->RootParametersOffset);
++    auto Parameters = At<RawRootParameter>(raw_root_sig_->RootParametersOffset, raw_root_sig_->NumParameters);
++    if (raw_root_sig_->NumParameters && !Parameters)
++      return E_INVALIDARG;
+     auto pParameters = AllocateBuffer<ROOT_PARAMETER>(raw_root_sig_->NumParameters);
+     if (raw_root_sig_->NumParameters && !pParameters)
+       return E_OUTOFMEMORY;
+@@ -120,23 +132,36 @@ public:
+       ParameterOut.ShaderVisibility = ShaderVisibility;
+       switch (ParameterType) {
+       case D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE: {
+-        auto Table = (const RawRootDescriptorTable *)((char *)raw_root_sig_ + RootParameter.PayloadOffset);
++        auto Table = At<RawRootDescriptorTable>(RootParameter.PayloadOffset);
++        if (!Table)
++          return E_INVALIDARG;
+         ParameterOut.DescriptorTable.NumDescriptorRanges = Table->NumDescriptorRanges;
+-        auto Ranges = (DESCRIPTOR_RANGE *)((char *)raw_root_sig_ + Table->DescriptorRangesOffset);
++        auto Ranges = At<DESCRIPTOR_RANGE>(Table->DescriptorRangesOffset, Table->NumDescriptorRanges);
++        if (Table->NumDescriptorRanges && !Ranges)
++          return E_INVALIDARG;
+         ParameterOut.DescriptorTable.pDescriptorRanges = Ranges;
+ 
+         break;
+       }
+       case D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS: {
+-        ParameterOut.Constants = *(D3D12_ROOT_CONSTANTS *)((char *)raw_root_sig_ + RootParameter.PayloadOffset);
++        auto Constants = At<D3D12_ROOT_CONSTANTS>(RootParameter.PayloadOffset);
++        // A root signature holds 64 values at most.
++        if (!Constants || Constants->Num32BitValues > D3D12_MAX_ROOT_COST)
++          return E_INVALIDARG;
++        ParameterOut.Constants = *Constants;
+         break;
+       }
+       case D3D12_ROOT_PARAMETER_TYPE_CBV:
+       case D3D12_ROOT_PARAMETER_TYPE_SRV:
+       case D3D12_ROOT_PARAMETER_TYPE_UAV: {
+-        ParameterOut.Descriptor = *(ROOT_DESCRIPTOR *)((char *)raw_root_sig_ + RootParameter.PayloadOffset);
++        auto Descriptor = At<ROOT_DESCRIPTOR>(RootParameter.PayloadOffset);
++        if (!Descriptor)
++          return E_INVALIDARG;
++        ParameterOut.Descriptor = *Descriptor;
+         break;
+       }
++      default:
++        return E_INVALIDARG;
+       }
+     }
+     Output.NumParameters = raw_root_sig_->NumParameters;
+@@ -146,8 +171,10 @@ public:
+     Output.NumStaticSamplers = raw_root_sig_->NumStaticSamplers;
+     Output.pStaticSamplers =
+         Output.NumStaticSamplers
+-            ? (const D3D12_STATIC_SAMPLER_DESC *)((char *)raw_root_sig_ + raw_root_sig_->StaticSamplersOffset)
++            ? At<D3D12_STATIC_SAMPLER_DESC>(raw_root_sig_->StaticSamplersOffset, Output.NumStaticSamplers)
+             : nullptr;
++    if (Output.NumStaticSamplers && !Output.pStaticSamplers)
++      return E_INVALIDARG;
+ 
+     return S_OK;
+   };
+@@ -178,7 +205,7 @@ public:
+         ParameterTo.DescriptorTable.NumDescriptorRanges = ParameterFrom.DescriptorTable.NumDescriptorRanges;
+ 
+         auto pRanges = AllocateBuffer<DESCRIPTOR_RANGE_TO>(ParameterTo.DescriptorTable.NumDescriptorRanges);
+-        if (!pRanges)
++        if (ParameterTo.DescriptorTable.NumDescriptorRanges && !pRanges)
+           return E_OUTOFMEMORY;
+         ParameterTo.DescriptorTable.pDescriptorRanges = pRanges;
+ 
+@@ -213,6 +240,9 @@ public:
+ 
+   HRESULT
+   Deserialize(const void *pBytecode, SIZE_T DataSize) {
++    if (DataSize < sizeof(RawRootSignatureDesc))
++      return E_INVALIDARG;
++    raw_size_ = DataSize;
+     raw_root_sig_ = AllocateBuffer<RawRootSignatureDesc>(1, DataSize);
+     if (!raw_root_sig_)
+       return E_OUTOFMEMORY;
+@@ -259,9 +289,10 @@ public:
+ 
+   D3D12_VERSIONED_ROOT_SIGNATURE_DESC desc_1_0_;
+   D3D12_VERSIONED_ROOT_SIGNATURE_DESC desc_1_1_;
+-  RawRootSignatureDesc *raw_root_sig_;
++  RawRootSignatureDesc *raw_root_sig_ = nullptr;
+ 
+ private:
++  size_t raw_size_ = 0;
+   std::vector<void *> malloc_ptrs_;
+ };
+ 
 diff --git a/src/airconv/dxbc_signature.cpp b/src/airconv/dxbc_signature.cpp
 index 7e65872..83d1277 100644
 --- a/src/airconv/dxbc_signature.cpp
@@ -184,10 +335,49 @@ index 7e65872..83d1277 100644
            ctx.epilogue.Add([=](llvm::Value *ret, IOHelper &io) -> llvm::Expected<llvm::Value *> {
              return io.PopulateOutput(reg, mask, ret, assigned_index);
 diff --git a/src/airconv/dxil_converter.cpp b/src/airconv/dxil_converter.cpp
-index cba4153..0e6333a 100644
+index cba4153..7f419da 100644
 --- a/src/airconv/dxil_converter.cpp
 +++ b/src/airconv/dxil_converter.cpp
-@@ -202,7 +202,9 @@ to_signature_msl_type_with_format(ComponentType type, air::MTLPixelFormat format
+@@ -2,6 +2,7 @@
+ #include "dxbc_converter.hpp"
+ #include "dxil_metadata.hpp"
+ 
++#include "llvm/IR/InstIterator.h"
+ #include "llvm/ADT/SmallVector.h"
+ #include "llvm/IR/Instructions.h"
+ #include "llvm/Support/Error.h"
+@@ -80,7 +81,7 @@ to_shader_resource_type(ResourceKind kind) {
+ std::optional<uint32_t> asU32(llvm::Value *value);
+ 
+ llvm::Expected<std::pair<uint8_t, uint32_t>>
+-resolve_handle(const llvm::Value *handle) {
++resolve_handle(const EntryPoint &entry, const llvm::Value *handle) {
+   if (auto *ci = dyn_cast<CallInst>(handle)) {
+     if (auto *callee = ci->getCalledFunction()) {
+       StringRef name = callee->getName();
+@@ -91,6 +92,21 @@ resolve_handle(const llvm::Value *handle) {
+           return unsupported("dxil: non-constant createHandle arguments");
+         return std::make_pair((uint8_t)*res_class, *range);
+       }
++      if (name == "dx.op.annotateHandle") {
++        if (auto heap_range = entry.heap_ranges.find(ci); heap_range != entry.heap_ranges.end()) {
++          auto resource = resource_from_properties(*ci);
++          if (!resource)
++            return resource.takeError();
++          return std::make_pair((uint8_t)resource->resource_class, heap_range->second);
++        }
++        return resolve_handle(entry, ci->getArgOperand(1));
++      }
++      if (name == "dx.op.createHandleFromBinding") {
++        auto binding = resolve_binding(entry, *ci);
++        if (!binding)
++          return binding.takeError();
++        return std::make_pair((uint8_t)binding->first, binding->second);
++      }
+       return unsupported("dxil: unsupported resource handle operation " + name.str());
+     }
+   }
+@@ -202,7 +218,9 @@ to_signature_msl_type_with_format(ComponentType type, air::MTLPixelFormat format
  
  uint32_t
  element_usage_mask(const SignatureElement &element) {
@@ -198,11 +388,291 @@ index cba4153..0e6333a 100644
  }
  
  uint32_t
+@@ -997,8 +1015,32 @@ initialize_shader(dxmt::dxbc::SM50ShaderInternal *shader, const Info &info) {
+     }
+   }
+ 
++  // Shader model 6.6: every handle taken from a descriptor heap is described by its
++  // own range, whose index is the position in the heap.
++  auto resources = entry.resources;
++  for (auto func : functions) {
++    if (!func)
++      continue;
++    for (auto &inst : instructions(*func)) {
++      auto *annotate = dyn_cast<CallInst>(&inst);
++      auto *callee = annotate ? annotate->getCalledFunction() : nullptr;
++      if (!callee || callee->getName() != "dx.op.annotateHandle")
++        continue;
++      auto *create = dyn_cast<CallInst>(annotate->getArgOperand(1));
++      auto *create_callee = create ? create->getCalledFunction() : nullptr;
++      if (!create_callee || create_callee->getName() != "dx.op.createHandleFromHeap")
++        continue;
++      auto resource = resource_from_properties(*annotate);
++      if (!resource)
++        return resource.takeError();
++      resource->id = 0x80000000u + shader->dxil_entry.heap_ranges.size();
++      shader->dxil_entry.heap_ranges[annotate] = resource->id;
++      resources.push_back(*resource);
++    }
++  }
++
+   auto &shader_info = shader->shader_info;
+-  for (auto &resource : entry.resources) {
++  for (auto &resource : resources) {
+     dxbc::ResourceRange range{resource.id, resource.lower_bound, resource.range_size, resource.space};
+ 
+     switch (resource.resource_class) {
+@@ -1057,6 +1099,15 @@ initialize_shader(dxmt::dxbc::SM50ShaderInternal *shader, const Info &info) {
+     }
+   }
+ 
++  // D3D12 arranges the lanes of a two-dimensional thread group in 2x2 quads, Metal in rows.
++  auto arrange_quads = [&]() {
++    auto &size = shader->threadgroup_size;
++    if (shader->shader_type != microsoft::D3D11_SB_COMPUTE_SHADER || (size[0] & 1) || (size[1] & 1))
++      return;
++    shader->dxil_entry.quad_group[0] = size[0];
++    shader->dxil_entry.quad_group[1] = size[1];
++  };
++
+   // clang-format off
+   for (auto func : functions) { for (auto &bb : *func) {
+     for (auto &inst : bb) {
+@@ -1071,7 +1122,7 @@ initialize_shader(dxmt::dxbc::SM50ShaderInternal *shader, const Info &info) {
+         continue;
+ 
+       auto record_usage = [&](bool read, bool written, bool sampled, bool compared) -> llvm::Error {
+-        auto key = resolve_handle(ci->getArgOperand(1));
++        auto key = resolve_handle(shader->dxil_entry, ci->getArgOperand(1));
+         if (!key)
+           return key.takeError();
+         switch ((ResourceClass)key->first) {
+@@ -1099,8 +1150,16 @@ initialize_shader(dxmt::dxbc::SM50ShaderInternal *shader, const Info &info) {
+       };
+ 
+       switch (*opcode) {
++      case kOpDerivCoarseX:
++      case kOpDerivCoarseY:
++      case kOpDerivFineX:
++      case kOpDerivFineY:
++      case kOpQuadReadLaneAt:
++      case kOpQuadOp:
++        arrange_quads();
++        break;
+       case kOpCreateHandle: {
+-        auto key = resolve_handle(ci);
++        auto key = resolve_handle(shader->dxil_entry, ci);
+         if (!key)
+           return key.takeError();
+         break;
+@@ -1121,6 +1180,8 @@ initialize_shader(dxmt::dxbc::SM50ShaderInternal *shader, const Info &info) {
+           return err;
+         break;
+       case kOpSample:
++        arrange_quads();
++        [[fallthrough]];
+       case kOpSampleBias:
+       case kOpSampleLevel:
+       case kOpSampleGrad:
+diff --git a/src/airconv/dxil_metadata.cpp b/src/airconv/dxil_metadata.cpp
+index 88cfdeb..683689d 100644
+--- a/src/airconv/dxil_metadata.cpp
++++ b/src/airconv/dxil_metadata.cpp
+@@ -1,5 +1,6 @@
+ #include "dxil_metadata.hpp"
+ 
++#include "airconv_error.hpp"
+ #include "dxil_metadata_reader.hpp"
+ 
+ #include "llvm/IR/LLVMContext.h"
+@@ -422,4 +423,70 @@ parse_dxil_blob(StringRef blob) {
+   return parse_bitcode(MemoryBufferRef(*bitcode, ""));
+ }
+ 
++static bool
++aggregate_u32(const Value *value, unsigned index, uint32_t &out) {
++  auto *constant = dyn_cast<Constant>(value);
++  auto *element = constant ? constant->getAggregateElement(index) : nullptr;
++  if (!element)
++    return false;
++  if (isa<UndefValue>(element)) {
++    out = 0;
++    return true;
++  }
++  auto *integer = dyn_cast<ConstantInt>(element);
++  if (!integer)
++    return false;
++  out = (uint32_t)integer->getZExtValue();
++  return true;
++}
++
++Expected<std::pair<ResourceClass, uint32_t>>
++resolve_binding(const EntryPoint &entry, const CallInst &create) {
++  uint32_t lower, upper, space, res_class;
++  auto *bind = create.getArgOperand(1);
++  if (!aggregate_u32(bind, 0, lower) || !aggregate_u32(bind, 1, upper) || !aggregate_u32(bind, 2, space) ||
++      !aggregate_u32(bind, 3, res_class))
++    return make_error<UnsupportedFeature>("dxil: non-constant resource binding");
++  for (auto &resource : entry.resources) {
++    if ((uint32_t)resource.resource_class == res_class && resource.space == space && resource.lower_bound == lower)
++      return std::make_pair(resource.resource_class, resource.id);
++  }
++  return make_error<UnsupportedFeature>("dxil: resource binding not declared by the entry point");
++}
++
++Expected<Resource>
++resource_from_properties(const CallInst &annotate) {
++  uint32_t basic, extended;
++  auto *props = annotate.getArgOperand(2);
++  if (!aggregate_u32(props, 0, basic) || !aggregate_u32(props, 1, extended))
++    return make_error<UnsupportedFeature>("dxil: non-constant resource properties");
++  Resource resource;
++  resource.kind = (ResourceKind)(basic & 0xff);
++  resource.space = kDescriptorHeapSpace;
++  resource.range_size = ~0u;
++  bool uav = basic & (1 << 12);
++  resource.rasterizer_ordered = basic & (1 << 13);
++  resource.globally_coherent = basic & (1 << 14);
++  switch (resource.kind) {
++  case ResourceKind::Sampler:
++    resource.resource_class = ResourceClass::Sampler;
++    return resource;
++  case ResourceKind::CBuffer:
++    resource.resource_class = ResourceClass::CBV;
++    resource.cbuffer_size = extended;
++    return resource;
++  default:
++    break;
++  }
++  resource.resource_class = uav ? ResourceClass::UAV : ResourceClass::SRV;
++  if (resource.kind == ResourceKind::StructuredBuffer) {
++    resource.element_stride = extended;
++    resource.has_counter = uav && (basic & (1 << 15));
++  } else if (resource.kind != ResourceKind::RawBuffer) {
++    resource.element_type = extended & 0xff;
++    resource.sample_count = (extended >> 16) & 0xff;
++  }
++  return resource;
++}
++
+ } // namespace dxmt::dxil
+diff --git a/src/airconv/dxil_metadata.hpp b/src/airconv/dxil_metadata.hpp
+index 9714fb1..681728e 100644
+--- a/src/airconv/dxil_metadata.hpp
++++ b/src/airconv/dxil_metadata.hpp
+@@ -2,11 +2,14 @@
+ 
+ #include "llvm/ADT/StringRef.h"
+ #include "llvm/IR/Function.h"
++#include "llvm/IR/Instructions.h"
+ #include "llvm/Support/Error.h"
+ 
+ #include <cstdint>
++#include <map>
+ #include <memory>
+ #include <string>
++#include <utility>
+ #include <vector>
+ 
+ namespace dxmt::dxil {
+@@ -222,8 +225,22 @@ struct EntryPoint {
+   std::vector<SignatureElement> patch_constants;
+   std::vector<Resource> resources;
+   std::vector<Property> properties;
++  /// Shader model 6.6: range given to each handle taken directly from a descriptor heap.
++  std::map<const llvm::Value *, uint32_t> heap_ranges;
++  /// Compute shader whose lanes must be arranged in 2x2 quads. Its threads per group, or zero.
++  uint32_t quad_group[2] = {0, 0};
+ };
+ 
++/// Register space of the ranges that designate a whole descriptor heap (reserved by D3D12).
++constexpr uint32_t kDescriptorHeapSpace = 0xfffffff7;
++
++/// Resource class and range of `dx.op.createHandleFromBinding`.
++llvm::Expected<std::pair<ResourceClass, uint32_t>>
++resolve_binding(const EntryPoint &entry, const llvm::CallInst &create);
++
++/// Resource class described by the properties of `dx.op.annotateHandle`.
++llvm::Expected<Resource> resource_from_properties(const llvm::CallInst &annotate);
++
+ llvm::Expected<EntryPoint> parse_entry_point_for(const llvm::Function &function);
+ 
+ struct ShaderModel {
+diff --git a/src/airconv/nt/air_builder.cpp b/src/airconv/nt/air_builder.cpp
+index f968414..63499cd 100644
+--- a/src/airconv/nt/air_builder.cpp
++++ b/src/airconv/nt/air_builder.cpp
+@@ -1313,6 +1313,22 @@ AIRBuilder::CreateSIMDIsFirst() {
+   );
+ }
+ 
++CallInst *
++AIRBuilder::CreateSIMDIsHelperThread() {
++  auto &Context = getContext();
++  auto Attrs = AttributeList::get(
++      Context, {{~0U, Attribute::get(Context, Attribute::AttrKind::Convergent)},
++                {~0U, Attribute::get(Context, Attribute::AttrKind::NoUnwind)},
++                {~0U, Attribute::get(Context, Attribute::AttrKind::WillReturn)}}
++  );
++
++  return builder.CreateCall(
++      getModule()->getOrInsertFunction(
++          "air.simd_is_helper_thread", FunctionType::get(builder.getInt1Ty(), {}, false), Attrs
++      )
++  );
++}
++
+ CallInst *
+ AIRBuilder::CreateSIMDOp(SIMDOp Op, Value *Operand, bool Signed, bool Prefix, bool InclusivePrefix) {
+   static char const *FnNames[] = {
+diff --git a/src/airconv/nt/air_builder.hpp b/src/airconv/nt/air_builder.hpp
+index 9942013..925724e 100644
+--- a/src/airconv/nt/air_builder.hpp
++++ b/src/airconv/nt/air_builder.hpp
+@@ -284,6 +284,8 @@ public:
+ 
+   CallInst *CreateSIMDIsFirst();
+ 
++  CallInst *CreateSIMDIsHelperThread();
++
+   enum SIMDOp {
+     simd_sum,
+     simd_product,
 diff --git a/src/airconv/nt/dxil_converter_base.cpp b/src/airconv/nt/dxil_converter_base.cpp
-index 7e07088..8ab53f2 100644
+index 7e07088..1dac015 100644
 --- a/src/airconv/nt/dxil_converter_base.cpp
 +++ b/src/airconv/nt/dxil_converter_base.cpp
-@@ -957,6 +957,9 @@ Converter::EmitDxilOp(CallInst &Call) {
+@@ -851,6 +851,29 @@ Converter::EmitDxilOp(CallInst &Call) {
+   switch (auto OpId = *Op) {
+   case kOpCreateHandle:
+     return EmitCreateHandle(Call);
++  case kOpCreateHandleFromBinding:
++    return EmitCreateHandleFromBinding(Call);
++  case kOpCreateHandleFromHeap:
++    return (llvm::Value *)nullptr; // described by annotateHandle
++  case kOpAnnotateHandle:
++    return EmitAnnotateHandle(Call);
++  case kOpDot2AddHalf:
++  case kOpDot4AddI8Packed:
++  case kOpDot4AddU8Packed:
++    return EmitDotAdd(Call, OpId);
++  case kOpUnpack4x8:
++    return EmitUnpack4x8(Call);
++  case kOpPack4x8:
++    return EmitPack4x8(Call);
++  case kOpIsHelperLane:
++    if (ctx.shader_type != microsoft::D3D10_SB_PIXEL_SHADER)
++      return ir.getFalse();
++    return air.CreateSIMDIsHelperThread();
++  case kOpWaveMatch:
++    return EmitWaveMatch(Call);
++  case kOpWaveMultiPrefixOp:
++  case kOpWaveMultiPrefixBitCount:
++    return EmitWaveMultiPrefix(Call, OpId);
+   case kOpCBufferLoadLegacy:
+     return EmitCbufferLoadLegacy(Call);
+   case kOpThreadId:
+@@ -957,6 +980,9 @@ Converter::EmitDxilOp(CallInst &Call) {
      return EmitAtomicRMW(Call);
    case kOpAtomicCmpXchg:
      return EmitAtomicCmpXchg(Call);
@@ -212,7 +682,89 @@ index 7e07088..8ab53f2 100644
    case kOpDiscard:
      return EmitDiscard(Call);
    case kOpCalculateLOD:
-@@ -2094,6 +2097,10 @@ Converter::EmitGather(const CallInst &Call, uint32_t OpId) {
+@@ -1058,8 +1084,8 @@ Converter::EmitDxilOp(CallInst &Call) {
+     auto Operand = Get(Call.getOperand(1));
+     if (!Operand)
+       return Operand.takeError();
+-    if (Operand.get()->getType()->getScalarType()->isIntOrIntVectorTy(64))
+-      return unsupported("dxil: 64-bit wave ops not supported");
++    if (Operand.get()->getType()->isIntegerTy(64))
++      return EmitWaveReduce64(Call, OpId);
+     auto Op = asU32(Call.getOperand(2));
+     if (!Op || *Op > 4)
+       return unsupported("dxil: invalid waveActiveOp op");
+@@ -1083,8 +1109,8 @@ Converter::EmitDxilOp(CallInst &Call) {
+     auto Operand = Get(Call.getOperand(1));
+     if (!Operand)
+       return Operand.takeError();
+-    if (Operand.get()->getType()->getScalarType()->isIntOrIntVectorTy(64))
+-      return unsupported("dxil: 64-bit wave ops not supported");
++    if (Operand.get()->getType()->isIntegerTy(64))
++      return EmitWaveReduce64(Call, OpId);
+     auto Op = asU32(Call.getOperand(2));
+     if (!Op || *Op > 2)
+       return unsupported("dxil: invalid waveActiveBit op");
+@@ -1106,8 +1132,10 @@ Converter::EmitDxilOp(CallInst &Call) {
+     auto Operand = Get(Call.getOperand(1));
+     if (!Operand)
+       return Operand.takeError();
+-    if (Operand.get()->getType()->getScalarType()->isIntOrIntVectorTy(64))
+-      return unsupported("dxil: 64-bit wave ops not supported");
++    if (Operand.get()->getType()->isIntegerTy(64)) {
++      auto Halves = ir.CreateBitCast(*Operand, FixedVectorType::get(ir.getInt32Ty(), 2));
++      return ir.CreateBitCast(air.CreateSIMDBroadcastFirst(Halves), ir.getInt64Ty());
++    }
+     return air.CreateSIMDBroadcastFirst(*Operand);
+   }
+   case kOpWaveActiveAllEqual:
+@@ -1166,6 +1194,33 @@ Converter::EmitCbufferLoadLegacy(CallInst &Call) {
+ 
+ llvm::Expected<llvm::Value *>
+ Converter::EmitThreadId(CallInst &Call, ThreadBuiltin Kind) {
++  if (Kind != ThreadBuiltin::kGroupId && entry.quad_group[0]) {
++    // The thread takes the place, in its row of quads, that D3D12 gives to its lane.
++    auto Width = entry.quad_group[0], Height = entry.quad_group[1];
++    auto Linear = air.CreateGetLocalLinearID();
++    auto Slice = ir.CreateUDiv(Linear, ir.getInt32(Width * Height));
++    auto InSlice = ir.CreateURem(Linear, ir.getInt32(Width * Height));
++    auto Quad = ir.CreateLShr(InSlice, 2);
++    auto X = ir.CreateAdd(
++        ir.CreateShl(ir.CreateURem(Quad, ir.getInt32(Width / 2)), 1), ir.CreateAnd(InSlice, ir.getInt32(1))
++    );
++    auto Y = ir.CreateAdd(
++        ir.CreateShl(ir.CreateUDiv(Quad, ir.getInt32(Width / 2)), 1),
++        ir.CreateAnd(ir.CreateLShr(InSlice, 1), ir.getInt32(1))
++    );
++    if (Kind == ThreadBuiltin::kLocalLinearId)
++      return ir.CreateAdd(
++          ir.CreateMul(ir.CreateAdd(ir.CreateMul(Slice, ir.getInt32(Height)), Y), ir.getInt32(Width)), X
++      );
++    auto Component = asU32(Call.getArgOperand(1));
++    if (!Component || *Component > 2)
++      return unsupported("dxil: invalid thread id component");
++    Value *Local[] = {X, Y, Slice};
++    if (Kind == ThreadBuiltin::kLocalId)
++      return Local[*Component];
++    auto Origin = ir.CreateSub(air.CreateGetGlobalID(*Component), air.CreateGetLocalID(*Component));
++    return ir.CreateAdd(Origin, Local[*Component]);
++  }
+   if (Kind == ThreadBuiltin::kLocalLinearId)
+     return air.CreateGetLocalLinearID();
+   auto component = asU32(Call.getArgOperand(1));
+@@ -2043,6 +2098,12 @@ Converter::EmitSample(const CallInst &Call, uint32_t OpId) {
+     default:
+       break;
+     }
++  } else if (ctx.shader_type == microsoft::D3D11_SB_COMPUTE_SHADER) {
++    // Shader model 6.6: derivatives in a compute shader, which Metal only samples explicitly.
++    std::tie(Value, Residency) = air.CreateSampleGrad(
++        Texture, TextureDescriptor->ResourceHandle, Sampler, Coord, Array, Derivative(Coord, false),
++        Derivative(Coord, true), Offset
++    );
+   } else {
+     std::tie(Value, Residency) =
+         air.CreateSample(Texture, TextureDescriptor->ResourceHandle, Sampler, Coord, Array, Offset);
+@@ -2094,6 +2155,10 @@ Converter::EmitGather(const CallInst &Call, uint32_t OpId) {
    if (!Component)
      return Component.takeError();
  
@@ -223,7 +775,7 @@ index 7e07088..8ab53f2 100644
    Value *Offset = nullptr;
    Value *Coord = nullptr;
    Value *Array = nullptr;
-@@ -2106,13 +2113,13 @@ Converter::EmitGather(const CallInst &Call, uint32_t OpId) {
+@@ -2106,13 +2171,13 @@ Converter::EmitGather(const CallInst &Call, uint32_t OpId) {
    case Texture::texture2d:
    case Texture::depth2d:
      Coord = MakeVec({*C0, *C1});
@@ -239,7 +791,16 @@ index 7e07088..8ab53f2 100644
      break;
    case Texture::texturecube:
    case Texture::depthcube:
-@@ -2533,8 +2540,8 @@ Converter::EmitDiscard(const CallInst &Call) {
+@@ -2171,7 +2236,7 @@ Converter::EmitUnary(const CallInst &Call, uint32_t OpId) {
+   case kOpDerivFineY:
+     if (!(*Operand)->getType()->isFloatingPointTy())
+       return unsupported("dxil: derivative on a non-float operand");
+-    return air.CreateDerivative(*Operand, OpId == kOpDerivCoarseY || OpId == kOpDerivFineY);
++    return Derivative(*Operand, OpId == kOpDerivCoarseY || OpId == kOpDerivFineY);
+   case kOpFAbs:
+     FPUnOp = AIRBuilder::fabs;
+     break;
+@@ -2533,8 +2598,8 @@ Converter::EmitDiscard(const CallInst &Call) {
    auto Cond = Get(Call.getArgOperand(1));
    if (!Cond)
      return Cond.takeError();
@@ -250,6 +811,356 @@ index 7e07088..8ab53f2 100644
    auto *DiscardBB = llvm::BasicBlock::Create(air.getContext(), "discard", ctx.function);
    auto *ContinueBB = llvm::BasicBlock::Create(air.getContext(), "continue", ctx.function);
    ir.CreateCondBr(*Cond, DiscardBB, ContinueBB);
+@@ -2639,7 +2704,7 @@ Converter::EmitReadLaneAt(const CallInst &Call, bool Quad) {
+   if (!LaneId)
+     return LaneId.takeError();
+ 
+-  return air.CreateShuffle(*Value, ir.CreateTrunc(*LaneId, ir.getInt16Ty()), Quad);
++  return ReadLane(*Value, *LaneId, Quad);
+ }
+ 
+ llvm::Expected<llvm::Value *>
+@@ -2968,10 +3033,10 @@ Converter::EmitWaveActiveAllEqual(const CallInst &Call) {
+   if (!Operand)
+     return Operand.takeError();
+ 
+-  if (Operand.get()->getType()->getScalarType()->isIntOrIntVectorTy(64))
+-    return unsupported("dxil: 64-bit wave ops not supported");
+-
+   auto *Value = *Operand;
++  bool Wide = Value->getType()->isIntegerTy(64);
++  if (Wide)
++    Value = ir.CreateBitCast(Value, FixedVectorType::get(ir.getInt32Ty(), 2));
+ 
+   if (Value->getType()->isFPOrFPVectorTy()) {
+     if (auto TyVec = dyn_cast<FixedVectorType>(Value->getType())) {
+@@ -2999,6 +3064,8 @@ Converter::EmitWaveActiveAllEqual(const CallInst &Call) {
+     for (unsigned i = 0; i < TyVec->getNumElements(); i++) {
+       Ret = ir.CreateInsertElement(Ret, air.CreateSIMDAllAny(ir.CreateExtractElement(Result, i), false), i);
+     }
++    if (Wide)
++      return ir.CreateAnd(ir.CreateExtractElement(Ret, 0ull), ir.CreateExtractElement(Ret, 1ull));
+     return Ret;
+   } else {
+     return air.CreateSIMDAllAny(Result, false);
+@@ -3090,4 +3157,286 @@ Converter::EmitCbufferLoad(const CallInst &Call) {
+   return ir.CreateAlignedLoad(TyResult, PtrCast, *Alignment ? Align(*Alignment) : Align());
+ }
+ 
++llvm::Expected<llvm::Value *>
++Converter::EmitCreateHandleFromBinding(CallInst &Call) {
++  auto Binding = resolve_binding(entry, Call);
++  if (!Binding)
++    return Binding.takeError();
++  auto Index = Get(Call.getArgOperand(2));
++  if (!Index)
++    return Index.takeError();
++  handles_[&Call] = HandleInfo{Binding->first, Binding->second, *Index};
++  return (llvm::Value *)nullptr;
++}
++
++llvm::Expected<llvm::Value *>
++Converter::EmitAnnotateHandle(CallInst &Call) {
++  auto HeapRange = entry.heap_ranges.find(&Call);
++  if (HeapRange == entry.heap_ranges.end()) {
++    auto Handle = ResolveHandleOperand(Call.getArgOperand(1));
++    if (!Handle)
++      return Handle.takeError();
++    handles_[&Call] = *Handle;
++    return (llvm::Value *)nullptr;
++  }
++  auto Properties = resource_from_properties(Call);
++  if (!Properties)
++    return Properties.takeError();
++  auto Index = Get(cast<CallInst>(Call.getArgOperand(1))->getArgOperand(1));
++  if (!Index)
++    return Index.takeError();
++  handles_[&Call] = HandleInfo{Properties->resource_class, HeapRange->second, *Index};
++  return (llvm::Value *)nullptr;
++}
++
++llvm::Expected<llvm::Value *>
++Converter::EmitDotAdd(const CallInst &Call, uint32_t OpId) {
++  SmallVector<Value *, 5> Args;
++  for (unsigned i = 1; i < Call.arg_size(); i++) {
++    auto Arg = Get(Call.getArgOperand(i));
++    if (!Arg)
++      return Arg.takeError();
++    Args.push_back(*Arg);
++  }
++  auto Result = Args[0];
++  if (OpId == kOpDot2AddHalf) {
++    auto Widen = [&](Value *V) { return V->getType()->isFloatTy() ? V : ir.CreateFPExt(V, ir.getFloatTy()); };
++    auto X = ir.CreateFMul(Widen(Args[1]), Widen(Args[3]));
++    auto Y = ir.CreateFMul(Widen(Args[2]), Widen(Args[4]));
++    return ir.CreateFAdd(Result, ir.CreateFAdd(X, Y));
++  }
++  for (unsigned i = 0; i < 4; i++) {
++    auto Byte = [&](Value *V) -> Value * {
++      if (OpId == kOpDot4AddU8Packed)
++        return ir.CreateAnd(ir.CreateLShr(V, 8 * i), 0xff);
++      return ir.CreateAShr(ir.CreateShl(V, 24 - 8 * i), 24);
++    };
++    Result = ir.CreateAdd(Result, ir.CreateMul(Byte(Args[1]), Byte(Args[2])));
++  }
++  return Result;
++}
++
++llvm::Expected<llvm::Value *>
++Converter::EmitUnpack4x8(const CallInst &Call) {
++  auto Mode = asU32(Call.getArgOperand(1));
++  if (!Mode || *Mode > 1)
++    return unsupported("dxil: invalid unpack4x8 mode");
++  auto Packed = Get(Call.getArgOperand(2));
++  if (!Packed)
++    return Packed.takeError();
++  auto TyResult = MapType(Call.getType());
++  auto TyElement = TyResult->getStructElementType(0);
++  Value *Result = UndefValue::get(TyResult);
++  for (unsigned i = 0; i < 4; i++) {
++    auto Byte = ir.CreateTrunc(ir.CreateLShr(*Packed, 8 * i), ir.getInt8Ty());
++    Result = ir.CreateInsertValue(
++        Result, *Mode ? ir.CreateSExt(Byte, TyElement) : ir.CreateZExt(Byte, TyElement), {i}
++    );
++  }
++  return Result;
++}
++
++llvm::Expected<llvm::Value *>
++Converter::EmitPack4x8(const CallInst &Call) {
++  auto Mode = asU32(Call.getArgOperand(1));
++  if (!Mode || *Mode > 2)
++    return unsupported("dxil: invalid pack4x8 mode");
++  Value *Result = ir.getInt32(0);
++  for (unsigned i = 0; i < 4; i++) {
++    auto Arg = Get(Call.getArgOperand(2 + i));
++    if (!Arg)
++      return Arg.takeError();
++    auto Component = *Arg;
++    if (*Mode) {
++      // Both clamps read a signed value.
++      auto Low = ConstantInt::getSigned(Component->getType(), *Mode == 1 ? 0 : -128);
++      auto High = ConstantInt::getSigned(Component->getType(), *Mode == 1 ? 255 : 127);
++      Component = ir.CreateSelect(ir.CreateICmpSLT(Component, Low), Low, Component);
++      Component = ir.CreateSelect(ir.CreateICmpSGT(Component, High), High, Component);
++    }
++    auto Byte = ir.CreateAnd(ir.CreateZExtOrTrunc(Component, ir.getInt32Ty()), 0xff);
++    Result = ir.CreateOr(Result, ir.CreateShl(Byte, 8 * i));
++  }
++  return Result;
++}
++
++llvm::Value *
++Converter::LaneIndex() {
++  return air.CreateGetBuiltinID("get_thread_index_in_simdgroup");
++}
++
++llvm::Value *
++Converter::ActiveLanes() {
++  return ir.CreateTrunc(air.CreateSIMDBallot(ir.getTrue()), ir.getInt32Ty());
++}
++
++llvm::Value *
++Converter::ReadLane(llvm::Value *Value, llvm::Value *Lane, bool Quad) {
++  auto Ty = Value->getType();
++  Lane = ir.CreateZExtOrTrunc(Lane, ir.getInt16Ty());
++  if (Ty->isIntegerTy(64)) {
++    auto Halves = ir.CreateBitCast(Value, FixedVectorType::get(ir.getInt32Ty(), 2));
++    return ir.CreateBitCast(air.CreateShuffle(Halves, Lane, Quad), Ty);
++  }
++  if (Ty->isIntegerTy(1))
++    return ir.CreateTrunc(air.CreateShuffle(ir.CreateZExt(Value, ir.getInt32Ty()), Lane, Quad), Ty);
++  return air.CreateShuffle(Value, Lane, Quad);
++}
++
++llvm::Value *
++Converter::Reduce(Reduction Op, bool Signed, llvm::Value *LHS, llvm::Value *RHS) {
++  bool Float = LHS->getType()->isFloatingPointTy();
++  switch (Op) {
++  case Reduction::Sum:
++    return Float ? ir.CreateFAdd(LHS, RHS) : ir.CreateAdd(LHS, RHS);
++  case Reduction::Product:
++    return Float ? ir.CreateFMul(LHS, RHS) : ir.CreateMul(LHS, RHS);
++  case Reduction::Min:
++  case Reduction::Max: {
++    auto Less = Float ? ir.CreateFCmpOLT(LHS, RHS) : Signed ? ir.CreateICmpSLT(LHS, RHS) : ir.CreateICmpULT(LHS, RHS);
++    return Op == Reduction::Min ? ir.CreateSelect(Less, LHS, RHS) : ir.CreateSelect(Less, RHS, LHS);
++  }
++  case Reduction::And:
++    return ir.CreateAnd(LHS, RHS);
++  case Reduction::Or:
++    return ir.CreateOr(LHS, RHS);
++  case Reduction::Xor:
++    return ir.CreateXor(LHS, RHS);
++  }
++  return nullptr;
++}
++
++llvm::Constant *
++Converter::ReductionIdentity(Reduction Op, bool Signed, llvm::Type *Type) {
++  bool Float = Type->isFloatingPointTy();
++  auto Bits = Type->getScalarSizeInBits();
++  switch (Op) {
++  case Reduction::Product:
++    return Float ? ConstantFP::get(Type, 1.0) : ConstantInt::get(Type, 1);
++  case Reduction::And:
++    return Constant::getAllOnesValue(Type);
++  case Reduction::Min:
++    return Float    ? ConstantFP::getInfinity(Type)
++           : Signed ? ConstantInt::get(Type, APInt::getSignedMaxValue(Bits))
++                    : Constant::getAllOnesValue(Type);
++  case Reduction::Max:
++    return Float    ? ConstantFP::getInfinity(Type, true)
++           : Signed ? ConstantInt::get(Type, APInt::getSignedMinValue(Bits))
++                    : Constant::getNullValue(Type);
++  default:
++    return Constant::getNullValue(Type);
++  }
++}
++
++/// Nearest lower lane of `Mask`, or 32 without any.
++llvm::Value *
++Converter::PreviousLane(llvm::Value *Mask) {
++  auto Lower = ir.CreateAnd(Mask, ir.CreateSub(ir.CreateShl(ir.getInt32(1), LaneIndex()), ir.getInt32(1)));
++  auto Highest = ir.CreateSub(ir.getInt32(31), air.CreateCountZero(Lower, false));
++  return ir.CreateSelect(ir.CreateICmpEQ(Lower, ir.getInt32(0)), ir.getInt32(32), Highest);
++}
++
++llvm::Value *
++Converter::InclusiveScan(Reduction Op, bool Signed, llvm::Value *Value, llvm::Value *Mask) {
++  // Pointer jumping: each step doubles the number of lanes covered, 5 steps for 32 lanes.
++  auto Previous = PreviousLane(Mask);
++  for (unsigned Step = 0; Step < 5; Step++) {
++    auto Last = ir.CreateICmpEQ(Previous, ir.getInt32(32));
++    auto Source = ir.CreateSelect(Last, LaneIndex(), Previous);
++    auto Other = ReadLane(Value, Source);
++    auto Next = ReadLane(Previous, Source);
++    Value = ir.CreateSelect(Last, Value, Reduce(Op, Signed, Other, Value));
++    Previous = ir.CreateSelect(Last, Previous, Next);
++  }
++  return Value;
++}
++
++llvm::Expected<llvm::Value *>
++Converter::EmitWaveReduce64(const CallInst &Call, uint32_t OpId) {
++  auto Operand = Get(Call.getArgOperand(1));
++  if (!Operand)
++    return Operand.takeError();
++  auto Kind = asU32(Call.getArgOperand(2));
++  if (!Kind || *Kind > (OpId == kOpWaveActiveBit ? 2 : 3))
++    return unsupported("dxil: invalid wave operation");
++  bool Signed = false;
++  auto Op = (Reduction)*Kind;
++  if (OpId == kOpWaveActiveBit) {
++    Op = (Reduction)((uint32_t)Reduction::And + *Kind);
++  } else {
++    auto Sign = asU32(Call.getArgOperand(3));
++    if (!Sign || *Sign > 1)
++      return unsupported("dxil: invalid wave operation sign");
++    Signed = !*Sign;
++  }
++  auto Active = ActiveLanes();
++  auto Scan = InclusiveScan(Op, Signed, *Operand, Active);
++  if (OpId == kOpWavePrefixOp) {
++    auto Previous = PreviousLane(Active);
++    auto First = ir.CreateICmpEQ(Previous, ir.getInt32(32));
++    auto Read = ReadLane(Scan, ir.CreateSelect(First, LaneIndex(), Previous));
++    return ir.CreateSelect(First, ReductionIdentity(Op, Signed, Scan->getType()), Read);
++  }
++  return ReadLane(Scan, ir.CreateSub(ir.getInt32(31), air.CreateCountZero(Active, false)));
++}
++
++llvm::Expected<llvm::Value *>
++Converter::EmitWaveMatch(const CallInst &Call) {
++  auto Operand = Get(Call.getArgOperand(1));
++  if (!Operand)
++    return Operand.takeError();
++  auto Bits = (*Operand)->getType()->getPrimitiveSizeInBits().getFixedSize();
++  auto Pattern = ir.CreateBitCast(*Operand, ir.getIntNTy(Bits));
++  // Lanes that agree with this one on every bit.
++  auto Mask = ActiveLanes();
++  for (unsigned i = 0; i < Bits; i++) {
++    auto Bit = ir.CreateTrunc(ir.CreateLShr(Pattern, i), ir.getInt1Ty());
++    auto Set = ir.CreateTrunc(air.CreateSIMDBallot(Bit), ir.getInt32Ty());
++    Mask = ir.CreateAnd(Mask, ir.CreateSelect(Bit, Set, ir.CreateNot(Set)));
++  }
++  return ir.CreateInsertValue(ConstantAggregateZero::get(MapType(Call.getType())), Mask, {0u});
++}
++
++llvm::Expected<llvm::Value *>
++Converter::EmitWaveMultiPrefix(const CallInst &Call, uint32_t OpId) {
++  auto Operand = Get(Call.getArgOperand(1));
++  if (!Operand)
++    return Operand.takeError();
++  auto Requested = Get(Call.getArgOperand(2)); // a wave has 32 lanes: the other words are zero
++  if (!Requested)
++    return Requested.takeError();
++  auto Mask = ir.CreateAnd(*Requested, ActiveLanes());
++
++  if (OpId == kOpWaveMultiPrefixBitCount) {
++    auto Set = ir.CreateTrunc(air.CreateSIMDBallot(*Operand), ir.getInt32Ty());
++    auto Lower = ir.CreateSub(ir.CreateShl(ir.getInt32(1), LaneIndex()), ir.getInt32(1));
++    return air.CreateIntUnOp(AIRBuilder::popcount, ir.CreateAnd(ir.CreateAnd(Set, Mask), Lower));
++  }
++
++  static constexpr Reduction Kinds[] = {
++      Reduction::Sum, Reduction::And, Reduction::Or, Reduction::Xor, Reduction::Product
++  };
++  auto Kind = asU32(Call.getArgOperand(6));
++  if (!Kind || *Kind >= std::size(Kinds))
++    return unsupported("dxil: invalid waveMultiPrefixOp operation");
++  auto Op = Kinds[*Kind];
++  auto Scan = InclusiveScan(Op, false, *Operand, Mask);
++  auto Previous = PreviousLane(Mask);
++  auto First = ir.CreateICmpEQ(Previous, ir.getInt32(32));
++  auto Read = ReadLane(Scan, ir.CreateSelect(First, LaneIndex(), Previous));
++  return ir.CreateSelect(First, ReductionIdentity(Op, false, Scan->getType()), Read);
++}
++
++llvm::Value *
++Converter::Derivative(llvm::Value *Value, bool YAxis) {
++  if (ctx.shader_type != microsoft::D3D11_SB_COMPUTE_SHADER)
++    return air.CreateDerivative(Value, YAxis);
++  // Shader model 6.6: Metal has no derivative in a kernel, take the difference across the quad.
++  unsigned Bit = YAxis ? 1 : 0;
++  auto Other = air.CreateQuadShuffleXor(Value, 1 << Bit);
++  auto Lane = ir.CreateLShr(LaneIndex(), Bit);
++  auto Second = ir.CreateTrunc(Lane, ir.getInt1Ty());
++  return ir.CreateSelect(Second, ir.CreateFSub(Value, Other), ir.CreateFSub(Other, Value));
++}
++
+ } // namespace dxmt::dxil
+diff --git a/src/airconv/nt/dxil_converter_base.hpp b/src/airconv/nt/dxil_converter_base.hpp
+index f1516a8..760dec2 100644
+--- a/src/airconv/nt/dxil_converter_base.hpp
++++ b/src/airconv/nt/dxil_converter_base.hpp
+@@ -119,6 +119,26 @@ private:
+   llvm::Expected<llvm::Value *> EmitMSAD(const llvm::CallInst &Call);
+   llvm::Expected<llvm::Value *> EmitBitfieldInsert(const llvm::CallInst &Call);
+   llvm::Expected<llvm::Value *> EmitCbufferLoad(const llvm::CallInst &Call);
++  llvm::Expected<llvm::Value *> EmitCreateHandleFromBinding(llvm::CallInst &Call);
++  llvm::Expected<llvm::Value *> EmitAnnotateHandle(llvm::CallInst &Call);
++  llvm::Expected<llvm::Value *> EmitDotAdd(const llvm::CallInst &Call, uint32_t OpId);
++  llvm::Expected<llvm::Value *> EmitUnpack4x8(const llvm::CallInst &Call);
++  llvm::Expected<llvm::Value *> EmitPack4x8(const llvm::CallInst &Call);
++  llvm::Expected<llvm::Value *> EmitWaveMatch(const llvm::CallInst &Call);
++  llvm::Expected<llvm::Value *> EmitWaveMultiPrefix(const llvm::CallInst &Call, uint32_t OpId);
++  llvm::Expected<llvm::Value *> EmitWaveReduce64(const llvm::CallInst &Call, uint32_t OpId);
++
++  /// Lanes are 32 bits wide masks: a SIMD-group of an Apple GPU has 32 lanes.
++  enum class Reduction { Sum, Product, Min, Max, And, Or, Xor };
++  llvm::Value *LaneIndex();
++  llvm::Value *ActiveLanes();
++  llvm::Value *ReadLane(llvm::Value *Value, llvm::Value *Lane, bool Quad = false);
++  llvm::Value *Reduce(Reduction Op, bool Signed, llvm::Value *LHS, llvm::Value *RHS);
++  llvm::Constant *ReductionIdentity(Reduction Op, bool Signed, llvm::Type *Type);
++  /// Reduction over the lanes of `Mask` up to the current one, `Value` included.
++  llvm::Value *InclusiveScan(Reduction Op, bool Signed, llvm::Value *Value, llvm::Value *Mask);
++  llvm::Value *PreviousLane(llvm::Value *Mask);
++  llvm::Value *Derivative(llvm::Value *Value, bool YAxis);
+ };
+ 
+ } // namespace dxmt::dxil
 diff --git a/src/d3d11/d3d11_context_imm.cpp b/src/d3d11/d3d11_context_imm.cpp
 index 9b4105b..d8cd0df 100644
 --- a/src/d3d11/d3d11_context_imm.cpp
@@ -382,10 +1293,38 @@ index 388392e..13c8c21 100644
  };
  
 diff --git a/src/d3d12/d3d12_command_list.cpp b/src/d3d12/d3d12_command_list.cpp
-index 4938aec..d488c5e 100644
+index 4938aec..319e5a2 100644
 --- a/src/d3d12/d3d12_command_list.cpp
 +++ b/src/d3d12/d3d12_command_list.cpp
-@@ -420,14 +420,10 @@ public:
+@@ -225,12 +225,15 @@ class MTLD3D12GraphicsCommandListImpl : public MTLD3D12DeviceChild<MTLD3D12Graph
+   scissors[D3D12_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE] = {{}};
+ 
+   Com<MTLD3D12GraphicsPipelineState, false> pso_graphics_;
++  uint64_t resource_heap_address_ = 0;
++  uint64_t sampler_heap_address_ = 0;
++
+   Com<MTLD3D12RootSignature, false> rootsig_graphics_;
+-  uint64_t rootarg_graphics_staging_[64];
++  uint64_t rootarg_graphics_staging_[kRootArgumentStagingQwords];
+ 
+   Com<MTLD3D12ComputePipelineState, false> pso_compute_;
+   Com<MTLD3D12RootSignature, false> rootsig_compute_;
+-  uint64_t rootarg_compute_staging_[64];
++  uint64_t rootarg_compute_staging_[kRootArgumentStagingQwords];
+ 
+   FLOAT blend_factor_[4];
+   UINT8 stencil_ref_;
+@@ -274,6 +277,9 @@ public:
+     blend_factor_[3] = 1.0f;
+     stencil_ref_ = 0;
+ 
++    resource_heap_address_ = 0;
++    sampler_heap_address_ = 0;
++
+     rootsig_graphics_ = nullptr;
+     memset(rootarg_graphics_staging_, 0, sizeof(rootarg_graphics_staging_));
+ 
+@@ -420,14 +426,10 @@ public:
    }
  
    DrawCallStatus
@@ -402,7 +1341,31 @@ index 4938aec..d488c5e 100644
  
        auto render = StartCommandListPass<RenderEncoderData>();
        render->render_target_count = num_rtvs;
-@@ -1130,7 +1126,7 @@ public:
+@@ -833,8 +835,22 @@ public:
+     cmd_draw.base_instance = StartInstanceLocation;
+   };
+ 
++  /// Root constants come from the application: never write past the parameter they belong to.
++  static bool
++  RootConstantsFit(MTLD3D12RootSignature *pRootSig, UINT Index, UINT DstOffset, UINT Count) {
++    uint32_t begin = pRootSig->SlotQwordOffsets[Index];
++    uint32_t end = Index + 1 < pRootSig->ParameterSlots ? pRootSig->SlotQwordOffsets[Index + 1]
++                                                        : pRootSig->RootParameterQwords;
++    uint64_t capacity = uint64_t(end - begin) * 2;
++    return uint64_t(DstOffset) + Count <= capacity;
++  }
++
+   uint64_t
+-  EncodeRootArgument(MTLD3D12RootSignature *pRootSig, uint64_t const pStaging[64], UINT Count = 1) {
++  EncodeRootArgument(MTLD3D12RootSignature *pRootSig, uint64_t *pStaging, UINT Count = 1) {
++    if (pRootSig->HeapQwordOffset != ~0u) {
++      pStaging[pRootSig->HeapQwordOffset] = resource_heap_address_;
++      pStaging[pRootSig->HeapQwordOffset + 1] = sampler_heap_address_;
++    }
+     auto [Ptr, Offset] = allocator_->AllocateGPUHeap(sizeof(uint64_t) * pRootSig->UploadQwords * Count, 64);
+     for (unsigned i = 0; i < Count; i++)
+       memcpy(
+@@ -1130,7 +1146,7 @@ public:
                               : WMTBlitOptionNone;
        } else {
          // so it is buffer to buffer copy?
@@ -411,7 +1374,7 @@ index 4938aec..d488c5e 100644
        }
      }
    };
-@@ -1178,7 +1174,7 @@ public:
+@@ -1178,7 +1194,7 @@ public:
        const D3D12_TILE_REGION_SIZE *tile_region_size, ID3D12Resource *buffer, UINT64 buffer_offset,
        D3D12_TILE_COPY_FLAGS flags
    ) {
@@ -420,7 +1383,7 @@ index 4938aec..d488c5e 100644
    };
  
    void STDMETHODCALLTYPE ResolveSubresource(
-@@ -1315,7 +1311,7 @@ public:
+@@ -1315,10 +1331,29 @@ public:
      // optimization hints later)
    };
  
@@ -428,8 +1391,163 @@ index 4938aec..d488c5e 100644
 +  void STDMETHODCALLTYPE ExecuteBundle(ID3D12GraphicsCommandList *CommandList) { UNSUPPORTED(); };
  
    void STDMETHODCALLTYPE SetDescriptorHeaps(UINT HeapCount, ID3D12DescriptorHeap *const *Heaps) {
-     // no need to do anything here because because we encode the full descriptor table address in root argument
-@@ -1499,7 +1495,10 @@ public:
+-    // no need to do anything here because because we encode the full descriptor table address in root argument
++    // Descriptor tables need nothing here, because we encode their full address in root arguments. The
++    // heaps themselves are only used by shaders that index them directly (shader model 6.6).
++    resource_heap_address_ = 0;
++    sampler_heap_address_ = 0;
++    for (UINT i = 0; i < HeapCount; i++) {
++      if (!Heaps[i])
++        continue;
++      D3D12_DESCRIPTOR_HEAP_DESC desc;
++      D3D12_GPU_DESCRIPTOR_HANDLE start;
++      Heaps[i]->GetDesc(&desc);
++      Heaps[i]->GetGPUDescriptorHandleForHeapStart(&start);
++      if (desc.Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
++        resource_heap_address_ = start.ptr;
++      else if (desc.Type == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER)
++        sampler_heap_address_ = start.ptr;
++    }
++    if (rootsig_graphics_ && rootsig_graphics_->HeapQwordOffset != ~0u)
++      dirty_state_.set(DirtyState::GraphicsRootArguments);
++    if (rootsig_compute_ && rootsig_compute_->HeapQwordOffset != ~0u)
++      dirty_state_.set(DirtyState::ComputeRootArguments);
+   };
+ 
+   void STDMETHODCALLTYPE
+@@ -1327,7 +1362,6 @@ public:
+       return;
+     if (pRootSignature) {
+       rootsig_compute_ = static_cast<MTLD3D12RootSignature *>(pRootSignature);
+-      assert(rootsig_compute_->UploadQwords < std::size(rootarg_compute_staging_));
+     } else {
+       rootsig_compute_ = nullptr;
+     }
+@@ -1340,7 +1374,6 @@ public:
+       return;
+     if (pRootSignature) {
+       rootsig_graphics_ = static_cast<MTLD3D12RootSignature *>(pRootSignature);
+-      assert(rootsig_graphics_->UploadQwords < std::size(rootarg_graphics_staging_));
+     } else {
+       rootsig_graphics_ = nullptr;
+     }
+@@ -1350,7 +1383,7 @@ public:
+   void STDMETHODCALLTYPE SetComputeRootDescriptorTable(UINT Index, D3D12_GPU_DESCRIPTOR_HANDLE BaseDescriptor) {
+     if (!rootsig_compute_)
+       return;
+-    if (Index > rootsig_compute_->ParameterSlots)
++    if (Index >= rootsig_compute_->ParameterSlots)
+       return;
+     rootarg_compute_staging_[rootsig_compute_->SlotQwordOffsets[Index]] = BaseDescriptor.ptr;
+     dirty_state_.set(DirtyState::ComputeRootArguments);
+@@ -1360,7 +1393,7 @@ public:
+   SetGraphicsRootDescriptorTable(UINT Index, D3D12_GPU_DESCRIPTOR_HANDLE BaseDescriptor) {
+     if (!rootsig_graphics_)
+       return;
+-    if (Index > rootsig_graphics_->ParameterSlots)
++    if (Index >= rootsig_graphics_->ParameterSlots)
+       return;
+     rootarg_graphics_staging_[rootsig_graphics_->SlotQwordOffsets[Index]] = BaseDescriptor.ptr;
+     dirty_state_.set(DirtyState::GraphicsRootArguments);
+@@ -1369,7 +1402,9 @@ public:
+   void STDMETHODCALLTYPE SetComputeRoot32BitConstant(UINT Index, UINT Data, UINT DstOffset) {
+     if (!rootsig_compute_)
+       return;
+-    if (Index > rootsig_compute_->ParameterSlots)
++    if (Index >= rootsig_compute_->ParameterSlots)
++      return;
++    if (!RootConstantsFit(rootsig_compute_.ptr(), Index, DstOffset, 1))
+       return;
+     auto dst = reinterpret_cast<uint32_t *>(rootarg_compute_staging_ + rootsig_compute_->SlotQwordOffsets[Index]);
+     dst[DstOffset] = Data;
+@@ -1380,7 +1415,9 @@ public:
+   SetGraphicsRoot32BitConstant(UINT Index, UINT Data, UINT DstOffset) {
+     if (!rootsig_graphics_)
+       return;
+-    if (Index > rootsig_graphics_->ParameterSlots)
++    if (Index >= rootsig_graphics_->ParameterSlots)
++      return;
++    if (!RootConstantsFit(rootsig_graphics_.ptr(), Index, DstOffset, 1))
+       return;
+     auto dst = reinterpret_cast<uint32_t *>(rootarg_graphics_staging_ + rootsig_graphics_->SlotQwordOffsets[Index]);
+     dst[DstOffset] = Data;
+@@ -1391,7 +1428,9 @@ public:
+   SetComputeRoot32BitConstants(UINT Index, UINT ConstantCount, const void *pData, UINT DstOffset) {
+     if (!rootsig_compute_)
+       return;
+-    if (Index > rootsig_compute_->ParameterSlots)
++    if (Index >= rootsig_compute_->ParameterSlots)
++      return;
++    if (!RootConstantsFit(rootsig_compute_.ptr(), Index, DstOffset, ConstantCount))
+       return;
+     auto src = reinterpret_cast<const uint32_t *>(pData);
+     auto dst = reinterpret_cast<uint32_t *>(rootarg_compute_staging_ + rootsig_compute_->SlotQwordOffsets[Index]);
+@@ -1405,7 +1444,9 @@ public:
+   SetGraphicsRoot32BitConstants(UINT Index, UINT ConstantCount, const void *pData, UINT DstOffset) {
+     if (!rootsig_graphics_)
+       return;
+-    if (Index > rootsig_graphics_->ParameterSlots)
++    if (Index >= rootsig_graphics_->ParameterSlots)
++      return;
++    if (!RootConstantsFit(rootsig_graphics_.ptr(), Index, DstOffset, ConstantCount))
+       return;
+     auto src = reinterpret_cast<const uint32_t *>(pData);
+     auto dst = reinterpret_cast<uint32_t *>(rootarg_graphics_staging_ + rootsig_graphics_->SlotQwordOffsets[Index]);
+@@ -1418,7 +1459,7 @@ public:
+   void STDMETHODCALLTYPE SetComputeRootConstantBufferView(UINT Index, D3D12_GPU_VIRTUAL_ADDRESS VA) {
+     if (!rootsig_compute_)
+       return;
+-    if (Index > rootsig_compute_->ParameterSlots)
++    if (Index >= rootsig_compute_->ParameterSlots)
+       return;
+     rootarg_compute_staging_[rootsig_compute_->SlotQwordOffsets[Index]] = VA;
+     dirty_state_.set(DirtyState::ComputeRootArguments);
+@@ -1428,7 +1469,7 @@ public:
+   SetGraphicsRootConstantBufferView(UINT Index, D3D12_GPU_VIRTUAL_ADDRESS VA) {
+     if (!rootsig_graphics_)
+       return;
+-    if (Index > rootsig_graphics_->ParameterSlots)
++    if (Index >= rootsig_graphics_->ParameterSlots)
+       return;
+     rootarg_graphics_staging_[rootsig_graphics_->SlotQwordOffsets[Index]] = VA;
+     dirty_state_.set(DirtyState::GraphicsRootArguments);
+@@ -1437,7 +1478,7 @@ public:
+   void STDMETHODCALLTYPE SetComputeRootShaderResourceView(UINT Index, D3D12_GPU_VIRTUAL_ADDRESS VA) {
+     if (!rootsig_compute_)
+       return;
+-    if (Index > rootsig_compute_->ParameterSlots)
++    if (Index >= rootsig_compute_->ParameterSlots)
+       return;
+     rootarg_compute_staging_[rootsig_compute_->SlotQwordOffsets[Index]] = VA;
+     dirty_state_.set(DirtyState::ComputeRootArguments);
+@@ -1447,7 +1488,7 @@ public:
+   SetGraphicsRootShaderResourceView(UINT Index, D3D12_GPU_VIRTUAL_ADDRESS VA) {
+     if (!rootsig_graphics_)
+       return;
+-    if (Index > rootsig_graphics_->ParameterSlots)
++    if (Index >= rootsig_graphics_->ParameterSlots)
+       return;
+     rootarg_graphics_staging_[rootsig_graphics_->SlotQwordOffsets[Index]] = VA;
+     dirty_state_.set(DirtyState::GraphicsRootArguments);
+@@ -1456,7 +1497,7 @@ public:
+   void STDMETHODCALLTYPE SetComputeRootUnorderedAccessView(UINT Index, D3D12_GPU_VIRTUAL_ADDRESS VA) {
+     if (!rootsig_compute_)
+       return;
+-    if (Index > rootsig_compute_->ParameterSlots)
++    if (Index >= rootsig_compute_->ParameterSlots)
+       return;
+     rootarg_compute_staging_[rootsig_compute_->SlotQwordOffsets[Index]] = VA;
+     dirty_state_.set(DirtyState::ComputeRootArguments);
+@@ -1466,7 +1507,7 @@ public:
+   SetGraphicsRootUnorderedAccessView(UINT Index, D3D12_GPU_VIRTUAL_ADDRESS VA) {
+     if (!rootsig_graphics_)
+       return;
+-    if (Index > rootsig_graphics_->ParameterSlots)
++    if (Index >= rootsig_graphics_->ParameterSlots)
+       return;
+     rootarg_graphics_staging_[rootsig_graphics_->SlotQwordOffsets[Index]] = VA;
+     dirty_state_.set(DirtyState::GraphicsRootArguments);
+@@ -1499,7 +1540,10 @@ public:
    };
  
    void STDMETHODCALLTYPE SOSetTargets(UINT StartSlot, UINT Count, const D3D12_STREAM_OUTPUT_BUFFER_VIEW *Views) {
@@ -441,7 +1559,7 @@ index 4938aec..d488c5e 100644
    };
  
    void STDMETHODCALLTYPE
-@@ -1816,10 +1815,11 @@ public:
+@@ -1816,10 +1860,11 @@ public:
    }
  
    void STDMETHODCALLTYPE SetPredication(ID3D12Resource *pBuffer, UINT64 AlignedBufferOffset, D3D12_PREDICATION_OP Op) {
@@ -455,7 +1573,7 @@ index 4938aec..d488c5e 100644
  
    void STDMETHODCALLTYPE BeginEvent(UINT Metadata, const void *data, UINT size) {
      // TODO: no-op for now
-@@ -2002,7 +2002,7 @@ public:
+@@ -2002,7 +2047,7 @@ public:
        ID3D12Resource *pDstBuffer, UINT64 DstOffset, ID3D12Resource *pSrcBuffer, UINT64 SrcOffset, UINT Dependencies,
        ID3D12Resource *const *ppDependentResources, const D3D12_SUBRESOURCE_RANGE_UINT64 *pDependentSubresourceRanges
    ) {
@@ -464,7 +1582,7 @@ index 4938aec..d488c5e 100644
    }
  
    void STDMETHODCALLTYPE
-@@ -2010,7 +2010,7 @@ public:
+@@ -2010,7 +2055,7 @@ public:
        ID3D12Resource *pDstBuffer, UINT64 DstOffset, ID3D12Resource *pSrcBuffer, UINT64 SrcOffset, UINT Dependencies,
        ID3D12Resource *const *ppDependentResources, const D3D12_SUBRESOURCE_RANGE_UINT64 *pDependentSubresourceRanges
    ) {
@@ -473,7 +1591,7 @@ index 4938aec..d488c5e 100644
    }
  
    void STDMETHODCALLTYPE
-@@ -2020,7 +2020,7 @@ public:
+@@ -2020,7 +2065,7 @@ public:
  
    void STDMETHODCALLTYPE
    SetSamplePositions(UINT NumSamplesPerPixel, UINT NumPixels, D3D12_SAMPLE_POSITION *pSamplePositions) {
@@ -482,7 +1600,7 @@ index 4938aec..d488c5e 100644
    }
  
    void STDMETHODCALLTYPE
-@@ -2028,12 +2028,12 @@ public:
+@@ -2028,12 +2073,12 @@ public:
        ID3D12Resource *pDstResource, UINT DstSubresource, UINT DstX, UINT DstY, ID3D12Resource *pSrcResource,
        UINT SrcSubresource, D3D12_RECT *pSrcRect, DXGI_FORMAT Format, D3D12_RESOLVE_MODE ResolveMode
    ) {
@@ -527,8 +1645,24 @@ index 744adcb..c5608e9 100644
    };
  
    void STDMETHODCALLTYPE
+diff --git a/src/d3d12/d3d12_command_signature.cpp b/src/d3d12/d3d12_command_signature.cpp
+index ce756c7..fa218fc 100644
+--- a/src/d3d12/d3d12_command_signature.cpp
++++ b/src/d3d12/d3d12_command_signature.cpp
+@@ -368,6 +368,11 @@ public:
+         if (parameter_index >= rootsig->ParameterSlots)
+           return E_INVALIDARG;
+         auto offset = rootsig->SlotQwordOffsets[parameter_index];
++        auto end = parameter_index + 1 < rootsig->ParameterSlots ? rootsig->SlotQwordOffsets[parameter_index + 1]
++                                                                 : rootsig->RootParameterQwords;
++        if (uint64_t(arg.Constant.DestOffsetIn32BitValues) + arg.Constant.Num32BitValuesToSet >
++            uint64_t(end - offset) * 2)
++          return E_INVALIDARG;
+         for (unsigned j = 0; j < arg.Constant.Num32BitValuesToSet; j++) {
+           source << "reinterpret_cast<device uint *>(rootsig_qwords + " << offset << ")["
+                  << (j + arg.Constant.DestOffsetIn32BitValues) << "] = arg.constant_" << i << "_" << j << ";\n";
 diff --git a/src/d3d12/d3d12_device.cpp b/src/d3d12/d3d12_device.cpp
-index ef39940..08ef470 100644
+index ef39940..143566a 100644
 --- a/src/d3d12/d3d12_device.cpp
 +++ b/src/d3d12/d3d12_device.cpp
 @@ -276,9 +276,8 @@ public:
@@ -538,11 +1672,20 @@ index ef39940..08ef470 100644
 -      if (out->HighestShaderModel > D3D_SHADER_MODEL_6_0)
 -        return E_INVALIDARG;
 -      out->HighestShaderModel = std::min(D3D_SHADER_MODEL_6_0, out->HighestShaderModel);
-+      constexpr auto kHighest = D3D_SHADER_MODEL_6_2;
++      constexpr auto kHighest = D3D_SHADER_MODEL_6_6;
 +      out->HighestShaderModel = std::min(kHighest, out->HighestShaderModel);
        return S_OK;
      }
      case D3D12_FEATURE_D3D12_OPTIONS: {
+@@ -289,7 +288,7 @@ public:
+       out->OutputMergerLogicOp = FALSE;
+       out->MinPrecisionSupport = D3D12_SHADER_MIN_PRECISION_SUPPORT_16_BIT;
+       out->TiledResourcesTier = D3D12_TILED_RESOURCES_TIER_NOT_SUPPORTED;
+-      out->ResourceBindingTier = D3D12_RESOURCE_BINDING_TIER_2;
++      out->ResourceBindingTier = D3D12_RESOURCE_BINDING_TIER_3;
+       out->PSSpecifiedStencilRefSupported = TRUE;
+       out->TypedUAVLoadAdditionalFormats = TRUE;
+       out->ROVsSupported = TRUE;
 @@ -334,10 +333,12 @@ public:
        if (DataSize != sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS1))
          return E_INVALIDARG;
@@ -560,17 +1703,15 @@ index ef39940..08ef470 100644
        // If CheckFeatureSupport succeeds this value will always be true.
        out->ExpandedComputeResourceStates = TRUE;
        out->Int64ShaderOps = TRUE;
-@@ -357,7 +358,9 @@ public:
+@@ -357,6 +358,8 @@ public:
          return E_INVALIDARG;
        auto *out = reinterpret_cast<D3D12_FEATURE_DATA_D3D12_OPTIONS4 *>(pFeatureData);
        out->MSAA64KBAlignedTextureSupported = TRUE;
--      out->Native16BitShaderOpsSupported = TRUE;
 +      // Requires shader model 6.2: the Windows runtime rejects an adapter that
 +      // reports it together with a lower highest shader model.
-+      out->Native16BitShaderOpsSupported = FALSE;
+       out->Native16BitShaderOpsSupported = TRUE;
        // TODO(d3d12): revise when d3d12 shared resource is implemented
        out->SharedResourceCompatibilityTier = D3D12_SHARED_RESOURCE_COMPATIBILITY_TIER_0;
-       return S_OK;
 @@ -684,12 +687,30 @@ public:
    CreateSharedHandle(
        ID3D12DeviceChild *object, const SECURITY_ATTRIBUTES *attributes, DWORD access, const WCHAR *name, HANDLE *handle
@@ -625,7 +1766,7 @@ index ef39940..08ef470 100644
  
    LUID *STDMETHODCALLTYPE
 diff --git a/src/d3d12/d3d12_device.hpp b/src/d3d12/d3d12_device.hpp
-index b5ef8da..a212c99 100644
+index b5ef8da..29ed4b1 100644
 --- a/src/d3d12/d3d12_device.hpp
 +++ b/src/d3d12/d3d12_device.hpp
 @@ -17,6 +17,7 @@
@@ -668,7 +1809,7 @@ index b5ef8da..a212c99 100644
  
    virtual HRESULT STDMETHODCALLTYPE
    CreateShaderResourceView(const D3D12_SHADER_RESOURCE_VIEW_DESC *pDesc, D3D12_CPU_DESCRIPTOR_HANDLE Descriptor) = 0;
-@@ -84,11 +103,25 @@ public:
+@@ -84,16 +103,33 @@ public:
    ) = 0;
  };
  
@@ -694,7 +1835,26 @@ index b5ef8da..a212c99 100644
  class MTLD3D12Fence : public ID3D12Fence1 {
  public:
    Rc<Fence> fence;
-@@ -224,6 +257,10 @@ HRESULT CreateCommittedTexture(
+ };
+ 
++/// Room for the root arguments of a command list: 64 parameters and two heap addresses.
++constexpr uint32_t kRootArgumentStagingQwords = 66;
++
+ class MTLD3D12RootSignature : public ID3D12RootSignature {
+ public:
+   virtual UINT GetBlob(const void **ppBlob) = 0;
+@@ -102,6 +138,10 @@ public:
+   virtual void ReleasePrivate() = 0;
+ 
+   uint32_t UploadQwords;
++  /// QWORDs of the parameters alone, without the heap addresses.
++  uint32_t RootParameterQwords;
++  /// Where the addresses of the two descriptor heaps go (shader model 6.6), or ~0u.
++  uint32_t HeapQwordOffset;
+   uint32_t ParameterSlots;
+   uint32_t const *SlotQwordOffsets;
+ 
+@@ -224,6 +264,10 @@ HRESULT CreateCommittedTexture(
      REFIID riid, void **ppResource
  );
  
@@ -876,6 +2036,27 @@ index 402bcc9..f4455f0 100644
      D3D12_RESOURCE_STATE_RENDER_TARGET | D3D12_RESOURCE_STATE_UNORDERED_ACCESS | D3D12_RESOURCE_STATE_DEPTH_WRITE |
      D3D12_RESOURCE_STATE_STREAM_OUT | D3D12_RESOURCE_STATE_COPY_DEST | D3D12_RESOURCE_STATE_RESOLVE_DEST |
      D3D12_RESOURCE_STATE_VIDEO_DECODE_WRITE | D3D12_RESOURCE_STATE_VIDEO_PROCESS_WRITE |
+diff --git a/src/d3d12/d3d12_root_signature.cpp b/src/d3d12/d3d12_root_signature.cpp
+index 7a24aac..0c36b9e 100644
+--- a/src/d3d12/d3d12_root_signature.cpp
++++ b/src/d3d12/d3d12_root_signature.cpp
+@@ -454,6 +454,16 @@ public:
+ 
+     auto [offsets, total_qwords] = CalculateRootSignatureQwordOffsets(desc);
+     qword_offsets_ = offsets;
++    RootParameterQwords = total_qwords;
++    HeapQwordOffset = ~0u;
++    if (desc.Flags & (D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED |
++                      D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED)) {
++      HeapQwordOffset = total_qwords;
++      total_qwords += 2;
++    }
++    // D3D12 limits a root signature to 64 DWORDs; the staging area holds as many QWORDs.
++    if (total_qwords > kRootArgumentStagingQwords)
++      return E_INVALIDARG;
+     UploadQwords = total_qwords;
+     ParameterSlots = qword_offsets_.size();
+     SlotQwordOffsets = qword_offsets_.data();
 diff --git a/src/d3d12/d3d12_shared_native.cpp b/src/d3d12/d3d12_shared_native.cpp
 new file mode 100644
 index 0000000..a7fa92a

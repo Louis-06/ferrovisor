@@ -98,6 +98,7 @@ fn sondes_3d(clang: &Path) -> Res<()> {
                 "gdi32.dll",
             ][..],
         ),
+        ("d3d12_models", &["d3d12.dll", "dxgi.dll"][..]),
         ("vk_probe", &[][..]),
         ("fv_build_viogpu3d", &[][..]),
     ] {

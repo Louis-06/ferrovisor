@@ -198,5 +198,40 @@ programme plantait sur le Mac (rapports `virgl_render_server`). Sans effet visib
 DXMT attend maintenant la fin de l'encodage. `d3d11_close` reproduit le cas : 14 plantages en 20 fermetures avant, 0 en 40 après.
 Même essai avec `d3d12_window` arrêté de force quatre fois : aucun plantage.
 
-Limites : modèles 6.1 à 6.6 non annoncés (maillages, lancer de rayons, tas de descripteurs directs…), donc les jeux qui les exigent ne
-démarrent pas. Opérations de vague (*wave*) non annoncées. Aucun jeu ni logiciel réel essayé.
+## 28l. Direct3D 12 : modèles de shaders jusqu'à 6.6, premiers vrais programmes
+
+**Modèle 6.6 annoncé** (le plus haut que le pilote signé laisse passer). Ajouté dans le convertisseur de DXMT
+(`scripts/lib/dxmt-d3d12-native.patch`) :
+
+- opérations de vague (6.0 à 6.5), y compris sur 64 bits, `WaveMatch` et `WaveMultiPrefix*` ;
+- opérations 16 bits natives (6.2), produits scalaires compacts (6.4), octets compactés, `IsHelperLane` et `WaveSize(32)` (6.6) ;
+- **accès direct aux tas** (`ResourceDescriptorHeap`, `SamplerDescriptorHeap`) : l'adresse des deux tas suit les paramètres de la
+  signature racine ; niveau de liaison des ressources 3 ;
+- **dérivées et `Sample` dans un shader de calcul** : Metal range les fils d'un groupe par lignes, Direct3D par carrés de 2x2. Les
+  numéros de fil sont donc réattribués quand un shader s'en sert.
+
+Autres corrections, trouvées avec de vrais programmes :
+
+- **Tas partagés entre l'invité et l'hôte** (`dxmt_open_existing_heap_from_fd`) : Godot en a besoin.
+- **Attributs de sommets** : les shaders produits par Mesa déclarent un masque d'usage trop étroit, seule la composante x était lue et
+  les objets restaient invisibles.
+- **Présentation « blt »** : les programmes Direct3D d'avant 2015 affichaient une fenêtre noire. Le pilote Windows copie alors l'image
+  par un petit jeu de commandes virgl, que `fv-vmm` exécute maintenant en Rust (`crates/fv-vmm/src/dev/gpu_blt.rs`), sans OpenGL.
+
+`d3d12_models` exécute dans Windows des shaders de calcul qui vérifient eux-mêmes leurs résultats. Sources :
+`guest/fv-3d-tools/shaders`, à compiler avec DXC, le compilateur de Microsoft :
+`dxc -T cs_6_6 -E main -Fo tas.6_6.dxil tas.6_6.hlsl` (ajouter `-enable-16bit-types` pour `demi` et `produits`).
+
+| Programme (VM Windows jetable, pilote signé, 1280x720) | Résultat |
+|---|---|
+| `d3d12_models` : 8 shaders, modèles 6.0 à 6.6 | tous exacts |
+| `d3d12_probe --complet`, avec et sans `--dxil` ; `d3d12_window` | exacts |
+| `d3d11_window` : 4 modes de présentation relus à l'écran | exacts |
+| Godot 4.8 (ARM, Direct3D 12, Forward+) | image correcte, 38 images/s |
+| Unigine Valley 1.0 (x86 émulé, Direct3D 11, qualité haute) | image correcte, 36 à 39 images/s |
+| Paint.NET 5.2.1 (ARM) | interface accélérée, ouvre et affiche des images |
+| Blender 5.3.1 (ARM) | **refuse de démarrer** : il demande OpenGL 4.3 ou un Vulkan complet |
+
+Limites : pas de shaders de maillage, de lancer de rayons, d'atomiques 64 bits ni de coordonnées barycentriques (annoncés absents) ;
+`CalculateLevelOfDetail` refusé dans un shader de calcul. Pas d'OpenGL dans Windows, et le Vulkan du pilote signé ne sait pas afficher
+dans une fenêtre (`VK_KHR_swapchain` absent). Aucun jeu commercial essayé.
