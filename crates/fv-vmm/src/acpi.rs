@@ -431,6 +431,44 @@ fn dsm_method() -> Vec<u8> {
     out
 }
 
+/// `_DSM` du TPM : interface « présence physique » (PPI) 1.3, que Windows interroge à chaque démarrage. Elle répond
+/// qu'aucune opération n'est en attente et refuse les nouvelles : le firmware ne sait pas les exécuter.
+fn ppi_method() -> Vec<u8> {
+    let uuid = Uuid::new("3DDDFAA6-361B-4EB4-A424-8D10089D1653");
+    let (a0, a2) = (Arg(0), Arg(2));
+    let supported = aml::BufferData::new(vec![0xff, 0x01]); // fonctions 0 à 8
+    let version = bufstr("1.3");
+    let pending = Package::new(vec![&0u8 as &dyn Aml, &0u8]);
+    let last = Package::new(vec![&0u8 as &dyn Aml, &0u8, &0u8]);
+    let answers: [&dyn Aml; 9] = [
+        &supported, // 0 : fonctions prises en charge
+        &version,   // 1 : version de l'interface
+        &1u8,       // 2 : demande d'opération : échec
+        &pending,   // 3 : opération en attente : aucune
+        &0u8,       // 4 : action nécessaire pour appliquer : aucune
+        &last,      // 5 : dernière opération : aucune
+        &3u8,       // 6 : langue préférée : non prise en charge
+        &1u8,       // 7 : demande d'opération : non prise en charge
+        &0u8,       // 8 : confirmation d'une opération : non prise en charge
+    ];
+    let numbers: Vec<u8> = (0..answers.len() as u8).collect();
+    let tests: Vec<Equal> = numbers.iter().map(|n| Equal::new(&a2, n)).collect();
+    let returns: Vec<Return> = answers.into_iter().map(Return::new).collect();
+    let cases: Vec<If> = tests
+        .iter()
+        .zip(&returns)
+        .map(|(t, r)| If::new(t, vec![r]))
+        .collect();
+    let is_ppi = Equal::new(&a0, &uuid);
+    let if_ppi = If::new(&is_ppi, cases.iter().map(|c| c as &dyn Aml).collect());
+    let none = aml::BufferData::new(vec![0]);
+    let ret_none = Return::new(&none);
+    let m = Method::new("_DSM".into(), 4, true, vec![&if_ppi, &ret_none]);
+    let mut out = Vec::new();
+    m.to_aml_bytes(&mut out);
+    out
+}
+
 /// Table de routage des interruptions : INTx A..D de chaque emplacement, même brassage que le
 /// device tree (SPI 3 + (emplacement + broche) mod 4).
 fn prt() -> Vec<u8> {
@@ -457,7 +495,18 @@ fn prt() -> Vec<u8> {
     out
 }
 
-fn dsdt(tpm: bool) -> Vec<u8> {
+/// Un processeur (`ACPI0007`), dont l'UID est celui de sa structure GICC. Linux 6.11 et suivants n'enregistrent un cœur
+/// que s'il a cet appareil : sans lui, `/sys/devices/system/cpu/cpuN` n'existe pas.
+fn cpu_device(i: u32) -> Raw {
+    let hid_v = bufstr("ACPI0007");
+    let hid = Name::new("_HID".into(), &hid_v);
+    let uid = Name::new("_UID".into(), &i);
+    let mut out = Vec::new();
+    Device::new(format!("C{i:03X}").as_str().into(), vec![&hid, &uid]).to_aml_bytes(&mut out);
+    Raw(out)
+}
+
+fn dsdt(cpus: u32, tpm: bool) -> Vec<u8> {
     // UART PL011
     let uart_mem = Memory32Fixed::new(true, UART_BASE as u32, UART_SIZE as u32);
     let uart_irq = Interrupt::new(true, false, false, false, SPI_BASE + SPI_UART);
@@ -555,9 +604,12 @@ fn dsdt(tpm: bool) -> Vec<u8> {
     let tpm_mem = Memory32Fixed::new(true, TPM_BASE as u32, TPM_SIZE as u32);
     let tpm_crs_t = ResourceTemplate::new(vec![&tpm_mem]);
     let tpm_crs = Name::new("_CRS".into(), &tpm_crs_t);
-    let tpm_dev = Device::new("TPM0".into(), vec![&tpm_hid, &tpm_uid, &tpm_crs]);
+    let tpm_dsm = Raw(ppi_method());
+    let tpm_dev = Device::new("TPM0".into(), vec![&tpm_hid, &tpm_uid, &tpm_crs, &tpm_dsm]);
 
-    let mut devices: Vec<&dyn Aml> = vec![&com0, &pci0, &ged, &pwrb];
+    let processors: Vec<Raw> = (0..cpus).map(cpu_device).collect();
+    let mut devices: Vec<&dyn Aml> = processors.iter().map(|c| c as &dyn Aml).collect();
+    devices.extend([&com0 as &dyn Aml, &pci0, &ged, &pwrb]);
     if tpm {
         devices.push(&tpm_dev);
     }
@@ -627,7 +679,7 @@ pub fn build(p: &AcpiParams) -> AcpiBlobs {
         tables.extend_from_slice(&t);
         off
     };
-    let dsdt_off = push(&mut tables, dsdt(p.tpm));
+    let dsdt_off = push(&mut tables, dsdt(p.cpus, p.tpm));
     let fadt_off = push(&mut tables, fadt(p));
     let madt_off = push(&mut tables, madt(p));
     let gtdt_off = push(&mut tables, gtdt());
@@ -1058,11 +1110,13 @@ mod tests {
 
     #[test]
     fn dsdt_contient_les_peripheriques() {
-        let d = dsdt(true);
+        let d = dsdt(12, true);
         assert_eq!(&d[0..4], b"DSDT");
         let has = |needle: &[u8]| d.windows(needle.len()).any(|w| w == needle);
         assert!(has(b"ARMH0011"), "UART");
         assert!(has(b"PCI0"));
+        assert!(has(b"ACPI0007"), "processeurs");
+        assert!(has(b"C000") && has(b"C00B") && !has(b"C00C"), "un par cœur");
         assert!(has(b"ACPI0013"), "GED");
         assert!(has(b"GED0") && has(b"PWRB") && has(b"_EVT") && has(b"ESEL"));
         assert!(has(&[0x0c, 0x41, 0xd0, 0x0c, 0x0c]), "PNP0C0C");
@@ -1141,7 +1195,11 @@ mod tests {
         if !out.status.success() {
             return;
         }
-        let b = build(&AcpiParams::new(2));
+        let params = AcpiParams {
+            tpm: true,
+            ..AcpiParams::new(2)
+        };
+        let b = build(&params);
         let (_, tables) = run_loader(&b, TB, RB);
         let dir = tempfile::tempdir().unwrap();
         let mut off = 0;
@@ -1188,6 +1246,6 @@ mod tests {
             }
             off = (off + len + 7) & !7;
         }
-        assert_eq!(n, 8);
+        assert_eq!(n, 9);
     }
 }
