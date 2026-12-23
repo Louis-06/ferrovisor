@@ -1,0 +1,67 @@
+# Contrôles à chaque envoi sur `main` et à chaque proposition de changement.
+# Les essais qui démarrent une vraie VM ne tournent pas ici : les Mac de GitHub sont eux-mêmes des
+# VM sans virtualisation imbriquée. Ils se lancent sur un vrai Mac (`cargo xtask trial`).
+name: Tests
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
+  pull_request:
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  rust:
+    name: Rust
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/prepare
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: rust-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo fmt --all --check
+      - run: cargo xtask i18n
+      - run: cargo clippy -q --workspace --exclude fv-display --all-targets -- -D warnings
+      - run: cargo clippy -q -p fv-display --all-targets -- -D warnings
+      - run: cargo clippy -q -p fv-agent-linux --target aarch64-unknown-linux-musl --all-targets -- -D warnings
+      - run: cargo test --no-fail-fast --workspace --exclude fv-display
+      - run: cargo test -p fv-display
+
+  app:
+    name: Agents invités et app
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/prepare
+        with: { mingw: "true" }
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: app-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo xtask guest-win
+      - run: cargo xtask guest-linux
+      - run: cargo xtask app
+      - run: swift test
+        working-directory: app

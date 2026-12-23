@@ -22,9 +22,9 @@ authorization that Apple reserves for registered developers); controllers and di
 ## Step 28: everyday comfort and reliability (in progress)
 
 Done, details in `docs/phase-28.md`: change processors, memory and disk size after creation; pause and suspend; menu bar
-icon and VMs started at login; updates from GitHub releases; diagnostic report; microphone; nested virtualization for Linux guests; USB controllers, sticks and disks; Direct3D 12 shader model 6.0; full trial before a release.
+icon and VMs started at login; updates from GitHub releases; diagnostic report; microphone; nested virtualization for Linux guests; USB controllers, sticks and disks; Direct3D 12 shader model 6.0; full trial before a release; GitHub Actions (tests, and draft releases built from source).
 
-Next: GitHub Actions (tests, and draft releases built from source), and nested virtualization for Windows guests.
+Next: nested virtualization for Windows guests.
 
 ## Step 24: preparing the publication
 

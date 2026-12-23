@@ -1,0 +1,124 @@
+# Prépare une version : tout est construit depuis les sources, contrôlé, puis déposé dans un
+# BROUILLON de publication. Rien n'est public tant que le mainteneur ne clique pas sur « Publish ».
+#
+# - étiquette `v<version>` poussée : image disque + brouillon ;
+# - lancement à la main : image disque seulement (essai de la chaîne).
+name: Version
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: version-${{ github.ref }}
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+  HOMEBREW_NO_AUTO_UPDATE: 1
+
+jobs:
+  firmware:
+    name: Firmware UEFI
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.ferrovisor/firmware
+          key: firmware-${{ hashFiles('scripts/build-firmware.sh') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          brew install aarch64-elf-gcc acpica
+          scripts/build-firmware.sh
+
+  pile3d:
+    name: Pile 3D
+    runs-on: xcode-27
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.ferrovisor/3d
+          key: pile3d-${{ hashFiles('scripts/build-3d-stack.sh', 'scripts/package-3d-stack.sh', 'scripts/lib/**') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/prepare
+        with: { mingw: "true" }
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+          brew list --versions python@3.15 || brew install python@3.15
+          scripts/build-3d-stack.sh
+
+  image:
+    name: Image disque
+    needs: [firmware, pile3d]
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: L'étiquette correspond à la version du code
+        if: github.ref_type == 'tag'
+        env: { TAG: "${{ github.ref_name }}" }
+        run: test "$TAG" = "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+      - uses: ./.github/actions/prepare
+        with: { mingw: "true" }
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.ferrovisor/firmware
+          key: firmware-${{ hashFiles('scripts/build-firmware.sh') }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.ferrovisor/3d
+          key: pile3d-${{ hashFiles('scripts/build-3d-stack.sh', 'scripts/package-3d-stack.sh', 'scripts/lib/**') }}
+          fail-on-cache-miss: true
+      - name: Pilote 3D de Windows signé par Microsoft (somme vérifiée par xtask)
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/viogpu3d-arm64x-signed.zip" \
+            https://github.com/utmapp/viogpu-wddm/releases/download/v0.6/viogpu3d-arm64x-signed.zip
+          cargo xtask gpu-driver "$RUNNER_TEMP/viogpu3d-arm64x-signed.zip"
+      - run: cargo xtask vmm --install
+      - run: cargo xtask tpm --install
+      - run: cargo xtask dmg
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-disque
+          path: dist/Ferrovisor-*
+          if-no-files-found: error
+          retention-days: 14
+
+  brouillon:
+    name: Brouillon de publication
+    if: github.ref_type == 'tag'
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # créer le brouillon
+      id-token: write # attestation de provenance
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: image-disque, path: dist }
+      - run: cd dist && sha256sum -c ./*.sha256
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with: { subject-path: "dist/*.dmg" }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          pre=(); case "$TAG" in *-*) pre=(--prerelease);; esac
+          gh release create "$TAG" dist/* --draft --verify-tag --generate-notes --title "Ferrovisor ${TAG#v}" "${pre[@]}"

@@ -71,6 +71,16 @@ La somme protège d'un fichier abîmé, pas d'un compte GitHub volé.
 
 Essai : avec `FV_UPDATE_FROM=1.0.0-alpha.2`, l'app propose, télécharge et ouvre la vraie version alpha.3.
 
+## 28e. Chaîne de tests et de publication
+
+| Fichier | Quand | Rôle |
+|---|---|---|
+| `.github/workflows/ci.yml` | envoi sur `main`, proposition de changement | format, traductions, clippy, tests Rust et Swift, agents, app |
+| `.github/workflows/release.yml` | étiquette `v…`, ou à la main | firmware, pile 3D, app et image disque depuis les sources |
+
+Une étiquette crée un **brouillon** de publication avec l'image, sa somme et son attestation. Le mainteneur relit et publie.
+Les Mac de GitHub ne savent pas démarrer nos VM : l'essai complet se fait sur un vrai Mac avant l'étiquette.
+
 ## 28f. Diagnostic à joindre à un signalement
 
 *Aide › Exporter un diagnostic…* (ou `fvctl diagnostic rapport.txt`) écrit un fichier texte : versions, modèle du Mac, composants,
