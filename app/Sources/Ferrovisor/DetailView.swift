@@ -40,8 +40,6 @@ struct DetailView: View {
     @State private var confirmingDriverInstall = false
     @State private var confirmingGpuDisable = false
     @State private var confirmingSecureBootCut = false
-    @State private var confirmingRevert = false
-    @State private var confirmingDiscard = false
     @State private var confirmingForceStop = false
 
     private var busyLabel: String? { model.pending[vm.name] }
@@ -50,8 +48,6 @@ struct DetailView: View {
     private var bannerLabel: String? {
         busyLabel ?? InstallProgress.label(vm.installPhase, detail: vm.installDetail) ?? vm.gpu3dLabel
     }
-    /// Ancien disque conservé par une conversion de moteur, s'il y en a un.
-    private var backup: ConversionBackupInfo? { model.conversionBackups[vm.name] ?? nil }
     private var isStopped: Bool { vm.state == .stopped }
     private var isRunning: Bool { vm.state == .running }
 
@@ -78,16 +74,11 @@ struct DetailView: View {
         }
         .onChange(of: vm.name) { fetchResult = nil }
         .task(id: "\(vm.name)-\(vm.state)-\(vm.secureBoot)") { await model.refreshSecureBoot(vm.name) }
-        .task(id: "\(vm.name)-\(vm.state)-\(vm.engineNative)-\(vm.hasConversionBackup)") {
-            await model.refreshConversionBackup(vm.name)
-        }
         .task(id: "nics-\(vm.name)-\(vm.state)") {
             await model.loadNetworks()
             await model.loadNics(vm.name)
         }
         .modifier(MachineDialogs(vm: vm, confirmingForceStop: $confirmingForceStop))
-        .modifier(EngineDialogs(
-            vm: vm, backup: backup, confirmingRevert: $confirmingRevert, confirmingDiscard: $confirmingDiscard))
         .modifier(Gpu3dDialogs(
             vm: vm, confirmingSecureBootCut: $confirmingSecureBootCut,
             confirmingDriverInstall: $confirmingDriverInstall, confirmingGpuDisable: $confirmingGpuDisable))
@@ -145,7 +136,7 @@ struct DetailView: View {
                 .help(
                     vm.engineNative
                         ? "Démarrer la VM"
-                        : "VM à migrer : convertissez-la d'abord au moteur natif (onglet Avancé)"
+                        : "VM de l'ancien moteur : elle ne démarre plus"
                 )
                 .disabled(!idle || !isStopped || !vm.engineNative)
             }
@@ -195,18 +186,13 @@ struct DetailView: View {
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
     }
 
-    /// VM de l'ancien moteur : ne démarre plus, la conversion est la seule voie (jamais de repli).
+    /// VM de l'ancien moteur : ne démarre plus (jamais de repli). La conversion n'existe plus que
+    /// dans la version 1.0.0-alpha.1, que le bandeau indique.
     private var legacyBanner: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("VM à migrer", systemImage: "arrow.triangle.2.circlepath")
+            Label("Ancien moteur", systemImage: "exclamationmark.triangle")
                 .font(.headline).foregroundStyle(.orange)
-            Text(engineLegacyBanner()).font(.callout)
-            Button {
-                Task { await model.startConvert(vm.name) }
-            } label: {
-                Label(engineConvertButtonTitle(), systemImage: "arrow.left.arrow.right")
-            }
-            .disabled(busyLabel != nil || !isStopped || backup != nil)
+            Text(engineLegacyBanner(vm: vm.name)).font(.callout).textSelection(.enabled)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -266,7 +252,6 @@ struct DetailView: View {
             if vm.isLinux { guestFiles }
         case .advanced:
             secureBootSection(idle: idle)
-            if !vm.engineNative || backup != nil { engineSection(idle: idle) }
             technicalSection
         }
     }
@@ -384,7 +369,6 @@ struct DetailView: View {
     private var technicalSection: some View {
         Section("Détails techniques") {
             row(String(localized: "Moteur"), engineLabel(native: vm.engineNative))
-            if let b = backup { row(String(localized: "Conversion"), engineBackupLine(backup: b)) }
             row(String(localized: "Firmware"), firmwareText)
             row(
                 String(localized: "Clavier"),
@@ -676,41 +660,6 @@ struct DetailView: View {
         }
     }
 
-    /// Section « Moteur » : conversion explicite d'une VM « à migrer » vers le natif, validation ou annulation.
-    private func engineSection(idle: Bool) -> some View {
-        Section("Moteur") {
-            Text(
-                engineSectionText(native: vm.engineNative)
-            )
-            .font(.callout).foregroundStyle(.secondary).fullText()
-            HStack(spacing: 12) {
-                if !vm.engineNative {
-                    Button {
-                        Task { await model.startConvert(vm.name) }
-                    } label: {
-                        Label(engineConvertButtonTitle(), systemImage: "arrow.left.arrow.right")
-                    }
-                    .help("VM arrêtée ; l'ancien disque est conservé jusqu'à validation")
-                    .disabled(!idle || !isStopped || backup != nil)
-                }
-                if let b = backup {
-                    Button {
-                        confirmingDiscard = true
-                    } label: {
-                        Label("Valider la conversion", systemImage: "checkmark.circle")
-                    }
-                    .disabled(!idle || !isStopped || !b.complete)
-                    Button(role: .destructive) {
-                        confirmingRevert = true
-                    } label: {
-                        Label("Annuler la conversion", systemImage: "arrow.uturn.backward")
-                    }
-                    .disabled(!idle || !isStopped)
-                }
-            }
-        }
-    }
-
     /// Section « Partage » : dossier du Mac monté comme lecteur dans Windows (via l'agent).
     private func sharing(idle: Bool) -> some View {
         Section("Dossier partagé") {
@@ -855,39 +804,6 @@ private struct MachineDialogs: ViewModifier {
             }
         } message: {
             Text("La VM est coupée comme si on débranchait l'ordinateur : le travail non enregistré est perdu.")
-        }
-    }
-}
-
-/// Fin d'une conversion de moteur : annulation ou validation.
-private struct EngineDialogs: ViewModifier {
-    @Environment(AppModel.self) private var model
-    let vm: VmInfo
-    let backup: ConversionBackupInfo?
-    @Binding var confirmingRevert: Bool
-    @Binding var confirmingDiscard: Bool
-
-    func body(content: Content) -> some View {
-        content
-        .confirmationDialog(
-            "Annuler la conversion de « \(vm.name) » ?", isPresented: $confirmingRevert,
-            titleVisibility: .visible
-        ) {
-            Button("Annuler la conversion", role: .destructive) {
-                Task { await model.revertConversion(vm.name) }
-            }
-        } message: {
-            Text(engineRevertMessage())
-        }
-        .confirmationDialog(
-            "Valider la conversion de « \(vm.name) » ?", isPresented: $confirmingDiscard,
-            titleVisibility: .visible
-        ) {
-            Button("Supprimer l'ancien disque", role: .destructive) {
-                Task { await model.discardConversionBackup(vm.name) }
-            }
-        } message: {
-            Text(backup.map { engineDiscardMessage(backup: $0) } ?? "")
         }
     }
 }

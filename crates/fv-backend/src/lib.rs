@@ -23,7 +23,6 @@ pub use common::{
 };
 pub use error::BackendError;
 pub use native::NativeBackend;
-pub use native_snapshot::disk_snapshot_path as native_disk_snapshot_path;
 pub use qmp::{qmp_execute, qmp_execute_with, QmpClient};
 pub use tools::{doctor, doctor_with, missing_tools_command, DoctorCheck, DoctorContext, Tools};
 pub use unattend::{applies_to as unattend_applies, autounattend_xml, remove_unattend};

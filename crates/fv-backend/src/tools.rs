@@ -142,7 +142,7 @@ pub struct DoctorCheck {
 /// Ce que le diagnostic doit savoir des VM de l'utilisateur.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DoctorContext {
-    /// VM historiques `backend:"qemu"` restantes (« à migrer », jamais démarrées).
+    /// VM historiques `backend:"qemu"` restantes (ancien moteur, jamais démarrées).
     pub legacy_vms: usize,
     /// Au moins une VM utilise la 3D (`gpu = virgl`) : la pile 3D devient exigée.
     pub uses_3d: bool,
@@ -197,7 +197,7 @@ pub fn doctor() -> Vec<DoctorCheck> {
 
 /// Diagnostic de l'environnement : `fv-vmm`, firmware Ferrovisor, `fv-tpmd`, `fv-smbd`, et la
 /// pile 3D si une VM l'utilise. Aucun outil du moteur historique n'est listé ; s'il reste des VM
-/// « à migrer », une ligne d'information le dit.
+/// de l'ancien moteur, une ligne d'information le dit.
 pub fn doctor_with(ctx: &DoctorContext) -> Vec<DoctorCheck> {
     doctor_for(&HostProbe::discover(), ctx)
 }
@@ -306,11 +306,15 @@ fn doctor_for(h: &HostProbe, ctx: &DoctorContext) -> Vec<DoctorCheck> {
     ));
     if ctx.legacy_vms > 0 {
         v.push(DoctorCheck {
-            name: format!("VM à migrer : {}", ctx.legacy_vms),
-            // Information : une VM à migrer n'est pas un outil manquant.
+            name: format!("VM de l'ancien moteur : {}", ctx.legacy_vms),
+            // Information : une VM de l'ancien moteur n'est pas un outil manquant.
             ok: true,
             path: None,
-            hint: Some("fvctl convert-backend NOM --to native (ces VM ne démarrent plus)".into()),
+            hint: Some(
+                "ces VM ne démarrent plus ; les convertir avec la version 1.0.0-alpha.1 : \
+                 fvctl convert-backend NOM --to native"
+                    .into(),
+            ),
         });
     }
     v
@@ -596,7 +600,7 @@ mod tests {
         };
         let checks = doctor_for(&h, &ctx);
         let c = checks.last().unwrap();
-        assert_eq!(c.name, "VM à migrer : 2");
+        assert_eq!(c.name, "VM de l'ancien moteur : 2");
         assert!(c.ok, "information, pas un outil manquant");
         assert!(c.hint.as_deref().unwrap().contains("convert-backend"));
         assert!(checks.iter().all(|c| c.ok));

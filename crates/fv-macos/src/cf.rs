@@ -31,6 +31,7 @@ extern "C" {
         size: CFIndex,
         encoding: u32,
     ) -> u8;
+    pub fn CFArrayGetTypeID() -> CFTypeID;
     pub fn CFArrayGetCount(a: CFArrayRef) -> CFIndex;
     pub fn CFArrayGetValueAtIndex(a: CFArrayRef, idx: CFIndex) -> *const c_void;
     pub fn CFPreferencesCopyAppValue(key: CFStringRef, app: CFStringRef) -> CFTypeRef;

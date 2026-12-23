@@ -26,10 +26,11 @@ use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows_sys::Win32::Security::{
-    AdjustTokenPrivileges, DuplicateTokenEx, GetTokenInformation, LookupPrivilegeValueW,
-    SecurityImpersonation, TokenElevationType, TokenElevationTypeFull, TokenLinkedToken,
-    TokenPrimary, SECURITY_ATTRIBUTES, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES,
-    TOKEN_LINKED_TOKEN, TOKEN_PRIVILEGES, TOKEN_QUERY,
+    AdjustTokenPrivileges, CreateRestrictedToken, DuplicateTokenEx, GetTokenInformation,
+    LookupPrivilegeValueW, SecurityImpersonation, SetTokenInformation, TokenElevationType,
+    TokenElevationTypeFull, TokenLinkedToken, TokenPrimary, TokenSessionId, DISABLE_MAX_PRIVILEGE,
+    SECURITY_ATTRIBUTES, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_LINKED_TOKEN,
+    TOKEN_PRIVILEGES, TOKEN_QUERY,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
@@ -58,15 +59,17 @@ use windows_sys::Win32::System::Shutdown::{
 };
 use windows_sys::Win32::System::Threading::{
     CreateEventW, CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, OpenProcessToken,
-    SetEvent, WaitForSingleObject, CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION, STARTUPINFOW,
+    SetEvent, TerminateProcess, WaitForSingleObject, CREATE_UNICODE_ENVIRONMENT,
+    PROCESS_INFORMATION, STARTUPINFOW,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
 use crate::diag::report_service;
 use crate::io::{read_lines, write_all, Event, Io, ReadEnd};
 use crate::logic::{
-    launch_due, merge_diagnostics, route_host_message, session_event_wants_launch, Action,
-    DIAG_ASSISTANT_TIMEOUT, PIPE_NAME, PIPE_SDDL, SERVICE_NAME,
+    launch_due, login_size_verdict, merge_diagnostics, route_host_message,
+    session_event_wants_launch, Action, DIAG_ASSISTANT_TIMEOUT, LOGIN_SIZE_ARG, LOGIN_SIZE_NO_3D,
+    LOGIN_SIZE_TRIES, PIPE_NAME, PIPE_SDDL, SERVICE_NAME,
 };
 use crate::win::{agent_build, hello_for, log, set_role, wide, Role};
 
@@ -816,6 +819,140 @@ fn launch_assistant() -> Result<Child, String> {
     }
 }
 
+/// Lance `fv-agent.exe --taille-connexion` sur le bureau Winlogon de la session `session`, attend sa fin (10 s au
+/// plus) et rend son code de sortie. Le bureau de connexion n'est ouvert qu'à SYSTEM : le processus garde ce compte
+/// mais TOUS ses privilèges sont retirés (`DISABLE_MAX_PRIVILEGE`), il ne reçoit aucune donnée et n'hérite de rien.
+fn run_login_size(session: u32) -> Result<i32, String> {
+    // SAFETY: appels de lancement standard ; chaque handle est fermé par `Handle` ou `Child`.
+    unsafe {
+        let code = |what: &str| format!("{what} : code {}", GetLastError());
+        let mut raw: HANDLE = null_mut();
+        if OpenProcessToken(GetCurrentProcess(), MAXIMUM_ALLOWED, &mut raw) == 0 {
+            return Err(code("OpenProcessToken"));
+        }
+        let own = Handle(raw);
+        let mut raw: HANDLE = null_mut();
+        if DuplicateTokenEx(
+            own.0,
+            MAXIMUM_ALLOWED,
+            null(),
+            SecurityImpersonation,
+            TokenPrimary,
+            &mut raw,
+        ) == 0
+        {
+            return Err(code("DuplicateTokenEx"));
+        }
+        let copy = Handle(raw);
+        if SetTokenInformation(
+            copy.0,
+            TokenSessionId,
+            (&session as *const u32).cast(),
+            size_of::<u32>() as u32,
+        ) == 0
+        {
+            return Err(code("SetTokenInformation"));
+        }
+        let mut raw: HANDLE = null_mut();
+        if CreateRestrictedToken(
+            copy.0,
+            DISABLE_MAX_PRIVILEGE,
+            0,
+            null(),
+            0,
+            null(),
+            0,
+            null(),
+            &mut raw,
+        ) == 0
+        {
+            return Err(code("CreateRestrictedToken"));
+        }
+        let token = Handle(raw);
+        let mut exe = vec![0u16; 1024];
+        let n = GetModuleFileNameW(null_mut(), exe.as_mut_ptr(), exe.len() as u32) as usize;
+        if n == 0 || n >= exe.len() {
+            return Err("chemin de l'exécutable illisible".into());
+        }
+        let mut cmd: Vec<u16> = std::iter::once(b'"' as u16)
+            .chain(exe[..n].iter().copied())
+            .chain("\" ".encode_utf16())
+            .chain(wide(LOGIN_SIZE_ARG))
+            .collect();
+        let mut desktop = wide(r"winsta0\winlogon");
+        let mut si: STARTUPINFOW = zeroed();
+        si.cb = size_of::<STARTUPINFOW>() as u32;
+        si.lpDesktop = desktop.as_mut_ptr();
+        let mut pi: PROCESS_INFORMATION = zeroed();
+        // Nom de programme explicite : aucune recherche de chemin.
+        if CreateProcessAsUserW(
+            token.0,
+            exe.as_ptr(),
+            cmd.as_mut_ptr(),
+            null(),
+            null(),
+            FALSE,
+            0,
+            null(),
+            null(),
+            &si,
+            &mut pi,
+        ) == 0
+        {
+            return Err(code("CreateProcessAsUserW"));
+        }
+        CloseHandle(pi.hThread);
+        let child = Child {
+            process: pi.hProcess,
+            session,
+        };
+        if WaitForSingleObject(child.process, 10_000) != WAIT_OBJECT_0 {
+            TerminateProcess(child.process, 1);
+            return Err("pas de réponse en 10 s".into());
+        }
+        let mut exit = 0u32;
+        if GetExitCodeProcess(child.process, &mut exit) == 0 {
+            return Err(code("GetExitCodeProcess"));
+        }
+        Ok(exit as i32)
+    }
+}
+
+/// Écran de connexion (personne n'est connecté à la console) : met Windows à la taille demandée par l'hôte, ce que
+/// l'assistant de session ne peut faire qu'après l'ouverture. Quelques essais par passage sur cet écran, puis plus
+/// rien jusqu'à la prochaine fermeture de session.
+fn login_size_thread() {
+    let mut tries = 0u32;
+    while !stopping() {
+        // SAFETY: appel sans argument.
+        let console = unsafe { WTSGetActiveConsoleSessionId() };
+        if console_user().is_some() {
+            tries = 0;
+        } else if console != NO_SESSION && console != 0 && tries < LOGIN_SIZE_TRIES {
+            tries += 1;
+            match run_login_size(console) {
+                Ok(c) => {
+                    log(
+                        "INFO",
+                        &format!("taille de l'écran de connexion : code {c} (essai {tries})"),
+                    );
+                    if c == LOGIN_SIZE_NO_3D {
+                        return;
+                    }
+                    if login_size_verdict(c) {
+                        tries = LOGIN_SIZE_TRIES;
+                    }
+                }
+                Err(e) => log(
+                    "WARN",
+                    &format!("taille de l'écran de connexion : {e} (essai {tries})"),
+                ),
+            }
+        }
+        sleep_unless_stopping(Duration::from_secs(2));
+    }
+}
+
 fn request_launch() {
     LAUNCH_REQUESTED.store(true, Ordering::SeqCst);
     let ev = LAUNCH_EVENT.load(Ordering::SeqCst);
@@ -959,6 +1096,7 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut *mut u16) {
     spawn_counted("fv-port", port_thread);
     spawn_counted("fv-pipe", pipe_thread);
     spawn_counted("fv-launcher", launcher_thread);
+    spawn_counted("fv-connexion", login_size_thread);
     request_launch();
     set_status(SERVICE_RUNNING, ACCEPTED, 0, 0);
 

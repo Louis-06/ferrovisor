@@ -148,14 +148,14 @@ impl Default for LinuxConfig {
 /// **Deux défauts distincts, volontairement** :
 /// - [`Default`] (donc `#[serde(default)]` du champ `VmConfig::backend`) reste la valeur héritée
 ///   `Qemu` : une configuration écrite avant la phase 10 n'a pas de champ `backend` et ne doit
-///   jamais passer au natif toute seule (disque qcow2 : seul `fvctl convert-backend` le convertit) ;
+///   jamais passer au natif toute seule (disque qcow2 : seule la version 1.0.0-alpha.1 sait le convertir) ;
 /// - [`BackendKind::NEW_VM_DEFAULT`] (natif) est le moteur des **nouvelles** VM, choisi à la
 ///   création (`fv_core::Manager::create`), pas au chargement.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BackendKind {
-    /// VM historique « à migrer » (étape 17h) : lue pour qu'elle reste listée et convertible, mais
-    /// plus jamais démarrée (défaut au chargement : toutes les anciennes configurations).
+    /// VM de l'ancien moteur (étape 17h) : lue pour qu'elle reste listée et supprimable, jamais
+    /// démarrée (défaut au chargement : toutes les anciennes configurations).
     #[default]
     Qemu,
     /// VMM maison `fv-vmm` sur Hypervisor.framework (défaut des nouvelles VM depuis la phase 11).
@@ -184,14 +184,14 @@ impl BackendKind {
     /// Nom lisible (fiche VM, `fvctl list`).
     pub fn label(self) -> &'static str {
         match self {
-            Self::Qemu => "à migrer",
+            Self::Qemu => "ancien moteur",
             Self::Native => "natif (fv-vmm)",
         }
     }
 }
 
-/// Commande qui migre une VM historique (le nom est protégé s'il a des espaces ou des caractères
-/// spéciaux).
+/// Commande qui convertit une VM de l'ancien moteur, à lancer avec la version 1.0.0-alpha.1 (le
+/// nom est protégé s'il a des espaces ou des caractères spéciaux).
 pub fn convert_command(name: &str) -> String {
     let simple = !name.is_empty()
         && name
@@ -205,13 +205,13 @@ pub fn convert_command(name: &str) -> String {
     format!("fvctl convert-backend {n} --to native")
 }
 
-/// Message de refus quand on démarre une VM historique (étape 17h) : jamais de repli silencieux
-/// sur un autre moteur, la VM doit être migrée.
+/// Message de refus quand on démarre une VM de l'ancien moteur : jamais de repli silencieux sur
+/// un autre moteur. La conversion n'existe plus que dans la version 1.0.0-alpha.1.
 pub fn legacy_start_refusal(name: &str) -> String {
     format!(
-        "la VM « {name} » est à migrer : elle utilise l'ancien moteur QEMU, que Ferrovisor ne \
-         démarre plus. Convertissez-la d'abord au moteur natif : {} (l'ancien disque est gardé : \
-         --revert annule tant que la conversion n'est pas validée)",
+        "la VM « {name} » vient de l'ancien moteur (QEMU), que Ferrovisor ne démarre plus. \
+         Convertissez-la avec la version 1.0.0-alpha.1 de Ferrovisor : \
+         {}",
         convert_command(name)
     )
 }
@@ -810,7 +810,7 @@ pub struct VmConfig {
     /// Ports USB et règles de connexion automatique (phase 9).
     #[serde(default)]
     pub usb: UsbConfig,
-    /// Moteur d'exécution : `native`, ou `qemu` (valeur héritée, VM « à migrer », défaut à la lecture).
+    /// Moteur d'exécution : `native`, ou `qemu` (valeur héritée, VM de l'ancien moteur, défaut à la lecture).
     #[serde(default)]
     pub backend: BackendKind,
     /// Installation de Windows entièrement automatique (`fvctl create --unattended`, phase 12) :
@@ -1317,7 +1317,7 @@ mod tests {
 
     #[test]
     fn libelles_des_moteurs() {
-        assert_eq!(BackendKind::Qemu.label(), "à migrer");
+        assert_eq!(BackendKind::Qemu.label(), "ancien moteur");
         assert!(BackendKind::Native.label().contains("natif"));
     }
 }

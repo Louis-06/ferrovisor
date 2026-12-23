@@ -355,3 +355,38 @@ pub fn follow_driver_size() {
         );
     }
 }
+
+/// Une seule passe sur l'écran de connexion (`fv-agent.exe --taille-connexion`) : applique la taille que l'hôte
+/// demande au pilote 3D si le mode courant en diffère. Aucune entrée (ni tube, ni fenêtre, ni fichier) : le seul
+/// renseignement lu est la taille du pilote. Code de sortie : voir `logic::login_size_verdict`.
+pub fn login_size_once() -> i32 {
+    use crate::logic::{
+        LOGIN_SIZE_ALREADY, LOGIN_SIZE_APPLIED, LOGIN_SIZE_FAILED, LOGIN_SIZE_NO_3D,
+    };
+    let cands = candidates();
+    let Some(c) = cands.iter().find(|c| c.device_string.contains("3D")) else {
+        return LOGIN_SIZE_NO_3D;
+    };
+    let Ok(want) = c
+        .adapter
+        .as_ref()
+        .map_err(|_| ())
+        .and_then(|a| a.custom_resolution().map_err(|_| ()))
+    else {
+        return LOGIN_SIZE_FAILED;
+    };
+    let Some(cur) = crate::win::current_mode() else {
+        return LOGIN_SIZE_FAILED;
+    };
+    let (w, h) = (u32::from(want.0), u32::from(want.1));
+    if w == 0 || h == 0 {
+        return LOGIN_SIZE_FAILED;
+    }
+    if (cur.dmPelsWidth, cur.dmPelsHeight) == (w, h) {
+        return LOGIN_SIZE_ALREADY;
+    }
+    match apply_display_config(&c.gdi_name, w, h) {
+        Ok(()) => LOGIN_SIZE_APPLIED,
+        Err(_) => LOGIN_SIZE_FAILED,
+    }
+}

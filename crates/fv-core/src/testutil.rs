@@ -24,6 +24,8 @@ struct State {
     fail: HashSet<String>,
     log: Vec<String>,
     last_start_paused: Option<bool>,
+    /// `prepare` laisse le disque à `create` (tests qui portent sur le disque creux).
+    keep_disk_absent: bool,
 }
 
 #[derive(Clone, Default)]
@@ -41,7 +43,7 @@ impl FakeBackend {
     }
     /// Met disque, UEFI et TPM dans l'état `s`.
     pub fn set_state(&self, b: &VmBundle, s: &str) {
-        fs::write(b.disk_path(), s).unwrap();
+        fs::write(b.raw_disk_path(), s).unwrap();
         fs::write(b.efi_vars_path(), s).unwrap();
         fs::create_dir_all(b.tpm_dir()).unwrap();
         fs::write(b.tpm_dir().join("state"), s).unwrap();
@@ -49,6 +51,10 @@ impl FakeBackend {
     /// Simule une VM qui s'éteint (ou démarre) d'elle-même, sans passer par `stop`.
     pub fn set_running(&self, running: bool) {
         self.st().running = running;
+    }
+    /// `prepare` n'écrit plus de disque factice : c'est `create` qui le fait.
+    pub fn leave_disk_to_create(&self) {
+        self.st().keep_disk_absent = true;
     }
     /// Espace que le disque dit occuper (pour `needs_autokey`, relance d'une installation).
     pub fn set_disk_usage(&self, bytes: u64) {
@@ -78,7 +84,7 @@ impl FakeBackend {
     pub fn last_start_paused(&self) -> Option<bool> {
         self.st().last_start_paused
     }
-    /// Les instantanés « internes » vivent dans le bundle (comme dans le qcow2) : ils suivent
+    /// Les instantanés « internes » vivent dans le bundle (comme à côté du disque) : ils suivent
     /// donc un clone du bundle.
     fn snap_dir(b: &VmBundle) -> PathBuf {
         b.root().join("fake-disk-snaps")
@@ -95,20 +101,24 @@ impl FakeBackend {
         v.sort();
         v
     }
-    /// Ajoute un instantané interne « qcow2 » du disque.
+    /// Ajoute un instantané interne du disque.
     pub fn forget_disk_tags(&self, b: &VmBundle) {
         let _ = fs::remove_dir_all(Self::snap_dir(b));
     }
     fn add_snap(&self, b: &VmBundle, tag: &str, vm_size: u64) {
         let dir = Self::snap_dir(b);
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join(tag), fs::read(b.disk_path()).unwrap_or_default()).unwrap();
+        fs::write(
+            dir.join(tag),
+            fs::read(b.raw_disk_path()).unwrap_or_default(),
+        )
+        .unwrap();
         fs::write(dir.join(format!("{tag}.vm")), vm_size.to_string()).unwrap();
     }
     fn restore_disk(&self, b: &VmBundle, tag: &str) -> Result<(), BackendError> {
         let data = fs::read(Self::snap_dir(b).join(tag))
             .map_err(|_| BackendError::Snapshot(format!("étiquette {tag} inconnue")))?;
-        fs::write(b.disk_path(), data).map_err(|e| BackendError::Snapshot(e.to_string()))
+        fs::write(b.raw_disk_path(), data).map_err(|e| BackendError::Snapshot(e.to_string()))
     }
     fn remove_snap(&self, b: &VmBundle, tag: &str) {
         let dir = Self::snap_dir(b);
@@ -131,6 +141,14 @@ impl Backend for FakeBackend {
         self.set_state(b, "init");
         if let Some(v) = vars {
             fs::write(b.efi_vars_path(), v).unwrap();
+        }
+        // Image cloud : c'est `create` qui écrit ensuite le disque, et il refuse d'en écraser un.
+        let cloud = b.load().is_ok_and(|c| {
+            c.linux
+                .is_some_and(|l| l.source == fv_config::LinuxSource::CloudImage)
+        });
+        if cloud || self.st().keep_disk_absent {
+            fs::remove_file(b.raw_disk_path()).unwrap();
         }
         Ok(())
     }
@@ -304,9 +322,9 @@ pub(crate) fn req(name: &str) -> CreateRequest {
         cpus: Some(2),
         memory_mib: Some(512),
         disk_gib: Some(1),
-        // Les tests existants portent sur une VM historique (disque qcow2) : le défaut des nouvelles
-        // VM (natif) est testé à part dans `lib.rs` (`tests::moteur_*`).
-        backend: Some(fv_config::BackendKind::Qemu),
+        // Le disque factice (quelques octets) est écrit par `FakeBackend::prepare` : pas de disque
+        // brut creux de 1 Gio, que les doublures devraient relire en entier.
+        no_disk: true,
         ..Default::default()
     }
 }

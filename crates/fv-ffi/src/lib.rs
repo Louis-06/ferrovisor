@@ -12,7 +12,6 @@ use fv_core::{CoreError, CreateRequest, Manager, VmInfo as CoreInfo};
 mod agent;
 mod capture;
 mod coherence;
-mod convert;
 mod display;
 mod images;
 mod logic;
@@ -21,7 +20,6 @@ mod snapshot;
 mod topology;
 mod tunnel;
 pub use agent::{AgentInfo, AgentListener, AgentSession, DropTicket, FileEntry};
-pub use convert::{ConversionBackupInfo, ConversionInfo, ConvertPlanInfo};
 pub use display::{clamp_display_size, DisplaySession, DisplaySize, FrameSize, GuestLayoutKind};
 pub use images::{CancelToken, CatalogImage, ImageCacheState, ImageListener, ImagePhase};
 pub use logic::{
@@ -315,11 +313,9 @@ pub struct VmInfo {
     pub display_scale_percent: Option<u32>,
     /// Accélération 3D (expérimental) activée : pile 3D, `virtio-gpu-gl`, pilote viogpu3d.
     pub display_gpu3d: bool,
-    /// Moteur natif (`fv-vmm`, Hypervisor.framework). Faux : VM historique « à migrer », qui ne
-    /// démarre plus avant sa conversion (`convert_engine`).
+    /// Moteur natif (`fv-vmm`, Hypervisor.framework). Faux : VM de l'ancien moteur, qui ne
+    /// démarre plus.
     pub engine_native: bool,
-    /// Une conversion de moteur a laissé l'ancien disque en sauvegarde (à valider ou annuler).
-    pub has_conversion_backup: bool,
     /// La VM utilise le firmware Ferrovisor (Secure Boot compilé) au lieu de celui de Homebrew.
     pub firmware_ferrovisor: bool,
     /// Secure Boot demandé pour cette VM (clés enrôlées dans ses variables UEFI).
@@ -368,7 +364,6 @@ pub struct ShareChange {
 
 impl From<CoreInfo> for VmInfo {
     fn from(v: CoreInfo) -> Self {
-        let has_conversion_backup = v.path.join("conversion-backup").is_dir();
         let c = v.config;
         let task = c.display.gpu_driver_task;
         let (is_linux, linux_distro) = (
@@ -405,7 +400,6 @@ impl From<CoreInfo> for VmInfo {
             display_scale_percent: c.display.scale_percent,
             display_gpu3d: c.display.gpu == fv_core::GpuMode::Virgl,
             engine_native: c.backend == fv_config::BackendKind::Native,
-            has_conversion_backup,
             firmware_ferrovisor: c.firmware.ferrovisor,
             secure_boot: c.firmware.secure_boot,
             gpu_driver_installed: c.display.gpu_driver_installed,
@@ -641,8 +635,7 @@ impl From<CoreError> for FvError {
             | CoreError::Gpu3dNeedsSecureBootOff(_)
             | CoreError::SecureBoot(_)
             | CoreError::BackendChoice(_)
-            | CoreError::NeedsMigration(_)
-            | CoreError::Convert(_)
+            | CoreError::LegacyEngine(_)
             | CoreError::Install(_)
             | CoreError::Network(_) => Self::Backend { message },
             CoreError::Display(_) => Self::InvalidConfig { message },
@@ -703,6 +696,15 @@ impl FvManager {
 
     pub fn list_vms(&self) -> Result<Vec<VmInfo>, FvError> {
         Ok(self.manager.list()?.into_iter().map(Into::into).collect())
+    }
+
+    /// Ce que le moteur natif ne peut pas honorer pour cette demande sur cette machine (vide :
+    /// rien ne s'oppose). À afficher dans l'assistant ; la création refuse de toute façon.
+    pub fn new_vm_blockers(&self, req: CreateVmRequest) -> Vec<String> {
+        fv_i18n::tr_all({
+            let req: CreateRequest = req.into();
+            fv_core::native_blockers(&req)
+        })
     }
 
     pub fn create_vm(&self, req: CreateVmRequest) -> Result<VmInfo, FvError> {

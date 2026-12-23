@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Extrait d'un préfixe 3D déjà construit la pile que `fv-vmm` charge réellement et la rend relocalisable :
 #
-#   scripts/package-3d-stack.sh [--source PRÉFIXE] [--with-moltenvk] [--with-angle] <préfixe-cible>
+#   scripts/package-3d-stack.sh [--source PRÉFIXE] [--without-moltenvk] [--with-angle] <préfixe-cible>
 #
 # Source : `--source PRÉFIXE` (ou FV_3D_SOURCE), sinon le préfixe intermédiaire de scripts/build-3d-stack.sh
 # (`$FV_3D_WORK/install`, défaut ~/.ferrovisor/build-3d/install). Aucun autre emplacement n'est supposé.
@@ -12,7 +12,7 @@
 #   lib/libdxmt-native.dylib       DXMT (Direct3D 11 -> Metal), chargé par le serveur de rendu (NPT_*_LIBRARY_PATH)
 #   libexec/virgl_render_server    serveur de rendu (un processus par contexte)
 #   lib/libEGL.dylib, libGLESv2.dylib  ANGLE : NON copié par défaut (inutile sans GL, `--with-angle` pour le garder)
-#   lib/libMoltenVK.dylib          MoltenVK : NON copié par défaut (Vulkan/Venus seulement, `--with-moltenvk`)
+#   lib/libMoltenVK.dylib          MoltenVK (Vulkan/Venus), compilé par build-3d-stack.sh
 #
 # Les install names et dépendances deviennent @rpath/@loader_path (install_name_tool), puis chaque fichier modifié est
 # re-signé ad hoc (codesign --force -s -). Aucun entitlement n'est nécessaire : les originaux n'en ont pas (ils sont
@@ -25,14 +25,14 @@
 set -euo pipefail
 
 SRC="${FV_3D_SOURCE:-${FV_3D_WORK:-$HOME/.ferrovisor/build-3d}/install}"
-WITH_MVK=0
+WITH_MVK=1
 WITH_ANGLE=0
 TARGET=""
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
     case "$1" in
         --source) SRC="$2"; shift 2;;
-        --with-moltenvk) WITH_MVK=1; shift;;
+        --without-moltenvk) WITH_MVK=0; shift;;
         --with-angle) WITH_ANGLE=1; shift;;
         -h|--help) usage; exit 0;;
         -*) echo "option inconnue : $1" >&2; usage >&2; exit 2;;
@@ -88,8 +88,8 @@ copy lib/libdxmt-native.dylib
 copy libexec/virgl_render_server
 if [ $WITH_ANGLE = 1 ]; then copy lib/libEGL.dylib; copy lib/libGLESv2.dylib; fi
 if [ $WITH_MVK = 1 ]; then
-    MVK="${FV_MOLTENVK:-/opt/homebrew/lib/libMoltenVK.dylib}"
-    [ -f "$MVK" ] || die "MoltenVK introuvable ($MVK) : brew install molten-vk, ou FV_MOLTENVK=…"
+    MVK="${FV_MOLTENVK:-$SRC/lib/libMoltenVK.dylib}"
+    [ -f "$MVK" ] || die "MoltenVK introuvable ($MVK) : scripts/build-3d-stack.sh moltenvk, ou --without-moltenvk"
     cp -L "$MVK" "$STAGE/lib/libMoltenVK.dylib"; chmod u+w "$STAGE/lib/libMoltenVK.dylib"
 fi
 

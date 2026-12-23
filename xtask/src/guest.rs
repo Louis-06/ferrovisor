@@ -76,6 +76,20 @@ fn sondes_3d(clang: &Path) -> Res<()> {
     for (nom, plus) in [
         ("d3d11_probe", &["d3d11.dll", "dxgi.dll"][..]),
         ("d3d11_mapstress", &["d3d11.dll", "dxgi.dll"][..]),
+        (
+            "d3d12_probe",
+            &["d3d12.dll", "dxgi.dll", "d3dcompiler_47.dll"][..],
+        ),
+        (
+            "d3d12_window",
+            &[
+                "d3d12.dll",
+                "dxgi.dll",
+                "d3dcompiler_47.dll",
+                "user32.dll",
+                "gdi32.dll",
+            ][..],
+        ),
         ("vk_probe", &[][..]),
         ("fv_build_viogpu3d", &[][..]),
     ] {

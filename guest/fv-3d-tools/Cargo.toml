@@ -1,6 +1,6 @@
 [package]
 name = "fv-3d-tools"
-description = "Sondes 3D (Direct3D 11, Vulkan) et outil de construction du pilote viogpu3d pour Windows 11 ARM64"
+description = "Sondes 3D (Direct3D 11 et 12, Vulkan) et outil de construction du pilote viogpu3d pour Windows 11 ARM64"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -17,10 +17,18 @@ windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Direct3D_Fxc",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Diagnostics_Debug",
     "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_Security",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [dev-dependencies]

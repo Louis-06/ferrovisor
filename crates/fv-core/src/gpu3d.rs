@@ -4,8 +4,9 @@
 //! # Principe
 //!
 //! L'activation (`Manager::enable_3d`) ne touche pas Windows : elle coupe Secure Boot si
-//! l'utilisateur l'a confirmé (le pilote n'est signé que par notre certificat de test, donc il
-//! faut le mode test de Windows, donc pas de Secure Boot), passe la VM en `virgl` et écrit dans la
+//! l'utilisateur l'a confirmé (seulement pour un pilote signé par notre certificat de test, qui
+//! demande le mode test de Windows ; le pilote livré, signé par Microsoft, garde Secure Boot),
+//! passe la VM en `virgl` et écrit dans la
 //! configuration **l'opération à mener** (`display.gpu_driver_task`). Rien d'autre n'est à
 //! synchroniser : n'importe quel processus (app, `fvctl`) qui voit la VM en marche et l'agent
 //! connecté l'exécute ([`Manager::run_gpu3d_task`]), comme l'installation automatique de la
@@ -194,8 +195,16 @@ pub fn default_on() -> bool {
     host_problem().is_none() && fv_backend::tools_media::gpu_driver_package_signed()
 }
 
-/// Tout ce qui manque sur l'hôte pour la 3D : pile de rendu et paquet du pilote. `None` : prêt.
+/// macOS minimal pour la 3D des VM Windows : le pilote place ses blobs à 4 Kio près, et le granule de 4 Kio
+/// de Hypervisor.framework (`hv_vm_config_set_ipa_granule`) n'existe que depuis macOS 26.
+const WINDOWS_MIN_MACOS: (u32, u32) = (26, 0);
+
+/// Tout ce qui manque sur l'hôte pour la 3D d'une VM Windows : macOS, pile de rendu et paquet du pilote.
+/// `None` : prêt.
 pub fn host_problem() -> Option<String> {
+    if let Some(p) = macos_problem(Some(WINDOWS_MIN_MACOS), macos_version()) {
+        return Some(p);
+    }
     if let Some(p) = stack_problem(fv_backend::host3d::prefix_3d().as_deref()) {
         return Some(p);
     }
@@ -945,6 +954,7 @@ mod tests {
                 cpus: Some(1),
                 memory_mib: Some(512),
                 disk_gib: Some(1),
+                no_disk: true,
                 ..Default::default()
             })
             .unwrap();
@@ -1318,11 +1328,17 @@ mod tests {
         r.fake.set_running(true);
         let g = FakeGuest::new();
         g.boot_delay.set(3);
-        let mut ev = Vec::new();
-        assert!(matches!(
-            run(&r, &g, &mut ev).unwrap(),
-            Gpu3dOutcome::Installed(_)
-        ));
+        // Le pilote 3D s'annonce chargé dès la séance d'avant : seul le numéro de séance doit faire attendre.
+        *g.statuses.borrow_mut() = vec!["Red Hat VirtIO GPU 3D controller | OK | 0 | 100.6".into()];
+        // Délai large : le test compte les lectures de la séance, il ne dépend pas de la charge de la machine.
+        let timings = Gpu3dTimings {
+            verify: Duration::from_secs(60),
+            ..fast()
+        };
+        let outcome =
+            r.m.run_gpu3d_task("g", &g, &AtomicBool::new(false), timings, |_| {})
+                .unwrap();
+        assert!(matches!(outcome, Gpu3dOutcome::Installed(_)));
         assert_eq!(g.boot_delay.get(), 0, "attend la séance suivante");
     }
 
@@ -1574,6 +1590,8 @@ mod tests {
         assert!(macos_problem(Some((27, 2)), Some((27, 1))).is_some());
         assert_eq!(macos_problem(Some((27, 2)), Some((27, 2))), None);
         assert_eq!(macos_problem(None, Some((15, 0))), None);
+        assert!(macos_problem(Some(WINDOWS_MIN_MACOS), Some((15, 6))).is_some());
+        assert_eq!(macos_problem(Some(WINDOWS_MIN_MACOS), Some((26, 0))), None);
         assert!(macos_version().is_some_and(|v| v.0 >= 15));
     }
 

@@ -9,7 +9,6 @@ use crate::{native_blockers_with, CoreError, CreateRequest, LinuxCreate, Secret}
 
 fn linux_req(name: &str, l: LinuxCreate) -> CreateRequest {
     let mut r = req(name);
-    r.backend = Some(fv_config::BackendKind::Native);
     r.linux = Some(l);
     r
 }
@@ -36,7 +35,6 @@ fn le_mot_de_passe_n_apparait_jamais_dans_debug() {
 fn le_natif_gere_linux_et_l_image_exige_le_lecteur_de_cd() {
     let mut r = req("l");
     r.linux = Some(LinuxCreate::default());
-    r.backend = None;
     // ISO ou non, Linux ne bloque plus le natif.
     assert!(native_blockers_with(&r, true).is_empty());
     // L'image cloud attache `cidata` sur le lecteur de CD : le firmware doit le savoir lire.
@@ -51,7 +49,8 @@ fn creation_depuis_iso_alpine_sans_secure_boot_et_sans_autokey() {
         return; // le moteur natif n'est pas installé sur cette machine
     }
     let d = tempfile::tempdir().unwrap();
-    let (m, _) = manager(d.path());
+    let (m, fake) = manager(d.path());
+    fake.leave_disk_to_create();
     let iso = d.path().join("a.iso");
     fs::write(&iso, b"iso").unwrap();
     let mut r = linux_req(
@@ -63,6 +62,7 @@ fn creation_depuis_iso_alpine_sans_secure_boot_et_sans_autokey() {
     );
     r.iso = Some(iso);
     r.secure_boot = crate::SecureBootChoice::Auto;
+    r.no_disk = false;
     let info = m.create(r).unwrap();
     let c = &info.config;
     assert!(c.is_linux() && !c.unattended);
@@ -148,10 +148,6 @@ fn image_cloud_refus_sans_effet_de_bord() {
         );
         assert!(!m.root().join(format!("{name}.fvm")).exists(), "{name}");
     }
-    // VM historique : pas d'image cloud.
-    let mut r = linux_req("q", cloud(LinuxDistro::Ubuntu, &img));
-    r.backend = Some(fv_config::BackendKind::Qemu);
-    assert!(m.create(r).is_err());
     // --unattended n'est pas pour Linux.
     let mut r = linux_req("u", LinuxCreate::default());
     r.iso = Some(img.clone());

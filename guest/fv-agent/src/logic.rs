@@ -247,6 +247,24 @@ pub fn run_sections(sections: Vec<DiagSection>, timeout: Duration) -> String {
     out
 }
 
+/// Argument du rôle « taille de l'écran de connexion » (voir `viogpu::login_size_once`).
+pub const LOGIN_SIZE_ARG: &str = "--taille-connexion";
+/// Codes de sortie de ce rôle.
+pub const LOGIN_SIZE_APPLIED: i32 = 0;
+pub const LOGIN_SIZE_ALREADY: i32 = 10;
+pub const LOGIN_SIZE_NO_3D: i32 = 11;
+pub const LOGIN_SIZE_FAILED: i32 = 12;
+/// Essais par passage sur l'écran de connexion (le pilote peut ne pas être prêt au premier).
+pub const LOGIN_SIZE_TRIES: u32 = 20;
+
+/// Le rôle a-t-il fini son travail (`true`), ou faut-il réessayer ?
+pub fn login_size_verdict(exit_code: i32) -> bool {
+    matches!(
+        exit_code,
+        LOGIN_SIZE_APPLIED | LOGIN_SIZE_ALREADY | LOGIN_SIZE_NO_3D
+    )
+}
+
 /// Faut-il (re)lancer l'assistant ? Jamais s'il est connecté ou si le processus lancé tourne
 /// encore ; sinon pas plus d'une fois par [`LAUNCH_MIN_INTERVAL`] sauf sur demande explicite
 /// (`forced` : ouverture de session, changement de console).
@@ -2290,6 +2308,17 @@ pub fn icon_to_png_sized(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn taille_de_l_ecran_de_connexion() {
+        for fini in [LOGIN_SIZE_APPLIED, LOGIN_SIZE_ALREADY, LOGIN_SIZE_NO_3D] {
+            assert!(login_size_verdict(fini));
+        }
+        // Échec du rôle, processus tué ou planté : nouvel essai (borné par LOGIN_SIZE_TRIES).
+        for essai in [LOGIN_SIZE_FAILED, 1, -1] {
+            assert!(!login_size_verdict(essai));
+        }
+    }
+
     #[test]
     fn warn_once_par_ecran() {
         let mut w = WarnOnce::<(u32, u32)>::default();

@@ -53,8 +53,9 @@ const COMPONENTS: &[Component] = &[
     Component {
         name: "DXMT (3D stack, libdxmt-native.dylib: separate, replaceable library)",
         license: "LGPL-2.1-or-later",
-        source: "https://github.com/utmapp/dxmt/tree/1fe2e752c98207518a99c9322482f63ebb9f0232 \
-                 (unmodified, built by scripts/build-3d-stack.sh)",
+        source: "https://github.com/utmapp/dxmt/tree/0df22f61837f39c701f025aac1eb9783ec95a963 merged with \
+                 https://github.com/3Shain/dxmt/tree/f9bff574266e135291e00099de2268738b1f72ce and modified by \
+                 scripts/lib/dxmt-d3d12-native.patch (built by scripts/build-3d-stack.sh)",
         file: "dxmt.txt",
     },
     Component {
@@ -66,8 +67,15 @@ const COMPONENTS: &[Component] = &[
     Component {
         name: "libepoxy (3D stack)",
         license: "MIT",
-        source: "https://github.com/anholt/libepoxy",
+        source: "https://github.com/anholt/libepoxy/tree/d1f952c4565c389d82fd1657153e84e050f35b27",
         file: "libepoxy.txt",
+    },
+    Component {
+        name: "MoltenVK 1.4.2 (3D stack), with SPIRV-Cross, SPIRV-Tools, Volk and cereal",
+        license: "Apache-2.0, MIT, BSD-3-Clause",
+        source: "https://github.com/KhronosGroup/MoltenVK/tree/db66022459ffb663aa2b50f6b018bc2e124f5edf \
+                 (dependency revisions in ExternalRevisions/)",
+        file: "moltenvk.txt",
     },
     Component {
         name: "Mesa (Windows 3D driver v0.6 signed by Microsoft, user-mode part)",

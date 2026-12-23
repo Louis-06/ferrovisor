@@ -324,14 +324,13 @@ fn set_environment(prefix: &Path) {
     set_default("NPT_D3D12_LIBRARY_PATH", dxmt);
     set_default("RENDER_SERVER_EXEC_PATH", p("libexec/virgl_render_server"));
     // Venus (Vulkan) : le serveur de rendu charge libMoltenVK.dylib par son nom nu. Facultatif : Direct3D 11
-    // (Neptune/DXMT) n'en a pas besoin (17c). On cherche d'abord dans le préfixe (copie livrée avec
-    // `package-3d-stack.sh --with-moltenvk`), puis dans Homebrew. Sans MoltenVK, Venus est simplement indisponible.
+    // (Neptune/DXMT) n'en a pas besoin (17c). Seule la copie du préfixe est utilisée (livrée dans l'app, étape 27a) :
+    // jamais celle d'un autre logiciel du Mac. Sans elle, Venus est simplement indisponible.
     let mut fb = std::env::var("DYLD_FALLBACK_LIBRARY_PATH").unwrap_or_default();
     if !fb.is_empty() {
         fb.push(':');
     }
     fb.push_str(&p("lib"));
-    fb.push_str(":/opt/homebrew/lib:/usr/local/lib");
     std::env::set_var("DYLD_FALLBACK_LIBRARY_PATH", fb);
 }
 

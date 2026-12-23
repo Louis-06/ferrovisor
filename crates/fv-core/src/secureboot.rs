@@ -403,7 +403,6 @@ pub(crate) mod tests {
 
     fn native(name: &str, choice: SecureBootChoice) -> CreateRequest {
         let mut r = req(name);
-        r.backend = Some(fv_config::BackendKind::Native);
         r.secure_boot = choice;
         r
     }

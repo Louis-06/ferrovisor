@@ -102,12 +102,13 @@ impl Manager {
                 .map_err(|e| io_err(format!("clonage de {}", src.root().display()), e))?;
             let b = VmBundle::at(&partial);
             progress(Progress::new("Nouvelle identité du clone", None));
-            // La sauvegarde d'une conversion de moteur appartient à la VM d'origine.
+            // `conversion-backup/` : ancien disque laissé par la conversion de moteur de la
+            // version 1.0.0-alpha.1 ; il appartient à la VM d'origine.
             for d in [
                 b.run_dir(),
                 b.logs_dir(),
                 b.shares_dir(),
-                b.conversion_backup_dir(),
+                b.root().join("conversion-backup"),
             ] {
                 remove_any(&d).map_err(|e| io_err(format!("nettoyage de {}", d.display()), e))?;
             }
@@ -244,6 +245,10 @@ mod tests {
         fs::write(sb.shares_dir().join("password"), "secret").unwrap();
         fs::write(sb.logs_dir().join("vmm.log"), "log").unwrap();
         fs::write(sb.run_dir().join("vmm.pid"), "1").unwrap();
+        // Ancien disque laissé par une conversion faite avec la version 1.0.0-alpha.1.
+        let backup = sb.root().join("conversion-backup");
+        fs::create_dir_all(&backup).unwrap();
+        fs::write(backup.join("disk.qcow2"), "ancien").unwrap();
         let snap = m.take_snapshot("src", "s1", "", &noop).unwrap();
 
         let c = m
@@ -254,8 +259,10 @@ mod tests {
         assert_ne!(c.config.id, info.config.id);
         assert_eq!(c.config.memory_mib, info.config.memory_mib);
         assert_eq!(c.state, VmState::Stopped);
+        assert!(!cb.root().join("conversion-backup").exists());
+        assert!(backup.is_dir(), "la sauvegarde reste à l'original");
         // Disque, UEFI et TPM copiés (clone identique par défaut).
-        assert_eq!(fs::read_to_string(cb.disk_path()).unwrap(), "v1");
+        assert_eq!(fs::read_to_string(cb.raw_disk_path()).unwrap(), "v1");
         assert_eq!(fs::read_to_string(cb.efi_vars_path()).unwrap(), "v1");
         assert_eq!(
             fs::read_to_string(cb.tpm_dir().join("state")).unwrap(),
@@ -278,7 +285,7 @@ mod tests {
         assert_eq!(sb.load().unwrap().id, info.config.id);
         // Les deux VM sont indépendantes.
         fake.set_state(&cb, "autre");
-        assert_eq!(fs::read_to_string(sb.disk_path()).unwrap(), "v1");
+        assert_eq!(fs::read_to_string(sb.raw_disk_path()).unwrap(), "v1");
         assert_eq!(m.list().unwrap().len(), 2);
     }
 

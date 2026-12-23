@@ -533,39 +533,6 @@ public final class VmService: Sendable {
         manager.newVmBlockers(req: request)
     }
 
-    /// Ce que ferait la conversion de la VM vers l'autre moteur (rien n'est modifié).
-    public func planConvert(_ name: String, toNative: Bool) async throws -> ConvertPlanInfo {
-        try await Task.detached { [manager] in
-            try manager.planConvertEngine(name: name, toNative: toNative)
-        }.value
-    }
-
-    /// Convertit la VM arrêtée (relit et réécrit le disque : plusieurs minutes).
-    public func convertEngine(
-        _ name: String, toNative: Bool, progress: @escaping ProgressHandler
-    ) async throws -> ConversionInfo {
-        let bridge = ProgressBridge(progress)
-        return try await Task.detached { [manager] in
-            try manager.convertEngine(name: name, toNative: toNative, verify: true, listener: bridge)
-        }.value
-    }
-
-    public func conversionBackup(_ name: String) async throws -> ConversionBackupInfo? {
-        try await Task.detached { [manager] in try manager.conversionBackup(name: name) }.value
-    }
-
-    public func revertEngineConversion(_ name: String, progress: @escaping ProgressHandler) async throws {
-        let bridge = ProgressBridge(progress)
-        try await Task.detached { [manager] in
-            try manager.revertEngineConversion(name: name, listener: bridge)
-        }.value
-    }
-
-    @discardableResult
-    public func discardConversionBackup(_ name: String) async throws -> UInt64 {
-        try await Task.detached { [manager] in try manager.discardConversionBackup(name: name) }.value
-    }
-
     public func doctor() async -> [ToolCheck] {
         await Task.detached { [manager] in manager.doctor() }.value
     }

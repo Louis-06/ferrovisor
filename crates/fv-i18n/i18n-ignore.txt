@@ -366,3 +366,18 @@ carte ajoutée
 äëïöüÿÄËÏÖÜ
 àèìòùÀÈÌÒÙ
 {} : {} sur {}
+# Agent invité Windows : lignes du journal du service (jamais affichées par l'app).
+pas de réponse en 10 s
+taille de l'écran de connexion : code {} (essai {})
+taille de l'écran de connexion : {} (essai {})
+# fvctl : ligne de données (liste des fenêtres), sans mot à traduire.
+{} pid {} z{} {}{}{}{} {}×{} @ {},{} « {} »{}
+# fvctl : valeurs `--json` et mots saisis, identiques dans les deux langues.
+à-la-demande
+work-area invalide
+restore-size invalide
+état invalide
+id invalide
+action invalide
+vérifiés
+défaut

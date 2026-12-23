@@ -1,6 +1,6 @@
 //! Étape 17h (D5) : les anciennes configurations restent lisibles. Les fixtures sont au format
 //! réel des VM de l'ancien moteur : aucun champ `backend`, `usb` complet, `frontend` à
-//! `qemu_window`. Une telle VM est « à migrer » : ni démarrée, ni basculée sur le natif par erreur.
+//! `qemu_window`. Une telle VM est de l'ancien moteur : ni démarrée, ni basculée sur le natif par erreur.
 
 use fv_config::{
     convert_command, legacy_start_refusal, BackendKind, DisplayFrontend, GpuMode, VmBundle,
@@ -33,7 +33,7 @@ fn config_windows_de_l_ancien_moteur_se_charge() {
     // Le défaut des anciennes configurations ne bascule jamais sur le natif.
     assert_eq!(c.backend, BackendKind::Qemu);
     assert_eq!(BackendKind::default(), BackendKind::Qemu);
-    assert_eq!(BackendKind::Qemu.label(), "à migrer");
+    assert_eq!(BackendKind::Qemu.label(), "ancien moteur");
     // `qemu_window` est lu comme `app`.
     assert_eq!(c.display.frontend, DisplayFrontend::App);
     assert_eq!(c.display.gpu, GpuMode::Virgl);
@@ -67,7 +67,11 @@ fn reecriture_ne_perd_aucune_donnee_ni_ne_change_de_moteur() {
         b.save(&c).unwrap();
         let recharge = b.load().unwrap();
         assert_eq!(recharge, c);
-        assert_eq!(recharge.backend, BackendKind::Qemu, "toujours à migrer");
+        assert_eq!(
+            recharge.backend,
+            BackendKind::Qemu,
+            "toujours l'ancien moteur"
+        );
         // Le moteur est écrit explicitement (jamais « native » par défaut) ; `qemu_window` devient `app`.
         let v: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(b.config_path()).unwrap()).unwrap();
@@ -98,14 +102,14 @@ fn valeurs_heritees_seules_et_valeurs_inconnues() {
 }
 
 #[test]
-fn refus_de_demarrage_avec_la_commande_de_conversion() {
+fn refus_de_demarrage_avec_la_version_qui_convertit() {
     let m = legacy_start_refusal("ancienne-win");
-    assert!(m.contains("à migrer"), "{m}");
+    assert!(m.contains("ancien moteur"), "{m}");
+    assert!(m.contains("1.0.0-alpha.1"), "{m}");
     assert!(
         m.contains("fvctl convert-backend ancienne-win --to native"),
         "{m}"
     );
-    assert!(m.contains("--revert"), "{m}");
     // Les noms avec espaces sont protégés pour le shell.
     assert_eq!(
         convert_command("Ma VM"),

@@ -187,19 +187,12 @@ impl Manager {
         bundle: &VmBundle,
         config: &VmConfig,
     ) -> Result<(), CoreError> {
-        let (path, native) = match config.backend {
-            fv_config::BackendKind::Native => (bundle.raw_disk_path(), true),
-            _ => (bundle.disk_path(), false),
-        };
+        let path = bundle.raw_disk_path();
         std::fs::remove_file(&path).map_err(|e| CoreError::Io {
             context: format!("remise à zéro du disque {}", path.display()),
             source: e,
         })?;
-        // Natif : fichier creux recréé tout de suite ; VM historique : son qcow2 est recréé par `prepare`.
-        if native {
-            crate::create_sparse_raw_disk(&path, config.disk_gib)?;
-        }
-        Ok(())
+        crate::create_sparse_raw_disk(&path, config.disk_gib)
     }
 
     /// Garde le journal série de la séance précédente (le moteur le recrée au démarrage).
@@ -435,6 +428,7 @@ mod tests {
                 cpus: Some(1),
                 memory_mib: Some(512),
                 disk_gib: Some(1),
+                no_disk: true,
                 unattended,
                 ..Default::default()
             })
@@ -545,7 +539,7 @@ mod tests {
         // Windows installé (agent vu), mais l'utilisateur a éteint la VM avant l'extinction
         // finale : le démarrage suivant éjecte l'ISO et ne vide jamais le disque.
         let r = rig(true);
-        let disk = r.b.disk_path();
+        let disk = r.b.raw_disk_path();
         fs::write(&disk, vec![1u8; 4096]).unwrap();
         r.marks(true, true);
         assert_eq!(r.phase(), InstallPhase::Pending);
@@ -622,9 +616,7 @@ mod tests {
     #[test]
     fn relance_apres_interruption_vide_le_disque_et_appuie_sur_une_touche() {
         let r = rig(true);
-        let disk = r.b.disk_path();
-        let raw = r.b.raw_disk_path();
-        let target = if raw.exists() { raw } else { disk };
+        let target = r.b.raw_disk_path();
         fs::write(&target, b"installation a moitie ecrite").unwrap();
         // Interrompue avant que l'agent ne s'annonce (sinon Windows est installé : jamais vidé).
         r.marks(false, true);
@@ -670,11 +662,7 @@ mod tests {
     #[test]
     fn un_disque_ecrit_n_est_jamais_vide_quand_l_installation_est_finie() {
         let r = rig(true);
-        let target = if r.b.raw_disk_path().exists() {
-            r.b.raw_disk_path()
-        } else {
-            r.b.disk_path()
-        };
+        let target = r.b.raw_disk_path();
         fs::write(&target, b"windows installe").unwrap();
         r.fake.set_disk_usage(8 << 30);
         r.marks(true, false);

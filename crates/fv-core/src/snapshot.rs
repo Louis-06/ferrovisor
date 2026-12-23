@@ -1,6 +1,6 @@
 //! Instantanés d'une VM : à froid (VM arrêtée) et à chaud (VM en marche, avec la mémoire).
 //!
-//! Un instantané capture **ensemble** le disque (instantané interne qcow2, id = étiquette),
+//! Un instantané capture **ensemble** le disque (`<id>.disk.raw`, id = étiquette),
 //! les variables UEFI, l'état du TPM et `config.json` (voir docs/phase-5a.md). Les trois états
 //! sont toujours restaurés ensemble : un disque restauré sans son TPM peut rendre un Windows
 //! chiffré (BitLocker) inutilisable.
@@ -71,7 +71,8 @@ pub struct SnapshotMedia {
 /// pris par Ferrovisor : un `meta.json` plus ancien reste lisible tel quel.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnapshotOrigin {
-    /// Origine : `qemu-qcow2` (instantané interne d'un disque qcow2 du moteur QEMU).
+    /// Origine : `qemu-qcow2` (instantané repris par la conversion d'une VM de l'ancien moteur,
+    /// faite avec la version 1.0.0-alpha.1 ; lu et affiché, plus jamais écrit).
     pub from: String,
     /// L'instantané d'origine était à chaud : son état mémoire est perdu, seul le disque est
     /// gardé (retour comme après une coupure de courant).
@@ -103,7 +104,7 @@ pub struct Snapshot {
     /// Instantané dont l'état courant dérivait quand celui-ci a été pris.
     #[serde(default)]
     pub parent: Option<String>,
-    /// Étiquette de l'instantané interne dans `disk.qcow2`.
+    /// Étiquette de l'instantané du disque.
     pub disk_snapshot: String,
     /// La mémoire est incluse (`kind == Live`).
     pub vm_state: bool,
@@ -504,7 +505,8 @@ pub(crate) fn restore_cold_with(
     restore_cold_inner(manager, bundle, meta, restore_config, hook, false)
 }
 
-/// Disque que la VM utilise : le disque brut du moteur natif, ou le qcow2 d'une VM historique « à migrer ».
+/// Disque que la VM utilise : le disque brut du moteur natif, ou le qcow2 d'une VM de l'ancien
+/// moteur (une restauration interrompue d'une telle VM doit encore pouvoir être annulée).
 fn active_disk_path(bundle: &VmBundle) -> std::path::PathBuf {
     let native = bundle
         .load()
@@ -719,6 +721,7 @@ impl Manager {
         progress: ProgressFn<'_>,
     ) -> Result<Snapshot, CoreError> {
         let bundle = self.existing_bundle(name)?;
+        self.refuse_legacy(&bundle)?;
         let snap_name = validate_snapshot_name(snap_name)?;
         if description.chars().count() > MAX_DESCRIPTION_CHARS {
             return Err(CoreError::Snapshot(format!(
@@ -783,7 +786,7 @@ impl Manager {
         }
     }
 
-    /// Instantané à froid : copie UEFI/TPM/config, puis instantané qcow2, puis métadonnées.
+    /// Instantané à froid : copie UEFI/TPM/config, puis instantané du disque, puis métadonnées.
     fn take_cold(
         &self,
         bundle: &VmBundle,
@@ -928,6 +931,7 @@ impl Manager {
         progress: ProgressFn<'_>,
     ) -> Result<Snapshot, CoreError> {
         let bundle = self.existing_bundle(name)?;
+        self.refuse_legacy(&bundle)?;
         validate_snapshot_name(snap_name)?;
         if self.backend.status(&bundle) != VmState::Stopped {
             progress(Progress::new("Arrêt de la VM", None));
@@ -953,6 +957,7 @@ impl Manager {
         progress: ProgressFn<'_>,
     ) -> Result<RestoreOutcome, CoreError> {
         let bundle = self.existing_bundle(name)?;
+        self.refuse_legacy(&bundle)?;
         let _lock = OpLock::acquire(&bundle, name)?;
         let metas = read_metas(&bundle);
         let meta = find(&metas, key)?.clone();
@@ -1177,6 +1182,7 @@ impl Manager {
     /// forcément tout de suite (elle est réutilisée par le disque).
     pub fn delete_snapshot(&self, name: &str, key: &str) -> Result<(), CoreError> {
         let bundle = self.existing_bundle(name)?;
+        self.refuse_legacy(&bundle)?;
         let _lock = OpLock::acquire(&bundle, name)?;
         let metas = read_metas(&bundle);
         let meta = find(&metas, key)?.clone();
@@ -1260,10 +1266,30 @@ mod tests {
 
     fn state(b: &VmBundle) -> [String; 3] {
         [
-            read(b.disk_path()),
+            read(b.raw_disk_path()),
             read(b.efi_vars_path()),
             read(b.tpm_dir().join("state")),
         ]
+    }
+
+    #[test]
+    fn la_fiche_d_un_instantane_converti_reste_lisible() {
+        // Écrite par la conversion de la version 1.0.0-alpha.1 : lue et affichée. Un instantané
+        // pris par Ferrovisor n'écrit pas le champ.
+        let d = tempfile::tempdir().unwrap();
+        let (m, _) = manager(d.path());
+        m.create(req("v")).unwrap();
+        let s = m.take_snapshot("v", "s", "", &|_| {}).unwrap();
+        let b = m.existing_bundle("v").unwrap();
+        let path = b.snapshot_dir(&s.id).join("meta.json");
+        let mut json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(json.get("converted_from").is_none());
+        json["converted_from"] = serde_json::json!({
+            "from": "qemu-qcow2", "memory_lost": true, "converted_at": "2026-01-01T00:00:00Z"
+        });
+        let back: Snapshot = serde_json::from_value(json).unwrap();
+        assert!(back.converted_from.unwrap().describe().contains("à chaud"));
     }
 
     #[test]
@@ -1847,7 +1873,7 @@ mod tests {
         );
         assert!(!fake.log().iter().any(|l| l == "stop" || l == "live_load"));
         assert_eq!(m.status("w").unwrap(), VmState::Running);
-        assert_eq!(read(b.disk_path()), "v2");
+        assert_eq!(read(b.raw_disk_path()), "v2");
         // Une ISO présente mais NON générée par cet exécutable (marqueur absent : cas de fvctl
         // face à une ISO de l'app) suffit : c'est le critère du démarrage de la VM.
         put_tools_iso(d.path());

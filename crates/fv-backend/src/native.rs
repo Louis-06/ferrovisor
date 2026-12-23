@@ -138,42 +138,6 @@ pub fn native_firmware_dir_for(production: bool) -> Option<PathBuf> {
     order.into_iter().flatten().find(|d| has(d))
 }
 
-/// Ce qui manque sur cette machine pour démarrer la VM sous le moteur natif (vide : tout est là).
-/// Sert à la conversion de moteur, qui refuse de convertir vers un moteur qui ne démarrerait pas.
-pub fn missing_for_native(config: &VmConfig) -> Vec<String> {
-    let mut v = Vec::new();
-    if vmm_binary().is_none() {
-        v.push("fv-vmm (scripts/build-vmm.sh)".to_string());
-    }
-    if native_firmware_dir_for(true).is_none() {
-        v.push("firmware Ferrovisor du moteur natif (scripts/build-firmware.sh)".to_string());
-    }
-    let tools = crate::tools::Tools::discover();
-    if config.install_iso.is_some() {
-        if let Some(dir) = native_firmware_dir_for(true) {
-            if !firmware_has_cdrom(&dir) {
-                v.push(
-                    "firmware avec la pile AHCI pour l'ISO d'installation (scripts/build-firmware.sh)"
-                        .to_string(),
-                );
-            }
-        }
-    }
-    if tools.tpm.is_none() && config.is_windows() {
-        v.push("fv-tpmd (cargo xtask tpm --install)".to_string());
-    }
-    if crate::common::relay_binary().is_none() {
-        v.push("fv-agent-relay".to_string());
-    }
-    if config.display.gpu == fv_config::GpuMode::Virgl && crate::host3d::prefix_3d().is_none() {
-        v.push(format!(
-            "pile 3D ({}) : la VM est en 3D",
-            crate::host3d::HINT_3D_STACK
-        ));
-    }
-    v
-}
-
 /// Le firmware de ce dossier sait-il lire un lecteur de CD-ROM AHCI (pile `AtaAtapiPassThru`,
 /// `scripts/build-firmware.sh`, phase 12) ? Indiqué par `"cdrom_ahci": true` dans `manifest.json`.
 pub fn firmware_has_cdrom(dir: &Path) -> bool {

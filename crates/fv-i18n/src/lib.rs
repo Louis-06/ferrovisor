@@ -1,8 +1,8 @@
 //! Traduction des textes du cœur Rust, juste avant l'affichage.
 //!
-//! Le code, les journaux et `fvctl` restent en français. Les textes destinés à l'app passent par
-//! [`tr`] à la frontière (`fv-ffi`) : le texte français est reconnu grâce aux modèles de `en/*.txt`,
-//! puis réécrit en anglais. Cette méthode traduit aussi les messages venus d'autres processus
+//! Le code et les journaux restent en français. Les textes destinés à l'app passent par [`tr`] à la
+//! frontière (`fv-ffi`), ceux de `fvctl` à l'affichage (la sortie `--json` reste telle quelle) : le texte
+//! français est reconnu grâce aux modèles de `en/*.txt`, puis réécrit en anglais. Cette méthode traduit aussi les messages venus d'autres processus
 //! (agents des VM, assistant réseau). Un texte inconnu reste en français, jamais une erreur.
 //!
 //! Format des fichiers (une paire par bloc, `#` : commentaire) :
@@ -59,6 +59,7 @@ pub const FILES: &[(&str, &str)] = &[
     ("systeme.txt", include_str!("../en/systeme.txt")),
     ("reseau.txt", include_str!("../en/reseau.txt")),
     ("agents.txt", include_str!("../en/agents.txt")),
+    ("fvctl.txt", include_str!("../en/fvctl.txt")),
 ];
 
 fn catalog() -> &'static Catalog {
@@ -235,6 +236,11 @@ impl Catalog {
             en: e,
         });
         Ok(())
+    }
+
+    /// Le texte a-t-il sa propre entrée, sans valeur ni modèle ? (aide de `fvctl`)
+    pub fn has_entry(&self, s: &str) -> bool {
+        self.exact.contains_key(s)
     }
 
     /// Le texte est-il reconnu tel quel, sans repli ?

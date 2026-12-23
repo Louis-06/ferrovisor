@@ -39,11 +39,6 @@ struct ContentView: View {
                 get: { model.cloneUI.source != nil },
                 set: { if !$0 && !model.cloneUI.working { model.cloneUI.source = nil } })
         ) { CloneSheet() }
-        .sheet(
-            isPresented: Binding(
-                get: { model.convertUI.vm != nil },
-                set: { if !$0 && !model.convertUI.working { model.convertUI.vm = nil } })
-        ) { ConvertSheet() }
         .alert(
             "Erreur",
             isPresented: Binding(

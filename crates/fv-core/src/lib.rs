@@ -4,7 +4,6 @@ pub mod agent;
 mod agent_update_lock;
 pub mod capture;
 mod clone;
-mod convert;
 mod fsutil;
 pub mod gpu3d;
 pub mod install;
@@ -20,10 +19,6 @@ mod testutil;
 pub mod tunnel;
 
 pub use clone::CloneOptions;
-pub use convert::{
-    shared_hardware_summary, ConversionBackup, ConversionOutcome, ConvertEnv, ConvertOptions,
-    ConvertPlan, PlannedSnapshot,
-};
 pub use fv_backend::crash::UnexpectedStop;
 pub use fv_backend::regional;
 pub use fv_backend::{Progress, ProgressFn};
@@ -112,13 +107,9 @@ pub enum CoreError {
     /// Choix du moteur impossible : option que le moteur natif ne gère pas.
     #[error("{0}")]
     BackendChoice(String),
-    /// VM historique « à migrer » : son démarrage est refusé, la conversion est la seule voie.
+    /// VM de l'ancien moteur : démarrage et instantanés refusés.
     #[error("{0}")]
-    NeedsMigration(String),
-    /// Conversion de moteur refusée ou échouée (la VM n'a pas été modifiée, ou a été remise
-    /// dans son état d'origine : le message le dit).
-    #[error("{0}")]
-    Convert(String),
+    LegacyEngine(String),
     /// Secure Boot : firmware, clés ou certificats Microsoft indisponibles ou invalides.
     #[error("Secure Boot : {0}")]
     SecureBoot(String),
@@ -226,11 +217,6 @@ pub struct CreateRequest {
     pub disk_gib: Option<u64>,
     /// Firmware et Secure Boot de la nouvelle VM (défaut : firmware de Homebrew, sans Secure Boot).
     pub secure_boot: SecureBootChoice,
-    /// Tests seulement : crée une VM historique (`BackendKind::Qemu`, disque qcow2) pour exercer
-    /// la conversion et les restaurations de VM « à migrer ». Aucune VM de production n'est créée
-    /// ainsi : toute nouvelle VM est native (étape 17h).
-    #[cfg(test)]
-    pub(crate) backend: Option<fv_config::BackendKind>,
     /// N'attache aucun disque à une VM native (VM jetable de `fvctl native-smoke`, qui démarre le
     /// firmware « shell » : il ne sait pas démarrer avec un disque).
     pub no_disk: bool,
@@ -671,13 +657,8 @@ pub struct Manager {
     backend: Box<dyn Backend>,
     host: HostInfo,
     sb: SbEnv,
-    convert_env: ConvertEnv,
     /// Cache des images cloud du catalogue (`<données>/images`).
     images: fv_catalog::Cache,
-    /// Refuse de démarrer une VM historique (« à migrer »). Toujours vrai en production ; faux par
-    /// défaut dans les tests de ce crate, dont les doublures de backend démarrent des VM
-    /// historiques pour exercer la conversion et les restaurations (voir `with_legacy_refusal`).
-    refuse_legacy: bool,
 }
 
 impl Manager {
@@ -693,16 +674,8 @@ impl Manager {
             backend,
             host: HostInfo::detect(),
             sb: SbEnv::default(),
-            convert_env: ConvertEnv::default(),
             images: fv_catalog::Cache::default_location(),
-            refuse_legacy: !cfg!(test),
         }
-    }
-
-    /// Active ou non le refus de démarrer une VM historique (tests de ce refus).
-    pub fn with_legacy_refusal(mut self, refuse: bool) -> Self {
-        self.refuse_legacy = refuse;
-        self
     }
 
     /// Remplace le cache des images cloud (tests).
@@ -853,7 +826,7 @@ impl Manager {
     }
 
     /// Diagnostic des outils de l'hôte : moteur natif, firmware, `swtpm`, `smbd`, et la pile 3D si
-    /// une VM l'utilise. Les VM historiques restantes sont comptées (« à migrer »).
+    /// une VM l'utilise. Les VM de l'ancien moteur sont comptées.
     pub fn doctor(&self) -> Vec<DoctorCheck> {
         let vms = self.list().unwrap_or_default();
         let ctx = fv_backend::DoctorContext {
@@ -908,19 +881,9 @@ impl Manager {
     pub fn create(&self, mut req: CreateRequest) -> Result<VmInfo, CoreError> {
         // Image du catalogue : retrouvée dans le cache et vérifiée avant tout effet de bord.
         let catalog_entry = self.resolve_catalog_image(&mut req)?;
-        // Toute nouvelle VM est native (étape 17h) ; seuls les tests créent une VM historique.
-        #[cfg(test)]
-        let kind = req.backend.unwrap_or(fv_config::BackendKind::Native);
-        #[cfg(not(test))]
-        let kind = fv_config::BackendKind::Native;
-        // Refus d'une combinaison impossible, avant tout effet de bord.
-        if kind == fv_config::BackendKind::Native {
-            check_native_blockers(&req, native_firmware_reads_cdrom())?;
-        } else if req.linux.as_ref().is_some_and(|l| l.image.is_some()) {
-            return Err(CoreError::BackendChoice(
-                "la création depuis une image cloud n'existe que sous le moteur natif".into(),
-            ));
-        }
+        // Refus d'une combinaison impossible, avant tout effet de bord. Les tests du crate ne
+        // dépendent pas du firmware installé sur la machine.
+        check_native_blockers(&req, cfg!(test) || native_firmware_reads_cdrom())?;
         let mut config = match &req.linux {
             None => VmConfig::new(&req.name),
             Some(l) => {
@@ -972,20 +935,16 @@ impl Manager {
         // Réseau : les nouvelles VM passent par `fv-netd`, réseau « partage » (NAT, DHCP, DNS) ;
         // les VM créées avant l'étape 15a gardent le mode `user` historique.
         config.network.adapters = vec![fv_config::NetAdapter::new(fv_config::DEFAULT_NETWORK)];
-        if req.unattended && config.is_linux() {
-            if req.iso.is_none() || req.linux.as_ref().is_some_and(|l| l.image.is_some()) {
-                return Err(CoreError::InvalidIso {
-                    path: PathBuf::new(),
-                    reason: "--unattended pour Linux exige une ISO d'installateur (--iso) ; une \
-                             image cloud se configure déjà seule (cloud-init)"
-                        .into(),
-                });
-            }
-            if kind != fv_config::BackendKind::Native {
-                return Err(CoreError::BackendChoice(
-                    "l'installation automatique de Linux n'existe que sous le moteur natif".into(),
-                ));
-            }
+        if req.unattended
+            && config.is_linux()
+            && (req.iso.is_none() || req.linux.as_ref().is_some_and(|l| l.image.is_some()))
+        {
+            return Err(CoreError::InvalidIso {
+                path: PathBuf::new(),
+                reason: "--unattended pour Linux exige une ISO d'installateur (--iso) ; une \
+                         image cloud se configure déjà seule (cloud-init)"
+                    .into(),
+            });
         }
         if req.unattended {
             if config.install_iso.is_none() {
@@ -1096,7 +1055,7 @@ impl Manager {
             context: format!("création de {}", self.root.display()),
             source: e,
         })?;
-        config.backend = kind;
+        config.backend = fv_config::BackendKind::Native;
         config.display.gpu3d_after_install = req.gpu3d && config.is_windows();
         // Secure Boot : décidé et préparé AVANT de créer le bundle (réseau, clés), pour les deux
         // moteurs : `efi-vars.fd` enrôlé est écrit ici, avant `prepare`, qui ne copie le modèle de
@@ -1132,13 +1091,12 @@ impl Manager {
             }
             self.backend.prepare(&bundle)?;
             // Le moteur natif lit un disque brut (`disk.raw`, jamais du qcow2) : fichier creux de
-            // la taille demandée (APFS : aucune place consommée avant l'usage). L'ancien moteur créait son
-            // qcow2 dans `prepare`.
+            // la taille demandée (APFS : aucune place consommée avant l'usage).
             if let Some(c) = &cloud {
                 // Disque : l'image cloud convertie en brut (Rust pur), agrandie à `disk_gib` ;
                 // média cloud-init `cidata` à côté.
                 install_cloud_disk(&bundle, c, config.disk_gib)?;
-            } else if kind == fv_config::BackendKind::Native && !req.no_disk {
+            } else if !req.no_disk {
                 create_sparse_raw_disk(&bundle.raw_disk_path(), config.disk_gib)?;
             }
             if let Some(u) = &unattended_linux {
@@ -1177,7 +1135,7 @@ impl Manager {
     /// Démarre une VM avec des options propres à ce lancement.
     pub fn start_with(&self, name: &str, opts: &StartOptions) -> Result<RunningVm, CoreError> {
         let bundle = self.existing_bundle(name)?;
-        // VM historique : refus net avant tout effet de bord (jamais de repli silencieux).
+        // VM de l'ancien moteur : refus net avant tout effet de bord (jamais de repli silencieux).
         self.refuse_legacy(&bundle)?;
         // Première configuration terminée à la séance précédente : le média `cidata` est retiré
         // avant ce démarrage (jamais pendant la séance : le lecteur est branché à chaud).
@@ -1262,14 +1220,11 @@ impl Manager {
         Ok(self.backend.dry_run(&bundle, opts)?)
     }
 
-    /// Refuse une VM historique (`backend:"qemu"`, « à migrer ») avec la commande de conversion.
+    /// Refuse une VM de l'ancien moteur (`backend:"qemu"`), que rien ici ne doit modifier.
     /// Une configuration illisible est laissée au chargement habituel (qui donnera son erreur).
-    fn refuse_legacy(&self, bundle: &VmBundle) -> Result<(), CoreError> {
-        if !self.refuse_legacy {
-            return Ok(());
-        }
+    pub(crate) fn refuse_legacy(&self, bundle: &VmBundle) -> Result<(), CoreError> {
         match bundle.load() {
-            Ok(c) if c.backend == fv_config::BackendKind::Qemu => Err(CoreError::NeedsMigration(
+            Ok(c) if c.backend == fv_config::BackendKind::Qemu => Err(CoreError::LegacyEngine(
                 fv_config::legacy_start_refusal(&c.name),
             )),
             _ => Ok(()),
@@ -2109,7 +2064,6 @@ mod tests {
         fs::write(&iso, b"iso").unwrap();
         let mut r = req("avec-iso");
         r.iso = Some(iso.clone());
-        r.backend = None;
         // Firmware avec lecteur de CD-ROM : rien à signaler.
         assert!(native_blockers_with(&r, true).is_empty());
         // Sans lecteur : création refusée avec la raison, jamais de repli sur un autre moteur.
@@ -2117,28 +2071,18 @@ mod tests {
         assert!(matches!(e, CoreError::BackendChoice(_)), "{e}");
         assert!(e.to_string().contains("CD-ROM"), "{e}");
         assert!(!e.to_string().to_lowercase().contains("--backend"), "{e}");
-        // Création réelle : natif si le firmware de cette machine lit l'ISO, sinon refus net.
-        if native_firmware_reads_cdrom() {
-            let info = m.create(r).unwrap();
-            assert_eq!(info.config.backend, fv_config::BackendKind::Native);
-            assert!(VmBundle::at(&info.path).raw_disk_path().exists());
-            assert!(info.config.install_iso.is_some() && !info.config.unattended);
-        } else {
-            assert!(matches!(m.create(r), Err(CoreError::BackendChoice(_))));
-            assert!(matches!(m.get("avec-iso"), Err(CoreError::NotFound(_))));
-        }
+        let info = m.create(r).unwrap();
+        assert_eq!(info.config.backend, fv_config::BackendKind::Native);
+        assert!(VmBundle::at(&info.path).raw_disk_path().exists());
+        assert!(info.config.install_iso.is_some() && !info.config.unattended);
         // Installation automatique : exige une ISO, et l'enregistre dans la configuration.
         let mut r = req("sans-iso");
-        r.backend = None;
         r.unattended = true;
         assert!(matches!(m.create(r), Err(CoreError::InvalidIso { .. })));
-        if native_firmware_reads_cdrom() {
-            let mut r = req("auto");
-            r.backend = None;
-            r.iso = Some(iso.clone());
-            r.unattended = true;
-            assert!(m.create(r).unwrap().config.unattended);
-        }
+        let mut r = req("auto");
+        r.iso = Some(iso.clone());
+        r.unattended = true;
+        assert!(m.create(r).unwrap().config.unattended);
     }
 
     #[test]
@@ -2147,40 +2091,40 @@ mod tests {
         let m = manager(d.path());
         // Secure Boot exigé : sans effet sur le moteur (phase 13).
         let mut r = req("sb");
-        r.backend = None;
         r.secure_boot = SecureBootChoice::On;
         assert!(native_blockers_with(&r, true).is_empty());
         // Sans disque (VM jetable du test d'amorçage) : pas de disque brut.
         let mut r = req("smoke");
-        r.backend = None;
         r.no_disk = true;
         let info = m.create(r).unwrap();
         assert_eq!(info.config.backend, fv_config::BackendKind::Native);
         assert!(!VmBundle::at(&info.path).raw_disk_path().exists());
         // Défaut : natif, avec un disque brut creux.
-        let mut r = req("neuve");
-        r.backend = None;
+        let r = req("neuve");
         let info = m.create(r).unwrap();
         assert_eq!(info.config.backend, fv_config::BackendKind::Native);
         assert!(VmBundle::at(&info.path).raw_disk_path().exists());
     }
 
     #[test]
-    fn vm_a_migrer_demarrage_refuse_sans_rien_lancer_ni_modifier() {
+    fn vm_de_l_ancien_moteur_refusee_sans_rien_modifier_mais_supprimable() {
         let d = tempfile::tempdir().unwrap();
         let fake = Fake::default();
-        let m = Manager::with_backend(d.path().join("VMs"), Box::new(fake.clone()))
-            .with_legacy_refusal(true);
-        // VM historique (créée comme avant l'étape 17h) : listée, mais jamais démarrée.
-        let mut r = req("ancienne VM");
-        r.backend = Some(fv_config::BackendKind::Qemu);
-        m.create(r).unwrap();
+        let m = Manager::with_backend(d.path().join("VMs"), Box::new(fake.clone()));
+        // VM de l'ancien moteur, avec son disque qcow2.
+        m.create(req("ancienne VM")).unwrap();
         let b = m.bundle("ancienne VM").unwrap();
+        let mut c = b.load().unwrap();
+        c.backend = fv_config::BackendKind::Qemu;
+        b.save(&c).unwrap();
+        fs::remove_file(b.raw_disk_path()).unwrap();
+        fs::write(b.disk_path(), b"qcow2").unwrap();
         let avant = fs::read(b.config_path()).unwrap();
         let e = m.start("ancienne VM").unwrap_err();
-        assert!(matches!(e, CoreError::NeedsMigration(_)), "{e:?}");
+        assert!(matches!(e, CoreError::LegacyEngine(_)), "{e:?}");
         let msg = e.to_string();
-        assert!(msg.contains("à migrer"), "{msg}");
+        assert!(msg.contains("ancien moteur"), "{msg}");
+        assert!(msg.contains("1.0.0-alpha.1"), "{msg}");
         assert!(
             msg.contains("fvctl convert-backend 'ancienne VM' --to native"),
             "{msg}"
@@ -2188,32 +2132,49 @@ mod tests {
         assert!(m
             .start_dry_run("ancienne VM", &StartOptions::default())
             .is_err());
+        // Aucun instantané non plus : il faudrait écrire dans la VM.
+        let noop = |_: Progress| {};
+        for e in [
+            m.take_snapshot("ancienne VM", "s", "", &noop).unwrap_err(),
+            m.restore_snapshot("ancienne VM", "s", Default::default(), &noop)
+                .unwrap_err(),
+            m.delete_snapshot("ancienne VM", "s").unwrap_err(),
+        ] {
+            assert!(matches!(e, CoreError::LegacyEngine(_)), "{e:?}");
+        }
+        assert!(!b.snapshots_dir().join("s").exists());
         assert!(!*fake.running.lock().unwrap(), "rien n'a été démarré");
         assert_eq!(fs::read(b.config_path()).unwrap(), avant, "config intacte");
+        assert_eq!(fs::read(b.disk_path()).unwrap(), b"qcow2", "disque intact");
+        assert!(!b.raw_disk_path().exists());
         assert_eq!(
             m.get("ancienne VM").unwrap().config.backend,
             fv_config::BackendKind::Qemu,
-            "toujours à migrer, pas de repli silencieux"
+            "toujours l'ancien moteur, pas de repli silencieux"
         );
         // Une VM native démarre normalement.
         m.create(req("neuve")).unwrap();
         m.start("neuve").unwrap();
         assert!(*fake.running.lock().unwrap());
-        // `doctor` compte les VM à migrer.
+        // `doctor` compte les VM de l'ancien moteur.
         let n = m
             .doctor()
             .iter()
-            .find(|c| c.name.starts_with("VM à migrer"))
+            .find(|c| c.name.starts_with("VM de l'ancien moteur"))
             .map(|c| c.name.clone());
-        assert_eq!(n.as_deref(), Some("VM à migrer : 1"));
+        assert_eq!(n.as_deref(), Some("VM de l'ancien moteur : 1"));
+        // La suppression reste possible.
+        *fake.running.lock().unwrap() = false;
+        m.delete("ancienne VM").unwrap();
+        assert!(!b.root().exists());
     }
 
     /// Étape 17h (D5) : une ancienne configuration au format réel de l'ancien moteur (`usb`,
-    /// `qemu_window`, aucun champ `backend`) est listée « à migrer » et refusée au démarrage.
+    /// `qemu_window`, aucun champ `backend`) est listée « ancien moteur » et refusée au démarrage.
     #[test]
-    fn ancienne_config_reelle_listee_a_migrer() {
+    fn ancienne_config_reelle_listee_et_refusee() {
         let d = tempfile::tempdir().unwrap();
-        let m = manager(d.path()).with_legacy_refusal(true);
+        let m = manager(d.path());
         let b = VmBundle::at(m.root().join("ancienne-win.fvm"));
         fs::create_dir_all(b.root()).unwrap();
         fs::write(
@@ -2224,18 +2185,21 @@ mod tests {
         let vms = m.list().unwrap();
         assert_eq!(vms.len(), 1);
         assert_eq!(vms[0].config.backend, fv_config::BackendKind::Qemu);
-        assert_eq!(vms[0].config.backend.label(), "à migrer");
+        assert_eq!(vms[0].config.backend.label(), "ancien moteur");
         assert_eq!(vms[0].config.usb.rules.len(), 1);
         assert!(matches!(
             m.start("ancienne-win"),
-            Err(CoreError::NeedsMigration(_))
+            Err(CoreError::LegacyEngine(_))
         ));
-        let migrer = m
+        let info = m
             .doctor()
             .into_iter()
-            .find(|c| c.name.starts_with("VM à migrer"))
+            .find(|c| c.name.starts_with("VM de l'ancien moteur"))
             .unwrap();
-        assert!(migrer.ok, "une VM à migrer n'est pas un outil manquant");
+        assert!(
+            info.ok,
+            "une VM de l'ancien moteur n'est pas un outil manquant"
+        );
     }
 
     #[test]

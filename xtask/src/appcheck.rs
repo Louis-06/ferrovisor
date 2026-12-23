@@ -37,6 +37,7 @@ pub const REQUIRED_FILES: &[&str] = &[
     "Contents/Resources/firmware/ferrovisor-aarch64-vars.fd",
     "Contents/Resources/firmware/manifest.json",
     "Contents/Resources/3d/lib/libvirglrenderer.1.dylib",
+    "Contents/Resources/3d/lib/libMoltenVK.dylib",
     "Contents/Resources/net-helper/install-net-helper.sh",
     "Contents/Resources/net-helper/uninstall-net-helper.sh",
 ];

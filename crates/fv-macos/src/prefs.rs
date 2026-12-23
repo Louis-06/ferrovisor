@@ -32,3 +32,37 @@ pub fn string(domain: Option<&str>, key: &str) -> Option<String> {
         None
     }
 }
+
+/// Liste de chaînes d'une préférence (`AppleLanguages`). Cherchée dans le domaine de l'application
+/// puis dans le domaine global ; `None` si la clé est absente ou n'est pas une liste.
+pub fn strings(domain: &str, key: &str) -> Option<Vec<String>> {
+    #[cfg(target_os = "macos")]
+    {
+        use crate::cf;
+        let k = cf::cfstring(key)?;
+        let d = cf::cfstring(domain)?;
+        // SAFETY: `k` et `d` sont des CFString valides ; la valeur « Copy » est libérée par `v`, et
+        // ses éléments, empruntés, ne sont lus que tant que `v` vit.
+        unsafe {
+            let v = cf::Owned(cf::CFPreferencesCopyAppValue(k.0, d.0));
+            if v.0.is_null() || cf::CFGetTypeID(v.0) != cf::CFArrayGetTypeID() {
+                return None;
+            }
+            let list = (0..cf::CFArrayGetCount(v.0))
+                .filter_map(|i| {
+                    let e = cf::CFArrayGetValueAtIndex(v.0, i);
+                    if e.is_null() || cf::CFGetTypeID(e) != cf::CFStringGetTypeID() {
+                        return None;
+                    }
+                    cf::to_string(e)
+                })
+                .collect();
+            Some(list)
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (domain, key);
+        None
+    }
+}

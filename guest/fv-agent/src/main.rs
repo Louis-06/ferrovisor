@@ -1,8 +1,10 @@
-//! Agent Ferrovisor pour Windows, un binaire à deux rôles :
+//! Agent Ferrovisor pour Windows, un binaire à trois rôles :
 //!
 //! - `fv-agent.exe --service` : service `FerrovisorAgent` (LocalSystem) qui possède le port
 //!   virtio-série `io.github.ferrovisor.agent.0` (réservé aux administrateurs et à SYSTEM par le
 //!   pilote vioserial), traite l'arrêt et le diagnostic système, et relaie le reste ;
+//! - `fv-agent.exe --taille-connexion` : lancé par le service, sans privilège, sur l'écran de connexion
+//!   (pilote 3D seulement) ; applique la taille voulue par l'hôte et se termine aussitôt ;
 //! - `fv-agent.exe` (sans argument) : assistant de la session de l'utilisateur (presse-papiers,
 //!   résolution, échelle, montage SMB, glisser-déposer, fichiers copiés ou glissés vers le Mac), relié au service par le tube `\\.\pipe\FerrovisorAgent`.
 
@@ -48,6 +50,7 @@ mod win;
 fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("--service") => service::run(),
+        Some(logic::LOGIN_SIZE_ARG) => std::process::exit(viogpu::login_size_once()),
         None => win::run(),
         Some(_) => std::process::exit(2),
     }

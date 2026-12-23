@@ -26,10 +26,10 @@ fn catch_ctrl_c() {
 
 fn state_label(s: CacheState) -> String {
     match s {
-        CacheState::Absent => "absente".into(),
-        CacheState::Partial { bytes } => format!("partielle ({})", fmt_bytes(bytes)),
-        CacheState::Present { .. } => "en cache".into(),
-        CacheState::WrongSize { bytes } => format!("taille inattendue ({})", fmt_bytes(bytes)),
+        CacheState::Absent => t!("absente"),
+        CacheState::Partial { bytes } => t!("partielle ({})", fmt_bytes(bytes)),
+        CacheState::Present { .. } => t!("en cache"),
+        CacheState::WrongSize { bytes } => t!("taille inattendue ({})", fmt_bytes(bytes)),
     }
 }
 
@@ -100,10 +100,10 @@ impl Meter {
         self.last_phase = Some(p.phase);
         self.last_pct = pct;
         let what = match p.phase {
-            Phase::Connecting => "Connexion",
-            Phase::Downloading => "Téléchargement",
-            Phase::Verifying => "Vérification de la somme",
-            Phase::Extracting => "Extraction",
+            Phase::Connecting => t!("Connexion"),
+            Phase::Downloading => t!("Téléchargement"),
+            Phase::Verifying => t!("Vérification de la somme"),
+            Phase::Extracting => t!("Extraction"),
         };
         let rate = if p.phase == Phase::Downloading && p.bytes_per_sec > 0.0 {
             format!(" ({}/s)", fmt_bytes(p.bytes_per_sec as u64))
@@ -113,10 +113,11 @@ impl Meter {
         let src = if p.source.is_empty() {
             String::new()
         } else {
-            format!(" depuis {}", p.source)
+            format!(" {}", t!("depuis {}", p.source))
         };
         let line = format!(
-            "{what}{src} : {} / {} ({pct} %){rate}",
+            "{what}{src}{}{} / {} ({pct} %){rate}",
+            t!(" : "),
             fmt_bytes(p.done),
             fmt_bytes(p.total)
         );
@@ -164,11 +165,11 @@ pub fn prepare_cloud(
 ) -> Result<String, CoreError> {
     let bad = |m: String| CoreError::BackendChoice(m);
     let e = fv_catalog::find_distro(distro, version).ok_or_else(|| {
+        let wanted = version.map(|v| format!(" {v}")).unwrap_or_default();
+        let wanted = format!("{}{wanted}", distro.label());
         bad(format!(
-            "pas d'image cloud « {}{} » au catalogue (fvctl images list) ; --distro doit être \
-             ubuntu, debian, fedora ou kali",
-            distro.label(),
-            version.map(|v| format!(" {v}")).unwrap_or_default()
+            "pas d'image cloud « {wanted} » au catalogue (fvctl images list) ; --distro doit être \
+             ubuntu, debian, fedora ou kali"
         ))
     })?;
     let user = user.ok_or_else(|| bad("--cloud exige --user".into()))?;
@@ -204,10 +205,13 @@ pub fn run(
                     .map(|(e, s)| entry_json(e, *s, &manager.image_cache().path_of(e)))
                     .collect::<Vec<_>>()));
             } else {
-                println!("Cache : {}", manager.image_cache().dir().display());
+                dire!("Cache : {}", manager.image_cache().dir().display());
                 println!(
                     "{:<14} {:<40} {:>10}  {:<10} CACHE",
-                    "IDENTIFIANT", "IMAGE", "TAILLE", "SOMME"
+                    t!("IDENTIFIANT"),
+                    "IMAGE",
+                    t!("TAILLE"),
+                    t!("SOMME")
                 );
                 for (e, s) in rows {
                     println!(
@@ -218,9 +222,9 @@ pub fn run(
                         e.checksum.algorithm(),
                         state_label(s),
                         if e.rolling {
-                            "  (adresse « latest »)"
+                            t!("  (adresse « latest »)")
                         } else {
-                            ""
+                            String::new()
                         }
                     );
                 }
@@ -235,7 +239,7 @@ pub fn run(
                     &json!({"id": e.id, "path": path, "seconds": t.elapsed().as_secs_f64()}),
                 );
             } else {
-                println!(
+                dire!(
                     "{} : {} vérifiée ({}), en {:.1} s.",
                     e.id,
                     path.display(),
@@ -256,7 +260,7 @@ pub fn run(
             if json_out {
                 print_json(&json!({"id": e.id, "ok": true, "seconds": t.elapsed().as_secs_f64()}));
             } else {
-                println!(
+                dire!(
                     "{} : somme {} correcte ({:.1} s).",
                     e.id,
                     e.checksum.algorithm(),
@@ -270,7 +274,7 @@ pub fn run(
             if json_out {
                 print_json(&json!({"id": e.id, "freed": freed}));
             } else {
-                println!("{} : {} libérés.", e.id, fmt_bytes(freed));
+                dire!("{} : {} libérés.", e.id, fmt_bytes(freed));
             }
         }
     }

@@ -79,17 +79,6 @@ fn bytes_in(bytes: u64, en: bool) -> String {
     comma(format!("{:.1} {}", mib / 1024.0, unit("G", en)), en)
 }
 
-/// Taille de la fiche « Moteur » : « 1.5 Gio » (point décimal, historique) ou « 340 Mio ».
-pub fn engine_byte_text(bytes: u64) -> String {
-    let en = fv_i18n::english();
-    let gib = bytes as f64 / GIB;
-    if gib >= 1.0 {
-        format!("{gib:.1} {}", unit("G", en))
-    } else {
-        format!("{:.0} {}", bytes as f64 / MIB, unit("M", en))
-    }
-}
-
 /// « 12,3 Mbit/s », « 850 kbit/s », « 0 bit/s ».
 pub fn rate_text(bps: u64) -> String {
     rate_in(bps, fv_i18n::english())
@@ -232,13 +221,6 @@ mod tests {
         assert_eq!(bytes_text(2048), "2 Kio");
         assert_eq!(bytes_text(5 * 1024 * 1024), "5 Mio");
         assert_eq!(bytes_text(1_610_612_736), "1,5 Gio");
-    }
-
-    #[test]
-    fn taille_de_la_fiche_moteur() {
-        // Point décimal conservé : c'est le texte de la fiche « Moteur ».
-        assert_eq!(engine_byte_text(40 * 1_073_741_824), "40.0 Gio");
-        assert_eq!(engine_byte_text(340 * 1_048_576), "340 Mio");
     }
 
     #[test]

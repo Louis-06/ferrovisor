@@ -49,12 +49,6 @@ fr: instantané à chaud
 en: live snapshot
 fr: l'accélération 3D est active, et l'état de la carte graphique ne peut pas être sauvegardé
 en: 3D acceleration is on, and the graphics card state cannot be saved
-fr: firmware Ferrovisor du moteur natif (scripts/build-firmware.sh)
-en: Ferrovisor firmware for the native engine (scripts/build-firmware.sh)
-fr: firmware avec la pile AHCI pour l'ISO d'installation (scripts/build-firmware.sh)
-en: firmware with the AHCI stack for the installation ISO (scripts/build-firmware.sh)
-fr: pile 3D ({}) : la VM est en 3D
-en: 3D stack ({1}): the VM uses 3D
 fr: fv-vmm introuvable : il est livré dans l'app (Contents/MacOS) ; en développement, scripts/build-vmm.sh (installé dans ~/.ferrovisor/bin) ou FV_VMM
 en: fv-vmm not found: it ships inside the app (Contents/MacOS); in development, scripts/build-vmm.sh (installed in ~/.ferrovisor/bin) or FV_VMM
 fr: firmware du VMM natif introuvable : il est livré dans l'app (Contents/Resources/firmware) ; en développement, scripts/build-firmware.sh (installé dans ~/.ferrovisor/firmware) ou FV_VMM_FIRMWARE_DIR
@@ -249,10 +243,6 @@ fr: pilote 3D de Windows
 en: Windows 3D driver
 fr: paquet viogpu3d-arm64 introuvable : il est livré dans l'app (Contents/Resources) ; en développement, scripts/build-viogpu3d.sh ; FV_GPU_DRIVER_DIR (exigé par les VM Windows en 3D)
 en: viogpu3d-arm64 package not found: it ships inside the app (Contents/Resources); in development, scripts/build-viogpu3d.sh; FV_GPU_DRIVER_DIR (required by Windows VMs using 3D)
-fr: VM à migrer : {=}
-en: VM to migrate: {1}
-fr: fvctl convert-backend NOM --to native (ces VM ne démarrent plus)
-en: fvctl convert-backend NAME --to native (these VMs no longer start)
 fr: {=} n'est pas dans le cache {=}
 en: {1} is not in the cache {2}
 fr: aucun pilote w11/ARM64 dans l'ISO virtio-win
@@ -1065,3 +1055,7 @@ fr: message trop long
 en: message too long
 fr: ligne trop longue
 en: line too long
+fr: VM de l'ancien moteur : {=}
+en: Old-engine VMs: {1}
+fr: ces VM ne démarrent plus ; les convertir avec la version 1.0.0-alpha.1 : fvctl convert-backend NOM --to native
+en: these VMs no longer start; convert them with version 1.0.0-alpha.1: fvctl convert-backend NAME --to native

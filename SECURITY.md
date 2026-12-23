@@ -92,7 +92,7 @@ Only test on your own machines and your own VMs.
   the Mac.
 - **Installing the network helper trusts the app you are running.** Without an Apple developer certificate, macOS cannot
   prove that the app was not modified by another program of your account before you type your password.
-- **3D acceleration is experimental, and on by default for new Windows VMs** (when the Mac runs macOS 27.2 or later). You can
+- **3D acceleration is experimental, and on by default for new Windows VMs** (when the Mac runs macOS 26 or later). You can
   turn it off when creating the VM or later in its settings; it stays off for Linux and for existing VMs. It makes large C and C++ libraries process commands from the
   VM. On Linux, virglrenderer's OpenGL decoder runs inside the engine process, and Apple's OpenGL driver compiles the VM's shaders (see `docs/phase-20c.md`, in French).
   Turn it off for a VM you do not trust.
@@ -101,6 +101,9 @@ Only test on your own machines and your own VMs.
   includes a small service running as LocalSystem that sets the screen resolution. It has no rights on the Mac, and it is
   installed only when 3D is on. Secure Boot stays on and Windows is not put in test mode. A VM that received the
   older, test-signed driver keeps test mode and Secure Boot off until you turn 3D off and on again.
+- **On the Windows sign-in screen, the guest agent briefly starts a copy of itself as LocalSystem** to apply the screen size
+  chosen on the Mac (3D driver only). It has all its privileges removed, takes no input except the size reported by the 3D
+  driver, opens no window, pipe or file, and exits at once (10 seconds at most, 20 attempts).
 - **VM disks, snapshots and saved memory are not encrypted** by Ferrovisor. Turn on FileVault. Erasing a file is not
   guaranteed on APFS.
 - **The TPM state is stored next to the VM**, protected only by your account's file permissions. Losing or resetting it

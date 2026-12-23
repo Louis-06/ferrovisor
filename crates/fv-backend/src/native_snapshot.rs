@@ -1,8 +1,7 @@
 //! Instantanés à froid du moteur natif (phase 10j) : le disque brut (`disk.raw`) est cloné par
 //! `clonefile(2)` (APFS : instantané, copie à la demande, aucune place au départ) dans
 //! `snapshots/<étiquette>.disk.raw`. Les variables UEFI, l'état du TPM et `config.json` sont
-//! capturés par `fv-core` comme pour l'ancien moteur (le disque qcow2 interne y est remplacé par
-//! ce fichier).
+//! capturés par `fv-core`.
 //!
 //! Aucune opération n'est permise sur un disque ouvert par `fv-vmm` : la VM doit être arrêtée
 //! (le nettoyage d'un instantané reste possible VM en marche, le fichier n'étant pas utilisé).
@@ -23,13 +22,6 @@ const PARTIAL: &str = ".partial";
 /// Fichier du disque cloné pour l'étiquette `tag`.
 pub(crate) fn snapshot_file(bundle: &VmBundle, tag: &str) -> PathBuf {
     bundle.snapshots_dir().join(format!("{tag}{SUFFIX}"))
-}
-
-/// Fichier du disque d'un instantané à froid natif, étiquette validée (étape 17e : la conversion
-/// d'un instantané qcow2 y écrit directement le disque de l'instantané).
-pub fn disk_snapshot_path(bundle: &VmBundle, tag: &str) -> Result<PathBuf, BackendError> {
-    valid_tag(tag)?;
-    Ok(snapshot_file(bundle, tag))
 }
 
 pub(crate) fn valid_tag(tag: &str) -> Result<(), BackendError> {

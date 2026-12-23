@@ -92,14 +92,9 @@ impl VmBundle {
         self.root.join("disk.qcow2")
     }
     /// Disque brut du backend natif (`fv-vmm` ne lit pas le qcow2) : présent seulement s'il a été
-    /// fourni (copie APFS d'un disque brut, conversion `fvctl convert-backend`…).
+    /// fourni (copie APFS d'un disque brut…).
     pub fn raw_disk_path(&self) -> PathBuf {
         self.root.join("disk.raw")
-    }
-    /// Sauvegarde laissée par `fvctl convert-backend` : ancien disque, configuration, variables UEFI
-    /// et TPM d'avant la conversion (phase 11). Absente hors conversion.
-    pub fn conversion_backup_dir(&self) -> PathBuf {
-        self.root.join("conversion-backup")
     }
     pub fn efi_vars_path(&self) -> PathBuf {
         self.root.join("efi-vars.fd")

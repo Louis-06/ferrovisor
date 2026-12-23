@@ -553,7 +553,6 @@ mod tests {
 
     fn lreq(name: &str, iso: PathBuf, password: Option<&str>) -> CreateRequest {
         let mut r = req(name);
-        r.backend = Some(fv_config::BackendKind::Native);
         r.iso = Some(iso);
         r.unattended = true;
         r.secure_boot = crate::SecureBootChoice::Off;

@@ -30,16 +30,12 @@ final class AppModel {
     /// État de la fenêtre « Instantanés » et de la feuille « Cloner… ».
     let snapshotUI = SnapshotUI()
     let cloneUI = CloneUI()
-    /// Feuille « Convertir le moteur… » (phase 11).
-    let convertUI = ConvertUI()
     /// Fenêtre « Réseaux » et cartes réseau des VM (étape 15a).
     let networkUI = NetworkUI()
     /// Section « Tunnels » de la fiche d'une VM (étape 15f).
     let tunnelUI = TunnelUI()
     /// Fenêtre « Topologie du réseau » (étape 15g).
     let topology = TopologyUI()
-    /// Sauvegarde laissée par une conversion de moteur, par VM (nil : aucune).
-    var conversionBackups: [String: ConversionBackupInfo?] = [:]
     /// VM de la fenêtre Écran clé (observable : les menus se mettent à jour) ; voir `MenuTarget`.
     private(set) var keyDisplayVM: String?
     @ObservationIgnored private var displayTracker = DisplayKeyTracker()

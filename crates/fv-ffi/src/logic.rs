@@ -14,9 +14,7 @@ use crate::network::{
     ShapeInfo, ShapeLive, VmNic,
 };
 use crate::tunnel::{TunnelItem, TunnelTool};
-use crate::{
-    ConversionBackupInfo, ConvertPlanInfo, CreateVmRequest, LinuxCreateRequest, ToolCheck,
-};
+use crate::{CreateVmRequest, LinuxCreateRequest, ToolCheck};
 
 fn kind(k: NetworkKind) -> NetKind {
     k.into()
@@ -448,7 +446,7 @@ pub fn snapshot_suggest_clone_name(name: String, existing: Vec<String>) -> Strin
     snapshot::suggest_clone_name(&name, &existing)
 }
 
-// ------------------------------------------------------------------ Moteur et conversion
+// ------------------------------------------------------------------ Moteur
 
 #[uniffi::export]
 pub fn engine_label(native: bool) -> String {
@@ -461,13 +459,8 @@ pub fn engine_legacy_tag(native: bool) -> Option<String> {
 }
 
 #[uniffi::export]
-pub fn engine_legacy_banner() -> String {
-    fv_i18n::tr(engine::LEGACY_BANNER)
-}
-
-#[uniffi::export]
-pub fn engine_section_text(native: bool) -> String {
-    fv_i18n::tr(engine::engine_section_text(native))
+pub fn engine_legacy_banner(vm: String) -> String {
+    fv_i18n::tr(engine::legacy_banner(&vm))
 }
 
 #[uniffi::export]
@@ -485,50 +478,6 @@ pub fn engine_firmware(
         secure_boot_configured,
         secure_boot_effective,
     ))
-}
-
-#[uniffi::export]
-pub fn engine_convert_button_title() -> String {
-    fv_i18n::tr(engine::CONVERT_BUTTON_TITLE)
-}
-
-fn plan_facts(p: &ConvertPlanInfo) -> engine::PlanFacts<'_> {
-    engine::PlanFacts {
-        source_bytes: p.source_bytes,
-        unchanged: &p.unchanged,
-        changed: &p.changed,
-        warnings: &p.warnings,
-        blockers: &p.blockers,
-    }
-}
-
-#[uniffi::export]
-pub fn engine_convert_message(vm: String, plan: ConvertPlanInfo) -> String {
-    fv_i18n::tr(engine::convert_message(&vm, &plan_facts(&plan)))
-}
-
-#[uniffi::export]
-pub fn engine_convert_refusal(plan: ConvertPlanInfo) -> String {
-    fv_i18n::tr(engine::convert_refusal(&plan_facts(&plan)))
-}
-
-#[uniffi::export]
-pub fn engine_backup_line(backup: ConversionBackupInfo) -> String {
-    fv_i18n::tr(engine::backup_line(
-        backup.from_native,
-        backup.complete,
-        backup.old_disk_bytes,
-    ))
-}
-
-#[uniffi::export]
-pub fn engine_revert_message() -> String {
-    fv_i18n::tr(engine::REVERT_MESSAGE)
-}
-
-#[uniffi::export]
-pub fn engine_discard_message(backup: ConversionBackupInfo) -> String {
-    fv_i18n::tr(engine::discard_message(backup.old_disk_bytes))
 }
 
 /// Commande à copier pour les outils manquants du diagnostic (vide si rien d'installable).

@@ -9,6 +9,8 @@ use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use fv_core::{CoreError, CreateRequest, DisplayFrontend, Manager, StartOptions, VmInfo};
 use serde_json::json;
 
+#[macro_use]
+mod langue;
 mod images;
 
 #[derive(Parser)]
@@ -28,6 +30,43 @@ struct Cli {
 /// Ligne de commande avec une aide entièrement en français (clap n'a que des textes anglais pour
 /// `-h`, `--version`, la sous-commande `help` et les titres « Usage » et « Commands »).
 fn localized_command() -> clap::Command {
+    localized_command_with(&|s| fv_i18n::tr(s))
+}
+
+/// [`localized_command`] avec la traduction à appliquer à chaque texte de l'aide (les `///` et les
+/// textes ci-dessous restent en français dans le code).
+fn localized_command_with(tr: &dyn Fn(&str) -> String) -> clap::Command {
+    /// `&'static str` exigé par clap pour les titres ; quelques mots, une fois par exécution.
+    fn leak(s: String) -> &'static str {
+        Box::leak(s.into_boxed_str())
+    }
+    /// Traduit les descriptions d'une commande, de ses arguments et de ses sous-commandes. Avec
+    /// `mut_args` (sur place), qui ne change pas l'ordre des positionnels.
+    fn translate(mut cmd: clap::Command, tr: &dyn Fn(&str) -> String) -> clap::Command {
+        if let Some(a) = cmd.get_about().map(ToString::to_string) {
+            cmd = cmd.about(tr(&a));
+        }
+        if let Some(a) = cmd.get_long_about().map(ToString::to_string) {
+            cmd = cmd.long_about(tr(&a));
+        }
+        cmd = cmd.mut_args(|mut a| {
+            if let Some(h) = a.get_help().map(ToString::to_string) {
+                a = a.help(tr(&h));
+            }
+            if let Some(h) = a.get_long_help().map(ToString::to_string) {
+                a = a.long_help(tr(&h));
+            }
+            a
+        });
+        let names: Vec<String> = cmd
+            .get_subcommands()
+            .map(|s| s.get_name().to_string())
+            .collect();
+        for n in names {
+            cmd = cmd.mut_subcommand(n, |s| translate(s, tr));
+        }
+        cmd
+    }
     /// Description par défaut d'un argument resté sans texte, d'après son nom (mêmes mots partout).
     fn default_help(id: &str) -> Option<&'static str> {
         Some(match id {
@@ -73,17 +112,20 @@ fn localized_command() -> clap::Command {
             _ => return None,
         })
     }
-    fn walk(cmd: clap::Command, root: bool) -> clap::Command {
+    fn walk(cmd: clap::Command, root: bool, tr: &dyn Fn(&str) -> String) -> clap::Command {
+        let usage = tr("Utilisation :");
         let mut cmd = cmd
-            .help_template("{about-with-newline}\nUtilisation : {usage}\n\n{all-args}{after-help}")
-            .subcommand_help_heading("Commandes")
-            .subcommand_value_name("COMMANDE")
+            .help_template(format!(
+                "{{about-with-newline}}\n{usage} {{usage}}\n\n{{all-args}}{{after-help}}"
+            ))
+            .subcommand_help_heading(leak(tr("Commandes")))
+            .subcommand_value_name(leak(tr("COMMANDE")))
             .mut_arg("help", |a| {
-                a.help("Affiche l'aide (résumé)")
-                    .long_help("Affiche l'aide complète")
+                a.help(tr("Affiche l'aide (résumé)"))
+                    .long_help(tr("Affiche l'aide complète"))
             });
         if root {
-            cmd = cmd.mut_arg("version", |a| a.help("Affiche la version"));
+            cmd = cmd.mut_arg("version", |a| a.help(tr("Affiche la version")));
         }
         let names: Vec<String> = cmd
             .get_subcommands()
@@ -92,10 +134,10 @@ fn localized_command() -> clap::Command {
         for n in names {
             cmd = if n == "help" {
                 cmd.mut_subcommand(n, |s| {
-                    s.about("Affiche cette aide ou celle d'une sous-commande")
+                    s.about(tr("Affiche cette aide ou celle d'une sous-commande"))
                 })
             } else {
-                cmd.mut_subcommand(n, |s| walk(s, false))
+                cmd.mut_subcommand(n, |s| walk(s, false, tr))
             };
         }
         cmd
@@ -122,9 +164,9 @@ fn localized_command() -> clap::Command {
         }
         cmd
     }
-    let mut cmd = fill_defaults(Cli::command());
+    let mut cmd = translate(fill_defaults(Cli::command()), tr);
     cmd.build();
-    walk(cmd, true)
+    walk(cmd, true, tr)
 }
 
 #[derive(Subcommand)]
@@ -232,47 +274,6 @@ enum Command {
         #[arg(long)]
         plain: bool,
     },
-    /// Convertit une VM « à migrer » (ancien moteur) arrêtée vers le moteur natif (phase 11, étape 17e) :
-    /// disque qcow2 → brut par `fv-image`, ancien disque gardé dans `conversion-backup/`. `--revert`
-    /// annule, `--discard-backup` valide. Le retour vers l'ancien moteur n'existe pas.
-    /// Si le disque a des instantanés internes, choisir `--drop-snapshots` ou `--keep-snapshot`.
-    ConvertBackend {
-        name: String,
-        /// Moteur cible : `native` (seul moteur accepté ; `qemu`, l'ancien moteur, est refusé avec une explication)
-        #[arg(long)]
-        to: Option<String>,
-        /// Annule la dernière conversion (ancien disque, configuration, variables UEFI, TPM et
-        /// instantanés d'avant) : ce qui a été fait dans Windows depuis la conversion est perdu
-        #[arg(long, conflicts_with_all = ["to", "discard_backup"])]
-        revert: bool,
-        /// Valide la dernière conversion : supprime l'ancien disque conservé (et avec lui les
-        /// instantanés abandonnés)
-        #[arg(long, conflicts_with_all = ["to", "revert"])]
-        discard_backup: bool,
-        /// Ne relit pas les disques pour les comparer avant de basculer (par défaut : comparaison
-        /// complète, quelques dizaines de secondes pour 64 Gio)
-        #[arg(long)]
-        no_verify: bool,
-        /// Abandonne les instantanés internes du disque qcow2 (un disque brut n'en a pas) ; le
-        /// qcow2 d'origine reste dans conversion-backup/ jusqu'à --discard-backup
-        #[arg(long)]
-        drop_snapshots: bool,
-        /// Garde cet instantané (identifiant ou nom) : son disque devient un instantané à froid
-        /// natif, état mémoire perdu s'il était à chaud. Répétable. Les autres instantanés
-        /// exigent alors --drop-snapshots
-        #[arg(long = "keep-snapshot", value_name = "ID_OU_NOM")]
-        keep_snapshot: Vec<String>,
-        /// Affichage de la VM après conversion : `virtio` (2D) au lieu de la 3D `virgl` quand la
-        /// pile 3D n'est pas installée sur ce Mac
-        #[arg(long, value_name = "virtio")]
-        gpu: Option<String>,
-        /// Montre ce que ferait la conversion, sans rien modifier
-        #[arg(long)]
-        dry_run: bool,
-        /// Ne demande pas de confirmation
-        #[arg(long, short = 'y')]
-        yes: bool,
-    },
     /// Démarre une VM jetable sous le VMM natif, attend le shell UEFI sur la console série, mesure
     /// le temps de démarrage puis supprime la VM (phase 10a ; ne touche aucune autre VM)
     NativeSmoke {
@@ -306,17 +307,19 @@ enum Command {
     /// Retire l'ISO d'installation et le média unattend (VM arrêtée)
     Eject { name: String },
     /// Accélération 3D (expérimental) : `virtio` (2D, défaut) ou `virgl` (3D : pile virglrenderer,
-    /// DXMT et MoltenVK, pilote viogpu3d et mode test de Windows : voir
-    /// `fvctl agent <vm> gpu-driver`). VM arrêtée ; effet au prochain démarrage. Sans argument,
-    /// affiche le réglage et l'état de l'opération automatique. `resume` reprend sur une VM en
-    /// marche l'opération armée (installation ou désinstallation) restée en plan ; `retry` relance
-    /// l'installation après un échec (VM en marche, agent connecté).
+    /// DXMT et MoltenVK, pilote viogpu3d dans Windows : voir `fvctl agent <vm> gpu-driver`). VM
+    /// arrêtée ; effet au prochain démarrage. Sans argument, affiche le réglage et l'état de
+    /// l'opération automatique. `resume` reprend sur une VM en marche l'opération armée
+    /// (installation ou désinstallation) restée en plan ; `retry` relance l'installation après un
+    /// échec (VM en marche, agent connecté).
     ///
-    /// `--auto-driver` (l'équivalent de l'interrupteur de l'app) : avec `virgl`, COUPE Secure Boot
-    /// (le pilote n'est signé que par notre certificat de test : mode test de Windows, filigrane
-    /// « Mode test »), passe en 3D et arme l'installation du pilote, qu'un `fvctl start` mène
-    /// seul dès que l'agent est connecté. Avec `virtio`, désinstalle le pilote (la VM est
-    /// démarrée si besoin), arrête Windows et repasse en 2D.
+    /// `--auto-driver` (l'équivalent de l'interrupteur de l'app) : avec `virgl`, passe en 3D et arme
+    /// l'installation du pilote, qu'un `fvctl start` mène seul dès que l'agent est connecté. Le
+    /// pilote livré est signé par Microsoft : Secure Boot reste actif, sans mode test. Seul un paquet
+    /// signé par un certificat de test (ancien pilote `target/guest/viogpu3d-arm64-precedent`, ou
+    /// paquet construit soi-même) COUPE Secure Boot et passe Windows en mode test (filigrane « Mode
+    /// test »). Avec `virtio`, désinstalle le pilote (la VM est démarrée si besoin), arrête Windows
+    /// et repasse en 2D.
     Gpu {
         name: String,
         /// `virtio`, `virgl`, `resume` ou `retry`
@@ -324,7 +327,8 @@ enum Command {
         /// Installe / désinstalle le pilote 3D tout seul (voir ci-dessus)
         #[arg(long)]
         auto_driver: bool,
-        /// Avec `virtio --auto-driver` : réactive Secure Boot une fois la 3D coupée
+        /// Avec `virtio --auto-driver` : réactive Secure Boot une fois la 3D coupée, s'il avait été
+        /// coupé pour elle
         #[arg(long)]
         restore_secure_boot: bool,
     },
@@ -1234,15 +1238,18 @@ enum AgentCommand {
         desktop: String,
     },
     /// Pilote 3D (viogpu3d, expérimental) dans Windows : `status`, `install` ou `uninstall`.
-    /// `install` envoie le paquet (target/guest/viogpu3d-arm64 ou Resources de l'app), installe le
-    /// certificat de test, active le mode test de Windows (`--testsigning`, nécessaire la première
-    /// fois : Windows n'accepte sinon pas ce pilote) et le pilote ; la VM doit tourner en mode 3D
-    /// (`fvctl gpu <vm> virgl`, pile 3D). `uninstall` revient au pilote 2D (`--testsigning` retire
-    /// aussi le mode test). `--reboot` redémarre Windows ensuite.
+    /// `install` envoie le paquet (target/guest/viogpu3d-arm64 ou Resources de l'app) et installe le
+    /// pilote ; la VM doit tourner en mode 3D (`fvctl gpu <vm> virgl`, pile 3D). Le pilote livré est
+    /// signé par Microsoft : ni certificat ni mode test, Secure Boot reste actif. Un paquet signé par
+    /// un certificat de test (ancien pilote `target/guest/viogpu3d-arm64-precedent`, ou paquet
+    /// construit soi-même) exige en plus ce certificat, ajouté par `install`, et le mode test de
+    /// Windows (`--testsigning` la première fois, Secure Boot coupé). `uninstall` revient au pilote 2D
+    /// (`--testsigning` retire aussi le mode test). `--reboot` redémarre Windows ensuite.
     GpuDriver {
         /// `status`, `install` ou `uninstall`
         action: String,
-        /// Autorise l'activation (install) ou la désactivation (uninstall) du mode test de Windows
+        /// Autorise l'activation (install, paquet signé par un certificat de test seulement) ou la
+        /// désactivation (uninstall) du mode test de Windows
         #[arg(long)]
         testsigning: bool,
         /// Redémarre Windows après une opération réussie
@@ -1341,7 +1348,7 @@ fn watch_install(manager: &Manager, name: &str, json_out: bool) -> Result<(), Co
     };
     let say = |text: &str| {
         if !json_out {
-            eprintln!("{} {text}", stamp());
+            eprintln!("{} {}", stamp(), fv_i18n::tr(text));
         }
     };
     say(if linux {
@@ -1383,11 +1390,12 @@ fn watch_install(manager: &Manager, name: &str, json_out: bool) -> Result<(), Co
                     "{} {}",
                     stamp(),
                     if agent {
-                        format!("Prête : {os} installé, agent connecté.")
+                        t!("Prête : {os} installé, agent connecté.")
                     } else {
-                        "VM redémarrée, mais l'agent ne s'est pas annoncé en 3 min (fvctl agent \
-                         <vm> status pour vérifier)."
-                            .to_string()
+                        t!(
+                            "VM redémarrée, mais l'agent ne s'est pas annoncé en 3 min (fvctl agent \
+                             <vm> status pour vérifier)."
+                        )
                     }
                 );
             }
@@ -1435,8 +1443,8 @@ fn run_install(
                 }));
             } else {
                 match &info.install_detail {
-                    Some(d) => println!("{d}"),
-                    None => println!("Pas d'installation automatique en cours pour « {vm} »."),
+                    Some(d) => dire!("{d}"),
+                    None => dire!("Pas d'installation automatique en cours pour « {vm} »."),
                 }
             }
         }
@@ -1463,7 +1471,7 @@ fn run_install(
             if json_out {
                 print_json(&json!({ "name": vm, "running": r }));
             } else {
-                println!("Installation de « {vm} » relancée depuis le début (disque vierge).");
+                dire!("Installation de « {vm} » relancée depuis le début (disque vierge).");
             }
             watch_install(manager, vm, json_out)?;
         }
@@ -1473,13 +1481,13 @@ fn run_install(
             if json_out {
                 print_json(&json!({ "name": vm, "unattended": false }));
             } else if cancel {
-                println!(
+                dire!(
                     "Installation de « {vm} » annulée : VM arrêtée, média de réponses effacé, \
                      disque vierge. L'ISO reste attachée : `fvctl start {vm}` ouvre l'installateur \
                      en mode assisté."
                 );
             } else {
-                println!(
+                dire!(
                     "« {vm} » repasse en installation assistée : média de réponses effacé, disque \
                      vierge, ISO conservée. `fvctl start {vm}` ouvre l'installateur."
                 );
@@ -1498,20 +1506,20 @@ fn gpu3d_armed(manager: &Manager, name: &str) -> Result<bool, CoreError> {
 fn print_gpu3d_state(v: &VmInfo) {
     let d = &v.config.display;
     if let Some(label) = v.gpu3d.label(d.gpu_driver_task) {
-        println!("3D       : {label}");
+        println!("3D       : {}", fv_i18n::tr(label));
     }
     if let Some(e) = &d.gpu_driver_error {
-        println!("3D       : ÉCHEC de l'opération automatique : {e}");
+        dire!("3D       : ÉCHEC de l'opération automatique : {e}");
     }
     if d.gpu == fv_core::GpuMode::Virgl && v.config.is_linux() {
         // Linux (étape 20c) : pas de pilote à installer, les pilotes DRM/Mesa de la distribution
         // suffisent ; moteur OpenGL (virgl) et Vulkan (Venus) de `fv-vmm`.
-        println!(
+        dire!(
             "3D       : expérimental (OpenGL par virgl, Vulkan par Venus ; au prochain démarrage)"
         );
-        println!("           aucun pilote à installer ; noyau invité 7.2 ou plus récent pour Venus (blob_alignment)");
+        dire!("           aucun pilote à installer ; noyau invité 7.2 ou plus récent pour Venus (blob_alignment)");
     } else if d.gpu == fv_core::GpuMode::Virgl {
-        println!(
+        dire!(
             "Pilote 3D: {}",
             if d.gpu_driver_installed {
                 "installé dans Windows"
@@ -1521,14 +1529,15 @@ fn print_gpu3d_state(v: &VmInfo) {
         );
     }
     if d.gpu3d_after_install {
-        println!("3D       : s'activera toute seule une fois Windows installé");
+        dire!("3D       : s'activera toute seule une fois Windows installé");
     }
     if d.restore_secure_boot && d.gpu == fv_core::GpuMode::Virtio && !v.config.firmware.secure_boot
     {
-        println!(
+        dire!(
             "Secure Boot : coupé par l'activation de la 3D ; fvctl gpu {} virtio --auto-driver \
              --restore-secure-boot (ou fvctl firmware {} secure-boot on) le réactive.",
-            v.config.name, v.config.name
+            v.config.name,
+            v.config.name
         );
     }
 }
@@ -1536,9 +1545,9 @@ fn print_gpu3d_state(v: &VmInfo) {
 /// Ligne « Arrêt inattendu » de `fvctl status` (plantage du moteur pendant la dernière séance).
 fn print_unexpected_stop(v: &VmInfo) {
     if let Some(u) = &v.unexpected_stop {
-        println!("ATTENTION: la machine virtuelle s'est arrêtée de façon inattendue.");
-        println!("Erreur   : {}", u.detail);
-        println!("Journal  : {}", u.log.display());
+        dire!("ATTENTION: la machine virtuelle s'est arrêtée de façon inattendue.");
+        dire!("Erreur   : {}", u.detail);
+        dire!("Journal  : {}", u.log.display());
     }
 }
 
@@ -1562,7 +1571,7 @@ fn gpu_auto_driver(
                 }));
             } else {
                 if had_sb && !info.config.firmware.secure_boot {
-                    println!(
+                    dire!(
                         "Secure Boot coupé pour « {name} » (le pilote 3D exige le mode test de \
                          Windows : filigrane « Mode test » sur le bureau)."
                     );
@@ -1572,7 +1581,7 @@ fn gpu_auto_driver(
                 } else {
                     "mode test"
                 };
-                println!(
+                dire!(
                     "3D activée pour « {name} » : au prochain `fvctl start {name}`, dès que l'agent \
                      est connecté, le pilote s'installe tout seul ({mode}, redémarrage de Windows)."
                 );
@@ -1583,12 +1592,12 @@ fn gpu_auto_driver(
             let (info, pending) = manager.disable_3d(name)?;
             if pending {
                 if matches!(info.state, fv_backend::VmState::Stopped) {
-                    eprintln!("Démarrage de « {name} » pour désinstaller le pilote 3D…");
+                    alerter!("Démarrage de « {name} » pour désinstaller le pilote 3D…");
                     manager.start(name)?;
                 }
                 watch_gpu3d(manager, name, json_out)?;
             } else if !json_out {
-                println!("3D désactivée pour « {name} » (retour en 2D).");
+                dire!("3D désactivée pour « {name} » (retour en 2D).");
             }
             let info = manager.get(name)?;
             if info.config.display.gpu != fv_core::GpuMode::Virtio {
@@ -1599,7 +1608,7 @@ fn gpu_auto_driver(
             if restore_secure_boot && info.config.display.restore_secure_boot {
                 manager.restore_secure_boot(name)?;
                 if !json_out {
-                    println!("Secure Boot réactivé pour « {name} ».");
+                    dire!("Secure Boot réactivé pour « {name} ».");
                 }
             } else if !json_out {
                 print_gpu3d_state(&info);
@@ -1618,7 +1627,7 @@ fn watch_gpu3d(manager: &Manager, name: &str, json_out: bool) -> Result<(), Core
     let say = |text: &str| {
         if !json_out {
             let s = t0.elapsed().as_secs();
-            eprintln!("[{:02}:{:02}] {text}", s / 60, s % 60);
+            eprintln!("[{:02}:{:02}] {}", s / 60, s % 60, fv_i18n::tr(text));
         }
     };
     let link = manager.open_agent(name, |_| {})?;
@@ -1635,7 +1644,7 @@ fn watch_gpu3d(manager: &Manager, name: &str, json_out: bool) -> Result<(), Core
             Gpu3dEvent::Rebooting => say("Pilote installé : redémarrage de Windows…"),
             Gpu3dEvent::Verifying => say("Vérification : pilote « 3D controller » chargé ?"),
             Gpu3dEvent::Uninstalling => {
-                say("Désinstallation du pilote 3D (et du mode test)…");
+                say("Désinstallation du pilote 3D…");
             }
             Gpu3dEvent::ShuttingDown => say("Arrêt de Windows, puis retour en 2D…"),
         },
@@ -1665,7 +1674,7 @@ fn watch_gpu3d(manager: &Manager, name: &str, json_out: bool) -> Result<(), Core
             "name": name, "gpu3d": state, "message": message, "elapsed_s": elapsed,
         }));
     } else if matches!(outcome, Gpu3dOutcome::Failed(_)) {
-        eprintln!(
+        alerter!(
             "[{:02}:{:02}] ÉCHEC : {message}",
             elapsed / 60,
             elapsed % 60
@@ -1714,11 +1723,11 @@ fn ip_text(n: &fv_core::network::NicInfo, running: bool) -> String {
 
 fn print_nics(nics: &[fv_core::network::NicInfo], running: bool) {
     if nics.is_empty() {
-        println!("Réseau : mode « user » historique (NAT du moteur, 10.0.2.15)");
+        dire!("Réseau : mode « user » historique (NAT du moteur, 10.0.2.15)");
         return;
     }
     for n in nics {
-        println!(
+        dire!(
             "Carte {} : réseau {}, MAC {}, IP {}, câble {}, pare-feu : {}",
             n.index + 1,
             n.network,
@@ -1732,10 +1741,10 @@ fn print_nics(nics: &[fv_core::network::NicInfo], running: bool) {
             fw_label(n.firewall_template.as_deref(), n.firewall_rules)
         );
         if !n.shaping.is_none() {
-            println!("         lien dégradé : {}", shape_text(&n.shaping));
+            dire!("         lien dégradé : {}", shape_text(&n.shaping));
         }
         if !n.egress.is_default() {
-            println!("         sortie : {}", egress_text(&n.egress));
+            dire!("         sortie : {}", egress_text(&n.egress));
         }
     }
 }
@@ -1745,16 +1754,16 @@ fn fmt_expiry(expires: u64, active: bool) -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     if !active {
-        "expiré".to_string()
+        t!("expiré")
     } else {
         let left = expires.saturating_sub(now);
-        format!("expire dans {} h {:02} min", left / 3600, left % 3600 / 60)
+        t!("expire dans {} h {:02} min", left / 3600, left % 3600 / 60)
     }
 }
 
 fn print_leases(s: &fv_core::network::ShowInfo) {
     if s.leases.is_empty() {
-        println!("  (aucun bail)");
+        dire!("  (aucun bail)");
     }
     for l in &s.leases {
         println!(
@@ -1767,7 +1776,7 @@ fn print_leases(s: &fv_core::network::ShowInfo) {
                 .unwrap_or_default(),
             l.vm.as_deref().unwrap_or("-"),
             if l.orphan {
-                format!(
+                t!(
                     "{} (orphelin : la carte n'existe plus)",
                     fmt_expiry(l.expires, l.active)
                 )
@@ -1786,14 +1795,17 @@ fn fw_label(template: Option<&str>, rules: usize) -> String {
 }
 
 fn fmt_bytes(n: u64) -> String {
-    const U: [&str; 5] = ["o", "Kio", "Mio", "Gio", "Tio"];
+    const FR: [&str; 5] = ["o", "Kio", "Mio", "Gio", "Tio"];
+    const EN: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    #[allow(non_snake_case)]
+    let U = if fv_i18n::english() { EN } else { FR };
     let (mut v, mut i) = (n as f64, 0);
     while v >= 1024.0 && i < U.len() - 1 {
         v /= 1024.0;
         i += 1;
     }
     if i == 0 {
-        format!("{n} o")
+        format!("{n} {}", U[0])
     } else {
         format!("{v:.1} {}", U[i])
     }
@@ -1823,13 +1835,13 @@ fn print_forward_status(network: &str, st: &fv_core::network::FwdStatus) {
         f.target,
         f.target_port,
         st.target_ip.map_or(String::new(), |i| format!("[{i}] ")),
-        st.message
+        fv_i18n::tr(st.message.clone())
     );
     if let Some(l) = &f.label {
-        println!("           (créée pour {l} ; se supprime avec le tunnel)");
+        dire!("           (créée pour {l} ; se supprime avec le tunnel)");
     }
     if st.accepted > 0 || st.active_conns > 0 {
-        println!(
+        dire!(
             "           {} connexion(s) acceptée(s), {} en cours, {} vers la VM, {} depuis la VM",
             st.accepted,
             st.active_conns,
@@ -1844,7 +1856,7 @@ fn print_firewall(
     stats: Option<&fv_core::network::FirewallStats>,
 ) {
     use fv_core::network::FwAction;
-    println!(
+    dire!(
         "Modèle : {}   par défaut : entrant {}, sortant {}   autres protocoles (IPv6…) : {}",
         fw_label(
             c.template.as_deref().or(if c.is_allow_all() {
@@ -1863,22 +1875,22 @@ fn print_firewall(
         }
     );
     if c.rules.is_empty() {
-        println!("(aucune règle)");
+        dire!("(aucune règle)");
     }
     for (i, r) in c.rules.iter().enumerate() {
         let hits = stats
             .and_then(|s| s.rules.get(i))
             .map_or(String::new(), |x| {
                 if r.action == FwAction::Block {
-                    format!("  [{} bloqué(s)]", x.hits)
+                    t!("  [{} bloqué(s)]", x.hits)
                 } else {
-                    format!("  [{} autorisé(s)]", x.hits)
+                    t!("  [{} autorisé(s)]", x.hits)
                 }
             });
         println!(
             "{:>3}. {}{}{}",
             i + 1,
-            r.describe(),
+            fv_i18n::tr(r.describe()),
             r.comment
                 .as_deref()
                 .map_or(String::new(), |c| format!("   # {c}")),
@@ -1886,7 +1898,7 @@ fn print_firewall(
         );
     }
     if let Some(s) = stats {
-        println!(
+        dire!(
             "Bloqués par la politique par défaut : {} entrant, {} sortant ; autres protocoles : {} ; total bloqué : {}",
             s.default_in_blocked, s.default_out_blocked, s.other_blocked, s.blocked_total
         );
@@ -1895,23 +1907,27 @@ fn print_firewall(
 
 fn print_interfaces(l: &[fv_core::network::IfaceInfo]) {
     if l.is_empty() {
-        println!("Aucune interface réseau utilisable.");
+        dire!("Aucune interface réseau utilisable.");
         return;
     }
     println!(
-        "{:<8} {:<26} {:<10} {:<10} Adresses",
-        "Nom", "Type", "État", "Défaut"
+        "{:<8} {:<26} {:<10} {:<10} {}",
+        t!("Nom"),
+        t!("Type"),
+        t!("État"),
+        t!("Défaut"),
+        t!("Adresses")
     );
     for i in l {
         println!(
             "{:<8} {:<26} {:<10} {:<10} {}",
             i.name,
-            i.label,
-            if i.up { "actif" } else { "sans lien" },
+            fv_i18n::tr(i.label.clone()),
+            if i.up { t!("actif") } else { t!("sans lien") },
             if i.is_default {
-                "route par défaut"
+                t!("route par défaut")
             } else {
-                ""
+                String::new()
             },
             i.addrs
                 .iter()
@@ -1924,23 +1940,23 @@ fn print_interfaces(l: &[fv_core::network::IfaceInfo]) {
 
 fn dir_shape_text(d: &fv_core::network::DirShape) -> String {
     if d.is_none() {
-        return "aucune dégradation".into();
+        return t!("aucune dégradation");
     }
     let mut v = Vec::new();
     if d.latency_ms > 0 || d.jitter_ms > 0 {
-        v.push(format!("latence {} ms ± {} ms", d.latency_ms, d.jitter_ms));
+        v.push(t!("latence {} ms ± {} ms", d.latency_ms, d.jitter_ms));
     }
     if d.loss_pct > 0.0 {
-        v.push(format!("perte {} %", d.loss_pct));
+        v.push(t!("perte {} %", d.loss_pct));
     }
     if d.rate_kbit > 0 {
-        v.push(format!("débit {} kbit/s", d.rate_kbit));
+        v.push(t!("débit {} kbit/s", d.rate_kbit));
     }
     if d.duplicate_pct > 0.0 {
-        v.push(format!("duplication {} %", d.duplicate_pct));
+        v.push(t!("duplication {} %", d.duplicate_pct));
     }
     if d.reorder_pct > 0.0 {
-        v.push(format!("réordonnancement {} %", d.reorder_pct));
+        v.push(t!("réordonnancement {} %", d.reorder_pct));
     }
     v.join(", ")
 }
@@ -1962,8 +1978,8 @@ fn egress_text(e: &fv_core::network::EgressConfig) -> String {
 }
 
 fn print_egress_status(s: &fv_core::network::EgressStatus) {
-    println!(
-        "  sortie : {} — {}   flux ouverts {}, refusés {}, coupés {}{}",
+    dire!(
+        "  sortie : {} — {}   flux ouverts {}, refusés {}, coupés {}",
         s.label,
         if s.ok {
             "active".to_string()
@@ -1972,19 +1988,22 @@ fn print_egress_status(s: &fv_core::network::EgressStatus) {
         },
         s.opened,
         s.refused,
-        s.cut,
-        match s.udp {
-            Some(true) => ", UDP par le proxy".to_string(),
-            Some(false) => ", UDP bloqué (proxy sans UDP ASSOCIATE)".to_string(),
-            None => String::new(),
-        }
+        format!(
+            "{}{}",
+            s.cut,
+            match s.udp {
+                Some(true) => t!(", UDP par le proxy"),
+                Some(false) => t!(", UDP bloqué (proxy sans UDP ASSOCIATE)"),
+                None => String::new(),
+            }
+        )
     );
 }
 
 fn print_shape_stats(s: &fv_core::network::ShapeStats) {
-    println!("  lien dégradé : {}", shape_text(&s.config));
+    dire!("  lien dégradé : {}", shape_text(&s.config));
     for (n, l) in [("sortant", &s.out), ("entrant", &s.inn)] {
-        println!(
+        dire!(
             "    {n} : {} retardés, {} perdus volontairement, {} perdus (file du débit pleine), {} dupliqués, {} réordonnés, {} en file",
             l.delayed, l.lost, l.lost_rate, l.duplicated, l.reordered, l.queued
         );
@@ -1992,7 +2011,7 @@ fn print_shape_stats(s: &fv_core::network::ShapeStats) {
 }
 
 fn print_card_stats(c: &fv_core::network::CardStats) {
-    println!(
+    dire!(
         "VM {} carte {} ({}) réseau {}  IP {}  câble {}",
         c.vm,
         c.nic + 1,
@@ -2001,26 +2020,29 @@ fn print_card_stats(c: &fv_core::network::CardStats) {
         c.ip.map_or_else(|| "-".into(), |i| i.to_string()),
         if c.link_up { "branché" } else { "DÉBRANCHÉ" }
     );
-    println!(
+    dire!(
         "  sortant (VM -> réseau) : {:>12}   {} trames, {}",
         fmt_bps(c.out_bps),
         c.out_frames,
         fmt_bytes(c.out_bytes)
     );
-    println!(
+    dire!(
         "  entrant (réseau -> VM) : {:>12}   {} trames, {}",
         fmt_bps(c.in_bps),
         c.in_frames,
         fmt_bytes(c.in_bytes)
     );
-    println!(
+    dire!(
         "  pertes : file pleine {}, câble débranché {}, pare-feu {}   connexions NAT actives : {}",
-        c.drops_queue, c.drops_link, c.drops_firewall, c.connections
+        c.drops_queue,
+        c.drops_link,
+        c.drops_firewall,
+        c.connections
     );
     if !c.flows.is_empty() {
-        println!("  principaux flux :");
+        dire!("  principaux flux :");
         for f in c.flows.iter().take(8) {
-            println!(
+            dire!(
                 "    {} {:<21} sortant {:>10}  entrant {:>10}  ({} s)",
                 if f.tcp { "tcp" } else { "udp" },
                 format!("{}:{}", f.dst, f.dst_port),
@@ -2031,7 +2053,7 @@ fn print_card_stats(c: &fv_core::network::CardStats) {
         }
     }
     if c.firewall.blocked_total > 0 || !c.firewall.rules.is_empty() {
-        println!(
+        dire!(
             "  pare-feu : {} paquet(s) bloqué(s) ({})",
             c.firewall.blocked_total,
             fw_label(c.firewall.template.as_deref(), c.firewall.rules.len())
@@ -2114,7 +2136,7 @@ fn run_shape(
                 .collect::<Vec<_>>()));
         } else {
             for (id, label, d) in fv_core::network::SHAPE_PROFILES {
-                println!("{id:<10} {label:<22} {d}");
+                println!("{id:<10} {:<22} {}", fv_i18n::tr(*label), fv_i18n::tr(*d));
             }
         }
         return Ok(ExitCode::SUCCESS);
@@ -2148,7 +2170,7 @@ fn run_shape(
             &json!({ "vm": vm, "nic": nic + 1, "profile": cfg.profile_id(), "config": cfg, "live": live }),
         );
     } else {
-        println!(
+        dire!(
             "« {vm} » carte {} : qualité du lien : {}",
             nic + 1,
             shape_text(&cfg)
@@ -2250,13 +2272,13 @@ fn run_egress(
             "live": live,
         }));
     } else {
-        println!(
+        dire!(
             "« {vm} » carte {} : sortie : {}",
             nic + 1,
             egress_text(&cfg)
         );
         if cfg.user().is_some() {
-            println!(
+            dire!(
                 "  utilisateur {} ; mot de passe {} dans le Trousseau",
                 cfg.user().unwrap_or(""),
                 if manager.nic_egress_has_password(vm, nic).unwrap_or(false) {
@@ -2269,7 +2291,7 @@ fn run_egress(
         if let Some(s) = live {
             print_egress_status(&s);
         } else if !cfg.is_default() {
-            println!("  (VM arrêtée : l'état de la sortie s'affichera au démarrage)");
+            dire!("  (VM arrêtée : l'état de la sortie s'affichera au démarrage)");
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -2293,7 +2315,7 @@ fn dir_text(d: fv_core::capture::CaptureDir) -> &'static str {
 fn packet_line(r: &fv_core::capture::PacketRow, with_iface: bool) -> String {
     let mark = match r.verdict {
         fv_core::capture::CaptureVerdict::Pass => String::new(),
-        v => format!("  [{}]", v.label().to_uppercase()),
+        v => format!("  [{}]", fv_i18n::tr(v.label()).to_uppercase()),
     };
     format!(
         "{:>6}  {}  {:<3} {}{} → {}  {:<6} {:>5}  {}{}",
@@ -2309,37 +2331,60 @@ fn packet_line(r: &fv_core::capture::PacketRow, with_iface: bool) -> String {
         r.dst,
         r.proto,
         r.len,
-        r.info,
+        fv_i18n::tr(r.info.clone()),
         mark
     )
 }
 
 fn print_tree(nodes: &[fv_core::capture::TreeNode], depth: usize) {
     for n in nodes {
-        println!("{}{}", "  ".repeat(depth), n.label);
+        println!("{}{}", "  ".repeat(depth), fv_i18n::tr(n.label.clone()));
         print_tree(&n.children, depth + 1);
     }
 }
 
 fn capture_line(c: &fv_core::capture::CaptureInfo) -> String {
-    format!(
-        "Capture {} : {} — {} — filtre : {} — {} vus, {} retenus ({} bloqués), tampon {} paquets / {} (écartés {}){}{}",
+    let file = c
+        .file
+        .as_ref()
+        .map(|f| t!(", fichier {f} ({} paquets)", c.file_packets))
+        .unwrap_or_default();
+    let error = c
+        .file_error
+        .as_ref()
+        .map(|e| t!(" [ERREUR fichier : {e}]"))
+        .unwrap_or_default();
+    t!(
+        "Capture {} : {} — {} — filtre : {} — {} vus, {} retenus ({} bloqués), tampon {} paquets / {} (écartés {}){}",
         c.id,
-        c.target_text,
-        if c.running { "en cours" } else { "arrêtée" },
-        if c.filter.is_empty() { "aucun" } else { &c.filter },
+        fv_i18n::tr(c.target_text.clone()),
+        if c.running { t!("en cours") } else { t!("arrêtée") },
+        if c.filter.is_empty() { t!("aucun") } else { c.filter.clone() },
         c.seen,
         c.matched,
         c.blocked,
         c.stored,
         fmt_bytes(c.stored_bytes),
         c.overwritten,
-        c.file
-            .as_ref()
-            .map(|f| format!(", fichier {f} ({} paquets)", c.file_packets))
-            .unwrap_or_default(),
-        c.file_error.as_ref().map(|e| format!(" [ERREUR fichier : {e}]")).unwrap_or_default()
+        format!("{file}{error}")
     )
+}
+
+/// Flux TCP reconstitué : seuls les titres sont traduits, jamais les données échangées.
+fn stream_text(s: String) -> String {
+    s.split_inclusive('\n')
+        .map(|l| {
+            let body = l.trim_end_matches('\n');
+            if ["Flux TCP ", "[... ", "--- "]
+                .iter()
+                .any(|p| body.starts_with(p))
+            {
+                format!("{}{}", fv_i18n::tr(body), &l[body.len()..])
+            } else {
+                l.to_string()
+            }
+        })
+        .collect()
 }
 
 fn run_capture(
@@ -2387,7 +2432,7 @@ fn run_capture(
                 print_json(&serde_json::to_value(&c).unwrap_or_default());
             } else {
                 println!("{}", capture_line(&c));
-                println!(
+                dire!(
                     "Lire : fvctl capture show {0} (--packet N, --follow N) ; arrêter : fvctl capture stop {0}",
                     c.id
                 );
@@ -2398,7 +2443,7 @@ fn run_capture(
             if json_out {
                 print_json(&serde_json::to_value(&l).unwrap_or_default());
             } else if l.is_empty() {
-                println!("Aucune capture.");
+                dire!("Aucune capture.");
             }
             if !json_out {
                 for c in &l {
@@ -2415,7 +2460,7 @@ fn run_capture(
                 print_json(&serde_json::to_value(&c).unwrap_or_default());
             } else {
                 println!("{}", capture_line(&c));
-                println!(
+                dire!(
                     "{}",
                     if remove {
                         "Capture arrêtée et libérée."
@@ -2428,7 +2473,7 @@ fn run_capture(
         CaptureCommand::Remove { id } => {
             manager.capture_remove(id)?;
             if !json_out {
-                println!("Capture {id} libérée.");
+                dire!("Capture {id} libérée.");
             }
         }
         CaptureCommand::Show {
@@ -2445,7 +2490,7 @@ fn run_capture(
                 if json_out {
                     print_json(&serde_json::to_value(&s).unwrap_or_default());
                 } else {
-                    print!("{}", fv_core::capture::render_stream(&s, hex));
+                    print!("{}", stream_text(fv_core::capture::render_stream(&s, hex)));
                 }
                 return Ok(ExitCode::SUCCESS);
             }
@@ -2455,20 +2500,20 @@ fn run_capture(
                     print_json(&serde_json::to_value(&d).unwrap_or_default());
                 } else {
                     println!("{}", packet_line(&d.row, true));
-                    println!(
+                    dire!(
                         "Longueur {} octets (conservés : {}){}",
                         d.row.len,
                         d.row.caplen,
                         match d.row.verdict {
                             fv_core::capture::CaptureVerdict::Pass => String::new(),
-                            v => format!(" — {}", v.label().to_uppercase()),
+                            v => format!(" — {}", fv_i18n::tr(v.label()).to_uppercase()),
                         }
                     );
                     // Même explication que dans la fenêtre « Capture » de l'app.
                     if let Some(why) = fv_core::logic::capture::verdict_explanation(
                         fv_core::logic::capture::verdict_key(d.row.verdict),
                     ) {
-                        println!("{why}");
+                        dire!("{why}");
                     }
                     print_tree(&d.tree, 0);
                     println!();
@@ -2513,7 +2558,7 @@ fn run_capture(
                 for r in &page.rows {
                     println!("{}", packet_line(r, true));
                 }
-                println!(
+                dire!(
                     "({} ligne(s) ; paquets {}–{} dans le tampon ; capture {})",
                     page.rows.len(),
                     page.first,
@@ -2538,7 +2583,7 @@ fn run_capture(
             if json_out {
                 print_json(&json!({ "packets": n, "file": file }));
             } else {
-                println!(
+                dire!(
                     "{n} paquet(s) écrit(s) dans {} (pcapng).",
                     fv_core::capture::absolute(&file)?.display()
                 );
@@ -2560,7 +2605,7 @@ fn run_capture(
                 libc::signal(libc::SIGINT, on_sigint as *const () as usize);
             }
             if !json_out {
-                eprintln!("{} — Ctrl-C pour arrêter.", c.target_text);
+                alerter!("{} — Ctrl-C pour arrêter.", c.target_text);
             }
             let start = std::time::Instant::now();
             let (mut after, mut shown) = (1u64, 0usize);
@@ -2590,9 +2635,10 @@ fn run_capture(
             let _ = manager.capture_remove(c.id);
             if !json_out {
                 if let Ok(e) = end {
-                    eprintln!(
+                    alerter!(
                         "{shown} paquet(s) affiché(s) ; {} retenus, {} bloqués.",
-                        e.matched, e.blocked
+                        e.matched,
+                        e.blocked
                     );
                 }
             }
@@ -2622,7 +2668,7 @@ fn run_stats(
                 print!("\x1b[2J\x1b[H");
             }
             if st.is_empty() {
-                println!(
+                dire!(
                     "Aucune carte connectée pour « {target} » (VM arrêtée, ou VM en mode « user » historique)."
                 );
             }
@@ -2665,7 +2711,7 @@ fn run_forward(
                     .unwrap_or_default(),
                 );
             } else if l.is_empty() {
-                println!("Aucune redirection de port.");
+                dire!("Aucune redirection de port.");
             } else {
                 for (n, s) in &l {
                     print_forward_status(n, s);
@@ -2704,12 +2750,12 @@ fn run_forward(
                 print_json(&serde_json::to_value(&added).unwrap_or_default());
             } else {
                 for f in &added {
-                    println!("Redirection ajoutée : {}", f.describe());
+                    dire!("Redirection ajoutée : {}", f.describe());
                     if f.listen.is_unspecified() {
-                        println!("  ATTENTION : le port {} est joignable depuis tout le réseau local du Mac.", f.port);
+                        dire!("  ATTENTION : le port {} est joignable depuis tout le réseau local du Mac.", f.port);
                     }
                 }
-                println!("(active tant que fv-netd tourne et que la VM visée est démarrée ; la VM doit avoir une adresse. Une VM en mode « user » historique n'est pas concernée.)");
+                dire!("(active tant que fv-netd tourne et que la VM visée est démarrée ; la VM doit avoir une adresse. Une VM en mode « user » historique n'est pas concernée.)");
             }
         }
         ForwardCommand::Remove { port, proto } => {
@@ -2717,7 +2763,7 @@ fn run_forward(
                 match manager.forward_remove(p, port) {
                     Ok(f) => {
                         if !json_out {
-                            println!("Redirection supprimée : {}", f.describe());
+                            dire!("Redirection supprimée : {}", f.describe());
                         }
                     }
                     // « both » : une seule des deux peut exister.
@@ -2742,7 +2788,7 @@ fn run_firewall(
     let cfg = match command {
         FirewallCommand::Templates => {
             for (id, label) in fv_core::network::FW_TEMPLATES {
-                println!("{id:<14} {label}");
+                println!("{id:<14} {}", fv_i18n::tr(label));
             }
             return Ok(ExitCode::SUCCESS);
         }
@@ -2814,7 +2860,7 @@ fn run_firewall(
     if json_out {
         print_json(&serde_json::to_value(&cfg).unwrap_or_default());
     } else {
-        println!(
+        dire!(
             "Pare-feu de « {vm} » carte {} (appliqué à chaud si la VM tourne) :",
             nic + 1
         );
@@ -2848,8 +2894,8 @@ fn net_helper_dirs() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
 fn tunnel_line(t: &fv_core::tunnel::TunnelInfo) -> String {
     use fv_core::tunnel::TunnelKind;
     let what = match &t.def.kind {
-        TunnelKind::CloudflareQuick => "Cloudflare rapide".to_string(),
-        TunnelKind::CloudflareNamed { hostname } => format!("Cloudflare nommé ({hostname})"),
+        TunnelKind::CloudflareQuick => t!("Cloudflare rapide"),
+        TunnelKind::CloudflareNamed { hostname } => t!("Cloudflare nommé ({hostname})"),
         TunnelKind::TailscaleServe { mode, funnel, .. } => format!(
             "Tailscale {} {}",
             if *funnel { "Funnel (PUBLIC)" } else { "serve" },
@@ -2857,35 +2903,36 @@ fn tunnel_line(t: &fv_core::tunnel::TunnelInfo) -> String {
         ),
     };
     let state = match t.state.as_str() {
-        "connected" => "connecté",
-        "starting" => "démarrage",
-        "waiting" => "attente",
-        "error" => "ERREUR",
-        _ => "arrêté",
+        "connected" => t!("connecté"),
+        "starting" => t!("démarrage"),
+        "waiting" => t!("attente"),
+        "error" => t!("ERREUR"),
+        _ => t!("arrêté"),
     };
     let mut l = format!(
-        "{}  {} carte {} port {}  {}  [{}] {}",
+        "{}  {} {} port {}  {}  [{}] {}",
         t.def.id,
         t.def.vm,
-        t.def.nic + 1,
+        t!("carte {}", t.def.nic + 1),
         t.def.port,
         what,
         state,
         if t.def.autostart {
-            "toujours"
+            t!("toujours")
         } else {
-            "à la demande"
+            t!("à la demande")
         },
     );
     if let Some(u) = &t.url {
         l.push_str(&format!("  {u}"));
     }
     if !t.detail.is_empty() {
-        l.push_str(&format!("\n      {}", t.detail));
+        l.push_str(&format!("\n      {}", fv_i18n::tr(t.detail.clone())));
     }
     if !t.tool_ok {
-        l.push_str(&format!(
-            "\n      outil manquant : {}",
+        l.push_str("\n      ");
+        l.push_str(&t!(
+            "outil manquant : {}",
             t.tool_problem.as_deref().unwrap_or("?")
         ));
     }
@@ -2944,7 +2991,7 @@ fn run_tunnel(
             if json_out {
                 print_json(&serde_json::to_value(&l).unwrap_or_default());
             } else if l.is_empty() {
-                println!("Aucun tunnel. Ajout : fvctl tunnel add <vm> cloudflare-quick --port 80 --confirm-public");
+                dire!("Aucun tunnel. Ajout : fvctl tunnel add <vm> cloudflare-quick --port 80 --confirm-public");
             } else {
                 for t in &l {
                     println!("{}", tunnel_line(t));
@@ -2975,13 +3022,17 @@ fn run_tunnel(
                                 t.version
                                     .as_ref()
                                     .map_or(String::new(), |v| format!(" ({v})")),
-                                if t.configured { " [chemin choisi]" } else { "" }
+                                if t.configured {
+                                    t!(" [chemin choisi]")
+                                } else {
+                                    String::new()
+                                }
                             );
                             if let Some(pb) = &t.problem {
-                                println!("  attention : {pb}");
+                                dire!("  attention : {pb}");
                             }
                             if let Some(ts) = &t.tailscale {
-                                println!(
+                                dire!(
                                     "  état : {}, nom {}, adresses {}",
                                     ts.backend,
                                     ts.dns_name,
@@ -2989,7 +3040,7 @@ fn run_tunnel(
                                 );
                             }
                         }
-                        None => println!(
+                        None => dire!(
                             "{} : introuvable. {}",
                             t.name,
                             t.problem.as_deref().unwrap_or("")
@@ -3055,12 +3106,12 @@ fn run_tunnel(
             if json_out {
                 print_json(&serde_json::to_value(&t).unwrap_or_default());
             } else {
-                println!("Tunnel {} créé.", t.def.id);
+                dire!("Tunnel {} créé.", t.def.id);
                 if let Some(w) = &t.warning {
-                    println!("{w}");
+                    dire!("{w}");
                 }
                 if let Some(h) = &t.service_hint {
-                    println!(
+                    dire!(
                         "Cloudflare : dans le tableau de bord Zero Trust, le nom d'hôte public doit pointer vers le service {h} (HTTP)."
                     );
                 }
@@ -3068,16 +3119,16 @@ fn run_tunnel(
                     let t = wait_tunnel(manager, &t.def.id)?;
                     println!("{}", tunnel_line(&t));
                 } else if t.def.autostart {
-                    println!("Il sera lancé au prochain démarrage de la VM.");
+                    dire!("Il sera lancé au prochain démarrage de la VM.");
                 } else {
-                    println!("À la demande : fvctl tunnel start {}", t.def.id);
+                    dire!("À la demande : fvctl tunnel start {}", t.def.id);
                 }
             }
         }
         TunnelCommand::Remove { id } => {
             manager.tunnel_remove(&id)?;
             if !json_out {
-                println!("Tunnel {id} supprimé.");
+                dire!("Tunnel {id} supprimé.");
             }
         }
         TunnelCommand::Start { id, no_wait, copy } => {
@@ -3104,7 +3155,7 @@ fn run_tunnel(
         TunnelCommand::Stop { id } => {
             manager.tunnel_stop(&id)?;
             if !json_out {
-                println!("Tunnel {id} arrêté.");
+                dire!("Tunnel {id} arrêté.");
             }
         }
         TunnelCommand::Url { id, copy } => {
@@ -3130,7 +3181,7 @@ fn run_tunnel(
                 .ok_or_else(|| net_err("jeton absent (--token-stdin ou FV_TUNNEL_TOKEN)"))?;
             manager.tunnel_set_token(&id, &t)?;
             if !json_out {
-                println!("Jeton du tunnel {id} enregistré au Trousseau.");
+                dire!("Jeton du tunnel {id} enregistré au Trousseau.");
             }
         }
         TunnelCommand::Mode { id, mode } => {
@@ -3141,7 +3192,7 @@ fn run_tunnel(
             };
             manager.tunnel_set_autostart(&id, always)?;
             if !json_out {
-                println!(
+                dire!(
                     "Tunnel {id} : {}.",
                     if always { "toujours" } else { "à la demande" }
                 );
@@ -3159,9 +3210,9 @@ fn run_net_helper(command: NetHelperCommand, json_out: bool) -> Result<ExitCode,
             if json_out {
                 print_json(&serde_json::to_value(&st).unwrap_or_default());
             } else {
-                println!("{}", st.describe());
+                dire!("{}", st.describe());
                 if !st.is_ready() {
-                    println!("Installation : fvctl net-helper install-command");
+                    dire!("Installation : fvctl net-helper install-command");
                 }
             }
             return Ok(if st.is_ready() {
@@ -3208,9 +3259,9 @@ fn run_net_helper(command: NetHelperCommand, json_out: bool) -> Result<ExitCode,
             if json_out {
                 print_json(&serde_json::json!({ "command": cmd }));
             } else {
-                println!("À lancer vous-même dans un Terminal (fvctl n'exécute jamais sudo) :\n\n  {cmd}\n");
-                println!("L'assistant est un démon root (launchd) qui ouvre vmnet ou BPF pour fv-netd, rien d'autre.");
-                println!("Modèle de menace : docs/phase-15e.md. Retrait : fvctl net-helper uninstall-command");
+                dire!("À lancer vous-même dans un Terminal (fvctl n'exécute jamais sudo) :\n\n  {cmd}\n");
+                dire!("L'assistant est un démon root (launchd) qui ouvre vmnet ou BPF pour fv-netd, rien d'autre.");
+                dire!("Modèle de menace : docs/phase-15e.md. Retrait : fvctl net-helper uninstall-command");
             }
         }
         NetHelperCommand::UninstallCommand { purge_logs } => {
@@ -3234,7 +3285,7 @@ fn run_net_helper(command: NetHelperCommand, json_out: bool) -> Result<ExitCode,
             if json_out {
                 print_json(&serde_json::json!({ "command": cmd }));
             } else {
-                println!("À lancer vous-même dans un Terminal :\n\n  {cmd}\n");
+                dire!("À lancer vous-même dans un Terminal :\n\n  {cmd}\n");
             }
         }
         NetHelperCommand::Interfaces => {
@@ -3243,26 +3294,31 @@ fn run_net_helper(command: NetHelperCommand, json_out: bool) -> Result<ExitCode,
                 print_json(&serde_json::to_value(&l).unwrap_or_default());
             } else {
                 println!(
-                    "{:<6} {:<10} {:<5} {:<5} {:<34} ADRESSES",
-                    "NOM", "TYPE", "USB", "ACTIF", "LIBELLÉ"
+                    "{:<6} {:<10} {:<5} {:<5} {:<34} {}",
+                    t!("NOM"),
+                    t!("TYPE"),
+                    "USB",
+                    t!("ACTIF"),
+                    t!("LIBELLÉ"),
+                    t!("ADRESSES")
                 );
                 for i in l {
                     println!(
                         "{:<6} {:<10} {:<5} {:<5} {:<34} {}{}",
                         i.name,
                         i.kind,
-                        if i.usb { "oui" } else { "non" },
-                        if i.up { "oui" } else { "non" },
-                        i.label,
+                        if i.usb { t!("oui") } else { t!("non") },
+                        if i.up { t!("oui") } else { t!("non") },
+                        fv_i18n::tr(i.label.clone()),
                         i.addrs
                             .iter()
                             .map(|a| a.to_string())
                             .collect::<Vec<_>>()
                             .join(", "),
                         if i.is_default {
-                            "  (route par défaut du Mac : pont déconseillé)"
+                            t!("  (route par défaut du Mac : pont déconseillé)")
                         } else {
-                            ""
+                            String::new()
                         }
                     );
                 }
@@ -3352,7 +3408,7 @@ fn run_network_topology(manager: &Manager, json_out: bool) -> Result<(), CoreErr
         if list.is_empty() {
             continue;
         }
-        println!("{title}");
+        dire!("{title}");
         for n in list {
             let mark = match n.state {
                 topo::State::On => "●",
@@ -3375,7 +3431,7 @@ fn run_network_topology(manager: &Manager, json_out: bool) -> Result<(), CoreErr
         }
     }
     if !g.edges.is_empty() {
-        println!("Liens");
+        dire!("Liens");
         for e in &g.edges {
             println!("  {}", e.accessibility);
         }
@@ -3398,25 +3454,30 @@ fn run_network(
             } else {
                 println!(
                     "{:<14} {:<15} {:<16} {:<6} {:>6} {:>5}",
-                    "RÉSEAU", "TYPE", "SOUS-RÉSEAU", "DHCP", "CARTES", "BAUX"
+                    t!("RÉSEAU"),
+                    t!("TYPE"),
+                    t!("SOUS-RÉSEAU"),
+                    "DHCP",
+                    t!("CARTES"),
+                    t!("BAUX")
                 );
                 for n in l {
                     println!(
                         "{:<14} {:<15} {:<16} {:<6} {:>6} {:>5}",
                         n.def.name,
-                        n.def.kind.label(),
+                        fv_i18n::tr(n.def.kind.label()),
                         match (&n.def.interface, n.def.subnet.is_empty()) {
-                            (Some(i), _) => format!("sur {i}"),
+                            (Some(i), _) => t!("sur {i}"),
                             (None, true) => "(vmnet)".to_string(),
                             _ => n.def.subnet.clone(),
                         },
-                        if n.def.dhcp { "oui" } else { "non" },
+                        if n.def.dhcp { t!("oui") } else { t!("non") },
                         n.cards,
                         n.leases
                     );
                 }
                 if !manager.netd_running() {
-                    println!("(fv-netd arrêté : il démarre avec la première VM qui l'utilise)");
+                    dire!("(fv-netd arrêté : il démarre avec la première VM qui l'utilise)");
                 }
             }
         }
@@ -3449,7 +3510,7 @@ fn run_network(
                 bpf_fallback,
             )?;
             if k.is_passive() && !json_out && !fv_core::network::helper_state().is_ready() {
-                eprintln!(
+                alerter!(
                     "Attention : {}. Le réseau ne sera utilisable qu'une fois l'assistant installé \
                      (`fvctl net-helper install-command`).",
                     fv_core::network::helper_state().describe()
@@ -3459,8 +3520,8 @@ fn run_network(
                 print_json(&serde_json::to_value(&d).unwrap_or_default());
             } else {
                 match (&d.interface, d.kind.is_passive()) {
-                    (Some(i), _) => println!("Réseau « {} » créé : pont sur {i}.", d.name),
-                    (None, true) => println!(
+                    (Some(i), _) => dire!("Réseau « {} » créé : pont sur {i}.", d.name),
+                    (None, true) => dire!(
                         "Réseau « {} » créé : hôte seul, {} (DHCP de vmnet).",
                         d.name,
                         if d.subnet.is_empty() {
@@ -3469,7 +3530,7 @@ fn run_network(
                             &d.subnet
                         }
                     ),
-                    _ => println!(
+                    _ => dire!(
                         "Réseau « {} » créé : {}, {}, DHCP {}.",
                         d.name,
                         d.kind.label(),
@@ -3482,7 +3543,7 @@ fn run_network(
         NetworkCommand::Delete { name } => {
             manager.network_delete(&name)?;
             if !json_out {
-                println!("Réseau « {name} » supprimé.");
+                dire!("Réseau « {name} » supprimé.");
             }
         }
         NetworkCommand::Topology => run_network_topology(manager, json_out)?,
@@ -3491,15 +3552,15 @@ fn run_network(
             if json_out {
                 print_json(&serde_json::to_value(&s).unwrap_or_default());
             } else {
-                println!("Réseau : {} ({})", s.def.name, s.def.kind.label());
+                dire!("Réseau : {} ({})", s.def.name, s.def.kind.label());
                 if s.def.kind.is_passive() {
                     match &s.def.interface {
-                        Some(i) => println!("Pont sur l'interface {i} : adresses du réseau réel (ni DHCP ni NAT de Ferrovisor)."),
-                        None => println!("Hôte seul : le Mac a une adresse sur l'interface vmnet ; DHCP de vmnet, pas d'Internet."),
+                        Some(i) => dire!("Pont sur l'interface {i} : adresses du réseau réel (ni DHCP ni NAT de Ferrovisor)."),
+                        None => dire!("Hôte seul : le Mac a une adresse sur l'interface vmnet ; DHCP de vmnet, pas d'Internet."),
                     }
                     if let Some(u) = &s.uplink {
                         if u.connected {
-                            println!(
+                            dire!(
                                 "Interface ouverte ({}, MAC {}, MTU {}){} : reçu {} trames / {} o, émis {} trames / {} o, perdues {}",
                                 u.backend.as_deref().unwrap_or("?"),
                                 u.mac.as_deref().unwrap_or("?"),
@@ -3511,11 +3572,11 @@ fn run_network(
                                 u.rx_frames, u.rx_bytes, u.tx_frames, u.tx_bytes, u.dropped
                             );
                         } else {
-                            println!("Interface non ouverte : {}", u.message);
+                            dire!("Interface non ouverte : {}", u.message);
                         }
                     }
                 } else {
-                    println!(
+                    dire!(
                         "Sous-réseau : {}   passerelle {}   DNS {}   DHCP : {}",
                         s.def.subnet,
                         s.gateway,
@@ -3524,28 +3585,28 @@ fn run_network(
                     );
                 }
                 if s.def.has_nat() {
-                    println!("Internet : par le Mac (NAT) ; Samba des VM : 10.0.2.4 (adresse .4 du réseau)");
+                    dire!("Internet : par le Mac (NAT) ; Samba des VM : 10.0.2.4 (adresse .4 du réseau)");
                 } else {
-                    println!("Internet : non");
+                    dire!("Internet : non");
                 }
                 for (m, ip) in &s.def.reservations {
-                    println!("Réservation : {m} -> {ip}");
+                    dire!("Réservation : {m} -> {ip}");
                 }
-                println!("Baux :");
+                dire!("Baux :");
                 print_leases(&s);
-                println!(
+                dire!(
                     "Cartes connectées{} :",
                     if s.running { "" } else { " (fv-netd arrêté)" }
                 );
                 for c in &s.cards {
-                    println!(
+                    dire!(
                         "  VM {} carte {}  {}  IP {}  reçu {} trames / {} o, émis {} trames / {} o, perdues {}",
                         c.vm, c.nic + 1, c.mac, c.ip.map_or_else(|| "-".into(), |i| i.to_string()),
                         c.rx_frames, c.rx_bytes, c.tx_frames, c.tx_bytes, c.dropped
                     );
                 }
                 if !s.forwards.is_empty() {
-                    println!("Redirections de ports :");
+                    dire!("Redirections de ports :");
                     for f in &s.forwards {
                         print_forward_status(&s.def.name, f);
                     }
@@ -3560,7 +3621,7 @@ fn run_network(
             if purge {
                 let n = manager.network_purge_orphans(&network)?;
                 if !json_out {
-                    println!("{n} bail(s) orphelin(s) libéré(s) sur « {network} ».");
+                    dire!("{n} bail(s) orphelin(s) libéré(s) sur « {network} ».");
                 }
             }
             let s = manager.network_show_all(&network, all && !purge)?;
@@ -3576,13 +3637,13 @@ fn run_network(
                 .map_err(|_| net_err(format!("adresse IP invalide : {ip}")))?;
             manager.network_reserve(&network, &mac, Some(ip))?;
             if !json_out {
-                println!("Adresse {ip} réservée à {mac} sur « {network} » (prise en compte au prochain renouvellement du bail ou démarrage de la VM).");
+                dire!("Adresse {ip} réservée à {mac} sur « {network} » (prise en compte au prochain renouvellement du bail ou démarrage de la VM).");
             }
         }
         NetworkCommand::Unreserve { network, mac } => {
             manager.network_reserve(&network, &mac, None)?;
             if !json_out {
-                println!("Réservation de {mac} retirée sur « {network} ».");
+                dire!("Réservation de {mac} retirée sur « {network} ».");
             }
         }
         NetworkCommand::Use { vm, network } => {
@@ -3590,16 +3651,17 @@ fn run_network(
             if json_out {
                 print_json(&nics_json(&[n]));
             } else {
-                println!(
+                dire!(
                     "« {vm} » : une carte sur « {} » (MAC {}). Son adresse IP changera.",
-                    n.network, n.mac
+                    n.network,
+                    n.mac
                 );
             }
         }
         NetworkCommand::Legacy { vm } => {
             manager.network_use_legacy(&vm)?;
             if !json_out {
-                println!("« {vm} » : retour au mode « user » historique.");
+                dire!("« {vm} » : retour au mode « user » historique.");
             }
         }
         NetworkCommand::Forward { command } => return run_forward(manager, command, json_out),
@@ -3609,7 +3671,7 @@ fn run_network(
             if json_out {
                 print_json(&nics_json(&[n]));
             } else {
-                println!("« {vm} » carte {} : câble DÉBRANCHÉ (Windows voit « câble réseau débranché »).", nic + 1);
+                dire!("« {vm} » carte {} : câble DÉBRANCHÉ (Windows voit « câble réseau débranché »).", nic + 1);
             }
         }
         NetworkCommand::Reconnect { vm, nic } => {
@@ -3618,7 +3680,7 @@ fn run_network(
             if json_out {
                 print_json(&nics_json(&[n]));
             } else {
-                println!("« {vm} » carte {} : câble rebranché.", nic + 1);
+                dire!("« {vm} » carte {} : câble rebranché.", nic + 1);
             }
         }
         NetworkCommand::Shape {
@@ -3690,13 +3752,13 @@ fn run_network(
                 if json_out {
                     print_json(&json!({ "running": up }));
                 } else {
-                    println!("fv-netd : {}", if up { "en marche" } else { "arrêté" });
+                    dire!("fv-netd : {}", if up { "en marche" } else { "arrêté" });
                 }
             }
             "start" => {
                 fv_net::client::ensure_daemon(&manager.data_home()).map_err(CoreError::Network)?;
                 if !json_out {
-                    println!("fv-netd : en marche.");
+                    dire!("fv-netd : en marche.");
                 }
             }
             "stop" => {
@@ -3708,7 +3770,7 @@ fn run_network(
                     );
                 }
                 if !json_out {
-                    println!("fv-netd : arrêt demandé.");
+                    dire!("fv-netd : arrêt demandé.");
                 }
             }
             o => {
@@ -3730,41 +3792,34 @@ fn print_json(value: &serde_json::Value) {
 
 fn print_vm(v: &VmInfo) {
     let c = &v.config;
-    println!("Nom      : {}", c.name);
-    println!("Identité : {}", c.id);
-    println!("État     : {}", v.state);
+    dire!("Nom      : {}", c.name);
+    dire!("Identité : {}", c.id);
+    dire!("État     : {}", v.state);
     if let Some(label) = v.install_detail.as_deref().or_else(|| v.install.label()) {
-        println!("Install. : {label}");
+        dire!("Install. : {label}");
     }
     print_gpu3d_state(v);
     print_unexpected_stop(v);
-    println!(
+    dire!(
         "Moteur   : {}",
         match c.backend {
             fv_config::BackendKind::Native => "natif (fv-vmm, Hypervisor.framework)".to_string(),
             fv_config::BackendKind::Qemu => format!(
-                "à migrer (ancien moteur, ne démarre plus) : {}",
+                "ancien moteur, ne démarre plus ; à convertir avec la version 1.0.0-alpha.1 : {}",
                 fv_config::convert_command(&c.name)
             ),
         }
     );
-    if v.path.join("conversion-backup").is_dir() {
-        println!(
-            "Conversion : ancien disque conservé (fvctl convert-backend {} --discard-backup pour \
-             valider, --revert pour annuler)",
-            c.name
-        );
-    }
-    println!("vCPU     : {}", c.cpus);
-    println!("Mémoire  : {} Mio", c.memory_mib);
-    println!("Disque   : {} Gio", c.disk_gib);
-    println!(
+    dire!("vCPU     : {}", c.cpus);
+    dire!("Mémoire  : {} Mio", c.memory_mib);
+    dire!("Disque   : {} Gio", c.disk_gib);
+    dire!(
         "Écran    : {}",
         match c.display.frontend {
             DisplayFrontend::App => "fenêtre Ferrovisor (VNC)",
         }
     );
-    println!(
+    dire!(
         "Clavier  : {}",
         match c.keyboard.mode {
             fv_core::KeyboardMode::Translate if c.is_linux() =>
@@ -3774,24 +3829,31 @@ fn print_vm(v: &VmInfo) {
         }
     );
     if let Some(iso) = &c.install_iso {
-        println!("ISO      : {}", iso.display());
+        dire!("ISO      : {}", iso.display());
     }
     if let Some(f) = c.sharing.folder() {
+        let target = if c.is_linux() {
+            "/media/ferrovisor-Mac".to_string()
+        } else {
+            format!("{}:", c.sharing.drive_letter)
+        };
         println!(
-            "Partage  : {} → {}{}",
-            f.path.display(),
-            if c.is_linux() {
-                "/media/ferrovisor-Mac".to_string()
+            "{}",
+            if f.read_only {
+                t!(
+                    "Partage  : {} → {} (lecture seule)",
+                    f.path.display(),
+                    target
+                )
             } else {
-                format!("{}:", c.sharing.drive_letter)
-            },
-            if f.read_only { " (lecture seule)" } else { "" }
+                t!("Partage  : {} → {}", f.path.display(), target)
+            }
         );
     }
     if c.tools_media {
-        println!("Outils   : média « Outils Ferrovisor » attaché (lecteur FV_TOOLS)");
+        dire!("Outils   : média « Outils Ferrovisor » attaché (lecteur FV_TOOLS)");
     }
-    println!("Bundle   : {}", v.path.display());
+    dire!("Bundle   : {}", v.path.display());
 }
 
 fn confirm(name: &str) -> Result<bool, String> {
@@ -3804,7 +3866,7 @@ fn confirm_text(question: &str) -> Result<bool, String> {
     if !std::io::stdin().is_terminal() {
         return Err("confirmation impossible hors terminal : utilisez --yes".into());
     }
-    print!("{question} [o/N] ");
+    print!("{} {} ", fv_i18n::tr(question), t!("[o/N]"));
     std::io::stdout().flush().map_err(|e| e.to_string())?;
     let mut line = String::new();
     std::io::stdin()
@@ -3863,7 +3925,7 @@ fn wait_event<T>(
 fn session_text(s: &fv_agent_proto::SessionInfo) -> String {
     let mut t = String::new();
     if s.assistant {
-        t.push_str(&format!(
+        t.push_str(&t!(
             "Session graphique : {} ({}, bureau {}, serveur {}) ; écran {}x{} à {} %\n",
             "assistant relié",
             if s.user.is_empty() { "?" } else { &s.user },
@@ -3881,7 +3943,7 @@ fn session_text(s: &fv_agent_proto::SessionInfo) -> String {
             s.height,
             s.scale_percent
         ));
-        t.push_str(&format!(
+        t.push_str(&t!(
             "Presse-papiers : {} (voie {}) ; redimensionnement : {} ; échelle : {}\n",
             if s.clipboard_ok {
                 "actif"
@@ -3897,42 +3959,41 @@ fn session_text(s: &fv_agent_proto::SessionInfo) -> String {
             if s.scale { "oui" } else { "non" }
         ));
     } else {
-        t.push_str("Session graphique : aucun assistant relié\n");
+        t.push_str(&t!("Session graphique : aucun assistant relié\n"));
     }
     if !s.note.is_empty() {
-        t.push_str(&format!("Remarque : {}\n", s.note));
+        t.push_str(&t!("Remarque : {}\n", s.note));
     }
+    let step = |state: String, detail: &str| {
+        if detail.is_empty() {
+            state
+        } else {
+            format!("{state} ({detail})")
+        }
+    };
     if !s.provision.is_empty() && s.provision != "none" {
-        t.push_str(&format!(
-            "Première configuration : {}{}\n",
-            match s.provision.as_str() {
-                "running" => "en cours",
-                "done" => "terminée",
-                "failed" => "ÉCHEC (média cidata conservé)",
-                other => other,
-            },
-            if s.provision_detail.is_empty() {
-                String::new()
-            } else {
-                format!(" ({})", s.provision_detail)
-            }
+        let state = match s.provision.as_str() {
+            "running" => t!("en cours"),
+            "done" => t!("terminée"),
+            "failed" => t!("ÉCHEC (média cidata conservé)"),
+            other => other.to_string(),
+        };
+        t.push_str(&t!(
+            "Première configuration : {}\n",
+            step(state, &s.provision_detail)
         ));
     }
     if s.install_state != "none" && !s.install_state.is_empty() {
-        t.push_str(&format!(
-            "Installation du bureau : {}{}\n",
-            match s.install_state.as_str() {
-                "pending" => "en attente",
-                "installing" => "en cours",
-                "done" => "terminée",
-                "failed" => "ÉCHEC",
-                other => other,
-            },
-            if s.install_detail.is_empty() {
-                String::new()
-            } else {
-                format!(" ({})", s.install_detail)
-            }
+        let state = match s.install_state.as_str() {
+            "pending" => t!("en attente"),
+            "installing" => t!("en cours"),
+            "done" => t!("terminée"),
+            "failed" => t!("ÉCHEC"),
+            other => other.to_string(),
+        };
+        t.push_str(&t!(
+            "Installation du bureau : {}\n",
+            step(state, &s.install_detail)
         ));
     }
     t
@@ -4095,20 +4156,6 @@ fn run_display(
     } else if changing && !running {
         lines.push("VM arrêtée : réglage pris au prochain démarrage.".into());
     }
-    if changing
-        && res.is_some()
-        && info.config.is_windows()
-        && d.gpu == fv_config::GpuMode::Virgl
-        && (!running || no_apply)
-    {
-        lines.push(
-            "Windows 3D : Windows retient la taille de l'écran de connexion par moniteur (elle \
-             est enregistrée à la première ouverture de session à cette taille). Au premier \
-             démarrage à une nouvelle taille jamais utilisée, l'écran de connexion peut rester \
-             en 1024x768 jusqu'à cette ouverture de session (docs/phase-20b.md)."
-                .into(),
-        );
-    }
     let fixed = d.resize == fv_core::ResizeMode::Fixed;
     let res_text = d
         .fixed_resolution
@@ -4124,7 +4171,7 @@ fn run_display(
             "applied": applied,
         }));
     } else {
-        println!(
+        dire!(
             "Écran de « {name} » : mode {} ; résolution fixe {res_text} ; Retina {} ; échelle {}",
             if fixed {
                 "fixed (résolution fixe)"
@@ -4136,7 +4183,7 @@ fn run_display(
                 .map_or("auto".to_string(), |p| format!("{p} %")),
         );
         for l in lines {
-            println!("{l}");
+            dire!("{l}");
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -4224,7 +4271,7 @@ fn run_agent(
         return report(
             false,
             json!({ "connected": false, "reason": "canal absent" }),
-            format!("Canal de l'agent indisponible : la VM « {vm} » est-elle en marche ?"),
+            t!("Canal de l'agent indisponible : la VM « {vm} » est-elle en marche ?"),
         );
     }
     match command {
@@ -4234,7 +4281,7 @@ fn run_agent(
                 report(
                     true,
                     json!({ "connected": true, "agent": agent_info_json(&i) }),
-                    format!(
+                    t!(
                         "Agent connecté : version {}, {} {}, machine {}, utilisateur {}, \
                          empreinte {}",
                         i.agent_version,
@@ -4253,9 +4300,10 @@ fn run_agent(
                 report(
                     false,
                     json!({ "connected": false, "reason": "agent muet" }),
-                    "Agent non connecté (absent de l'invité, ou service FerrovisorAgent / \
+                    t!(
+                        "Agent non connecté (absent de l'invité, ou service FerrovisorAgent / \
                      ferrovisor-agent.service non démarré)."
-                        .to_string(),
+                    ),
                 )
             }
         }
@@ -4264,7 +4312,11 @@ fn run_agent(
             let id = match link.ping() {
                 Ok(id) => id,
                 Err(e) => {
-                    return report(false, json!({ "error": e.to_string() }), e.to_string());
+                    return report(
+                        false,
+                        json!({ "error": e.to_string() }),
+                        fv_i18n::tr(e.to_string()),
+                    );
                 }
             };
             let got = wait_for(|| {
@@ -4275,16 +4327,12 @@ fn run_agent(
             });
             let ms = t.elapsed().as_millis() as u64;
             if got {
-                report(
-                    true,
-                    json!({ "pong": id, "ms": ms }),
-                    format!("Pong en {ms} ms"),
-                )
+                report(true, json!({ "pong": id, "ms": ms }), t!("Pong en {ms} ms"))
             } else {
                 report(
                     false,
                     json!({ "pong": null }),
-                    "Pas de réponse de l'agent.".to_string(),
+                    t!("Pas de réponse de l'agent."),
                 )
             }
         }
@@ -4292,9 +4340,13 @@ fn run_agent(
             Ok(()) => report(
                 true,
                 json!({ "sent": true }),
-                "Texte envoyé au presse-papiers de l'invité.".to_string(),
+                t!("Texte envoyé au presse-papiers de l'invité."),
             ),
-            Err(e) => report(false, json!({ "error": e.to_string() }), e.to_string()),
+            Err(e) => report(
+                false,
+                json!({ "error": e.to_string() }),
+                fv_i18n::tr(e.to_string()),
+            ),
         },
         AgentCommand::ClipboardWait { timeout } => {
             // L'attente commence avant toute action dans l'invité : lancer cette commande, puis copier.
@@ -4307,7 +4359,7 @@ fn run_agent(
                 None => report(
                     false,
                     json!({ "text": null }),
-                    "Aucun texte copié dans l'invité avant le délai.".to_string(),
+                    t!("Aucun texte copié dans l'invité avant le délai."),
                 ),
             }
         }
@@ -4319,7 +4371,7 @@ fn run_agent(
                     return report(
                         false,
                         json!({ "error": "valeur" }),
-                        format!("valeur inconnue : « {other} » (on ou off)"),
+                        t!("valeur inconnue : « {other} » (on ou off)"),
                     )
                 }
             };
@@ -4327,12 +4379,16 @@ fn run_agent(
                 Ok(()) => report(
                     true,
                     json!({ "enabled": on }),
-                    format!(
+                    t!(
                         "Presse-papiers partagé : {}.",
                         if on { "activé" } else { "désactivé" }
                     ),
                 ),
-                Err(e) => report(false, json!({ "error": e.to_string() }), e.to_string()),
+                Err(e) => report(
+                    false,
+                    json!({ "error": e.to_string() }),
+                    fv_i18n::tr(e.to_string()),
+                ),
             }
         }
         AgentCommand::Diag
@@ -4359,7 +4415,7 @@ fn run_agent(
             report(
                 false,
                 json!({ "connected": false, "reason": "agent muet" }),
-                AGENT_MUTE_HINT.to_string(),
+                fv_i18n::tr(AGENT_MUTE_HINT),
             )
         }
         AgentCommand::Info => {
@@ -4375,7 +4431,7 @@ fn run_agent(
                                     "ipv4": n.ipv4, "ipv6": n.ipv6 })
                         })
                         .collect();
-                    let mut text = format!(
+                    let mut text = t!(
                         "Distribution : {} ({})\nNoyau : {} ({})\nNom d'hôte : {}\n\
                          En marche depuis : {} s\nAgent : version {}, {} Kio de mémoire\n",
                         g.distro,
@@ -4391,7 +4447,7 @@ fn run_agent(
                         text.push_str(&session_text(se));
                     }
                     for n in &g.interfaces {
-                        text.push_str(&format!(
+                        text.push_str(&t!(
                             "Carte {} ({}, {}) : {}\n",
                             n.name,
                             if n.mac.is_empty() {
@@ -4433,18 +4489,28 @@ fn run_agent(
                     true,
                     json!({ "os": i.os, "hostname": i.hostname, "os_version": i.os_version,
                             "agent": agent_info_json(&i), "interfaces": null }),
-                    format!(
+                    t!(
                         "{os_name} {} (machine {}, utilisateur {}) ; cet agent ne fournit pas \
                          les cartes réseau.",
-                        i.os_version, i.hostname, i.user
+                        i.os_version,
+                        i.hostname,
+                        i.user
                     ),
                 ),
-                Err(e) => report(false, json!({ "error": e.to_string() }), e.to_string()),
+                Err(e) => report(
+                    false,
+                    json!({ "error": e.to_string() }),
+                    fv_i18n::tr(e.to_string()),
+                ),
             }
         }
         AgentCommand::Diag => {
             if let Err(e) = link.diagnose() {
-                return report(false, json!({ "error": e.to_string() }), e.to_string());
+                return report(
+                    false,
+                    json!({ "error": e.to_string() }),
+                    fv_i18n::tr(e.to_string()),
+                );
             }
             let got = wait_event(&events, AGENT_SLOW_WAIT, |e| match e {
                 AgentEvent::Diagnostics(t) => Some(t.clone()),
@@ -4455,15 +4521,20 @@ fn run_agent(
                 None => report(
                     false,
                     json!({ "diagnostics": null }),
-                    "Pas de rapport de l'agent (agent trop ancien pour « Diagnose » ? \
+                    t!(
+                        "Pas de rapport de l'agent (agent trop ancien pour « Diagnose » ? \
                      Réinstallez-le depuis le média des outils)."
-                        .to_string(),
+                    ),
                 ),
             }
         }
         AgentCommand::Resolution { width, height } => {
             if let Err(e) = link.request_resolution(width, height) {
-                return report(false, json!({ "error": e.to_string() }), e.to_string());
+                return report(
+                    false,
+                    json!({ "error": e.to_string() }),
+                    fv_i18n::tr(e.to_string()),
+                );
             }
             let got = wait_event(&events, AGENT_SLOW_WAIT, |e| match e {
                 AgentEvent::ResolutionResult {
@@ -4479,9 +4550,9 @@ fn run_agent(
                     ok,
                     json!({ "ok": ok, "width": w, "height": h, "message": message }),
                     if ok {
-                        format!("Résolution appliquée : {w}×{h}")
+                        t!("Résolution appliquée : {w}×{h}")
                     } else {
-                        format!(
+                        t!(
                             "Résolution non appliquée (en vigueur : {w}×{h}) : {}",
                             if message.is_empty() {
                                 "raison inconnue"
@@ -4494,13 +4565,17 @@ fn run_agent(
                 None => report(
                     false,
                     json!({ "ok": null }),
-                    "Pas de ResolutionResult de l'agent dans les 20 s.".to_string(),
+                    t!("Pas de ResolutionResult de l'agent dans les 20 s."),
                 ),
             }
         }
         AgentCommand::Scale { percent } => {
             if let Err(e) = link.set_display_scale(percent) {
-                return report(false, json!({ "error": e.to_string() }), e.to_string());
+                return report(
+                    false,
+                    json!({ "error": e.to_string() }),
+                    fv_i18n::tr(e.to_string()),
+                );
             }
             let got = wait_event(&events, AGENT_SLOW_WAIT, |e| match e {
                 AgentEvent::ScaleResult { ok, percent } => Some((*ok, *percent)),
@@ -4511,7 +4586,7 @@ fn run_agent(
                     ok,
                     json!({ "ok": ok, "percent": p }),
                     if ok {
-                        format!("Échelle en vigueur : {p} % (demandé : {percent} %)")
+                        t!("Échelle en vigueur : {p} % (demandé : {percent} %)")
                     } else {
                         "Échelle non appliquée (voir « fvctl agent <vm> diag » et le journal \
                          de l'agent)."
@@ -4521,7 +4596,7 @@ fn run_agent(
                 None => report(
                     false,
                     json!({ "ok": null }),
-                    "Pas de ScaleResult de l'agent dans les 20 s.".to_string(),
+                    t!("Pas de ScaleResult de l'agent dans les 20 s."),
                 ),
             }
         }
@@ -4540,7 +4615,7 @@ fn run_agent(
                     return report(
                         false,
                         json!({ "error": "action inconnue" }),
-                        format!("action inconnue : « {other} » (status, install ou uninstall)"),
+                        t!("action inconnue : « {other} » (status, install ou uninstall)"),
                     )
                 }
             };
@@ -4549,12 +4624,12 @@ fn run_agent(
             if remove_ci_policy && act == GpuDriverAction::Install {
                 match link.gpu_driver_with_options(GpuDriverAction::Status, None, false, false) {
                     Ok(r) if !r.status.ci_read => {
-                        let msg = format!(
+                        let msg = t!(
                             "L'agent ne lit pas les politiques Code Integrity (agent plus ancien que \
                              la détection, ou sortie de citool illisible ; fichiers .cip actifs : {}). \
                              Rien n'a été modifié. Mettez l'agent à jour : fvctl agent {vm} update",
                             if r.status.ci_files.is_empty() {
-                                "aucun lu".to_string()
+                                t!("aucun lu")
                             } else {
                                 r.status.ci_files.join(", ")
                             }
@@ -4567,7 +4642,11 @@ fn run_agent(
                     }
                     Ok(_) => {}
                     Err(e) => {
-                        return report(false, json!({ "error": e.to_string() }), e.to_string())
+                        return report(
+                            false,
+                            json!({ "error": e.to_string() }),
+                            fv_i18n::tr(e.to_string()),
+                        )
                     }
                 }
             }
@@ -4589,7 +4668,8 @@ fn run_agent(
                 Ok(r) if !r.ok && r.step == "occupé" => report(
                     false,
                     json!({ "ok": false, "step": "occupé", "message": r.message }),
-                    "Une opération sur le pilote 3D est en cours dans Windows (installation                      automatique ?) : `fvctl gpu <vm>` montre son état ; réessayez ensuite."
+                    "Une opération sur le pilote 3D est en cours dans Windows (installation \
+                     automatique ?) : `fvctl gpu <vm>` montre son état ; réessayez ensuite."
                         .replace("<vm>", vm),
                 ),
                 Ok(r) => {
@@ -4604,8 +4684,7 @@ fn run_agent(
                     }
                     let st = &r.status;
                     let ci = if !st.ci_read {
-                        "non lue (agent ancien ou citool illisible : fvctl agent <vm> update)"
-                            .to_string()
+                        t!("non lue (agent ancien ou citool illisible : fvctl agent <vm> update)")
                     } else if st.ci_policies.is_empty() {
                         "aucune".to_string()
                     } else {
@@ -4615,10 +4694,14 @@ fn run_agent(
                             .collect::<Vec<_>>()
                             .join(", ")
                     };
-                    let text = format!(
-                        "{}{}\nMode test : {} ; Secure Boot : {} ; certificat : {} ; pilote publié : {} ; adaptateur : {} ; politique Code Integrity : {ci}",
-                        if r.ok { "" } else { "ÉCHEC (étape « " },
-                        if r.ok { r.message.clone() } else { format!("{} ») : {}", r.step, r.message) },
+                    let message = fv_i18n::tr(r.message.clone());
+                    let head = if r.ok {
+                        message
+                    } else {
+                        t!("ÉCHEC (étape « {} ») : {message}", r.step)
+                    };
+                    let text = t!(
+                        "{head}\nMode test : {} ; Secure Boot : {} ; certificat : {} ; pilote publié : {} ; adaptateur : {} ; politique Code Integrity : {ci}",
                         if st.testsigning { "actif" } else { "inactif" },
                         match st.secure_boot { Some(true) => "actif", Some(false) => "inactif", None => "inconnu" },
                         if st.certificate { "oui" } else { "non" },
@@ -4641,7 +4724,11 @@ fn run_agent(
                     }
                     report(r.ok, detail, text)
                 }
-                Err(e) => report(false, json!({ "error": e.to_string() }), e.to_string()),
+                Err(e) => report(
+                    false,
+                    json!({ "error": e.to_string() }),
+                    fv_i18n::tr(e.to_string()),
+                ),
             }
         }
         AgentCommand::Update { exe } => {
@@ -4656,7 +4743,7 @@ fn run_agent(
                 return report(
                     true,
                     json!({ "ok": true, "up_to_date": true, "agent_build": before }),
-                    format!("Agent déjà à jour (empreinte {before})."),
+                    t!("Agent déjà à jour (empreinte {before})."),
                 );
             }
             match link.update_agent(exe.as_deref()) {
@@ -4678,7 +4765,7 @@ fn run_agent(
                             true,
                             json!({ "ok": true, "message": message, "restarted": true,
                                     "agent": agent_info_json(&i) }),
-                            format!(
+                            t!(
                                 "Agent mis à jour et redémarré : empreinte {} ({message})",
                                 i.agent_build
                             ),
@@ -4686,7 +4773,7 @@ fn run_agent(
                         None => report(
                             false,
                             json!({ "ok": true, "message": message, "restarted": false }),
-                            format!(
+                            t!(
                                 "Mise à jour installée ({message}) mais l'agent ne s'est pas \
                                  ré-annoncé dans les {} s : « fvctl agent {vm} status », puis \
                                  service.log dans Windows.",
@@ -4698,7 +4785,7 @@ fn run_agent(
                 Err(e) => report(
                     false,
                     json!({ "ok": false, "error": e.to_string() }),
-                    e.to_string(),
+                    fv_i18n::tr(e.to_string()),
                 ),
             }
         }
@@ -4711,10 +4798,20 @@ fn run_agent(
             let inputs = absolute_inputs(&files);
             let ticket = match link.prepare_drop(&inputs) {
                 Ok(t) => t,
-                Err(e) => return report(false, json!({ "error": e.to_string() }), e.to_string()),
+                Err(e) => {
+                    return report(
+                        false,
+                        json!({ "error": e.to_string() }),
+                        fv_i18n::tr(e.to_string()),
+                    )
+                }
             };
             if let Err(e) = link.drop_files(&ticket.id, x, y, ticket.unc_paths.clone()) {
-                return report(false, json!({ "error": e.to_string() }), e.to_string());
+                return report(
+                    false,
+                    json!({ "error": e.to_string() }),
+                    fv_i18n::tr(e.to_string()),
+                );
             }
             let id = ticket.id.clone();
             let t0 = std::time::Instant::now();
@@ -4735,7 +4832,7 @@ fn run_agent(
                 if let (Some(ms), false) = (cancel_after, cancelled) {
                     if t0.elapsed() >= Duration::from_millis(ms) {
                         cancelled = true;
-                        eprintln!("  annulation demandée");
+                        alerter!("  annulation demandée");
                         let _ = link.export_cancel(&id);
                     }
                 }
@@ -4745,7 +4842,7 @@ fn run_agent(
                     ok,
                     json!({ "id": id, "ok": ok, "effect": effect, "message": message,
                             "paths": ticket.unc_paths }),
-                    format!(
+                    t!(
                         "{} (effet {effect}) : {message}",
                         if ok && effect == 0 {
                             "Repli sur le Bureau"
@@ -4759,7 +4856,7 @@ fn run_agent(
                 None => report(
                     false,
                     json!({ "id": id, "ok": null }),
-                    format!(
+                    t!(
                         "Pas de DropResult de l'agent dans les {} s (agent trop ancien ? \
                          Réinstallez-le depuis le média des outils).",
                         AGENT_DROP_WAIT.as_secs()
@@ -4783,9 +4880,13 @@ fn run_agent(
                     let lines: Vec<String> = items
                         .iter()
                         .map(|i| {
-                            format!(
+                            t!(
                                 "  {} {} ({} octets)",
-                                if i.is_dir { "[dossier]" } else { "[fichier]" },
+                                if i.is_dir {
+                                    t!("[dossier]")
+                                } else {
+                                    t!("[fichier]")
+                                },
                                 i.name,
                                 i.size
                             )
@@ -4795,7 +4896,7 @@ fn run_agent(
                         true,
                         json!({ "seq": seq, "total_size": total, "items": items.iter().map(|i|
                             json!({ "name": i.name, "is_dir": i.is_dir, "size": i.size })).collect::<Vec<_>>() }),
-                        format!(
+                        t!(
                             "Presse-papiers de Windows : {} élément(s), {total} octets (séquence {seq})\n{}",
                             items.len(),
                             lines.join("\n")
@@ -4805,15 +4906,18 @@ fn run_agent(
                 _ => report(
                     true,
                     json!({ "items": [] }),
-                    "Aucun fichier dans le presse-papiers de Windows (copiez des fichiers dans \
-                     l'Explorateur avec Ctrl+C)."
-                        .to_string(),
+                    t!("Aucun fichier dans le presse-papiers de Windows (copiez des fichiers dans \
+                     l'Explorateur avec Ctrl+C)."),
                 ),
             }
         }
         AgentCommand::Windows { icons } => {
             if let Err(e) = link.list_windows() {
-                return report(false, json!({ "error": e.to_string() }), e.to_string());
+                return report(
+                    false,
+                    json!({ "error": e.to_string() }),
+                    fv_i18n::tr(e.to_string()),
+                );
             }
             let got = wait_event(&events, AGENT_WAIT, |e| match e {
                 AgentEvent::WindowsUpdate { windows, .. } => Some(windows.clone()),
@@ -4842,7 +4946,7 @@ fn run_agent(
                         .unwrap_or_default();
                     let file = dir.join(format!("{}-{}.png", saved_icons.len(), stem));
                     if std::fs::write(&file, &png).is_ok() {
-                        saved_icons.push(format!(
+                        saved_icons.push(t!(
                             "{} ({} octets, app_id « {app_id} »)",
                             file.display(),
                             png.len()
@@ -4861,9 +4965,9 @@ fn run_agent(
                                 w.pid,
                                 w.z,
                                 w.kind,
-                                if w.foreground { " [premier plan]" } else { "" },
-                                if w.topmost { " [toujours dessus]" } else { "" },
-                                if w.minimized { " [réduite]" } else { "" },
+                                if w.foreground { t!(" [premier plan]") } else { String::new() },
+                                if w.topmost { t!(" [toujours dessus]") } else { String::new() },
+                                if w.minimized { t!(" [réduite]") } else { String::new() },
                                 w.rect.width,
                                 w.rect.height,
                                 w.rect.x,
@@ -4872,7 +4976,7 @@ fn run_agent(
                                 if w.exe_path.is_empty() {
                                     String::new()
                                 } else {
-                                    format!(
+                                    t!(
                                         "\n    app « {} » exe {} app_id « {} »",
                                         w.app_name, w.exe_path, w.app_id
                                     )
@@ -4886,7 +4990,7 @@ fn run_agent(
                     } else if saved_icons.is_empty() {
                         text
                     } else {
-                        format!("{text}\nIcônes :\n  {}", saved_icons.join("\n  "))
+                        format!("{text}\n{}\n  {}", t!("Icônes :"), saved_icons.join("\n  "))
                     };
                     let detail: Vec<serde_json::Value> = windows
                         .iter()
@@ -4908,9 +5012,8 @@ fn run_agent(
                 None => report(
                     false,
                     json!({ "windows": null }),
-                    "Pas de liste de fenêtres de l'agent (agent trop ancien ? « fvctl agent <vm> \
-                     update »)."
-                        .to_string(),
+                    t!("Pas de liste de fenêtres de l'agent (agent trop ancien ? « fvctl agent <vm> \
+                     update »)."),
                 ),
             }
         }
@@ -4951,7 +5054,7 @@ fn run_agent(
                     return report(
                         false,
                         json!({ "error": "restore-size invalide" }),
-                        "--restore-size attend « LxH ».".to_string(),
+                        t!("--restore-size attend « LxH »."),
                     )
                 }
             };
@@ -4962,13 +5065,17 @@ fn run_agent(
                     return report(
                         false,
                         json!({ "error": "état invalide" }),
-                        "L'état doit être « on » ou « off ».".to_string(),
+                        t!("L'état doit être « on » ou « off »."),
                     )
                 }
             };
             let send = |on: bool| link.set_coherence(on, area, lease_ms, restore);
             if let Err(e) = send(enabled) {
-                return report(false, json!({ "error": e.to_string() }), e.to_string());
+                return report(
+                    false,
+                    json!({ "error": e.to_string() }),
+                    fv_i18n::tr(e.to_string()),
+                );
             }
             let got = wait_event(&events, AGENT_SLOW_WAIT, |e| match e {
                 AgentEvent::CoherenceResult {
@@ -4982,9 +5089,10 @@ fn run_agent(
                 return report(
                     false,
                     json!({ "ok": null }),
-                    "Pas de CoherenceResult de l'agent : renouvellement sans changement d'une \
+                    t!(
+                        "Pas de CoherenceResult de l'agent : renouvellement sans changement d'une \
                      Cohérence déjà active, ou agent trop ancien (« fvctl agent <vm> update »)."
-                        .to_string(),
+                    ),
                 );
             };
             if let (true, true, Some(secs)) = (ok, enabled, hold) {
@@ -4995,7 +5103,7 @@ fn run_agent(
                     let mut g = events.lock().unwrap_or_else(|p| p.into_inner());
                     for e in g.drain(..) {
                         if let AgentEvent::WindowsUpdate { seq, windows } = e {
-                            println!("fenêtres #{seq} : {}", windows.len());
+                            dire!("fenêtres #{seq} : {}", windows.len());
                         }
                     }
                 }
@@ -5004,37 +5112,43 @@ fn run_agent(
                 ok,
                 json!({ "ok": ok, "enabled": now_enabled, "message": message }),
                 if ok {
-                    format!(
-                        "Cohérence {}{}",
-                        if now_enabled {
-                            "activée"
-                        } else {
-                            "désactivée"
-                        },
-                        if message.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" ({message})")
-                        }
-                    )
+                    let state = if now_enabled {
+                        t!("activée")
+                    } else {
+                        t!("désactivée")
+                    };
+                    let detail = if message.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({})", fv_i18n::tr(message.clone()))
+                    };
+                    t!("Cohérence {}", format!("{state}{detail}"))
                 } else {
-                    format!("Cohérence refusée : {message}")
+                    t!("Cohérence refusée : {message}")
                 },
             )
         }
         AgentCommand::Launch { target } => {
             if let Err(e) = link.launch_app(&target) {
-                return report(false, json!({ "error": e.to_string() }), e.to_string());
+                return report(
+                    false,
+                    json!({ "error": e.to_string() }),
+                    fv_i18n::tr(e.to_string()),
+                );
             }
             match wait_event(&events, AGENT_SLOW_WAIT, |e| match e {
                 AgentEvent::LaunchResult { ok, message } => Some((*ok, message.clone())),
                 _ => None,
             }) {
-                Some((ok, message)) => report(ok, json!({ "ok": ok, "message": message }), message),
+                Some((ok, message)) => report(
+                    ok,
+                    json!({ "ok": ok, "message": message }),
+                    fv_i18n::tr(message),
+                ),
                 None => report(
                     false,
                     json!({ "ok": null }),
-                    "Pas de LaunchResult de l'agent.".to_string(),
+                    t!("Pas de LaunchResult de l'agent."),
                 ),
             }
         }
@@ -5044,7 +5158,11 @@ fn run_agent(
             let wait = Duration::from_secs(timeout + 15);
             let exec_id = u64::from(std::process::id());
             if let Err(e) = link.exec(exec_id, &command, timeout * 1000) {
-                return report(false, json!({ "error": e.to_string() }), e.to_string());
+                return report(
+                    false,
+                    json!({ "error": e.to_string() }),
+                    fv_i18n::tr(e.to_string()),
+                );
             }
             match wait_event(&events, wait, |e| match e {
                 AgentEvent::ExecResult {
@@ -5061,16 +5179,15 @@ fn run_agent(
                     json!({ "ok": ok, "exit_code": exit_code, "timed_out": timed_out,
                             "output": output }),
                     if timed_out {
-                        format!("{output}\n[délai dépassé]")
+                        format!("{output}\n{}", t!("[délai dépassé]"))
                     } else {
-                        format!("{output}\n[code de sortie {exit_code}]")
+                        format!("{output}\n{}", t!("[code de sortie {exit_code}]"))
                     },
                 ),
                 None => report(
                     false,
                     json!({ "ok": null }),
-                    "Pas de ExecResult de l'agent (agent trop ancien : « fvctl agent <vm> update » ?)."
-                        .to_string(),
+                    t!("Pas de ExecResult de l'agent (agent trop ancien : « fvctl agent <vm> update » ?)."),
                 ),
             }
         }
@@ -5082,7 +5199,7 @@ fn run_agent(
                 return report(
                     false,
                     json!({ "error": "id invalide" }),
-                    format!("Identifiant de fenêtre invalide : « {id} »."),
+                    t!("Identifiant de fenêtre invalide : « {id} »."),
                 );
             };
             let r = match action.as_str() {
@@ -5094,29 +5211,37 @@ fn run_agent(
                     return report(
                         false,
                         json!({ "error": "action invalide" }),
-                        "Action : activate, close, minimize ou restore.".to_string(),
+                        t!("Action : activate, close, minimize ou restore."),
                     )
                 }
             };
             match r {
-                Ok(()) => report(true, json!({ "sent": true }), format!("{action} envoyé.")),
-                Err(e) => report(false, json!({ "error": e.to_string() }), e.to_string()),
+                Ok(()) => report(true, json!({ "sent": true }), t!("{action} envoyé.")),
+                Err(e) => report(
+                    false,
+                    json!({ "error": e.to_string() }),
+                    fv_i18n::tr(e.to_string()),
+                ),
             }
         }
         AgentCommand::StartMenu => match link.start_menu() {
-            Ok(()) => report(
-                true,
-                json!({ "sent": true }),
-                "Menu Démarrer demandé.".into(),
+            Ok(()) => report(true, json!({ "sent": true }), t!("Menu Démarrer demandé.")),
+            Err(e) => report(
+                false,
+                json!({ "error": e.to_string() }),
+                fv_i18n::tr(e.to_string()),
             ),
-            Err(e) => report(false, json!({ "error": e.to_string() }), e.to_string()),
         },
         AgentCommand::MakeTestFile { size, name } => {
             if let Err(e) = link.send(&fv_agent_proto::HostMessage::TestStreamFile {
                 name: name.clone(),
                 size,
             }) {
-                return report(false, json!({ "error": e.to_string() }), e.to_string());
+                return report(
+                    false,
+                    json!({ "error": e.to_string() }),
+                    fv_i18n::tr(e.to_string()),
+                );
             }
             let got = wait_event(&events, AGENT_SLOW_WAIT, |e| match e {
                 // Une annonce déjà connue (rejouée au Hello) peut précéder : même nom, taille voulue.
@@ -5134,7 +5259,7 @@ fn run_agent(
                 return report(
                     false,
                     json!({ "ok": false }),
-                    "Fichier de test non annoncé par l'agent (agent à jour ?).".to_string(),
+                    t!("Fichier de test non annoncé par l'agent (agent à jour ?)."),
                 );
             };
             use sha2::{Digest, Sha256};
@@ -5152,7 +5277,7 @@ fn run_agent(
             report(
                 true,
                 json!({ "seq": seq, "name": name, "size": size, "sha256": sha }),
-                format!("Fichier de test « {name} » ({size} octets) : séquence {seq}, SHA-256 attendu {sha}"),
+                t!("Fichier de test « {name} » ({size} octets) : séquence {seq}, SHA-256 attendu {sha}"),
             )
         }
         AgentCommand::Export {
@@ -5172,7 +5297,7 @@ fn run_agent(
             };
             match export_to(&link, &events, ExportStart::Source(source), &dest, json_out) {
                 Ok(done) => report(true, done.json(), done.text()),
-                Err(e) => report(false, json!({ "ok": false, "error": e }), e),
+                Err(e) => report(false, json!({ "ok": false, "error": e }), fv_i18n::tr(e)),
             }
         }
         AgentCommand::Fetch {
@@ -5186,12 +5311,16 @@ fn run_agent(
             );
             match export_to(&link, &events, ExportStart::Paths(paths), &dest, json_out) {
                 Ok(done) => report(true, done.json(), done.text()),
-                Err(e) => report(false, json!({ "ok": false, "error": e }), e),
+                Err(e) => report(false, json!({ "ok": false, "error": e }), fv_i18n::tr(e)),
             }
         }
         AgentCommand::DragProbe { x, y, seq } => {
             if let Err(e) = link.drag_probe(seq, x, y) {
-                return report(false, json!({ "error": e.to_string() }), e.to_string());
+                return report(
+                    false,
+                    json!({ "error": e.to_string() }),
+                    fv_i18n::tr(e.to_string()),
+                );
             }
             match wait_event(&events, AGENT_WAIT, |e| match e {
                 AgentEvent::DragFiles { seq: s, items, .. } if *s == seq => Some(items.clone()),
@@ -5200,7 +5329,7 @@ fn run_agent(
                 Some(items) if !items.is_empty() => report(
                     true,
                     json!({ "seq": seq, "items": items.iter().map(|i| i.name.clone()).collect::<Vec<_>>() }),
-                    format!(
+                    t!(
                         "Glisser {seq} : {} élément(s) ({}). La cible reste posée jusqu'à \
                          drag_finish ou 2 min ; exportez avec « export --drag {seq} <dossier> ».",
                         items.len(),
@@ -5214,14 +5343,15 @@ fn run_agent(
                 Some(_) => report(
                     false,
                     json!({ "seq": seq, "items": [] }),
-                    "Aucun glisser de fichiers sous le pointeur (un glisser OLE doit être en \
+                    t!(
+                        "Aucun glisser de fichiers sous le pointeur (un glisser OLE doit être en \
                      cours dans Windows)."
-                        .to_string(),
+                    ),
                 ),
                 None => report(
                     false,
                     json!({ "seq": seq, "ok": null }),
-                    "Pas de DragFiles de l'agent (agent trop ancien ?).".to_string(),
+                    t!("Pas de DragFiles de l'agent (agent trop ancien ?)."),
                 ),
             }
         }
@@ -5232,7 +5362,13 @@ fn run_agent(
             let inputs = absolute_inputs(&files);
             let id = match link.put_clipboard_files(&inputs) {
                 Ok(id) => id,
-                Err(e) => return report(false, json!({ "error": e.to_string() }), e.to_string()),
+                Err(e) => {
+                    return report(
+                        false,
+                        json!({ "error": e.to_string() }),
+                        fv_i18n::tr(e.to_string()),
+                    )
+                }
             };
             match wait_event(&events, AGENT_WAIT, |e| match e {
                 AgentEvent::ClipboardPutResult {
@@ -5246,23 +5382,23 @@ fn run_agent(
                     ok,
                     json!({ "id": id, "ok": ok, "message": message }),
                     if ok {
-                        format!(
+                        t!(
                             "{} élément(s) placé(s) dans le presse-papiers de Windows.",
                             inputs.len()
                         )
                     } else {
-                        format!("Échec : {message}")
+                        t!("Échec : {message}")
                     },
                 ),
                 None => report(
                     false,
                     json!({ "id": id, "ok": null }),
-                    "Pas de ClipboardPutResult de l'agent.".to_string(),
+                    t!("Pas de ClipboardPutResult de l'agent."),
                 ),
             }
         }
         AgentCommand::Watch => {
-            eprintln!("Écoute des événements de l'agent (Ctrl-C pour quitter)...");
+            alerter!("Écoute des événements de l'agent (Ctrl-C pour quitter)...");
             loop {
                 std::thread::sleep(Duration::from_secs(3600));
             }
@@ -5302,7 +5438,7 @@ impl Delivered {
     }
 
     fn text(&self) -> String {
-        let mut out = format!(
+        let mut out = t!(
             "Export {} livré en {:.1} s{}",
             self.id,
             self.elapsed.as_secs_f64(),
@@ -5389,7 +5525,7 @@ fn export_to(
         });
         if let (Some((done, total)), false) = (progress, quiet) {
             if last_progress.elapsed() >= Duration::from_secs(1) {
-                eprintln!("  copie : {done} / {total} octets");
+                alerter!("  copie : {done} / {total} octets");
                 last_progress = std::time::Instant::now();
             }
         }
@@ -5399,7 +5535,7 @@ fn export_to(
             && started.elapsed() >= Duration::from_millis(cancel_after)
         {
             cancelled = true;
-            eprintln!("  annulation demandée");
+            alerter!("  annulation demandée");
             let _ = link.export_cancel(&id);
         }
         if std::time::Instant::now() >= end {
@@ -5442,7 +5578,13 @@ fn drag_test(
     report: &dyn Fn(bool, serde_json::Value, String) -> Result<ExitCode, CoreError>,
 ) -> Result<ExitCode, CoreError> {
     use fv_core::agent::AgentEvent;
-    let fail = |e: String| report(false, json!({ "ok": false, "error": e }), e.clone());
+    let fail = |e: String| {
+        report(
+            false,
+            json!({ "ok": false, "error": e }),
+            fv_i18n::tr(e.clone()),
+        )
+    };
     let inputs = absolute_inputs(files);
     let ticket = match link.prepare_drop(&inputs) {
         Ok(t) => t,
@@ -5467,7 +5609,7 @@ fn drag_test(
     let Some(items) = items.filter(|i| !i.is_empty()) else {
         return fail("la cible n'a reçu aucun glisser de fichiers (voir agent.log)".into());
     };
-    eprintln!(
+    alerter!(
         "Glisser {seq} reconnu par la cible : {}",
         items
             .iter()
@@ -5489,7 +5631,7 @@ fn drag_test(
         _ => None,
     });
     match dropped {
-        Some((true, 1, _)) => eprintln!("Windows a livré le dépôt à la cible (effet copie)."),
+        Some((true, 1, _)) => alerter!("Windows a livré le dépôt à la cible (effet copie)."),
         other => {
             return fail(format!(
                 "le glisser simulé n'a pas abouti à la cible : {other:?} (repli Bureau possible : \
@@ -5519,7 +5661,7 @@ fn is_linux_vm(manager: &Manager, vm: &str) -> bool {
 /// chaud par l'agent) et affiche le résultat. `true` : réussi.
 fn guest_share_sync(manager: &Manager, vm: &str, mount: bool) -> bool {
     let Ok(link) = manager.open_agent(vm, |_| {}) else {
-        println!("Agent indisponible : le dossier sera monté à la prochaine connexion de l'agent.");
+        dire!("Agent indisponible : le dossier sera monté à la prochaine connexion de l'agent.");
         return false;
     };
     let end = std::time::Instant::now() + Duration::from_secs(20);
@@ -5527,7 +5669,7 @@ fn guest_share_sync(manager: &Manager, vm: &str, mount: bool) -> bool {
         std::thread::sleep(Duration::from_millis(100));
     }
     if link.agent_info().is_none() {
-        println!("Agent non connecté : le dossier sera monté à la prochaine connexion de l'agent.");
+        dire!("Agent non connecté : le dossier sera monté à la prochaine connexion de l'agent.");
         return false;
     }
     // Le résultat d'un Hello précédent ne compte pas : seul celui de cette demande.
@@ -5535,7 +5677,7 @@ fn guest_share_sync(manager: &Manager, vm: &str, mount: bool) -> bool {
     let sent = if mount {
         link.mount_share().inspect(|sent| {
             if !sent {
-                println!(
+                dire!(
                     "Aucun dossier à monter (réglage absent ou VM démarrée sans le partage SMB)."
                 );
             }
@@ -5547,7 +5689,7 @@ fn guest_share_sync(manager: &Manager, vm: &str, mount: bool) -> bool {
         Ok(true) => {}
         Ok(false) => return false,
         Err(e) => {
-            println!("{e}");
+            dire!("{e}");
             return false;
         }
     }
@@ -5559,7 +5701,7 @@ fn guest_share_sync(manager: &Manager, vm: &str, mount: bool) -> bool {
         let changed = now != before || before.is_none() || !mount || unchanged_ok;
         if let Some(m) = now.filter(|_| changed) {
             let name = if m.ok { "réussi" } else { "échec" };
-            println!(
+            dire!(
                 "{} dans l'invité : {name} ({})",
                 if mount { "Montage" } else { "Démontage" },
                 m.message
@@ -5568,7 +5710,7 @@ fn guest_share_sync(manager: &Manager, vm: &str, mount: bool) -> bool {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    println!("Pas de résultat de l'agent à temps (le montage continue en tâche de fond).");
+    dire!("Pas de résultat de l'agent à temps (le montage continue en tâche de fond).");
     false
 }
 
@@ -5599,26 +5741,33 @@ fn run_share(
             if json_out {
                 print_json(&serde_json::to_value(&ch).unwrap_or_default());
             } else {
-                println!(
-                    "Dossier partagé de « {vm} » : {}{}",
-                    folder.display(),
-                    if read_only { " (lecture seule)" } else { "" }
+                dire!(
+                    "Dossier partagé de « {vm} » : {}",
+                    format!(
+                        "{}{}",
+                        folder.display(),
+                        if read_only {
+                            t!(" (lecture seule)")
+                        } else {
+                            String::new()
+                        }
+                    )
                 );
                 if ch.samba_missing {
-                    println!("{}", fv_core::SAMBA_MISSING);
+                    dire!("{}", fv_core::SAMBA_MISSING);
                 }
                 if is_linux_vm(manager, vm) && ch.info.state == fv_backend::VmState::Running {
                     guest_share_sync(manager, vm, true);
                 }
                 if ch.restart_needed {
-                    println!(
+                    dire!(
                         "La VM tourne sans la redirection SMB : le partage sera actif après \
                          son redémarrage (la ligne de commande de {engine} ne change pas à chaud)."
                     );
                 } else if ch.info.state == fv_backend::VmState::Running {
-                    println!("Le serveur SMB relit sa configuration à chaque connexion : pris en compte.");
+                    dire!("Le serveur SMB relit sa configuration à chaque connexion : pris en compte.");
                 } else {
-                    println!("Actif au prochain démarrage de la VM.");
+                    dire!("Actif au prochain démarrage de la VM.");
                 }
             }
         }
@@ -5627,11 +5776,11 @@ fn run_share(
             if json_out {
                 print_json(&serde_json::to_value(&ch).unwrap_or_default());
             } else {
-                println!("Dossier partagé retiré de « {vm} ».");
+                dire!("Dossier partagé retiré de « {vm} ».");
                 if is_linux_vm(manager, vm) && ch.info.state == fv_backend::VmState::Running {
                     guest_share_sync(manager, vm, false);
                 } else if ch.info.state == fv_backend::VmState::Running {
-                    println!(
+                    dire!(
                         "Le lecteur reste monté dans Windows jusqu'au prochain démarrage de la \
                          VM (ou son démontage par l'app)."
                     );
@@ -5646,20 +5795,20 @@ fn run_share(
             if !is_linux_vm(manager, vm) {
                 // Windows : serveur SMB `rust` (fv-smbd) ou `samba` (repli).
                 if guest_uid.is_some() || guest_gid.is_some() {
-                    eprintln!("--guest-uid/--guest-gid : réservés aux VM Linux (virtio-fs)");
+                    alerter!("--guest-uid/--guest-gid : réservés aux VM Linux (virtio-fs)");
                     return Ok(ExitCode::from(2));
                 }
                 if let Some(b) = backend {
                     let b: fv_config::WindowsShareBackend = match b.parse() {
                         Ok(b) => b,
                         Err(e) => {
-                            eprintln!("{e}");
+                            alerter!("{e}");
                             return Ok(ExitCode::from(2));
                         }
                     };
                     let ch = manager.set_windows_share_backend(vm, b)?;
                     if ch.samba_missing {
-                        println!("{}", fv_core::SAMBA_MISSING);
+                        dire!("{}", fv_core::SAMBA_MISSING);
                     }
                 }
                 let info = manager.get(vm)?;
@@ -5671,13 +5820,13 @@ fn run_share(
                         "default": fv_config::DEFAULT_WINDOWS_BACKEND.as_str(),
                     }));
                 } else {
-                    println!(
+                    dire!(
                         "Serveur SMB des dossiers partagés de « {vm} » : {} (rust = fv-smbd, \
                          samba = smbd de Homebrew)",
                         cfg.windows_backend.as_str()
                     );
                     if running {
-                        println!("Effectif au prochain démarrage de la VM.");
+                        dire!("Effectif au prochain démarrage de la VM.");
                     }
                 }
                 return Ok(ExitCode::SUCCESS);
@@ -5686,7 +5835,7 @@ fn run_share(
                 let b: fv_config::LinuxShareBackend = match b.parse() {
                     Ok(b) => b,
                     Err(e) => {
-                        eprintln!("{e}");
+                        alerter!("{e}");
                         return Ok(ExitCode::from(2));
                     }
                 };
@@ -5713,15 +5862,16 @@ fn run_share(
                     "running_virtiofs": bundle.virtiofs_active_marker().exists(),
                 }));
             } else {
-                println!(
+                dire!(
                     "Pile des dossiers partagés de « {vm} » : {} (au prochain démarrage : {effective})",
                     cfg.linux_backend.as_str()
                 );
-                println!(
+                dire!(
                     "Propriétaire présenté par virtio-fs : {}:{}",
-                    cfg.guest_uid, cfg.guest_gid
+                    cfg.guest_uid,
+                    cfg.guest_gid
                 );
-                println!(
+                dire!(
                     "Agent de l'invité avec virtio-fs : {}",
                     if bundle.virtiofs_support_marker().exists() {
                         "oui"
@@ -5733,7 +5883,7 @@ fn run_share(
         }
         ShareCommand::Mount | ShareCommand::Unmount => {
             if !is_linux_vm(manager, vm) {
-                eprintln!(
+                alerter!(
                     "mount/unmount : réservé aux VM Linux (Windows : lecteur Z: géré par l'app)"
                 );
                 return Ok(ExitCode::from(1));
@@ -5769,10 +5919,10 @@ fn run_share(
                     _ => "Samba installé",
                 };
                 if st.server != "none" {
-                    println!("{label} : {}", yn(st.samba_installed));
+                    dire!("{label} : {}", yn(st.samba_installed));
                 }
                 if !st.samba_installed && st.server != "none" {
-                    println!("  {}", fv_core::SAMBA_MISSING);
+                    println!("  {}", fv_i18n::tr(fv_core::SAMBA_MISSING));
                 }
                 if st.running {
                     let availability = if st.forwarded {
@@ -5782,21 +5932,28 @@ fn run_share(
                     } else {
                         "indisponible (serveur SMB absent)"
                     };
-                    println!("Glisser-déposer (partage de transfert) : {availability}");
-                    println!("Fichiers de la VM vers le Mac (boîte d'envoi) : {availability}");
+                    dire!("Glisser-déposer (partage de transfert) : {availability}");
+                    dire!("Fichiers de la VM vers le Mac (boîte d'envoi) : {availability}");
                 }
                 match &st.folder {
-                    None => println!("Dossier partagé : aucun"),
+                    None => dire!("Dossier partagé : aucun"),
                     Some(f) => {
                         let target = if is_linux_vm(manager, vm) {
                             "/media/ferrovisor-Mac".to_string()
                         } else {
                             format!("{}:", st.drive_letter)
                         };
-                        println!(
-                            "Dossier partagé : {}{} → {target}",
-                            f.path.display(),
-                            if f.read_only { " (lecture seule)" } else { "" },
+                        dire!(
+                            "Dossier partagé : {} → {target}",
+                            format!(
+                                "{}{}",
+                                f.path.display(),
+                                if f.read_only {
+                                    t!(" (lecture seule)")
+                                } else {
+                                    String::new()
+                                }
+                            ),
                         );
                         if st.running {
                             let stack = if st.virtiofs {
@@ -5804,19 +5961,19 @@ fn run_share(
                             } else {
                                 "Redirection SMB"
                             };
-                            println!("{stack} dans {engine} : {}", yn(st.forwarded));
+                            dire!("{stack} dans {engine} : {}", yn(st.forwarded));
                             if !st.forwarded {
-                                println!("  (redémarrez la VM pour activer le partage)");
+                                dire!("  (redémarrez la VM pour activer le partage)");
                             }
                         }
                         match &mount {
-                            Some(m) => println!(
+                            Some(m) => dire!(
                                 "Montage signalé par l'agent : {} ({}: {})",
                                 if m.ok { "monté" } else { "échec" },
                                 m.letter,
                                 m.message
                             ),
-                            None if st.running && st.forwarded => println!(
+                            None if st.running && st.forwarded => dire!(
                                 "Montage signalé par l'agent : aucun (agent absent ou assistant de \
                                  session non lancé)"
                             ),
@@ -5830,246 +5987,6 @@ fn run_share(
     Ok(ExitCode::SUCCESS)
 }
 
-struct ConvertArgs {
-    to: Option<String>,
-    revert: bool,
-    discard_backup: bool,
-    no_verify: bool,
-    drop_snapshots: bool,
-    keep_snapshot: Vec<String>,
-    gpu: Option<String>,
-    dry_run: bool,
-    yes: bool,
-}
-
-/// `fvctl convert-backend` : conversion, annulation ou validation (phase 11).
-fn run_convert_backend(
-    manager: &Manager,
-    name: &str,
-    a: ConvertArgs,
-    json_out: bool,
-) -> Result<ExitCode, CoreError> {
-    let progress = progress_printer(json_out);
-    let say = |s: &str| {
-        if !json_out {
-            println!("{s}");
-        }
-    };
-    let ask = |q: &str, yes: bool| -> Result<bool, CoreError> {
-        if yes {
-            return Ok(true);
-        }
-        confirm_text(q).map_err(CoreError::Convert)
-    };
-    if a.revert {
-        let bk = manager.conversion_backup(name)?.ok_or_else(|| {
-            CoreError::Convert(format!("« {name} » n'a pas de conversion à annuler"))
-        })?;
-        if a.dry_run {
-            say(&format!(
-                "Annulerait la conversion {} → {} de « {name} »",
-                bk.from.label(),
-                bk.to.label()
-            ));
-            return Ok(ExitCode::SUCCESS);
-        }
-        let q = format!(
-            "Revenir au moteur {} pour « {name} » ? Le nouveau disque est supprimé : tout ce qui a \
-             été fait dans Windows depuis la conversion est perdu.",
-            bk.from.label()
-        );
-        if !ask(&q, a.yes)? {
-            say("Annulé.");
-            return Ok(ExitCode::from(2));
-        }
-        manager.revert_conversion(name, &progress)?;
-        if json_out {
-            print_json(&json!({ "name": name, "reverted": true, "backend": bk.from.as_str() }));
-        } else {
-            println!(
-                "« {name} » est revenue au moteur {} (disque, configuration, variables UEFI et TPM \
-                 d'avant la conversion).",
-                bk.from.label()
-            );
-        }
-        return Ok(ExitCode::SUCCESS);
-    }
-    if a.discard_backup {
-        let bk = manager.conversion_backup(name)?.ok_or_else(|| {
-            CoreError::Convert(format!("« {name} » n'a pas de sauvegarde de conversion"))
-        })?;
-        let q = format!(
-            "Supprimer l'ancien disque de « {name} » ({}) ? Le retour arrière ne sera plus possible \
-             et les instantanés abandonnés à la conversion seront perdus pour de bon.",
-            human_bytes(bk.old_disk_bytes)
-        );
-        if !a.dry_run && !ask(&q, a.yes)? {
-            say("Annulé.");
-            return Ok(ExitCode::from(2));
-        }
-        if a.dry_run {
-            say(&q);
-            return Ok(ExitCode::SUCCESS);
-        }
-        let freed = manager.discard_conversion_backup(name)?;
-        if json_out {
-            print_json(&json!({ "name": name, "discarded": true, "freed_bytes": freed }));
-        } else {
-            println!(
-                "Ancien disque supprimé ({} libérés) : la conversion est définitive.",
-                human_bytes(freed)
-            );
-        }
-        return Ok(ExitCode::SUCCESS);
-    }
-    let to = a.to.as_deref().ok_or_else(|| {
-        CoreError::Convert(
-            "indiquez le moteur cible : --to native (ou --revert / --discard-backup)".into(),
-        )
-    })?;
-    let to = fv_config::BackendKind::parse(to)
-        .ok_or_else(|| CoreError::Convert(format!("moteur inconnu : « {to} » (native ou qemu)")))?;
-    let gpu_virtio = match a.gpu.as_deref() {
-        None => false,
-        Some("virtio" | "2d") => true,
-        Some(other) => {
-            return Err(CoreError::Convert(format!(
-                "--gpu « {other} » : seul « virtio » (2D) est proposé à la conversion"
-            )))
-        }
-    };
-    // Ctrl-C annule la copie des disques : rien n'est modifié tant que la bascule n'a pas eu lieu.
-    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let opts = fv_core::ConvertOptions {
-        verify: !a.no_verify,
-        drop_snapshots: a.drop_snapshots,
-        keep_snapshots: a.keep_snapshot.clone(),
-        gpu_virtio,
-        cancel: Some(cancel.clone()),
-    };
-    let plan = manager.convert_plan(name, to, &opts)?;
-    if json_out && a.dry_run {
-        print_json(&serde_json::to_value(&plan).unwrap_or_default());
-        return Ok(if plan.possible() {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::from(1)
-        });
-    }
-    if !json_out {
-        println!(
-            "Conversion de « {name} » : {} → {}",
-            plan.from.label(),
-            plan.to.label()
-        );
-        println!(
-            "  Disque : {} → {} ({} occupés, {} libres sur le volume)",
-            plan.source_disk
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy(),
-            plan.target_disk
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy(),
-            human_bytes(plan.source_bytes),
-            human_bytes(plan.free_bytes)
-        );
-        for u in &plan.unchanged {
-            println!("  = {u}");
-        }
-        for c in &plan.changed {
-            println!("  ~ {c}");
-        }
-        for w in &plan.warnings {
-            println!("  ! {w}");
-        }
-        for sn in &plan.snapshots {
-            println!(
-                "  Instantané {} « {} » : {}",
-                sn.id,
-                sn.name,
-                if sn.keep {
-                    "gardé (instantané à froid natif)"
-                } else {
-                    "abandonné"
-                }
-            );
-        }
-        for u in &plan.untracked_snapshots {
-            println!("  Instantané du disque sans fiche {u} : abandonné");
-        }
-    }
-    if !plan.possible() {
-        return Err(CoreError::Convert(format!(
-            "conversion impossible :\n  - {}",
-            plan.blockers.join("\n  - ")
-        )));
-    }
-    if a.dry_run {
-        say("(simulation : rien n'a été modifié)");
-        return Ok(ExitCode::SUCCESS);
-    }
-    let q = format!(
-        "Convertir « {name} » vers {} ? L'ancien disque est conservé (retour : --revert ; validation : --discard-backup).",
-        plan.to.label()
-    );
-    if !ask(&q, a.yes)? {
-        say("Annulé.");
-        return Ok(ExitCode::from(2));
-    }
-    // SAFETY: gestionnaire minimal (drapeau atomique) ; un fil relaie le drapeau vers l'annulation.
-    unsafe {
-        libc::signal(libc::SIGINT, on_sigint as *const () as usize);
-    }
-    let relay_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let relay = {
-        let (cancel, done) = (cancel.clone(), relay_done.clone());
-        std::thread::spawn(move || {
-            while !done.load(std::sync::atomic::Ordering::Relaxed) {
-                if STOP_LIVE.load(std::sync::atomic::Ordering::Relaxed) {
-                    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-        })
-    };
-    let result = manager.convert_backend(name, to, opts, &progress);
-    relay_done.store(true, std::sync::atomic::Ordering::Relaxed);
-    let _ = relay.join();
-    let out = result?;
-    if json_out {
-        print_json(&serde_json::to_value(&out).unwrap_or_default());
-    } else {
-        println!(
-            "« {name} » utilise maintenant le moteur {} (en {:.0} s ; nouveau disque : {}).",
-            out.to.label(),
-            out.seconds,
-            human_bytes(out.new_disk_bytes)
-        );
-        if !out.kept_snapshots.is_empty() {
-            println!(
-                "Instantané(s) converti(s) en instantané(s) à froid natif(s) : {}.",
-                out.kept_snapshots.join(", ")
-            );
-        }
-        if !out.dropped_snapshots.is_empty() {
-            println!(
-                "Instantané(s) abandonné(s) : {} (dans le qcow2 d'origine conservé).",
-                out.dropped_snapshots.join(", ")
-            );
-        }
-        println!(
-            "Ancien disque conservé ({}) dans {} : `fvctl convert-backend {name} --discard-backup` \
-             une fois Windows vérifié (les instantanés abandonnés disparaissent alors pour de \
-             bon), ou `--revert` pour tout annuler.",
-            human_bytes(out.backup_bytes),
-            out.backup.display()
-        );
-    }
-    Ok(ExitCode::SUCCESS)
-}
-
 /// Affiche la progression d'une opération longue sur stderr (rien en mode JSON).
 fn progress_printer(json_out: bool) -> impl Fn(fv_core::Progress) + Sync {
     let last = std::sync::Mutex::new(String::new());
@@ -6078,8 +5995,13 @@ fn progress_printer(json_out: bool) -> impl Fn(fv_core::Progress) + Sync {
             return;
         }
         let line = match p.fraction {
-            Some(f) if f > 0.0 => format!("{} : {:.0} %", p.phase, f.min(1.0) * 100.0),
-            _ => p.phase.clone(),
+            Some(f) if f > 0.0 => format!(
+                "{}{}{:.0} %",
+                fv_i18n::tr(p.phase.clone()),
+                t!(" : "),
+                f.min(1.0) * 100.0
+            ),
+            _ => fv_i18n::tr(p.phase.clone()),
         };
         let mut g = last.lock().unwrap_or_else(|e| e.into_inner());
         // Une ligne par palier de 10 % pour ne pas inonder le terminal.
@@ -6099,9 +6021,9 @@ fn human_bytes(b: u64) -> String {
     if b == 0 {
         "-".into()
     } else if (b as f64) < 1024.0 * MIB {
-        format!("{:.0} Mio", b as f64 / MIB)
+        format!("{:.0} {}", b as f64 / MIB, t!("Mio"))
     } else {
-        format!("{:.1} Gio", b as f64 / (1024.0 * MIB))
+        format!("{:.1} {}", b as f64 / (1024.0 * MIB), t!("Gio"))
     }
 }
 
@@ -6122,11 +6044,15 @@ fn run_snapshot(
             if json_out {
                 print_json(&json!(list.iter().map(snapshot_json).collect::<Vec<_>>()));
             } else if list.is_empty() {
-                println!("Aucun instantané.");
+                dire!("Aucun instantané.");
             } else {
                 println!(
                     "{:<9} {:<28} {:<17} {:<12} {:>9}",
-                    "ID", "NOM", "DATE", "TYPE", "MÉMOIRE"
+                    "ID",
+                    t!("NOM"),
+                    "DATE",
+                    t!("TYPE"),
+                    t!("MÉMOIRE")
                 );
                 for e in &list {
                     let local = e.meta.created_at.with_timezone(&chrono::Local);
@@ -6136,19 +6062,23 @@ fn run_snapshot(
                         e.meta.name,
                         local.format("%d/%m/%Y %H:%M"),
                         match e.meta.kind {
-                            fv_core::SnapshotKind::Cold => "à froid",
-                            fv_core::SnapshotKind::Live => "avec mémoire",
+                            fv_core::SnapshotKind::Cold => t!("à froid"),
+                            fv_core::SnapshotKind::Live => t!("avec mémoire"),
                         },
                         human_bytes(e.vm_state_bytes),
-                        if e.current { "  (état courant)" } else { "" },
-                        if e.disk_present {
-                            ""
+                        if e.current {
+                            t!("  (état courant)")
                         } else {
-                            "  (disque manquant)"
+                            String::new()
+                        },
+                        if e.disk_present {
+                            String::new()
+                        } else {
+                            t!("  (disque manquant)")
                         },
                     );
                     if let Some(o) = &e.meta.converted_from {
-                        println!("          ({})", o.describe());
+                        println!("          ({})", fv_i18n::tr(o.describe()));
                     }
                     if !e.meta.description.is_empty() {
                         println!("          {}", e.meta.description);
@@ -6170,8 +6100,8 @@ fn run_snapshot(
             let snap = match snap {
                 Ok(s) => s,
                 Err(CoreError::LiveUnsupported(m)) => {
-                    eprintln!("fvctl : {m}");
-                    eprintln!("Relancez avec --shutdown pour arrêter la VM puis prendre un instantané à froid.");
+                    alerter!("fvctl : {m}");
+                    alerter!("Relancez avec --shutdown pour arrêter la VM puis prendre un instantané à froid.");
                     return Ok(ExitCode::from(1));
                 }
                 Err(e) => return Err(e),
@@ -6179,7 +6109,7 @@ fn run_snapshot(
             if json_out {
                 print_json(&serde_json::to_value(&snap).unwrap_or_default());
             } else {
-                println!(
+                dire!(
                     "Instantané « {} » pris ({}, id {}).",
                     snap.name,
                     match snap.kind {
@@ -6207,11 +6137,11 @@ fn run_snapshot(
                 )) {
                     Ok(true) => {}
                     Ok(false) => {
-                        eprintln!("Annulé.");
+                        alerter!("Annulé.");
                         return Ok(ExitCode::from(1));
                     }
                     Err(e) => {
-                        eprintln!("fvctl : {e}");
+                        alerter!("fvctl : {e}");
                         return Ok(ExitCode::from(2));
                     }
                 }
@@ -6232,7 +6162,7 @@ fn run_snapshot(
                     "warning": out.warning,
                 }));
             } else {
-                println!(
+                dire!(
                     "VM « {vm} » revenue à l'instantané « {} »{}.",
                     out.snapshot.name,
                     if out.resumed_memory {
@@ -6242,7 +6172,7 @@ fn run_snapshot(
                     }
                 );
                 if let Some(w) = &out.warning {
-                    eprintln!("Attention : {w}");
+                    alerter!("Attention : {w}");
                 }
             }
         }
@@ -6251,11 +6181,11 @@ fn run_snapshot(
                 match confirm_text(&format!("Supprimer l'instantané « {snapshot} » ?")) {
                     Ok(true) => {}
                     Ok(false) => {
-                        eprintln!("Annulé.");
+                        alerter!("Annulé.");
                         return Ok(ExitCode::from(1));
                     }
                     Err(e) => {
-                        eprintln!("fvctl : {e}");
+                        alerter!("fvctl : {e}");
                         return Ok(ExitCode::from(2));
                     }
                 }
@@ -6264,14 +6194,14 @@ fn run_snapshot(
             if json_out {
                 print_json(&json!({ "snapshot": snapshot, "deleted": true }));
             } else {
-                println!("Instantané « {snapshot} » supprimé.");
+                dire!("Instantané « {snapshot} » supprimé.");
                 let native = manager
                     .get(vm)
                     .is_ok_and(|i| i.config.backend == fv_config::BackendKind::Native);
                 if native {
-                    println!("(clone APFS du disque supprimé : sa place est rendue.)");
+                    dire!("(clone APFS du disque supprimé : sa place est rendue.)");
                 } else {
-                    println!(
+                    dire!(
                         "(qcow2 ne rend pas toujours la place disque tout de suite : elle est \
                          réutilisée par le disque.)"
                     );
@@ -6313,20 +6243,20 @@ fn print_secure_boot_line(r: &fv_core::SecureBootReport, native: bool) {
     } else {
         "inactif"
     };
-    println!("Firmware : {fw} ; Secure Boot : {sb}");
+    dire!("Firmware : {fw} ; Secure Boot : {sb}");
     for n in &r.notes {
-        println!("           ! {n}");
+        println!("           ! {}", fv_i18n::tr(n.clone()));
     }
 }
 
 fn print_secure_boot_report(r: &fv_core::SecureBootReport) {
     print_secure_boot_line(r, false);
-    println!(
+    dire!(
         "Firmware Ferrovisor construit : {}",
         yes_no(r.firmware_available)
     );
     if let Some(v) = &r.vars {
-        println!(
+        dire!(
             "Variables UEFI : PK enrôlée : {} ; Secure Boot actif dans les variables : {} ; \
              révocations (dbx) : {}",
             yes_no(v.pk_enrolled),
@@ -6339,7 +6269,7 @@ fn print_secure_boot_report(r: &fv_core::SecureBootReport) {
             }
         }
     } else {
-        println!("Variables UEFI : illisibles ou absentes");
+        dire!("Variables UEFI : illisibles ou absentes");
     }
 }
 
@@ -6372,7 +6302,7 @@ fn run_native_smoke(
         let vm = manager.start(name)?;
         let started = t0.elapsed();
         if !json_out {
-            println!(
+            dire!(
                 "VM jetable native démarrée (fv-vmm pid {}) en {:.2} s.",
                 vm.engine_pid,
                 started.as_secs_f64()
@@ -6403,13 +6333,13 @@ fn run_native_smoke(
                     "memory_mib": memory,
                 }));
             } else {
-                println!(
+                dire!(
                     "Invite BDS à {:.2} s, shell UEFI (Shell>) à {:.2} s après le lancement.",
                     t.bds.as_secs_f64(),
                     t.shell.as_secs_f64()
                 );
                 if keep {
-                    println!("VM conservée dans {}", root.display());
+                    dire!("VM conservée dans {}", root.display());
                 }
             }
             Ok(ExitCode::SUCCESS)
@@ -6423,7 +6353,8 @@ fn run_native_smoke(
                 .into_iter()
                 .rev()
                 .collect();
-            eprintln!("Fin de la console série :\n{tail}");
+            alerter!("Fin de la console série :");
+            eprintln!("{tail}");
             Err(e)
         }
     }
@@ -6441,13 +6372,13 @@ fn run_keys(command: KeysCommand, json_out: bool) -> Result<ExitCode, CoreError>
             if json_out {
                 print_json(&json!({ "dir": dir, "created": created, "microsoft": "vérifiés" }));
             } else {
-                println!("Dossier des clés : {} (droits 0700)", dir.display());
+                dire!("Dossier des clés : {} (droits 0700)", dir.display());
                 if created.is_empty() {
-                    println!("Clés Ferrovisor : déjà présentes (inchangées).");
+                    dire!("Clés Ferrovisor : déjà présentes (inchangées).");
                 } else {
-                    println!("Clés Ferrovisor créées : {}.", created.join(", "));
+                    dire!("Clés Ferrovisor créées : {}.", created.join(", "));
                 }
-                println!(
+                dire!(
                     "Certificats et révocations Microsoft : {} objets vérifiés par SHA-256.",
                     ms::OBJECTS.len()
                 );
@@ -6479,15 +6410,15 @@ fn run_keys(command: KeysCommand, json_out: bool) -> Result<ExitCode, CoreError>
                     &json!({ "dir": dir, "keys": items, "microsoft": msn, "permission_issues": issues }),
                 );
             } else {
-                println!("Dossier des clés : {}", dir.display());
+                dire!("Dossier des clés : {}", dir.display());
                 for i in &items {
                     println!(
                         "  {:<32} {}  {}",
                         i["name"].as_str().unwrap_or(""),
                         if i["present"] == true {
-                            "présente"
+                            t!("présente")
                         } else {
-                            "ABSENTE "
+                            t!("ABSENTE ")
                         },
                         i["sha256"].as_str().map(|s| &s[..16]).unwrap_or("")
                     );
@@ -6497,14 +6428,14 @@ fn run_keys(command: KeysCommand, json_out: bool) -> Result<ExitCode, CoreError>
                         "  {:<66} {}",
                         m["name"].as_str().unwrap_or(""),
                         if m["cached_and_verified"] == true {
-                            "vérifié"
+                            t!("vérifié")
                         } else {
-                            "à télécharger (fvctl keys init)"
+                            t!("à télécharger (fvctl keys init)")
                         }
                     );
                 }
                 for p in &issues {
-                    println!("  ! droits : {p}");
+                    dire!("  ! droits : {p}");
                 }
             }
         }
@@ -6522,11 +6453,16 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             if json_out {
                 print_json(&json!(vms.iter().map(vm_json).collect::<Vec<_>>()));
             } else if vms.is_empty() {
-                println!("Aucune VM.");
+                dire!("Aucune VM.");
             } else {
                 println!(
                     "{:<24} {:<14} {:<9} {:>5} {:>9} {:>8}",
-                    "NOM", "ÉTAT", "MOTEUR", "VCPU", "MÉMOIRE", "DISQUE"
+                    t!("NOM"),
+                    t!("ÉTAT"),
+                    t!("MOTEUR"),
+                    "VCPU",
+                    t!("MÉMOIRE"),
+                    t!("DISQUE")
                 );
                 let vms_legacy: Vec<String> = vms
                     .iter()
@@ -6535,22 +6471,25 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                     .collect();
                 for v in vms {
                     println!(
-                        "{:<24} {:<14} {:<9} {:>5} {:>6} Mio {:>5} Gio",
+                        "{:<24} {:<14} {:<9} {:>5} {:>6} {} {:>5} {}",
                         v.config.name,
-                        v.state.to_string(),
+                        fv_i18n::tr(v.state.to_string()),
                         match v.config.backend {
-                            fv_config::BackendKind::Native => "natif",
-                            fv_config::BackendKind::Qemu => "à migrer",
+                            fv_config::BackendKind::Native => t!("natif"),
+                            fv_config::BackendKind::Qemu => t!("ancien moteur"),
                         },
                         v.config.cpus,
                         v.config.memory_mib,
-                        v.config.disk_gib
+                        t!("Mio"),
+                        v.config.disk_gib,
+                        t!("Gio")
                     );
                 }
                 let legacy: Vec<&str> = vms_legacy.iter().map(String::as_str).collect();
                 if !legacy.is_empty() {
-                    println!(
-                        "\n{} VM à migrer (elles ne démarrent plus avant conversion) : {}",
+                    dire!(
+                        "\n{} VM de l'ancien moteur (elles ne démarrent plus ; à convertir avec la version \
+                         1.0.0-alpha.1) : {}",
                         legacy.len(),
                         legacy
                             .iter()
@@ -6731,38 +6670,9 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             if json_out {
                 print_json(&vm_json(&info));
             } else {
-                println!("VM « {} » créée.", info.config.name);
+                dire!("VM « {} » créée.", info.config.name);
                 print_vm(&info);
             }
-        }
-        Command::ConvertBackend {
-            name,
-            to,
-            revert,
-            discard_backup,
-            no_verify,
-            drop_snapshots,
-            keep_snapshot,
-            gpu,
-            dry_run,
-            yes,
-        } => {
-            return run_convert_backend(
-                &manager,
-                &name,
-                ConvertArgs {
-                    to,
-                    revert,
-                    discard_backup,
-                    no_verify,
-                    drop_snapshots,
-                    keep_snapshot,
-                    gpu,
-                    dry_run,
-                    yes,
-                },
-                json_out,
-            );
         }
         Command::Start {
             name,
@@ -6783,7 +6693,7 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             } else if manager.install_phase(&name)? == fv_core::InstallPhase::Installing {
                 // L'installation automatique tourne déjà (un autre `fvctl start` interrompu, ou
                 // l'app) : on reprend sa surveillance au lieu de refuser.
-                eprintln!(
+                alerter!(
                     "VM « {name} » : installation automatique déjà en cours, reprise de la \
                      surveillance."
                 );
@@ -6792,7 +6702,7 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 }
             } else {
                 if manager.install_phase(&name)? == fv_core::InstallPhase::Finalizing {
-                    eprintln!(
+                    alerter!(
                         "L'installation de « {name} » est terminée mais n'a pas été finalisée : \
                          éjection de l'ISO, de l'autounattend et des outils avant le démarrage."
                     );
@@ -6801,13 +6711,13 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 if json_out {
                     print_json(&json!({ "name": name, "running": r }));
                 } else {
-                    println!("VM « {name} » démarrée (fv-vmm pid {}).", r.engine_pid);
+                    dire!("VM « {name} » démarrée (fv-vmm pid {}).", r.engine_pid);
                 }
                 if !no_autokey && manager.needs_autokey(&name)? {
                     // 12 s couvrent l'invite « Press any key to boot from CD » (qui apparaît
                     // dans les premières secondes) sans atteindre l'interface de l'installateur,
                     // où des appuis sur Espace actionneraient des boutons.
-                    eprintln!(
+                    alerter!(
                         "Installateur détecté : appui automatique sur une touche pendant 12 s \
                          (« Press any key to boot from CD »)..."
                     );
@@ -6837,7 +6747,7 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             if json_out {
                 print_json(&json!({ "name": name, "state": "stopped", "method": how }));
             } else {
-                println!("VM « {name} » arrêtée (méthode : {how}).");
+                dire!("VM « {name} » arrêtée (méthode : {how}).");
             }
         }
         Command::Status { name } => {
@@ -6894,7 +6804,7 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 NicCommand::Add { network } => {
                     let n = manager.vm_nic_add(&vm, &network)?;
                     if !json_out {
-                        println!(
+                        dire!(
                             "Carte {} ajoutée à « {vm} » : réseau {}, MAC {}.",
                             n.index + 1,
                             n.network,
@@ -6905,13 +6815,13 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 NicCommand::Remove { n } => {
                     manager.vm_nic_remove(&vm, nic_index(n))?;
                     if !json_out {
-                        println!("Carte {} retirée de « {vm} ».", nic_index(n) + 1);
+                        dire!("Carte {} retirée de « {vm} ».", nic_index(n) + 1);
                     }
                 }
                 NicCommand::Set { n, network } => {
                     manager.vm_nic_set(&vm, nic_index(n), &network)?;
                     if !json_out {
-                        println!(
+                        dire!(
                             "Carte {} de « {vm} » branchée sur « {network} ».",
                             nic_index(n) + 1
                         );
@@ -6941,7 +6851,7 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                     if json_out {
                         print_json(&serde_json::to_value(&rep).unwrap_or_default());
                     } else {
-                        println!(
+                        dire!(
                             "Secure Boot de « {vm} » : {}",
                             if on { "activé" } else { "désactivé" }
                         );
@@ -6975,7 +6885,7 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             if json_out {
                 print_json(&vm_json(&info));
             } else {
-                println!("ISO d'installation et média unattend retirés de « {name} ».");
+                dire!("ISO d'installation et média unattend retirés de « {name} ».");
             }
         }
         Command::Audio { name, state } => {
@@ -6987,7 +6897,7 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             if json_out {
                 print_json(&serde_json::json!({ "name": name, "audio": on }));
             } else {
-                println!("Son de « {name} » : {}", if on { "actif" } else { "coupé" });
+                dire!("Son de « {name} » : {}", if on { "actif" } else { "coupé" });
             }
         }
         Command::Gpu {
@@ -7024,7 +6934,7 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                     }
                     manager.set_display_gpu(&name, g)?;
                     if g == fv_core::GpuMode::Virgl && fv_backend::host3d::prefix_3d().is_none() {
-                        eprintln!(
+                        alerter!(
                             "Attention : pile 3D introuvable ({}) : la VM ne démarrera pas en 3D.",
                             fv_backend::host3d::HINT_3D_STACK
                         );
@@ -7045,7 +6955,7 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                     "restore_secure_boot": d.restore_secure_boot,
                 }));
             } else {
-                println!("GPU de « {name} » : {label} (effet au prochain démarrage)");
+                dire!("GPU de « {name} » : {label} (effet au prochain démarrage)");
                 print_gpu3d_state(&info);
             }
         }
@@ -7070,7 +6980,7 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             if json_out {
                 print_json(&json!({ "name": name, "file": abs }));
             } else {
-                println!("Capture enregistrée : {}", abs.display());
+                dire!("Capture enregistrée : {}", abs.display());
             }
         }
         Command::SendKey { name, keys } => {
@@ -7078,7 +6988,7 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             if json_out {
                 print_json(&json!({ "name": name, "keys": keys }));
             } else {
-                println!("Touches envoyées : {}", keys.join(" + "));
+                dire!("Touches envoyées : {}", keys.join(" + "));
             }
         }
         Command::Delete { name, yes } => {
@@ -7087,11 +6997,11 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 match confirm(&name) {
                     Ok(true) => {}
                     Ok(false) => {
-                        eprintln!("Annulé.");
+                        alerter!("Annulé.");
                         return Ok(ExitCode::from(1));
                     }
                     Err(e) => {
-                        eprintln!("fvctl : {e}");
+                        alerter!("fvctl : {e}");
                         return Ok(ExitCode::from(2));
                     }
                 }
@@ -7100,7 +7010,7 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             if json_out {
                 print_json(&json!({ "name": name, "deleted": true }));
             } else {
-                println!("VM « {name} » supprimée.");
+                dire!("VM « {name} » supprimée.");
             }
         }
         Command::Tools { command } => match command {
@@ -7109,22 +7019,22 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 if json_out {
                     print_json(&json!({ "virtio_win_iso": iso }));
                 } else {
-                    println!("ISO virtio-win en cache : {}", iso.display());
+                    dire!("ISO virtio-win en cache : {}", iso.display());
                 }
             }
             ToolsCommand::Attach { vm, from } => {
                 if !json_out && !manager.get(&vm)?.config.is_linux() {
-                    eprintln!("Préparation du média (le premier téléchargement pèse ~880 Mo)...");
+                    alerter!("Préparation du média (le premier téléchargement pèse ~880 Mo)...");
                 }
                 let info = manager.attach_tools(&vm, from)?;
                 if json_out {
                     print_json(&vm_json(&info));
                 } else if info.config.is_linux() {
-                    println!(
+                    dire!(
                         "Média FVTOOLS-LINUX attaché à « {vm} » (pris en compte au prochain \
                          démarrage de la VM)."
                     );
-                    println!(
+                    dire!(
                         "Dans la VM, en root : mount -o ro /dev/disk/by-label/FVTOOLS-LINUX /mnt \
                          && /mnt/fv-agent install ; umount /mnt"
                     );
@@ -7134,8 +7044,8 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                     } else {
                         "pris en compte au prochain démarrage"
                     };
-                    println!("Média des outils attaché à « {vm} » ({how}).");
-                    println!("Dans Windows, ouvrez le lecteur FV_TOOLS et lancez Installer.cmd.");
+                    dire!("Média des outils attaché à « {vm} » ({how}).");
+                    dire!("Dans Windows, ouvrez le lecteur FV_TOOLS et lancez Installer.cmd.");
                 }
             }
             ToolsCommand::Detach { vm } => {
@@ -7143,7 +7053,7 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 if json_out {
                     print_json(&vm_json(&info));
                 } else {
-                    println!("Média des outils retiré de « {vm} ».");
+                    dire!("Média des outils retiré de « {vm} ».");
                 }
             }
             ToolsCommand::Status => {
@@ -7158,22 +7068,22 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                     print_json(&json!({ "status": st, "attached_to": attached }));
                 } else {
                     let yn = |b: bool| if b { "oui" } else { "non" };
-                    println!(
+                    dire!(
                         "virtio-win {} en cache : {} ({})",
                         st.virtio_win_version,
                         yn(st.virtio_win_cached),
                         st.virtio_win_iso.display()
                     );
-                    println!(
+                    dire!(
                         "Média des outils construit : {} ({}, générateur v{})",
                         yn(st.tools_iso_built),
                         st.tools_iso.display(),
                         st.generator_version
                     );
                     if attached.is_empty() {
-                        println!("Attaché à : aucune VM");
+                        dire!("Attaché à : aucune VM");
                     } else {
-                        println!("Attaché à : {}", attached.join(", "));
+                        dire!("Attaché à : {}", attached.join(", "));
                     }
                 }
             }
@@ -7198,12 +7108,12 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             if json_out {
                 print_json(&vm_json(&info));
             } else {
-                println!("VM « {vm} » clonée sous « {new_name} ».");
+                dire!("VM « {vm} » clonée sous « {new_name} ».");
                 if info.config.is_linux() {
                     let b = fv_config::VmBundle::at(&info.path);
                     match fv_config::CloneIdentityRequest::read(&b.clone_identity_request()) {
                         Some(r) => {
-                            println!(
+                            dire!(
                                 "Au premier démarrage, le clone prend le nom d'hôte « {} », un \
                                  nouvel identifiant machine{} ; le compte et son mot de passe sont \
                                  ceux de l'original.",
@@ -7214,24 +7124,24 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                                     ""
                                 }
                             );
-                            println!(
+                            dire!(
                                 "(appliqué par l'agent invité : sans agent, ou avec un agent \
                                  ancien, mettez-le à jour avec `fvctl agent {new_name} update`)"
                             );
                         }
-                        None => println!(
+                        None => dire!(
                             "Le clone garde le nom de machine et l'identifiant machine de \
                              l'original : changez-les si les deux VM se côtoient sur un même réseau."
                         ),
                     }
                 } else {
-                    println!(
+                    dire!(
                         "Windows est en double (même nom de machine et même SID) : à éviter si les \
                          deux VM rejoignent un même domaine."
                     );
                 }
                 if fresh_tpm {
-                    println!(
+                    dire!(
                         "TPM réinitialisé : si BitLocker est actif, Windows demandera la clé de \
                          récupération au premier démarrage."
                     );
@@ -7247,20 +7157,20 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                             &json!({"attached": st.attached, "finished": st.finished, "running": st.running}),
                         );
                     } else if !st.attached {
-                        println!("Aucun média cidata : première configuration terminée et média détaché.");
+                        dire!("Aucun média cidata : première configuration terminée et média détaché.");
                     } else if st.finished {
-                        println!("Média cidata présent ; première configuration terminée : il sera détaché à l'arrêt ou au prochain démarrage.");
+                        dire!("Média cidata présent ; première configuration terminée : il sera détaché à l'arrêt ou au prochain démarrage.");
                     } else {
-                        println!("Média cidata présent ; première configuration non terminée (ou non signalée par l'agent) : il est conservé.");
+                        dire!("Média cidata présent ; première configuration non terminée (ou non signalée par l'agent) : il est conservé.");
                     }
                 }
                 CidataCommand::Detach { force } => {
                     if manager.finish_cidata(&vm, force)? {
-                        println!("Média cidata détaché et supprimé.");
+                        dire!("Média cidata détaché et supprimé.");
                     } else if !st.attached {
-                        println!("Rien à faire : pas de média cidata.");
+                        dire!("Rien à faire : pas de média cidata.");
                     } else {
-                        eprintln!("Média conservé : la première configuration n'est pas signalée comme terminée (--force pour passer outre, après vérification).");
+                        alerter!("Média conservé : la première configuration n'est pas signalée comme terminée (--force pour passer outre, après vérification).");
                         return Ok(ExitCode::from(1));
                     }
                 }
@@ -7286,9 +7196,9 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                     "message": i.message(),
                 }));
             } else {
-                println!("{}", i.message());
+                dire!("{}", i.message());
                 if let (Some(k), Some(r)) = (&i.kernel, &i.initrd) {
-                    println!("Noyau    : {k}\nInitrd   : {r}");
+                    dire!("Noyau    : {k}\nInitrd   : {r}");
                 }
             }
             return Ok(if i.supported() {
@@ -7307,29 +7217,22 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 print_json(&json!({ "ok": all_ok, "checks": checks }));
             } else {
                 for c in &checks {
+                    // Traduits avant la mise en colonnes : complétés d'espaces, ils ne seraient plus reconnus.
+                    let name = fv_i18n::tr(c.name.clone());
+                    let hint = fv_i18n::tr(c.hint.clone().unwrap_or_default());
                     match (&c.path, c.ok) {
-                        (Some(p), true) => println!("[ok]       {:<24} {}", c.name, p.display()),
-                        (None, true) if c.name.starts_with("VM à migrer") => println!(
-                            "[à migrer] {:<24} {}",
-                            c.name,
-                            c.hint.as_deref().unwrap_or("")
-                        ),
-                        (None, true) => println!(
-                            "[absent]   {:<24} {}",
-                            c.name,
-                            c.hint.as_deref().unwrap_or("")
-                        ),
-                        _ => println!(
-                            "[manquant] {:<24} {}",
-                            c.name,
-                            c.hint.as_deref().unwrap_or("")
-                        ),
+                        (Some(p), true) => println!("[ok]       {name:<24} {}", p.display()),
+                        (None, true) if c.name.starts_with("VM de l'ancien moteur") => {
+                            println!("{}{name:<24} {hint}", t!("[ancien moteur] "))
+                        }
+                        (None, true) => println!("{}{name:<24} {hint}", t!("[absent]   ")),
+                        _ => println!("{}{name:<24} {hint}", t!("[manquant] ")),
                     }
                 }
                 if all_ok {
-                    println!("Tout est en ordre.");
+                    dire!("Tout est en ordre.");
                 } else {
-                    println!("Des éléments manquent : corrigez-les avant de démarrer une VM.");
+                    dire!("Des éléments manquent : corrigez-les avant de démarrer une VM.");
                     // Même règle que le bandeau « Outils manquants » de l'app (étape 19h).
                     let missing: Vec<&str> = checks
                         .iter()
@@ -7338,7 +7241,7 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                         .collect();
                     let command = fv_backend::missing_tools_command(&missing);
                     if !command.is_empty() {
-                        println!("Commande suggérée : {command}");
+                        dire!("Commande suggérée : {command}");
                     }
                 }
             }
@@ -7373,10 +7276,11 @@ fn reexec_through_real_path() {
         .args(std::env::args_os().skip(1))
         .env("FV_FVCTL_REEXEC", "1")
         .exec();
-    eprintln!("fvctl : relance impossible ({err}), composants de l'app peut-être introuvables");
+    alerter!("fvctl : relance impossible ({err}), composants de l'app peut-être introuvables");
 }
 
 fn main() -> ExitCode {
+    fv_i18n::set_english(langue::english_wanted());
     reexec_through_real_path();
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -7393,13 +7297,17 @@ fn main() -> ExitCode {
         Err(e) => e.exit(),
     };
     let json_out = cli.json;
+    if json_out {
+        // La sortie `--json` est la même dans les deux langues, textes du cœur compris.
+        fv_i18n::set_english(false);
+    }
     match run(cli) {
         Ok(code) => code,
         Err(e) => {
             if json_out {
                 eprintln!("{}", json!({ "error": e.to_string() }));
             } else {
-                eprintln!("fvctl : {e}");
+                alerter!("fvctl : {e}");
             }
             ExitCode::from(1)
         }
@@ -7445,6 +7353,24 @@ mod tests_numerotation_cartes {
 #[cfg(test)]
 mod aide_tests {
     use super::*;
+
+    /// Tout texte d'aide passé à la traduction a une entrée anglaise (`crates/fv-i18n/en/`).
+    #[test]
+    fn chaque_texte_d_aide_a_sa_traduction() {
+        let seen = std::cell::RefCell::new(std::collections::BTreeSet::new());
+        localized_command_with(&|s| {
+            seen.borrow_mut().insert(s.to_string());
+            s.to_string()
+        });
+        let seen = seen.into_inner();
+        let catalog = fv_i18n::shipped().expect("catalogue lisible");
+        assert!(seen.len() > 300, "l'arbre clap n'a pas été parcouru");
+        let missing: Vec<&String> = seen.iter().filter(|s| !catalog.has_entry(s)).collect();
+        assert!(
+            missing.is_empty(),
+            "aide sans traduction anglaise :\n{missing:#?}"
+        );
+    }
 
     /// Visite toutes les commandes : aide non vide, aucun reste d'anglais de clap.
     fn walk(cmd: &clap::Command, path: &str, out: &mut Vec<String>) {

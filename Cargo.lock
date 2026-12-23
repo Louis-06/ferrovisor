@@ -1161,6 +1161,8 @@ dependencies = [
  "fv-catalog",
  "fv-config",
  "fv-core",
+ "fv-i18n",
+ "fv-macos",
  "fv-net",
  "fv-secureboot",
  "libc",

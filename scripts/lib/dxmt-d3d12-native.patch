@@ -1,0 +1,1665 @@
+diff --git a/meson.build b/meson.build
+index 594a7fd..d44eeb6 100644
+--- a/meson.build
++++ b/meson.build
+@@ -28,6 +28,8 @@ dxmt_native_include_dirs = [
+ 
+ if not dxmt_crossbuild
+   dxmt_include_dirs += dxmt_native_include_dirs
++  # d3d12.h: aggregates returned through a pointer, the vtable convention of Windows.
++  add_project_arguments('-DWIDL_EXPLICIT_AGGREGATE_RETURNS', language : ['c', 'cpp'])
+ endif
+ 
+ source_prefix_path = fs.relative_to(
+diff --git a/src/airconv/airconv_public.h b/src/airconv/airconv_public.h
+index aeab5ff..e3dbe64 100644
+--- a/src/airconv/airconv_public.h
++++ b/src/airconv/airconv_public.h
+@@ -111,6 +111,7 @@ struct MTL_SHADER_REFLECTION {
+     struct MTL_POST_TESSELLATOR_REFLECTION PostTessellator;
+     struct {
+       uint32_t PSValidRenderTargets;
++      uint32_t PSHasCoverageOutput;
+       /* Output registers declared uint/sint in the DXBC signature.
+        * Float-declared outputs are redeclared to match an integer RTV
+        * (see uint/sint_output_reg_mask), so only these registers can
+@@ -118,6 +119,7 @@ struct MTL_SHADER_REFLECTION {
+       uint32_t PSUintOutputRegisterMask;
+       uint32_t PSSintOutputRegisterMask;
+     };
++    struct MTL_PIXEL_SHADER_REFLECTION PixelShader;
+   };
+   uint16_t ConstantBufferSlotMask;
+   uint16_t SamplerSlotMask;
+@@ -263,6 +265,8 @@ struct SM50_SHADER_PSO_PIXEL_SHADER_DATA {
+    * bit-reinterprets, and Metal rejects the pipeline otherwise). */
+   uint32_t uint_output_reg_mask;
+   uint32_t sint_output_reg_mask;
++  /** MTLPixelFormat */
++  uint32_t pixel_formats[8];
+ };
+ 
+ struct SM50_IA_INPUT_ELEMENT {
+diff --git a/src/airconv/dxbc_converter.cpp b/src/airconv/dxbc_converter.cpp
+index 5a6f837..b3112bd 100644
+--- a/src/airconv/dxbc_converter.cpp
++++ b/src/airconv/dxbc_converter.cpp
+@@ -327,6 +327,7 @@ llvm::Error convert_dxbc_pixel_shader(
+   uint32_t pso_unorm_output_reg_mask = 0;
+   uint32_t pso_uint_output_reg_mask = 0;
+   uint32_t pso_sint_output_reg_mask = 0;
++  uint32_t *pso_pixel_formats = nullptr;
+   SM50_SHADER_PSO_PIXEL_SHADER_DATA *pso_data = nullptr;
+   if (args_get_data<SM50_SHADER_PSO_PIXEL_SHADER, SM50_SHADER_PSO_PIXEL_SHADER_DATA>(pArgs, &pso_data)) {
+     pso_dual_source_blending = pso_data->dual_source_blending;
+@@ -361,6 +362,9 @@ llvm::Error convert_dxbc_pixel_shader(
+     sig_ctx.unorm_output_reg_mask = pso_unorm_output_reg_mask;
+     sig_ctx.uint_output_reg_mask = pso_uint_output_reg_mask;
+     sig_ctx.sint_output_reg_mask = pso_sint_output_reg_mask;
++    sig_ctx.pso_sample_mask = pso_sample_mask;
++    if (pso_pixel_formats)
++      memcpy(sig_ctx.pixel_formats, pso_pixel_formats, sizeof(sig_ctx.pixel_formats));
+     for (auto &p : pShaderInternal->signature_handlers) {
+       p(sig_ctx);
+     }
+@@ -1253,7 +1257,8 @@ AIRCONV_API int SM50Initialize(
+       pRefl->GeometryShader.Primitive = sm50_shader->gs_input_primitive;
+     }
+     if (sm50_shader->shader_type == microsoft::D3D10_SB_PIXEL_SHADER) {
+-      pRefl->PSValidRenderTargets = sm50_shader->pso_valid_output_reg_mask;
++      pRefl->PixelShader.ValidRenderTargets = sm50_shader->pso_valid_output_reg_mask;
++      pRefl->PixelShader.HasCoverageOutput = sm50_shader->ps_has_coverage_output;
+       pRefl->PSUintOutputRegisterMask = sm50_shader->ps_output_declared_uint_mask;
+       pRefl->PSSintOutputRegisterMask = sm50_shader->ps_output_declared_sint_mask;
+     }
+diff --git a/src/airconv/dxbc_converter.hpp b/src/airconv/dxbc_converter.hpp
+index 20cffad..c4e19f4 100644
+--- a/src/airconv/dxbc_converter.hpp
++++ b/src/airconv/dxbc_converter.hpp
+@@ -259,13 +259,28 @@ struct SignatureContext {
+   uint32_t unorm_output_reg_mask;
+   uint32_t uint_output_reg_mask;
+   uint32_t sint_output_reg_mask;
++  uint32_t pso_sample_mask;
++  // it is considered optional (as a hint)
++  air::MTLPixelFormat pixel_formats[8];
+ 
+   SignatureContext(
+-    IREffect &prologue, IRValue &epilogue, air::FunctionSignatureBuilder &func_signature, io_binding_map &resource
+-  )
+-      : prologue(prologue), epilogue(epilogue), func_signature(func_signature), resource(resource), ia_layout(nullptr),
+-        dual_source_blending(false), disable_depth_output(false), skip_vertex_output(false), pull_mode_reg_mask(0),
+-        unorm_output_reg_mask(0), uint_output_reg_mask(0), sint_output_reg_mask(0){};
++      Prologues &prologue, Epilogues &epilogue, air::FunctionSignatureBuilder &func_signature, io_binding_map &resource
++  ) :
++      prologue(prologue),
++      epilogue(epilogue),
++      func_signature(func_signature),
++      resource(resource),
++      ia_layout(nullptr),
++      dual_source_blending(false),
++      disable_depth_output(false),
++      skip_vertex_output(false),
++      pull_mode_reg_mask(0),
++      unorm_output_reg_mask(0),
++      uint_output_reg_mask(0),
++      sint_output_reg_mask(0),
++      pso_sample_mask(0xffffffff) {
++    memset(pixel_formats, 0, sizeof(pixel_formats));
++  };
+ };
+ 
+ RegisterComponentType component_type_from_pixel_format(air::MTLPixelFormat format);
+diff --git a/src/airconv/dxbc_signature.cpp b/src/airconv/dxbc_signature.cpp
+index 7e65872..83d1277 100644
+--- a/src/airconv/dxbc_signature.cpp
++++ b/src/airconv/dxbc_signature.cpp
+@@ -1,3 +1,4 @@
++#include <format>
+ /*
+  * Copyright 2026 Feifan He for CodeWeavers
+  *
+@@ -182,7 +183,7 @@ void handle_signature_vs(
+         }
+       }
+       uint32_t assigned_index = func_signature.DefineOutput(OutputVertex{
+-        .user = "SV_ClipDistance" + std::to_string(reg),
++        .user = "SV_ClipDistance" + std::to_string(sig.semanticIndex()),
+         .type = msl_float4,
+       });
+       signature_handlers.push_back([=](SignatureContext &ctx) {
+@@ -204,7 +205,7 @@ void handle_signature_vs(
+         }
+       }
+       uint32_t assigned_index = func_signature.DefineOutput(OutputVertex{
+-        .user = "SV_CullDistance" + std::to_string(reg),
++        .user = "SV_CullDistance" + std::to_string(sig.semanticIndex()),
+         .type = msl_float4,
+       });
+       signature_handlers.push_back([=](SignatureContext &ctx) {
+@@ -396,7 +397,7 @@ void handle_signature_ps(
+       break;
+     case D3D10_SB_NAME_CLIP_DISTANCE:
+       assigned_index = func_signature.DefineInput(InputFragmentStageIn{
+-        .user = "SV_ClipDistance" + std::to_string(reg),
++        .user = "SV_ClipDistance" + std::to_string(sig.semanticIndex()),
+         .type = msl_float4,
+         .interpolation = interpolation,
+         .pull_mode = false
+@@ -404,7 +405,7 @@ void handle_signature_ps(
+       break;
+     case D3D10_SB_NAME_CULL_DISTANCE:
+       assigned_index = func_signature.DefineInput(InputFragmentStageIn{
+-        .user = "SV_CullDistance" + std::to_string(reg),
++        .user = "SV_CullDistance" + std::to_string(sig.semanticIndex()),
+         .type = msl_float4,
+         .interpolation = interpolation,
+         .pull_mode = false
+@@ -581,10 +582,10 @@ void handle_signature_ps(
+       max_output_register = std::max(reg + 1, max_output_register);
+       pso_valid_output_reg_mask |= (1 << reg);
+       if (sig.mask() == 0) break;
+-      auto type = sig.componentType();
+-      if (type == RegisterComponentType::Uint)
++      auto sig_type = sig.componentType();
++      if (sig_type == RegisterComponentType::Uint)
+         sm50_shader->ps_output_declared_uint_mask |= (1 << reg);
+-      else if (type == RegisterComponentType::Int)
++      else if (sig_type == RegisterComponentType::Int)
+         sm50_shader->ps_output_declared_sint_mask |= (1 << reg);
+       signature_handlers.push_back([=](SignatureContext &ctx) {
+         auto type = component_type_from_pixel_format(ctx.pixel_formats[reg]);
+@@ -620,9 +621,10 @@ void handle_signature_ps(
+             .type = to_msl_type(declared_type),
+           });
+         }
+-        if (declared_type == RegisterComponentType::Float &&
+-            ctx.unorm_output_reg_mask & (1 << reg))
+-          ctx.epilogue >> pop_output_reg_fix_unorm(reg, mask, assigned_index);
++        if (declared_type == RegisterComponentType::Float && ctx.unorm_output_reg_mask & (1 << reg))
++          ctx.epilogue.Add([=](llvm::Value *ret, IOHelper &io) -> llvm::Expected<llvm::Value *> {
++            return io.PopulateOutputFixUnorm(reg, mask, ret, assigned_index);
++          });
+         else
+           ctx.epilogue.Add([=](llvm::Value *ret, IOHelper &io) -> llvm::Expected<llvm::Value *> {
+             return io.PopulateOutput(reg, mask, ret, assigned_index);
+diff --git a/src/d3d11/d3d11_context_imm.cpp b/src/d3d11/d3d11_context_imm.cpp
+index 9b4105b..d8cd0df 100644
+--- a/src/d3d11/d3d11_context_imm.cpp
++++ b/src/d3d11/d3d11_context_imm.cpp
+@@ -618,7 +618,6 @@ public:
+   };
+ 
+   HRESULT STDMETHODCALLTYPE Signal(ID3D11Fence *pFence, UINT64 Value) override {
+-    std::lock_guard<d3d11_device_mutex> lock(mutex);
+     auto fence = static_cast<MTLD3D11Fence *>(pFence);
+ 
+     /* One hold of the (recursive) device lock over the signal, its flush and
+diff --git a/src/d3d11/d3d11_shader.cpp b/src/d3d11/d3d11_shader.cpp
+index 78d409f..5a8cb3e 100644
+--- a/src/d3d11/d3d11_shader.cpp
++++ b/src/d3d11/d3d11_shader.cpp
+@@ -187,6 +187,7 @@ CreateVariantShader(MTLD3D11Device *pDevice, ManagedShader shader,
+     data.unorm_output_reg_mask = variant.unorm_output_reg_mask;
+     data.uint_output_reg_mask = variant.uint_output_reg_mask;
+     data.sint_output_reg_mask = variant.sint_output_reg_mask;
++    memset(data.pixel_formats, 0, sizeof(data.pixel_formats));
+ 
+     sm50_bitcode_t compile_result = nullptr;
+     sm50_error_t sm50_err = nullptr;
+diff --git a/src/d3d12/d3d12.cpp b/src/d3d12/d3d12.cpp
+index 7a658d8..2170900 100644
+--- a/src/d3d12/d3d12.cpp
++++ b/src/d3d12/d3d12.cpp
+@@ -80,6 +80,7 @@ D3D12GetDebugInterface(REFIID iid, void **debug) {
+   return E_NOINTERFACE;
+ }
+ 
++#ifdef _WIN32
+ BOOL WINAPI
+ DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {
+   if (reason != DLL_PROCESS_ATTACH)
+@@ -88,5 +89,6 @@ DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {
+   DisableThreadLibraryCalls(instance);
+   return TRUE;
+ }
++#endif
+ 
+ } // namespace dxmt
+\ No newline at end of file
+diff --git a/src/d3d12/d3d12_buffer.cpp b/src/d3d12/d3d12_buffer.cpp
+index 388392e..b649d4e 100644
+--- a/src/d3d12/d3d12_buffer.cpp
++++ b/src/d3d12/d3d12_buffer.cpp
+@@ -241,8 +241,7 @@ public:
+ 
+   virtual HRESULT STDMETHODCALLTYPE
+   CreateRenderTargetView(const D3D12_RENDER_TARGET_VIEW_DESC *pDesc, D3D12_CPU_DESCRIPTOR_HANDLE Descriptor) {
+-    IMPLEMENT_ME
+-    return S_OK;
++    UNSUPPORTED(E_NOTIMPL);
+   };
+ 
+   virtual HRESULT STDMETHODCALLTYPE
+@@ -254,7 +253,11 @@ public:
+       UINT *TotalTileCount, D3D12_PACKED_MIP_INFO *PackedMipInfo, D3D12_TILE_SHAPE *StandardTitleShape,
+       UINT *SubresourceTilingCount, UINT FirstSubresourceTiling, D3D12_SUBRESOURCE_TILING *SubresourceTilings
+   ) {
+-    IMPLEMENT_ME
++    if (TotalTileCount)
++      *TotalTileCount = 0;
++    if (SubresourceTilingCount)
++      *SubresourceTilingCount = 0;
++    UNSUPPORTED();
+   };
+ };
+ 
+diff --git a/src/d3d12/d3d12_command_list.cpp b/src/d3d12/d3d12_command_list.cpp
+index 4938aec..d488c5e 100644
+--- a/src/d3d12/d3d12_command_list.cpp
++++ b/src/d3d12/d3d12_command_list.cpp
+@@ -420,14 +420,10 @@ public:
+   }
+ 
+   DrawCallStatus
+-  PreDraw() {
+-    /* No pipeline bound (never set, or SetPipelineState(NULL)): D3D12
+-     * leaves the draw undefined; drop it rather than encode a draw with
+-     * no render pipeline state, which segfaults inside the Metal
+-     * driver. */
++  PreDraw(bool SkipResourceBinding = false) {
+     if (!pso_graphics_)
+       return DrawCallStatus::Invalid;
+-    if (!allocator_->encoder_current || allocator_->encoder_current->type != EncoderType::Render) {
++    if (list_current_encoder_type_ != EncoderType::Render) {
+ 
+       auto render = StartCommandListPass<RenderEncoderData>();
+       render->render_target_count = num_rtvs;
+@@ -1130,7 +1126,7 @@ public:
+                              : WMTBlitOptionNone;
+       } else {
+         // so it is buffer to buffer copy?
+-        IMPLEMENT_ME
++        UNSUPPORTED();
+       }
+     }
+   };
+@@ -1178,7 +1174,7 @@ public:
+       const D3D12_TILE_REGION_SIZE *tile_region_size, ID3D12Resource *buffer, UINT64 buffer_offset,
+       D3D12_TILE_COPY_FLAGS flags
+   ) {
+-    IMPLEMENT_ME
++    UNSUPPORTED();
+   };
+ 
+   void STDMETHODCALLTYPE ResolveSubresource(
+@@ -1315,7 +1311,7 @@ public:
+     // optimization hints later)
+   };
+ 
+-  void STDMETHODCALLTYPE ExecuteBundle(ID3D12GraphicsCommandList *CommandList) { IMPLEMENT_ME };
++  void STDMETHODCALLTYPE ExecuteBundle(ID3D12GraphicsCommandList *CommandList) { UNSUPPORTED(); };
+ 
+   void STDMETHODCALLTYPE SetDescriptorHeaps(UINT HeapCount, ID3D12DescriptorHeap *const *Heaps) {
+     // no need to do anything here because because we encode the full descriptor table address in root argument
+@@ -1499,7 +1495,10 @@ public:
+   };
+ 
+   void STDMETHODCALLTYPE SOSetTargets(UINT StartSlot, UINT Count, const D3D12_STREAM_OUTPUT_BUFFER_VIEW *Views) {
+-    IMPLEMENT_ME
++    for (UINT i = 0; Views && i < Count; i++) {
++      if (Views[i].BufferLocation)
++        UNSUPPORTED();
++    }
+   };
+ 
+   void STDMETHODCALLTYPE
+@@ -1816,10 +1815,11 @@ public:
+   }
+ 
+   void STDMETHODCALLTYPE SetPredication(ID3D12Resource *pBuffer, UINT64 AlignedBufferOffset, D3D12_PREDICATION_OP Op) {
+-    IMPLEMENT_ME
++    if (pBuffer)
++      UNSUPPORTED();
+   };
+ 
+-  void STDMETHODCALLTYPE SetMarker(UINT Metadata, const void *data, UINT size) { IMPLEMENT_ME };
++  void STDMETHODCALLTYPE SetMarker(UINT Metadata, const void *data, UINT size) {};
+ 
+   void STDMETHODCALLTYPE BeginEvent(UINT Metadata, const void *data, UINT size) {
+     // TODO: no-op for now
+@@ -2002,7 +2002,7 @@ public:
+       ID3D12Resource *pDstBuffer, UINT64 DstOffset, ID3D12Resource *pSrcBuffer, UINT64 SrcOffset, UINT Dependencies,
+       ID3D12Resource *const *ppDependentResources, const D3D12_SUBRESOURCE_RANGE_UINT64 *pDependentSubresourceRanges
+   ) {
+-    IMPLEMENT_ME
++    UNSUPPORTED();
+   }
+ 
+   void STDMETHODCALLTYPE
+@@ -2010,7 +2010,7 @@ public:
+       ID3D12Resource *pDstBuffer, UINT64 DstOffset, ID3D12Resource *pSrcBuffer, UINT64 SrcOffset, UINT Dependencies,
+       ID3D12Resource *const *ppDependentResources, const D3D12_SUBRESOURCE_RANGE_UINT64 *pDependentSubresourceRanges
+   ) {
+-    IMPLEMENT_ME
++    UNSUPPORTED();
+   }
+ 
+   void STDMETHODCALLTYPE
+@@ -2020,7 +2020,7 @@ public:
+ 
+   void STDMETHODCALLTYPE
+   SetSamplePositions(UINT NumSamplesPerPixel, UINT NumPixels, D3D12_SAMPLE_POSITION *pSamplePositions) {
+-    IMPLEMENT_ME
++    UNSUPPORTED();
+   }
+ 
+   void STDMETHODCALLTYPE
+@@ -2028,12 +2028,12 @@ public:
+       ID3D12Resource *pDstResource, UINT DstSubresource, UINT DstX, UINT DstY, ID3D12Resource *pSrcResource,
+       UINT SrcSubresource, D3D12_RECT *pSrcRect, DXGI_FORMAT Format, D3D12_RESOLVE_MODE ResolveMode
+   ) {
+-    IMPLEMENT_ME
++    UNSUPPORTED();
+   }
+ 
+   void STDMETHODCALLTYPE
+   SetViewInstanceMask(UINT Mask) {
+-    IMPLEMENT_ME
++    UNSUPPORTED();
+   }
+ 
+   void STDMETHODCALLTYPE
+diff --git a/src/d3d12/d3d12_command_queue.cpp b/src/d3d12/d3d12_command_queue.cpp
+index 744adcb..c5608e9 100644
+--- a/src/d3d12/d3d12_command_queue.cpp
++++ b/src/d3d12/d3d12_command_queue.cpp
+@@ -16,6 +16,7 @@
+  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+  */
+ 
++#include "util_win32_compat.h"
+ #include "com/com_guid.hpp"
+ #include "com/com_pointer.hpp"
+ #include "d3d12_device.hpp"
+@@ -196,7 +197,7 @@ public:
+       const D3D12_TILE_RANGE_FLAGS *range_flags, const UINT *heap_range_offsets, const UINT *range_tile_counts,
+       D3D12_TILE_MAPPING_FLAGS flags
+   ) {
+-    IMPLEMENT_ME
++    UNSUPPORTED();
+   };
+ 
+   void STDMETHODCALLTYPE CopyTileMappings(
+@@ -204,7 +205,7 @@ public:
+       ID3D12Resource *src_resource, const D3D12_TILED_RESOURCE_COORDINATE *src_region_start_coordinate,
+       const D3D12_TILE_REGION_SIZE *region_size, D3D12_TILE_MAPPING_FLAGS flags
+   ) {
+-    IMPLEMENT_ME
++    UNSUPPORTED();
+   };
+ 
+   void STDMETHODCALLTYPE
+diff --git a/src/d3d12/d3d12_device.cpp b/src/d3d12/d3d12_device.cpp
+index ef39940..c100dec 100644
+--- a/src/d3d12/d3d12_device.cpp
++++ b/src/d3d12/d3d12_device.cpp
+@@ -334,10 +334,12 @@ public:
+       if (DataSize != sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS1))
+         return E_INVALIDARG;
+       auto *out = reinterpret_cast<D3D12_FEATURE_DATA_D3D12_OPTIONS1 *>(pFeatureData);
+-      out->WaveOps = 0;
+-      out->WaveLaneCountMin = 0;
+-      out->WaveLaneCountMax = 0;
+-      out->TotalLaneCount = 0;
++      out->WaveOps = FALSE;
++      // The Windows runtime rejects an adapter that reports no lanes, even
++      // without wave operations. 32 is the SIMD-group width of Apple GPUs.
++      out->WaveLaneCountMin = 32;
++      out->WaveLaneCountMax = 32;
++      out->TotalLaneCount = 1024;
+       // If CheckFeatureSupport succeeds this value will always be true.
+       out->ExpandedComputeResourceStates = TRUE;
+       out->Int64ShaderOps = TRUE;
+@@ -684,12 +686,30 @@ public:
+   CreateSharedHandle(
+       ID3D12DeviceChild *object, const SECURITY_ATTRIBUTES *attributes, DWORD access, const WCHAR *name, HANDLE *handle
+   ) {
++#ifndef _WIN32
++    if (!object || !handle)
++      return E_INVALIDARG;
++    *handle = 0;
++    Com<ID3D12Resource> resource;
++    if (name || FAILED(object->QueryInterface(IID_PPV_ARGS(&resource))))
++      return E_NOTIMPL;
++    auto &surface = static_cast<MTLD3D12Resource *>(resource.ptr())->shared_surface;
++    return surface.fd >= 0 ? ExportSharedTexture(surface, handle) : E_NOTIMPL;
++#else
+     return E_NOTIMPL;
++#endif
+   };
+ 
+   HRESULT STDMETHODCALLTYPE
+   OpenSharedHandle(HANDLE handle, REFIID riid, void **object) {
++    InitReturnPtr(object);
++#ifndef _WIN32
++    if (!handle || !object)
++      return E_INVALIDARG;
++    return OpenSharedTexture(this, handle, riid, object);
++#else
+     return E_NOTIMPL;
++#endif
+   };
+ 
+   HRESULT STDMETHODCALLTYPE
+@@ -761,7 +781,7 @@ public:
+           PlaneFormats[0] = pDesc->Format;
+           PlaneBytesPerTexel[0] = FormatDesc.BytesPerTexel;
+           if (PlaneBytesPerTexel[0] == 0)
+-            IMPLEMENT_ME
++            break;
+         }
+       }
+ 
+@@ -850,7 +870,11 @@ public:
+       D3D12_TILE_SHAPE *StandardTileShape, UINT *SubresourceTilingCount, UINT FirstSubresourceTiling,
+       D3D12_SUBRESOURCE_TILING *SubresourceTilings
+   ) {
+-    IMPLEMENT_ME
++    if (TotalTileCount)
++      *TotalTileCount = 0;
++    if (SubresourceTilingCount)
++      *SubresourceTilingCount = 0;
++    UNSUPPORTED();
+   };
+ 
+   LUID *STDMETHODCALLTYPE
+diff --git a/src/d3d12/d3d12_device.hpp b/src/d3d12/d3d12_device.hpp
+index b5ef8da..f403b87 100644
+--- a/src/d3d12/d3d12_device.hpp
++++ b/src/d3d12/d3d12_device.hpp
+@@ -17,6 +17,7 @@
+  */
+ 
+ #pragma once
++#include <atomic>
+ #include "d3d12.h"
+ #include "d3d12_command_encoder.hpp"
+ #include "d3d12_descriptor_heap.hpp"
+@@ -30,6 +31,19 @@
+ #include "dxmt_presenter.hpp"
+ #include "dxmt_texture.hpp"
+ #include "log/log.hpp"
++#ifndef _WIN32
++#include "d3d12_shared_native.hpp"
++#endif
++
++// Leaves the current function with `...` after logging once: a feature that is
++// missing must not take down the whole renderer.
++#define UNSUPPORTED(...)                                                                                               \
++  do {                                                                                                                 \
++    static std::atomic_flag logged_ = ATOMIC_FLAG_INIT;                                                                \
++    if (!logged_.test_and_set())                                                                                       \
++      Logger::err(str::format(__FILE__, ":", __FUNCTION__, "(", __LINE__, ") is not supported."));                     \
++    return __VA_ARGS__;                                                                                                \
++  } while (0)
+ 
+ #define IMPLEMENT_ME                                                                                                   \
+   do {                                                                                                                 \
+@@ -64,6 +78,11 @@ class MTLD3D12Resource : public ID3D12Resource {
+ public:
+   Rc<Texture> texture;
+   Rc<Buffer> buffer;
++#ifndef _WIN32
++  /* The shared memory behind a texture made with D3D12_HEAP_FLAG_SHARED;
++   * fd < 0 for any other resource. */
++  dxn_shared_texture shared_surface = {.fd = -1};
++#endif
+ 
+   virtual HRESULT STDMETHODCALLTYPE
+   CreateShaderResourceView(const D3D12_SHADER_RESOURCE_VIEW_DESC *pDesc, D3D12_CPU_DESCRIPTOR_HANDLE Descriptor) = 0;
+@@ -224,6 +243,10 @@ HRESULT CreateCommittedTexture(
+     REFIID riid, void **ppResource
+ );
+ 
++#ifndef _WIN32
++HRESULT OpenSharedTexture(MTLD3D12Device *pDevice, HANDLE Handle, REFIID riid, void **ppResource);
++#endif
++
+ HRESULT
+ CreatePlacedTexture(
+     MTLD3D12Device *pDevice, MTLD3D12Heap *pHeap, UINT64 HeapOffset, const D3D12_RESOURCE_DESC *pDesc,
+diff --git a/src/d3d12/d3d12_device_child.hpp b/src/d3d12/d3d12_device_child.hpp
+index 094fd72..d2fec52 100644
+--- a/src/d3d12/d3d12_device_child.hpp
++++ b/src/d3d12/d3d12_device_child.hpp
+@@ -21,7 +21,7 @@
+ #include "com/com_object.hpp"
+ #include "com/com_private_data.hpp"
+ 
+-#if defined(__MINGW32__)
++#if defined(__MINGW32__) || !defined(_WIN32)
+ 
+ const GUID kWKPDID_D3DDebugObjectNameW = {0x4cca5fd8, 0x921f, 0x42c8, 0x85, 0x66, 0x70, 0xca, 0xf2, 0xa9, 0xb7, 0x41};
+ 
+diff --git a/src/d3d12/d3d12_fence.cpp b/src/d3d12/d3d12_fence.cpp
+index 0a594a3..9ec2790 100644
+--- a/src/d3d12/d3d12_fence.cpp
++++ b/src/d3d12/d3d12_fence.cpp
+@@ -67,8 +67,9 @@ public:
+   HRESULT STDMETHODCALLTYPE
+   SetEventOnCompletion(UINT64 Value, HANDLE Event) {
+     if (GetCompletedValue() >= Value) {
++      /* Metal notifies a listener at once for a value already reached. */
+       if (Event)
+-        SetEvent(Event);
++        device_->event_listener.setEventOnValue(fence.ptr(), Event, Value);
+       return S_OK;
+     }
+     if (!Event) {
+diff --git a/src/d3d12/d3d12_pipeline_compute.cpp b/src/d3d12/d3d12_pipeline_compute.cpp
+index 5d6bb17..d26282b 100644
+--- a/src/d3d12/d3d12_pipeline_compute.cpp
++++ b/src/d3d12/d3d12_pipeline_compute.cpp
+@@ -122,8 +122,9 @@ public:
+ 
+   virtual HRESULT STDMETHODCALLTYPE
+   GetCachedBlob(ID3DBlob **blob) {
+-    IMPLEMENT_ME
+-    return E_NOTIMPL;
++    if (blob)
++      *blob = nullptr;
++    UNSUPPORTED(E_NOTIMPL);
+   }
+ };
+ 
+diff --git a/src/d3d12/d3d12_pipeline_graphics.cpp b/src/d3d12/d3d12_pipeline_graphics.cpp
+index ed4c89f..527aeea 100644
+--- a/src/d3d12/d3d12_pipeline_graphics.cpp
++++ b/src/d3d12/d3d12_pipeline_graphics.cpp
+@@ -658,8 +658,9 @@ public:
+ 
+   virtual HRESULT STDMETHODCALLTYPE
+   GetCachedBlob(ID3DBlob **blob) {
+-    IMPLEMENT_ME
+-    return E_NOTIMPL;
++    if (blob)
++      *blob = nullptr;
++    UNSUPPORTED(E_NOTIMPL);
+   }
+ 
+   virtual WMT::DepthStencilState
+diff --git a/src/d3d12/d3d12_resource_helper.cpp b/src/d3d12/d3d12_resource_helper.cpp
+index 402bcc9..f4455f0 100644
+--- a/src/d3d12/d3d12_resource_helper.cpp
++++ b/src/d3d12/d3d12_resource_helper.cpp
+@@ -268,7 +268,7 @@ ExtractEntireResourceViewDescription<D3D12_UNORDERED_ACCESS_VIEW_DESC>(
+   return S_OK;
+ }
+ 
+-constexpr D3D12_RESOURCE_STATES kExclusiveWrite =
++const D3D12_RESOURCE_STATES kExclusiveWrite =
+     D3D12_RESOURCE_STATE_RENDER_TARGET | D3D12_RESOURCE_STATE_UNORDERED_ACCESS | D3D12_RESOURCE_STATE_DEPTH_WRITE |
+     D3D12_RESOURCE_STATE_STREAM_OUT | D3D12_RESOURCE_STATE_COPY_DEST | D3D12_RESOURCE_STATE_RESOLVE_DEST |
+     D3D12_RESOURCE_STATE_VIDEO_DECODE_WRITE | D3D12_RESOURCE_STATE_VIDEO_PROCESS_WRITE |
+diff --git a/src/d3d12/d3d12_shared_native.cpp b/src/d3d12/d3d12_shared_native.cpp
+new file mode 100644
+index 0000000..8920111
+--- /dev/null
++++ b/src/d3d12/d3d12_shared_native.cpp
+@@ -0,0 +1,210 @@
++/*
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#ifndef _WIN32
++
++#include "d3d12_shared_native.hpp"
++#include "dxmt_format.hpp"
++#include "log/log.hpp"
++#include "util_math.hpp"
++
++#include <algorithm>
++#include <cerrno>
++#include <directx-native/dxn_embedder.h>
++#include <directx-native/dxn_shm.h>
++#include <fcntl.h>
++#include <mutex>
++#include <set>
++#include <sys/mman.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++namespace dxmt {
++
++static std::mutex handles_mutex;
++static std::set<dxn_shared_texture *> handles;
++
++bool
++CanShareTexture(WMT::Device device, const D3D12_RESOURCE_DESC &desc) {
++  if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.MipLevels != 1 || desc.DepthOrArraySize != 1 ||
++      desc.SampleDesc.Count != 1 || (desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) || !desc.Width ||
++      !desc.Height || desc.Width > 16384 || desc.Height > 16384)
++    return false;
++  MTL_DXGI_FORMAT_DESC format;
++  return SUCCEEDED(MTLQueryDXGIFormat(device, desc.Format, format)) && format.PixelFormat != WMTPixelFormatInvalid &&
++         format.BytesPerTexel &&
++         !(format.Flag & (MTL_DXGI_FORMAT_BC | MTL_DXGI_FORMAT_DEPTH_PLANER | MTL_DXGI_FORMAT_STENCIL_PLANER));
++}
++
++HRESULT
++CreateSharedTexture(
++    WMT::Device device, const D3D12_RESOURCE_DESC &desc, const WMTTextureInfo &info, const dxn_shared_texture *import,
++    Rc<Texture> &texture, dxn_shared_texture &surface
++) {
++  if (!CanShareTexture(device, desc))
++    return E_INVALIDARG;
++
++  MTL_DXGI_FORMAT_DESC format;
++  MTLQueryDXGIFormat(device, desc.Format, format);
++  const uint64_t alignment =
++      std::max<uint64_t>(1, device.minimumLinearTextureAlignmentForPixelFormat(format.PixelFormat));
++  const uint64_t row = desc.Width * format.BytesPerTexel;
++
++  uint64_t stride = align(row, alignment), size = stride * desc.Height, offset = 0;
++  if (import) {
++    /* The exporter's layout is the contract, and every field is untrusted. */
++    stride = import->planes[0].pitch;
++    size = import->size;
++    offset = import->planes[0].offset;
++    if (stride < row || stride > UINT32_MAX || size > UINT32_MAX || size / stride < desc.Height ||
++        stride % alignment || offset > (uint64_t(1) << 40))
++      return E_INVALIDARG;
++  }
++
++  /* The surface may start part-way into the object; mmap takes page-aligned
++   * offsets only. */
++  const uint64_t map_offset = offset & ~(dxn_shm_page_align(1) - 1);
++  const uint64_t delta = offset - map_offset;
++  if (delta % alignment)
++    return E_INVALIDARG;
++  const uint64_t map_size = dxn_shm_page_align(delta + size);
++
++  int fd = import ? fcntl(import->fd, F_DUPFD_CLOEXEC, 0) : dxn_shm_create(map_size);
++  if (fd < 0) {
++    ERR("shared texture: no shared memory: ", errno);
++    return E_FAIL;
++  }
++
++  /* Touching pages past the end of the object raises SIGBUS. */
++  struct stat st;
++  if (import && (fstat(fd, &st) || st.st_size < 0 || (uint64_t)st.st_size < map_offset + map_size)) {
++    close(fd);
++    return E_INVALIDARG;
++  }
++
++  void *mapped = mmap(nullptr, map_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)map_offset);
++  if (mapped == MAP_FAILED) {
++    ERR("shared texture: mmap failed: ", errno);
++    close(fd);
++    return E_FAIL;
++  }
++
++  /* The buffer's deallocator unmaps, so the memory outlives the last command
++   * buffer that uses it. */
++  WMTBufferInfo buffer_info;
++  buffer_info.length = map_size;
++  buffer_info.options = WMTResourceHazardTrackingModeUntracked;
++  buffer_info.memory.set(mapped);
++  buffer_info.gpu_address = 0;
++  auto buffer = device.newBufferMapped(buffer_info);
++  if (!buffer) {
++    munmap(mapped, map_size);
++    close(fd);
++    return E_FAIL;
++  }
++
++  WMTTextureInfo linear_info = info;
++  linear_info.mach_port = 0;
++  linear_info.options = WMTResourceHazardTrackingModeUntracked;
++  Flags<TextureAllocationFlag> flags;
++  flags.set(TextureAllocationFlag::Shared);
++
++  Rc<Texture> linear = new Texture((unsigned)size, (unsigned)stride, linear_info, device);
++  auto allocation = linear->allocateFromBuffer(std::move(buffer), (uint8_t *)mapped + delta, (unsigned)delta, flags);
++  if (!allocation->texture()) {
++    ERR("shared texture: no linear texture for format ", desc.Format);
++    close(fd);
++    return E_FAIL;
++  }
++  linear->rename(std::move(allocation));
++
++  surface = {};
++  DXN_SHARED_INIT(&surface, DXN_SHARED_TEXTURE_MAGIC);
++  surface.fd = fd;
++  surface.meta.width = desc.Width;
++  surface.meta.height = desc.Height;
++  surface.meta.mip_levels = 1;
++  surface.meta.array_size = 1;
++  surface.meta.dxgi_format = desc.Format;
++  surface.meta.sample_count = 1;
++  /* D3D11_BIND_FLAG values: the consumer may be a D3D11 device. */
++  if (!(desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE))
++    surface.meta.bind_flags |= 0x8;
++  if (desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)
++    surface.meta.bind_flags |= 0x20;
++  if (desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)
++    surface.meta.bind_flags |= 0x80;
++  surface.meta.misc_flags = 0x2; /* D3D11_RESOURCE_MISC_SHARED */
++  surface.plane_count = 1;
++  surface.planes[0].offset = offset;
++  surface.planes[0].pitch = stride;
++  surface.size = size;
++
++  texture = std::move(linear);
++  return S_OK;
++}
++
++bool
++DescribeSharedTexture(const dxn_shared_texture *surface, D3D12_RESOURCE_DESC &desc) {
++  if (!surface || !dxn_shared_check(surface, DXN_SHARED_TEXTURE_MAGIC, sizeof(*surface)) || surface->fd < 0 ||
++      surface->plane_count != 1 || surface->meta.mip_levels != 1 || surface->meta.array_size != 1 ||
++      surface->meta.sample_count > 1 || !surface->planes[0].pitch)
++    return false;
++  desc = {};
++  desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
++  desc.Width = surface->meta.width;
++  desc.Height = surface->meta.height;
++  desc.DepthOrArraySize = 1;
++  desc.MipLevels = 1;
++  desc.Format = (DXGI_FORMAT)surface->meta.dxgi_format;
++  desc.SampleDesc.Count = 1;
++  desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
++  if (surface->meta.bind_flags & 0x20)
++    desc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
++  if (surface->meta.bind_flags & 0x80)
++    desc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
++  return true;
++}
++
++HRESULT
++ExportSharedTexture(const dxn_shared_texture &surface, HANDLE *handle) {
++  int fd = fcntl(surface.fd, F_DUPFD_CLOEXEC, 0);
++  if (fd < 0)
++    return E_FAIL;
++  auto copy = new dxn_shared_texture(surface);
++  copy->fd = fd;
++  std::lock_guard lock(handles_mutex);
++  handles.insert(copy);
++  *handle = reinterpret_cast<HANDLE>(copy);
++  return S_OK;
++}
++
++} // namespace dxmt
++
++extern "C" int
++shared_handle_close(void *handle) {
++  auto surface = reinterpret_cast<dxn_shared_texture *>(handle);
++  {
++    std::lock_guard lock(dxmt::handles_mutex);
++    if (!dxmt::handles.erase(surface))
++      return -EINVAL;
++  }
++  close(surface->fd);
++  delete surface;
++  return 0;
++}
++
++#endif
+diff --git a/src/d3d12/d3d12_shared_native.hpp b/src/d3d12/d3d12_shared_native.hpp
+new file mode 100644
+index 0000000..75df59b
+--- /dev/null
++++ b/src/d3d12/d3d12_shared_native.hpp
+@@ -0,0 +1,50 @@
++/*
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++/* Shared textures of the native build, in the wire format of
++ * directx-native/dxn_shared.h: one linear plane of anonymous shared memory. */
++
++#pragma once
++
++#ifndef _WIN32
++
++#include "d3d12.h"
++#include "dxmt_texture.hpp"
++#include <directx-native/dxn_shared.h>
++
++namespace dxmt {
++
++/* Whether a texture of this description fits in one linear plane. */
++bool CanShareTexture(WMT::Device device, const D3D12_RESOURCE_DESC &desc);
++
++/* Create a texture over shared memory: fresh and zeroed when `import` is
++ * null, else the exporter's (its fd is not consumed).  On success `surface`
++ * owns a new fd, to be closed with the texture. */
++HRESULT CreateSharedTexture(
++    WMT::Device device, const D3D12_RESOURCE_DESC &desc, const WMTTextureInfo &info, const dxn_shared_texture *import,
++    Rc<Texture> &texture, dxn_shared_texture &surface
++);
++
++/* The resource description an imported surface has.  False if the
++ * descriptor is not one this implementation can open. */
++bool DescribeSharedTexture(const dxn_shared_texture *surface, D3D12_RESOURCE_DESC &desc);
++
++/* A new NT-style handle on `surface`, closed with shared_handle_close. */
++HRESULT ExportSharedTexture(const dxn_shared_texture &surface, HANDLE *handle);
++
++} // namespace dxmt
++
++#endif
+diff --git a/src/d3d12/d3d12_swapchain.cpp b/src/d3d12/d3d12_swapchain.cpp
+index 021bcfe..33b0542 100644
+--- a/src/d3d12/d3d12_swapchain.cpp
++++ b/src/d3d12/d3d12_swapchain.cpp
+@@ -16,6 +16,7 @@
+  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+  */
+ 
++#include "util_win32_compat.h"
+ #include "d3d12_device.hpp"
+ #include "dxgi_interfaces.h"
+ #include "dxgi_object.hpp"
+@@ -41,7 +42,7 @@ TODO: some implementations can be shared with d3d11 swapchain
+ 
+ namespace dxmt {
+ 
+-WMTPixelFormat
++static WMTPixelFormat
+ ConvertSwapChainFormat(DXGI_FORMAT format) {
+   switch (format) {
+   case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+@@ -59,7 +60,7 @@ ConvertSwapChainFormat(DXGI_FORMAT format) {
+   }
+ }
+ 
+-WMTColorSpace
++static WMTColorSpace
+ ConvertColorSpace(DXGI_COLOR_SPACE_TYPE color_space, bool hdr) {
+   switch (color_space) {
+   case DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709:
+@@ -78,7 +79,7 @@ ConvertColorSpace(DXGI_COLOR_SPACE_TYPE color_space, bool hdr) {
+ /**
+  FIXME: duplicated implementation in dxgi_output.cpp
+ */
+-uint32_t
++static uint32_t
+ GetMonitorFormatBpp(DXGI_FORMAT Format) {
+   switch (Format) {
+   case DXGI_FORMAT_R8G8B8A8_UNORM:
+@@ -741,43 +742,41 @@ public:
+   HRESULT
+   STDMETHODCALLTYPE
+   GetRestrictToOutput(IDXGIOutput **ppRestrictToOutput) final {
+-    IMPLEMENT_ME;
++    UNSUPPORTED(E_NOTIMPL);
+   };
+ 
+   HRESULT
+   STDMETHODCALLTYPE
+   SetBackgroundColor(const DXGI_RGBA *pColor) final {
+-    IMPLEMENT_ME;
++    UNSUPPORTED(E_NOTIMPL);
+   };
+ 
+   HRESULT
+   STDMETHODCALLTYPE
+   GetBackgroundColor(DXGI_RGBA *pColor) final {
+-    IMPLEMENT_ME;
++    UNSUPPORTED(E_NOTIMPL);
+   };
+ 
+   HRESULT
+   STDMETHODCALLTYPE
+   SetRotation(DXGI_MODE_ROTATION Rotation) final {
+-    IMPLEMENT_ME;
++    UNSUPPORTED(E_NOTIMPL);
+   };
+ 
+   HRESULT
+   STDMETHODCALLTYPE
+   GetRotation(DXGI_MODE_ROTATION *pRotation) final {
+-    IMPLEMENT_ME;
++    UNSUPPORTED(E_NOTIMPL);
+   };
+ 
+   HRESULT STDMETHODCALLTYPE
+   SetSourceSize(UINT width, UINT height) override {
+-    IMPLEMENT_ME
+-    return S_OK;
++    UNSUPPORTED(E_NOTIMPL);
+   };
+ 
+   HRESULT STDMETHODCALLTYPE
+   GetSourceSize(UINT *width, UINT *height) override {
+-    IMPLEMENT_ME
+-    return S_OK;
++    UNSUPPORTED(E_NOTIMPL);
+   };
+ 
+   HRESULT STDMETHODCALLTYPE
+diff --git a/src/d3d12/d3d12_texture.cpp b/src/d3d12/d3d12_texture.cpp
+index 5d29ca1..e3ea3d4 100644
+--- a/src/d3d12/d3d12_texture.cpp
++++ b/src/d3d12/d3d12_texture.cpp
+@@ -20,6 +20,9 @@
+ #include "d3d12_pageable.hpp"
+ #include "dxmt_format.hpp"
+ #include "com/com_pointer.hpp"
++#ifndef _WIN32
++#include <unistd.h>
++#endif
+ 
+ namespace dxmt {
+ 
+@@ -217,6 +220,19 @@ public:
+         return E_INVALIDARG;
+     }
+ 
++#ifndef _WIN32
++    /* The vendor bit asks for a linear export, which every shared texture
++     * here is; it is not part of the public description. */
++    heap_flags_ &= ~D3D12_HEAP_FLAGS(DXN_MISC_LINEAR_EXPORT);
++    if (!pHeap && (HeapFlags & D3D12_HEAP_FLAG_SHARED) && CanShareTexture(device_->GetMTLDevice(), desc_)) {
++      hr = CreateSharedTexture(device_->GetMTLDevice(), desc_, texture_info, nullptr, texture, shared_surface);
++      if (FAILED(hr))
++        return hr;
++      device_->RegisterResidency(texture->current()->texture());
++      return S_OK;
++    }
++#endif
++
+     texture = new Texture(texture_info, device_->GetMTLDevice());
+     Flags<TextureAllocationFlag> flags = {};
+     if (pHeap) {
+@@ -229,7 +245,31 @@ public:
+     return S_OK;
+   };
+ 
++#ifndef _WIN32
++  HRESULT
++  InitializeShared(const dxn_shared_texture *surface) {
++    if (!DescribeSharedTexture(surface, desc_) || !CanShareTexture(device_->GetMTLDevice(), desc_))
++      return E_INVALIDARG;
++    heap_props_ = {D3D12_HEAP_TYPE_DEFAULT, D3D12_CPU_PAGE_PROPERTY_UNKNOWN, D3D12_MEMORY_POOL_UNKNOWN, 1, 1};
++    heap_flags_ = D3D12_HEAP_FLAG_SHARED;
++    WMTTextureInfo texture_info;
++    HRESULT hr = PopulateWMTTextureInfo(device_->GetMTLDevice(), texture_info, desc_);
++    if (FAILED(hr))
++      return hr;
++    desc_.Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
++    hr = CreateSharedTexture(device_->GetMTLDevice(), desc_, texture_info, surface, texture, shared_surface);
++    if (FAILED(hr))
++      return hr;
++    device_->RegisterResidency(texture->current()->texture());
++    return S_OK;
++  }
++#endif
++
+   ~MTLD3D12Texture() {
++#ifndef _WIN32
++    if (shared_surface.fd >= 0)
++      close(shared_surface.fd);
++#endif
+     if (texture && texture->current() && !texture->current()->flags().test(TextureAllocationFlag::AllocatedOnHeap))
+       device_->UnregisterResidency(texture->current()->texture());
+   }
+@@ -668,7 +708,7 @@ public:
+     }
+     case D3D12_RTV_DIMENSION_TEXTURE2D: {
+       if (ViewDesc.Texture2D.PlaneSlice)
+-        IMPLEMENT_ME
++        UNSUPPORTED(E_NOTIMPL);
+       view_descriptor.type = WMTTextureType2D; // FIXME: lowering to 2d array
+       view_descriptor.firstMiplevel = ViewDesc.Texture2D.MipSlice;
+       view_descriptor.miplevelCount = 1;
+@@ -679,7 +719,7 @@ public:
+     }
+     case D3D12_RTV_DIMENSION_TEXTURE2DARRAY: {
+       if (ViewDesc.Texture2DArray.PlaneSlice)
+-        IMPLEMENT_ME
++        UNSUPPORTED(E_NOTIMPL);
+       view_descriptor.type = WMTTextureType2DArray;
+       view_descriptor.firstMiplevel = ViewDesc.Texture2DArray.MipSlice;
+       view_descriptor.miplevelCount = 1;
+@@ -840,7 +880,11 @@ public:
+       UINT *TotalTileCount, D3D12_PACKED_MIP_INFO *PackedMipInfo, D3D12_TILE_SHAPE *StandardTitleShape,
+       UINT *SubresourceTilingCount, UINT FirstSubresourceTiling, D3D12_SUBRESOURCE_TILING *SubresourceTilings
+   ) {
+-    IMPLEMENT_ME
++    if (TotalTileCount)
++      *TotalTileCount = 0;
++    if (SubresourceTilingCount)
++      *SubresourceTilingCount = 0;
++    UNSUPPORTED();
+   };
+ };
+ 
+@@ -859,6 +903,17 @@ CreateCommittedTexture(
+   return texture->QueryInterface(riid, ppResource);
+ }
+ 
++#ifndef _WIN32
++HRESULT
++OpenSharedTexture(MTLD3D12Device *pDevice, HANDLE Handle, REFIID riid, void **ppResource) {
++  auto texture = Com(new MTLD3D12Texture(pDevice));
++  HRESULT hr = texture->InitializeShared(reinterpret_cast<const dxn_shared_texture *>(Handle));
++  if (FAILED(hr))
++    return hr;
++  return texture->QueryInterface(riid, ppResource);
++}
++#endif
++
+ HRESULT
+ CreatePlacedTexture(
+     MTLD3D12Device *pDevice, MTLD3D12Heap *pHeap, UINT64 HeapOffset, const D3D12_RESOURCE_DESC *pDesc,
+diff --git a/src/d3d12/meson.build b/src/d3d12/meson.build
+index 953f5c5..af8172c 100644
+--- a/src/d3d12/meson.build
++++ b/src/d3d12/meson.build
+@@ -16,6 +16,7 @@ d3d12_src = [
+   'd3d12_resource_helper.cpp',
+   'd3d12_root_signature.cpp',
+   'd3d12_sampler.cpp',
++  'd3d12_shared_native.cpp',
+   'd3d12_swapchain.cpp',
+   'd3d12_texture.cpp',
+   '../d3d10/d3d10_blob.cpp',
+diff --git a/src/dxmt-native/dxmt_native_d3d12.exports b/src/dxmt-native/dxmt_native_d3d12.exports
+index 0d7b799..f2886e6 100644
+--- a/src/dxmt-native/dxmt_native_d3d12.exports
++++ b/src/dxmt-native/dxmt_native_d3d12.exports
+@@ -6,3 +6,6 @@ _D3D12CreateVersionedRootSignatureDeserializer
+ _D3D12SerializeRootSignature
+ _D3D12SerializeVersionedRootSignature
+ _D3D12GetInterface
++
++# src/d3d12/d3d12_shared_native.cpp
++_shared_handle_close
+diff --git a/src/dxmt/dxmt_buffer.cpp b/src/dxmt/dxmt_buffer.cpp
+index 3b422ce..a5ac636 100644
+--- a/src/dxmt/dxmt_buffer.cpp
++++ b/src/dxmt/dxmt_buffer.cpp
+@@ -254,6 +254,26 @@ Buffer::allocateExternal(int fd, uint64_t backing_length, Flags<BufferAllocation
+ #endif
+ }
+ 
++Rc<BufferAllocation>
++Buffer::allocate(Flags<BufferAllocationFlag> flags, WMT::Heap heap, uint64_t heap_offset) {
++  WMTResourceOptions options = WMTResourceHazardTrackingModeUntracked;
++  if (flags.test(BufferAllocationFlag::CpuWriteCombined)) {
++    options |= WMTResourceOptionCPUCacheModeWriteCombined;
++  }
++  if (flags.test(BufferAllocationFlag::CpuInvisible)) {
++    options |= WMTResourceStorageModePrivate;
++  }
++  if (flags.test(BufferAllocationFlag::GpuManaged)) {
++    options |= WMTResourceStorageModeManaged;
++  }
++  WMTBufferInfo info;
++  info.memory.set(0);
++  info.length = length_;
++  info.options = options;
++  flags.set(BufferAllocationFlag::AllocatedOnHeap);
++  return new BufferAllocation(device_, info, flags, heap, heap_offset);
++};
++
+ Rc<BufferAllocation>
+ Buffer::rename(Rc<BufferAllocation> &&newAllocation) {
+   Rc<BufferAllocation> old = std::move(current_);
+diff --git a/src/dxmt/dxmt_command.cpp b/src/dxmt/dxmt_command.cpp
+index 9761d3b..1aace63 100644
+--- a/src/dxmt/dxmt_command.cpp
++++ b/src/dxmt/dxmt_command.cpp
+@@ -104,156 +104,6 @@ EmulatedCommandContext::setComputeBytes(const void *buf, uint64_t length, uint8_
+   cmd.index = index;
+ }
+ 
+-ClearRenderTargetContext::ClearRenderTargetContext(
+-    WMT::Device device, InternalCommandLibrary &lib, ArgumentEncodingContext &ctx
+-) :
+-    ctx_(ctx),
+-    device_(device) {
+-  auto library = lib.getLibrary();
+-  vs_clear_ = library.newFunction("vs_clear_rt");
+-  fs_clear_depth_ = library.newFunction("fs_clear_rt_depth");
+-  fs_clear_float_ = library.newFunction("fs_clear_rt_float");
+-  fs_clear_sint_ = library.newFunction("fs_clear_rt_sint");
+-  fs_clear_uint_ = library.newFunction("fs_clear_rt_uint");
+-
+-  WMTDepthStencilInfo ds_info;
+-  ds_info.front_stencil.enabled = false;
+-  ds_info.back_stencil.enabled = false;
+-  ds_info.depth_compare_function = WMTCompareFunctionAlways;
+-  ds_info.depth_write_enabled = false;
+-
+-  depth_readonly_state_ = device.newDepthStencilState(ds_info);
+-
+-  ds_info.depth_write_enabled = true;
+-
+-  depth_write_state_ = device.newDepthStencilState(ds_info);
+-}
+-
+-void
+-ClearRenderTargetContext::begin(Rc<Texture> texture, TextureViewKey view) {
+-  assert(!clearing_texture_);
+-
+-  WMT::Reference<WMT::Error> err;
+-
+-  auto format = texture->pixelFormat(view);
+-  auto dsv_flag = DepthStencilPlanarFlags(format);
+-
+-  if (dsv_flag & ~1u)
+-    return; // stencil clear is not supported
+-
+-  // enforce array render target for now
+-  view = texture->checkViewUseArray(view, true);
+-
+-  if (!pso_cache_.contains(format)) {
+-    WMTRenderPipelineInfo pipeline_info;
+-    WMT::InitializeRenderPipelineInfo(pipeline_info);
+-    pipeline_info.raster_sample_count = texture->sampleCount();
+-    pipeline_info.vertex_function = vs_clear_;
+-    if (dsv_flag) {
+-      pipeline_info.fragment_function = fs_clear_depth_;
+-      pipeline_info.depth_pixel_format = format;
+-    } else if (IsIntegerFormat(format)) {
+-      pipeline_info.colors[0].pixel_format = format;
+-      if (MTLGetUnsignedIntegerFormat(format) == format) {
+-        pipeline_info.fragment_function = fs_clear_uint_;
+-      } else {
+-        pipeline_info.fragment_function = fs_clear_sint_;
+-      }
+-    } else {
+-      pipeline_info.colors[0].pixel_format = format;
+-      pipeline_info.fragment_function = fs_clear_float_;
+-    }
+-    pipeline_info.rasterization_enabled = true;
+-    pipeline_info.input_primitive_topology = WMTPrimitiveTopologyClassTriangle;
+-    auto pso = device_.newRenderPipelineState(pipeline_info, err);
+-    if (pso == nullptr) {
+-      ERR("Failed to create ClearRenderTarget PSO of format ", format, ": ", err.description().getUTF8String());
+-    }
+-    pso_cache_.emplace(format, std::move(pso));
+-  }
+-
+-  WMT::RenderPipelineState pso = pso_cache_.at(format);
+-
+-  if (!pso)
+-    return;
+-
+-  auto width = texture->width(view);
+-  auto height = texture->height(view);
+-  auto array_length = texture->arrayLength(view);
+-  auto &pass_info = *ctx_.startRenderPass(dsv_flag, 0, 1, 0);
+-
+-  if (dsv_flag) {
+-    auto &depth = pass_info.depth;
+-    depth.attachment = ctx_.access<PipelineStage::Pixel>(texture, view, ResourceAccess::Write);
+-    depth.depth_plane = 0;
+-    depth.load_action = WMTLoadActionLoad;
+-    depth.store_action = WMTStoreActionStore;
+-  } else {
+-    auto &color = pass_info.colors[0];
+-    color.attachment = ctx_.access<PipelineStage::Pixel>(texture, view, ResourceAccess::Write);
+-    color.depth_plane = 0;
+-    color.load_action = WMTLoadActionLoad;
+-    color.store_action = WMTStoreActionStore;
+-  }
+-
+-  pass_info.render_target_width = width;
+-  pass_info.render_target_height = height;
+-  pass_info.render_target_array_length = array_length;
+-  pass_info.default_raster_sample_count = texture->sampleCount();
+-
+-  auto &setpso = ctx_.encodeRenderCommand<wmtcmd_render_setpso>();
+-  setpso.type = WMTRenderCommandSetPSO;
+-  setpso.pso = pso;
+-
+-  auto &setvp = ctx_.encodeRenderCommand<wmtcmd_render_setviewport>();
+-  setvp.type = WMTRenderCommandSetViewport;
+-  setvp.viewport = {0.0, 0.0, (double)width, (double)height, 0.0, 1.0};
+-
+-  auto &setdsso = ctx_.encodeRenderCommand<wmtcmd_render_setdsso>();
+-  setdsso.type = WMTRenderCommandSetDSSO;
+-  setdsso.dsso = dsv_flag ? depth_write_state_.handle : depth_readonly_state_.handle;
+-  setdsso.stencil_ref = 0;
+-
+-  clearing_texture_ = std::move(texture);
+-  clearing_texture_view_ = view;
+-}
+-
+-void
+-ClearRenderTargetContext::clear(
+-    uint32_t offset_x, uint32_t offset_y, uint32_t width, uint32_t height, const std::array<float, 4> &color
+-) {
+-  if (!clearing_texture_)
+-    return;
+-  auto &setscr = ctx_.encodeRenderCommand<wmtcmd_render_setscissorrect>();
+-  setscr.type = WMTRenderCommandSetScissorRect;
+-  setscr.scissor_rect = {offset_x, offset_y, width, height};
+-
+-  auto &setcolor = ctx_.encodeRenderCommand<wmtcmd_render_setbytes>();
+-  setcolor.type = WMTRenderCommandSetFragmentBytes;
+-  void *temp = ctx_.allocate_cpu_heap(sizeof(color), 16);
+-  memcpy(temp, color.data(), sizeof(color));
+-  setcolor.bytes.set(temp);
+-  setcolor.length = sizeof(color);
+-  setcolor.index = kCustomBufferArgumentIndex0;
+-
+-  auto &draw = ctx_.encodeRenderCommand<wmtcmd_render_draw>();
+-  draw.type = WMTRenderCommandDraw;
+-  draw.primitive_type = WMTPrimitiveTypeTriangle;
+-  draw.vertex_start = 0;
+-  draw.vertex_count = 3;
+-  draw.base_instance = 0;
+-  draw.instance_count = ctx_.currentRenderEncoder()->render_target_array_length;
+-}
+-
+-void
+-ClearRenderTargetContext::end() {
+-  if (!clearing_texture_)
+-    return;
+-  ctx_.endPass();
+-  clearing_texture_ = nullptr;
+-  clearing_texture_view_ = 0;
+-};
+-
+ StretchBlitContext::StretchBlitContext(WMT::Device device, InternalCommandLibrary &lib, ArgumentEncodingContext &ctx) :
+     ctx_(ctx),
+     device_(device) {
+diff --git a/src/dxmt/dxmt_command.hpp b/src/dxmt/dxmt_command.hpp
+index 0b87a00..3e9dcc0 100644
+--- a/src/dxmt/dxmt_command.hpp
++++ b/src/dxmt/dxmt_command.hpp
+@@ -204,31 +204,6 @@ private:
+   WMT::Reference<WMT::RenderPipelineState> ts_draw_arguments_marshal;
+ };
+ 
+-class ClearRenderTargetContext {
+-public:
+-  ClearRenderTargetContext(WMT::Device device, InternalCommandLibrary &lib, ArgumentEncodingContext &ctx);
+-
+-  void begin(Rc<Texture> texture, TextureViewKey view);
+-
+-  void clear(uint32_t offset_x, uint32_t offset_y, uint32_t width, uint32_t height, const std::array<float, 4>& color);
+-
+-  void end();
+-
+-private:
+-  ArgumentEncodingContext &ctx_;
+-  WMT::Device device_;
+-  WMT::Reference<WMT::Function> vs_clear_;
+-  WMT::Reference<WMT::Function> fs_clear_float_;
+-  WMT::Reference<WMT::Function> fs_clear_uint_;
+-  WMT::Reference<WMT::Function> fs_clear_sint_;
+-  WMT::Reference<WMT::Function> fs_clear_depth_;
+-  WMT::Reference<WMT::DepthStencilState> depth_write_state_;
+-  WMT::Reference<WMT::DepthStencilState> depth_readonly_state_;
+-  std::unordered_map<WMTPixelFormat, WMT::Reference<WMT::RenderPipelineState>> pso_cache_;
+-  Rc<Texture> clearing_texture_;
+-  TextureViewKey clearing_texture_view_;
+-};
+-
+ /* One subresource rectangle drawn onto another with a sampler: what a blit
+  * encoder cannot do (scale, filter, convert, turn).  The pass is its own;
+  * the caller has ended whatever pass was open. */
+diff --git a/src/dxmt/dxmt_context.cpp b/src/dxmt/dxmt_context.cpp
+index 274710a..e4f5c84 100644
+--- a/src/dxmt/dxmt_context.cpp
++++ b/src/dxmt/dxmt_context.cpp
+@@ -36,7 +36,7 @@ ArgumentEncodingContext::ArgumentEncodingContext(CommandQueue &queue, WMT::Devic
+     clear_rt_cmd(device, *this),
+     blit_depth_stencil_cmd(device, lib, *this),
+     stretch_blit_cmd(device, lib, *this),
+-    clear_res_cmd(device, lib, *this),
++    clear_uav_cmd(device, *this),
+     mv_scale_cmd(device, lib, *this),
+     tile_barrier_cmd(device, lib, *this),
+     timestamp_state_(device),
+diff --git a/src/dxmt/dxmt_context.hpp b/src/dxmt/dxmt_context.hpp
+index 6107d17..135e325 100644
+--- a/src/dxmt/dxmt_context.hpp
++++ b/src/dxmt/dxmt_context.hpp
+@@ -877,7 +877,7 @@ public:
+   ClearRTV<ArgumentEncodingContext> clear_rt_cmd;
+   DepthStencilBlitContext blit_depth_stencil_cmd;
+   StretchBlitContext stretch_blit_cmd;
+-  ClearResourceKernelContext clear_res_cmd;
++  ClearUAV<ArgumentEncodingContext> clear_uav_cmd;
+   MTLFXMVScaleContext mv_scale_cmd;
+   TileBarrierContext tile_barrier_cmd;
+ 
+diff --git a/src/dxmt/dxmt_format.hpp b/src/dxmt/dxmt_format.hpp
+index e1ae628..5311085 100644
+--- a/src/dxmt/dxmt_format.hpp
++++ b/src/dxmt/dxmt_format.hpp
+@@ -104,7 +104,8 @@ struct MTL_DXGI_FORMAT_DESC {
+     uint32_t BytesPerTexel;
+     uint32_t BlockSize;
+   };
+-  uint32_t Flag;
++  uint16_t PlanarCount;
++  uint16_t Flag;
+   /* the BC format PixelFormat stands in for, when MTL_DXGI_FORMAT_EMULATED_BC */
+   WMTPixelFormat EmulatedBC;
+ };
+diff --git a/src/dxmt/dxmt_texture.cpp b/src/dxmt/dxmt_texture.cpp
+index c83b01f..387233b 100644
+--- a/src/dxmt/dxmt_texture.cpp
++++ b/src/dxmt/dxmt_texture.cpp
+@@ -214,6 +214,25 @@ Texture::allocateFromBuffer(
+   return new TextureAllocation(this, std::move(buffer), mapped, offset, info, bytes_per_row_, flags);
+ }
+ 
++Rc<TextureAllocation>
++Texture::allocate(Flags<TextureAllocationFlag> flags, WMT::Heap heap, uint64_t heap_offset) {
++  WMTResourceOptions options = WMTResourceHazardTrackingModeUntracked;
++  WMTTextureInfo info = info_; // copy
++  info.mach_port = 0;
++  if (flags.test(TextureAllocationFlag::CpuWriteCombined)) {
++    options |= WMTResourceOptionCPUCacheModeWriteCombined;
++  }
++  if (flags.test(TextureAllocationFlag::CpuInvisible)) {
++    options |= WMTResourceStorageModePrivate;
++  }
++  if (flags.test(TextureAllocationFlag::GpuManaged)) {
++    options |= WMTResourceStorageModeManaged;
++  }
++  info.options = options;
++  flags.set(TextureAllocationFlag::AllocatedOnHeap);
++  return new TextureAllocation(this, heap.newTexture(info, heap_offset), info, flags);
++}
++
+ Rc<TextureAllocation>
+ Texture::import(mach_port_t mach_port) {
+   Flags<TextureAllocationFlag> flags;
+diff --git a/src/winemetal/Metal.hpp b/src/winemetal/Metal.hpp
+index 1779a81..8633c48 100644
+--- a/src/winemetal/Metal.hpp
++++ b/src/winemetal/Metal.hpp
+@@ -877,6 +877,7 @@ public:
+     info.binary_archives_for_lookup.set(nullptr);
+     info.num_binary_archives_for_lookup = 0;
+     info.fail_on_binary_archive_miss = false;
++    info.support_indirect_command_buffers = false;
+     return Reference<ComputePipelineState>(MTLDevice_newComputePipelineState(handle, &info, error.out_handle()));
+   }
+ 
+@@ -890,6 +891,7 @@ public:
+     info.binary_archives_for_lookup.set(nullptr);
+     info.num_binary_archives_for_lookup = 0;
+     info.fail_on_binary_archive_miss = false;
++    info.support_indirect_command_buffers = false;
+     return Reference<ComputePipelineState>(MTLDevice_newComputePipelineState(handle, &info, error.out_handle()));
+   }
+ 
+diff --git a/src/winemetal/unix/winemetal_unix.c b/src/winemetal/unix/winemetal_unix.c
+index d0a76fe..c6634b0 100644
+--- a/src/winemetal/unix/winemetal_unix.c
++++ b/src/winemetal/unix/winemetal_unix.c
+@@ -425,7 +425,7 @@ _MTLDevice_newLibrary(void *obj) {
+   id<MTLDevice> device = (id<MTLDevice>)params->device;
+   NSError *err = NULL;
+   params->ret_library = (obj_handle_t)[device newLibraryWithData:(dispatch_data_t)params->data error:&err];
+-  params->ret_error = (obj_handle_t)[err retain]; /* out-errors are autoreleased; the win side owns the handle (WMT::Reference) */
++  params->ret_error = (obj_handle_t)[err retain];
+   return STATUS_SUCCESS;
+ }
+ 
+@@ -474,7 +474,7 @@ _MTLDevice_newComputePipelineState(void *obj) {
+       info->fail_on_binary_archive_miss ? MTLPipelineOptionFailOnBinaryArchiveMiss : MTLPipelineOptionNone;
+   params->ret_pso =
+       (obj_handle_t)[device newComputePipelineStateWithDescriptor:descriptor options:options reflection:nil error:&err];
+-  params->ret_error = (obj_handle_t)[err retain]; /* out-errors are autoreleased; the win side owns the handle (WMT::Reference) */
++  params->ret_error = (obj_handle_t)[err retain];
+   if (!err && info->binary_archive_for_serialization) {
+     [(id<MTLBinaryArchive>)info->binary_archive_for_serialization addComputePipelineFunctionsWithDescriptor:descriptor
+                                                                                                       error:&err];
+@@ -659,7 +659,7 @@ _MTLDevice_newRenderPipelineState(void *obj) {
+                                                                                               options:options
+                                                                                            reflection:nil
+                                                                                                 error:&err];
+-  params->ret_error = (obj_handle_t)[err retain]; /* out-errors are autoreleased; the win side owns the handle (WMT::Reference) */
++  params->ret_error = (obj_handle_t)[err retain];
+   if (!err && info->binary_archive_for_serialization) {
+     [(id<MTLBinaryArchive>)info->binary_archive_for_serialization addRenderPipelineFunctionsWithDescriptor:descriptor
+                                                                                                      error:&err];
+@@ -730,7 +730,7 @@ _MTLDevice_newMeshRenderPipelineState(void *obj) {
+                                                                                                   options:options
+                                                                                                reflection:nil
+                                                                                                     error:&err];
+-  params->ret_error = (obj_handle_t)[err retain]; /* out-errors are autoreleased; the win side owns the handle (WMT::Reference) */
++  params->ret_error = (obj_handle_t)[err retain];
+ #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+   if (@available(macOS 15, *)) {
+     if (!err && info->binary_archive_for_serialization) {
+@@ -2566,6 +2566,11 @@ _WMTGetDisplayDescription(void *obj) {
+     desc_out->maximum_reference_edr_color_component_value = 0.0;
+     desc_out->maximum_potential_edr_color_component_value = 1.0;
+   }
++  }
++  if (profile)
++    CFRelease(profile);
++  if (fallback)
++    CFRelease(fallback);
+ #endif
+   return STATUS_SUCCESS;
+ }
+@@ -2622,7 +2627,7 @@ _MTLLibrary_newFunctionWithConstants(void *obj) {
+     [values setConstantValue:constants[i].data.ptr type:(MTLDataType)constants[i].type atIndex:constants[i].index];
+ 
+   params->ret = (obj_handle_t)[library newFunctionWithName:name constantValues:values error:&err];
+-  params->ret_error = (obj_handle_t)[err retain]; /* out-errors are autoreleased; the win side owns the handle (WMT::Reference) */
++  params->ret_error = (obj_handle_t)[err retain];
+   [name release];
+   [values release];
+   return STATUS_SUCCESS;
+@@ -3001,7 +3006,7 @@ _MTLDevice_newBinaryArchive(void *obj) {
+   }
+   NSError *err = NULL;
+   params->ret_archive = (obj_handle_t)[(id<MTLDevice>)params->device newBinaryArchiveWithDescriptor:desc error:&err];
+-  params->ret_error = (obj_handle_t)[err retain]; /* out-errors are autoreleased; the win side owns the handle (WMT::Reference) */
++  params->ret_error = (obj_handle_t)[err retain];
+   [desc release];
+   if (url)
+     [url release];
+@@ -3017,7 +3022,7 @@ _MTLBinaryArchive_serialize(void *obj) {
+   NSURL *url = [[NSURL alloc] initFileURLWithPath:path_str];
+   NSError *err = NULL;
+   [(id<MTLBinaryArchive>)params->archive serializeToURL:url error:&err];
+-  params->ret_error = (obj_handle_t)[err retain]; /* out-errors are autoreleased; the win side owns the handle (WMT::Reference) */
++  params->ret_error = (obj_handle_t)[err retain];
+   [url release];
+   [path_str release];
+   return STATUS_SUCCESS;
+@@ -3295,7 +3300,7 @@ _MTLDevice_newTileRenderPipelineState(void *obj) {
+                                                                                                   options:options
+                                                                                                reflection:nil
+                                                                                                     error:&err];
+-  params->ret_error = (obj_handle_t)[err retain]; /* out-errors are autoreleased; the win side owns the handle (WMT::Reference) */
++  params->ret_error = (obj_handle_t)[err retain];
+ #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+   if (@available(macOS 15, *)) {
+     if (!err && info->binary_archive_for_serialization) {
+@@ -3679,6 +3684,14 @@ const void *__wine_unix_call_funcs[] = {
+     &_MTLResidencySet_removeAllAllocations,
+     &_MTLResidencySet_commit,
+     &_MTLCommandQueue_addResidencySet,
++    &_MTLDevice_newHeap,
++    &_MTLDevice_heapBufferSizeAndAlign,
++    &_MTLDevice_heapTextureSizeAndAlign,
++    &_MTLHeap_newBuffer,
++    &_MTLHeap_newTexture,
++    &_MTLDevice_newIndirectCommandBuffer,
++    &_MTLDevice_newLibraryWithSource,
++    &_MTLTexture_getBytes,
+     &_MTLDevice_newBufferMapped,
+     &_MTLSharedEvent_cancelWin32Events,
+ };
+@@ -3823,6 +3836,14 @@ const void *__wine_unix_call_wow64_funcs[] = {
+     &_MTLResidencySet_removeAllAllocations,
+     &_MTLResidencySet_commit,
+     &_MTLCommandQueue_addResidencySet,
++    &_MTLDevice_newHeap,
++    &_MTLDevice_heapBufferSizeAndAlign,
++    &_MTLDevice_heapTextureSizeAndAlign,
++    &_MTLHeap_newBuffer,
++    &_MTLHeap_newTexture,
++    &_MTLDevice_newIndirectCommandBuffer,
++    &_MTLDevice_newLibraryWithSource,
++    &_MTLTexture_getBytes,
+     &_MTLDevice_newBufferMapped,
+     &_MTLSharedEvent_cancelWin32Events,
+ };
+diff --git a/src/winemetal/winemetal_thunks.c b/src/winemetal/winemetal_thunks.c
+index a072468..ff5b617 100644
+--- a/src/winemetal/winemetal_thunks.c
++++ b/src/winemetal/winemetal_thunks.c
+@@ -1233,13 +1233,94 @@ MTLCommandQueue_addResidencySet(obj_handle_t queue, obj_handle_t residency_set)
+   UNIX_CALL(137, &params);
+ }
+ 
++WINEMETAL_API obj_handle_t
++MTLDevice_newHeap(obj_handle_t device, const struct WMTHeapInfo *info) {
++  struct unixcall_mtldevice_newheap params;
++  params.device = device;
++  WMT_MEMPTR_SET(params.info, info);
++  UNIX_CALL(138, &params);
++  return params.ret;
++}
++
++WINEMETAL_API struct WMTSizeAndAlign
++MTLDevice_heapBufferSizeAndAlign(obj_handle_t device, uint64_t length, enum WMTResourceOptions options) {
++  struct unixcall_mtldevice_heapbuffersizeandalign params;
++  params.device = device;
++  params.length = length;
++  params.options = options;
++  UNIX_CALL(139, &params);
++  struct WMTSizeAndAlign ret;
++  ret.size = params.ret_size;
++  ret.align = params.ret_align;
++  return ret;
++}
++
++WINEMETAL_API struct WMTSizeAndAlign
++MTLDevice_heapTextureSizeAndAlign(obj_handle_t device, struct WMTTextureInfo *info) {
++  struct unixcall_mtldevice_heaptexturesizeandalign params;
++  params.device = device;
++  WMT_MEMPTR_SET(params.info, info);
++  UNIX_CALL(140, &params);
++  struct WMTSizeAndAlign ret;
++  ret.size = params.ret_size;
++  ret.align = params.ret_align;
++  return ret;
++}
++
++WINEMETAL_API obj_handle_t
++MTLHeap_newBuffer(obj_handle_t heap, struct WMTBufferInfo *info, uint64_t offset) {
++  struct unixcall_mtlheap_newbuffer params;
++  params.heap = heap;
++  WMT_MEMPTR_SET(params.info, info);
++  params.offset = offset;
++  UNIX_CALL(141, &params);
++  return params.ret;
++}
++
++WINEMETAL_API obj_handle_t
++MTLHeap_newTexture(obj_handle_t heap, struct WMTTextureInfo *info, uint64_t offset) {
++  struct unixcall_mtlheap_newtexture params;
++  params.heap = heap;
++  WMT_MEMPTR_SET(params.info, info);
++  params.offset = offset;
++  UNIX_CALL(142, &params);
++  return params.ret;
++}
++
++WINEMETAL_API obj_handle_t
++MTLDevice_newIndirectCommandBuffer(
++    obj_handle_t device, struct WMTIndirectCommandBufferInfo *info, uint64_t max_count, enum WMTResourceOptions options
++) {
++  struct unixcall_mtldevice_newicb params;
++  params.device = device;
++  WMT_MEMPTR_SET(params.info, info);
++  params.max_count = max_count;
++  params.options = options;
++  UNIX_CALL(143, &params);
++  return params.ret;
++}
++
++WINEMETAL_API obj_handle_t
++MTLDevice_newLibraryWithSource(obj_handle_t device, const char *source, uint64_t length, obj_handle_t *err_out) {
++  struct unixcall_mtldevice_newlibrarywithsource params;
++  params.device = device;
++  WMT_MEMPTR_SET(params.source, source);
++  params.length = length;
++  params.ret_error = 0;
++  params.ret_library = 0;
++  UNIX_CALL(144, &params);
++  if (err_out)
++    *err_out = params.ret_error;
++  return params.ret_library;
++}
++
+ WINEMETAL_API obj_handle_t
+ MTLDevice_newBufferMapped(obj_handle_t device, struct WMTBufferInfo *info) {
+   struct unixcall_mtldevice_newbuffer params;
+   params.device = device;
+   WMT_MEMPTR_SET(params.info, info);
+   params.ret = 0;
+-  UNIX_CALL(138, &params);
++  UNIX_CALL(146, &params);
+   return params.ret;
+ }
+ 
+@@ -1249,5 +1330,23 @@ MTLSharedEvent_cancelWin32Events(obj_handle_t event, obj_handle_t after_event, u
+   params.shared_event = event;
+   params.after_event = after_event;
+   params.after_value = after_value;
+-  UNIX_CALL(139, &params);
++  UNIX_CALL(147, &params);
++}
++
++WINEMETAL_API void
++MTLTexture_getBytes(
++    obj_handle_t texture, struct WMTOrigin origin, struct WMTSize size, uint64_t level, uint64_t slice,
++    struct WMTMemoryPointer data, uint64_t bytes_per_row, uint64_t bytes_per_image
++) {
++  // use compatible struct
++  struct unixcall_mtltexture_replaceregion params;
++  params.texture = texture;
++  params.origin = origin;
++  params.size = size;
++  params.level = level;
++  params.slice = slice;
++  params.data = data;
++  params.bytes_per_row = bytes_per_row;
++  params.bytes_per_image = bytes_per_image;
++  UNIX_CALL(145, &params);
+ }

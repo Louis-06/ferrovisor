@@ -30,6 +30,11 @@ const RUST: &[&str] = &[
     "guest/fv-agent",
     "guest/fv-agent-linux",
 ];
+/// Commande en ligne : elle traduit elle-même ce qu'elle affiche (`dire!`, `alerter!`, `t!`), ses
+/// affichages sont donc relevés aussi. Son aide clap est contrôlée par ses propres tests.
+const CLI: &str = "crates/fvctl";
+/// Macros qui affichent sans traduire : pas de texte français en dur dans `fvctl`.
+const RAW_PRINTS: &[&str] = &["println!(", "eprintln!(", "print!(", "eprint!("];
 const SWIFT: &[&str] = &[
     "app/Sources/Ferrovisor",
     "app/Sources/FerrovisorKit",
@@ -96,8 +101,9 @@ fn close_paren(c: &[char], open: usize) -> usize {
     c.len()
 }
 
-/// Chaînes d'un source. `swift` : interpolation `\(…)` ; sinon valeurs `{…}` de Rust.
-fn strings(src: &str, swift: bool) -> Vec<Found> {
+/// Chaînes d'un source. `swift` : interpolation `\(…)` ; sinon valeurs `{…}` de Rust. `silent` :
+/// macros et appels dont les textes sont ignorés.
+fn strings(src: &str, swift: bool, silent: &[&str]) -> Vec<Found> {
     let src = if swift {
         src
     } else {
@@ -149,7 +155,7 @@ fn strings(src: &str, swift: bool) -> Vec<Found> {
                 i += 1;
             }
             i += 1;
-        } else if !swift && (i == 0 || !is_ident(c[i - 1])) && SILENT.iter().any(|m| rest(m)) {
+        } else if !swift && (i == 0 || !is_ident(c[i - 1])) && silent.iter().any(|m| rest(m)) {
             let open = i + c[i..].iter().position(|x| *x == '(').unwrap_or(0);
             let end = close_paren(&c, open);
             line += c[i..end].iter().filter(|x| **x == '\n').count();
@@ -228,6 +234,23 @@ fn strings(src: &str, swift: bool) -> Vec<Found> {
 /// Un saut de ligne réel dans une chaîne Rust n'existe que dans un script.
 fn script(s: &str) -> bool {
     s.starts_with("#!") || s.starts_with("# ") || s.starts_with("usage") || s.contains('\n')
+}
+
+/// Textes français passés directement à `println!` et consorts : ils échapperaient à la traduction.
+fn untranslated_prints(src: &str) -> Vec<Found> {
+    // Le relevé avec et sans les affichages : la différence est ce qu'ils contiennent.
+    let without: BTreeSet<Found> = strings(src, false, SILENT).into_iter().collect();
+    let silent: Vec<&str> = SILENT
+        .iter()
+        .copied()
+        .filter(|m| !RAW_PRINTS.contains(m))
+        // Un fragment déjà traduit, passé à `println!` (colonnes d'un tableau), est en règle.
+        .chain(["t!(", "tr("])
+        .collect();
+    strings(src, false, &silent)
+        .into_iter()
+        .filter(|f| !without.contains(f) && french(&f.0))
+        .collect()
 }
 
 /// Texte français destiné à être lu (et non clé, chemin ou commande).
@@ -324,7 +347,7 @@ pub fn parse_strings(s: &str) -> Res<BTreeMap<String, String>> {
             continue;
         }
         let err = || format!("{STRINGS}:{} : ligne mal formée", n + 1);
-        let lits = strings(l, true);
+        let lits = strings(l, true, SILENT);
         let [(_, _), (_, _)] = lits.as_slice() else {
             return Err(err());
         };
@@ -414,7 +437,14 @@ pub fn run(args: &[&str]) -> Res<()> {
         .collect();
     let only = args.first().copied().unwrap_or("");
     let mut missing = 0;
-    for (dirs, ext, swift) in [(RUST, ".rs", false), (SWIFT, ".swift", true)] {
+    // `fvctl` affiche lui-même : seuls les journaux et les assertions y sont muets.
+    let cli_silent: Vec<&str> = SILENT
+        .iter()
+        .copied()
+        .filter(|m| !RAW_PRINTS.contains(m))
+        .collect();
+    let rust: Vec<&str> = RUST.iter().copied().chain([CLI]).collect();
+    for (dirs, ext, swift) in [(rust.as_slice(), ".rs", false), (SWIFT, ".swift", true)] {
         for d in dirs.iter().filter(|d| d.contains(only)) {
             let mut files = Vec::new();
             let base = if swift {
@@ -426,10 +456,21 @@ pub fn run(args: &[&str]) -> Res<()> {
             for f in files {
                 let src = fs::read_to_string(&f).map_err(ctx("lecture d'un source"))?;
                 let mut seen = BTreeSet::new();
-                for (s, line) in strings(&src, swift) {
+                let cli = *d == CLI;
+                let silent = if cli { &cli_silent[..] } else { SILENT };
+                if cli {
+                    for (s, line) in untranslated_prints(&src) {
+                        let p = f.strip_prefix(&r).unwrap_or(&f);
+                        println!("{}:{line}\taffiché sans traduction : {s}", p.display());
+                        missing += 1;
+                    }
+                }
+                for (s, line) in strings(&src, swift, silent) {
                     let k = shape(&s);
                     let set = if swift { &swift_known } else { &known };
-                    if french(&s) && (swift || !script(&s)) && !set.contains(&k) && seen.insert(k) {
+                    // Dans `fvctl`, un texte de plusieurs lignes est un message, pas un script.
+                    let read = swift || cli || !script(&s);
+                    if french(&s) && read && !set.contains(&k) && seen.insert(k) {
                         let p = f.strip_prefix(&r).unwrap_or(&f);
                         println!("{}:{line}\t{s}", p.display());
                         missing += 1;
@@ -464,7 +505,7 @@ mod tests {
         let s = "// \"pas ça\"\nlet a = 'x'; let q = '\"'; info!(n = 1, \"journal (ouvert)\");\n\
                  format!(\"VM « {name} » : {:?}, {{x}} \\\n   suite\", b);\n#[cfg(test)]\nmod tests { \"test\" }";
         assert_eq!(
-            strings(s, false),
+            strings(s, false, SILENT),
             [("VM « {} » : {}, {{x}} suite".to_string(), 3)]
         );
     }
@@ -472,13 +513,22 @@ mod tests {
     #[test]
     fn module_de_test_sans_corps_ignore() {
         let s = "#[cfg(test)]\nmod t;\nlet a = \"texte\";\n#[cfg(test)]\nmod u {\n\"non\"; }";
-        assert_eq!(strings(s, false), [("texte".to_string(), 3)]);
+        assert_eq!(strings(s, false, SILENT), [("texte".to_string(), 3)]);
+    }
+
+    #[test]
+    fn affichage_direct_en_francais_repere() {
+        let s = "println!(\"Aucune VM.\");\nprintln!(\"{}\", t!(\"Aucune règle\"));\ndire!(\"Prête à l'emploi\");";
+        assert_eq!(untranslated_prints(s), [("Aucune VM.".to_string(), 1)]);
     }
 
     #[test]
     fn releve_swift() {
         let s = "Text(\"Outils : \\(a.map { \"(\\($0))\" }.joined()) fin\") // \"non\"";
-        assert_eq!(strings(s, true), [("Outils : {} fin".to_string(), 1)]);
+        assert_eq!(
+            strings(s, true, SILENT),
+            [("Outils : {} fin".to_string(), 1)]
+        );
     }
 
     #[test]
