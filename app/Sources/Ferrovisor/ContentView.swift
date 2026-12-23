@@ -34,6 +34,9 @@ struct ContentView: View {
         }
         .tint(.rust)
         .sheet(isPresented: $model.showNewVM) { NewVMSheet() }
+        .sheet(isPresented: Binding(get: { model.updates.showing }, set: { model.updates.showing = $0 })) {
+            if let release = model.updates.available { UpdateSheet(release: release, model: model) }
+        }
         .sheet(
             isPresented: Binding(
                 get: { model.cloneUI.source != nil },
@@ -73,14 +76,7 @@ struct ContentView: View {
             }
         )
         .task { await model.updates.checkIfDue() }
-        // Rafraîchissement toutes les 2 s tant que la fenêtre est visible.
         .task { await model.loadDoctor() }
-        .task {
-            while !Task.isCancelled {
-                await model.refresh()
-                try? await Task.sleep(for: .seconds(2))
-            }
-        }
     }
 }
 

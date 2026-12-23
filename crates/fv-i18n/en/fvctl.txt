@@ -2641,3 +2641,36 @@ en: Continues a paused VM, or resumes a suspended VM
 
 fr: VM déjà suspendue : abandonne la mémoire enregistrée (démarrage normal ensuite)
 en: VM already suspended: discards the saved memory (normal start afterwards)
+
+fr: « {} » démarre à l'ouverture de session, si Ferrovisor s'ouvre aussi.
+en: “{1}” starts at login, if Ferrovisor opens too.
+
+fr: « {} » ne démarre pas à l'ouverture de session.
+en: “{1}” does not start at login.
+
+fr: Démarrage d'une VM par l'app à l'ouverture de session du Mac (sans argument, affiche le réglage)
+en: Start of a VM by the app when you log in to the Mac (without argument, shows the setting)
+
+fr: Cherche une version plus récente sur la page GitHub du projet
+en: Looks for a newer version on the project's GitHub page
+
+fr: Télécharge aussi son image disque et vérifie sa somme (rien n'est installé)
+en: Also downloads its disk image and verifies its checksum (nothing is installed)
+
+fr: Ferrovisor {} est disponible : {}
+en: Ferrovisor {1} is available: {2}
+
+fr: Image vérifiée : {}
+en: Verified image: {1}
+
+fr: Ferrovisor {} est à jour.
+en: Ferrovisor {1} is up to date.
+
+fr: Rapport de diagnostic à joindre à un signalement, sans nom, adresse ni chemin personnel
+en: Diagnostic report to attach to a bug report, without names, addresses or personal paths
+
+fr: Fichier à écrire (absent : affiche le rapport)
+en: File to write (absent: prints the report)
+
+fr: Rapport écrit : {}. Relisez-le avant de le publier.
+en: Report written: {1}. Read it before posting it.

@@ -500,7 +500,6 @@
 "VM ou adresse IP" = "VM or IP address";
 "VM « %@ » introuvable." = "VM “%@” not found.";
 "Vider la vue" = "Clear view";
-"Voir la nouvelle version" = "View new version";
 "Votre Mac héberge les machines virtuelles. Les réseaux « Hôte seul » ont une interface côté Mac ; les redirections de ports (pointillés) exposent des services de VM sur 127.0.0.1." = "Your Mac hosts the virtual machines. Host-only networks have an interface on the Mac side; port forwarding (dashed lines) exposes VM services on 127.0.0.1.";
 "Vous répondez vous-même aux questions de l'installation de Windows." = "You answer the Windows installation questions yourself.";
 "Vulkan et Direct3D 11 accélérés par le GPU du Mac. Le pilote 3D n'est pas signé par Microsoft : Windows passe en mode test (filigrane « Mode test ») et Secure Boot est coupé. L'installation est automatique. Fonctionnalité expérimentale." = "Vulkan and Direct3D 11 accelerated by the Mac’s GPU. The 3D driver isn’t signed by Microsoft: Windows switches to test mode (“Test Mode” watermark) and Secure Boot is turned off. Installation is automatic. Experimental feature.";
@@ -611,3 +610,19 @@
 "Machine virtuelle en pause" = "Virtual machine paused";
 "Reprendre la VM où elle en était" = "Resume the VM where it left off";
 "Éteindre la VM proprement ; la flèche propose la pause, la suspension et l'arrêt forcé" = "Shut the VM down cleanly; the arrow offers pause, suspend and force stop";
+"Icône dans la barre des menus" = "Icon in the Menu Bar";
+"Ouvrir Ferrovisor" = "Open Ferrovisor";
+"Quitter Ferrovisor" = "Quit Ferrovisor";
+"Les VM en marche continuent" = "Running VMs keep running";
+"Démarrer à l'ouverture de session" = "Start at login";
+"Ferrovisor s'ouvre avec votre session et démarre cette VM" = "Ferrovisor opens when you log in and starts this VM";
+"macOS n'autorise pas Ferrovisor à s'ouvrir avec la session. Activez-le dans Réglages Système › Général › Ouverture." = "macOS does not allow Ferrovisor to open at login. Turn it on in System Settings › General › Login Items.";
+"Nouveautés et téléchargement…" = "What's New and Download…";
+"Ferrovisor %@" = "Ferrovisor %@";
+"Voir sur GitHub" = "View on GitHub";
+"Télécharger et ouvrir" = "Download and Open";
+"Une fois l'image ouverte : éteignez vos VM, quittez Ferrovisor, puis glissez la nouvelle version dans Applications. Vos VM ne changent pas." = "Once the image is open: shut down your VMs, quit Ferrovisor, then drag the new version to Applications. Your VMs do not change.";
+"Plus tard" = "Later";
+"Exporter un diagnostic…" = "Export Diagnostic…";
+"Signaler un problème…" = "Report a Problem…";
+"Le rapport contient les versions, les réglages techniques et la fin des journaux. Les noms, adresses et chemins personnels en sont retirés ; relisez-le avant de le publier." = "The report contains versions, technical settings and the end of the logs. Names, addresses and personal paths are removed; read it before posting it.";

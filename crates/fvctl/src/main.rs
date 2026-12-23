@@ -367,6 +367,25 @@ enum Command {
         #[arg(value_parser = ["on", "off"])]
         state: Option<String>,
     },
+    /// Rapport de diagnostic à joindre à un signalement, sans nom, adresse ni chemin personnel
+    Diagnostic {
+        /// Fichier à écrire (absent : affiche le rapport)
+        file: Option<PathBuf>,
+    },
+    /// Cherche une version plus récente sur la page GitHub du projet
+    Update {
+        /// Télécharge aussi son image disque et vérifie sa somme (rien n'est installé)
+        #[arg(long)]
+        download: bool,
+    },
+    /// Démarrage d'une VM par l'app à l'ouverture de session du Mac (sans argument, affiche le
+    /// réglage)
+    LoginStart {
+        name: String,
+        /// `on` ou `off`
+        #[arg(value_parser = ["on", "off"])]
+        state: Option<String>,
+    },
     /// Réglages d'écran d'une VM (étape 20a) : sans option, affiche le réglage. `--mode fit`
     /// (défaut : la résolution suit la fenêtre de l'app) ou `fixed` (résolution imposée,
     /// `--resolution`). VM arrêtée : pris au prochain démarrage (annoncé par l'EDID du GPU
@@ -7010,6 +7029,70 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                         dire!("Partition du système non étendue : {}", fv_i18n::tr(reason))
                     }
                 }
+            }
+        }
+        Command::Diagnostic { file } => match file {
+            None => print!("{}", manager.diagnostic()),
+            Some(f) => {
+                manager.export_diagnostic(&f)?;
+                dire!(
+                    "Rapport écrit : {}. Relisez-le avant de le publier.",
+                    f.display()
+                );
+            }
+        },
+        Command::Update { download } => {
+            let found = fv_catalog::release::check(env!("CARGO_PKG_VERSION"))?;
+            let file = match (&found, download) {
+                (Some(r), true) => {
+                    let last = std::cell::Cell::new(-1);
+                    let progress = |p: &fv_catalog::Progress| {
+                        let pc = (p.fraction().unwrap_or(0.0) * 10.0) as i32;
+                        if !json_out && p.phase == fv_catalog::Phase::Downloading && pc > last.get()
+                        {
+                            last.set(pc);
+                            eprintln!("{} %", pc * 10);
+                        }
+                    };
+                    Some(manager.fetch_update(
+                        r,
+                        &fv_catalog::FetchOptions {
+                            progress: &progress,
+                            cancel: &std::sync::atomic::AtomicBool::new(false),
+                            test_base: None,
+                        },
+                    )?)
+                }
+                _ => None,
+            };
+            if json_out {
+                print_json(&serde_json::json!({
+                    "installed": env!("CARGO_PKG_VERSION"),
+                    "available": found.as_ref().map(|r| &r.version),
+                    "url": found.as_ref().map(|r| &r.url),
+                    "file": file,
+                }));
+            } else if let Some(r) = &found {
+                dire!("Ferrovisor {} est disponible : {}", r.version, r.url);
+                if let Some(f) = &file {
+                    dire!("Image vérifiée : {}", f.display());
+                }
+            } else {
+                dire!("Ferrovisor {} est à jour.", env!("CARGO_PKG_VERSION"));
+            }
+        }
+        Command::LoginStart { name, state } => {
+            let info = match state.as_deref() {
+                None => manager.get(&name)?,
+                Some(s) => manager.set_start_at_login(&name, s == "on")?,
+            };
+            let on = info.config.start_at_login;
+            if json_out {
+                print_json(&serde_json::json!({ "name": name, "start_at_login": on }));
+            } else if on {
+                dire!("« {name} » démarre à l'ouverture de session, si Ferrovisor s'ouvre aussi.");
+            } else {
+                dire!("« {name} » ne démarre pas à l'ouverture de session.");
             }
         }
         Command::Audio { name, state } => {

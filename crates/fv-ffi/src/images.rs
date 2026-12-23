@@ -168,6 +168,41 @@ impl FvManager {
         Ok(path.to_string_lossy().into_owned())
     }
 
+    /// Télécharge l'image disque d'une nouvelle version de l'app et vérifie sa somme ; renvoie son
+    /// chemin. Annulable et repris comme [`Self::fetch_image`].
+    pub fn fetch_update(
+        &self,
+        release: crate::NewRelease,
+        listener: Option<Arc<dyn ImageListener>>,
+        cancel: Arc<CancelToken>,
+    ) -> Result<String, FvError> {
+        let progress = |p: &fv_catalog::Progress| {
+            if let Some(l) = &listener {
+                l.on_image_progress(
+                    phase(p.phase),
+                    p.done,
+                    p.total,
+                    p.bytes_per_sec,
+                    p.source.clone(),
+                );
+            }
+        };
+        let path = self.manager.fetch_update(
+            &fv_catalog::release::NewRelease {
+                version: release.version,
+                url: release.url,
+                notes: release.notes,
+                dmg_size: release.dmg_size,
+            },
+            &FetchOptions {
+                progress: &progress,
+                cancel: &cancel.flag,
+                test_base: None,
+            },
+        )?;
+        Ok(path.to_string_lossy().into_owned())
+    }
+
     /// Relit l'image du cache et en compare la somme à celle du catalogue.
     pub fn verify_image(&self, id: String, cancel: Arc<CancelToken>) -> Result<(), FvError> {
         Ok(self.manager.verify_image(&id, &cancel.flag, &|_| {})?)

@@ -19,6 +19,13 @@ authorization that Apple reserves for registered developers).
 | Windows 3D acceleration | **experimental**: viogpu3d driver signed by Microsoft, shipped in the app, compatible with Secure Boot; self-contained 3D stack (17c); Direct3D 11, Vulkan, and a first version of Direct3D 12 (shader model 5.1 only) | `docs/phase-7a.md`, `docs/phase-26.md`, `docs/phase-27.md` |
 | Linux 3D acceleration | **experimental, disabled by default** (step 20c): OpenGL 4.1 through virgl (CGL, `vrend` in `fv-vmm`) accelerates the Kali and Ubuntu desktop (glmark2 6.6 times faster than llvmpipe), Vulkan through Venus (guest kernel 7.2+); `fvctl gpu VM virgl` | `docs/phase-20c.md`, `docs/phase-16g.md` |
 
+## Step 28: everyday comfort and reliability (in progress)
+
+Done, details in `docs/phase-28.md`: change processors, memory and disk size after creation; pause and suspend; menu bar
+icon and VMs started at login; updates from GitHub releases; diagnostic report; full trial before a release.
+
+Next: GitHub Actions (tests, and draft releases built from source), microphone, nested virtualization, USB devices, Direct3D 12 shader model 6.
+
 ## Step 24: preparing the publication
 
 - **24a (done)**: VM sound (Intel HD Audio card, output only). See `docs/phase-24.md`.

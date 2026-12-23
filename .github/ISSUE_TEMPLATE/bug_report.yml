@@ -16,6 +16,13 @@ body:
     validations:
       required: true
   - type: textarea
+    id: diagnostic
+    attributes:
+      label: Diagnostic report
+      description: |
+        In Ferrovisor, choose Help > Export Diagnostic… (or run `fvctl diagnostic report.txt`) and drop the file here.
+        Names, addresses and personal paths are removed automatically, but please read it before posting.
+  - type: textarea
     id: steps
     attributes:
       label: How to reproduce it

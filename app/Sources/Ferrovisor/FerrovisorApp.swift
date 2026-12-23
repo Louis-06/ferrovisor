@@ -14,7 +14,7 @@ struct FerrovisorApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("Ferrovisor") {
+        WindowGroup("Ferrovisor", id: "main") {
             ContentView()
                 .environment(model)
                 .frame(minWidth: 760, minHeight: 480)
@@ -32,8 +32,28 @@ struct FerrovisorApp: App {
                 }
             }
             UpdateCommands(updates: model.updates)
+            CommandGroup(replacing: .help) {
+                Button("Exporter un diagnostic…") { Task { await model.exportDiagnostic() } }
+                Button("Signaler un problème…") {
+                    if let url = URL(string: "https://github.com/Louis-06/ferrovisor/issues/new/choose") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+            }
+            CommandGroup(after: .appInfo) {
+                Toggle(
+                    "Icône dans la barre des menus",
+                    isOn: Binding(get: { model.menuBar.visible }, set: { model.menuBar.visible = $0 }))
+            }
             MachineCommands(model: model)
             PresentationCommands(model: model)
+        }
+
+        MenuBarExtra(
+            "Ferrovisor", systemImage: "desktopcomputer",
+            isInserted: Binding(get: { model.menuBar.visible }, set: { model.menuBar.visible = $0 })
+        ) {
+            MenuBarContent(model: model)
         }
 
         WindowGroup("Écran", id: "display", for: String.self) { name in

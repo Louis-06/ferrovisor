@@ -204,6 +204,8 @@ impl Manager {
             }
             config.name = new_name.to_string();
             config.created_at = chrono::Utc::now();
+            // Choix propre à la VM d'origine : deux copies ne doivent pas s'ouvrir avec la session.
+            config.start_at_login = false;
             let config: VmConfig = config.clone();
             b.save(&config)?;
             Ok(())

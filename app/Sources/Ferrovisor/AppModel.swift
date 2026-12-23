@@ -21,6 +21,7 @@ final class AppModel {
     /// Message d'aide affiché après l'attache du média des outils, par nom de VM.
     var toolsHint: [String: String] = [:]
     let updates = UpdateCheck()
+    let menuBar = MenuBarSettings()
     var errorMessage: String?
     var toolChecks: [ToolCheck] = []
     var showNewVM = false
@@ -121,6 +122,48 @@ final class AppModel {
         async let support = service.hostSupport()
         toolChecks = await service.doctor()
         self.support = await support
+    }
+
+    /// Suit les VM tant que l'app tourne : la barre des menus vit sans fenêtre.
+    func run(atLogin: Bool) async {
+        await refresh()
+        if atLogin {
+            // Une par une : leurs démarrages simultanés se disputeraient le disque.
+            for name in LoginStart.targets(vms) { await start(name) }
+        }
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(2))
+            await refresh()
+        }
+    }
+
+    /// Rapport à joindre à un signalement : choix du fichier, écriture, puis Finder.
+    func exportDiagnostic() async {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "ferrovisor-diagnostic.txt"
+        panel.message = String(
+            localized: "Le rapport contient les versions, les réglages techniques et la fin des journaux. Les noms, adresses et chemins personnels en sont retirés ; relisez-le avant de le publier.")
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try await service.exportDiagnostic(to: url)
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } catch {
+            errorMessage = message(for: error)
+        }
+    }
+
+    func setStartAtLogin(_ name: String, _ on: Bool) async {
+        do {
+            try await service.setStartAtLogin(name, on)
+            await refresh()
+            if try !menuBar.syncLoginItem(wanted: vms.contains { $0.startAtLogin }) {
+                errorMessage = String(
+                    localized: "macOS n'autorise pas Ferrovisor à s'ouvrir avec la session. Activez-le dans Réglages Système › Général › Ouverture.")
+            }
+        } catch {
+            errorMessage = message(for: error)
+            await refresh()
+        }
     }
 
     func refresh() async {

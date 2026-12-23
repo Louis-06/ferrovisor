@@ -183,7 +183,8 @@ struct DisplayWindow: View {
                         .controlSize(.large)
                         .disabled(model.pending[name] != nil)
                     }
-                    .foregroundStyle(.white)
+                    .padding(28)
+                    .background(.background, in: .rect(cornerRadius: 14))
                 }
             case .waiting(let reason):
                 waiting(reason)

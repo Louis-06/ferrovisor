@@ -58,8 +58,12 @@ pub fn set_display_english(on: bool) {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct NewRelease {
     pub version: String,
-    /// Page à ouvrir dans le navigateur (rien n'est téléchargé par l'app).
+    /// Page à ouvrir dans le navigateur.
     pub url: String,
+    /// Notes de version (Markdown).
+    pub notes: String,
+    /// Taille de l'image disque ; `nil` : à prendre sur la page.
+    pub dmg_size: Option<u64>,
 }
 
 /// Cherche une version plus récente (requête réseau : jamais sur le fil de l'interface).
@@ -69,6 +73,8 @@ pub fn check_new_release() -> Result<Option<NewRelease>, FvError> {
         Ok(r) => Ok(r.map(|r| NewRelease {
             version: r.version,
             url: r.url,
+            notes: r.notes,
+            dmg_size: r.dmg_size,
         })),
         Err(e) => Err(FvError::Backend {
             message: fv_i18n::tr(e.to_string()),
@@ -306,6 +312,7 @@ pub struct VmInfo {
     pub keyboard_mode: KeyboardMode,
     /// Carte son présente (sortie sur les haut-parleurs du Mac).
     pub audio: bool,
+    pub start_at_login: bool,
     /// Presse-papiers partagé avec l'invité (via l'agent).
     pub clipboard_sharing: bool,
     /// Résolution de l'invité : suit la fenêtre ou fixe.
@@ -405,6 +412,7 @@ impl From<CoreInfo> for VmInfo {
             tools_attached: c.tools_media,
             keyboard_mode: c.keyboard.mode.into(),
             audio: c.audio,
+            start_at_login: c.start_at_login,
             clipboard_sharing: c.sharing.clipboard,
             display_resize: c.display.resize.into(),
             display_retina: c.display.retina,
@@ -1034,6 +1042,18 @@ impl FvManager {
                 disk_gib: Some(disk_gib),
             },
         )?;
+        Ok(())
+    }
+
+    /// Rapport de diagnostic sans donnée personnelle (long : hors du fil de l'interface).
+    pub fn export_diagnostic(&self, path: String) -> Result<(), FvError> {
+        Ok(self
+            .manager
+            .export_diagnostic(std::path::Path::new(&path))?)
+    }
+
+    pub fn set_start_at_login(&self, name: String, on: bool) -> Result<(), FvError> {
+        self.manager.set_start_at_login(&name, on)?;
         Ok(())
     }
 

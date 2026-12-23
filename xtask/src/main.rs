@@ -16,6 +16,7 @@ mod i18n;
 mod licenses;
 mod nethelper;
 mod tpm;
+mod trial;
 mod util;
 mod verify;
 mod vmm;
@@ -42,6 +43,9 @@ const USAGE: &str = "usage : cargo xtask <commande>
   net-helper                assistant réseau privilégié et son installateur (signature ad hoc)
   verify [APP]              contrôle les artefacts déjà construits (ELF, PE, Mach-O, signatures) et
                             l'app empaquetée (APP, sinon dist/dmg/Ferrovisor.app si elle existe)
+  trial [--accept] VM…      essai complet avant une version : clone chaque VM de base, la démarre, ouvre une
+                            fenêtre, compare l'écran, suspend, reprend, arrête et supprime le clone
+                            (--accept : les écrans obtenus deviennent la référence)
   i18n [CRATE]              textes de l'app sans traduction anglaise (échoue s'il en manque)
   manifest DOSSIER          liste fichiers, droits et SHA-256 d'une app (comparaison de constructions)";
 
@@ -58,6 +62,7 @@ fn main() -> ExitCode {
         Some("net-helper") => nethelper::run(),
         Some("dmg") => dmg::run(&rest),
         Some("verify") => verify::run(&rest),
+        Some("trial") => trial::run(&rest),
         Some("i18n") => i18n::run(&rest),
         Some("manifest") => app::manifest_cmd(&rest),
         Some("help" | "--help" | "-h") | None => {

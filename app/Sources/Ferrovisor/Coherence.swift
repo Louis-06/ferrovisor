@@ -1294,6 +1294,18 @@ final class CoherenceController {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// L'icône de la barre des menus reste utile sans fenêtre.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        Self.model?.menuBar.visible != true
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        guard let model = Self.model else { return }
+        // À lire maintenant : l'évènement de lancement n'existe que pendant cet appel.
+        let atLogin = model.menuBar.isLoginLaunch()
+        Task { await model.run(atLogin: atLogin) }
+    }
+
     /// Posé par `FerrovisorApp` avant l'ouverture des fenêtres.
     static var model: AppModel?
 

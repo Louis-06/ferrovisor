@@ -1,22 +1,39 @@
 //! Recherche d'une version plus récente de l'app sur la page GitHub du projet.
 //!
-//! Une seule requête HTTPS anonyme, sans version installée, identifiant ni donnée du Mac. Rien
-//! n'est téléchargé ni installé : l'app affiche un lien. La réponse n'est pas digne de confiance :
-//! taille bornée, étiquette validée, adresse de la page reconstruite ici (jamais lue).
+//! La recherche est une seule requête HTTPS anonyme, sans version installée, identifiant ni donnée
+//! du Mac. L'image disque n'est téléchargée qu'à la demande, puis comparée à la somme publiée à
+//! côté d'elle ; elle n'est jamais installée ici. La réponse de GitHub n'est pas digne de
+//! confiance : taille bornée, étiquette validée, adresses reconstruites ici (jamais lues).
+//!
+//! La somme protège d'un fichier abîmé, pas d'une publication falsifiée : les deux viennent du
+//! même endroit. macOS garde donc son contrôle habituel (l'app marque l'image « téléchargée »).
 
 use std::cmp::Ordering;
+use std::path::PathBuf;
 
-use crate::{fetch, CatalogError};
+use crate::{fetch, Cache, CatalogError, Checksum, FetchOptions, Target};
 
 const API: &str = "https://api.github.com/repos/Louis-06/ferrovisor/releases?per_page=20";
 const PAGE: &str = "https://github.com/Louis-06/ferrovisor/releases/tag/";
+const FILES: &str = "https://github.com/Louis-06/ferrovisor/releases/download/";
 const MAX_BODY: u64 = 2 << 20;
+const MAX_NOTES: usize = 20_000;
+const MAX_DMG: u64 = 2 << 30;
 
 /// Version publiée plus récente que celle qui tourne.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewRelease {
     pub version: String,
     pub url: String,
+    /// Notes de version (Markdown), telles que publiées : à afficher comme du texte.
+    pub notes: String,
+    /// Taille de l'image disque ; `None` : pas (encore) publiée avec sa somme.
+    pub dmg_size: Option<u64>,
+}
+
+/// Nom de l'image disque d'une version, comme `cargo xtask dmg` la produit.
+fn dmg_name(version: &str) -> String {
+    format!("Ferrovisor-{version}-arm64.dmg")
 }
 
 /// `1.2.3` ou `1.2.3-alpha.4` (précédence de SemVer ; métadonnées `+…` refusées).
@@ -88,7 +105,7 @@ fn newest(json: &[u8], current: &str) -> Result<Option<NewRelease>, CatalogError
     let Some(cur) = parse(current) else {
         return Ok(None);
     };
-    let mut best: Option<(Version<'_>, &str)> = None;
+    let mut best: Option<(Version<'_>, &str, &serde_json::Value)> = None;
     for r in &list {
         if r["draft"].as_bool() == Some(true) {
             continue;
@@ -103,22 +120,91 @@ fn newest(json: &[u8], current: &str) -> Result<Option<NewRelease>, CatalogError
         if (pre && cur.pre.is_empty()) || v <= cur {
             continue;
         }
-        if best.as_ref().is_none_or(|(b, _)| v > *b) {
-            best = Some((v, tag));
+        if best.as_ref().is_none_or(|(b, _, _)| v > *b) {
+            best = Some((v, tag, r));
         }
     }
-    Ok(best.map(|(_, tag)| NewRelease {
-        version: tag.strip_prefix('v').unwrap_or(tag).to_string(),
-        url: format!("{PAGE}{tag}"),
+    Ok(best.map(|(_, tag, r)| {
+        let version = tag.strip_prefix('v').unwrap_or(tag).to_string();
+        let dmg = dmg_name(&version);
+        let asset = |name: &str| {
+            let a = r["assets"].as_array()?.iter().find(|a| a["name"] == name)?;
+            a["size"].as_u64()
+        };
+        NewRelease {
+            url: format!("{PAGE}{tag}"),
+            notes: r["body"]
+                .as_str()
+                .unwrap_or("")
+                .chars()
+                .take(MAX_NOTES)
+                .collect(),
+            dmg_size: asset(&dmg)
+                .filter(|s| (1..=MAX_DMG).contains(s))
+                .filter(|_| asset(&format!("{dmg}.sha256")).is_some()),
+            version,
+        }
     }))
 }
 
-/// Interroge GitHub (bloquant : jamais sur le fil de l'interface).
-pub fn check(current: &str) -> Result<Option<NewRelease>, CatalogError> {
+/// `<64 chiffres hexadécimaux>  <nom>`, le format de `shasum`.
+fn parse_sum(text: &str, name: &str) -> Option<String> {
+    let mut f = text.split_whitespace();
+    let (sum, file) = (f.next()?, f.next()?);
+    let ok = sum.len() == 64
+        && sum.bytes().all(|b| b.is_ascii_hexdigit())
+        && file.trim_start_matches('*') == name
+        && f.next().is_none();
+    ok.then(|| sum.to_ascii_lowercase())
+}
+
+/// Télécharge l'image disque de `release` dans `cache` et vérifie sa somme. Les images d'autres
+/// versions déjà téléchargées là sont retirées.
+pub fn download(
+    release: &NewRelease,
+    cache: &Cache,
+    opts: &FetchOptions<'_>,
+) -> Result<PathBuf, CatalogError> {
+    let missing = || CatalogError::Network("cette version n'a pas d'image disque publiée".into());
+    let v = &release.version;
+    let size = release.dmg_size.ok_or_else(missing)?;
+    if parse(v).is_none() {
+        return Err(missing());
+    }
+    let name = dmg_name(v);
+    let base = match opts.test_base.clone().or_else(fetch::test_base_from_env) {
+        Some(b) if fetch::is_local_http(&b) => format!("{}/", b.trim_end_matches('/')),
+        _ => format!("{FILES}v{v}/"),
+    };
+    let text = get(
+        &format!("{base}{name}.sha256"),
+        1024,
+        base.starts_with("http://"),
+    )?;
+    let sum = parse_sum(&String::from_utf8_lossy(&text), &name)
+        .ok_or_else(|| CatalogError::Network("somme de contrôle publiée illisible".into()))?;
+    if let Ok(dir) = std::fs::read_dir(cache.dir()) {
+        for e in dir.flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if n.starts_with("Ferrovisor-") && !n.starts_with(&name) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    let target = Target {
+        file_name: &name,
+        size,
+        checksum: Checksum::Sha256(&sum),
+        hint: "",
+    };
+    fetch::fetch_file(&target, cache, opts, &[format!("{base}{name}")])
+}
+
+fn get(url: &str, limit: u64, allow_http: bool) -> Result<Vec<u8>, CatalogError> {
     let net = |e: ureq::Error| CatalogError::Network(e.to_string());
-    let mut r = fetch::agent(false)
-        .get(API)
-        .header("Accept", "application/vnd.github+json")
+    let mut r = fetch::agent(allow_http)
+        .get(url)
+        .header("Accept", "application/vnd.github+json, */*")
         .call()
         .map_err(net)?;
     if r.status().as_u16() != 200 {
@@ -127,13 +213,19 @@ pub fn check(current: &str) -> Result<Option<NewRelease>, CatalogError> {
             r.status().as_u16()
         )));
     }
-    let body = r
-        .body_mut()
+    r.body_mut()
         .with_config()
-        .limit(MAX_BODY)
+        .limit(limit)
         .read_to_vec()
-        .map_err(net)?;
-    newest(&body, current)
+        .map_err(net)
+}
+
+/// Interroge GitHub (bloquant : jamais sur le fil de l'interface).
+/// `FV_UPDATE_FROM` remplace la version installée (essais : proposer la version déjà publiée).
+pub fn check(current: &str) -> Result<Option<NewRelease>, CatalogError> {
+    let test = std::env::var("FV_UPDATE_FROM").ok();
+    let current = test.as_deref().unwrap_or(current);
+    newest(&get(API, MAX_BODY, false)?, current)
 }
 
 #[cfg(test)]
@@ -195,5 +287,65 @@ mod tests {
         assert_eq!(r.url, format!("{PAGE}v1.0.1"));
         assert!(newest(b"<html>", "1.0.0").is_err());
         assert!(newest(br#"{"message":"x"}"#, "1.0.0").is_err());
+    }
+
+    #[test]
+    fn image_disque_proposee_seulement_avec_sa_somme() {
+        let j = |assets: &str| format!(r#"[{{"tag_name":"v1.0.1","body":"é","assets":{assets}}}]"#);
+        let size = |a: &str| newest(j(a).as_bytes(), "1.0.0").unwrap().unwrap().dmg_size;
+        let dmg = r#"{"name":"Ferrovisor-1.0.1-arm64.dmg","size":5}"#;
+        let sum = r#"{"name":"Ferrovisor-1.0.1-arm64.dmg.sha256","size":9}"#;
+        assert_eq!(size(&format!("[{dmg},{sum}]")), Some(5));
+        assert_eq!(size(&format!("[{dmg}]")), None);
+        assert_eq!(size("null"), None);
+    }
+
+    #[test]
+    fn telechargement_verifie() {
+        use sha2::Digest;
+        let (d, c) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let name = dmg_name("1.0.1");
+        std::fs::write(d.path().join(&name), b"image").unwrap();
+        let sum: String = sha2::Sha256::digest(b"image")
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let put = |s: &str| {
+            std::fs::write(
+                d.path().join(format!("{name}.sha256")),
+                format!("{s}  {name}\n"),
+            )
+            .unwrap()
+        };
+        let srv = crate::testserver::TestServer::start(d.path());
+        let cache = Cache::new(c.path());
+        let run = || {
+            download(
+                &NewRelease {
+                    version: "1.0.1".into(),
+                    url: String::new(),
+                    notes: String::new(),
+                    dmg_size: Some(5),
+                },
+                &cache,
+                &FetchOptions {
+                    progress: &|_| {},
+                    cancel: &std::sync::atomic::AtomicBool::new(false),
+                    test_base: Some(srv.base_url()),
+                },
+            )
+        };
+        put("illisible");
+        assert!(run().is_err());
+        put(&"0".repeat(64));
+        assert!(run().is_err());
+        assert!(
+            !c.path().join(&name).exists(),
+            "jamais d'image non vérifiée"
+        );
+        put(&sum);
+        std::fs::write(c.path().join("Ferrovisor-0.9.0-arm64.dmg"), b"").unwrap();
+        assert_eq!(std::fs::read(run().unwrap()).unwrap(), b"image");
+        assert!(!c.path().join("Ferrovisor-0.9.0-arm64.dmg").exists());
     }
 }

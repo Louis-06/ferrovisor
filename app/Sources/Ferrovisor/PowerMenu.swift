@@ -24,6 +24,8 @@ struct PowerMenu: View {
     let model: AppModel
     /// Le menu « Machine » a déjà sa commande d'arrêt.
     var offersStop = true
+    /// La confirmation s'affiche dans la fenêtre principale.
+    var offersDiscard = true
 
     private var idle: Bool { model.pending[vm.name] == nil }
 
@@ -41,7 +43,7 @@ struct PowerMenu: View {
                 if offersStop {
                     Button("Éteindre proprement") { Task { await model.stop(vm.name, force: false) } }
                 }
-            } else if vm.suspended {
+            } else if vm.suspended, offersDiscard {
                 Button("Abandonner l'état suspendu…", role: .destructive) { model.discarding = vm.name }
             }
         }

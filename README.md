@@ -44,6 +44,8 @@ More pictures in the [networking guide](docs/en/networking-guide.md).
 |---|---|
 | Native Rust engine (UEFI, Secure Boot, TPM 2.0, snapshots, clones) | works, lightly tested |
 | Changing processors, memory and disk size (growing only) after creation; pausing a VM; suspending it to disk (not with 3D) | new |
+| Menu bar icon, VMs started when you log in | new |
+| Diagnostic report for bug reports (Help menu, or `fvctl diagnostic`) | new |
 | Windows 11 ARM: unattended install, guest agent, clipboard, file sharing, drag and drop, Windows apps in macOS windows | works, lightly tested |
 | Linux (Ubuntu, Debian, Fedora, Kali): cloud image or ISO, guest agent, shared folder, clipboard, drag and drop | recent, lightly tested |
 | Sound: output to the Mac's speakers, no driver to install | new |
@@ -79,10 +81,13 @@ You need an Apple Silicon Mac. For Windows, you must provide the Windows 11 ARM 
    System Settings > Privacy & Security and click **Open Anyway**.
 
 The app is self-contained. It asks before downloading anything. Once a day it asks GitHub whether a newer version exists;
-the request contains no information about you or your Mac, nothing is downloaded, and you can turn it off in the
-Ferrovisor menu (**Check Every Day**). Bridged and host-only networks need a small
-privileged helper, installed only at your request with your administrator password; everything else runs under your
-own account.
+the request contains no information about you or your Mac, and you can turn it off in the Ferrovisor menu (**Check Every
+Day**). If there is one, the app shows what changed and can download the disk
+image: it checks the published SHA-256, opens the image, and installs nothing by itself. From a terminal:
+`fvctl update --download`.
+
+Bridged and host-only networks need a small privileged helper, installed only at your request with your administrator
+password; everything else runs under your own account.
 
 To use the command line tool from anywhere:
 

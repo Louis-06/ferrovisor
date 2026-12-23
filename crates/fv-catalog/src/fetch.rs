@@ -56,7 +56,7 @@ pub fn test_base_from_env() -> Option<String> {
 }
 
 /// Hôte local : 127.0.0.1, localhost ou [::1].
-fn is_local_http(base: &str) -> bool {
+pub(crate) fn is_local_http(base: &str) -> bool {
     let Some(rest) = base.strip_prefix("http://") else {
         return false;
     };

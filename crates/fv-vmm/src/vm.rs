@@ -506,8 +506,12 @@ impl Control for StopHandle {
 #[derive(Default)]
 pub struct ControlHub {
     cur: Mutex<Option<StopHandle>>,
+    attached: std::sync::Condvar,
     quit: AtomicBool,
 }
+
+/// Délai laissé à la création de la machine (Mac très chargé compris).
+const MACHINE_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 impl ControlHub {
     pub fn new() -> Arc<Self> {
@@ -515,6 +519,17 @@ impl ControlHub {
     }
     pub fn attach(&self, h: StopHandle) {
         *self.cur.lock().unwrap() = Some(h);
+        self.attached.notify_all();
+    }
+    /// La machine courante, attendue si elle est en cours de création : le canal de contrôle
+    /// s'ouvre avant elle, et une reprise s'y connecte aussitôt.
+    fn wait_machine(&self, limit: std::time::Duration) -> Option<StopHandle> {
+        let cur = self.cur.lock().unwrap();
+        let (cur, _) = self
+            .attached
+            .wait_timeout_while(cur, limit, |c| c.is_none() && !self.quit_requested())
+            .unwrap();
+        cur.clone()
     }
     pub fn detach(&self) {
         *self.cur.lock().unwrap() = None;
@@ -541,6 +556,9 @@ impl Control for ControlHub {
     }
     fn quit(&self) {
         self.quit.store(true, Ordering::SeqCst);
+        // Sous le verrou : une attente en train de commencer ne doit pas manquer ce réveil.
+        drop(self.cur.lock().unwrap());
+        self.attached.notify_all();
         if let Some(h) = self.get() {
             h.power_off();
         }
@@ -567,7 +585,7 @@ impl Control for ControlHub {
             .save_state(req)
     }
     fn load_state(&self, req: &crate::ctl::LoadRequest) -> Result<(), String> {
-        self.get()
+        self.wait_machine(MACHINE_WAIT)
             .ok_or_else(|| "la machine n'est pas en marche".to_string())?
             .load_state(req)
     }
@@ -1577,6 +1595,23 @@ fn mmio_access(sh: &Shared, idx: usize, vcpu: &Vcpu, a: &DataAbort, pa: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attente_de_la_machine_bornee_et_interrompue_par_quit() {
+        let hub = ControlHub::new();
+        assert!(hub
+            .wait_machine(std::time::Duration::from_millis(20))
+            .is_none());
+        let h = hub.clone();
+        let t = std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            assert!(h.wait_machine(std::time::Duration::from_secs(30)).is_none());
+            start.elapsed()
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        Control::quit(&*hub);
+        assert!(t.join().unwrap() < std::time::Duration::from_secs(10));
+    }
 
     #[test]
     fn pmuv3_annonce_si_absent() {

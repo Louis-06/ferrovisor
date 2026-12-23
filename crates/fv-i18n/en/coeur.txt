@@ -1409,3 +1409,24 @@ en: the saved memory cannot be found
 
 fr: un ISO d'installation est branché : terminez l'installation et éjectez-le avant l'instantané avec la mémoire
 en: an installation ISO is attached: finish the installation and eject it before a snapshot with memory
+
+fr: cette version n'a pas d'image disque publiée
+en: this version has no published disk image
+
+fr: somme de contrôle publiée illisible
+en: unreadable published checksum
+
+fr: == Composants ==
+en: == Components ==
+
+fr: == Plantages récents ==
+en: == Recent crashes ==
+
+fr: système {} {}, moteur {}, état {}
+en: system {1} {2}, engine {3}, state {4}
+
+fr: vCPU {}, mémoire {} Mio, disque {} Gio, 3D {}, Secure Boot {}, son {}
+en: vCPU {1}, memory {2} MiB, disk {3} GiB, 3D {4}, Secure Boot {5}, sound {6}
+
+fr: écran {}x{} {}, cartes réseau {}, dossier partagé {}, suspendue {}, en pause {}, disque à étendre {}
+en: screen {1}x{2} {3}, network cards {4}, shared folder {5}, suspended {6}, paused {7}, disk to extend {8}

@@ -799,6 +799,9 @@ pub struct VmConfig {
     /// créées avant son arrivée ; changée VM arrêtée.
     #[serde(default = "default_true")]
     pub audio: bool,
+    /// L'app démarre cette VM à l'ouverture de session du Mac.
+    #[serde(default)]
+    pub start_at_login: bool,
     #[serde(default)]
     pub sharing: SharingConfig,
     /// Média « Outils Ferrovisor » attaché (pilotes invité) : pris en compte à chaque démarrage.
@@ -840,6 +843,7 @@ impl VmConfig {
             network: NetworkConfig::default(),
             keyboard: KeyboardConfig::default(),
             audio: true,
+            start_at_login: false,
             sharing: SharingConfig::default(),
             tools_media: false,
             firmware: FirmwareConfig::default(),

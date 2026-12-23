@@ -143,6 +143,14 @@ public final class VmService: Sendable {
         }.value
     }
 
+    public func exportDiagnostic(to url: URL) async throws {
+        try await Task.detached { [manager] in try manager.exportDiagnostic(path: url.path) }.value
+    }
+
+    public func setStartAtLogin(_ name: String, _ on: Bool) async throws {
+        try await Task.detached { [manager] in try manager.setStartAtLogin(name: name, on: on) }.value
+    }
+
     /// Ajoute ou retire la carte son (VM arrêtée ; persisté).
     public func setAudio(_ name: String, _ on: Bool) async throws {
         try await Task.detached { [manager] in
@@ -544,6 +552,25 @@ public final class VmService: Sendable {
         return try await Task.detached { [manager] in
             try manager.fetchImage(id: id, listener: bridge, cancel: cancel)
         }.value
+    }
+
+    /// Télécharge l'image disque d'une nouvelle version de l'app, vérifiée.
+    public func fetchUpdate(
+        _ release: NewRelease, cancel: CancelToken, progress: @escaping @Sendable (DownloadProgress) -> Void
+    ) async throws -> URL {
+        let bridge = ImageBridge(progress)
+        let path = try await Task.detached { [manager] in
+            try manager.fetchUpdate(release: release, listener: bridge, cancel: cancel)
+        }.value
+        var url = URL(fileURLWithPath: path)
+        // Comme un téléchargement du navigateur : Gatekeeper contrôle l'app à sa première ouverture.
+        var values = URLResourceValues()
+        values.quarantineProperties = [
+            kLSQuarantineTypeKey as String: kLSQuarantineTypeWebDownload as String,
+            kLSQuarantineAgentNameKey as String: "Ferrovisor",
+        ]
+        try url.setResourceValues(values)
+        return url
     }
 
     /// Retire l'image du cache ; renvoie les octets libérés.

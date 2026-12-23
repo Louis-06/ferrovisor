@@ -4,6 +4,7 @@ pub mod agent;
 mod agent_update_lock;
 pub mod capture;
 mod clone;
+mod diagnostic;
 mod fsutil;
 pub mod gpu3d;
 pub mod hardware;
@@ -702,6 +703,16 @@ impl Manager {
     /// Cache des images cloud du catalogue.
     pub fn image_cache(&self) -> &fv_catalog::Cache {
         &self.images
+    }
+
+    /// Télécharge l'image disque d'une nouvelle version de l'app, vérifiée, dans `updates`.
+    pub fn fetch_update(
+        &self,
+        release: &fv_catalog::release::NewRelease,
+        opts: &fv_catalog::FetchOptions<'_>,
+    ) -> Result<PathBuf, CoreError> {
+        let cache = fv_catalog::Cache::new(self.data_root().join("updates"));
+        Ok(fv_catalog::release::download(release, &cache, opts)?)
     }
 
     /// Le catalogue avec l'état de chaque image dans le cache.
@@ -1511,6 +1522,17 @@ impl Manager {
                 return Err(CoreError::Running(name.to_string()));
             }
             config.audio = on;
+            bundle.save(&config)?;
+        }
+        self.info(bundle)
+    }
+
+    /// Démarrage de la VM par l'app à l'ouverture de session du Mac.
+    pub fn set_start_at_login(&self, name: &str, on: bool) -> Result<VmInfo, CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        let mut config = bundle.load()?;
+        if config.start_at_login != on {
+            config.start_at_login = on;
             bundle.save(&config)?;
         }
         self.info(bundle)
