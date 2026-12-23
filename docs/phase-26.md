@@ -39,12 +39,15 @@ Essais du 2026-12-23, VM jetables, macOS 27.3, Secure Boot actif, sans mode test
 | Installation automatique, redémarrage, bureau | OK, périphérique « OK », aucun blob refusé |
 | Direct3D 11 (niveau 11_0, GPU du Mac) | pixel relu exact |
 | Certificats de test retirés de Windows | le pilote se charge toujours |
+| Vulkan (Venus, `vk_probe`), avec le MoltenVK de Homebrew sur le Mac | API 1.1, « Apple M5 », triangle relu exact |
 | Désinstallation, retour au 2D | OK, Secure Boot toujours actif |
 
 À vérifier dans la fenêtre de l'app : sans elle (`fvctl` seul), Windows en 3D s'est mis en 3840×2400 à 100 %.
 
-Pas essayé : jeux et logiciels 3D réels, longues séances, Vulkan (aucun pilote Vulkan côté Mac dans la pile livrée),
-Direct3D 12.
+Pas essayé : jeux et logiciels 3D réels, longues séances, Direct3D 12.
+
+Vulkan demande MoltenVK sur le Mac ; la pile livrée ne le contient pas. Suite possible : le compiler nous-mêmes et
+l'embarquer. Direct3D 12 demande un Vulkan plus complet que celui-là (piste : KosmicKrisp de Mesa et vkd3d-proton), sans garantie.
 
 **Le pilote signé n'est pas livré dans l'app** : il installe un service Windows à privilèges complets, la décision
 reste à prendre. Pour l'essayer : `FV_GPU_DRIVER_DIR=<dossier du paquet>`.
