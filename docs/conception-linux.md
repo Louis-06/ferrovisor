@@ -40,6 +40,8 @@ Hors périmètre v1 : Linux x86/x86_64 (émulation logicielle, trop lent ; voir 
   plus facile sur ces bureaux, voir §4.5).
 - Sans bureau (serveur) : agent sans partie « session », console série et SSH via `nom.ferrovisor`.
 
+![Bureau Kali Linux (XFCE) avec un terminal, dans une machine virtuelle](images/kali-desktop.png)
+
 ### 1.4 Hors v1
 
 Mode Cohérence (fenêtres Linux dans le Mac), virtio-fs natif, son, démarrage direct du noyau, USB (déjà abandonné),
@@ -180,6 +182,10 @@ Fedora). Les sommes épinglées évitent d'embarquer GPG dans l'app. Détail : l
 semaine ; épingler un instantané daté (répertoire `release-AAAAMMJJ` d'Ubuntu, `current` de Debian refusé) ou offrir
 « dernière version » avec vérification contre le `SHA256SUMS` signé téléchargé en même temps (**décision utilisateur**,
 §7).
+
+L'assistant tel qu'il existe aujourd'hui, avec une image officielle téléchargée :
+
+![Assistant de nouvelle machine virtuelle, réglé sur Linux avec une image Ubuntu Server](images/fr/new-linux-vm.png)
 
 ### 4.3 Affichage, résolution dynamique, Retina
 

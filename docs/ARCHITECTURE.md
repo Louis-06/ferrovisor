@@ -16,6 +16,8 @@ centré sur Windows 11 ARM en invité, avec l'objectif d'une expérience intégr
   `backend:"qemu"` reste lisible et listée « ancien moteur » ; seule la version 1.0.0-alpha.1 sait la convertir.
 - **Pont Rust ↔ Swift** via UniFFI.
 
+![Windows 11 ARM exécuté par fv-vmm et affiché par l'application SwiftUI](images/windows-desktop.png)
+
 ## Carte des composants
 
 | Crate / dossier          | Langage | Rôle |

@@ -14,9 +14,29 @@ Trademarks belong to their owners.
 The app and the `fvctl` command line tool are available in English and French and follow the language of your Mac
 (`FV_LANG=en` or `FV_LANG=fr` forces it for `fvctl`).
 
-![The Ferrovisor window: list of virtual machines and network settings of the selected one](docs/images/main-window.png)
+![Windows 11 ARM running in a Ferrovisor window, with File Explorer, Notepad and Calculator open](docs/images/windows-desktop.png)
 
-![Ubuntu desktop running in a virtual machine](docs/images/ubuntu-desktop.png)
+## Screenshots
+
+Windows and Linux are shown in French here; the app itself is in English or French.
+
+**Windows apps in their own macOS windows** (Coherence mode; the plain background was added to the picture):
+
+![File Explorer and Calculator from Windows, each in its own macOS window](docs/images/windows-coherence.png)
+
+| Creating a Windows VM | Network settings of a VM |
+|---|---|
+| ![New virtual machine assistant set to Windows 11 ARM](docs/images/new-windows-vm.png) | ![The Ferrovisor window: list of virtual machines and network settings of the selected one](docs/images/main-window.png) |
+
+| Ubuntu | Kali Linux |
+|---|---|
+| ![Ubuntu desktop running in a virtual machine](docs/images/ubuntu-desktop.png) | ![Kali Linux desktop with a terminal, running in a virtual machine](docs/images/kali-desktop.png) |
+
+**Network topology**: who is plugged into what, and which way each VM goes out:
+
+![Topology window: the Internet and the Mac on the left, virtual networks in the middle, VMs on the right](docs/images/network-topology.png)
+
+More pictures in the [networking guide](docs/en/networking-guide.md).
 
 ## Status
 
@@ -43,6 +63,11 @@ If you try another Mac or macOS version, please
 [tell us how it went](https://github.com/Louis-06/ferrovisor/issues/new/choose), even when everything works.
 
 ## Install
+
+> [!NOTE]
+> **Known issue in 1.0.0-alpha.1 and 1.0.0-alpha.2:** with 3D acceleration on, some Windows text can disappear (for
+> example file names in File Explorer). Files are not affected. It is fixed in the source code; until the next
+> release, turn 3D acceleration off for that VM if you run into it.
 
 You need an Apple Silicon Mac. For Windows, you must provide the Windows 11 ARM ISO and hold a valid license.
 

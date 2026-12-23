@@ -16,6 +16,8 @@ focused on Windows 11 ARM as a guest, with the goal of an integrated experience
   `backend:"qemu"` VM remains readable and listed as “old engine”; only version 1.0.0-alpha.1 can convert it.
 - **Rust ↔ Swift bridge** through UniFFI.
 
+![Windows 11 ARM run by fv-vmm and displayed by the SwiftUI application](../images/windows-desktop.png)
+
 ## Component map
 
 | Crate / folder           | Language | Role |

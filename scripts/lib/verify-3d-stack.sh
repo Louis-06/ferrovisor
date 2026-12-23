@@ -51,6 +51,7 @@ fi
 
 echo "[3] DXMT chargé comme le fait virglrenderer (dlopen + D3D11CreateDevice sur Metal)"
 "$HOSTPROBES/dxmt_smoke" "$PREFIX/lib/libdxmt-native.dylib" && ok "dxmt-smoke" || ko "dxmt-smoke (code $?)"
+"$HOSTPROBES/dxmt_partage" "$PREFIX/lib/libdxmt-native.dylib" && ok "surface partagée entre deux périphériques" || ko "surface partagée effacée après le dessin"
 
 echo "[4] virglrenderer chargé par chemin complet depuis le préfixe (dlopen, @rpath résolu)"
 "$HOSTPROBES/dlopen_probe" "$PREFIX/lib/libvirglrenderer.1.dylib" && ok "dlopen par chemin complet" || ko "dlopen"

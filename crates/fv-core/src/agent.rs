@@ -2131,13 +2131,21 @@ mod tests {
         // Avec marqueur : MountShare après le Hello suivant.
         fs::write(bundle.share_active_marker(), "").unwrap();
         write_msg(&mut sock, &guest_hello());
+        // Le marqueur a pu apparaître entre les deux demandes du premier Hello : un MountTransfer seul
+        // arrive alors avant.
+        let demande = loop {
+            match read_msg(&mut reader) {
+                HostMessage::MountTransfer { .. } => {}
+                autre => break autre,
+            }
+        };
         let HostMessage::MountShare {
             unc,
             letter,
             label,
             password,
             ..
-        } = read_msg(&mut reader)
+        } = demande
         else {
             panic!("MountShare attendu");
         };

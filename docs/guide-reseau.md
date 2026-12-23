@@ -30,6 +30,8 @@ carte sur « partage » pour Internet, une seconde sur un réseau Interne pour p
 à partir de 1. Changer le réseau d'une carte se fait VM arrêtée (`fvctl vm-nic <vm> set 1 <réseau>`) ; dans la topologie,
 on glisse la carte d'un réseau à l'autre.
 
+![Onglet Réseau d'une VM Ubuntu : une carte sur « partage », une seconde sur le réseau isolé « Lab »](images/fr/network-tab.png)
+
 ## 4. Adresses : DHCP, réservations, noms
 
 - Le **DHCP** donne une adresse à chaque carte au démarrage. `fvctl network leases <réseau>` liste les adresses données.
@@ -43,11 +45,15 @@ Exemple : un site de test écoute sur le port 80 de la VM « web ». Pour l'ouvr
 `http://127.0.0.1:8080` : `fvctl network forward add partage 8080 web 80`. Seul le Mac y accède (127.0.0.1). La liste et
 l'état : `forward list`. Retrait : `forward remove 8080`.
 
+![Fenêtre Réseaux : le port 8080 du Mac est redirigé vers le port 80 de la VM Ubuntu](images/fr/networks.png)
+
 ## 6. Pare-feu
 
 Chaque carte a son pare-feu, applicable à chaud. Quatre modèles : « Tout autoriser », « Internet seulement », « Réseau
 local bloqué », « Coupé ». Vous pouvez ajouter des règles (la première qui correspond l'emporte) et voir le nombre de
 paquets bloqués. `fvctl firewall <vm> template internet_only`, `fvctl firewall <vm> show`.
+
+![Pare-feu d'une carte : les ports 80 et 443 sont autorisés en entrée, tout le reste est bloqué](images/fr/firewall.png)
 
 ## 7. Le câble : couper et rebrancher
 
@@ -106,6 +112,8 @@ sortie imposée et débit.
   (avec confirmation). Bouton « + » : créer un réseau.
 - Les cartes se déplacent à la souris ; positions et zoom sont mémorisés (`topology-layout.json`). « Réorganiser » remet la
   disposition automatique. Zoom et défilement ; VoiceOver lit chaque élément.
+
+![Topologie : Internet et le Mac à gauche, les réseaux au milieu, les VM à droite](images/fr/network-topology.png)
 
 ## 13. Recettes
 

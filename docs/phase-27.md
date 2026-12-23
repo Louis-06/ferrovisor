@@ -60,8 +60,28 @@ Limites :
 - Aucun jeu ni logiciel réel essayé, seulement nos sondes.
 - Un logiciel qui se rabattait sur Direct3D 11 faute de Direct3D 12 peut maintenant choisir Direct3D 12.
 
+![Fenêtre de `d3d12_window` : quatre quarts de couleur et un carré central redessiné à chaque image](images/d3d12-window.png)
+
 ## 27d. Version de macOS
 
 La pile 3D exigeait macOS 27.2, seulement parce qu'elle était compilée pour la version du Mac. Elle l'est maintenant pour macOS 15
 (`FV_3D_MACOS_MIN`). La 3D des VM **Windows** demande macOS 26 : son pilote a besoin du granule de 4 Kio (`gpu3d.rs`,
 `WINDOWS_MIN_MACOS`). Rien n'a été essayé sur un macOS plus ancien que 27.3, faute de machine.
+
+## 27e. Textes qui disparaissaient dans Windows
+
+Défaut présent dans 1.0.0-alpha.1 et 1.0.0-alpha.2, 3D active : au hasard des démarrages, les noms de fichiers de l'Explorateur
+disparaissaient après un redimensionnement.
+
+**Cause.** Windows partage des surfaces entre programmes (un programme dessine, `dwm` assemble). À la création d'une telle surface,
+DXMT mettait sa remise à zéro en file d'attente sans l'attendre. Si un autre périphérique dessinait avant, la remise à zéro passait
+ensuite et effaçait le dessin. DXMT avait déjà corrigé ce cas (`7ef898c`), mais seulement dans le code propre à Windows/Wine, pas dans
+le chemin natif du Mac. `scripts/lib/dxmt-d3d12-native.patch` y ajoute la même attente. Direct3D 12 n'utilise pas cette file.
+
+| Essai | Avant | Après |
+|---|---|---|
+| `dxmt_partage` (sur le Mac, sans VM) : un périphérique crée la surface, un second la remplit, le premier la relit | effacée 20 fois sur 20 | conservée 20 fois sur 20 |
+| Explorateur redimensionné deux fois après un redémarrage complet de Windows | textes absents 2 fois sur 6 | présents 9 fois sur 9 |
+| `d3d11_probe`, `d3d12_probe`, `vk_probe`, `d3d11_mapstress` | exacts | exacts |
+
+`scripts/lib/verify-3d-stack.sh` lance maintenant `dxmt_partage` : une pile qui a ce défaut est refusée.

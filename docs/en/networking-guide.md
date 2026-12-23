@@ -30,6 +30,8 @@ adapter on “partage” for the Internet, a second one on an Internal network t
 from 1. Changing an adapter's network is done with the VM stopped (`fvctl vm-nic <vm> set 1 <réseau>`); in the topology,
 you drag the adapter from one network to another.
 
+![Network tab of an Ubuntu VM: one adapter on “shared”, a second one on the isolated network “Lab”](../images/network-tab.png)
+
 ## 4. Addresses: DHCP, reservations, names
 
 - **DHCP** gives an address to each adapter at startup. `fvctl network leases <réseau>` lists the addresses given out.
@@ -43,11 +45,15 @@ Example: a test site listens on port 80 of the VM “web”. To open it from the
 `http://127.0.0.1:8080`: `fvctl network forward add partage 8080 web 80`. Only the Mac can access it (127.0.0.1). The list and
 the status: `forward list`. Removal: `forward remove 8080`.
 
+![Networks window: port 8080 of the Mac is forwarded to port 80 of the Ubuntu VM](../images/networks.png)
+
 ## 6. Firewall
 
 Each adapter has its own firewall, which can be changed while running. Four templates: “Allow all”, “Internet only”, “Local network
 blocked”, “Cut”. You can add rules (the first one that matches wins) and see the number of
 blocked packets. `fvctl firewall <vm> template internet_only`, `fvctl firewall <vm> show`.
+
+![Firewall of an adapter: ports 80 and 443 are allowed inbound, everything else is blocked](../images/firewall.png)
 
 ## 7. The cable: cutting and reconnecting
 
@@ -106,6 +112,8 @@ forced egress and throughput.
   (with confirmation). “+” button: create a network.
 - Cards are moved with the mouse; positions and zoom are remembered (`topology-layout.json`). “Rearrange” restores the
   automatic layout. Zoom and scrolling; VoiceOver reads each element.
+
+![Topology: the Internet and the Mac on the left, networks in the middle, VMs on the right](../images/network-topology.png)
 
 ## 13. Recipes
 

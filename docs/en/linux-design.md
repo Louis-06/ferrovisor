@@ -40,6 +40,8 @@ Out of scope for v1: x86/x86_64 Linux (software emulation, too slow; see Rosetta
   easier on these desktops, see §4.5).
 - No desktop (server): agent without the “session” part, serial console and SSH through `nom.ferrovisor`.
 
+![Kali Linux desktop (XFCE) with a terminal, in a virtual machine](../images/kali-desktop.png)
+
 ### 1.4 Out of v1
 
 Coherence mode (Linux windows on the Mac), native virtio-fs, sound, direct kernel boot, USB (already abandoned),
@@ -180,6 +182,10 @@ verified by GPG signature outside the app (Ubuntu's `SHA256SUMS.gpg`, Debian's `
 week; pin a dated snapshot (Ubuntu's `release-AAAAMMJJ` directory (YYYYMMDD), Debian's `current` rejected) or offer
 “latest version” with verification against the signed `SHA256SUMS` downloaded at the same time (**user decision**,
 §7).
+
+The assistant as it exists today, with an official image to download:
+
+![New virtual machine assistant, set to Linux with an Ubuntu Server image](../images/new-linux-vm.png)
 
 ### 4.3 Display, dynamic resolution, Retina
 

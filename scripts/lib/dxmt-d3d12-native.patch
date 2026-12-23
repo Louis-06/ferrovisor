@@ -1663,3 +1663,17 @@ index a072468..ff5b617 100644
 +  params.bytes_per_image = bytes_per_image;
 +  UNIX_CALL(145, &params);
  }
+diff --git a/src/d3d11/d3d11_texture_device.cpp b/src/d3d11/d3d11_texture_device.cpp
+index d3dd002..cde641b 100644
+--- a/src/d3d11/d3d11_texture_device.cpp
++++ b/src/d3d11/d3d11_texture_device.cpp
+@@ -451,6 +451,9 @@ HRESULT CreateDeviceTextureInternal(MTLD3D11Device *pDevice,
+         return hr;
+       texture = std::move(shm_texture);
+       initialize(std::move(shm_allocation));
++      /* Another process or device may draw into the surface as soon as it is
++       * exported: a still pending zero fill would then erase that content. */
++      initializer.wait(initializer.flushToWait());
+       *ppTexture = reinterpret_cast<typename tag::COM_IMPL *>(
+           ref(new DeviceTexture<tag>(&finalDesc, std::move(texture), pod, pDevice))
+       );
