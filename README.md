@@ -66,8 +66,7 @@ If you try another Mac or macOS version, please
 
 > [!NOTE]
 > **Known issue in 1.0.0-alpha.1 and 1.0.0-alpha.2:** with 3D acceleration on, some Windows text can disappear (for
-> example file names in File Explorer). Files are not affected. It is fixed in the source code; until the next
-> release, turn 3D acceleration off for that VM if you run into it.
+> example file names in File Explorer). Files are not affected. This is fixed in 1.0.0-alpha.3.
 
 You need an Apple Silicon Mac. For Windows, you must provide the Windows 11 ARM ISO and hold a valid license.
 

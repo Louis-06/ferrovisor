@@ -70,7 +70,7 @@ La pile 3D exigeait macOS 27.2, seulement parce qu'elle était compilée pour la
 
 ## 27e. Textes qui disparaissaient dans Windows
 
-Défaut présent dans 1.0.0-alpha.1 et 1.0.0-alpha.2, 3D active : au hasard des démarrages, les noms de fichiers de l'Explorateur
+Défaut présent dans 1.0.0-alpha.1 et 1.0.0-alpha.2, corrigé dans 1.0.0-alpha.3, 3D active : au hasard des démarrages, les noms de fichiers de l'Explorateur
 disparaissaient après un redimensionnement.
 
 **Cause.** Windows partage des surfaces entre programmes (un programme dessine, `dwm` assemble). À la création d'une telle surface,
