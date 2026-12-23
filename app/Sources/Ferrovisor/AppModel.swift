@@ -1,3 +1,4 @@
+import AVFoundation
 import AppKit
 import FerrovisorKit
 import Observation
@@ -612,6 +613,30 @@ final class AppModel {
         }
         await refresh()
         return failure
+    }
+
+    /// Active le micro dans la VM après l'accord de macOS, demandé ici et seulement ici.
+    func setMic(_ name: String, _ on: Bool) async {
+        if on, await !AVCaptureDevice.requestAccess(for: .audio) {
+            errorMessage = String(
+                localized: "macOS refuse le micro à Ferrovisor. Autorisez-le dans Réglages Système › Confidentialité et sécurité › Microphone, puis réessayez.")
+            return
+        }
+        do {
+            try await service.setMic(name, on)
+        } catch {
+            errorMessage = message(for: error)
+        }
+        await refresh()
+    }
+
+    func setNested(_ name: String, _ on: Bool) async {
+        do {
+            try await service.setNested(name, on)
+        } catch {
+            errorMessage = message(for: error)
+        }
+        await refresh()
     }
 
     func setAudio(_ name: String, _ on: Bool) async {

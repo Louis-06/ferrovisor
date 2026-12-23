@@ -90,3 +90,35 @@ FV_HOME=<dossier d'essai> cargo xtask trial <vm-windows> <vm-linux> <vm-3d>
 Chaque VM est clonée et seul le clone démarre. L'essai met l'agent à jour, ouvre une fenêtre (Windows) ou lance une commande
 (Linux), compare l'écran à celui du dernier essai accepté, suspend et reprend (pause avec la 3D), arrête et supprime le clone. Il échoue
 aussi si un de nos programmes a planté pendant ce temps. Les images de référence restent dans `~/.ferrovisor/trial`, hors du dépôt.
+
+## 28h. Micro
+
+*Réglages de la VM › Son › Micro du Mac* (ou `fvctl microphone <vm> on`), VM arrêtée. Désactivé par défaut, y compris pour les VM
+existantes. Aucun pilote à installer : la carte Intel HD Audio gagne un convertisseur d'entrée et une broche « micro intégré ».
+
+- Le moteur n'ouvre le micro que pendant que l'invité enregistre, et le ferme aussitôt après.
+- Il ne demande jamais l'autorisation lui-même : macOS tuerait la VM si le programme qui l'a lancée n'a pas déclaré l'usage du
+  micro. C'est l'app qui demande, au moment où l'on active le réglage. Sans accord, la VM entend du silence.
+- L'app est signée sans compte Apple : macOS peut redemander l'autorisation après chaque mise à jour.
+- La présence du micro fait partie du matériel : un instantané ou une suspension se recharge avec le micro qu'il avait.
+
+Essai sans micro : `FV_VMM_MIC_FILE=<s16le stéréo>` remplace le micro par un fichier. Ubuntu, 440 Hz : fréquence exacte et aucune
+coupure en enregistrement direct (`arecord`), y compris après une suspension. Windows 11 : « Microphone » reconnu sans
+pilote, enregistrement correct ; petites coupures mesurées pendant qu'un jeu occupait le Mac en plein écran (macOS ralentit alors les
+autres programmes), à remesurer au calme.
+
+## 28i. Virtualisation imbriquée (Linux, expérimental)
+
+*Réglages de la VM › Virtualisation* (ou `fvctl nested <vm> on`), VM arrêtée. Désactivé par défaut. Puce M3 ou plus récente. L'invité
+démarre alors au niveau hyperviseur (EL2) et Linux active KVM. Une VM lancée dans Ubuntu par `/dev/kvm` exécute son code et rend la
+main correctement.
+
+- **Pas de suspension ni d'instantané en marche** : l'état EL2 n'est pas enregistré.
+- **VHE masqué** : le framework ignore `HCR_EL2.E2H` ; Linux se perdait en croyant l'avoir activé. KVM tourne donc en mode nVHE.
+- **SME masqué** : annoncé par le processeur, mais `SMCR_EL2` est refusé à l'invité.
+- **PSCI par `smc`** au lieu de `hvc`, puisque l'invité occupe EL2.
+
+**Windows (WSL 2, Docker) : pas encore.** Le firmware se sert du minuteur virtuel. En EL2, le framework ne délivre jamais son
+interruption et laisse `CNTV_CTL_EL0.ISTATUS` à 0 ; poser l'interruption depuis le moteur ne suffit pas, le firmware relit ce témoin.
+Les minuteurs physique et EL2 marchent (vérifié par un petit programme invité). Il faut donc recompiler le firmware avec le minuteur
+physique. D'ici là, le réglage est refusé pour une VM Windows.

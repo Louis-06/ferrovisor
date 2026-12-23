@@ -1512,16 +1512,51 @@ impl Manager {
         self.info(bundle)
     }
 
-    /// Ajoute ou retire la carte son (persisté ; VM arrêtée, prise au prochain démarrage).
+    /// Ajoute ou retire la carte son (persisté ; VM arrêtée, prise au prochain démarrage). Le micro
+    /// en fait partie : il disparaît avec elle.
     pub fn set_audio(&self, name: &str, on: bool) -> Result<VmInfo, CoreError> {
+        self.set_sound(name, |c| (on, on && c.mic))
+    }
+
+    /// Donne ou retire à la VM le micro du Mac (mêmes règles ; ajoute la carte son au besoin).
+    pub fn set_mic(&self, name: &str, on: bool) -> Result<VmInfo, CoreError> {
+        self.set_sound(name, |c| (on || c.audio, on))
+    }
+
+    /// Active ou coupe la virtualisation imbriquée (persisté ; VM arrêtée).
+    pub fn set_nested(&self, name: &str, on: bool) -> Result<VmInfo, CoreError> {
         let bundle = self.existing_bundle(name)?;
         let mut config = bundle.load()?;
-        if config.audio != on {
+        if on && config.is_windows() {
+            return Err(BackendError::Unsupported(
+                "la virtualisation imbriquée ne marche pas encore avec Windows".into(),
+            )
+            .into());
+        }
+        if config.nested != on {
+            if !matches!(self.info(bundle.clone())?.state, VmState::Stopped) {
+                return Err(CoreError::Running(name.to_string()));
+            }
+            config.nested = on;
+            bundle.save(&config)?;
+        }
+        self.info(bundle)
+    }
+
+    fn set_sound(
+        &self,
+        name: &str,
+        choice: impl FnOnce(&fv_config::VmConfig) -> (bool, bool),
+    ) -> Result<VmInfo, CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        let mut config = bundle.load()?;
+        let want = choice(&config);
+        if (config.audio, config.mic) != want {
             // Matériel PCI : pas de branchement à chaud.
             if !matches!(self.info(bundle.clone())?.state, VmState::Stopped) {
                 return Err(CoreError::Running(name.to_string()));
             }
-            config.audio = on;
+            (config.audio, config.mic) = want;
             bundle.save(&config)?;
         }
         self.info(bundle)
@@ -2449,7 +2484,25 @@ mod tests {
             KeyboardMode::Translate
         );
         assert!(m.get("k").unwrap().config.audio);
+        assert!(
+            !m.get("k").unwrap().config.mic,
+            "micro jamais activé d'office"
+        );
         assert!(!m.set_audio("k", false).unwrap().config.audio);
+        // Le micro a besoin de la carte son, et part avec elle.
+        let c = m.set_mic("k", true).unwrap().config;
+        assert!(c.audio && c.mic);
+        let c = m.set_audio("k", false).unwrap().config;
+        assert!(!c.audio && !c.mic);
+        // Virtualisation imbriquée : jamais d'office, et pas encore pour Windows.
+        assert!(!m.get("k").unwrap().config.nested);
+        if m.get("k").unwrap().config.is_windows() {
+            assert!(m.set_nested("k", true).is_err());
+            assert!(!m.get("k").unwrap().config.nested);
+        } else {
+            assert!(m.set_nested("k", true).unwrap().config.nested);
+            assert!(!m.set_nested("k", false).unwrap().config.nested);
+        }
         let i = m.set_keyboard_mode("k", KeyboardMode::Physical).unwrap();
         assert_eq!(i.config.keyboard.mode, KeyboardMode::Physical);
         assert_eq!(

@@ -51,7 +51,9 @@ More pictures in the [networking guide](docs/en/networking-guide.md).
 | Sound: output to the Mac's speakers, no driver to install | new |
 | Networking: virtual networks, DHCP, DNS, port forwarding, firewall, capture, host-only, bridges, tunnels | recent, lightly tested |
 | 3D acceleration | experimental. New Windows VMs: on by default together with Secure Boot (Direct3D 11 and Vulkan, driver signed by Microsoft; you can turn it off when creating the VM). Direct3D 12 is a first version: shader model 5.1 only, so many recent games will not start, and no game was tried yet. Linux: off by default |
-| Microphone, USB passthrough, nested virtualization, Intel Macs | not available |
+| Microphone (off by default, per VM) | new |
+| Nested virtualization: KVM in a Linux VM (M3 or later, off by default) | experimental |
+| USB passthrough, nested virtualization, Intel Macs | not available |
 
 ### Which Macs and macOS versions?
 

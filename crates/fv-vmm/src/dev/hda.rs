@@ -1,13 +1,15 @@
-//! Carte son « Intel High Definition Audio » (contrôleur PCI et codec), sortie seule.
+//! Carte son « Intel High Definition Audio » (contrôleur PCI et codec) : haut-parleurs et, sur demande, micro.
 //!
 //! Choisie parce que Windows (`hdaudbus`/`hdaudio`) et Linux (`snd-hda-intel`) ont déjà le pilote :
 //! rien à installer dans l'invité. Écrite d'après la spécification publique Intel HD Audio 1.0a.
 //!
 //! - Contrôleur : anneaux de commandes CORB/RIRB (et commandes immédiates), 4 flux d'entrée
-//!   (inertes) et 4 de sortie, MSI ou INTx.
-//! - Codec : une fonction audio, un convertisseur (volume, sourdine) et une broche haut-parleur.
+//!   et 4 de sortie, MSI ou INTx.
+//! - Codec : une fonction audio, un convertisseur (volume, sourdine) et une broche haut-parleur ;
+//!   avec le micro, un convertisseur et une broche d'entrée de plus.
 //! - Un fil lit la RAM de l'invité au rythme de l'horloge du Mac et pousse les échantillons vers
-//!   [`AudioSink`]. Il dort tant qu'aucun flux ne tourne.
+//!   [`AudioSink`], ou y écrit ceux d'[`AudioSource`]. Il dort tant qu'aucun flux ne tourne, et le
+//!   micro du Mac n'est ouvert que pendant que l'invité enregistre.
 //!
 //! Tout ce que l'invité écrit est hostile : la quantité lue par tour est bornée par le temps
 //! écoulé, le nombre de descripteurs par tour aussi, et une adresse hors de la RAM lit du silence.
@@ -15,7 +17,7 @@
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use crate::audio::{AudioSink, TARGET_MS};
+use crate::audio::{AudioSink, AudioSource, TARGET_MS};
 use crate::bus::IrqLine;
 use crate::mem::GuestMemory;
 use crate::msi::MsiSink;
@@ -70,6 +72,9 @@ struct Stream {
 }
 
 impl Stream {
+    fn runs(&self) -> bool {
+        self.ctl & (SD_RUN | SD_SRST) == SD_RUN
+    }
     fn tag(&self) -> u8 {
         (self.ctl >> 20 & 0xf) as u8
     }
@@ -104,10 +109,13 @@ impl Format {
     }
 }
 
-/// Codec : nœud 1 (fonction audio), 2 (convertisseur), 3 (broche haut-parleur).
+/// Codec : nœud 1 (fonction audio), 2 (convertisseur), 3 (broche haut-parleur) ; avec le micro,
+/// 4 (convertisseur d'entrée) et 5 (broche micro).
 #[derive(Debug, Clone, PartialEq)]
 struct Codec {
-    power: [u8; 4],
+    /// Le micro existe : fixé à la création de la machine.
+    mic: bool,
+    power: [u8; 6],
     /// `(flux << 4) | canal` du convertisseur.
     stream: u8,
     fmt: u16,
@@ -117,11 +125,19 @@ struct Codec {
     eapd: u8,
     pin_config: u32,
     subsystem: u32,
+    /// Convertisseur et broche d'entrée : mêmes champs que pour la sortie.
+    in_stream: u8,
+    in_fmt: u16,
+    in_amp: [u8; 2],
+    mic_ctl: u8,
+    mic_config: u32,
 }
 
 const NODE_AFG: u8 = 1;
 const NODE_DAC: u8 = 2;
 const NODE_PIN: u8 = 3;
+const NODE_ADC: u8 = 4;
+const NODE_MIC: u8 = 5;
 const CODEC_ID: u32 = 0x1af4_0012;
 /// Pas de volume qui vaut 0 dB (le dernier) ; chaque pas vaut 1 dB.
 const AMP_STEPS: u8 = 74;
@@ -132,7 +148,8 @@ const PCM_CAPS: u32 = 1 << 17 | 1 << 8 | 1 << 6 | 1 << 5;
 impl Default for Codec {
     fn default() -> Self {
         Self {
-            power: [0; 4],
+            mic: false,
+            power: [0; 6],
             stream: 0,
             fmt: 0x0011,
             amp: [AMP_STEPS; 2],
@@ -141,6 +158,12 @@ impl Default for Codec {
             // Haut-parleur intégré, seul de son groupe.
             pin_config: 2 << 30 | 0x10 << 24 | 1 << 20 | 0x10,
             subsystem: CODEC_ID,
+            in_stream: 0,
+            in_fmt: 0x0011,
+            in_amp: [AMP_STEPS; 2],
+            mic_ctl: 0x20,
+            // Micro intégré, seul de son groupe.
+            mic_config: 2 << 30 | 0x10 << 24 | 0xa << 20 | 0x20,
         }
     }
 }
@@ -152,6 +175,10 @@ impl Codec {
             return None;
         }
         let node = (cmd >> 20) as u8;
+        // Sans micro, ses nœuds n'existent pas.
+        if node > NODE_PIN && !self.mic {
+            return Some(0);
+        }
         // Commandes longues : 4 bits de code et 16 de données ; les autres : 12 et 8.
         let short = cmd >> 16 & 0xf;
         let data = cmd as u16;
@@ -172,6 +199,27 @@ impl Codec {
                 }
                 0
             }
+            0x2 if node == NODE_ADC => {
+                self.in_fmt = data;
+                0
+            }
+            // Amplificateur d'entrée : bit 14 au lieu du bit 15.
+            0x3 if node == NODE_ADC => {
+                if data & 0x4000 != 0 {
+                    let v = (data & 0x80) as u8 | ((data & 0x7f) as u8).min(AMP_STEPS);
+                    if data & 0x2000 != 0 {
+                        self.in_amp[0] = v;
+                    }
+                    if data & 0x1000 != 0 {
+                        self.in_amp[1] = v;
+                    }
+                }
+                0
+            }
+            0xa if node == NODE_ADC => self.in_fmt.into(),
+            0xb if node == NODE_ADC && data & 0x8000 == 0 => {
+                self.in_amp[usize::from(data & 0x2000 == 0)].into()
+            }
             0xa if node == NODE_DAC => self.fmt.into(),
             0xb if node == NODE_DAC && data & 0x8000 != 0 => {
                 self.amp[usize::from(data & 0x2000 == 0)].into()
@@ -183,14 +231,30 @@ impl Codec {
 
     fn long_command(&mut self, node: u8, verb: u32, data: u8) -> u32 {
         match (verb, node) {
-            (0xf00, _) => Self::parameter(node, data),
+            (0xf00, _) => self.parameter(node, data),
             // Entrée 0 de la liste de connexions de la broche : le convertisseur.
             (0xf02, NODE_PIN) if data == 0 => NODE_DAC.into(),
-            (0x705, 1..=3) => {
+            (0xf02, NODE_ADC) if data == 0 => NODE_MIC.into(),
+            (0x706, NODE_ADC) => {
+                self.in_stream = data;
+                0
+            }
+            (0xf06, NODE_ADC) => self.in_stream.into(),
+            (0x707, NODE_MIC) => {
+                self.mic_ctl = data;
+                0
+            }
+            (0xf07, NODE_MIC) => self.mic_ctl.into(),
+            (0x71c..=0x71f, NODE_MIC) => {
+                set_byte(&mut self.mic_config, verb - 0x71c, data);
+                0
+            }
+            (0xf1c, NODE_MIC) => self.mic_config,
+            (0x705, 1..=5) => {
                 self.power[usize::from(node)] = data & 0xf;
                 0
             }
-            (0xf05, 1..=3) => {
+            (0xf05, 1..=5) => {
                 let p = u32::from(self.power[usize::from(node)]);
                 p | p << 4
             }
@@ -222,6 +286,8 @@ impl Codec {
             (0x7ff, NODE_AFG) => {
                 // La configuration de la broche survit à une remise à zéro de la fonction.
                 *self = Self {
+                    mic: self.mic,
+                    mic_config: self.mic_config,
                     pin_config: self.pin_config,
                     subsystem: self.subsystem,
                     ..Self::default()
@@ -232,20 +298,27 @@ impl Codec {
         }
     }
 
-    fn parameter(node: u8, param: u8) -> u32 {
+    fn parameter(&self, node: u8, param: u8) -> u32 {
         const OUT_CONVERTER: u32 = 0x1 | 1 << 2 | 1 << 3 | 1 << 4;
         const PIN: u32 = 4 << 20 | 1 << 8 | 0x1;
+        const IN_CONVERTER: u32 = 1 << 20 | 1 << 8 | 1 << 4 | 1 << 3 | 1 << 1 | 0x1;
+        const MIC_PIN: u32 = 4 << 20 | 0x1;
         match (node, param) {
             (0, 0x00) => CODEC_ID,
             (0, 0x02) => 0x0010_0101,
             (0, 0x04) => u32::from(NODE_AFG) << 16 | 1,
-            (NODE_AFG, 0x04) => u32::from(NODE_DAC) << 16 | 2,
+            (NODE_AFG, 0x04) => u32::from(NODE_DAC) << 16 | if self.mic { 4 } else { 2 },
             (NODE_AFG, 0x05) => 1,
             (NODE_AFG, 0x08) => 0x0808,
             (NODE_DAC, 0x09) => OUT_CONVERTER,
             (NODE_PIN, 0x09) => PIN,
-            (NODE_AFG | NODE_DAC, 0x0a) => PCM_CAPS,
-            (NODE_AFG | NODE_DAC, 0x0b) => 1,
+            (NODE_ADC, 0x09) => IN_CONVERTER,
+            (NODE_MIC, 0x09) => MIC_PIN,
+            (NODE_MIC, 0x0c) => 1 << 5,
+            (NODE_ADC, 0x0d) => AMP_CAPS,
+            (NODE_ADC, 0x0e) => 1,
+            (NODE_AFG | NODE_DAC | NODE_ADC, 0x0a) => PCM_CAPS,
+            (NODE_AFG | NODE_DAC | NODE_ADC, 0x0b) => 1,
             (NODE_PIN, 0x0c) => 1 << 4,
             (NODE_PIN, 0x0e) => 1,
             (NODE_DAC, 0x12) => AMP_CAPS,
@@ -254,8 +327,8 @@ impl Codec {
     }
 
     /// Gains linéaires gauche/droite.
-    fn gains(&self) -> [f32; 2] {
-        self.amp.map(|a| {
+    fn gains(amp: [u8; 2]) -> [f32; 2] {
+        amp.map(|a| {
             if a & 0x80 != 0 || a == 0 {
                 0.0
             } else {
@@ -340,7 +413,10 @@ impl Core {
         self.imm_valid = false;
         self.dp_base = [0; 2];
         self.streams = [Stream::default(); STREAMS];
-        self.codec = Codec::default();
+        self.codec = Codec {
+            mic: self.codec.mic,
+            ..Codec::default()
+        };
         self.clock = Instant::now();
     }
 
@@ -379,9 +455,11 @@ impl Core {
     }
 
     fn running_out(&self) -> bool {
-        self.streams[FIRST_OUT..]
-            .iter()
-            .any(|s| s.ctl & (SD_RUN | SD_SRST) == SD_RUN)
+        self.streams[FIRST_OUT..].iter().any(Stream::runs)
+    }
+
+    fn running_in(&self) -> bool {
+        self.streams[..FIRST_OUT].iter().any(Stream::runs)
     }
 
     fn run_corb(&mut self) {
@@ -572,20 +650,16 @@ impl Core {
     fn advance(&mut self, dt: Duration, speed: f64) -> Option<Chunk> {
         let mut out = None;
         for i in FIRST_OUT..STREAMS {
-            if self.streams[i].ctl & (SD_RUN | SD_SRST) != SD_RUN {
+            let Some((f, frames)) = self.due(i, dt, speed) else {
                 continue;
-            }
-            let f = Format::parse(self.streams[i].fmt);
-            let s = &mut self.streams[i];
-            s.owed += dt.as_secs_f64() * speed * f64::from(f.rate);
-            let frames = s.owed as usize;
-            s.owed -= frames as f64;
-            let bytes = self.consume(i, frames * f.frame());
+            };
+            let mut bytes = vec![0u8; frames * f.frame()];
+            self.transfer(i, &mut bytes, false);
             let s = &self.streams[i];
             if s.tag() != 0 && s.tag() == self.codec.stream >> 4 && f.container == 2 {
                 out = Some(Chunk {
                     rate: f.rate,
-                    samples: mix(&bytes, f.channels, self.codec.gains()),
+                    samples: mix(&bytes, f.channels, Codec::gains(self.codec.amp)),
                 });
             }
         }
@@ -593,11 +667,49 @@ impl Core {
         out
     }
 
-    /// Lit `want` octets du flux `i` en suivant sa liste de descripteurs.
-    fn consume(&mut self, i: usize, want: usize) -> Vec<u8> {
+    /// Trames dues par le flux `i` après `dt` ; `None` s'il est arrêté.
+    fn due(&mut self, i: usize, dt: Duration, speed: f64) -> Option<(Format, usize)> {
+        let s = &mut self.streams[i];
+        if !s.runs() {
+            return None;
+        }
+        let f = Format::parse(s.fmt);
+        s.owed += dt.as_secs_f64() * speed * f64::from(f.rate);
+        let frames = s.owed as usize;
+        s.owed -= frames as f64;
+        Some((f, frames))
+    }
+
+    /// Avance les flux d'entrée de `dt` : celui relié au convertisseur reçoit le micro (échantillons
+    /// stéréo donnés par `source`), les autres du silence.
+    fn capture(&mut self, dt: Duration, speed: f64, source: &mut dyn AudioSource) {
+        for i in 0..FIRST_OUT {
+            let Some((f, frames)) = self.due(i, dt, speed) else {
+                continue;
+            };
+            let mut bytes = vec![0u8; frames * f.frame()];
+            let tag = self.streams[i].tag();
+            if self.codec.mic && tag != 0 && tag == self.codec.in_stream >> 4 && f.container == 2 {
+                let mut samples = vec![0i16; frames * 2];
+                source.pull(f.rate, &mut samples);
+                spread(
+                    &samples,
+                    &mut bytes,
+                    f.channels,
+                    Codec::gains(self.codec.in_amp),
+                );
+            }
+            self.transfer(i, &mut bytes, true);
+        }
+        self.update_irq();
+    }
+
+    /// Fait passer `data` entre le flux `i` et la RAM en suivant sa liste de descripteurs :
+    /// écrit la RAM si `capture`, la lit sinon.
+    fn transfer(&mut self, i: usize, data: &mut [u8], capture: bool) {
         let s = &mut self.streams[i];
         let list = u64::from(s.bdpu) << 32 | u64::from(s.bdpl);
-        let mut data = vec![0u8; want];
+        let want = data.len();
         let mut done = 0;
         for _ in 0..MAX_BDL_STEPS {
             if done == want {
@@ -612,11 +724,16 @@ impl Core {
                 break;
             };
             let n = (want - done).min(len.saturating_sub(s.offset) as usize);
-            // Hors de la RAM : silence (le tampon est déjà à zéro).
-            self.mem.read(
+            let (at, part) = (
                 addr.wrapping_add(u64::from(s.offset)),
                 &mut data[done..done + n],
             );
+            // Hors de la RAM : silence en lecture (le tampon est déjà à zéro), rien en écriture.
+            if capture {
+                self.mem.write(at, part);
+            } else {
+                self.mem.read(at, part);
+            }
             done += n;
             s.offset += n as u32;
             s.lpib = s.lpib.wrapping_add(n as u32);
@@ -636,7 +753,6 @@ impl Core {
             let base = u64::from(self.dp_base[1]) << 32 | u64::from(self.dp_base[0] & !0x7f);
             self.mem.write_u32(base.wrapping_add(i as u64 * 8), s.lpib);
         }
-        data
     }
 }
 
@@ -648,6 +764,23 @@ fn mix(bytes: &[u8], channels: usize, gains: [f32; 2]) -> Vec<i16> {
         .chunks_exact(channels * 2)
         .flat_map(|f| [sample(f, gains[0]), sample(&f[right..], gains[1])])
         .collect()
+}
+
+/// Range des échantillons stéréo dans des trames de `channels` canaux 16 bits (mono : moyenne ;
+/// au-delà de deux : silence) et applique le volume d'entrée.
+fn spread(samples: &[i16], bytes: &mut [u8], channels: usize, gains: [f32; 2]) {
+    for (frame, s) in bytes
+        .chunks_exact_mut(channels * 2)
+        .zip(samples.chunks_exact(2))
+    {
+        let [l, r] = [f32::from(s[0]) * gains[0], f32::from(s[1]) * gains[1]];
+        if channels == 1 {
+            frame.copy_from_slice(&(((l + r) / 2.0) as i16).to_le_bytes());
+        } else {
+            frame[..2].copy_from_slice(&(l as i16).to_le_bytes());
+            frame[2..4].copy_from_slice(&(r as i16).to_le_bytes());
+        }
+    }
 }
 
 struct Shared {
@@ -668,40 +801,54 @@ fn speed_for(fill_ms: Option<f64>) -> f64 {
     })
 }
 
-fn worker(sh: &Shared, mut sink: Box<dyn AudioSink>) {
+fn worker(sh: &Shared, mut sink: Box<dyn AudioSink>, mut mic: Box<dyn AudioSource>) {
     let mut last = Instant::now();
     let mut heard = None::<Instant>;
+    let mut recording = false;
     loop {
-        {
-            let mut c = sh.lock();
+        let (playing, capturing) = {
+            let c = sh.lock();
             if c.stop {
                 return;
             }
-            if !c.running_out() {
-                match heard {
-                    Some(t) if t.elapsed() >= IDLE_AFTER => {
-                        drop(c);
-                        // Fermer la sortie peut prendre du temps : jamais sous le verrou.
-                        sink.idle();
-                        heard = None;
-                        continue;
-                    }
-                    Some(_) => c = sh.wake.wait_timeout(c, IDLE_AFTER / 4).unwrap().0,
-                    None => c = sh.wake.wait(c).unwrap(),
+            (c.running_out(), c.codec.mic && c.running_in())
+        };
+        // Ouvrir ou fermer un appareil du Mac peut prendre du temps : jamais sous le verrou.
+        if recording && !capturing {
+            // Tout de suite : le témoin du micro de macOS doit s'éteindre avec l'enregistrement.
+            mic.idle();
+            recording = false;
+        }
+        if !playing && heard.is_some_and(|t| t.elapsed() >= IDLE_AFTER) {
+            sink.idle();
+            heard = None;
+        }
+        {
+            let c = sh.lock();
+            if !c.stop && !c.running_out() && !c.running_in() {
+                if recording {
+                    continue;
                 }
-                drop(c);
+                drop(match heard {
+                    Some(_) => sh.wake.wait_timeout(c, IDLE_AFTER / 4).unwrap().0,
+                    None => sh.wake.wait(c).unwrap(),
+                });
                 last = Instant::now();
                 continue;
             }
         }
         std::thread::sleep(TICK);
         let speed = speed_for(sink.fill_ms());
+        // Entrée : trop d'avance dans le tampon se rattrape en lisant plus vite.
+        let mic_speed = 2.0 - speed_for(mic.fill_ms());
         let chunk = {
             let _gate = snap::gate().enter();
             let mut c = sh.lock();
             let now = Instant::now();
             let dt = now.duration_since(last).min(MAX_CATCH_UP);
             last = now;
+            recording |= c.codec.mic && c.running_in();
+            c.capture(dt, mic_speed, &mut *mic);
             c.advance(dt, speed)
         };
         if let Some(k) = chunk {
@@ -724,12 +871,14 @@ impl Hda {
         irq: Arc<dyn IrqLine>,
         msi_sink: Arc<dyn MsiSink>,
         sink: Box<dyn AudioSink>,
+        mic: Option<Box<dyn AudioSource>>,
     ) -> Self {
-        let dev = Self::without_thread(mem, irq, msi_sink);
+        let dev = Self::without_thread(mem, irq, msi_sink, mic.is_some());
+        let mic = mic.unwrap_or_else(|| Box::new(crate::audio::NoMic));
         let sh = dev.sh.clone();
         if let Err(e) = std::thread::Builder::new()
             .name("hda".into())
-            .spawn(move || worker(&sh, sink))
+            .spawn(move || worker(&sh, sink, mic))
         {
             eprintln!("fv-vmm : fil audio : {e}");
         }
@@ -740,6 +889,7 @@ impl Hda {
         mem: Arc<GuestMemory>,
         irq: Arc<dyn IrqLine>,
         msi_sink: Arc<dyn MsiSink>,
+        mic: bool,
     ) -> Self {
         // Identité d'un contrôleur ICH6 : reconnu tel quel par tous les pilotes.
         let mut cfg = ConfigSpace::new(0x8086, 0x2668, 0x04_03_00, 1, (0x1af4, 0x1100));
@@ -773,7 +923,10 @@ impl Hda {
             imm_valid: false,
             dp_base: [0; 2],
             streams: [Stream::default(); STREAMS],
-            codec: Codec::default(),
+            codec: Codec {
+                mic,
+                ..Codec::default()
+            },
             clock: Instant::now(),
             msi: Msi::default(),
             intx_disabled: false,
@@ -915,7 +1068,7 @@ impl PciDevice for Hda {
         ] {
             w.u8(v);
         }
-        w.raw(&c.codec.power);
+        w.raw(&c.codec.power[..4]);
         w.bool(c.imm_valid);
         for s in &c.streams {
             for v in [s.ctl, s.lpib, s.cbl, s.bdpl, s.bdpu, s.offset] {
@@ -925,6 +1078,16 @@ impl PciDevice for Hda {
                 w.u16(v);
             }
             w.u8(s.sts);
+        }
+        // Présence du micro déjà garantie par la description de la machine.
+        if c.codec.mic {
+            w.u32(c.codec.mic_config);
+            w.u16(c.codec.in_fmt);
+            for v in [c.codec.in_stream, c.codec.mic_ctl] {
+                w.u8(v);
+            }
+            w.raw(&c.codec.in_amp);
+            w.raw(&c.codec.power[4..]);
         }
     }
 
@@ -940,8 +1103,8 @@ impl PciDevice for Hda {
         }
         let mut b = [0u8; 10];
         r.raw_into(&mut b)?;
-        let mut power = [0u8; 4];
-        r.raw_into(&mut power)?;
+        let mut power = [0u8; 6];
+        r.raw_into(&mut power[..4])?;
         let imm_valid = r.bool()?;
         let mut streams = [Stream::default(); STREAMS];
         for s in &mut streams {
@@ -959,6 +1122,18 @@ impl PciDevice for Hda {
                 *v = r.u16()?;
             }
             s.sts = r.u8()?;
+        }
+        let mut input = Codec {
+            mic: self.sh.lock().codec.mic,
+            ..Codec::default()
+        };
+        if input.mic {
+            input.mic_config = r.u32()?;
+            input.in_fmt = r.u16()?;
+            input.in_stream = r.u8()?;
+            input.mic_ctl = r.u8()?;
+            r.raw_into(&mut input.in_amp)?;
+            r.raw_into(&mut power[4..])?;
         }
         let mut c = self.sh.lock();
         [
@@ -1000,6 +1175,7 @@ impl PciDevice for Hda {
             eapd: b[9],
             pin_config: d[11],
             subsystem: d[12],
+            ..input
         };
         c.imm_valid = imm_valid;
         c.streams = streams;
@@ -1010,7 +1186,7 @@ impl PciDevice for Hda {
     fn restore_irq(&mut self) {
         let mut c = self.sh.lock();
         c.update_irq();
-        let running = c.running_out();
+        let running = c.running_out() || c.running_in();
         drop(c);
         if running {
             self.sh.wake.notify_all();
@@ -1059,9 +1235,12 @@ mod tests {
 
     impl Rig {
         fn new() -> Self {
+            Self::with_mic(false)
+        }
+        fn with_mic(mic: bool) -> Self {
             let mem = Arc::new(GuestMemory::new(RAM, 1 << 20).unwrap());
             let (line, msi) = (Arc::new(Line::default()), Arc::new(Messages::default()));
-            let dev = Hda::without_thread(mem.clone(), line.clone(), msi.clone());
+            let dev = Hda::without_thread(mem.clone(), line.clone(), msi.clone(), mic);
             let mut r = Self {
                 dev,
                 mem,
@@ -1126,6 +1305,88 @@ mod tests {
                 .lock()
                 .advance(Duration::from_micros(ms * 1000 + 1), 1.0)
         }
+    }
+
+    /// Rampe : l'échantillon n vaut n (gauche) et -n (droite).
+    struct Ramp(i16);
+    impl AudioSource for Ramp {
+        fn pull(&mut self, rate: u32, out: &mut [i16]) {
+            assert_eq!(rate, 48_000);
+            for f in out.chunks_exact_mut(2) {
+                self.0 += 1;
+                (f[0], f[1]) = (self.0, -self.0);
+            }
+        }
+        fn fill_ms(&self) -> Option<f64> {
+            None
+        }
+        fn idle(&mut self) {}
+    }
+
+    #[test]
+    fn micro_decouvert_et_enregistre_en_memoire() {
+        let mut r = Rig::with_mic(true);
+        assert_eq!(r.cmd(1, 0xf_0004), 0x0002_0004);
+        assert_eq!(r.cmd(4, 0xf_0009) >> 20, 1, "convertisseur d'entrée");
+        assert_eq!(r.cmd(4, 0xf_0200), 5);
+        assert_eq!(r.cmd(5, 0xf_1c00) >> 20 & 0xf, 0xa, "micro");
+        assert_eq!(r.cmd(5, 0xf_000c), 1 << 5, "broche d'entrée");
+        // Volume : gauche plein, droite coupée.
+        r.cmd(4, 0x3_6000 | u32::from(AMP_STEPS));
+        r.cmd(4, 0x3_5080);
+        assert_eq!(r.cmd(4, 0xb_2000), u32::from(AMP_STEPS));
+        assert_eq!(r.cmd(4, 0xb_0000), 0x80);
+        for i in 0..2u64 {
+            r.mem.write_u32(BDL + i * 16, (PCM + i * 960) as u32);
+            r.mem.write_u32(BDL + i * 16 + 4, 0);
+            r.mem.write_u32(BDL + i * 16 + 8, 960);
+            r.mem.write_u32(BDL + i * 16 + 12, i as u32);
+        }
+        r.cmd(4, 0x2_0011);
+        r.cmd(4, 0x7_0630);
+        r.w(0x88, 4, 1920);
+        r.w(0x8c, 2, 1);
+        r.w(0x92, 2, 0x0011);
+        r.w(0x98, 4, BDL);
+        r.w(0x82, 1, 0x30);
+        r.w(0x80, 1, u64::from(SD_RUN | SD_IOCE));
+        let mut ramp = Ramp(0);
+        let ms = Duration::from_micros(5001);
+        r.dev.sh.lock().capture(ms, 1.0, &mut ramp);
+        assert_eq!(r.mem.read_u32(PCM), Some(1), "gauche 1, droite muette");
+        assert_eq!(r.mem.read_u32(PCM + 239 * 4), Some(240));
+        assert_eq!(r.mem.read_u32(PCM + 240 * 4), Some(0), "pas encore dû");
+        assert!(!r.line.0.load(Ordering::SeqCst));
+        r.dev.sh.lock().capture(ms, 1.0, &mut ramp);
+        assert_eq!(r.mem.read_u32(PCM + 479 * 4), Some(480));
+        assert!(r.line.0.load(Ordering::SeqCst), "second tampon signalé");
+        // L'état du micro suit la sauvegarde.
+        let mut w = SnapWriter::new();
+        r.dev.save_state(&mut w);
+        let bytes = w.into_bytes();
+        let mut other = Rig::with_mic(true);
+        other.dev.load_state(&mut SnapReader::new(&bytes)).unwrap();
+        assert!(other.dev.sh.lock().codec == r.dev.sh.lock().codec);
+    }
+
+    #[test]
+    fn sans_micro_rien_n_est_annonce_ni_capte() {
+        let mut r = Rig::new();
+        assert_eq!(r.cmd(4, 0xf_0009), 0);
+        r.w(0x92, 2, 0x0011);
+        r.w(0x82, 1, 0x30);
+        r.w(0x80, 1, u64::from(SD_RUN));
+        r.dev
+            .sh
+            .lock()
+            .capture(Duration::from_millis(5), 1.0, &mut Ramp(i16::MAX));
+    }
+
+    #[test]
+    fn micro_en_mono() {
+        let mut b = [0u8; 4];
+        spread(&[100, 300, -4, -4], &mut b, 1, [1.0; 2]);
+        assert_eq!(b, [200, 0, 252, 255]);
     }
 
     #[test]
@@ -1336,6 +1597,7 @@ mod tests {
             r.line.clone(),
             r.msi.clone(),
             Box::new(Count(n.clone(), gone.clone())),
+            None,
         );
         r.wp = 0;
         r.w(0x08, 4, 1);

@@ -1,5 +1,6 @@
 //! Sortie audio du Mac : file d'attente AudioToolbox (`AudioQueue`) alimentée par un tampon
-//! circulaire. Lecture seule vers les haut-parleurs : aucun micro, donc aucune autorisation.
+//! circulaire. Le micro ([`MacMic`]) suit le chemin inverse, seulement si la VM en a un et si
+//! macOS l'a autorisé.
 //!
 //! La carte son émulée ([`crate::dev::hda`]) avance à l'horloge du Mac ; la carte réelle a la
 //! sienne. L'écart est absorbé par le remplissage du tampon ([`AudioSink::fill_ms`]) que
@@ -18,6 +19,30 @@ pub trait AudioSink: Send {
     fn fill_ms(&self) -> Option<f64>;
     /// Plus rien à jouer depuis un moment : libère la carte son du Mac.
     fn idle(&mut self);
+}
+
+/// Origine des échantillons du micro : stéréo, 16 bits signés, entrelacés.
+pub trait AudioSource: Send {
+    /// Remplit `out` à la fréquence `rate`, avec du silence tant que rien n'arrive. Appelée sous le
+    /// verrou de la carte : ne doit jamais attendre.
+    fn pull(&mut self, rate: u32, out: &mut [i16]);
+    /// Durée en attente, en ms ; `None` : la source n'impose aucun rythme.
+    fn fill_ms(&self) -> Option<f64>;
+    /// L'invité n'enregistre plus : libère le micro du Mac.
+    fn idle(&mut self);
+}
+
+/// Machine sans micro.
+pub struct NoMic;
+
+impl AudioSource for NoMic {
+    fn pull(&mut self, _rate: u32, out: &mut [i16]) {
+        out.fill(0);
+    }
+    fn fill_ms(&self) -> Option<f64> {
+        None
+    }
+    fn idle(&mut self) {}
 }
 
 /// Avance gardée dans le tampon avant de jouer (absorbe les retards du planificateur).
@@ -107,6 +132,14 @@ struct QueueBuffer {
     byte_size: u32,
 }
 
+type InputCallback = unsafe extern "C" fn(
+    *mut c_void,
+    AudioQueueRef,
+    *mut QueueBuffer,
+    *const c_void,
+    u32,
+    *const c_void,
+);
 type OutputCallback = unsafe extern "C" fn(*mut c_void, AudioQueueRef, *mut QueueBuffer);
 
 #[link(name = "AudioToolbox", kind = "framework")]
@@ -114,6 +147,15 @@ extern "C" {
     fn AudioQueueNewOutput(
         format: *const StreamDesc,
         callback: OutputCallback,
+        user: *mut c_void,
+        run_loop: *const c_void,
+        run_loop_mode: *const c_void,
+        flags: u32,
+        out: *mut AudioQueueRef,
+    ) -> i32;
+    fn AudioQueueNewInput(
+        format: *const StreamDesc,
+        callback: InputCallback,
         user: *mut c_void,
         run_loop: *const c_void,
         run_loop_mode: *const c_void,
@@ -154,6 +196,29 @@ unsafe extern "C" fn refill(user: *mut c_void, q: AudioQueueRef, buffer: *mut Qu
     }
 }
 
+/// Fil d'AudioToolbox : `buffer` contient du son mono capté, on le range et on le remet en file.
+unsafe extern "C" fn captured(
+    user: *mut c_void,
+    q: AudioQueueRef,
+    buffer: *mut QueueBuffer,
+    _start: *const c_void,
+    _packets: u32,
+    _descs: *const c_void,
+) {
+    // SAFETY: mêmes garanties que `refill` ; AudioToolbox a rempli `byte_size` octets.
+    unsafe {
+        let ring = &*(user as *const Mutex<Ring>);
+        let b = &*buffer;
+        let n = b.byte_size.min(b.capacity) as usize / 2;
+        let mono = std::slice::from_raw_parts(b.data.cast::<i16>(), n);
+        let stereo: Vec<i16> = mono.iter().flat_map(|s| [*s; 2]).collect();
+        if let Ok(mut r) = ring.lock() {
+            r.push(&stereo);
+        }
+        AudioQueueEnqueueBuffer(q, buffer, 0, std::ptr::null());
+    }
+}
+
 /// Une file d'attente ouverte à une fréquence donnée.
 struct Queue {
     q: AudioQueueRef,
@@ -166,15 +231,17 @@ struct Queue {
 unsafe impl Send for Queue {}
 
 impl Queue {
-    fn open(rate: u32) -> Result<Self, i32> {
+    /// Haut-parleurs, ou micro si `input` (mono : tous les micros savent le faire).
+    fn open(rate: u32, input: bool) -> Result<Self, i32> {
+        let channels = if input { 1 } else { 2 };
         let desc = StreamDesc {
             sample_rate: f64::from(rate),
             format_id: FORMAT_LINEAR_PCM,
             format_flags: FLAGS_S16_PACKED,
-            bytes_per_packet: 4,
+            bytes_per_packet: 2 * channels,
             frames_per_packet: 1,
-            bytes_per_frame: 4,
-            channels_per_frame: 2,
+            bytes_per_frame: 2 * channels,
+            channels_per_frame: channels,
             bits_per_channel: 16,
             reserved: 0,
         };
@@ -184,29 +251,31 @@ impl Queue {
         let check = |r: i32| if r == 0 { Ok(()) } else { Err(r) };
         // SAFETY: description valide ; `user` vit aussi longtemps que la file (voir `Drop`) ; sans
         // boucle d'exécution, le rappel tourne sur un fil d'AudioToolbox.
+        let null = std::ptr::null();
         check(unsafe {
-            AudioQueueNewOutput(
-                &desc,
-                refill,
-                user,
-                std::ptr::null(),
-                std::ptr::null(),
-                0,
-                &mut q,
-            )
+            if input {
+                AudioQueueNewInput(&desc, captured, user, null, null, 0, &mut q)
+            } else {
+                AudioQueueNewOutput(&desc, refill, user, null, null, 0, &mut q)
+            }
         })?;
         // À partir d'ici, `Drop` libère la file (et ses tampons) sur tous les chemins.
         let queue = Self { q, ring, rate };
         for _ in 0..BUFFERS {
             let mut b: *mut QueueBuffer = std::ptr::null_mut();
-            // SAFETY: file valide ; le premier remplissage donne du silence.
+            // SAFETY: file valide ; le premier remplissage donne du silence, un tampon de capture
+            // part vide.
             unsafe {
                 check(AudioQueueAllocateBuffer(
                     q,
-                    rate * BUFFER_MS / 1000 * 4,
+                    rate * BUFFER_MS / 1000 * 2 * channels,
                     &mut b,
                 ))?;
-                refill(user, q, b);
+                if input {
+                    check(AudioQueueEnqueueBuffer(q, b, 0, null))?;
+                } else {
+                    refill(user, q, b);
+                }
             }
         }
         // SAFETY: file valide, tampons en place.
@@ -237,7 +306,7 @@ impl AudioSink for MacSpeakers {
             self.queue = None;
         }
         if self.queue.is_none() && !self.failed {
-            match Queue::open(rate) {
+            match Queue::open(rate, false) {
                 Ok(q) => self.queue = Some(q),
                 Err(e) => {
                     self.failed = true;
@@ -261,6 +330,152 @@ impl AudioSink for MacSpeakers {
         self.queue = None;
         self.failed = false;
     }
+}
+
+/// Accord de macOS pour le micro, sans jamais le demander : c'est l'app qui le demande, quand
+/// l'utilisateur active le micro. Ouvrir le micro sans accord afficherait une demande au nom du
+/// programme qui a lancé la VM, et macOS tuerait la VM si ce programme n'est pas prévu pour.
+fn mic_allowed() -> bool {
+    #[link(name = "AVFoundation", kind = "framework")]
+    extern "C" {
+        static AVMediaTypeAudio: *const c_void;
+    }
+    #[link(name = "objc")]
+    extern "C" {
+        fn objc_getClass(name: *const std::ffi::c_char) -> *mut c_void;
+        fn sel_registerName(name: *const std::ffi::c_char) -> *const c_void;
+        fn objc_msgSend();
+    }
+    const AUTHORIZED: isize = 3;
+    // SAFETY: `+[AVCaptureDevice authorizationStatusForMediaType:]` prend un NSString et rend un
+    // NSInteger ; `objc_msgSend` s'appelle avec la signature de la méthode visée.
+    unsafe {
+        let class = objc_getClass(c"AVCaptureDevice".as_ptr());
+        if class.is_null() {
+            return false;
+        }
+        let send: unsafe extern "C" fn(*mut c_void, *const c_void, *const c_void) -> isize =
+            std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+        let sel = sel_registerName(c"authorizationStatusForMediaType:".as_ptr());
+        send(class, sel, AVMediaTypeAudio) == AUTHORIZED
+    }
+}
+
+/// Micro du Mac (entrée par défaut). Ouvert sur un fil à part : l'ouverture peut durer.
+#[derive(Default)]
+pub struct MacMic {
+    state: Arc<Mutex<MicState>>,
+}
+
+#[derive(Default)]
+struct MicState {
+    queue: Option<Queue>,
+    /// Fréquence voulue ; 0 : fermé.
+    rate: u32,
+    busy: bool,
+    failed: bool,
+}
+
+impl AudioSource for MacMic {
+    fn pull(&mut self, rate: u32, out: &mut [i16]) {
+        out.fill(0);
+        let Ok(mut st) = self.state.lock() else {
+            return;
+        };
+        st.rate = rate;
+        if let Some(q) = st.queue.as_ref().filter(|q| q.rate == rate) {
+            if let Ok(mut r) = q.ring.lock() {
+                r.pull(out);
+            }
+            return;
+        }
+        if st.busy || st.failed {
+            return;
+        }
+        st.busy = true;
+        let state = self.state.clone();
+        let spawned = std::thread::Builder::new()
+            .name("micro".into())
+            .spawn(move || {
+                let r = if mic_allowed() {
+                    Queue::open(rate, true).map_err(|e| format!("code {e}"))
+                } else {
+                    Err("non autorisé dans Réglages Système › Confidentialité".into())
+                };
+                let Ok(mut st) = state.lock() else { return };
+                st.busy = false;
+                // L'enregistrement a pu s'arrêter pendant l'ouverture.
+                let old = match r {
+                    Ok(q) if st.rate == rate => st.queue.replace(q),
+                    Ok(q) => Some(q),
+                    Err(e) => {
+                        eprintln!("fv-vmm : micro du Mac indisponible ({e})");
+                        st.failed = true;
+                        None
+                    }
+                };
+                drop(st);
+                drop(old);
+            });
+        if spawned.is_err() {
+            st.busy = false;
+            st.failed = true;
+        }
+    }
+
+    fn fill_ms(&self) -> Option<f64> {
+        let st = self.state.lock().ok()?;
+        let r = st.queue.as_ref()?.ring.lock().ok()?;
+        (!r.priming).then(|| r.fill_ms())
+    }
+
+    fn idle(&mut self) {
+        let old = self.state.lock().ok().and_then(|mut st| {
+            st.rate = 0;
+            st.failed = false;
+            st.queue.take()
+        });
+        // Fermeture hors du verrou.
+        drop(old);
+    }
+}
+
+/// Essais : lit en boucle des échantillons bruts (s16le, stéréo) au lieu du micro.
+pub struct FileSource {
+    samples: Vec<i16>,
+    at: usize,
+}
+
+impl AudioSource for FileSource {
+    fn pull(&mut self, _rate: u32, out: &mut [i16]) {
+        for o in out {
+            *o = self.samples.get(self.at).copied().unwrap_or(0);
+            self.at = (self.at + 1) % self.samples.len().max(1);
+        }
+    }
+    fn fill_ms(&self) -> Option<f64> {
+        None
+    }
+    fn idle(&mut self) {
+        self.at = 0;
+    }
+}
+
+/// Micro de cette machine : celui du Mac, ou le fichier `FV_VMM_MIC_FILE` (essais).
+pub fn default_source() -> Box<dyn AudioSource> {
+    if let Some(p) = std::env::var_os("FV_VMM_MIC_FILE") {
+        match std::fs::read(&p) {
+            Ok(b) => {
+                let samples = b.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]));
+                return Box::new(FileSource {
+                    samples: samples.collect(),
+                    at: 0,
+                });
+            }
+            Err(e) => eprintln!("fv-vmm : FV_VMM_MIC_FILE : {e}"),
+        }
+    }
+    Box::<MacMic>::default()
 }
 
 /// Essais : écrit les échantillons bruts (s16le, stéréo) dans un fichier, sans rien jouer.

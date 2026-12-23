@@ -154,8 +154,8 @@ en: Install / uninstall the 3D driver automatically (see above)
 fr: Avec `virtio --auto-driver` : réactive Secure Boot une fois la 3D coupée, s'il avait été coupé pour elle
 en: With `virtio --auto-driver`: turn Secure Boot back on once 3D is off, if it had been turned off for it
 
-fr: Carte son de la VM (sortie sur les haut-parleurs du Mac, pas de micro) : `on` ou `off`, VM arrêtée. Sans argument, affiche le réglage
-en: VM sound card (output on the Mac speakers, no microphone): `on` or `off`, VM stopped. Without an argument, show the setting
+fr: Carte son de la VM (sortie sur les haut-parleurs du Mac ; micro : `microphone`) : `on` ou `off`, VM arrêtée. Sans argument, affiche le réglage
+en: Sound card of the VM (output to the Mac speakers; microphone: `microphone`): `on` or `off`, VM stopped. Without argument, shows the setting
 
 fr: `on` ou `off`
 en: `on` or `off`
@@ -2674,3 +2674,30 @@ en: File to write (absent: prints the report)
 
 fr: Rapport écrit : {}. Relisez-le avant de le publier.
 en: Report written: {1}. Read it before posting it.
+
+fr: Micro du Mac dans la VM : `on` ou `off`, VM arrêtée. Sans argument, affiche le réglage
+en: Mac microphone in the VM: `on` or `off`, VM stopped. Without argument, shows the setting
+
+fr: La VM n'entend que du silence tant que macOS n'a pas autorisé le micro pour le programme qui l'a démarrée. Le plus simple : activer le micro et démarrer la VM depuis l'app.
+en: The VM only hears silence until macOS has allowed the microphone for the program that started it. The simplest way: turn on the microphone and start the VM from the app.
+
+fr: Micro de « {=} » : {}
+en: Microphone of “{1}”: {2}
+
+fr: coupée
+en: off
+
+fr: Virtualisation imbriquée de « {=} » : {}
+en: Nested virtualization of “{1}”: {2}
+
+fr: Virtualisation imbriquée (KVM dans une VM Linux) : `on` ou `off`, VM arrêtée
+en: Nested virtualization (KVM in a Linux VM): `on` or `off`, VM stopped
+
+fr: Expérimental. Demande une puce M3 ou plus récente. La VM ne peut alors ni être suspendue, ni avoir d'instantané pris en marche.
+en: Experimental. Needs an M3 chip or later. The VM can then neither be suspended nor have a snapshot taken while running.
+
+fr: Micro du Mac dans la VM : `on` ou `off`, VM arrêtée. Sans argument, affiche le réglage\n\nLa VM n'entend que du silence tant que macOS n'a pas autorisé le micro pour le programme qui l'a démarrée. Le plus simple : activer le micro et démarrer la VM depuis l'app.
+en: Mac microphone in the VM: `on` or `off`, VM stopped. Without argument, shows the setting\n\nThe VM only hears silence until macOS has allowed the microphone for the program that started it. The simplest way: turn on the microphone and start the VM from the app.
+
+fr: Virtualisation imbriquée (KVM dans une VM Linux) : `on` ou `off`, VM arrêtée\n\nExpérimental. Demande une puce M3 ou plus récente. La VM ne peut alors ni être suspendue, ni avoir d'instantané pris en marche.
+en: Nested virtualization (KVM in a Linux VM): `on` or `off`, VM stopped\n\nExperimental. Needs an M3 chip or later. The VM can then neither be suspended nor have a snapshot taken while running.

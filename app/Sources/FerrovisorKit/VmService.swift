@@ -151,6 +151,16 @@ public final class VmService: Sendable {
         try await Task.detached { [manager] in try manager.setStartAtLogin(name: name, on: on) }.value
     }
 
+    /// Active ou coupe la virtualisation imbriquée (VM Linux arrêtée ; persisté).
+    public func setNested(_ name: String, _ on: Bool) async throws {
+        try await Task.detached { [manager] in try manager.setNested(name: name, on: on) }.value
+    }
+
+    /// Donne ou retire à la VM le micro du Mac (VM arrêtée ; persisté).
+    public func setMic(_ name: String, _ on: Bool) async throws {
+        try await Task.detached { [manager] in try manager.setMic(name: name, on: on) }.value
+    }
+
     /// Ajoute ou retire la carte son (VM arrêtée ; persisté).
     public func setAudio(_ name: String, _ on: Bool) async throws {
         try await Task.detached { [manager] in

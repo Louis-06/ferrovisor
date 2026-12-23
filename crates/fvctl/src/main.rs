@@ -359,9 +359,29 @@ enum Command {
         #[arg(long)]
         disk: Option<u64>,
     },
-    /// Carte son de la VM (sortie sur les haut-parleurs du Mac, pas de micro) : `on` ou `off`, VM
+    /// Carte son de la VM (sortie sur les haut-parleurs du Mac ; micro : `microphone`) : `on` ou `off`, VM
     /// arrêtée. Sans argument, affiche le réglage.
     Audio {
+        name: String,
+        /// `on` ou `off`
+        #[arg(value_parser = ["on", "off"])]
+        state: Option<String>,
+    },
+    /// Virtualisation imbriquée (KVM dans une VM Linux) : `on` ou `off`, VM arrêtée
+    ///
+    /// Expérimental. Demande une puce M3 ou plus récente. La VM ne peut alors ni être suspendue, ni
+    /// avoir d'instantané pris en marche.
+    Nested {
+        name: String,
+        /// `on` ou `off`
+        #[arg(value_parser = ["on", "off"])]
+        state: Option<String>,
+    },
+    /// Micro du Mac dans la VM : `on` ou `off`, VM arrêtée. Sans argument, affiche le réglage
+    ///
+    /// La VM n'entend que du silence tant que macOS n'a pas autorisé le micro pour le programme qui
+    /// l'a démarrée. Le plus simple : activer le micro et démarrer la VM depuis l'app.
+    Microphone {
         name: String,
         /// `on` ou `off`
         #[arg(value_parser = ["on", "off"])]
@@ -7105,6 +7125,34 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 print_json(&serde_json::json!({ "name": name, "audio": on }));
             } else {
                 dire!("Son de « {name} » : {}", if on { "actif" } else { "coupé" });
+            }
+        }
+        Command::Nested { name, state } => {
+            let info = match state.as_deref() {
+                None => manager.get(&name)?,
+                Some(s) => manager.set_nested(&name, s == "on")?,
+            };
+            let on = info.config.nested;
+            if json_out {
+                print_json(&serde_json::json!({ "name": name, "nested": on }));
+            } else {
+                let shown = if on { "active" } else { "coupée" };
+                dire!("Virtualisation imbriquée de « {name} » : {shown}");
+            }
+        }
+        Command::Microphone { name, state } => {
+            let info = match state.as_deref() {
+                None => manager.get(&name)?,
+                Some(s) => manager.set_mic(&name, s == "on")?,
+            };
+            let on = info.config.mic;
+            if json_out {
+                print_json(&serde_json::json!({ "name": name, "microphone": on }));
+            } else {
+                dire!(
+                    "Micro de « {name} » : {}",
+                    if on { "actif" } else { "coupé" }
+                );
             }
         }
         Command::Gpu {

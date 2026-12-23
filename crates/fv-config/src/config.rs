@@ -799,6 +799,12 @@ pub struct VmConfig {
     /// créées avant son arrivée ; changée VM arrêtée.
     #[serde(default = "default_true")]
     pub audio: bool,
+    /// Micro du Mac dans la VM. Jamais activé sans demande ; sans effet si `audio` est faux.
+    #[serde(default)]
+    pub mic: bool,
+    /// Virtualisation imbriquée : la VM peut lancer ses propres VM (KVM sous Linux).
+    #[serde(default)]
+    pub nested: bool,
     /// L'app démarre cette VM à l'ouverture de session du Mac.
     #[serde(default)]
     pub start_at_login: bool,
@@ -843,6 +849,8 @@ impl VmConfig {
             network: NetworkConfig::default(),
             keyboard: KeyboardConfig::default(),
             audio: true,
+            mic: false,
+            nested: false,
             start_at_login: false,
             sharing: SharingConfig::default(),
             tools_media: false,

@@ -1425,8 +1425,17 @@ en: == Recent crashes ==
 fr: système {} {}, moteur {}, état {}
 en: system {1} {2}, engine {3}, state {4}
 
-fr: vCPU {}, mémoire {} Mio, disque {} Gio, 3D {}, Secure Boot {}, son {}
-en: vCPU {1}, memory {2} MiB, disk {3} GiB, 3D {4}, Secure Boot {5}, sound {6}
+fr: vCPU {}, mémoire {} Mio, disque {} Gio, 3D {}, Secure Boot {}, son {}, micro {}
+en: vCPU {1}, memory {2} MiB, disk {3} GiB, 3D {4}, Secure Boot {5}, sound {6}, microphone {7}
 
 fr: écran {}x{} {}, cartes réseau {}, dossier partagé {}, suspendue {}, en pause {}, disque à étendre {}
 en: screen {1}x{2} {3}, network cards {4}, shared folder {5}, suspended {6}, paused {7}, disk to extend {8}
+
+fr: la virtualisation imbriquée est active
+en: nested virtualization is on
+
+fr: la virtualisation imbriquée demande une puce M3 ou plus récente
+en: nested virtualization needs an M3 chip or later
+
+fr: la virtualisation imbriquée ne marche pas encore avec Windows
+en: nested virtualization does not work with Windows yet

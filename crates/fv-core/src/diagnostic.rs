@@ -261,13 +261,14 @@ impl Manager {
                 v.state,
             ));
             line(format!(
-                "vCPU {}, mémoire {} Mio, disque {} Gio, 3D {}, Secure Boot {}, son {}",
+                "vCPU {}, mémoire {} Mio, disque {} Gio, 3D {}, Secure Boot {}, son {}, micro {}",
                 c.cpus,
                 c.memory_mib,
                 c.disk_gib,
                 c.display.gpu == GpuMode::Virgl,
                 c.firmware.secure_boot,
                 c.audio,
+                c.mic,
             ));
             line(format!(
                 "écran {}x{} {:?}, cartes réseau {}, dossier partagé {}, suspendue {}, en pause {}, \

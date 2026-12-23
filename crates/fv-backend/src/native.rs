@@ -356,8 +356,14 @@ pub fn build_vmm_args_with_media(
         if nics.is_empty() {
             args.extend(["--net".into(), "user".into()]);
         }
+        if config.nested {
+            args.push("--nested".into());
+        }
         if config.audio {
             args.push("--audio".into());
+            if config.mic {
+                args.push("--mic".into());
+            }
         }
         // Dossier partagé : redirection `guestfwd` du réseau utilisateur vers
         // notre `smbd` en mode inetd), voir `sharing`. Avec `fv-netd`, la redirection est portée
@@ -442,6 +448,9 @@ impl NativeBackend {
     /// Cœur de `live_snapshot_support` ; `env_3d` : la 3D de Linux est demandée par l'environnement.
     fn live_support(&self, bundle: &VmBundle, env_3d: bool) -> Result<(), String> {
         let config = bundle.load().map_err(|e| e.to_string())?;
+        if config.nested {
+            return Err("la virtualisation imbriquée est active".into());
+        }
         if config.is_windows()
             && bundle.raw_disk_path().is_file()
             && config.display.gpu == fv_config::GpuMode::Virgl

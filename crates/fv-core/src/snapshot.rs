@@ -52,6 +52,8 @@ pub struct SnapshotHardware {
     /// La carte son était présente (absente des instantanés d'avant son arrivée).
     #[serde(default)]
     pub audio: bool,
+    #[serde(default)]
+    pub mic: bool,
 }
 
 /// Médias et fichiers de la VM capturés avec l'instantané, hors disque, UEFI, TPM et configuration
@@ -354,6 +356,7 @@ fn hardware_of(config: &VmConfig, tools_attached: bool) -> SnapshotHardware {
         install_iso: config.install_iso.is_some(),
         tools_media: tools_attached,
         audio: config.audio,
+        mic: config.audio && config.mic,
     }
 }
 
@@ -1122,9 +1125,11 @@ impl Manager {
         let mut config = bundle.load().map_err(|e| e.to_string())?;
         // Un instantané sans carte son se recharge sans elle (à réactiver ensuite, VM arrêtée).
         let want_audio = meta.hardware.as_ref().is_some_and(|h| h.audio);
-        if (config.tools_media, config.audio) != (want_tools, want_audio) {
+        let want_mic = meta.hardware.as_ref().is_some_and(|h| h.mic);
+        if (config.tools_media, config.audio, config.mic) != (want_tools, want_audio, want_mic) {
             config.tools_media = want_tools;
             config.audio = want_audio;
+            config.mic = want_mic;
             bundle.save(&config).map_err(|e| e.to_string())?;
         }
         progress(Progress::new("Démarrage de la VM en pause", None));

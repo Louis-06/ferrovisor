@@ -81,7 +81,9 @@ Only test on your own machines and your own VMs.
 - Catalog images are verified against their SHA-256 hash.
 - Linux VM passwords are only stored hashed; the medium carrying the hash is deleted once setup is complete.
 - Secure Boot is on by default when the guest system supports it.
-- The virtual sound card only plays sound. A VM cannot reach the Mac's microphone.
+- The Mac's microphone is off for every VM until you turn it on in the VM's settings; macOS then asks for your permission.
+  The engine opens it only while a program in the VM is recording, so the macOS microphone indicator tells the truth. Once
+  you have allowed it, any program in that VM can record.
 
 ## Known limits
 

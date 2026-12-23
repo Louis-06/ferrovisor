@@ -626,3 +626,9 @@
 "Exporter un diagnostic…" = "Export Diagnostic…";
 "Signaler un problème…" = "Report a Problem…";
 "Le rapport contient les versions, les réglages techniques et la fin des journaux. Les noms, adresses et chemins personnels en sont retirés ; relisez-le avant de le publier." = "The report contains versions, technical settings and the end of the logs. Names, addresses and personal paths are removed; read it before posting it.";
+"Micro du Mac" = "Mac microphone";
+"La VM entend le micro du Mac seulement quand un de ses programmes enregistre." = "The VM hears the Mac microphone only while one of its programs is recording.";
+"macOS refuse le micro à Ferrovisor. Autorisez-le dans Réglages Système › Confidentialité et sécurité › Microphone, puis réessayez." = "macOS denies Ferrovisor the microphone. Allow it in System Settings › Privacy & Security › Microphone, then try again.";
+"Virtualisation" = "Virtualization";
+"Permettre des VM dans cette VM (expérimental)" = "Allow VMs inside this VM (experimental)";
+"Pour KVM. Demande une puce M3 ou plus récente. La VM ne peut alors plus être suspendue." = "For KVM. Needs an M3 chip or later. The VM can then no longer be suspended.";

@@ -250,6 +250,7 @@ struct DetailView: View {
             DisplaySettingsSection(vm: vm, idle: idle)
             if vm.isLinux { linuxGpu3d(idle: idle) } else { gpu3d(idle: idle) }
             audioSection
+            if vm.isLinux { nestedSection }
         case .network:
             networkSection(idle: idle)
                 .modifier(NetworkTasks(vm: vm))
@@ -379,9 +380,32 @@ struct DetailView: View {
                     set: { on in Task { await model.setAudio(vm.name, on) } })
             )
             .disabled(!idle || !isStopped)
+            Toggle(
+                "Micro du Mac",
+                isOn: Binding(
+                    get: { vm.mic },
+                    set: { on in Task { await model.setMic(vm.name, on) } })
+            )
+            .disabled(!idle || !isStopped)
+            .help("La VM entend le micro du Mac seulement quand un de ses programmes enregistre.")
             if !isStopped {
                 Text("Modifiable VM arrêtée.").font(.callout).foregroundStyle(.secondary)
             }
+        }
+    }
+
+    /// Virtualisation imbriquée : Linux seulement (le firmware ne démarre pas encore Windows ainsi).
+    private var nestedSection: some View {
+        Section("Virtualisation") {
+            Toggle(
+                "Permettre des VM dans cette VM (expérimental)",
+                isOn: Binding(
+                    get: { vm.nested },
+                    set: { on in Task { await model.setNested(vm.name, on) } })
+            )
+            .disabled(!idle || !isStopped)
+            Text("Pour KVM. Demande une puce M3 ou plus récente. La VM ne peut alors plus être suspendue.")
+                .font(.callout).foregroundStyle(.secondary).fullText()
         }
     }
 

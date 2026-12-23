@@ -75,6 +75,13 @@ pub struct SysRegAccess {
     pub read: bool,
 }
 
+impl SysRegAccess {
+    /// Désigne-t-il ce registre (`op0, op1, CRn, CRm, op2`) ?
+    pub fn is(&self, op0: u32, op1: u32, crn: u32, crm: u32, op2: u32) -> bool {
+        (self.op0, self.op1, self.crn, self.crm, self.op2) == (op0, op1, crn, crm, op2)
+    }
+}
+
 pub fn decode_sysreg(syndrome: u64) -> SysRegAccess {
     SysRegAccess {
         op0: ((syndrome >> 20) & 3) as u32,

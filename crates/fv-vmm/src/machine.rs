@@ -62,6 +62,10 @@ pub const SPI_BASE: u32 = 32;
 pub const DTB_ADDR: u64 = RAM_BASE;
 /// État du processeur à la mise sous tension : EL1h, interruptions masquées.
 pub const RESET_CPSR: u64 = 0x3c5;
+/// Même état au niveau hyperviseur (EL2h), pour la virtualisation imbriquée.
+pub const RESET_CPSR_EL2: u64 = 0x3c9;
+/// `SCTLR_EL2` au démarrage : bits réservés à 1, MMU et caches éteints.
+pub const RESET_SCTLR_EL2: u64 = 0x30c5_0830;
 /// `SCTLR_EL1` à la réinitialisation : bits réservés à 1, MMU et caches coupés.
 pub const RESET_SCTLR_EL1: u64 = 0x30d0_0800;
 

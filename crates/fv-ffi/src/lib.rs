@@ -312,6 +312,10 @@ pub struct VmInfo {
     pub keyboard_mode: KeyboardMode,
     /// Carte son présente (sortie sur les haut-parleurs du Mac).
     pub audio: bool,
+    /// Micro du Mac disponible dans la VM.
+    pub mic: bool,
+    /// Virtualisation imbriquée (KVM dans la VM).
+    pub nested: bool,
     pub start_at_login: bool,
     /// Presse-papiers partagé avec l'invité (via l'agent).
     pub clipboard_sharing: bool,
@@ -412,6 +416,8 @@ impl From<CoreInfo> for VmInfo {
             tools_attached: c.tools_media,
             keyboard_mode: c.keyboard.mode.into(),
             audio: c.audio,
+            mic: c.mic,
+            nested: c.nested,
             start_at_login: c.start_at_login,
             clipboard_sharing: c.sharing.clipboard,
             display_resize: c.display.resize.into(),
@@ -1054,6 +1060,18 @@ impl FvManager {
 
     pub fn set_start_at_login(&self, name: String, on: bool) -> Result<(), FvError> {
         self.manager.set_start_at_login(&name, on)?;
+        Ok(())
+    }
+
+    /// Active ou coupe la virtualisation imbriquée (VM Linux arrêtée ; persisté).
+    pub fn set_nested(&self, name: String, on: bool) -> Result<(), FvError> {
+        self.manager.set_nested(&name, on)?;
+        Ok(())
+    }
+
+    /// Donne ou retire à la VM le micro du Mac (VM arrêtée ; persisté).
+    pub fn set_mic(&self, name: String, on: bool) -> Result<(), FvError> {
+        self.manager.set_mic(&name, on)?;
         Ok(())
     }
 

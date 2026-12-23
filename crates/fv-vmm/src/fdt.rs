@@ -10,6 +10,8 @@ const CLOCK_PHANDLE: u32 = 2;
 /// Paramètres du device tree.
 #[derive(Debug, Clone)]
 pub struct DtSpec {
+    /// PSCI par SMC au lieu de HVC (virtualisation imbriquée).
+    pub psci_smc: bool,
     pub cpus: u32,
     pub ram_size: u64,
     /// Taille de la région des redistributeurs du GIC (fixée par le framework).
@@ -77,7 +79,7 @@ pub fn build(spec: &DtSpec) -> Result<Vec<u8>, Error> {
     }
     w.end_node(cpus)?;
 
-    // PSCI par HVC
+    // PSCI
     let psci = w.begin_node("psci")?;
     w.property_string_list(
         "compatible",
@@ -87,7 +89,7 @@ pub fn build(spec: &DtSpec) -> Result<Vec<u8>, Error> {
             "arm,psci".into(),
         ],
     )?;
-    w.property_string("method", "hvc")?;
+    w.property_string("method", if spec.psci_smc { "smc" } else { "hvc" })?;
     w.end_node(psci)?;
 
     // Horloge d'amorçage des PrimeCell
@@ -256,6 +258,7 @@ mod tests {
 
     fn spec() -> DtSpec {
         DtSpec {
+            psci_smc: false,
             cpus: 2,
             ram_size: 2 << 30,
             gicr_size: 0x200_0000,

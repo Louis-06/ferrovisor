@@ -64,6 +64,8 @@ pub struct AcpiParams {
     pub gicr_len_per_cpu: u32,
     /// Périphérique TPM 2.0 CRB (`MSFT0101`) dans le DSDT.
     pub tpm: bool,
+    /// PSCI par SMC : avec EL2, c'est l'invité qui reçoit ses propres HVC.
+    pub psci_smc: bool,
 }
 
 impl AcpiParams {
@@ -74,6 +76,7 @@ impl AcpiParams {
             // d'Hypervisor.framework, la plage de découverte ne couvre que les processeurs réels.
             gicr_len_per_cpu: 0x2_0000,
             tpm: false,
+            psci_smc: false,
         }
     }
 }
@@ -152,7 +155,7 @@ pub fn checksum_byte(data: &[u8]) -> u8 {
     0u8.wrapping_sub(data.iter().fold(0u8, |a, b| a.wrapping_add(*b)))
 }
 
-fn fadt() -> Vec<u8> {
+fn fadt(p: &AcpiParams) -> Vec<u8> {
     let mut t = Table::new(b"FACP", 6);
     t.u32(0); // FIRMWARE_CTRL (pas de FACS : matériel réduit)
     t.u32(0); // DSDT 32 bits (X_DSDT ci-dessous)
@@ -173,7 +176,8 @@ fn fadt() -> Vec<u8> {
     debug_assert_eq!(t.len(), 116);
     t.zeros(12); // RESET_REG
     t.u8(0); // RESET_VALUE
-    t.u16(0b11); // ARM_BOOT_ARCH : PSCI conforme, conduit HVC
+             // ARM_BOOT_ARCH : PSCI conforme, conduit HVC (bit 1) ou SMC.
+    t.u16(if p.psci_smc { 0b01 } else { 0b11 });
     t.u8(3); // FADT minor version (ACPI 6.3)
     t.u64(0); // X_FIRMWARE_CTRL
     debug_assert_eq!(t.len(), 140);
@@ -624,7 +628,7 @@ pub fn build(p: &AcpiParams) -> AcpiBlobs {
         off
     };
     let dsdt_off = push(&mut tables, dsdt(p.tpm));
-    let fadt_off = push(&mut tables, fadt());
+    let fadt_off = push(&mut tables, fadt(p));
     let madt_off = push(&mut tables, madt(p));
     let gtdt_off = push(&mut tables, gtdt());
     let mcfg_off = push(&mut tables, mcfg());
@@ -911,6 +915,9 @@ mod tests {
             "boutons d'alimentation/veille par méthode de contrôle"
         );
         assert_eq!(fadt[129] & 3, 3, "PSCI + HVC");
+        let mut nested = AcpiParams::new(1);
+        nested.psci_smc = true;
+        assert_eq!(super::fadt(&nested)[129] & 3, 1, "PSCI + SMC");
         let dsdt = table_at(
             &tables,
             u64::from_le_bytes(fadt[140..148].try_into().unwrap()),

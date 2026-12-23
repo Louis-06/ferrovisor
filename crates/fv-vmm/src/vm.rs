@@ -90,6 +90,10 @@ pub struct VmSpec {
     pub rng: bool,
     /// Carte son Intel HD Audio (sortie vers les haut-parleurs du Mac).
     pub audio: bool,
+    /// La carte son a aussi un micro (celui du Mac).
+    pub mic: bool,
+    /// Virtualisation imbriquée : l'invité dispose du niveau hyperviseur (EL2).
+    pub nested: bool,
     /// Dossiers partagés virtio-fs (Linux) : un périphérique par entrée.
     pub shares: Vec<crate::dev::virtio_fs::ShareSpec>,
 }
@@ -277,6 +281,8 @@ fn snap_info(spec: &VmSpec) -> SnapInfo {
     // ISO sont des fichiers de l'hôte que `fv-core` ramène avec l'instantané.
     let blocker = if matches!(spec.gpu, GpuSpec::Virgl { .. }) {
         Some("instantanés à chaud indisponibles avec le GPU 3D (virtio-gpu 3D : état du moteur de rendu non sauvegardable) ; repassez l'écran en 2D".to_string())
+    } else if spec.nested {
+        Some("instantanés à chaud indisponibles avec la virtualisation imbriquée (l'état des VM de l'invité n'est pas sauvegardable)".to_string())
     } else if spec.disk.is_some() {
         Some("instantanés à chaud indisponibles avec un disque virtio-blk (seul NVMe est pris en charge)".to_string())
     } else {
@@ -313,7 +319,7 @@ fn snap_info(spec: &VmSpec) -> SnapInfo {
         desc
     };
     let desc = if spec.audio {
-        format!("{desc};audio=1")
+        format!("{desc};audio=1{}", if spec.mic { ";mic=1" } else { "" })
     } else {
         desc
     };
@@ -366,6 +372,8 @@ pub(crate) struct Shared {
     event: Mutex<Option<VmExit>>,
     event_cv: Condvar,
     pub(crate) hv_ids: Mutex<Vec<u64>>,
+    /// L'invité a le niveau hyperviseur.
+    nested: bool,
     trace: bool,
     trace_mmio: bool,
     started: Instant,
@@ -639,7 +647,14 @@ impl Vm {
                 "l'hôte n'offre que {bits} bits d'adresse physique invité ({IPA_BITS} requis)"
             ));
         }
-        let hv = HvVm::create(IPA_BITS, windows_3d).map_err(|e| e.to_string())?;
+        let hv = {
+            if spec.nested && !HvVm::el2_supported() {
+                return Err(
+                    "la virtualisation imbriquée demande une puce M3 ou plus récente".into(),
+                );
+            }
+            HvVm::create(IPA_BITS, windows_3d, spec.nested).map_err(|e| e.to_string())?
+        };
 
         // RAM
         let ram_size = spec.ram_mib * 1024 * 1024;
@@ -760,6 +775,7 @@ impl Vm {
         if spec.acpi {
             let mut ap = AcpiParams::new(spec.cpus);
             ap.tpm = spec.tpm.is_some();
+            ap.psci_smc = spec.nested;
             let blobs = acpi::build(&ap);
             fw.add_file(acpi::FILE_RSDP, blobs.rsdp);
             fw.add_file(acpi::FILE_TABLES, blobs.tables);
@@ -1004,6 +1020,7 @@ impl Vm {
                     irq,
                     Arc::new(GicMsi),
                     crate::audio::default_sink(),
+                    spec.mic.then(crate::audio::default_source),
                 )));
             }
             bus.add(
@@ -1030,6 +1047,7 @@ impl Vm {
 
         // Device tree au début de la RAM
         let dtb = fdt::build(&DtSpec {
+            psci_smc: spec.nested,
             cpus: spec.cpus,
             ram_size,
             gicr_size,
@@ -1057,6 +1075,7 @@ impl Vm {
             })
             .collect();
         let shared = Arc::new(Shared {
+            nested: spec.nested,
             bus,
             mem: mem.clone(),
             cpus,
@@ -1152,6 +1171,14 @@ fn vcpu_main(sh: &Arc<Shared>, idx: usize, ready: &Barrier) {
         let dfr0 = v.sys_reg(hvf::SYS_ID_AA64DFR0_EL1);
         v.set_sys_reg(hvf::SYS_ID_AA64DFR0_EL1, with_pmuv3(dfr0))
             .map_err(|e| e.to_string())?;
+        if sh.nested {
+            // Extensions d'hôte (VH) laissées absentes, comme le framework les annonce : il ignore
+            // HCR_EL2.E2H, et Linux se perdrait en croyant l'avoir activé.
+            // SME (bits 27:24) : annoncé, mais SMCR_EL2 est refusé à l'invité ; Linux s'y arrête.
+            let pfr1 = v.sys_reg(hvf::SYS_ID_AA64PFR1_EL1);
+            v.set_sys_reg(hvf::SYS_ID_AA64PFR1_EL1, pfr1 & !0xf00_0000)
+                .map_err(|e| e.to_string())?;
+        }
         Ok(v)
     });
     let vcpu = match created {
@@ -1214,7 +1241,12 @@ fn vcpu_main(sh: &Arc<Shared>, idx: usize, ready: &Barrier) {
             }
             vcpu.set_reg(hvf::REG_X0, context);
             vcpu.set_reg(hvf::REG_PC, entry);
-            vcpu.set_reg(hvf::REG_CPSR, RESET_CPSR);
+            if sh.nested {
+                vcpu.set_reg(hvf::REG_CPSR, RESET_CPSR_EL2);
+                let _ = vcpu.set_sys_reg(hvf::SYS_SCTLR_EL2, RESET_SCTLR_EL2);
+            } else {
+                vcpu.set_reg(hvf::REG_CPSR, RESET_CPSR);
+            }
             let _ = vcpu.set_sys_reg(hvf::SYS_SCTLR_EL1, RESET_SCTLR_EL1);
             sh.trace(|| format!("vCPU {idx} démarre en {entry:#x} (x0={context:#x})"));
         } else {
@@ -1250,6 +1282,15 @@ fn vcpu_main(sh: &Arc<Shared>, idx: usize, ready: &Barrier) {
                                 sh.exits.load(Ordering::Relaxed)
                             )
                         });
+                        if sh.nested {
+                            sh.trace(|| {
+                                let r: Vec<String> = hvf::EL2_DIAG
+                                    .iter()
+                                    .map(|(n, r)| format!("{n}={:#x}", vcpu.sys_reg(*r)))
+                                    .collect();
+                                format!("vCPU {idx} EL2 {}", r.join(" "))
+                            });
+                        }
                         if let Ok(path) = std::env::var("FV_VMM_DUMP_PC") {
                             let pc = vcpu.reg(hvf::REG_PC);
                             let mut buf = vec![0u8; 0x400];
@@ -1438,6 +1479,24 @@ fn handle_exception(sh: &Shared, idx: usize, vcpu: &Vcpu, syn: u64, va: u64, pa:
         }
         esr::EC_SYSREG => {
             let s = esr::decode_sysreg(syn);
+            if sh.nested && s.is(3, 4, 14, 1, 0) {
+                // CNTHCTL_EL2 : seul registre EL2 que le framework laisse sortir.
+                if s.read {
+                    let v = vcpu.sys_reg(hvf::SYS_CNTHCTL_EL2);
+                    if s.reg != 31 {
+                        vcpu.set_reg(hvf::REG_X0 + s.reg, v);
+                    }
+                } else {
+                    let v = if s.reg == 31 {
+                        0
+                    } else {
+                        vcpu.reg(hvf::REG_X0 + s.reg)
+                    };
+                    let _ = vcpu.set_sys_reg(hvf::SYS_CNTHCTL_EL2, v);
+                }
+                advance(4);
+                return Flow::Continue;
+            }
             sh.trace(|| format!("vCPU {idx} registre système intercepté {s:?} (lu comme zéro)"));
             if s.read && s.reg != 31 {
                 vcpu.set_reg(hvf::REG_X0 + s.reg, 0);
@@ -1515,11 +1574,29 @@ impl crate::insn::Env for VcpuEnv<'_> {
 /// l'invité), la décode et l'émule. Le message d'erreur contient le mot d'instruction.
 fn emulate_undecoded(sh: &Shared, vcpu: &Vcpu, va: u64, pa: u64) -> Result<(), String> {
     let pc = vcpu.reg(hvf::REG_PC);
+    // Niveau courant (bits 3:2) : l'hyperviseur de l'invité a ses propres tables de pages.
+    let el2 = sh.nested && vcpu.reg(hvf::REG_CPSR) >> 2 & 3 == 2;
+    let [sctlr, tcr, ttbr0, ttbr1] = if el2 {
+        [
+            hvf::SYS_SCTLR_EL2,
+            hvf::SYS_TCR_EL2,
+            hvf::SYS_TTBR0_EL2,
+            hvf::SYS_TTBR1_EL2,
+        ]
+    } else {
+        [
+            hvf::SYS_SCTLR_EL1,
+            hvf::SYS_TCR_EL1,
+            hvf::SYS_TTBR0_EL1,
+            hvf::SYS_TTBR1_EL1,
+        ]
+    }
+    .map(|r| vcpu.sys_reg(r));
     let st = crate::insn::Stage1 {
-        sctlr: vcpu.sys_reg(hvf::SYS_SCTLR_EL1),
-        tcr: vcpu.sys_reg(hvf::SYS_TCR_EL1),
-        ttbr0: vcpu.sys_reg(hvf::SYS_TTBR0_EL1),
-        ttbr1: vcpu.sys_reg(hvf::SYS_TTBR1_EL1),
+        sctlr,
+        tcr,
+        ttbr0,
+        ttbr1,
     };
     let ipa = crate::insn::translate(&st, pc, &|a| sh.mem.read_u64(a)).ok_or_else(|| {
         format!(

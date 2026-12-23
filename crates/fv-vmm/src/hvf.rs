@@ -32,6 +32,24 @@ pub const SYS_ID_AA64DFR0_EL1: u16 = 0xc028;
 pub const SYS_ID_AA64ISAR0_EL1: u16 = 0xc030;
 pub const SYS_ID_AA64ISAR1_EL1: u16 = 0xc031;
 pub const SYS_ID_AA64MMFR0_EL1: u16 = 0xc038;
+pub const SYS_ID_AA64MMFR1_EL1: u16 = 0xc039;
+/// Registres EL2 montrés par `--trace`.
+pub const EL2_DIAG: [(&str, u16); 9] = [
+    ("esr", 0xe290),
+    ("elr", 0xe201),
+    ("far", 0xe300),
+    ("spsr", 0xe200),
+    ("hcr", 0xe088),
+    ("vbar", 0xe600),
+    ("sctlr", 0xe080),
+    ("tcr", 0xe102),
+    ("ttbr0", 0xe100),
+];
+pub const SYS_SCTLR_EL2: u16 = 0xe080;
+pub const SYS_TTBR0_EL2: u16 = 0xe100;
+pub const SYS_TTBR1_EL2: u16 = 0xe101;
+pub const SYS_TCR_EL2: u16 = 0xe102;
+pub const SYS_CNTHCTL_EL2: u16 = 0xe708;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -55,6 +73,8 @@ extern "C" {
     fn hv_vm_unmap(ipa: HvIpa, size: usize) -> HvReturn;
     fn hv_vm_config_create() -> *mut c_void;
     fn hv_vm_config_set_ipa_size(config: *mut c_void, bits: u32) -> HvReturn;
+    fn hv_vm_config_get_el2_supported(supported: *mut bool) -> HvReturn;
+    fn hv_vm_config_set_el2_enabled(config: *mut c_void, enabled: bool) -> HvReturn;
     fn hv_vm_config_get_max_ipa_size(bits: *mut u32) -> HvReturn;
 
     fn hv_vcpu_create(vcpu: *mut u64, exit: *mut *mut RawExit, config: *mut c_void) -> HvReturn;
@@ -183,10 +203,18 @@ fn set_4k_granule(cfg: *mut c_void) -> bool {
 }
 
 impl HvVm {
+    /// Ce Mac sait donner à une VM le niveau hyperviseur (EL2) : puce M3 ou plus récente.
+    pub fn el2_supported() -> bool {
+        let mut ok = false;
+        // SAFETY: écrit un booléen.
+        unsafe { hv_vm_config_get_el2_supported(&mut ok) == 0 && ok }
+    }
+
     /// Crée la VM avec un espace d'adresses physiques de `ipa_bits` bits. `small_pages` : granule
     /// de 4 Kio si macOS le permet (pilote 3D de Windows, qui place ses blobs à 4 Kio près) ; un
     /// peu moins rapide pour les traductions d'adresses, donc jamais par défaut.
-    pub fn create(ipa_bits: u32, small_pages: bool) -> Result<Self, HvError> {
+    /// `el2` : l'invité démarre au niveau hyperviseur et peut lancer ses propres VM.
+    pub fn create(ipa_bits: u32, small_pages: bool, el2: bool) -> Result<Self, HvError> {
         // SAFETY: la configuration est un objet OS retenu, libéré juste après la création.
         unsafe {
             let cfg = hv_vm_config_create();
@@ -210,6 +238,16 @@ impl HvVm {
                              le pilote 3D de Windows peut échouer"
                         );
                     }
+                }
+            })
+            .and_then(|()| {
+                if el2 {
+                    check(
+                        hv_vm_config_set_el2_enabled(cfg, true),
+                        "hv_vm_config_set_el2_enabled",
+                    )
+                } else {
+                    Ok(())
                 }
             })
             .and_then(|()| check(hv_vm_create(cfg), "hv_vm_create"));
