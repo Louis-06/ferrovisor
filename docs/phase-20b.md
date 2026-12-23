@@ -68,6 +68,8 @@ connexion est capturé par `fvctl screenshot` (la taille du PNG est celle du mod
    `display_info` même s'il est dans la table interne). Les sources ne sont pas locales (compilées dans une VM Visual Studio,
    exclu ici). **Non fait.**
 
+> **Corrigé à l'étape 27b (2026-12-23) :** variante réduite de l'option A, avec l'accord de l'utilisateur. Voir `docs/phase-27.md`.
+
 ### Options restantes (décision de l'utilisateur, rien n'est ajouté)
 
 - **A. Assistant dans la session de connexion** : un programme SYSTEM qui appelle `SetDisplayConfig` sur le bureau Winlogon. Il

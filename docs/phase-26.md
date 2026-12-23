@@ -77,3 +77,15 @@ Une nouvelle VM Windows a Secure Boot et la 3D dès le départ, sauf si l'utilis
 - Les VM existantes et Linux ne changent pas. Une VM qui a l'ancien pilote de test l'affiche dans sa fiche, avec la marche à
   suivre.
 - Contrepartie : pas d'instantané à chaud quand la 3D est active.
+
+## 26g. Conversion des anciennes VM retirée
+
+Fin de la décision D7 : `fvctl convert-backend`, son code (cœur, FFI, app) et ses textes sont supprimés.
+
+- Une VM `backend:"qemu"` (ou sans champ `backend`) reste listée « ancien moteur » et peut être supprimée. Son
+  démarrage et ses instantanés sont refusés ; le message renvoie à la version 1.0.0-alpha.1
+  (`fvctl convert-backend <vm> --to native`), la dernière à savoir convertir.
+- Un dossier `conversion-backup/` laissé par une conversion non validée n'est plus géré ici (le valider ou l'annuler
+  avec la 1.0.0-alpha.1, ou le supprimer à la main). Un clone ne l'emporte pas.
+- Les instantanés issus d'une conversion restent lisibles et gardent leur provenance.
+- Le lecteur qcow2 de `fv-image` reste : il sert aux images cloud Linux.

@@ -1,3 +1,5 @@
+English version: [ARCHITECTURE.md](en/ARCHITECTURE.md)
+
 # Ferrovisor — Architecture
 
 Ferrovisor est un logiciel de virtualisation open source pour Mac Apple Silicon,
@@ -11,7 +13,7 @@ centré sur Windows 11 ARM en invité, avec l'objectif d'une expérience intégr
 - **Un seul moteur** : le trait `Backend` isole l'app du moteur d'exécution (et permet des doublures dans
   les tests). `NativeBackend` est le seul implémenteur de production : `fv-vmm`, notre propre VMM Rust sur
   Hypervisor.framework. QEMU a été retiré à l'étape 17j (`docs/plan-retrait-qemu.md`) ; une ancienne VM
-  `backend:"qemu"` reste lisible, listée « à migrer », et se convertit avec `fvctl convert-backend`.
+  `backend:"qemu"` reste lisible et listée « ancien moteur » ; seule la version 1.0.0-alpha.1 sait la convertir.
 - **Pont Rust ↔ Swift** via UniFFI.
 
 ## Carte des composants
@@ -20,7 +22,7 @@ centré sur Windows 11 ARM en invité, avec l'objectif d'une expérience intégr
 |--------------------------|---------|------|
 | `crates/fv-config`       | Rust    | Modèle de configuration d'une VM, bundle `.fvm` sur disque |
 | `crates/fv-tpmd`         | Rust    | TPM 2.0 virtuel (libtpms + OpenSSL statiques), protocole de swtpm ; remplace swtpm |
-| `crates/fv-backend`      | Rust    | Trait `Backend`, moteur natif (pilote `fv-vmm`, TPM `fv-tpmd`, protocole de contrôle QMP, relais d'agent, Samba) |
+| `crates/fv-backend`      | Rust    | Trait `Backend`, moteur natif (pilote `fv-vmm`, TPM `fv-tpmd`, protocole de contrôle QMP, relais d'agent, partage `fv-smbd`) |
 | `crates/fv-display`      | Rust    | Client RFB (VNC), framebuffer partagé, table de touches macOS → XT |
 | `crates/fv-core`         | Rust    | Façade haut niveau : créer/lister/démarrer/arrêter des VM, lien `AgentLink` vers l'agent invité |
 | `crates/fv-agent-relay`  | Rust    | Relais hôte du canal de l'agent (un processus par VM, multi-clients) ; logique dans `fv-backend::relay` |
@@ -29,7 +31,11 @@ centré sur Windows 11 ARM en invité, avec l'objectif d'une expérience intégr
 | `crates/fvctl`           | Rust    | CLI de pilotage (tests et scripts) |
 | `app/`                   | Swift   | Application macOS SwiftUI |
 | `guest/fv-agent`         | Rust    | Agent Windows : service `FerrovisorAgent` (`--service`) + assistant de session |
-| `crates/fv-vmm`          | Rust    | Hyperviseur maison sur Hypervisor.framework (phase 10 : EDK2 jusqu'au shell UEFI, voir `docs/phase-10.md`) |
+| `crates/fv-vmm`          | Rust    | Hyperviseur maison sur Hypervisor.framework : Windows et Linux, périphériques virtio, 3D (débuts : `docs/phase-10.md`) |
+| `crates/fv-smbd`         | Rust    | Serveur SMB du dossier partagé (remplace Samba) |
+| `crates/fv-net`, `fv-net-proto`, `fv-net-helper*` | Rust | Réseaux virtuels (DHCP, DNS, pare-feu, capture, tunnels) et assistant privilégié des ponts |
+| `crates/fv-image`, `fv-catalog` | Rust | Lecture des images disque (qcow2, ISO) et catalogue des images Linux |
+| `crates/fv-agent-linux`  | Rust    | Agent des VM Linux |
 
 ## Stockage d'une VM
 
@@ -37,8 +43,8 @@ centré sur Windows 11 ARM en invité, avec l'objectif d'une expérience intégr
 
 ```
 config.json     configuration (fv-config)
-disk.raw        disque système (fichier brut creux) ; une ancienne VM « à migrer » a encore
-                disk.qcow2, lu seulement par `fvctl convert-backend` (fv-image, sans QEMU)
+disk.raw        disque système (fichier brut creux) ; une VM de l'ancien moteur a encore
+                disk.qcow2, que Ferrovisor ne modifie pas
 efi-vars.fd     variables UEFI (copie du gabarit EDK2, 64 Mio)
 tpm/            état du TPM 2.0 émulé (format swtpm, lu par fv-tpmd)
 snapshots/      instantanés : <id>/{meta.json, efi-vars.fd, tpm/, config.json} ; le disque est cloné
@@ -70,7 +76,7 @@ Hors des bundles, `~/Library/Application Support/Ferrovisor/` (ou `$FV_HOME`) co
   le relais écoute aussi `run/agent.sock` pour autant de clients hôtes que nécessaire (l'app et
   `fvctl` fonctionnent en même temps). Il diffuse l'invité vers tous, transmet les clients vers
   l'invité, mémorise le dernier `Hello` pour le rejouer aux nouveaux clients. Lancé détaché avec
-  la VM (comme swtpm, `run/agent-relay.pid`), arrêté avec elle, et s'arrête seul si `fv-vmm` disparaît.
+  la VM (comme `fv-tpmd`, `run/agent-relay.pid`), arrêté avec elle, et s'arrête seul si `fv-vmm` disparaît.
 - Côté Windows, le pilote vioserial réserve le port aux administrateurs et à SYSTEM : un service
   LocalSystem le possède ; un assistant non élevé dans la session de l'utilisateur fait tout ce
   qui exige la session (presse-papiers, résolution, échelle, montage SMB visible dans l'Explorateur).

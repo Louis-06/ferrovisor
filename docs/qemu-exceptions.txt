@@ -11,24 +11,20 @@
 #                                                     dans ce fichier (comparaison sans casse)
 # Catégories de raison : PROTOCOLE (protocole, format ou
 # matériel emprunté à QEMU, P1 à P4 du plan), HERITAGE (lecture des anciennes données : configurations,
-# instantanés, emplacements), MIGRATION (outil et messages de migration, conservés jusqu'à la v1, D7),
+# instantanés, emplacements), MIGRATION (messages qui renvoient à la version 1.0.0-alpha.1 pour convertir, D7),
 # TEST (le test lui-même ou ses données).
 
 # --- Étape 17j : le moteur QEMU, ses scripts et la pile 3D « qemu-3d-next » ont été supprimés. Ce qui reste est
 # listé ci-dessous : protocoles empruntés, lecture des anciennes données, migration, historique, tests.
 FICHIER crates/fv-backend/src/tools.rs  # TEST : le test du diagnostic vérifie qu'aucun outil « qemu » n'est listé
 
-# --- MIGRATION : conversion d'une VM de l'ancien moteur (D7), puis historique ------------------------
-FICHIER crates/fv-core/src/convert.rs  # MIGRATION : `fvctl convert-backend`, messages et tests de la conversion (disque qcow2, instantanés de l'ancien moteur)
-FICHIER crates/fv-core/src/snapshot.rs  # MIGRATION : provenance des instantanés convertis (messages « converti depuis un instantané QEMU »)
-MOTIF crates/fv-core/src/lib.rs BackendKind::Qemu ¦ backend:"qemu" ¦ qemu-windows-usb-fenetre.json ¦ `qemu_window`  # HERITAGE : valeur héritée « à migrer » (compte des VM à migrer, refus de démarrer) et fixture de config réelle
-MOTIF crates/fv-core/src/testutil.rs BackendKind::Qemu  # TEST : VM historique pour exercer la conversion
-MOTIF crates/fv-core/src/linux_tests.rs BackendKind::Qemu  # TEST : VM historique (refus de l'image cloud)
-MOTIF crates/fv-ffi/src/convert.rs BackendKind::Qemu  # MIGRATION : sens de la conversion
-MOTIF crates/fvctl/src/main.rs BackendKind::Qemu ¦ `qemu`, l'ancien moteur ¦ native ou qemu  # MIGRATION : liste « à migrer », `--to qemu` refusé avec explication
+# --- Ancien moteur : l'outil de conversion est retiré (D7), restent la lecture et l'historique ----------
+FICHIER crates/fv-core/src/snapshot.rs  # HERITAGE : provenance des instantanés convertis (messages « converti depuis un instantané QEMU »)
+MOTIF crates/fv-core/src/lib.rs BackendKind::Qemu ¦ backend:"qemu" ¦ qemu-windows-usb-fenetre.json ¦ `qemu_window`  # HERITAGE : VM de l'ancien moteur (décompte, refus de démarrer) et fixture de config réelle
+MOTIF crates/fvctl/src/main.rs BackendKind::Qemu  # HERITAGE : `list` et `info` signalent les VM de l'ancien moteur
 
 # --- HERITAGE : lecture des anciennes données (D5) ----------------------------------------------------
-FICHIER crates/fv-config/src/config.rs  # HERITAGE : BackendKind::Qemu (« à migrer »), valeur JSON "qemu", alias qemu_window, message de refus
+FICHIER crates/fv-config/src/config.rs  # HERITAGE : BackendKind::Qemu (ancien moteur), valeur JSON "qemu", alias qemu_window, message de refus
 MOTIF crates/fv-backend/src/crash.rs qemu.log  # HERITAGE : l'ancien journal logs/qemu.log n'est jamais lu
 FICHIER crates/fv-backend/src/host3d.rs  # TEST : un test vérifie que les anciens emplacements de la pile 3D (qemu-3d-next) ne sont plus cherchés
 FICHIER crates/fv-secureboot/src/varstore.rs  # PROTOCOLE : QEMU_VARS.fd, nom du format de variables UEFI d'EDK2 (plateforme ArmVirtQemu)

@@ -11,8 +11,8 @@ top of Apple's Hypervisor.framework; the interface is written in SwiftUI.
 This is a personal project, not affiliated with Parallels, Microsoft, Apple or any of the distributions mentioned here.
 Trademarks belong to their owners.
 
-The app is available in English and French and follows the language of your Mac. The `fvctl` command line tool and the
-detailed documentation are in French only for now.
+The app and the `fvctl` command line tool are available in English and French and follow the language of your Mac
+(`FV_LANG=en` or `FV_LANG=fr` forces it for `fvctl`).
 
 ![The Ferrovisor window: list of virtual machines and network settings of the selected one](docs/images/main-window.png)
 
@@ -27,7 +27,7 @@ detailed documentation are in French only for now.
 | Linux (Ubuntu, Debian, Fedora, Kali): cloud image or ISO, guest agent, shared folder, clipboard, drag and drop | recent, lightly tested |
 | Sound: output to the Mac's speakers, no driver to install | new |
 | Networking: virtual networks, DHCP, DNS, port forwarding, firewall, capture, host-only, bridges, tunnels | recent, lightly tested |
-| 3D acceleration | experimental. New Windows VMs: on by default together with Secure Boot (Direct3D 11, driver signed by Microsoft; you can turn it off when creating the VM). Linux: off by default. No Direct3D 12 |
+| 3D acceleration | experimental. New Windows VMs: on by default together with Secure Boot (Direct3D 11 and Vulkan, driver signed by Microsoft; you can turn it off when creating the VM). Direct3D 12 is a first version: shader model 5.1 only, so many recent games will not start, and no game was tried yet. Linux: off by default |
 | Microphone, USB passthrough, nested virtualization, Intel Macs | not available |
 
 ### Which Macs and macOS versions?
@@ -36,7 +36,7 @@ detailed documentation are in French only for now.
 |---|---|
 | **Tested** | one Mac only: M5, 16 GB, macOS 27.3 |
 | **Should work, never tried** | other Apple Silicon Macs (M1 and later) on macOS 15 or later |
-| **3D acceleration** | the bundled 3D libraries need macOS 27.2 or later; on older versions, VMs stay in 2D |
+| **3D acceleration** | built for macOS 26 or later with Windows VMs, macOS 15 or later with Linux VMs, but only tried on macOS 27.3; on older versions, VMs stay in 2D |
 | **Does not work** | Intel Macs; macOS 14 and earlier (the engine needs an interrupt controller added in macOS 15) |
 
 If you try another Mac or macOS version, please
@@ -79,8 +79,8 @@ fvctl --help
 VMs are stored in `~/Library/Application Support/Ferrovisor`. Set `FV_HOME` to use another folder, for example for
 testing.
 
-VMs made with the old QEMU-based engine no longer start. They are shown as needing migration;
-`fvctl convert-backend NAME --to native` converts them and keeps the old disk (`--revert` undoes it).
+VMs made with the old QEMU-based engine no longer start. They stay listed and
+can be deleted; to convert one, use version 1.0.0-alpha.1, the last one that has the conversion tool.
 
 ## Build
 
@@ -110,14 +110,14 @@ checks its SHA-256. `cargo xtask verify` checks a packaged app.
 
 This procedure has not been verified on a clean Mac yet. Please report anything that is missing.
 
-## Documentation (in French)
+## Documentation
 
-- [Architecture](docs/ARCHITECTURE.md)
-- [Networking guide](docs/guide-reseau.md)
-- [Linux support design](docs/conception-linux.md)
-- [Roadmap](docs/ROADMAP.md)
-- `docs/phase-*.md` is the development log: choices, measurements and limits of each step. Older files may no longer
-  match the code.
+- [Architecture](docs/en/ARCHITECTURE.md)
+- [Networking guide](docs/en/networking-guide.md)
+- [Linux support design](docs/en/linux-design.md)
+- [Roadmap](docs/en/ROADMAP.md)
+- `docs/phase-*.md`, in French, is the development log: choices, measurements and limits of each step. Older files may
+  no longer match the code.
 
 ## Contributing
 

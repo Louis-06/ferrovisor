@@ -1,3 +1,5 @@
+English version: [networking-guide.md](en/networking-guide.md)
+
 # Guide du réseau de Ferrovisor
 
 Ce guide explique, sans jargon, comment brancher vos machines virtuelles (VM). Il suppose seulement que vous savez

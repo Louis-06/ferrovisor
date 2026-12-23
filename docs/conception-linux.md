@@ -1,3 +1,5 @@
+English version: [linux-design.md](en/linux-design.md)
+
 # Conception des VM Linux (étape 4 de la feuille de route)
 
 Rédigée le 2026-12-17. À valider avant tout code. Rien n'a été téléchargé ni construit pour cette étude : les pages
@@ -511,9 +513,9 @@ Ordre des étapes revu (le moteur natif est l'unique moteur visé, QEMU ne sert 
 | **16b** | catalogue épinglé et téléchargement vérifié (Ubuntu, Debian, Fedora, **Kali**), essais Debian/Fedora/Kali en image cloud | **faite** (`docs/phase-16b.md`) ; l'ISO Kali (installateur) passe à 16f |
 | **16c** | agent Linux en Rust (musl), média FVTOOLS-LINUX, arrêt/diagnostic, mise à jour | **faite** (`docs/phase-16c.md`) |
 | **16d** | bureau : résolution dynamique par EDID, Retina, presse-papiers (X11 d'abord : **Kali Xfce**, puis GNOME Wayland), dispositions clavier XKB | **faite** (`docs/phase-16d.md`) ; dispositions clavier XKB : non faites |
-| **16e** | dossier partagé Samba, glisser-déposer par copie | à faire |
+| **16e** | dossier partagé Samba, glisser-déposer par copie | fait (depuis : `fv-smbd` remplace Samba) |
 | **16f** | installation automatique depuis ISO (Ubuntu autoinstall, Fedora kickstart, Debian preseed, **Kali preseed**) | **faite** (`docs/phase-16f.md`) : média d'amorçage `answers.iso` (El Torito + GRUB signé extrait de l'ISO), sans modifier l'ISO ni casser Secure Boot ; essais réels sur les 4 ISO |
-| **16g** | 3D (Venus ; virgl dans `fv-vmm` ou Zink), mesures | à faire |
+| **16g** | 3D (Venus ; virgl dans `fv-vmm` ou Zink), mesures | fait (`docs/phase-20c.md`) |
 | **16h** | clones et instantanés Linux (nom d'hôte du clone, instantanés à chaud sous le natif) ; plus de conversion de moteur : la suppression de QEMU migre `convert-backend` vers `fv-image` | en partie faite en 16b (nouvel `instance-id` et régénération du machine-id des clones d'images cloud) |
 | **16i** | virtio-fs natif, audio, ballon mémoire, noyau direct | plus tard |
 
