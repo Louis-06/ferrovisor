@@ -1,3 +1,16 @@
+diff --git a/src/neptune/npt_renderer.c b/src/neptune/npt_renderer.c
+index b7ff91f..f0be936 100644
+--- a/src/neptune/npt_renderer.c
++++ b/src/neptune/npt_renderer.c
+@@ -89,6 +89,8 @@ npt_capset_backend_caps(void)
+              VIRGL_RENDERER_CAPSET_NEPTUNE_CAP_MSAA_RTV_FORCED_SC1 |
+              VIRGL_RENDERER_CAPSET_NEPTUNE_CAP_MAP_DEFAULT_BUFFERS |
+              VIRGL_RENDERER_CAPSET_NEPTUNE_CAP_SHADER_CACHE |
++             /* Ferrovisor: this DXMT also translates DXIL (shader model 6.0). */
++             VIRGL_RENDERER_CAPSET_NEPTUNE_CAP_DXIL |
+              VIRGL_RENDERER_CAPSET_NEPTUNE_CAP_D3D11_EXTERNAL_BUFFERS;
+    }
+ #if defined(__APPLE__)
 diff --git a/src/venus/vkr_ring.c b/src/venus/vkr_ring.c
 index dc6b578..7bc79df 100644
 --- a/src/venus/vkr_ring.c

@@ -1677,3 +1677,116 @@ index d3dd002..cde641b 100644
        *ppTexture = reinterpret_cast<typename tag::COM_IMPL *>(
            ref(new DeviceTexture<tag>(&finalDesc, std::move(texture), pod, pDevice))
        );
+diff --git a/src/airconv/nt/dxil_converter_base.cpp b/src/airconv/nt/dxil_converter_base.cpp
+index 7e07088..2613703 100644
+--- a/src/airconv/nt/dxil_converter_base.cpp
++++ b/src/airconv/nt/dxil_converter_base.cpp
+@@ -957,6 +957,9 @@ Converter::EmitDxilOp(CallInst &Call) {
+     return EmitAtomicRMW(Call);
+   case kOpAtomicCmpXchg:
+     return EmitAtomicCmpXchg(Call);
++  case kOpCheckAccessFullyMapped:
++    // Every resource is fully resident: tiled resources are not supported.
++    return ir.getTrue();
+   case kOpDiscard:
+     return EmitDiscard(Call);
+   case kOpCalculateLOD:
+@@ -2533,8 +2536,8 @@ Converter::EmitDiscard(const CallInst &Call) {
+   auto Cond = Get(Call.getArgOperand(1));
+   if (!Cond)
+     return Cond.takeError();
+-  if (Call.getNextNonDebugInstruction() && !Call.getNextNonDebugInstruction()->isTerminator())
+-    return unsupported("dxil: discard is not the last instruction in a basic block");
++  // The rest of the block goes to ContinueBB, and TranslateTerminator() gives
++  // the current insertion block to phi nodes, so discard may come anywhere.
+   auto *DiscardBB = llvm::BasicBlock::Create(air.getContext(), "discard", ctx.function);
+   auto *ContinueBB = llvm::BasicBlock::Create(air.getContext(), "continue", ctx.function);
+   ir.CreateCondBr(*Cond, DiscardBB, ContinueBB);
+diff --git a/src/d3d12/d3d12_device.cpp b/src/d3d12/d3d12_device.cpp
+index c100dec..ab64f34 100644
+--- a/src/d3d12/d3d12_device.cpp
++++ b/src/d3d12/d3d12_device.cpp
+@@ -359,7 +359,9 @@ public:
+         return E_INVALIDARG;
+       auto *out = reinterpret_cast<D3D12_FEATURE_DATA_D3D12_OPTIONS4 *>(pFeatureData);
+       out->MSAA64KBAlignedTextureSupported = TRUE;
+-      out->Native16BitShaderOpsSupported = TRUE;
++      // Requires shader model 6.2: the Windows runtime rejects an adapter that
++      // reports it together with a lower highest shader model.
++      out->Native16BitShaderOpsSupported = FALSE;
+       // TODO(d3d12): revise when d3d12 shared resource is implemented
+       out->SharedResourceCompatibilityTier = D3D12_SHARED_RESOURCE_COMPATIBILITY_TIER_0;
+       return S_OK;
+diff --git a/src/d3d12/d3d12_pipeline_graphics.cpp b/src/d3d12/d3d12_pipeline_graphics.cpp
+index 527aeea..c1076f8 100644
+--- a/src/d3d12/d3d12_pipeline_graphics.cpp
++++ b/src/d3d12/d3d12_pipeline_graphics.cpp
+@@ -166,9 +166,13 @@ ExtractMTLInputLayoutElements(
+   uint32_t register_mask = 0;
+ 
+   CSignatureParser parser;
+-  HRESULT hr = DXBCGetInputSignature(pShaderBytecodeWithInputSignature, &parser);
+-  if (FAILED(hr)) {
+-    return hr;
++  if (FAILED(DXBCGetInputSignature(pShaderBytecodeWithInputSignature, &parser))) {
++    // A DXIL container may come with its program part alone: the Windows driver
++    // adds an input signature only when the shader fetches vertex attributes.
++    if (NumElements)
++      WARN("CreateInputLayout: no input signature, ", NumElements, " elements ignored");
++    *pNumElementsOut = 0;
++    return S_OK;
+   }
+   const D3D11_SIGNATURE_PARAMETER *pParameters;
+   auto num_parameters = parser.GetParameters(&pParameters);
+diff --git a/src/d3d11/d3d11_device.cpp b/src/d3d11/d3d11_device.cpp
+index bc9f802..54912a4 100644
+--- a/src/d3d11/d3d11_device.cpp
++++ b/src/d3d11/d3d11_device.cpp
+@@ -1190,6 +1190,9 @@ public:
+   }
+ 
+   ~MTLD3D11DXGIDevice() {
++    // Chunks refer to cached pipelines and state objects by raw pointer, and
++    // d3d11_device_ (with its caches) is destroyed before the queue.
++    cmd_queue_.WaitForEncoding();
+     if (local_kmt_) {
+       D3DKMT_DESTROYDEVICE destroy = {};
+       destroy.hDevice = local_kmt_;
+diff --git a/src/dxmt/dxmt_command_queue.cpp b/src/dxmt/dxmt_command_queue.cpp
+index 89ffc37..355dda5 100644
+--- a/src/dxmt/dxmt_command_queue.cpp
++++ b/src/dxmt/dxmt_command_queue.cpp
+@@ -161,7 +161,15 @@ CommandQueue::CommitChunkInternal(CommandChunk &chunk, uint64_t seq) {
+   cmdbuf.commit();
+ 
+   ready_for_commit.fetch_add(1, std::memory_order_release);
+-  ready_for_commit.notify_one();
++  ready_for_commit.notify_all();
++}
++
++void
++CommandQueue::WaitForEncoding() {
++  auto target = ready_for_encode.load(std::memory_order_acquire);
++  for (auto done = ready_for_commit.load(std::memory_order_acquire); done < target;
++       done = ready_for_commit.load(std::memory_order_acquire))
++    ready_for_commit.wait(done, std::memory_order_acquire);
+ }
+ 
+ uint32_t
+diff --git a/src/dxmt/dxmt_command_queue.hpp b/src/dxmt/dxmt_command_queue.hpp
+index e109af7..007951a 100644
+--- a/src/dxmt/dxmt_command_queue.hpp
++++ b/src/dxmt/dxmt_command_queue.hpp
+@@ -276,6 +276,12 @@ public:
+ 
+   void SetMaxLatency(uint32_t value) { max_latency_ = value; };
+ 
++  /**
++  Wait until every chunk committed so far is encoded (not executed). To call
++  before destroying objects that chunks refer to by raw pointer.
++  */
++  void WaitForEncoding();
++
+   void
+   WaitCPUFence(uint64_t seq) {
+     cpu_coherent.wait(seq);

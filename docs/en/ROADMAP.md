@@ -16,15 +16,15 @@ authorization that Apple reserves for registered developers); controllers and di
 | QEMU removed | **done** (step 17j): a single engine, no more `qemu-system-*` or `qemu-img`; an old VM stays listed and is converted with 1.0.0-alpha.1 (tool removed afterwards, phase 26g) | `docs/plan-retrait-qemu.md` |
 | Changeable screen resolution (Windows and Linux) | **done** (step 20a): “Screen” settings of the app, `fvctl display`, applied while running through the virtio GPU; Windows 3D is measured in 20b | `docs/phase-20a.md` |
 | Known minor defects | fixed or documented (step 18a) | `docs/phase-18a.md` |
-| Windows 3D acceleration | **experimental**: viogpu3d driver signed by Microsoft, shipped in the app, compatible with Secure Boot; self-contained 3D stack (17c); Direct3D 11, Vulkan, and a first version of Direct3D 12 (shader model 5.1 only) | `docs/phase-7a.md`, `docs/phase-26.md`, `docs/phase-27.md` |
+| Windows 3D acceleration | **experimental**: viogpu3d driver signed by Microsoft, shipped in the app, compatible with Secure Boot; self-contained 3D stack (17c); Direct3D 11, Vulkan, and a first version of Direct3D 12 (up to shader model 6.0) | `docs/phase-7a.md`, `docs/phase-26.md`, `docs/phase-27.md`, `docs/phase-28.md` |
 | Linux 3D acceleration | **experimental, disabled by default** (step 20c): OpenGL 4.1 through virgl (CGL, `vrend` in `fv-vmm`) accelerates the Kali and Ubuntu desktop (glmark2 6.6 times faster than llvmpipe), Vulkan through Venus (guest kernel 7.2+); `fvctl gpu VM virgl` | `docs/phase-20c.md`, `docs/phase-16g.md` |
 
 ## Step 28: everyday comfort and reliability (in progress)
 
 Done, details in `docs/phase-28.md`: change processors, memory and disk size after creation; pause and suspend; menu bar
-icon and VMs started at login; updates from GitHub releases; diagnostic report; microphone; nested virtualization for Linux guests; USB controllers, sticks and disks; full trial before a release.
+icon and VMs started at login; updates from GitHub releases; diagnostic report; microphone; nested virtualization for Linux guests; USB controllers, sticks and disks; Direct3D 12 shader model 6.0; full trial before a release.
 
-Next: GitHub Actions (tests, and draft releases built from source), nested virtualization for Windows guests, Direct3D 12 shader model 6.
+Next: GitHub Actions (tests, and draft releases built from source), and nested virtualization for Windows guests.
 
 ## Step 24: preparing the publication
 
@@ -139,7 +139,7 @@ Not started: the engine is written for ARM processors, and much of it would have
 
 ## Future versions (after v1)
 
-- **Direct3D 12, shader model 6 (DXIL)**: needed by most recent games; in development in DXMT.
+- **Direct3D 12, shader models 6.1 to 6.6**: needed by some recent games. Shader model 6.0 is done (28k).
 
 Decided on 2026-12-16: out of v1.
 

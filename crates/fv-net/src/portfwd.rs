@@ -1150,7 +1150,12 @@ mod tests {
             false
         });
         assert!(f.is_idle());
-        assert!(UdpSocket::bind(("127.0.0.1", port)).is_ok());
+        // Port éphémère : un autre programme du Mac peut le prendre un instant, d'où les nouvelles tentatives.
+        let libre = (0..50).any(|i| {
+            std::thread::sleep(Duration::from_millis(if i == 0 { 0 } else { 40 }));
+            UdpSocket::bind(("127.0.0.1", port)).is_ok()
+        });
+        assert!(libre, "port {port} encore pris");
     }
 
     #[test]

@@ -14,7 +14,7 @@ autorisation qu'Apple réserve aux développeurs inscrits) ; manettes et disques
 | QEMU retiré | **fait** (étape 17j) : un seul moteur, plus de `qemu-system-*` ni de `qemu-img` ; une ancienne VM reste listée et se convertit avec la 1.0.0-alpha.1 (outil retiré ensuite, phase 26g) | `docs/plan-retrait-qemu.md` |
 | Résolution de l'écran modifiable (Windows et Linux) | **fait** (étape 20a) : réglages « Écran » de l'app, `fvctl display`, application à chaud par le GPU virtio ; la 3D Windows est mesurée en 20b | `docs/phase-20a.md` |
 | Petits défauts connus | corrigés ou documentés (étape 18a) | `docs/phase-18a.md` |
-| Accélération 3D Windows | **expérimentale** : pilote viogpu3d signé par Microsoft, livré dans l'app, compatible avec Secure Boot ; pile 3D autonome (17c) ; Direct3D 11, Vulkan, et Direct3D 12 en première version (shaders 5.1 seulement) | `docs/phase-7a.md`, `docs/phase-26.md`, `docs/phase-27.md` |
+| Accélération 3D Windows | **expérimentale** : pilote viogpu3d signé par Microsoft, livré dans l'app, compatible avec Secure Boot ; pile 3D autonome (17c) ; Direct3D 11, Vulkan, et Direct3D 12 en première version (shaders jusqu'au modèle 6.0) | `docs/phase-7a.md`, `docs/phase-26.md`, `docs/phase-27.md`, `docs/phase-28.md` |
 | Accélération 3D Linux | **expérimentale, désactivée par défaut** (étape 20c) : OpenGL 4.1 par virgl (CGL, `vrend` dans `fv-vmm`) accélère le bureau Kali et Ubuntu (glmark2 6,6 fois plus vite que llvmpipe), Vulkan par Venus (noyau invité 7.2+) ; `fvctl gpu VM virgl` | `docs/phase-20c.md`, `docs/phase-16g.md` |
 
 ## Étape 24 : préparation de la publication
@@ -131,7 +131,7 @@ Non commencée : le moteur est écrit pour les processeurs ARM, il faudrait en r
 
 ## Versions futures (après la v1)
 
-- **Direct3D 12, modèle de shaders 6 (DXIL)** : demandé par la plupart des jeux récents ; en développement dans DXMT.
+- **Direct3D 12, modèles de shaders 6.1 à 6.6** : demandés par une partie des jeux récents. Le modèle 6.0 est fait (28k).
 
 Décidé le 2026-12-16 : hors v1.
 

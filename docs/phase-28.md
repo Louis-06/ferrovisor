@@ -150,3 +150,38 @@ ordinaire.
 axes et boutons) ; disque brut de macOS (image attachée). **Pas encore essayé avec du vrai matériel** : manette, clé, appareil sans
 pilote. Pour refaire les essais simulés : démarrer avec `FV_VMM_USB_DISK=<fichier>` (et `FV_VMM_USB2=1`), ou avec
 `FV_VMM_USB_PAD=1` puis `fvctl usb attach <vm> essai`.
+
+## 28k. Direct3D 12 : shaders récents (DXIL, modèle 6.0)
+
+Les jeux Direct3D 12 récents livrent leurs shaders au format DXIL. Le pilote Windows signé et le convertisseur de DXMT savaient déjà
+le lire ; il manquait l'annonce côté Mac (`VIRGL_RENDERER_CAPSET_NEPTUNE_CAP_DXIL`, dans `virgl-venus-hvf.patch`) et des corrections.
+
+Conséquence importante : dès que le modèle 6.0 est annoncé, **Windows convertit en DXIL tous les shaders Direct3D 12**, même les
+anciens. Ce chemin sert donc à tous les programmes Direct3D 12. Direct3D 11 et Vulkan ne changent pas.
+
+Corrections (`scripts/lib/dxmt-d3d12-native.patch`) :
+
+- Opérations 16 bits natives plus annoncées : elles exigent le modèle 6.2, et Windows refusait l'adaptateur.
+- Shader de sommets sans entrée venant de la mémoire (triangle plein écran, par exemple) : le pilote n'envoie pas de table d'entrées,
+  DXMT y voyait une erreur et rien n'était dessiné.
+- `discard` accepté partout, plus seulement en fin de bloc : le shader entier était refusé.
+- `CheckAccessFullyMapped` : toujours vrai, il n'y a pas de ressources en tuiles.
+
+`d3d12_probe --complet` recalcule chaque résultat et le compare : tampons de sommets et d'instances, constantes, textures, profondeur,
+`discard`, géométrie, tessellation, mémoire de groupe, atomiques, bits, boucles, `Gather`, comparaison d'ombre, texture inscriptible.
+Avec `--dxil`, la sonde convertit elle-même ses shaders et les signe.
+
+| Essai (VM Windows jetable, pilote signé) | Résultat |
+|---|---|
+| `d3d12_probe --complet`, avec et sans `--dxil` | exacts ; niveau 12_1, modèle de shaders 6.0 |
+| `d3d12_window` 600 images | couleurs exactes ; même vitesse qu'avant |
+| `d3d11_probe`, `d3d11_mapstress`, `vk_probe` | inchangés |
+
+**Plantage à la fermeture d'un programme Direct3D 11 (corrigé).** Présent jusqu'à 1.0.0-alpha.3 : quand un programme se fermait en
+plein dessin, DXMT détruisait ses pipelines pendant qu'un autre fil encodait encore les dernières images, et le processus 3D de ce
+programme plantait sur le Mac (rapports `virgl_render_server`). Sans effet visible dans Windows, où le programme était déjà fermé.
+DXMT attend maintenant la fin de l'encodage. `d3d11_close` reproduit le cas : 14 plantages en 20 fermetures avant, 0 en 40 après.
+Même essai avec `d3d12_window` arrêté de force quatre fois : aucun plantage.
+
+Limites : modèles 6.1 à 6.6 non annoncés (maillages, lancer de rayons, tas de descripteurs directs…), donc les jeux qui les exigent ne
+démarrent pas. Opérations de vague (*wave*) non annoncées. Aucun jeu ni logiciel réel essayé.

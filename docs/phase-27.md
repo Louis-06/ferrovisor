@@ -55,8 +55,7 @@ pour Direct3D 12) et de `scripts/lib/dxmt-d3d12-native.patch`. Ce que le correct
 
 Limites :
 
-- **Modèle de shaders 5.1 seulement.** DXMT ne lit pas encore le DXIL (modèle 6), que demandent la plupart des jeux Direct3D 12
-  récents : ils refuseront de démarrer, ou passeront en Direct3D 11 s'ils savent le faire.
+- Modèle de shaders 5.1 seulement (jusqu'à 1.0.0-alpha.3). Modèle 6.0 depuis : voir `phase-28.md`, 28k.
 - Aucun jeu ni logiciel réel essayé, seulement nos sondes.
 - Un logiciel qui se rabattait sur Direct3D 11 faute de Direct3D 12 peut maintenant choisir Direct3D 12.
 

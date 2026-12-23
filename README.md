@@ -50,7 +50,7 @@ More pictures in the [networking guide](docs/en/networking-guide.md).
 | Linux (Ubuntu, Debian, Fedora, Kali): cloud image or ISO, guest agent, shared folder, clipboard, drag and drop | recent, lightly tested |
 | Sound: output to the Mac's speakers, no driver to install | new |
 | Networking: virtual networks, DHCP, DNS, port forwarding, firewall, capture, host-only, bridges, tunnels | recent, lightly tested |
-| 3D acceleration | experimental. New Windows VMs: on by default together with Secure Boot (Direct3D 11 and Vulkan, driver signed by Microsoft; you can turn it off when creating the VM). Direct3D 12 is a first version: shader model 5.1 only, so many recent games will not start, and no game was tried yet. Linux: off by default |
+| 3D acceleration | experimental. New Windows VMs: on by default together with Secure Boot (Direct3D 11 and Vulkan, driver signed by Microsoft; you can turn it off when creating the VM). Direct3D 12 is a first version: shader model 6.0 at most, so games that need a newer one will not start, and no game was tried yet. Linux: off by default |
 | Microphone (off by default, per VM) | new |
 | Nested virtualization: KVM in a Linux VM (M3 or later, off by default) | experimental |
 | USB: game controllers, sticks and disks | new, not yet tried with real hardware |

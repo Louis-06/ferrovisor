@@ -9,5 +9,6 @@
 //! Rien de tout cela ne tourne en service : ce sont des programmes lancés à la demande dans
 //! l'invité (par `fvctl agent … exec` ou à la main), jamais installés.
 
+pub mod dxil;
 pub mod hostpage;
 pub mod shaders;
