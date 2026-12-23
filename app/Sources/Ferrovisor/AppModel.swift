@@ -282,6 +282,8 @@ final class AppModel {
 
     /// Pourquoi la 3D est indisponible (pile 3D absente), `nil` si possible.
     var gpu3dUnavailableReason: String? { support.gpu3dUnavailable }
+    /// Les nouvelles VM Windows ont la 3D par défaut (avec Secure Boot) sur ce Mac.
+    var gpu3dDefault: Bool { support.gpu3dDefault }
     var gpu3dLinuxUnavailableReason: String? { support.gpu3dLinuxUnavailable }
 
     /// Active ou coupe la 3D expérimentale d'une VM Linux (étape 20c : OpenGL par virgl, Vulkan par
@@ -579,6 +581,8 @@ final class NewVMDraft {
     var diskGiB = 64
     /// Installation automatique de Windows (proposée seulement avec une ISO), cochée par défaut.
     var unattended = true
+    /// Windows : 3D activée toute seule après l'installation (proposée si ce Mac le permet).
+    var gpu3d = true
     /// Système invité : Windows (défaut) ou Linux (étape 16a).
     var isLinux = false
     var linuxSource: LinuxSource = .catalog
@@ -606,6 +610,7 @@ final class NewVMDraft {
 
     func reset(limits: HostLimits) {
         name = "Windows 11"
+        gpu3d = true
         isLinux = false
         linuxSource = .catalog
         linuxDistro = "ubuntu"

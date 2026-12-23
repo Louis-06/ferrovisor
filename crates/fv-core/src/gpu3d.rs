@@ -70,10 +70,9 @@ impl Gpu3dPhase {
                 "pilote 3D à installer : l'installation commence dès que Windows tourne avec \
                  l'agent connecté",
             ),
-            (Self::Installing, _) => Some(
-                "installation du pilote 3D dans Windows (mode test, certificat), puis \
-                 redémarrage…",
-            ),
+            (Self::Installing, _) => {
+                Some("installation du pilote 3D dans Windows, puis redémarrage…")
+            }
             (Self::Verifying, _) => Some("vérification du pilote 3D après le redémarrage…"),
             (Self::Uninstalling, _) => {
                 Some("désinstallation du pilote 3D, arrêt de Windows puis retour à l'affichage 2D…")
@@ -126,7 +125,73 @@ pub fn stack_problem(prefix: Option<&std::path::Path>) -> Option<String> {
             ));
         }
     }
+    let need = std::fs::read(prefix.join("lib/libvirglrenderer.1.dylib"))
+        .ok()
+        .and_then(|b| macho_min_macos(&b));
+    macos_problem(need, macos_version())
+}
+
+/// Version minimale de macOS (majeure, mineure) écrite dans un Mach-O 64 bits (`LC_BUILD_VERSION`).
+fn macho_min_macos(b: &[u8]) -> Option<(u32, u32)> {
+    let u32_at = |o: usize| Some(u32::from_le_bytes(b.get(o..o + 4)?.try_into().ok()?));
+    if u32_at(0)? != 0xfeed_facf {
+        return None;
+    }
+    let mut at = 32usize;
+    for _ in 0..u32_at(16)? {
+        let (cmd, size) = (u32_at(at)?, u32_at(at + 4)? as usize);
+        if cmd == 0x32 {
+            let v = u32_at(at + 12)?;
+            return Some((v >> 16, (v >> 8) & 0xff));
+        }
+        if size < 8 {
+            return None;
+        }
+        at = at.checked_add(size)?;
+    }
     None
+}
+
+/// Version de macOS (majeure, mineure) de ce Mac.
+fn macos_version() -> Option<(u32, u32)> {
+    let mut buf = [0u8; 32];
+    let mut len = buf.len();
+    // SAFETY: nom terminé par NUL ; `buf` et `len` sont valides pendant l'appel, `len` est sa taille.
+    let rc = unsafe {
+        libc::sysctlbyname(
+            c"kern.osproductversion".as_ptr(),
+            buf.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    let text = std::str::from_utf8(buf.get(..len)?).ok()?;
+    let mut parts = text.trim_end_matches('\0').split('.').map(str::parse);
+    Some((
+        parts.next()?.ok()?,
+        parts.next().and_then(Result::ok).unwrap_or(0),
+    ))
+}
+
+/// macOS trop ancien pour la pile 3D ? Version inconnue d'un côté ou de l'autre : pas de blocage.
+fn macos_problem(need: Option<(u32, u32)>, have: Option<(u32, u32)>) -> Option<String> {
+    let (need, have) = (need?, have?);
+    (have < need).then(|| {
+        format!(
+            "la 3D demande macOS {}.{} ou plus récent (ce Mac : {}.{}).",
+            need.0, need.1, have.0, have.1
+        )
+    })
+}
+
+/// Les nouvelles VM Windows peuvent-elles avoir la 3D par défaut ? Il faut que l'hôte soit prêt et que le
+/// pilote soit signé par Microsoft : la 3D ne doit jamais coûter Secure Boot sans que l'utilisateur le demande.
+pub fn default_on() -> bool {
+    host_problem().is_none() && fv_backend::tools_media::gpu_driver_package_signed()
 }
 
 /// Tout ce qui manque sur l'hôte pour la 3D : pile de rendu et paquet du pilote. `None` : prêt.
@@ -304,6 +369,14 @@ pub struct Gpu3dTimings {
     pub ci_early: Duration,
 }
 
+/// Identifiant du démarrage en cours de Windows ; `None` si l'agent ne répond pas.
+fn boot_id(g: &dyn Gpu3dGuest) -> Option<String> {
+    g.exec(BOOT_ID_COMMAND, Duration::from_secs(10))
+        .ok()
+        .map(|o| o.trim().to_string())
+        .filter(|o| !o.is_empty())
+}
+
 impl Default for Gpu3dTimings {
     fn default() -> Self {
         Self {
@@ -411,6 +484,36 @@ impl Manager {
         self.enable_3d_checked(name, cut_secure_boot, host_problem())
     }
 
+    /// Nouvelle VM Windows dont l'installation est finie (ISO éjectée ou agent vu en installation
+    /// manuelle) : passe en 3D et arme l'installation du pilote. `ready` : [`default_on`]. Un refus ne doit
+    /// jamais empêcher la VM de démarrer : elle reste alors en 2D.
+    pub(crate) fn enable_3d_after_install(
+        &self,
+        bundle: &VmBundle,
+        ready: bool,
+    ) -> Result<(), CoreError> {
+        let config = bundle.load()?;
+        let installing = config.unattended && config.install_iso.is_some();
+        if !config.display.gpu3d_after_install
+            || installing
+            || !bundle.agent_seen_marker().exists()
+            || !matches!(self.backend.status(bundle), VmState::Stopped)
+        {
+            return Ok(());
+        }
+        let name = config.name.clone();
+        self.update_config(bundle, |c| {
+            c.display.gpu3d_after_install = false;
+            c.display.gpu_driver_signed = ready;
+        })?;
+        if !ready {
+            warn!(%name, "3D par défaut impossible sur ce Mac : la VM reste en 2D");
+        } else if let Err(e) = self.enable_3d_checked(&name, false, None) {
+            warn!(%name, "3D par défaut non activée, la VM reste en 2D : {e}");
+        }
+        Ok(())
+    }
+
     pub(crate) fn enable_3d_checked(
         &self,
         name: &str,
@@ -453,6 +556,11 @@ impl Manager {
     pub fn disable_3d(&self, name: &str) -> Result<(VmInfo, bool), CoreError> {
         let bundle = self.existing_bundle(name)?;
         let config = bundle.load()?;
+        if config.display.gpu3d_after_install {
+            // 3D seulement prévue (VM neuve) : on y renonce, même pendant l'installation de Windows.
+            self.update_config(&bundle, |c| c.display.gpu3d_after_install = false)?;
+            return Ok((self.info(bundle)?, false));
+        }
         if config.display.gpu_driver_installed {
             self.update_config(&bundle, |c| {
                 c.display.gpu_driver_task = GpuDriverTask::Uninstall;
@@ -523,7 +631,7 @@ impl Manager {
                 self.do_install(name, &bundle, guest, cancel, timings, &mut on_event)
             }
             GpuDriverTask::Verify => {
-                self.do_verify(name, &bundle, guest, cancel, timings, &mut on_event)
+                self.do_verify(name, &bundle, guest, None, cancel, timings, &mut on_event)
             }
             GpuDriverTask::Uninstall => {
                 self.do_uninstall(name, &bundle, guest, cancel, timings, &mut on_event)
@@ -625,13 +733,15 @@ impl Manager {
             c.display.gpu_driver_task = GpuDriverTask::Verify;
         })?;
         on_event(Gpu3dEvent::Rebooting);
+        // Le pilote peut répondre « OK » avant que Windows ne s'éteigne : seule compte la séance suivante.
+        let before = boot_id(guest);
         if let Err(e) = guest.power(true) {
             return Ok(Gpu3dOutcome::Failed(format!(
                 "pilote installé, mais le redémarrage de Windows a échoué ({e}) : redémarrez \
                  Windows, la vérification reprendra"
             )));
         }
-        self.do_verify(name, bundle, guest, cancel, timings, on_event)
+        self.do_verify(name, bundle, guest, before, cancel, timings, on_event)
     }
 
     /// Redémarre Windows et attend le démarrage suivant (l'identifiant de démarrage change).
@@ -643,12 +753,6 @@ impl Manager {
         timings: Gpu3dTimings,
         on_event: &mut impl FnMut(Gpu3dEvent),
     ) -> Result<RebootWait, CoreError> {
-        let boot_id = |g: &dyn Gpu3dGuest| {
-            g.exec(BOOT_ID_COMMAND, Duration::from_secs(10))
-                .ok()
-                .map(|o| o.trim().to_string())
-                .filter(|o| !o.is_empty())
-        };
         let before = boot_id(guest);
         if let Err(e) = guest.power(true) {
             return Ok(RebootWait::Failed(format!(
@@ -680,11 +784,15 @@ impl Manager {
         }
     }
 
+    /// Vérifie que le pilote est chargé. `before` : séance de Windows d'avant le redémarrage demandé, dont
+    /// les réponses ne comptent pas.
+    #[allow(clippy::too_many_arguments)]
     fn do_verify(
         &self,
         name: &str,
         bundle: &VmBundle,
         guest: &dyn Gpu3dGuest,
+        before: Option<String>,
         cancel: &AtomicBool,
         timings: Gpu3dTimings,
         on_event: &mut impl FnMut(Gpu3dEvent),
@@ -702,7 +810,8 @@ impl Manager {
                 // L'utilisateur a éteint la VM : la vérification reprendra au prochain démarrage.
                 return Ok(Gpu3dOutcome::Cancelled);
             }
-            if guest.connected() {
+            let restarted = before.is_none() || boot_id(guest).is_some_and(|b| Some(b) != before);
+            if restarted && guest.connected() {
                 if let Ok(r) = guest.driver(GpuDriverAction::Status, false) {
                     last.clone_from(&r.status.adapter);
                     if driver_loaded(&r.status) {
@@ -885,6 +994,7 @@ mod tests {
         /// Premier résultat d'`Install`, consommé une fois (puis `install`).
         first_install: RefCell<Option<GpuDriverReport>>,
         boot: std::cell::Cell<u32>,
+        boot_delay: std::cell::Cell<u32>,
         /// `Status` annonce une politique Code Integrity appliquée (et lue).
         ci_policy: bool,
     }
@@ -904,6 +1014,7 @@ mod tests {
                 stop_vm: None,
                 first_install: RefCell::new(None),
                 boot: std::cell::Cell::new(1),
+                boot_delay: std::cell::Cell::new(0),
                 ci_policy: false,
             }
         }
@@ -963,7 +1074,11 @@ mod tests {
         }
         fn exec(&self, command: &str, _t: Duration) -> Result<String, AgentError> {
             if command == BOOT_ID_COMMAND {
-                return Ok(format!("boot{}\r\n", self.boot.get()));
+                let late = self.boot.get() > 1 && self.boot_delay.get() > 0;
+                if late {
+                    self.boot_delay.set(self.boot_delay.get() - 1);
+                }
+                return Ok(format!("boot{}\r\n", self.boot.get() - u32::from(late)));
             }
             self.calls.borrow_mut().push(format!("exec:{command}"));
             Ok(self.events.clone())
@@ -1194,6 +1309,24 @@ mod tests {
     }
 
     #[test]
+    fn l_etat_lu_avant_le_redemarrage_ne_compte_pas() {
+        let r = rig();
+        r.set(|c| {
+            c.display.gpu = GpuMode::Virgl;
+            c.display.gpu_driver_task = GpuDriverTask::Install;
+        });
+        r.fake.set_running(true);
+        let g = FakeGuest::new();
+        g.boot_delay.set(3);
+        let mut ev = Vec::new();
+        assert!(matches!(
+            run(&r, &g, &mut ev).unwrap(),
+            Gpu3dOutcome::Installed(_)
+        ));
+        assert_eq!(g.boot_delay.get(), 0, "attend la séance suivante");
+    }
+
+    #[test]
     fn mode_test_pas_encore_effectif_redemarre_une_fois_puis_reessaie() {
         let r = rig();
         r.set(|c| {
@@ -1421,6 +1554,73 @@ mod tests {
         ));
         let c = r.cfg();
         assert!(c.display.gpu_driver_installed && c.display.gpu == GpuMode::Virgl);
+    }
+
+    #[test]
+    fn version_de_macos_exigee_par_la_pile() {
+        let mut b = vec![0u8; 32];
+        b[..4].copy_from_slice(&0xfeed_facfu32.to_le_bytes());
+        b[16..20].copy_from_slice(&2u32.to_le_bytes());
+        for w in [0x1bu32, 8] {
+            b.extend(w.to_le_bytes());
+        }
+        for w in [0x32u32, 24, 1, 0x001b_0200, 0, 0] {
+            b.extend(w.to_le_bytes());
+        }
+        assert_eq!(macho_min_macos(&b), Some((27, 2)));
+        assert_eq!(macho_min_macos(&b[..45]), None);
+        assert_eq!(macho_min_macos(b"x"), None);
+        assert!(macos_problem(Some((27, 2)), Some((26, 5))).is_some());
+        assert!(macos_problem(Some((27, 2)), Some((27, 1))).is_some());
+        assert_eq!(macos_problem(Some((27, 2)), Some((27, 2))), None);
+        assert_eq!(macos_problem(None, Some((15, 0))), None);
+        assert!(macos_version().is_some_and(|v| v.0 >= 15));
+    }
+
+    #[test]
+    fn trois_d_par_defaut_apres_l_installation() {
+        let r = rig();
+        let arm = |r: &Rig| {
+            r.set(|c| {
+                c.display.gpu3d_after_install = true;
+                c.firmware.ferrovisor = true;
+                c.firmware.secure_boot = true;
+                c.unattended = true;
+                c.install_iso = Some("/w.iso".into());
+            })
+        };
+        // Windows pas encore installé, puis agent jamais vu : rien ne bouge.
+        arm(&r);
+        fs::write(r.b.agent_seen_marker(), "").unwrap();
+        r.m.enable_3d_after_install(&r.b, true).unwrap();
+        assert!(r.cfg().display.gpu3d_after_install);
+        r.set(|c| c.install_iso = None);
+        fs::remove_file(r.b.agent_seen_marker()).unwrap();
+        r.m.enable_3d_after_install(&r.b, true).unwrap();
+        assert_eq!(r.cfg().display.gpu, GpuMode::Virtio);
+        // Installé : 3D, pilote à installer, Secure Boot conservé.
+        fs::write(r.b.agent_seen_marker(), "").unwrap();
+        r.m.enable_3d_after_install(&r.b, true).unwrap();
+        let c = r.cfg();
+        assert_eq!(c.display.gpu, GpuMode::Virgl);
+        assert_eq!(c.display.gpu_driver_task, GpuDriverTask::Install);
+        assert!(c.firmware.secure_boot && c.display.gpu_driver_signed);
+        assert!(!c.display.gpu3d_after_install);
+        // Mac qui ne peut pas : la VM reste en 2D, Secure Boot intact, sans nouvel essai.
+        let r = rig();
+        arm(&r);
+        r.set(|c| c.install_iso = None);
+        fs::write(r.b.agent_seen_marker(), "").unwrap();
+        r.m.enable_3d_after_install(&r.b, false).unwrap();
+        let c = r.cfg();
+        assert_eq!(c.display.gpu, GpuMode::Virtio);
+        assert!(c.firmware.secure_boot && !c.display.gpu3d_after_install);
+        // L'utilisateur y renonce pendant l'installation (VM en marche).
+        let r = rig();
+        arm(&r);
+        r.fake.set_running(true);
+        assert!(!r.m.disable_3d("g").unwrap().1);
+        assert!(!r.cfg().display.gpu3d_after_install);
     }
 
     #[test]

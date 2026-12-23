@@ -893,6 +893,7 @@ mod tests {
             disk_gib: 1,
             secure_boot: false,
             unattended: false,
+            gpu3d: false,
             linux: None,
         })
         .unwrap();

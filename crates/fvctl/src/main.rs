@@ -151,6 +151,10 @@ enum Command {
         /// `on` (exigé) ou `off` (firmware de Homebrew, sans Secure Boot)
         #[arg(long, default_value = "auto")]
         secure_boot: String,
+        /// Windows, 3D activée toute seule une fois Windows installé : `auto` (défaut : si ce Mac le
+        /// permet sans couper Secure Boot), `on` (exigé) ou `off`
+        #[arg(long, default_value = "auto")]
+        gpu3d: String,
         /// Installation entièrement automatique (exige --iso). Windows : disque partitionné,
         /// compte local « ferrovisor » sans mot de passe, outils et agent installés ; la VM
         /// s'éteint à la fin (puis `fvctl eject` et `fvctl start`). Linux (Debian, Kali, Ubuntu
@@ -1515,6 +1519,9 @@ fn print_gpu3d_state(v: &VmInfo) {
                 "pas encore installé"
             }
         );
+    }
+    if d.gpu3d_after_install {
+        println!("3D       : s'activera toute seule une fois Windows installé");
     }
     if d.restore_secure_boot && d.gpu == fv_core::GpuMode::Virtio && !v.config.firmware.secure_boot
     {
@@ -6561,6 +6568,7 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             memory,
             disk,
             secure_boot,
+            gpu3d,
             unattended,
             os,
             image,
@@ -6680,7 +6688,30 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                     )))
                 }
             };
+            let gpu3d = match gpu3d.as_str() {
+                "auto" => linux.is_none() && fv_core::gpu3d::default_on(),
+                "off" => false,
+                "on" if linux.is_some() => {
+                    return Err(CoreError::Gpu3d(
+                        "--gpu3d on ne concerne que Windows ; Linux : fvctl gpu <vm> virgl".into(),
+                    ))
+                }
+                "on" if fv_core::gpu3d::default_on() => true,
+                "on" => {
+                    return Err(CoreError::Gpu3d(
+                        fv_core::gpu3d::host_problem().unwrap_or_else(|| {
+                            "le pilote 3D trouvé n'est pas signé par Microsoft".into()
+                        }),
+                    ))
+                }
+                other => {
+                    return Err(CoreError::Gpu3d(format!(
+                        "valeur inconnue pour --gpu3d : « {other} » (auto, on ou off)"
+                    )))
+                }
+            };
             let request = CreateRequest {
+                gpu3d,
                 name,
                 iso,
                 cpus,

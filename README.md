@@ -27,7 +27,7 @@ detailed documentation are in French only for now.
 | Linux (Ubuntu, Debian, Fedora, Kali): cloud image or ISO, guest agent, shared folder, clipboard, drag and drop | recent, lightly tested |
 | Sound: output to the Mac's speakers, no driver to install | new |
 | Networking: virtual networks, DHCP, DNS, port forwarding, firewall, capture, host-only, bridges, tunnels | recent, lightly tested |
-| 3D acceleration | experimental, off by default. Windows: Direct3D 11 with a driver signed by Microsoft, Secure Boot stays on; no Direct3D 12; no real game tried yet |
+| 3D acceleration | experimental. New Windows VMs: on by default together with Secure Boot (Direct3D 11, driver signed by Microsoft; you can turn it off when creating the VM). Linux: off by default. No Direct3D 12 |
 | Microphone, USB passthrough, nested virtualization, Intel Macs | not available |
 
 ### Which Macs and macOS versions?
@@ -36,7 +36,7 @@ detailed documentation are in French only for now.
 |---|---|
 | **Tested** | one Mac only: M5, 16 GB, macOS 27.3 |
 | **Should work, never tried** | other Apple Silicon Macs (M1 and later) on macOS 15 or later |
-| **3D acceleration** | the bundled 3D libraries are built for macOS 27.2 or later; leave 3D off on older versions |
+| **3D acceleration** | the bundled 3D libraries need macOS 27.2 or later; on older versions, VMs stay in 2D |
 | **Does not work** | Intel Macs; macOS 14 and earlier (the engine needs an interrupt controller added in macOS 15) |
 
 If you try another Mac or macOS version, please

@@ -233,6 +233,7 @@ pub fn linux_creation_request(
         disk_gib: p.disk_gib,
         secure_boot: true,
         unattended: p.unattended,
+        gpu3d: false,
         linux: Some(LinuxCreateRequest {
             distro: p.distro,
             image_path: p.image_path,

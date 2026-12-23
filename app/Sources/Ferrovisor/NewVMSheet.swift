@@ -96,6 +96,14 @@ struct NewVMSheet: View {
                     }
                 }
 
+                if !draft.isLinux && model.gpu3dDefault {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Toggle("Accélération 3D (expérimental)", isOn: $draft.gpu3d)
+                        Text("Activée une fois Windows installé, avec Secure Boot. Un pilote signé par Microsoft et un petit service qui a tous les droits sur la VM sont ajoutés à Windows. Tant que la 3D est active, un instantané se prend VM arrêtée.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+
                 Stepper(
                     "vCPU : \(draft.cpus)",
                     value: $draft.cpus,
@@ -284,6 +292,7 @@ struct NewVMSheet: View {
             // firmware Ferrovisor est construit (voir docs/phase-13.md).
             secureBoot: true,
             unattended: !draft.isLinux && draft.isoURL != nil && draft.unattended,
+            gpu3d: !draft.isLinux && draft.gpu3d,
             linux: draft.isLinux
                 ? LinuxCreateRequest(
                     distro: draft.linuxDistro, imagePath: nil, catalogId: nil, username: nil,

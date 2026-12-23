@@ -591,3 +591,8 @@
 "↑ Sortant" = "↑ Outbound";
 "↓ Entrant" = "↓ Inbound";
 "⌘ = Ctrl pour les raccourcis (⌘C, ⌘V, ⌘A…)" = "⌘ = Control for shortcuts (⌘C, ⌘V, ⌘A…)";
+"Activée une fois Windows installé, avec Secure Boot. Un pilote signé par Microsoft et un petit service qui a tous les droits sur la VM sont ajoutés à Windows. Tant que la 3D est active, un instantané se prend VM arrêtée." = "Turned on once Windows is installed, with Secure Boot. A driver signed by Microsoft and a small service with full rights over the VM are added to Windows. While 3D is on, snapshots are taken with the VM stopped.";
+"La 3D s'activera toute seule une fois Windows installé." = "3D will turn on by itself once Windows is installed.";
+"Cette VM a l'ancien pilote 3D. Désactivez puis réactivez la 3D pour passer au pilote signé par Microsoft. Entre les deux, vous pourrez activer Secure Boot." = "This VM has the older 3D driver. Turn 3D off, then on again, to switch to the driver signed by Microsoft. In between, you can turn on Secure Boot.";
+"Réinstaller le pilote" = "Reinstall the driver";
+"Windows redémarrera." = "Windows will restart.";

@@ -236,6 +236,10 @@ pub struct CreateRequest {
     pub no_disk: bool,
     /// Installation entièrement automatique (voir `VmConfig::unattended`) ; exige une ISO.
     pub unattended: bool,
+    /// Windows : 3D activée toute seule une fois Windows installé (voir
+    /// `DisplayConfig::gpu3d_after_install`). Ignoré pour Linux ; l'appelant vérifie avant que la 3D est
+    /// possible avec Secure Boot ([`gpu3d::default_on`]).
+    pub gpu3d: bool,
     /// VM Linux (sinon : Windows 11 ARM).
     pub linux: Option<LinuxCreate>,
 }
@@ -1093,6 +1097,7 @@ impl Manager {
             source: e,
         })?;
         config.backend = kind;
+        config.display.gpu3d_after_install = req.gpu3d && config.is_windows();
         // Secure Boot : décidé et préparé AVANT de créer le bundle (réseau, clés), pour les deux
         // moteurs : `efi-vars.fd` enrôlé est écrit ici, avant `prepare`, qui ne copie le modèle de
         // variables du firmware que si le fichier n'existe pas (l'enrôlement n'est jamais écrasé).
@@ -1203,6 +1208,7 @@ impl Manager {
             self.finalize_install_after_host_stop(name)?;
         }
         self.reset_interrupted_install(&bundle)?;
+        self.enable_3d_after_install(&bundle, gpu3d::default_on())?;
         // Installation automatique : l'agent et les pilotes viennent du média des outils
         // (`Installer.cmd`). Sans lui Windows s'éteindrait sans agent, et l'installation
         // recommencerait sans fin : on le branche quel que soit le chemin de création.
@@ -1664,6 +1670,7 @@ impl Manager {
                 )));
             }
             config.display.gpu = gpu;
+            config.display.gpu3d_after_install = false;
             bundle.save(&config)?;
         }
         self.info(bundle)

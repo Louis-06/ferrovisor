@@ -346,6 +346,10 @@ pub struct VmInfo {
     pub gpu3d_error: Option<String>,
     /// Secure Boot était actif avant la 3D : proposer de le réactiver une fois la 3D coupée.
     pub restore_secure_boot: bool,
+    /// La 3D s'activera toute seule une fois Windows installé.
+    pub gpu3d_after_install: bool,
+    /// Windows a l'ancien pilote de test alors que l'app livre le pilote signé par Microsoft.
+    pub gpu_driver_upgrade: bool,
     /// La VM s'est arrêtée de façon inattendue (plantage du moteur, ni arrêt demandé ni
     /// extinction de Windows) : dernière ligne d'erreur du journal.
     pub unexpected_stop_detail: Option<String>,
@@ -425,6 +429,10 @@ impl From<CoreInfo> for VmInfo {
             gpu3d_label: fv_i18n::tr_opt(v.gpu3d.label(task).map(str::to_string)),
             gpu3d_error: fv_i18n::tr_opt(c.display.gpu_driver_error),
             restore_secure_boot: c.display.restore_secure_boot,
+            gpu3d_after_install: c.display.gpu3d_after_install,
+            gpu_driver_upgrade: c.display.gpu_driver_installed
+                && !c.display.gpu_driver_signed
+                && fv_backend::tools_media::gpu_driver_package_signed(),
             unexpected_stop_detail: fv_i18n::tr_opt(
                 v.unexpected_stop.as_ref().map(|u| u.detail.clone()),
             ),
@@ -449,6 +457,9 @@ pub struct CreateVmRequest {
     /// Installation de Windows entièrement automatique (comme `fvctl create --unattended`) :
     /// exige une ISO ; ignoré sans ISO.
     pub unattended: bool,
+    /// Windows : 3D activée toute seule une fois Windows installé, si ce Mac le permet sans couper
+    /// Secure Boot (voir `Manager::gpu3d_default`). Ignoré pour Linux.
+    pub gpu3d: bool,
     /// VM Linux (sinon Windows 11 ARM). Ignore `unattended`.
     pub linux: Option<LinuxCreateRequest>,
 }
@@ -561,6 +572,7 @@ impl From<CreateVmRequest> for CreateRequest {
             },
             no_disk: false,
             unattended,
+            gpu3d: r.gpu3d && fv_core::gpu3d::default_on(),
             linux,
         }
     }
@@ -854,6 +866,11 @@ impl FvManager {
         Ok(())
     }
 
+    /// Les nouvelles VM Windows ont-elles la 3D par défaut sur ce Mac (avec Secure Boot) ?
+    pub fn gpu3d_default(&self) -> bool {
+        fv_core::gpu3d::default_on()
+    }
+
     /// La 3D est-elle utilisable sur cet hôte ? (`None` : oui ; sinon le message à afficher :
     /// pile de rendu ou paquet du pilote absents.)
     pub fn gpu3d_unavailable_reason(&self) -> Option<String> {
@@ -1047,6 +1064,7 @@ mod tests {
             disk_gib: 1,
             secure_boot: false,
             unattended: false,
+            gpu3d: false,
             linux: None,
         })
         .unwrap();
@@ -1079,6 +1097,7 @@ mod tests {
             disk_gib: 1,
             secure_boot: false,
             unattended: false,
+            gpu3d: false,
             linux: None,
         })
         .unwrap();
@@ -1144,6 +1163,7 @@ mod tests {
             disk_gib: 64,
             secure_boot: true,
             unattended: false,
+            gpu3d: false,
             linux: None,
         }
         .into();
@@ -1162,6 +1182,7 @@ mod tests {
             disk_gib: 16,
             secure_boot: true,
             unattended: true,
+            gpu3d: false,
             linux: Some(LinuxCreateRequest {
                 distro: "kali".into(),
                 image_path: Some("/c.img".into()),
@@ -1223,6 +1244,7 @@ mod tests {
                 disk_gib: 1,
                 secure_boot: false,
                 unattended: false,
+                gpu3d: false,
                 linux: None,
             })
             .unwrap();
@@ -1238,6 +1260,7 @@ mod tests {
                 disk_gib: 1,
                 secure_boot: false,
                 unattended: false,
+                gpu3d: false,
                 linux: None,
             }),
             Err(FvError::AlreadyExists { .. })
@@ -1271,6 +1294,7 @@ mod tests {
             disk_gib: 1,
             secure_boot: false,
             unattended: false,
+            gpu3d: false,
             linux: None,
         })
         .unwrap();
@@ -1344,6 +1368,7 @@ mod tests {
             disk_gib: 1,
             secure_boot: false,
             unattended: false,
+            gpu3d: false,
             linux: None,
         })
         .unwrap();

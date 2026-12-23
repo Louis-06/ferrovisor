@@ -410,6 +410,10 @@ pub struct DisplayConfig {
     /// réactiver quand la 3D est désactivée.
     #[serde(default)]
     pub restore_secure_boot: bool,
+    /// Nouvelle VM Windows : passer en 3D toute seule une fois Windows et l'agent installés (l'installation
+    /// se fait en 2D). Effacé dès que c'est fait, impossible, ou que l'utilisateur règle la 3D lui-même.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gpu3d_after_install: bool,
 }
 
 impl Default for DisplayConfig {
@@ -428,6 +432,7 @@ impl Default for DisplayConfig {
             gpu_driver_task: GpuDriverTask::None,
             gpu_driver_error: None,
             restore_secure_boot: false,
+            gpu3d_after_install: false,
         }
     }
 }

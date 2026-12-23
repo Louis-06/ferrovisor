@@ -91,6 +91,7 @@ public final class VmService: Sendable {
             HostSupport(
                 sharing: manager.sambaInstalled(),
                 gpu3dUnavailable: manager.gpu3dUnavailableReason(),
+                gpu3dDefault: manager.gpu3dDefault(),
                 gpu3dLinuxUnavailable: manager.gpu3dLinuxUnavailableReason())
         }.value
     }
@@ -631,11 +632,14 @@ public struct HostSupport: Equatable, Sendable {
     public var sharing: Bool
     /// Pourquoi la 3D est indisponible (pile 3D absente), `nil` si possible.
     public var gpu3dUnavailable: String?
+    /// 3D par défaut pour les nouvelles VM Windows.
+    public var gpu3dDefault: Bool
     public var gpu3dLinuxUnavailable: String?
 
-    public init(sharing: Bool = true, gpu3dUnavailable: String? = nil, gpu3dLinuxUnavailable: String? = nil) {
+    public init(sharing: Bool = true, gpu3dUnavailable: String? = nil, gpu3dDefault: Bool = false, gpu3dLinuxUnavailable: String? = nil) {
         self.sharing = sharing
         self.gpu3dUnavailable = gpu3dUnavailable
+        self.gpu3dDefault = gpu3dDefault
         self.gpu3dLinuxUnavailable = gpu3dLinuxUnavailable
     }
 }

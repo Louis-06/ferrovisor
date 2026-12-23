@@ -63,3 +63,17 @@ LocalSystem (`vgpusrv`, résolution de l'écran) : décision prise le 2026-12-23
 Essai du 2026-12-23 avec l'app du `.dmg`, VM jetable : ancien pilote de test (mode test, Secure Boot coupé), 3D
 désactivée (pilote et mode test retirés, Secure Boot réactivé), puis réactivée. Le pilote signé est chargé (empreinte
 et signature relues dans Windows), Secure Boot actif, Direct3D 11 dessine, aucun blob refusé.
+
+## 26f. 3D et Secure Boot par défaut
+
+Une nouvelle VM Windows a Secure Boot et la 3D dès le départ, sauf si l'utilisateur décoche la 3D à la création
+(`fvctl create --gpu3d off`).
+
+- Windows s'installe en 2D. Au premier démarrage qui suit (`Manager::start_with`), la VM passe en 3D et l'agent installe
+  le pilote signé, puis Windows redémarre une fois (`display.gpu3d_after_install`).
+- Installation à la main : même chose au premier démarrage après que l'agent a été vu.
+- La 3D par défaut exige la pile 3D, le pilote signé et la version de macOS demandée par la pile (lue dans
+  `libvirglrenderer`, 27.2 aujourd'hui). Sinon la VM reste en 2D avec Secure Boot. Un refus n'empêche jamais le démarrage.
+- Les VM existantes et Linux ne changent pas. Une VM qui a l'ancien pilote de test l'affiche dans sa fiche, avec la marche à
+  suivre.
+- Contrepartie : pas d'instantané à chaud quand la 3D est active.

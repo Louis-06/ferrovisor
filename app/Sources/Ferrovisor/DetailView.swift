@@ -514,7 +514,7 @@ struct DetailView: View {
             Toggle(
                 "Activer l'accélération 3D",
                 isOn: Binding(
-                    get: { vm.displayGpu3d },
+                    get: { vm.displayGpu3d || vm.gpu3dAfterInstall },
                     set: { on in
                         switch Gpu3dFlow.toggleAction(
                             turningOn: on, secureBoot: vm.secureBoot, driverInstalled: vm.gpuDriverInstalled,
@@ -528,7 +528,7 @@ struct DetailView: View {
                     })
             )
             .disabled(
-                !Gpu3dFlow.toggleEnabled(
+                !vm.gpu3dAfterInstall && !Gpu3dFlow.toggleEnabled(
                     isOn: vm.displayGpu3d, state: vm.state, driverInstalled: vm.gpuDriverInstalled,
                     phase: vm.gpu3dPhase, idle: idle, hostAvailable: unavailable == nil))
             .help("VM arrêtée pour l'activer. Le pilote s'installe tout seul au démarrage suivant.")
@@ -540,6 +540,16 @@ struct DetailView: View {
             .font(.callout).foregroundStyle(.secondary).fullText()
             if let reason = unavailable {
                 Label(reason, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            }
+            if vm.gpu3dAfterInstall {
+                Text("La 3D s'activera toute seule une fois Windows installé.")
+                    .font(.callout).foregroundStyle(.secondary).fullText()
+            }
+            if vm.gpuDriverUpgrade {
+                Label(
+                    "Cette VM a l'ancien pilote 3D. Désactivez puis réactivez la 3D pour passer au pilote signé par Microsoft. Entre les deux, vous pourrez activer Secure Boot.",
+                    systemImage: "arrow.triangle.2.circlepath"
+                ).foregroundStyle(.secondary).fullText()
             }
             if vm.displayGpu3d, vm.gpu3dPhase == .pending {
                 Text(
@@ -906,12 +916,14 @@ private struct Gpu3dDialogs: ViewModifier {
             "Réinstaller le pilote 3D dans « \(vm.name) » ?", isPresented: $confirmingDriverInstall,
             titleVisibility: .visible
         ) {
-            Button("Activer le mode test et réinstaller") {
+            Button(vm.gpuDriverSigned ? String(localized: "Réinstaller le pilote") : String(localized: "Activer le mode test et réinstaller")) {
                 Task { await model.installGpuDriver(vm.name, testsigning: true) }
             }
         } message: {
             Text(
-                String(localized: "Windows redémarrera. Le certificat de test est ajouté aux autorités de confiance de Windows et le mode test (filigrane « Mode test ») reste actif."))
+                vm.gpuDriverSigned
+                    ? String(localized: "Windows redémarrera.")
+                    : String(localized: "Windows redémarrera. Le certificat de test est ajouté aux autorités de confiance de Windows et le mode test (filigrane « Mode test ») reste actif."))
         }
         .confirmationDialog(
             Gpu3dFlow.uninstallDialogTitle, isPresented: $confirmingGpuDisable, titleVisibility: .visible
