@@ -114,8 +114,8 @@ existantes. Aucun pilote à installer : la carte Intel HD Audio gagne un convert
 
 Essai sans micro : `FV_VMM_MIC_FILE=<s16le stéréo>` remplace le micro par un fichier. Ubuntu, 440 Hz : fréquence exacte et aucune
 coupure en enregistrement direct (`arecord`), y compris après une suspension. Windows 11 : « Microphone » reconnu sans
-pilote, enregistrement correct ; petites coupures mesurées pendant qu'un jeu occupait le Mac en plein écran (macOS ralentit alors les
-autres programmes), à remesurer au calme.
+pilote, 440 Hz exact et aucune coupure (Windows enregistre en 44,1 kHz : le fichier d'essai doit avoir cette fréquence). Avec un vrai
+micro : pas encore essayé.
 
 ## 28i. Virtualisation imbriquée (Linux, expérimental)
 
