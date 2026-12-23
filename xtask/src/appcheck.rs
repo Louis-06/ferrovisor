@@ -122,6 +122,10 @@ pub fn personal_paths(app: &Path) -> Res<Vec<String>> {
     Ok(bad)
 }
 
+/// Chemin public laissé par les constructeurs de llvm-mingw dans leur libunwind, liée à l'agent Windows. Il commence
+/// comme le dossier personnel des Mac de GitHub (`/Users/runner`), sans venir de la machine qui construit.
+const LLVM_MINGW_PATH: &[u8] = b"/Users/runner/work/llvm-mingw/llvm-mingw/";
+
 /// Fichiers de l'app dont les octets contiennent `home` (le dossier personnel de la machine qui
 /// construit, lu à l'exécution). Le contenu compressé du firmware n'est pas décompressé ici :
 /// `scripts/build-firmware.sh` compile hors du dossier personnel.
@@ -138,7 +142,10 @@ pub fn home_in_binaries(app: &Path, home: &str) -> Res<Vec<String>> {
             continue;
         }
         let Ok(b) = fs::read(&p) else { continue };
-        if b.windows(needle.len()).any(|w| w == needle) {
+        if b.windows(needle.len())
+            .enumerate()
+            .any(|(i, w)| w == needle && !b[i..].starts_with(LLVM_MINGW_PATH))
+        {
             bad.push(r.display().to_string());
         }
     }
@@ -371,5 +378,13 @@ mod tests {
             home_in_binaries(d.path(), home).unwrap(),
             ["Contents/MacOS/sale", "Contents/Resources/firmware/code"]
         );
+        // Construction chez GitHub : seul le chemin de llvm-mingw est admis.
+        let agent = d.path().join("Contents/MacOS/propre");
+        let mingw = "/Users/runner/work/llvm-mingw/llvm-mingw/x.hpp\0";
+        fs::write(&agent, mingw).unwrap();
+        let runner = |d: &Path| home_in_binaries(d, "/Users/runner").unwrap();
+        assert!(runner(d.path()).is_empty());
+        fs::write(&agent, format!("{mingw}/Users/runner/work/autre")).unwrap();
+        assert_eq!(runner(d.path()), ["Contents/MacOS/propre"]);
     }
 }
