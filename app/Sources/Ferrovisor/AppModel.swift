@@ -167,6 +167,10 @@ final class AppModel {
         }
     }
 
+    /// Appareils du Mac proposés à chaque VM (voir `UsbViews.swift`).
+    var usbDevices: [String: [UsbDeviceInfo]] = [:]
+    var usbBusy: String?
+
     func refresh() async {
         do {
             let list = try await service.list()

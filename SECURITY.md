@@ -84,6 +84,9 @@ Only test on your own machines and your own VMs.
 - The Mac's microphone is off for every VM until you turn it on in the VM's settings; macOS then asks for your permission.
   The engine opens it only while a program in the VM is recording, so the macOS microphone indicator tells the truth. Once
   you have allowed it, any program in that VM can record.
+- USB devices are given to a VM one at a time, by you, and no privileged helper is involved. Only disks connected over USB can be
+  given, never the Mac's own disk; macOS asks for your permission each time, and the disk is unmounted from the Mac first. The VM then
+  has full access to that disk: it can read, change or erase everything on it.
 
 ## Known limits
 

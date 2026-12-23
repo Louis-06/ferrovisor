@@ -218,6 +218,22 @@ struct DisplayWindow: View {
                 }
                 .help("Clavier : traduction des caractères Mac vers la disposition de Windows")
             }
+            if model.vms.first(where: { $0.name == name })?.usbPorts == true {
+                ToolbarItem {
+                    Menu {
+                        UsbDeviceToggles(name: name, model: model)
+                    } label: {
+                        Label("USB", systemImage: "cable.connector")
+                    }
+                    .help("Manettes, clés et disques USB à donner à la VM")
+                    .task(id: name) {
+                        while !Task.isCancelled {
+                            await model.refreshUsb(name)
+                            try? await Task.sleep(for: .seconds(3))
+                        }
+                    }
+                }
+            }
             ToolbarItem {
                 Menu {
                     Toggle(

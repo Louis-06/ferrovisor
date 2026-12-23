@@ -32,5 +32,6 @@ pub mod vnc;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod hvf;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub mod usbhub;
 pub mod vm;
 pub mod vmsnap;

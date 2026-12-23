@@ -2701,3 +2701,54 @@ en: Mac microphone in the VM: `on` or `off`, VM stopped. Without argument, shows
 
 fr: Virtualisation imbriquée (KVM dans une VM Linux) : `on` ou `off`, VM arrêtée\n\nExpérimental. Demande une puce M3 ou plus récente. La VM ne peut alors ni être suspendue, ni avoir d'instantané pris en marche.
 en: Nested virtualization (KVM in a Linux VM): `on` or `off`, VM stopped\n\nExperimental. Needs an M3 chip or later. The VM can then neither be suspended nor have a snapshot taken while running.
+
+fr: Aucun appareil USB ni manette.
+en: No USB device or controller.
+
+fr: réservé à macOS
+en: reserved for macOS
+
+fr: branché à la VM
+en: connected to the VM
+
+fr: manette
+en: controller
+
+fr: disque
+en: disk
+
+fr: appareil
+en: device
+
+fr: actives
+en: on
+
+fr: coupées
+en: off
+
+fr: Appareil branché à « {=} ».
+en: Device connected to “{1}”.
+
+fr: Appareil rendu au Mac.
+en: Device returned to the Mac.
+
+fr: Prises USB de « {=} » : {}
+en: USB ports of “{1}”: {2}
+
+fr: Appareils USB du Mac dans une VM : manettes, clés et disques
+en: Mac USB devices in a VM: controllers, sticks and disks
+
+fr: Appareils branchés au Mac, et ceux que la VM utilise déjà
+en: Devices connected to the Mac, and those the VM already uses
+
+fr: Branche un appareil à une VM en marche (un disque quitte le Mac pendant ce temps)
+en: Connects a device to a running VM (a disk leaves the Mac meanwhile)
+
+fr: Identifiant donné par `fvctl usb list`
+en: Identifier given by `fvctl usb list`
+
+fr: Rend un appareil au Mac
+en: Returns a device to the Mac
+
+fr: Prises USB de la VM : `on` ou `off`, VM arrêtée. Sans argument, affiche le réglage
+en: USB ports of the VM: `on` or `off`, VM stopped. Without an argument, shows the setting

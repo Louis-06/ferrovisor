@@ -2,8 +2,8 @@ Translated from the French original ([ROADMAP.md](../ROADMAP.md)), which is the 
 
 # Roadmap
 
-Decided on 2026-12-16 (status updated on 2026-12-19). USB is abandoned (devices driven by macOS require an
-authorization that Apple reserves for registered developers).
+Decided on 2026-12-16 (status updated on 2026-12-19). USB device capture is abandoned (it requires an
+authorization that Apple reserves for registered developers); controllers and disks go another way since step 28j.
 
 ## Status as of 2026-12-23
 
@@ -22,9 +22,9 @@ authorization that Apple reserves for registered developers).
 ## Step 28: everyday comfort and reliability (in progress)
 
 Done, details in `docs/phase-28.md`: change processors, memory and disk size after creation; pause and suspend; menu bar
-icon and VMs started at login; updates from GitHub releases; diagnostic report; microphone; nested virtualization for Linux guests; full trial before a release.
+icon and VMs started at login; updates from GitHub releases; diagnostic report; microphone; nested virtualization for Linux guests; USB controllers, sticks and disks; full trial before a release.
 
-Next: GitHub Actions (tests, and draft releases built from source), nested virtualization, USB devices, Direct3D 12 shader model 6.
+Next: GitHub Actions (tests, and draft releases built from source), nested virtualization for Windows guests, Direct3D 12 shader model 6.
 
 ## Step 24: preparing the publication
 

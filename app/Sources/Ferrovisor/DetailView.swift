@@ -250,6 +250,7 @@ struct DetailView: View {
             DisplaySettingsSection(vm: vm, idle: idle)
             if vm.isLinux { linuxGpu3d(idle: idle) } else { gpu3d(idle: idle) }
             audioSection
+            UsbSection(vm: vm, model: model, editable: idle && isStopped)
             if vm.isLinux { nestedSection }
         case .network:
             networkSection(idle: idle)

@@ -359,6 +359,9 @@ pub fn build_vmm_args_with_media(
         if config.nested {
             args.push("--nested".into());
         }
+        if config.usb_ports {
+            args.push("--usb".into());
+        }
         if config.audio {
             args.push("--audio".into());
             if config.mic {
@@ -450,6 +453,9 @@ impl NativeBackend {
         let config = bundle.load().map_err(|e| e.to_string())?;
         if config.nested {
             return Err("la virtualisation imbriquée est active".into());
+        }
+        if config.usb_ports && crate::usb::attached(bundle).is_ok_and(|v| !v.is_empty()) {
+            return Err("un appareil USB est branché à la VM".into());
         }
         if config.is_windows()
             && bundle.raw_disk_path().is_file()

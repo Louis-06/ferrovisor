@@ -122,3 +122,31 @@ main correctement.
 interruption et laisse `CNTV_CTL_EL0.ISTATUS` à 0 ; poser l'interruption depuis le moteur ne suffit pas, le firmware relit ce témoin.
 Les minuteurs physique et EL2 marchent (vérifié par un petit programme invité). Il faut donc recompiler le firmware avec le minuteur
 physique. D'ici là, le réglage est refusé pour une VM Windows.
+
+## 28j. Appareils USB
+
+*Écran de la VM › USB*, ou la fiche de la VM, ou `fvctl usb list`, `attach`, `detach`. Les nouvelles VM ont des prises USB ; pour une VM
+existante, on les ajoute à l'arrêt (*Manettes, clés et disques USB*, ou `fvctl usb ports <vm> on`).
+
+macOS réserve la capture d'un appareil USB aux programmes autorisés par Apple, **même pour root** (mesuré avec une vraie clé :
+`docs/phase-9b.md`). Pas d'assistant privilégié, donc : la bibliothèque `fv-usb` emploie les trois voies ouvertes à un programme
+ordinaire.
+
+| Appareil | Comment | Limite |
+|---|---|---|
+| Manette (USB ou Bluetooth) | ses rapports sont lus par IOKit et relayés par une manette USB simulée, mêmes identifiants et même description ; vibrations dans l'autre sens | le Mac continue de la voir ; en Bluetooth, certaines manettes emploient un autre format qu'en USB |
+| Clé ou disque USB | démonté, puis ouvert en direct ; macOS demande l'accord de l'utilisateur (`authopen`) ; présenté comme une clé USB 3 | un disque à la fois du côté Mac ou du côté VM |
+| Appareil sans pilote macOS | points de terminaison ouverts par IOUSBHost | expérimental |
+| Le reste (webcam, casque, imprimante, clavier…) | impossible | affiché en gris |
+
+- **Contrôleur** : xHCI (USB 3) écrit en Rust, `crates/fv-vmm/src/dev/xhci.rs`, quatre prises USB 2 et quatre USB 3. Windows, Linux et le
+  firmware ont déjà le pilote. Pas de transferts isochrones, de flux multiples ni de concentrateurs.
+- **Jamais le disque du Mac** : seuls les disques de la liste (branchés en USB) sont acceptés, par l'app comme par le moteur, et le moteur
+  refuse un disque encore monté.
+- **Redémarrage de la VM** : les appareils restent branchés. **Débranchement du Mac** : la VM voit l'appareil partir.
+- **Suspension et instantané en marche** : refusés tant qu'un appareil est branché.
+
+**Essayé** : clé simulée en USB 2 et USB 3 et manette simulée, dans Ubuntu et Windows 11 (formatage, écriture et relecture identiques,
+axes et boutons) ; disque brut de macOS (image attachée). **Pas encore essayé avec du vrai matériel** : manette, clé, appareil sans
+pilote. Pour refaire les essais simulés : démarrer avec `FV_VMM_USB_DISK=<fichier>` (et `FV_VMM_USB2=1`), ou avec
+`FV_VMM_USB_PAD=1` puis `fvctl usb attach <vm> essai`.

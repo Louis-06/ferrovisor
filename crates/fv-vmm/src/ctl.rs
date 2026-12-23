@@ -230,6 +230,9 @@ fn execute(cmd: &str, args: &Value, ctl: &dyn Control, console: &dyn Console) ->
                 ram,
                 disk_clone: path("disk-clone"),
             };
+            if !crate::usbhub::attached().is_empty() {
+                return Outcome::err("GenericError", "un appareil USB est branché à la VM");
+            }
             match ctl.save_state(&req) {
                 Ok(i) => Outcome::ret(json!({
                     "state-bytes": i.state_bytes,
@@ -261,6 +264,22 @@ fn execute(cmd: &str, args: &Value, ctl: &dyn Control, console: &dyn Console) ->
             match crate::dev::virtio_net::set_link(name, up) {
                 Ok(()) => Outcome::ret(json!({})),
                 Err(e) => Outcome::err("DeviceNotFound", e),
+            }
+        }
+        // Appareils USB du Mac : `id` vient de `fvctl usb list`.
+        "fv-usb-list" => Outcome::ret(json!(crate::usbhub::attached())),
+        "fv-usb-attach" | "fv-usb-detach" => {
+            let Some(id) = args.get("id").and_then(Value::as_str) else {
+                return Outcome::err("GenericError", "paramètre « id » requis");
+            };
+            let r = if cmd == "fv-usb-attach" {
+                crate::usbhub::attach(id)
+            } else {
+                crate::usbhub::detach(id)
+            };
+            match r {
+                Ok(()) => Outcome::ret(json!({})),
+                Err(e) => Outcome::err("GenericError", e),
             }
         }
         "fv-resize" => fv_resize(console, args),

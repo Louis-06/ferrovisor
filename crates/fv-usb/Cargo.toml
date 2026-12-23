@@ -1,0 +1,15 @@
+[package]
+name = "fv-usb"
+description = "Appareils USB du Mac présentés aux VM : manettes, disques, appareils sans pilote macOS"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+libc.workspace = true
+fv-macos.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

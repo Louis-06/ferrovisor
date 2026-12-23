@@ -967,6 +967,7 @@ dependencies = [
  "fv-macos",
  "fv-net",
  "fv-secureboot",
+ "fv-usb",
  "libc",
  "regex",
  "serde",
@@ -998,6 +999,7 @@ dependencies = [
  "fv-core",
  "fv-display",
  "fv-i18n",
+ "fv-usb",
  "tempfile",
  "thiserror",
  "uniffi",
@@ -1137,6 +1139,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fv-usb"
+version = "1.0.0-alpha.3"
+dependencies = [
+ "fv-macos",
+ "libc",
+ "serde",
+ "tempfile",
+]
+
+[[package]]
 name = "fv-vmm"
 version = "1.0.0-alpha.3"
 dependencies = [
@@ -1144,6 +1156,7 @@ dependencies = [
  "fv-display",
  "fv-fspass",
  "fv-net",
+ "fv-usb",
  "libc",
  "png",
  "serde_json",
@@ -1166,6 +1179,7 @@ dependencies = [
  "fv-macos",
  "fv-net",
  "fv-secureboot",
+ "fv-usb",
  "libc",
  "serde_json",
  "sha2 0.10.9",

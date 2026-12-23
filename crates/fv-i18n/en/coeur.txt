@@ -1439,3 +1439,63 @@ en: nested virtualization needs an M3 chip or later
 
 fr: la virtualisation imbriquée ne marche pas encore avec Windows
 en: nested virtualization does not work with Windows yet
+
+fr: les prises USB de cette VM sont coupées : activez-les, VM arrêtée
+en: the USB ports of this VM are off: turn them on while the VM is stopped
+
+fr: ce disque USB n'est plus branché
+en: this USB disk is no longer connected
+
+fr: le Mac utilise encore ce disque : fermez ses fichiers, puis réessayez
+en: the Mac is still using this disk: close its files, then try again
+
+fr: un appareil USB est branché à la VM
+en: a USB device is connected to the VM
+
+fr: cette VM n'a pas de prises USB
+en: this VM has no USB ports
+
+fr: cet appareil est déjà branché à la VM
+en: this device is already connected to the VM
+
+fr: cet appareil n'est pas branché à la VM
+en: this device is not connected to the VM
+
+fr: toutes les prises USB de la VM sont occupées
+en: all the USB ports of the VM are in use
+
+fr: identifiant d'appareil invalide
+en: invalid device identifier
+
+fr: cette manette n'est plus branchée
+en: this controller is no longer connected
+
+fr: macOS ne donne pas la description de cette manette
+en: macOS does not provide the description of this controller
+
+fr: ouverture de la manette impossible
+en: the controller cannot be opened
+
+fr: ouverture de la manette refusée par macOS ({})
+en: macOS refused to open the controller ({1})
+
+fr: ce disque est encore utilisé par le Mac : éjectez-le d'abord
+en: the Mac is still using this disk: eject it first
+
+fr: accès au disque refusé
+en: access to the disk denied
+
+fr: USB indisponible sur ce Mac
+en: USB unavailable on this Mac
+
+fr: macOS refuse l'ouverture de cet appareil ({})
+en: macOS refuses to open this device ({1})
+
+fr: cet appareil n'est plus branché
+en: this device is no longer connected
+
+fr: macOS utilise cet appareil : il ne peut pas passer dans une VM
+en: macOS is using this device: it cannot go into a VM
+
+fr: démarrez la VM avant d'y brancher un appareil
+en: start the VM before connecting a device to it

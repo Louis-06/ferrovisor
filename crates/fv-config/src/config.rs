@@ -802,6 +802,9 @@ pub struct VmConfig {
     /// Micro du Mac dans la VM. Jamais activé sans demande ; sans effet si `audio` est faux.
     #[serde(default)]
     pub mic: bool,
+    /// Prises USB pour les appareils du Mac (matériel : fixé VM arrêtée).
+    #[serde(default)]
+    pub usb_ports: bool,
     /// Virtualisation imbriquée : la VM peut lancer ses propres VM (KVM sous Linux).
     #[serde(default)]
     pub nested: bool,
@@ -851,6 +854,7 @@ impl VmConfig {
             audio: true,
             mic: false,
             nested: false,
+            usb_ports: true,
             start_at_login: false,
             sharing: SharingConfig::default(),
             tools_media: false,

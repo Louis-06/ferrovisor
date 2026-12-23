@@ -126,6 +126,9 @@ pub enum CoreError {
     /// Pause ou suspension refusée ou en échec ; ou opération interdite sur une VM suspendue.
     #[error("{0}")]
     Suspend(String),
+    /// Appareil USB : branchement ou retrait refusé.
+    #[error("{0}")]
+    Usb(String),
     /// Mémoire, processeurs ou disque refusés.
     #[error("{0}")]
     Hardware(String),
@@ -1523,6 +1526,69 @@ impl Manager {
         self.set_sound(name, |c| (on || c.audio, on))
     }
 
+    /// Ajoute ou retire les prises USB (persisté ; VM arrêtée).
+    pub fn set_usb_ports(&self, name: &str, on: bool) -> Result<VmInfo, CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        let mut config = bundle.load()?;
+        if config.usb_ports != on {
+            if !matches!(self.info(bundle.clone())?.state, VmState::Stopped) {
+                return Err(CoreError::Running(name.to_string()));
+            }
+            config.usb_ports = on;
+            bundle.save(&config)?;
+        }
+        self.info(bundle)
+    }
+
+    /// Appareils du Mac branchés à la VM en marche (identifiants de [`fv_usb::list`]).
+    pub fn usb_attached(&self, name: &str) -> Result<Vec<String>, CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        if !bundle.load()?.usb_ports || self.backend.status(&bundle) != VmState::Running {
+            return Ok(Vec::new());
+        }
+        Ok(fv_backend::usb::attached(&bundle)?)
+    }
+
+    /// Branche un appareil du Mac à la VM en marche. Les volumes d'un disque sont d'abord démontés.
+    pub fn usb_attach(&self, name: &str, id: &str) -> Result<(), CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        let refuse = |m: &str| Err(CoreError::Usb(m.into()));
+        if self.backend.status(&bundle) != VmState::Running {
+            return refuse("démarrez la VM avant d'y brancher un appareil");
+        }
+        if !bundle.load()?.usb_ports {
+            return refuse("les prises USB de cette VM sont coupées : activez-les, VM arrêtée");
+        }
+        if let Some(disk) = id.strip_prefix("disk:") {
+            // Le nom vient de la liste des disques USB : jamais un texte libre.
+            if !fv_usb::list().iter().any(|d| d.id == id) {
+                return refuse("ce disque USB n'est plus branché");
+            }
+            let done = std::process::Command::new("/usr/sbin/diskutil")
+                .args(["unmountDisk", disk])
+                .output()
+                .is_ok_and(|o| o.status.success());
+            if !done {
+                return refuse(
+                    "le Mac utilise encore ce disque : fermez ses fichiers, puis réessayez",
+                );
+            }
+        }
+        let r = fv_backend::usb::attach(&bundle, id).map_err(CoreError::Usb);
+        if r.is_err() {
+            usb_give_back(id);
+        }
+        r
+    }
+
+    /// Rend au Mac un appareil branché à la VM.
+    pub fn usb_detach(&self, name: &str, id: &str) -> Result<(), CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        fv_backend::usb::detach(&bundle, id).map_err(CoreError::Usb)?;
+        usb_give_back(id);
+        Ok(())
+    }
+
     /// Active ou coupe la virtualisation imbriquée (persisté ; VM arrêtée).
     pub fn set_nested(&self, name: &str, on: bool) -> Result<VmInfo, CoreError> {
         let bundle = self.existing_bundle(name)?;
@@ -2010,6 +2076,17 @@ impl Manager {
 impl Default for Manager {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Remonte sur le Mac les volumes d'un disque rendu par une VM (sans effet pour un autre appareil).
+fn usb_give_back(id: &str) {
+    if let Some(disk) = id.strip_prefix("disk:") {
+        if fv_usb::list().iter().any(|d| d.id == id) {
+            let _ = std::process::Command::new("/usr/sbin/diskutil")
+                .args(["mountDisk", disk])
+                .output();
+        }
     }
 }
 

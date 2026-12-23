@@ -170,6 +170,27 @@ fn localized_command_with(tr: &dyn Fn(&str) -> String) -> clap::Command {
 }
 
 #[derive(Subcommand)]
+enum UsbCommand {
+    /// Appareils branchés au Mac, et ceux que la VM utilise déjà
+    List { name: Option<String> },
+    /// Branche un appareil à une VM en marche (un disque quitte le Mac pendant ce temps)
+    Attach {
+        name: String,
+        /// Identifiant donné par `fvctl usb list`
+        id: String,
+    },
+    /// Rend un appareil au Mac
+    Detach { name: String, id: String },
+    /// Prises USB de la VM : `on` ou `off`, VM arrêtée. Sans argument, affiche le réglage
+    Ports {
+        name: String,
+        /// `on` ou `off`
+        #[arg(value_parser = ["on", "off"])]
+        state: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
 enum Command {
     /// Liste les VM
     List,
@@ -367,6 +388,9 @@ enum Command {
         #[arg(value_parser = ["on", "off"])]
         state: Option<String>,
     },
+    /// Appareils USB du Mac dans une VM : manettes, clés et disques
+    #[command(subcommand)]
+    Usb(UsbCommand),
     /// Virtualisation imbriquée (KVM dans une VM Linux) : `on` ou `off`, VM arrêtée
     ///
     /// Expérimental. Demande une puce M3 ou plus récente. La VM ne peut alors ni être suspendue, ni
@@ -7127,6 +7151,7 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 dire!("Son de « {name} » : {}", if on { "actif" } else { "coupé" });
             }
         }
+        Command::Usb(c) => usb(&manager, c, json_out)?,
         Command::Nested { name, state } => {
             let info = match state.as_deref() {
                 None => manager.get(&name)?,
@@ -7567,6 +7592,63 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+fn usb(manager: &Manager, c: UsbCommand, json_out: bool) -> Result<(), CoreError> {
+    match c {
+        UsbCommand::List { name } => {
+            let used = match &name {
+                Some(n) => manager.usb_attached(n)?,
+                None => Vec::new(),
+            };
+            let all = fv_usb::list();
+            if json_out {
+                print_json(&serde_json::json!({ "devices": all, "attached": used }));
+                return Ok(());
+            }
+            if all.is_empty() {
+                dire!("Aucun appareil USB ni manette.");
+            }
+            for d in all {
+                let kind = match d.kind {
+                    fv_usb::Kind::Gamepad => "manette",
+                    fv_usb::Kind::Disk => "disque",
+                    fv_usb::Kind::Direct => "appareil",
+                    fv_usb::Kind::Blocked => "réservé à macOS",
+                };
+                let here = if used.contains(&d.id) {
+                    "branché à la VM"
+                } else {
+                    ""
+                };
+                let kind = fv_i18n::tr(kind);
+                let here = fv_i18n::tr(here);
+                println!("{:<18} {:<32} {kind:<16} {here}", d.id, d.name);
+            }
+        }
+        UsbCommand::Attach { name, id } => {
+            manager.usb_attach(&name, &id)?;
+            dire!("Appareil branché à « {name} ».");
+        }
+        UsbCommand::Detach { name, id } => {
+            manager.usb_detach(&name, &id)?;
+            dire!("Appareil rendu au Mac.");
+        }
+        UsbCommand::Ports { name, state } => {
+            let info = match state.as_deref() {
+                None => manager.get(&name)?,
+                Some(s) => manager.set_usb_ports(&name, s == "on")?,
+            };
+            let on = info.config.usb_ports;
+            if json_out {
+                print_json(&serde_json::json!({ "name": name, "usb": on }));
+            } else {
+                let shown = if on { "actives" } else { "coupées" };
+                dire!("Prises USB de « {name} » : {shown}");
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

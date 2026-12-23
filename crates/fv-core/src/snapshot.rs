@@ -54,6 +54,8 @@ pub struct SnapshotHardware {
     pub audio: bool,
     #[serde(default)]
     pub mic: bool,
+    #[serde(default)]
+    pub usb_ports: bool,
 }
 
 /// Médias et fichiers de la VM capturés avec l'instantané, hors disque, UEFI, TPM et configuration
@@ -357,6 +359,7 @@ fn hardware_of(config: &VmConfig, tools_attached: bool) -> SnapshotHardware {
         tools_media: tools_attached,
         audio: config.audio,
         mic: config.audio && config.mic,
+        usb_ports: config.usb_ports,
     }
 }
 
@@ -1126,7 +1129,11 @@ impl Manager {
         // Un instantané sans carte son se recharge sans elle (à réactiver ensuite, VM arrêtée).
         let want_audio = meta.hardware.as_ref().is_some_and(|h| h.audio);
         let want_mic = meta.hardware.as_ref().is_some_and(|h| h.mic);
-        if (config.tools_media, config.audio, config.mic) != (want_tools, want_audio, want_mic) {
+        let want_usb = meta.hardware.as_ref().is_some_and(|h| h.usb_ports);
+        if (config.tools_media, config.audio, config.mic) != (want_tools, want_audio, want_mic)
+            || config.usb_ports != want_usb
+        {
+            config.usb_ports = want_usb;
             config.tools_media = want_tools;
             config.audio = want_audio;
             config.mic = want_mic;

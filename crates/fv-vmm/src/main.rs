@@ -45,6 +45,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
   --gpu-size LxH        taille annoncée au démarrage avec --gpu virtio (défaut 3840x2400)
   --audio               carte son Intel HD Audio, jouée sur les haut-parleurs du Mac
   --nested              virtualisation imbriquée : la VM peut lancer ses propres VM (puce M3 ou +)
+  --usb                 contrôleur USB (prises pour les appareils du Mac)
   --mic                 avec --audio : ajoute un micro, celui du Mac (il faut l'accord de macOS)
   --rng                 générateur aléatoire virtio-rng (/dev/hwrng de Linux)
   --share TAG=DOSSIER[,ro][,uid=N][,gid=N]
@@ -111,6 +112,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
         rng: bool,
         audio: bool,
         mic: bool,
+        usb: bool,
         nested: bool,
         shares: Vec<fv_vmm::dev::virtio_fs::ShareSpec>,
         timeout: Option<u64>,
@@ -156,6 +158,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             rng: false,
             audio: false,
             mic: false,
+            usb: false,
             nested: false,
             shares: Vec::new(),
             timeout: None,
@@ -293,6 +296,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
                 "--audio" => a.audio = true,
                 "--nested" => a.nested = true,
                 "--mic" => a.mic = true,
+                "--usb" => a.usb = true,
                 "--share" => a
                     .shares
                     .push(fv_vmm::dev::virtio_fs::ShareSpec::parse(&val("--share")?)?),
@@ -448,6 +452,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             rng: args.rng,
             audio: args.audio,
             mic: args.mic,
+            usb: args.usb,
             nested: args.nested,
             shares: args.shares,
         };

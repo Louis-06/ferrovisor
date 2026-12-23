@@ -92,6 +92,8 @@ pub struct VmSpec {
     pub audio: bool,
     /// La carte son a aussi un micro (celui du Mac).
     pub mic: bool,
+    /// Contrôleur USB (prises pour les appareils du Mac).
+    pub usb: bool,
     /// Virtualisation imbriquée : l'invité dispose du niveau hyperviseur (EL2).
     pub nested: bool,
     /// Dossiers partagés virtio-fs (Linux) : un périphérique par entrée.
@@ -320,6 +322,11 @@ fn snap_info(spec: &VmSpec) -> SnapInfo {
     };
     let desc = if spec.audio {
         format!("{desc};audio=1{}", if spec.mic { ";mic=1" } else { "" })
+    } else {
+        desc
+    };
+    let desc = if spec.usb {
+        format!("{desc};usb=1")
     } else {
         desc
     };
@@ -1022,6 +1029,31 @@ impl Vm {
                     crate::audio::default_sink(),
                     spec.mic.then(crate::audio::default_source),
                 )));
+            }
+            if spec.usb {
+                let mut h = host.lock().unwrap();
+                let irq = Arc::new(IntxLine {
+                    lines: intx.clone(),
+                    slot: h.next_slot(),
+                });
+                let dev = crate::dev::xhci::Xhci::new(mem.clone(), irq, Arc::new(GicMsi));
+                // Essais : clé USB simulée sur un fichier.
+                if let Some(p) = std::env::var_os("FV_VMM_USB_DISK") {
+                    use fv_usb::Speed;
+                    let slow = std::env::var_os("FV_VMM_USB2").is_some();
+                    let disk = std::fs::File::options()
+                        .read(true)
+                        .write(true)
+                        .open(p)
+                        .and_then(|f| {
+                            let speed = if slow { Speed::High } else { Speed::Super };
+                            fv_usb::disk::UsbDisk::new(f, speed, "Cle d'essai")
+                        })
+                        .map_err(|e| e.to_string())?;
+                    dev.hub().attach(Arc::new(disk));
+                }
+                crate::usbhub::set_hub(dev.hub());
+                h.add_device(Box::new(dev));
             }
             bus.add(
                 "pci-ecam",

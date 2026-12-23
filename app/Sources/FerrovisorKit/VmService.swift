@@ -151,6 +151,26 @@ public final class VmService: Sendable {
         try await Task.detached { [manager] in try manager.setStartAtLogin(name: name, on: on) }.value
     }
 
+    /// Ajoute ou retire les prises USB (VM arrêtée ; persisté).
+    public func setUsbPorts(_ name: String, _ on: Bool) async throws {
+        try await Task.detached { [manager] in try manager.setUsbPorts(name: name, on: on) }.value
+    }
+
+    public func usbDevices(_ name: String) async throws -> [UsbDeviceInfo] {
+        try await Task.detached { [manager] in try manager.usbDevices(name: name) }.value
+    }
+
+    /// Branche ou rend un appareil. Peut attendre l'accord demandé par macOS.
+    public func usbSet(_ name: String, _ id: String, attached: Bool) async throws {
+        try await Task.detached { [manager] in
+            if attached {
+                try manager.usbAttach(name: name, id: id)
+            } else {
+                try manager.usbDetach(name: name, id: id)
+            }
+        }.value
+    }
+
     /// Active ou coupe la virtualisation imbriquée (VM Linux arrêtée ; persisté).
     public func setNested(_ name: String, _ on: Bool) async throws {
         try await Task.detached { [manager] in try manager.setNested(name: name, on: on) }.value

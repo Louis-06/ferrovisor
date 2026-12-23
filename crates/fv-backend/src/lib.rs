@@ -16,6 +16,7 @@ mod tools;
 pub mod tools_media;
 pub mod transfer;
 mod unattend;
+pub mod usb;
 mod winlocale;
 
 pub use common::{

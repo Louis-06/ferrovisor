@@ -16,5 +16,5 @@ pub mod proc;
 pub mod routes;
 
 #[cfg(target_os = "macos")]
-mod cf;
+pub mod cf;
 pub mod prefs;

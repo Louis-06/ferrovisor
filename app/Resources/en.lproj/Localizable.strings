@@ -632,3 +632,11 @@
 "Virtualisation" = "Virtualization";
 "Permettre des VM dans cette VM (expérimental)" = "Allow VMs inside this VM (experimental)";
 "Pour KVM. Demande une puce M3 ou plus récente. La VM ne peut alors plus être suspendue." = "For KVM. Needs an M3 chip or later. The VM can then no longer be suspended.";
+"USB" = "USB";
+"Aucun appareil USB ni manette" = "No USB device or controller";
+"macOS se réserve cet appareil : il ne peut pas passer dans une VM." = "macOS keeps this device for itself: it cannot go into a VM.";
+"Le disque quitte le Mac tant que la VM l'utilise. macOS demande votre accord." = "The disk leaves the Mac while the VM uses it. macOS asks for your permission.";
+"Utilisable dans la VM en marche" = "Can be used in the running VM";
+"Manettes, clés et disques USB" = "USB controllers, sticks and disks";
+"Les appareils se branchent ici quand la VM est en marche." = "Devices are connected here while the VM is running.";
+"Manettes, clés et disques USB à donner à la VM" = "USB controllers, sticks and disks to give to the VM";

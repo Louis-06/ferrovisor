@@ -10,6 +10,7 @@ members = [
     "crates/fv-fspass",
     "crates/fv-smbd",
     "crates/fv-tpmd",
+    "crates/fv-usb",
     "crates/fv-helper-common",
     "crates/fv-i18n",
     "crates/fv-image",
@@ -64,6 +65,7 @@ fv-fspass = { path = "crates/fv-fspass" }
 fv-helper-common = { path = "crates/fv-helper-common" }
 fv-image = { path = "crates/fv-image" }
 fv-macos = { path = "crates/fv-macos" }
+fv-usb = { path = "crates/fv-usb" }
 fv-net = { path = "crates/fv-net" }
 fv-net-proto = { path = "crates/fv-net-proto" }
 fv-secureboot = { path = "crates/fv-secureboot" }

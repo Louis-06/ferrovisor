@@ -1,7 +1,7 @@
 # Feuille de route
 
-Décidée le 2026-12-16 (état mis à jour le 2026-12-19). L'USB est abandonné (les appareils pilotés par macOS exigent une
-autorisation qu'Apple réserve aux développeurs inscrits).
+Décidée le 2026-12-16 (état mis à jour le 2026-12-19). L'USB par capture d'appareil est abandonné (il exige une
+autorisation qu'Apple réserve aux développeurs inscrits) ; manettes et disques passent autrement depuis l'étape 28j.
 
 ## État au 2026-12-23
 

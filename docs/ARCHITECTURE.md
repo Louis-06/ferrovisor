@@ -94,5 +94,5 @@ Hors des bundles, `~/Library/Application Support/Ferrovisor/` (ou `$FV_HOME`) co
 2. Outils invité : presse-papiers, résolution dynamique/Retina, dossiers partagés, glisser-déposer.
 3. Snapshots, clones, réseau avancé.
 4. Mode Cohérence.
-5. Passthrough USB (phase 9 : `usb-host`, branchement à chaud, règles ; `docs/phase-9.md`) : abandonné et retiré à l'étape 17b.
+5. Passthrough USB (phase 9 : `usb-host`, branchement à chaud, règles ; `docs/phase-9.md`) : abandonné et retiré à l'étape 17b. Remplacé à l'étape 28j par la bibliothèque `fv-usb` (manettes, disques, appareils sans pilote macOS).
 6. Accélération 3D (pilote WDDM → Metal).

@@ -285,6 +285,18 @@ pub fn guest_scales() -> Vec<u32> {
     fv_config::GUEST_SCALES.to_vec()
 }
 
+/// Appareil USB ou manette du Mac.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct UsbDeviceInfo {
+    pub id: String,
+    pub name: String,
+    /// Branché à la VM demandée.
+    pub attached: bool,
+    /// Faux : macOS se le réserve.
+    pub available: bool,
+    pub disk: bool,
+}
+
 /// Description d'une VM.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct VmInfo {
@@ -316,6 +328,8 @@ pub struct VmInfo {
     pub mic: bool,
     /// Virtualisation imbriquée (KVM dans la VM).
     pub nested: bool,
+    /// Prises USB pour les appareils du Mac.
+    pub usb_ports: bool,
     pub start_at_login: bool,
     /// Presse-papiers partagé avec l'invité (via l'agent).
     pub clipboard_sharing: bool,
@@ -418,6 +432,7 @@ impl From<CoreInfo> for VmInfo {
             audio: c.audio,
             mic: c.mic,
             nested: c.nested,
+            usb_ports: c.usb_ports,
             start_at_login: c.start_at_login,
             clipboard_sharing: c.sharing.clipboard,
             display_resize: c.display.resize.into(),
@@ -666,7 +681,9 @@ impl From<CoreError> for FvError {
             | CoreError::LegacyEngine(_)
             | CoreError::Install(_)
             | CoreError::Network(_) => Self::Backend { message },
-            CoreError::Hardware(_) | CoreError::Display(_) => Self::InvalidConfig { message },
+            CoreError::Hardware(_) | CoreError::Usb(_) | CoreError::Display(_) => {
+                Self::InvalidConfig { message }
+            }
             CoreError::SnapshotNotFound(_) | CoreError::Snapshot(_) => Self::Backend { message },
             CoreError::SnapshotExists(_) | CoreError::InvalidSnapshotName(_) => {
                 Self::InvalidConfig { message }
@@ -1060,6 +1077,39 @@ impl FvManager {
 
     pub fn set_start_at_login(&self, name: String, on: bool) -> Result<(), FvError> {
         self.manager.set_start_at_login(&name, on)?;
+        Ok(())
+    }
+
+    /// Ajoute ou retire les prises USB (VM arrêtée ; persisté).
+    pub fn set_usb_ports(&self, name: String, on: bool) -> Result<(), FvError> {
+        self.manager.set_usb_ports(&name, on)?;
+        Ok(())
+    }
+
+    /// Appareils USB et manettes du Mac, avec ceux que la VM utilise.
+    pub fn usb_devices(&self, name: String) -> Result<Vec<UsbDeviceInfo>, FvError> {
+        let used = self.manager.usb_attached(&name)?;
+        Ok(fv_usb::list()
+            .into_iter()
+            .map(|d| UsbDeviceInfo {
+                attached: used.contains(&d.id),
+                available: d.kind != fv_usb::Kind::Blocked,
+                disk: d.kind == fv_usb::Kind::Disk,
+                id: d.id,
+                name: d.name,
+            })
+            .collect())
+    }
+
+    /// Branche un appareil à la VM. Pour un disque, macOS demande l'accord de l'utilisateur.
+    pub fn usb_attach(&self, name: String, id: String) -> Result<(), FvError> {
+        self.manager.usb_attach(&name, &id)?;
+        Ok(())
+    }
+
+    /// Rend un appareil au Mac.
+    pub fn usb_detach(&self, name: String, id: String) -> Result<(), FvError> {
+        self.manager.usb_detach(&name, &id)?;
         Ok(())
     }
 
