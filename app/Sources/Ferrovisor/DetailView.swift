@@ -534,7 +534,7 @@ struct DetailView: View {
             .help("VM arrêtée pour l'activer. Le pilote s'installe tout seul au démarrage suivant.")
             Text(
                 vm.gpuDriverSigned
-                    ? String(localized: "Direct3D 11 accéléré par le GPU du Mac. Le pilote 3D est signé par Microsoft : Secure Boot peut rester actif et Windows n'est pas mis en mode test. L'installation est automatique (Windows redémarre une fois). Fonctionnalité expérimentale.")
+                    ? String(localized: "Direct3D 11 accéléré par le GPU du Mac. Le pilote 3D est signé par Microsoft : Secure Boot peut rester actif et Windows n'est pas mis en mode test. Il ajoute dans Windows un petit service qui a tous les droits sur la VM, pour régler la résolution. L'installation est automatique (Windows redémarre une fois). Fonctionnalité expérimentale.")
                     : String(localized: "Vulkan et Direct3D 11 accélérés par le GPU du Mac. Le pilote 3D n'est pas signé par Microsoft : Windows passe en mode test (filigrane « Mode test ») et Secure Boot est coupé. L'installation est automatique. Fonctionnalité expérimentale.")
             )
             .font(.callout).foregroundStyle(.secondary).fullText()

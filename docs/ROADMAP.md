@@ -14,7 +14,7 @@ autorisation qu'Apple réserve aux développeurs inscrits).
 | QEMU retiré | **fait** (étape 17j) : un seul moteur, plus de `qemu-system-*` ni de `qemu-img` ; une ancienne VM reste convertible (`fvctl convert-backend`) | `docs/plan-retrait-qemu.md` |
 | Résolution de l'écran modifiable (Windows et Linux) | **fait** (étape 20a) : réglages « Écran » de l'app, `fvctl display`, application à chaud par le GPU virtio ; la 3D Windows est mesurée en 20b | `docs/phase-20a.md` |
 | Petits défauts connus | corrigés ou documentés (étape 18a) | `docs/phase-18a.md` |
-| Accélération 3D Windows | **expérimentale** : pilote viogpu3d signé par un certificat de test, mode test de Windows, incompatible avec Secure Boot ; pile 3D autonome (17c) | `docs/phase-7a.md`, `docs/phase-10.md` |
+| Accélération 3D Windows | **expérimentale** : pilote viogpu3d signé par Microsoft, livré dans l'app, compatible avec Secure Boot ; pile 3D autonome (17c) | `docs/phase-7a.md`, `docs/phase-10.md`, `docs/phase-26.md` |
 | Accélération 3D Linux | **expérimentale, désactivée par défaut** (étape 20c) : OpenGL 4.1 par virgl (CGL, `vrend` dans `fv-vmm`) accélère le bureau Kali et Ubuntu (glmark2 6,6 fois plus vite que llvmpipe), Vulkan par Venus (noyau invité 7.2+) ; `fvctl gpu VM virgl` | `docs/phase-20c.md`, `docs/phase-16g.md` |
 
 ## Étape 24 : préparation de la publication
@@ -119,7 +119,7 @@ Conception : `docs/conception-linux.md`. Distributions : Ubuntu, Fedora, Debian 
   `d3d11_mapstress`), Vulkan (`vk_probe`, crate `ash`) et les essais DXMT du Mac sont en Rust. Dans Windows 11 ARM, sorties
   identiques octet pour octet à celles des sondes C. Reste en C : `virgl-neptune-probe.c`. Voir `docs/phase-19j.md`.
 - **App en anglais, avis de nouvelle version, granule de 4 Kio pour la 3D Windows : fait (phase 26, 2026-12-23).**
-  Pilote 3D signé par Microsoft pris en charge (Secure Boot actif, sans mode test), pas encore livré.
+  Pilote 3D signé par Microsoft pris en charge (Secure Boot actif, sans mode test) et livré dans l'app.
   Voir `docs/phase-26.md`.
 - **Le maximum en Rust** : la logique, les services et les outils invités en Rust ; Swift limité à
   l'interface macOS.

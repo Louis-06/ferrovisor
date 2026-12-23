@@ -70,13 +70,13 @@ const COMPONENTS: &[Component] = &[
         file: "libepoxy.txt",
     },
     Component {
-        name: "Mesa (Windows 3D driver, user-mode part)",
+        name: "Mesa (Windows 3D driver v0.6 signed by Microsoft, user-mode part)",
         license: "MIT",
         source: "https://github.com/utmapp/mesa/tree/68b837cda82b83e4778f60dc40b471b0545ea9c3",
         file: "mesa.txt",
     },
     Component {
-        name: "viogpu3d (Windows 3D driver, kernel part)",
+        name: "viogpu3d (Windows 3D driver v0.6 signed by Microsoft: kernel part and resolution service)",
         license: "BSD-3-Clause",
         source: "https://github.com/utmapp/viogpu-wddm/tree/d25bb08c4a9cfb034f4db9ea9e2982a8be02e86b",
         file: "viogpu3d.txt",

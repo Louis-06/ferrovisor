@@ -27,7 +27,7 @@ detailed documentation are in French only for now.
 | Linux (Ubuntu, Debian, Fedora, Kali): cloud image or ISO, guest agent, shared folder, clipboard, drag and drop | recent, lightly tested |
 | Sound: output to the Mac's speakers, no driver to install | new |
 | Networking: virtual networks, DHCP, DNS, port forwarding, firewall, capture, host-only, bridges, tunnels | recent, lightly tested |
-| 3D acceleration | experimental, off by default |
+| 3D acceleration | experimental, off by default. Windows: Direct3D 11 with a driver signed by Microsoft, Secure Boot stays on; no Direct3D 12; no real game tried yet |
 | Microphone, USB passthrough, nested virtualization, Intel Macs | not available |
 
 ### Which Macs and macOS versions?
@@ -104,8 +104,9 @@ open build/Ferrovisor.app
 ```
 
 `cargo xtask dmg` builds the disk image. It also requires the 3D stack (`scripts/build-3d-stack.sh`, then
-`scripts/package-3d-stack.sh`) and the Windows 3D driver (`scripts/build-viogpu3d.sh`). `cargo xtask verify` checks a
-packaged app.
+`scripts/package-3d-stack.sh`) and the Windows 3D driver signed by Microsoft: download `viogpu3d-arm64x-signed.zip` from
+[viogpu-wddm v0.6](https://github.com/utmapp/viogpu-wddm/releases/tag/v0.6), then run `cargo xtask gpu-driver <archive>`, which
+checks its SHA-256. `cargo xtask verify` checks a packaged app.
 
 This procedure has not been verified on a clean Mac yet. Please report anything that is missing.
 

@@ -271,6 +271,12 @@ pub fn audit(app: &Path, failures: &mut Vec<String>) {
             .map(|()| "conforme au manifeste".into()),
         failures,
     );
+    step(
+        "app : pilote 3D Windows signé (empreintes épinglées)",
+        crate::gpudriver::check(&app.join("Contents/Resources/viogpu3d-arm64"))
+            .map(|()| "paquet exact".into()),
+        failures,
+    );
     // 5. Aucun chemin personnel dans les fichiers texte.
     step(
         "app : aucun chemin personnel dans les fichiers texte",

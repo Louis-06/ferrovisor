@@ -10,6 +10,7 @@ mod app;
 mod appcheck;
 mod checks;
 mod dmg;
+mod gpudriver;
 mod guest;
 mod i18n;
 mod licenses;
@@ -36,6 +37,8 @@ const USAGE: &str = "usage : cargo xtask <commande>
                             ~/.ferrovisor/bin ; --with-swtpm construit aussi l'ancien swtpm
   guest-win                 agent invité Windows ARM64 (FV_LLVM_MINGW : racine de llvm-mingw)
   guest-linux               agent invité Linux (statique AArch64/musl)
+  gpu-driver ARCHIVE        range le pilote 3D Windows signé par Microsoft (archive publiée par UTM, empreintes
+                            épinglées) dans target/guest/viogpu3d-arm64
   net-helper                assistant réseau privilégié et son installateur (signature ad hoc)
   verify [APP]              contrôle les artefacts déjà construits (ELF, PE, Mach-O, signatures) et
                             l'app empaquetée (APP, sinon dist/dmg/Ferrovisor.app si elle existe)
@@ -51,6 +54,7 @@ fn main() -> ExitCode {
         Some("tpm") => tpm::run(&rest),
         Some("guest-win") => guest::windows(),
         Some("guest-linux") => guest::linux(),
+        Some("gpu-driver") => gpudriver::run(&rest),
         Some("net-helper") => nethelper::run(),
         Some("dmg") => dmg::run(&rest),
         Some("verify") => verify::run(&rest),

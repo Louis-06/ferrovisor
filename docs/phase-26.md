@@ -49,5 +49,17 @@ Pas essayé : jeux et logiciels 3D réels, longues séances, Direct3D 12.
 Vulkan demande MoltenVK sur le Mac ; la pile livrée ne le contient pas. Suite possible : le compiler nous-mêmes et
 l'embarquer. Direct3D 12 demande un Vulkan plus complet que celui-là (piste : KosmicKrisp de Mesa et vkd3d-proton), sans garantie.
 
-**Le pilote signé n'est pas livré dans l'app** : il installe un service Windows à privilèges complets, la décision
-reste à prendre. Pour l'essayer : `FV_GPU_DRIVER_DIR=<dossier du paquet>`.
+## 26e. Pilote signé livré dans l'app
+
+L'app embarque le paquet publié par UTM (viogpu-wddm v0.6) sans le modifier. Il installe dans Windows un service
+LocalSystem (`vgpusrv`, résolution de l'écran) : décision prise le 2026-12-23, annoncée dans l'app et dans `SECURITY.md`.
+
+- `cargo xtask gpu-driver ARCHIVE` contrôle l'empreinte de l'archive et de chaque fichier, puis range le paquet dans
+  `target/guest/viogpu3d-arm64`. Un paquet construit par `scripts/build-viogpu3d.sh` est mis de côté.
+- `cargo xtask dmg` et `cargo xtask verify` refusent tout autre contenu.
+- Une VM qui a déjà l'ancien pilote de test le garde : désactiver puis réactiver la 3D pour passer au pilote signé.
+- Pour essayer un autre paquet : `FV_GPU_DRIVER_DIR=<dossier du paquet>`.
+
+Essai du 2026-12-23 avec l'app du `.dmg`, VM jetable : ancien pilote de test (mode test, Secure Boot coupé), 3D
+désactivée (pilote et mode test retirés, Secure Boot réactivé), puis réactivée. Le pilote signé est chargé (empreinte
+et signature relues dans Windows), Secure Boot actif, Direct3D 11 dessine, aucun blob refusé.

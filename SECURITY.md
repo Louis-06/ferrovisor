@@ -93,9 +93,13 @@ Only test on your own machines and your own VMs.
 - **Installing the network helper trusts the app you are running.** Without an Apple developer certificate, macOS cannot
   prove that the app was not modified by another program of your account before you type your password.
 - **3D acceleration is experimental and off by default.** It makes large C and C++ libraries process commands from the
-  VM. On Windows it requires test signing mode and turning Secure Boot off. On Linux, virglrenderer's OpenGL decoder runs
-  inside the engine process, and Apple's OpenGL driver compiles the VM's shaders (see `docs/phase-20c.md`, in French).
+  VM. On Linux, virglrenderer's OpenGL decoder runs inside the engine process, and Apple's OpenGL driver compiles the VM's shaders (see `docs/phase-20c.md`, in French).
   Do not enable it for a VM you do not trust.
+- **The Windows 3D driver is a third-party binary with full rights inside the VM.** It comes from the UTM project
+  (`viogpu-wddm` v0.6), is signed by Microsoft and is shipped unmodified; Ferrovisor pins the SHA-256 of each file. It
+  includes a small service running as LocalSystem that sets the screen resolution. It has no rights on the Mac, and it is
+  installed only when you turn on 3D. Secure Boot stays on and Windows is not put in test mode. A VM that received the
+  older, test-signed driver keeps test mode and Secure Boot off until you turn 3D off and on again.
 - **VM disks, snapshots and saved memory are not encrypted** by Ferrovisor. Turn on FileVault. Erasing a file is not
   guaranteed on APFS.
 - **The TPM state is stored next to the VM**, protected only by your account's file permissions. Losing or resetting it

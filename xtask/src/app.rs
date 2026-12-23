@@ -243,11 +243,13 @@ pub fn build(complete: bool, app: &Path) -> Res<PathBuf> {
     embed_3d_stack(&app, complete)?;
     embed_net_helper(&app, &r, complete)?;
     crate::licenses::embed(&app, complete)?;
-    if complete && !app.join("Contents/Resources/viogpu3d-arm64").is_dir() {
-        return Err(
-            "paquet du pilote 3D (target/guest/viogpu3d-arm64) absent : scripts/build-viogpu3d.sh"
-                .into(),
-        );
+    if complete {
+        crate::gpudriver::check(&app.join("Contents/Resources/viogpu3d-arm64")).map_err(|e| {
+            format!(
+                "{e}\nrangez le pilote signé avec cargo xtask gpu-driver ({})",
+                crate::gpudriver::RELEASE
+            )
+        })?;
     }
     let version = workspace_version()?;
     let plist = fs::read_to_string(r.join("app/Resources/Info.plist"))
