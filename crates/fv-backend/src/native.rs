@@ -29,8 +29,8 @@ use crate::{
 
 /// Nom du binaire du VMM.
 pub const VMM_BINARY: &str = "fv-vmm";
-const FIRMWARE_CODE: &str = "ferrovisor-aarch64-code.fd";
-const FIRMWARE_VARS: &str = "ferrovisor-aarch64-vars.fd";
+pub const FIRMWARE_CODE: &str = "ferrovisor-aarch64-code.fd";
+pub const FIRMWARE_VARS: &str = "ferrovisor-aarch64-vars.fd";
 const SOCKET_PATH_MAX: usize = 103;
 /// Raison affichée quand un instantané avec la mémoire est demandé avec l'écran 3D actif (le
 /// moteur de rendu hôte, `virglrenderer`, n'a pas d'état sérialisable ; voir docs/phase-10.md

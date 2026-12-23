@@ -24,7 +24,7 @@ authorization that Apple reserves for registered developers); controllers and di
 Done, details in `docs/phase-28.md`: change processors, memory and disk size after creation; pause and suspend; menu bar
 icon and VMs started at login; updates from GitHub releases; diagnostic report; microphone; nested virtualization for Linux guests; USB controllers, sticks and disks; Direct3D 12 shader model 6.0; full trial before a release; GitHub Actions (tests, and draft releases built from source).
 
-Next: nested virtualization for Windows guests.
+Tried without success: nested virtualization for Windows guests (WSL 2, Docker), see 28i.
 
 ## Step 24: preparing the publication
 

@@ -66,7 +66,7 @@ else
         "$HERE/virgl-neptune-probe.c" -o "$SCRATCH/virgl-neptune-probe" 2>&1 | head -5
     log=$(NPT_BACKEND=dxmt NPT_D3D11_LIBRARY_PATH="$PREFIX/lib/libdxmt-native.dylib" NPT_DXGI_LIBRARY_PATH="$PREFIX/lib/libdxmt-native.dylib" \
         NPT_D3D12_LIBRARY_PATH="$PREFIX/lib/libdxmt-native.dylib" RENDER_SERVER_EXEC_PATH="$PREFIX/libexec/virgl_render_server" \
-        VIRGL_LOG_LEVEL=debug timeout 60 "$SCRATCH/virgl-neptune-probe" 2>&1); echo "$log" | sed 's/^/       /'
+        VIRGL_LOG_LEVEL=debug perl -e 'alarm shift; exec @ARGV' 60 "$SCRATCH/virgl-neptune-probe" 2>&1); echo "$log" | sed 's/^/       /'
     echo "$log" | grep -q "loaded D3D11 library" && echo "$log" | grep -q "Neptune renderer initialized" && echo "$log" | grep -q "created Neptune context" \
         && ok "contexte Neptune créé, DXMT chargé" || ko "contexte Neptune"
 fi

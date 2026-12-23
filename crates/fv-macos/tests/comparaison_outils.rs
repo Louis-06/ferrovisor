@@ -26,6 +26,10 @@ fn preferences_comme_defaults() {
         let tool = run("/usr/bin/defaults", &["read", domain.unwrap_or("-g"), key])
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+        // `defaults` ne lit que le compte ; l'API voit aussi les réglages de tout le Mac (comptes neufs, comme en CI).
+        if tool.is_none() && domain.is_some() {
+            continue;
+        }
         assert_eq!(
             fv_macos::prefs::string(domain, key),
             tool,

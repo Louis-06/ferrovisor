@@ -1180,6 +1180,25 @@ pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 mod tests {
     use super::*;
 
+    /// Sans firmware sur la machine (CI), en désigne un factice : ces tests créent des VM sans les démarrer.
+    pub(crate) fn firmware_d_essai() {
+        static FAUX: std::sync::OnceLock<Option<tempfile::TempDir>> = std::sync::OnceLock::new();
+        FAUX.get_or_init(|| {
+            if fv_backend::native::native_firmware_dir_for(true).is_some() {
+                return None;
+            }
+            let d = tempfile::tempdir().unwrap();
+            for f in [
+                fv_backend::native::FIRMWARE_CODE,
+                fv_backend::native::FIRMWARE_VARS,
+            ] {
+                std::fs::write(d.path().join(f), [0u8; 4096]).unwrap();
+            }
+            std::env::set_var("FV_VMM_FIRMWARE_DIR", d.path());
+            Some(d)
+        });
+    }
+
     #[test]
     fn version_non_vide() {
         assert!(!version().is_empty());
@@ -1204,6 +1223,7 @@ mod tests {
         let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         std::env::set_var("FV_HOME", dir.path());
+        crate::tests::firmware_d_essai();
         let m = FvManager::new();
         m.create_vm(CreateVmRequest {
             name: "d".into(),
@@ -1237,6 +1257,7 @@ mod tests {
         let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         std::env::set_var("FV_HOME", dir.path());
+        crate::tests::firmware_d_essai();
         let m = FvManager::new();
         m.create_vm(CreateVmRequest {
             name: "p".into(),
@@ -1382,6 +1403,7 @@ mod tests {
         let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         std::env::set_var("FV_HOME", dir.path());
+        crate::tests::firmware_d_essai();
         let m = FvManager::new();
         assert!(m.list_vms().unwrap().is_empty());
         let info = m
@@ -1434,6 +1456,7 @@ mod tests {
         let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         std::env::set_var("FV_HOME", dir.path());
+        crate::tests::firmware_d_essai();
         let m = FvManager::new();
         m.create_vm(CreateVmRequest {
             name: "s".into(),
@@ -1508,6 +1531,7 @@ mod tests {
         let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         std::env::set_var("FV_HOME", dir.path());
+        crate::tests::firmware_d_essai();
         let m = FvManager::new();
         m.create_vm(CreateVmRequest {
             name: "e".into(),

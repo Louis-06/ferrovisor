@@ -884,6 +884,7 @@ mod tests {
             .tempdir_in("/tmp")
             .unwrap();
         std::env::set_var("FV_HOME", dir.path());
+        crate::tests::firmware_d_essai();
         let m = crate::FvManager::new();
         m.create_vm(crate::CreateVmRequest {
             name: "a".into(),

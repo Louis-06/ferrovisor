@@ -128,10 +128,15 @@ main correctement.
 - **SME masqué** : annoncé par le processeur, mais `SMCR_EL2` est refusé à l'invité.
 - **PSCI par `smc`** au lieu de `hvc`, puisque l'invité occupe EL2.
 
-**Windows (WSL 2, Docker) : pas encore.** Le firmware se sert du minuteur virtuel. En EL2, le framework ne délivre jamais son
-interruption et laisse `CNTV_CTL_EL0.ISTATUS` à 0 ; poser l'interruption depuis le moteur ne suffit pas, le firmware relit ce témoin.
-Les minuteurs physique et EL2 marchent (vérifié par un petit programme invité). Il faut donc recompiler le firmware avec le minuteur
-physique. D'ici là, le réglage est refusé pour une VM Windows.
+**Windows (WSL 2, Docker) : non, essayé sans succès.** Le réglage reste refusé pour une VM Windows. Ce qui a été fait, sans être livré :
+
+1. Le firmware ne démarrait pas en EL2 : le framework n'y délivre jamais le minuteur virtuel. Recompilé pour se servir du minuteur
+   physique quand `CurrentEL` vaut EL2, il démarre Windows normalement en EL2.
+2. L'hyperviseur de Windows répondait « EL2 absent » : le framework laisse `ID_AA64PFR0_EL1.EL2` à 0. Mis à 1, le message disparaît.
+3. Il renonce ensuite avec `BalStatus 0x19, sous-état 0xC`, code non documenté. Annoncer VHE, les VMID de 16 bits, les pages de 4 Kio
+   au second étage ou une autre version de PMU n'y change rien.
+
+Cause probable, non prouvée : il a besoin de `HCR_EL2.E2H`, que le framework ignore. Il faudrait alors un changement d'Apple.
 
 ## 28j. Appareils USB
 
