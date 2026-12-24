@@ -72,6 +72,11 @@ Only test on your own machines and your own VMs.
 ## Protections in place
 
 - The native engine `fv-vmm` is written in Rust and runs under your account, without root or a kernel extension.
+- **The engine runs in a macOS sandbox** from the moment the VM starts. It cannot start other programs (except the file sharing
+  server, which inherits the sandbox, and macOS's own disk permission dialog), read your keys, keychains, mail and browser
+  data, or write to the places macOS or your terminal run at login.
+- **3D commands from the VM are processed in separate processes with a stricter sandbox**: no network, no access to your files, no
+  other program. Each guest program using Direct3D or Vulkan has its own process.
 - Windows file sharing uses `fv-smbd`, an SMB3 server written in Rust. It requires credentials and does not follow links
   leading outside the shared folder. New Linux VMs use virtio-fs, with the same rule.
 - Files coming from the VM are first moved out of its reach, then checked: names are validated, symbolic links are
@@ -90,7 +95,11 @@ Only test on your own machines and your own VMs.
 
 ## Known limits
 
-- **The engine process is not sandboxed.** A VM escape would give the attacker the rights of your macOS account.
+- **The engine's sandbox is not airtight.** The engine has to open the disks and folders you choose, wherever they are. An
+  attacker who escaped the VM could still read and change most of your documents and use the network. macOS offers no supported way
+  to write such a sandbox; if it cannot be applied, the engine says so in its log and runs without it.
+- **A shared folder that contains protected places** (your whole home folder, for example) hides them from the VM: `.ssh`,
+  `Library/Keychains` and the like are refused there.
 - **The default network lets a VM reach services listening on the Mac's `127.0.0.1`**, through the gateway address
   `10.0.2.2`. This is handy for development, but a local service that asks for no password is then open to the VM.
 - **Programs saved by a VM directly in a shared folder are not marked as downloaded.** Check them before opening them on
@@ -98,9 +107,10 @@ Only test on your own machines and your own VMs.
 - **Installing the network helper trusts the app you are running.** Without an Apple developer certificate, macOS cannot
   prove that the app was not modified by another program of your account before you type your password.
 - **3D acceleration is experimental, and on by default for new Windows VMs** (when the Mac runs macOS 26 or later). You can
-  turn it off when creating the VM or later in its settings; it stays off for Linux and for existing VMs. It makes large C and C++ libraries process commands from the
-  VM. On Linux, virglrenderer's OpenGL decoder runs inside the engine process, and Apple's OpenGL driver compiles the VM's shaders (see `docs/phase-20c.md`, in French).
-  Turn it off for a VM you do not trust.
+  turn it off when creating the VM or later in its settings; it stays off for Linux and for existing VMs. It makes large C and
+  C++ libraries process commands from the VM, and they have only been partly reviewed. The sandbox above limits what a flaw there would
+  give, except for OpenGL on Linux: virglrenderer's OpenGL decoder runs inside the engine process, and Apple's OpenGL driver
+  compiles the VM's shaders (see `docs/phase-20c.md`, in French). Turn 3D off for a VM you do not trust.
 - **The Windows 3D driver is a third-party binary with full rights inside the VM.** It comes from the UTM project
   (`viogpu-wddm` v0.6), is signed by Microsoft and is shipped unmodified; Ferrovisor pins the SHA-256 of each file. It
   includes a small service running as LocalSystem that sets the screen resolution. It has no rights on the Mac, and it is

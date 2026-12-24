@@ -235,3 +235,53 @@ Autres corrections, trouvées avec de vrais programmes :
 Limites : pas de shaders de maillage, de lancer de rayons, d'atomiques 64 bits ni de coordonnées barycentriques (annoncés absents) ;
 `CalculateLevelOfDetail` refusé dans un shader de calcul. Pas d'OpenGL dans Windows, et le Vulkan du pilote signé ne sait pas afficher
 dans une fenêtre (`VK_KHR_swapchain` absent). Aucun jeu commercial essayé.
+
+## 28m. Audit de sécurité, bacs à sable, horloge après une reprise
+
+Relecture du code qui traite ce que la VM envoie : 3D (virglrenderer, Neptune, DXMT), USB, copie d'écran, dossiers partagés,
+instantanés, mises à jour, fabrication sur GitHub.
+
+**Bacs à sable (Seatbelt).** Deux profils, posés par le programme lui-même :
+
+- **Moteur** (`crates/fv-vmm/src/sandbox.rs`), juste avant le premier départ des processeurs : aucun lancement de programme (sauf
+  `fv-smbd`, qui hérite du profil, et `authopen`, la demande d'accord de macOS pour un disque USB), aucun accès aux clés, trousseaux,
+  courriels et navigateurs, aucune écriture là où macOS ou le terminal lancent des programmes. Un dossier partagé qui contient ces
+  endroits les voit donc refusés. S'il ne peut pas être posé : signalé au journal, la VM démarre quand même.
+- **Processus 3D** (`server/render_sandbox.c`, dans `virgl-venus-hvf.patch`) : ni réseau, ni fichiers de l'utilisateur, ni autre
+  programme. S'il ne peut pas être posé, le processus refuse de travailler.
+
+**Défauts corrigés**
+
+| Où | Défaut |
+|---|---|
+| Direct3D 12 (DXMT) | les poignées de descripteurs rendues à la VM étaient des adresses mémoire du Mac, relues sans contrôle : ce sont maintenant des numéros vérifiés dans une table |
+| Direct3D 12 | copies de descripteurs et de tampons sans borne ; mémoire des arguments débordée par une grosse liste de commandes (vrai défaut aussi pour un jeu lourd) ; boucle sans fin sur une vue de profondeur vide |
+| Shaders et signatures racine | longueurs annoncées par le fichier crues sans être comparées à la taille reçue |
+| Neptune | mise en correspondance et mise à jour d'une ressource bornées par la taille réelle de l'objet, plus par ce que dit la VM ; correspondance oubliée quand l'objet disparaît |
+| virglrenderer | mémoire partagée : seuls les objets que macOS interdit de raccourcir sont acceptés d'un processus 3D |
+| USB | appareil débranché encore joignable ; anneau de commandes sans fin ; transferts d'un canal abandonné impossibles à annuler ; clé APFS vue comme éjectée alors que son volume était monté |
+| Copie d'écran 3D | travail par commande plafonné |
+| Reprise d'un instantané ou d'une VM suspendue (Linux) | un dossier retiré ou passé en lecture seule depuis redevenait accessible comme avant : les réglages actuels décident |
+| Mises à jour | image téléchargée par `fvctl` marquée comme venant d'Internet ; liens des notes de version limités à GitHub |
+| Rapport de diagnostic | chemins `/home`, `/tmp` et mots de passe au format JSON masqués |
+| Fabrication | une version étiquetée ne reprend rien du cache ; révision de LLVM vérifiée |
+
+**Horloge après une reprise (défaut ancien).** À la reprise, chaque processeur virtuel recalculait le décalage de son compteur à
+son propre instant : quelques microsecondes d'écart entre eux, pour toujours. Linux lit une petite durée négative comme un bond immense ;
+`systemd` croyait ses services bloqués et les tuait, parfois plusieurs minutes après. Le décalage est maintenant unique. Mesure
+(400 000 lectures en changeant de processeur à chaque fois) : 199 768 retours en arrière avant, 0 après, aucun service tué.
+
+**ACPI.** Processeurs déclarés (`ACPI0007`) et interface de présence physique du TPM (PPI 1.3) : plus d'erreur « TPM 15 » à chaque
+démarrage de Windows, `Get-Tpm` répond.
+
+| Essai (VM jetables) | Résultat |
+|---|---|
+| `d3d11_probe`, `d3d11_mapstress`, `d3d11_close`, `d3d11_window`, `d3d12_probe --complet`, `d3d12_window`, `d3d12_models`, `vk_probe` | exacts |
+| Godot 4.8 (Direct3D 12) | 38 images/s, comme avant |
+| Windows : dossier partagé (lecture, écriture, 200 Mo), micro, redémarrage | OK |
+| Ubuntu : bureau 3D, dossier partagé, suspension et reprise (deux fois), instantané à chaud | OK |
+| Ubuntu suspendu, dossier retiré, reprise | dossier absent |
+
+**Restent** : OpenGL de Linux décodé dans le moteur ; durée de vie de certains objets Direct3D 12 confiée au programme de la VM, comme le
+veut l'API (une faute reste enfermée dans le processus 3D) ; NVMe, réseau, `fv-smbd` et l'essentiel de Direct3D 11 n'ont pas été relus cette
+fois-ci.

@@ -180,6 +180,26 @@ struct Opened {
     interfaces: HashMap<u8, Object>,
     /// Points de terminaison, par adresse.
     pipes: HashMap<u8, std::sync::Arc<Object>>,
+    /// Points abandonnés par un changement de configuration alors qu'un transfert peut encore y attendre.
+    retired: Vec<std::sync::Weak<Object>>,
+}
+
+impl Opened {
+    /// Oublie les points ouverts. Leurs transferts en cours restent interruptibles ([`Direct::abort`]).
+    fn retire(&mut self) {
+        self.retired.retain(|p| p.strong_count() > 0);
+        for (_, p) in self.pipes.drain() {
+            abort_pipe(&p);
+            self.retired.push(std::sync::Arc::downgrade(&p));
+        }
+    }
+}
+
+fn abort_pipe(p: &Object) {
+    let _pool = Pool::new();
+    let mut error: Id = std::ptr::null_mut();
+    // SAFETY: méthode documentée d'IOUSBHostPipe.
+    unsafe { send!(p.0, c"abortWithError:", &mut error => *mut Id; i8) };
 }
 
 pub struct Direct {
@@ -219,7 +239,8 @@ impl Direct {
     fn open_interfaces(&self) -> Result<(), String> {
         let e = iokit::by_id(self.entry).ok_or("cet appareil n'est plus branché")?;
         let mut o = self.opened.lock().unwrap();
-        *o = Opened::default();
+        o.retire();
+        o.interfaces.clear();
         for i in interfaces(&e) {
             let n = i.number("bInterfaceNumber").unwrap_or(0) as u8;
             o.interfaces
@@ -234,7 +255,11 @@ impl Direct {
         if value == *now || value == 0 {
             return Ok(());
         }
-        *self.opened.lock().unwrap() = Opened::default();
+        {
+            let mut o = self.opened.lock().unwrap();
+            o.retire();
+            o.interfaces.clear();
+        }
         let _pool = Pool::new();
         let mut error: Id = std::ptr::null_mut();
         // SAFETY: méthode documentée d'IOUSBHostDevice.
@@ -257,7 +282,7 @@ impl Direct {
 
     fn select(&self, interface: u8, alternate: u8) -> Result<(), UsbError> {
         let mut o = self.opened.lock().unwrap();
-        o.pipes.clear();
+        o.retire();
         let i = o.interfaces.get(&interface).ok_or(UsbError::Stall)?;
         let _pool = Pool::new();
         let mut error: Id = std::ptr::null_mut();
@@ -355,9 +380,15 @@ impl UsbDevice for Direct {
             unsafe {
                 send!(self.device.0, c"abortDeviceRequestsWithError:", &mut error => *mut Id; i8)
             };
-        } else if let Some(p) = self.pipe(ep) {
-            // SAFETY: méthode documentée d'IOUSBHostPipe.
-            unsafe { send!(p.0, c"abortWithError:", &mut error => *mut Id; i8) };
+        } else {
+            if let Some(p) = self.pipe(ep) {
+                abort_pipe(&p);
+            }
+            let retired: Vec<_> = {
+                let o = self.opened.lock().unwrap();
+                o.retired.iter().filter_map(|p| p.upgrade()).collect()
+            };
+            retired.iter().for_each(|p| abort_pipe(p));
         }
     }
 

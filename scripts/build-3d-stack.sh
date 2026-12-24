@@ -31,7 +31,7 @@ PY="${FV_3D_PYTHON:-/opt/homebrew/opt/python@3.15/bin/python3.15}"
 BREW="${HOMEBREW_PREFIX:-/opt/homebrew}"
 LLVM_MINGW="${FV_LLVM_MINGW:-$ROOT/../toolchains/llvm-mingw}"
 
-LLVM_TAG="llvmorg-15.0.7"                                                 # DXMT exige LLVM 15 exact
+LLVM_TAG="llvmorg-15.0.7"; LLVM_REV="8dfdcc7b7bf66834a761bd8de445840ef68e4d1a"                                                 # DXMT exige LLVM 15 exact
 DXMT_URL="https://github.com/utmapp/dxmt.git";            DXMT_REV="0df22f61837f39c701f025aac1eb9783ec95a963"       # main (build natif)
 # D3D12 : fusion du dépôt d'origine de DXMT, puis scripts/lib/dxmt-d3d12-native.patch (conflits et D3D12 natif)
 DXMT_AMONT_URL="https://github.com/3Shain/dxmt.git";      DXMT_AMONT_REV="f9bff574266e135291e00099de2268738b1f72ce"  # main
@@ -84,6 +84,8 @@ fi
 if want llvm; then
     say "LLVM $LLVM_TAG (bibliothèques seulement, arm64) pour le convertisseur DXBC -> AIR de DXMT (RÉSEAU : dépôt llvm-project)"
     [ -d llvm-project/.git ] || git clone -q --depth 1 --branch "$LLVM_TAG" https://github.com/llvm/llvm-project.git llvm-project
+    # Une étiquette peut être déplacée, pas une révision.
+    [ "$(git -C llvm-project rev-parse HEAD)" = "$LLVM_REV" ] || { echo "LLVM : révision inattendue" >&2; exit 1; }
     # Options de DXMT (docs/DEVELOPMENT.md) ; zlib/xml2/terminfo coupés (DXMT lie lz/lcurses/lxml2 du SDK lui-même).
     # CMAKE_POLICY_VERSION_MINIMUM : LLVM 15 est antérieur à CMake 4.
     cmake -B llvm-build -S llvm-project/llvm -G Ninja -DCMAKE_INSTALL_PREFIX="$WORK/llvm" \
@@ -146,7 +148,7 @@ if want virgl; then
     git_pin virglrenderer "$VIRGL_URL" "$VIRGL_REV"
     # Correctifs Venus sous HVF/ANGLE (bit IDLE initial de vkr_ring, interrogation des clôtures sans fil de synchro,
     # repli vrend sans contexte de synchro) : voir scripts/lib/virgl-venus-hvf.patch. Revenir d'abord à la révision figée.
-    git -C virglrenderer reset -q --hard "$VIRGL_REV" && git -C virglrenderer apply "$ROOT/scripts/lib/virgl-venus-hvf.patch"
+    git -C virglrenderer reset -q --hard "$VIRGL_REV" && git -C virglrenderer clean -fdq src server && git -C virglrenderer apply "$ROOT/scripts/lib/virgl-venus-hvf.patch"
     (cd virglrenderer && rm -rf build && CPPFLAGS="-I$INSTALL/include" LDFLAGS="-L$INSTALL/lib" \
         meson setup build --prefix="$INSTALL" --buildtype=release -Dplatforms=egl -Dvenus=true -Dneptune=true -Dtests=false \
         && meson compile -C build && meson install -C build)

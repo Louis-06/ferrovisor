@@ -3,6 +3,23 @@ import Foundation
 /// Mise au propre des notes de version de GitHub : SwiftUI n'affiche que le Markdown en ligne
 /// (gras, liens, code), pas les titres, citations et paragraphes repliés à 120 colonnes.
 public enum ReleaseNotes {
+    /// Notes affichables ; seuls les liens vers GitHub restent cliquables (le texte vient du réseau).
+    public static func attributed(_ markdown: String) -> AttributedString {
+        let clean = text(markdown)
+        let options = AttributedString.MarkdownParsingOptions(
+            interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        guard var out = try? AttributedString(markdown: clean, options: options) else {
+            return AttributedString(clean)
+        }
+        let refused = out.runs.filter { $0.link != nil && !isGitHub($0.link) }.map(\.range)
+        for range in refused { out[range].link = nil }
+        return out
+    }
+
+    private static func isGitHub(_ link: URL?) -> Bool {
+        link?.scheme == "https" && link?.host() == "github.com" && link?.user() == nil
+    }
+
     public static func text(_ markdown: String) -> String {
         var out: [String] = []
         var joinable = false

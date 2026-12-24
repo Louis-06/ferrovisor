@@ -20,6 +20,8 @@ env:
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: 0
   HOMEBREW_NO_AUTO_UPDATE: 1
+  # Une version publiée ne reprend rien d'un cache rempli par une autre exécution : tout est refait.
+  CACHE_SCOPE: ${{ github.ref_type == 'tag' && github.run_id || 'essai' }}
 
 jobs:
   firmware:
@@ -33,7 +35,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.ferrovisor/firmware
-          key: firmware-${{ hashFiles('scripts/build-firmware.sh') }}
+          key: firmware-${{ env.CACHE_SCOPE }}-${{ hashFiles('scripts/build-firmware.sh') }}
       - if: steps.cache.outputs.cache-hit != 'true'
         run: |
           brew install aarch64-elf-gcc acpica
@@ -50,7 +52,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.ferrovisor/3d
-          key: pile3d-${{ hashFiles('scripts/build-3d-stack.sh', 'scripts/package-3d-stack.sh', 'scripts/lib/**') }}
+          key: pile3d-${{ env.CACHE_SCOPE }}-${{ hashFiles('scripts/build-3d-stack.sh', 'scripts/package-3d-stack.sh', 'scripts/lib/**') }}
       - if: steps.cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/prepare
         with: { mingw: "true" }
@@ -77,12 +79,12 @@ jobs:
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.ferrovisor/firmware
-          key: firmware-${{ hashFiles('scripts/build-firmware.sh') }}
+          key: firmware-${{ env.CACHE_SCOPE }}-${{ hashFiles('scripts/build-firmware.sh') }}
           fail-on-cache-miss: true
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.ferrovisor/3d
-          key: pile3d-${{ hashFiles('scripts/build-3d-stack.sh', 'scripts/package-3d-stack.sh', 'scripts/lib/**') }}
+          key: pile3d-${{ env.CACHE_SCOPE }}-${{ hashFiles('scripts/build-3d-stack.sh', 'scripts/package-3d-stack.sh', 'scripts/lib/**') }}
           fail-on-cache-miss: true
       - name: Pilote 3D de Windows signé par Microsoft (somme vérifiée par xtask)
         run: |

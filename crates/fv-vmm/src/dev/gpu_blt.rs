@@ -131,6 +131,11 @@ pub(super) struct Copy {
 }
 
 impl Copy {
+    /// Octets à recopier, sans contrôle des bornes.
+    pub(super) fn bytes(&self) -> u64 {
+        (u64::from(self.w) * u64::from(self.h)).saturating_mul(4)
+    }
+
     pub(super) fn resources(&self) -> [u32; 2] {
         [self.src, self.dst]
     }

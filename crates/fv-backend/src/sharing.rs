@@ -893,6 +893,33 @@ pub fn record_virtiofs_support(bundle: &VmBundle, supported: bool) {
     }
 }
 
+/// Dossiers d'une séance enregistrée (`saved`, instantané ou suspension) à rebrancher. L'invité doit
+/// retrouver le même périphérique, mais les réglages actuels décident de ce qu'il montre : un
+/// dossier retiré ou remplacé devient un dossier vide, un accès réduit à la lecture le reste.
+pub fn write_virtiofs_resume(
+    bundle: &VmBundle,
+    saved: &Path,
+    current: &VmConfig,
+) -> Result<(), BackendError> {
+    let empty = bundle.shares_dir().join("retire");
+    let mut shares = read_shares(saved).unwrap_or_default();
+    for s in shares.iter_mut().filter(|s| s.tag == FS_TAG_FOLDER) {
+        match current.sharing.folder() {
+            Some(f) if f.path == s.path && validate_folder(&f.path).is_ok() => {
+                s.read_only |= f.read_only;
+            }
+            _ => {
+                mkdir_private(&bundle.shares_dir(), 0o700)?;
+                mkdir_private(&empty, 0o700)?;
+                s.path = empty.clone();
+                s.read_only = true;
+            }
+        }
+    }
+    write_shares(&bundle.virtiofs_resume(), &shares);
+    Ok(())
+}
+
 /// Dossiers à brancher en virtio-fs au démarrage d'une VM Linux : le dossier de l'utilisateur (s'il
 /// existe et est valide) puis les deux dossiers de transfert. Fonction pure : voir
 /// [`ensure_virtiofs_dirs`] pour créer ces derniers.
@@ -935,6 +962,10 @@ pub fn ensure_virtiofs_dirs(bundle: &VmBundle) -> Result<(), BackendError> {
 
 /// Écrit le marqueur « virtio-fs actif » : ce avec quoi le moteur a réellement été lancé.
 pub fn write_virtiofs_marker(bundle: &VmBundle, shares: &[FsShare]) {
+    write_shares(&bundle.virtiofs_active_marker(), shares);
+}
+
+fn write_shares(path: &Path, shares: &[FsShare]) {
     let text: String = shares
         .iter()
         .map(|s| {
@@ -946,7 +977,6 @@ pub fn write_virtiofs_marker(bundle: &VmBundle, shares: &[FsShare]) {
             )
         })
         .collect();
-    let path = bundle.virtiofs_active_marker();
     if let Some(dir) = path.parent() {
         let _ = fs::create_dir_all(dir);
     }
@@ -1592,6 +1622,40 @@ mod tests {
         // Sans dossier au lancement ni maintenant : cohérent.
         write_virtiofs_marker(&b, &virtiofs_shares(&b, &c));
         assert!(virtiofs_folder_current(&b, &c));
+    }
+
+    #[test]
+    fn reprise_selon_les_reglages_actuels() {
+        let d = tempfile::tempdir().unwrap();
+        let b = VmBundle::at(d.path().join("l.fvm"));
+        fs::create_dir_all(b.root()).unwrap();
+        let share = d.path().join("dossier");
+        fs::create_dir_all(&share).unwrap();
+        let mut c = linux_config(fv_config::LinuxShareBackend::Virtiofs);
+        let set = |c: &mut VmConfig, read_only| {
+            c.sharing.folders = vec![SharedFolder {
+                name: "Mac".into(),
+                path: share.clone(),
+                read_only,
+            }]
+        };
+        set(&mut c, false);
+        let saved = d.path().join("virtiofs");
+        write_shares(&saved, &virtiofs_shares(&b, &c));
+        let resumed = |c: &VmConfig| {
+            write_virtiofs_resume(&b, &saved, c).unwrap();
+            let v = virtiofs_shares(&b, c);
+            assert_eq!(v.len(), 3);
+            (v[0].path.clone(), v[0].read_only)
+        };
+        assert_eq!(resumed(&c), (share.clone(), false));
+        set(&mut c, true);
+        assert_eq!(resumed(&c), (share.clone(), true));
+        // Dossier retiré depuis : le périphérique reste, vide et en lecture seule.
+        c.sharing.folders.clear();
+        let (path, read_only) = resumed(&c);
+        assert!(read_only && path.starts_with(b.shares_dir()));
+        assert_eq!(fs::read_dir(path).unwrap().count(), 0);
     }
 
     #[test]

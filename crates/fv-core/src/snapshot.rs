@@ -1122,6 +1122,7 @@ impl Manager {
         &self,
         bundle: &VmBundle,
         meta: &Snapshot,
+        current: &VmConfig,
         progress: ProgressFn<'_>,
     ) -> Result<fv_backend::RunningVm, String> {
         let want_tools = meta.hardware.as_ref().is_some_and(|h| h.tools_media);
@@ -1140,11 +1141,13 @@ impl Manager {
             bundle.save(&config).map_err(|e| e.to_string())?;
         }
         progress(Progress::new("Démarrage de la VM en pause", None));
-        // Dossiers virtio-fs de l'époque : ils font partie du matériel. Absent d'un instantané
-        // ancien : les réglages actuels décident, comme avant.
+        // Dossiers virtio-fs de l'époque : ils font partie du matériel, mais `current` (réglages
+        // d'avant la restauration) dit ce qui est encore partagé. Absent d'un instantané ancien :
+        // les réglages actuels décident, comme avant.
         let shares = bundle.snapshot_dir(&meta.id).join(SHARES_FILE);
         if shares.is_file() {
-            fs::copy(&shares, bundle.virtiofs_resume()).map_err(|e| e.to_string())?;
+            fv_backend::sharing::write_virtiofs_resume(bundle, &shares, current)
+                .map_err(|e| e.to_string())?;
         }
         let opts_start = StartOptions { paused: true };
         let started = self.backend.start(bundle, &opts_start);
@@ -1173,6 +1176,7 @@ impl Manager {
     ) -> Result<RestoreOutcome, CoreError> {
         self.check_disk_snapshot(bundle, meta)?;
         let with_memory = meta.kind == SnapshotKind::Live && opts.resume_memory;
+        let current = bundle.load()?;
         if with_memory {
             self.preflight_memory(bundle, meta, opts.restore_config)?;
         }
@@ -1204,7 +1208,7 @@ impl Manager {
             }
             return Ok(out);
         }
-        match self.reload_memory(bundle, meta, progress) {
+        match self.reload_memory(bundle, meta, &current, progress) {
             Ok(_) => {
                 self.sync_guest_clock(bundle);
                 let _ = remove_any(&bundle.snapshots_dir().join(BACKUP_DIR));

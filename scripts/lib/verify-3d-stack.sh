@@ -39,6 +39,8 @@ for f in $FILES; do
     [ -z "$bad" ] && ok "$f" || ko "$f :$bad"
 done
 [ -z "$(find "$PREFIX" -iname '*qemu*' | head -1)" ] && ok "aucun fichier qemu dans le préfixe" || ko "fichier qemu présent : $(find "$PREFIX" -iname '*qemu*' | head -3)"
+grep -aq "process-exec" "$PREFIX/libexec/virgl_render_server" && ok "serveur de rendu : bac à sable compris" \
+    || ko "serveur de rendu sans bac à sable"
 otool -L "$PREFIX/lib/libdxmt-native.dylib" | tail -n +2 | awk '{print "       " $1}'
 
 echo "[2] Shaders Metal de DXMT compilés (xcrun metal -> .air -> metallib embarqué)"

@@ -86,11 +86,31 @@ fn mounted(disk: &str) -> bool {
     }
     // SAFETY: voir ci-dessus ; le tableau n'est pas modifié pendant la lecture.
     let all = unsafe { std::slice::from_raw_parts(p, n as usize) };
-    all.iter().any(|m| {
+    let mounts: Vec<&str> = all
+        .iter()
         // SAFETY: chaîne C terminée, remplie par le noyau.
-        let from = unsafe { std::ffi::CStr::from_ptr(m.f_mntfromname.as_ptr()) };
-        from.to_str().is_ok_and(|f| belongs(f, disk))
-    })
+        .filter_map(|m| {
+            unsafe { std::ffi::CStr::from_ptr(m.f_mntfromname.as_ptr()) }
+                .to_str()
+                .ok()
+        })
+        .collect();
+    if mounts.iter().any(|f| belongs(f, disk)) {
+        return true;
+    }
+    // APFS : les volumes montés sont ceux d'un disque virtuel (« disk5 ») qui dépend de celui-ci.
+    iokit::services("IOMedia")
+        .iter()
+        .filter(|e| e.text("BSD Name").as_deref() == Some(disk))
+        .any(|e| {
+            e.any_below(&|c| {
+                c.text("BSD Name").is_some_and(|n| {
+                    mounts
+                        .iter()
+                        .any(|f| f.strip_prefix("/dev/") == Some(n.as_str()))
+                })
+            })
+        })
 }
 
 /// `/dev/disk4s1` appartient à `disk4`, pas `/dev/disk42`.
@@ -426,6 +446,8 @@ mod tests {
     fn noms_de_disque() {
         assert!(belongs("/dev/disk4s1", "disk4") && belongs("/dev/disk4", "disk4"));
         assert!(!belongs("/dev/disk42s1", "disk4") && !belongs("disk4", "disk4"));
+        // Le Mac démarre sur un volume APFS de son disque interne.
+        assert!(mounted("disk0") && !mounted("disk99"));
         assert!(valid_name("disk4") && valid_name("disk12"));
         for bad in [
             "disk",

@@ -31,7 +31,7 @@ pub struct Scrubber {
 
 /// Suite d'un chemin sans intérêt pour le diagnostic : jusqu'à un guillemet ou la fin de la ligne
 /// (un nom de fichier peut contenir des espaces).
-const PATH: &str = r#"(?:/Users|/Volumes|/private/var/folders|/var/folders)/[^"'»\n]*"#;
+const PATH: &str = r#"(?:/Users|/home|/root|/Volumes|/private/var/folders|/var/folders|/private/tmp|/tmp)/[^"'»\n]*"#;
 
 impl Scrubber {
     pub fn new(names: impl IntoIterator<Item = (String, String)>) -> Self {
@@ -71,8 +71,13 @@ impl Scrubber {
                 // Jetons, clés, sommes : longues suites sans espace mêlant lettres et chiffres.
                 rule(r"\b[A-Za-z0-9+_-]{40,}={0,2}", "<jeton>"),
                 rule(
-                    r"(?i)((?:password|passwd|mot de passe|token|jeton|secret|key)\s*[=:]\s*)\S+",
+                    r"(?i)((?:password|passwd|mot de passe|token|jeton|secret|key)\s*[=:]\s*)[^\s\x22]\S*",
                     "${1}<secret>",
+                ),
+                // JSON : "password":"…", échappements compris.
+                rule(
+                    r"(?i)(\x22[^\x22]*(?:password|passwd|token|secret|key)\x22\s*:\s*)\x22(?:[^\x22\\]|\\.)*\x22",
+                    "${1}\x22<secret>\x22",
                 ),
             ],
             paths: Regex::new(PATH).expect("motif constant"),
@@ -98,7 +103,7 @@ impl Scrubber {
 /// Un chemin de l'app ou de ses données reste lisible ; tout autre disparaît.
 fn short_path(p: &str) -> String {
     // Plusieurs chemins sur la même ligne : chacun est traité à part.
-    let next = ["/Users/", "/Volumes/", "/private/var/folders/"]
+    let next = ["/Users/", "/home/", "/Volumes/", "/private/"]
         .iter()
         .filter_map(|r| p[1..].find(r).map(|i| i + 1))
         .min();
@@ -348,6 +353,12 @@ mod tests {
             ("sur Mac de Camille, CAMILLE", "sur <mac-name>, <compte>"),
             ("VM « Compta 2026 »", "VM « <VM 1> »"),
             ("password: hunter2", "password: <secret>"),
+            (
+                r#"{"user":"x","password":"a b\"c d","n":1}"#,
+                r#"{"user":"x","password":"<secret>","n":1}"#,
+            ),
+            ("lit /home/dupont/lettre.txt", "lit <chemin>"),
+            ("lit /private/tmp/essai/x", "lit <chemin>"),
             ("voir https://exemple.trycloudflare.com/x?y", "voir <adresse web>"),
         ] {
             assert_eq!(s.clean(avant), apres);

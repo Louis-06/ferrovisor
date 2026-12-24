@@ -197,8 +197,41 @@ pub fn download(
         checksum: Checksum::Sha256(&sum),
         hint: "",
     };
-    fetch::fetch_file(&target, cache, opts, &[format!("{base}{name}")])
+    let path = fetch::fetch_file(&target, cache, opts, &[format!("{base}{name}")])?;
+    quarantine(&path).map_err(|source| CatalogError::Io {
+        context: "marquage de l'image téléchargée".into(),
+        source,
+    })?;
+    Ok(path)
 }
+
+/// Même marque qu'un fichier téléchargé par un navigateur : macOS contrôle l'app à l'ouverture.
+fn quarantine(path: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let value = format!("0081;{now:08x};Ferrovisor;");
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: chemin, nom et valeur valides pendant l'appel.
+    let r = unsafe {
+        libc::setxattr(
+            c.as_ptr(),
+            QUARANTINE.as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+            0,
+        )
+    };
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+const QUARANTINE: &std::ffi::CStr = c"com.apple.quarantine";
 
 fn get(url: &str, limit: u64, allow_http: bool) -> Result<Vec<u8>, CatalogError> {
     let net = |e: ureq::Error| CatalogError::Network(e.to_string());
@@ -345,7 +378,21 @@ mod tests {
         );
         put(&sum);
         std::fs::write(c.path().join("Ferrovisor-0.9.0-arm64.dmg"), b"").unwrap();
-        assert_eq!(std::fs::read(run().unwrap()).unwrap(), b"image");
+        let got = run().unwrap();
+        assert_eq!(std::fs::read(&got).unwrap(), b"image");
+        let c_got = std::ffi::CString::new(got.to_str().unwrap()).unwrap();
+        // SAFETY: chaînes valides ; taille nulle, seule la longueur est demandée.
+        let n = unsafe {
+            libc::getxattr(
+                c_got.as_ptr(),
+                QUARANTINE.as_ptr(),
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+            )
+        };
+        assert!(n > 0, "quarantaine posée");
         assert!(!c.path().join("Ferrovisor-0.9.0-arm64.dmg").exists());
     }
 }

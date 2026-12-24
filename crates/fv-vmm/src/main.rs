@@ -456,6 +456,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             nested: args.nested,
             shares: args.shares,
         };
+        let mut confined = false;
         let code = loop {
             let vm = match Vm::new(&spec) {
                 Ok(v) => v,
@@ -508,6 +509,24 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
                     }
                 }
             });
+            // Après la création de la carte graphique, qui lance le serveur de rendu 3D ; une fois pour toutes.
+            if !std::mem::replace(&mut confined, true) {
+                let programs: Vec<_> = args
+                    .guestfwd
+                    .iter()
+                    .filter_map(|g| {
+                        fv_net::nat::split_command(&g.command)
+                            .ok()?
+                            .first()
+                            .cloned()
+                    })
+                    .map(std::path::PathBuf::from)
+                    .collect();
+                match fv_vmm::sandbox::enter(&programs) {
+                    Ok(()) => eprintln!("fv-vmm : bac à sable actif"),
+                    Err(e) => eprintln!("fv-vmm : bac à sable indisponible : {e}"),
+                }
+            }
             let exit = vm.run();
             hub.detach();
             chub.detach();

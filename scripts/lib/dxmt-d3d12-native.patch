@@ -1,3 +1,32 @@
+diff --git a/libs/DXBCParser/DXBCUtils.cpp b/libs/DXBCParser/DXBCUtils.cpp
+index e4fcb48..202b5a5 100644
+--- a/libs/DXBCParser/DXBCUtils.cpp
++++ b/libs/DXBCParser/DXBCUtils.cpp
+@@ -185,6 +185,11 @@ HRESULT DXBCGetPatchConstantSignature( const void* pBlobContainer, CSignaturePar
+     return E_FAIL;
+ }
+ 
++bool DXBCContainerFits(const void *pBlobContainer, size_t Size) {
++  return pBlobContainer && Size >= sizeof(DXBCHeader) &&
++         ((const DXBCHeader *)pBlobContainer)->ContainerSizeInBytes <= Size;
++}
++
+ HRESULT DXBCGetRootSignature( const void *pBlobContainer, const void **ppBlob, UINT *pByteSize) {
+     CDXBCParser DXBCParser;
+     HRESULT hr = S_OK;
+diff --git a/libs/DXBCParser/DXBCUtils.h b/libs/DXBCParser/DXBCUtils.h
+index db5d954..c43a86b 100644
+--- a/libs/DXBCParser/DXBCUtils.h
++++ b/libs/DXBCParser/DXBCUtils.h
+@@ -23,6 +23,8 @@ HRESULT DXBCGetOutputSignature(const void *pBlobContainer,
+ HRESULT DXBCGetPatchConstantSignature(const void *pBlobContainer,
+                                       CSignatureParser *pParserToUse,
+                                       bool bForceStringReference = false);
++/// The container announces its own size: false if it exceeds the bytes received.
++bool DXBCContainerFits(const void *pBlobContainer, size_t Size);
+ HRESULT DXBCGetRootSignature(const void *pBlobContainer,
+                                       const void **ppBlob, UINT *pByteSize);
+ 
 diff --git a/meson.build b/meson.build
 index 594a7fd..d44eeb6 100644
 --- a/meson.build
@@ -76,7 +105,7 @@ index ad93df1..148026f 100644
  
    binding_map->RootSignatureArgumentIndex = func_signature.DefineInput(air::ArgumentBindingIndirectBuffer{
 diff --git a/src/airconv/dxbc_converter.cpp b/src/airconv/dxbc_converter.cpp
-index 5a6f837..b3112bd 100644
+index 5a6f837..e4eecc8 100644
 --- a/src/airconv/dxbc_converter.cpp
 +++ b/src/airconv/dxbc_converter.cpp
 @@ -327,6 +327,7 @@ llvm::Error convert_dxbc_pixel_shader(
@@ -97,7 +126,73 @@ index 5a6f837..b3112bd 100644
      for (auto &p : pShaderInternal->signature_handlers) {
        p(sig_ctx);
      }
-@@ -1253,7 +1257,8 @@ AIRCONV_API int SM50Initialize(
+@@ -930,6 +934,44 @@ bool CheckGSSignatureIsPassThrough(
+   return true;
+ };
+ 
++/// Lengths of the program and of each of its instructions, compared with the bytes received.
++static bool
++valid_shader_tokens(const CShaderToken *code, size_t received) {
++  using namespace microsoft;
++  if (received < 2 || code[1] < 2 || code[1] > received)
++    return false;
++  const size_t end = code[1];
++  for (size_t at = 2; at < end;) {
++    const CShaderToken token = code[at];
++    const auto opcode = DECODE_D3D10_SB_OPCODE_TYPE(token);
++    const size_t left = end - at;
++    size_t length = DECODE_D3D10_SB_TOKENIZED_INSTRUCTION_LENGTH(token);
++    if (opcode >= D3D10_SB_NUM_OPCODES)
++      return false;
++    if (opcode == D3D10_SB_OPCODE_CUSTOMDATA) {
++      if (left < 2)
++        return false;
++      length = std::max<size_t>(code[at + 1], 2);
++    } else if (opcode == D3D11_SB_OPCODE_DCL_INTERFACE || opcode == D3D11_SB_OPCODE_DCL_FUNCTION_TABLE) {
++      // [opcode, length if extended, number, table length, data]
++      const size_t head = DECODE_IS_D3D10_SB_OPCODE_EXTENDED(token) ? 4 : 3;
++      if (left < head)
++        return false;
++      if (head == 4)
++        length = code[at + 1];
++      const uint32_t table = opcode == D3D11_SB_OPCODE_DCL_INTERFACE
++                                 ? DECODE_D3D11_SB_INTERFACE_TABLE_LENGTH(code[at + head])
++                                 : code[at + head - 1];
++      if (left <= head || length < head || table > length - head)
++        return false;
++    }
++    if (!length || length > left)
++      return false;
++    at += length;
++  }
++  return true;
++}
++
+ AIRCONV_API int SM50Initialize(
+   const void *pBytecode, size_t BytecodeSize, sm50_shader_t *ppShader,
+   MTL_SHADER_REFLECTION *pRefl, sm50_error_t *ppError
+@@ -970,9 +1012,17 @@ AIRCONV_API int SM50Initialize(
+     errorOut << "Invalid DXBC bytecode: shader blob not found\0";
+     SM50_RETURN_ERROR(errorObj, ppError, 1);
+   }
+-  const void *codeBlob = DXBCParser.GetBlob(codeBlobIdx);
+-
+-  CShaderToken *ShaderCode = (CShaderToken *)(BYTE *)codeBlob;
++  // Private copy: the parser trusts the lengths found in the code, so they are checked first, and the padding absorbs
++  // the operands of a truncated last instruction.
++  constexpr size_t kTokenPadding = 256;
++  const size_t codeTokens = DXBCParser.GetBlobSize(codeBlobIdx) / sizeof(CShaderToken);
++  std::vector<CShaderToken> codeCopy(codeTokens + kTokenPadding);
++  memcpy(codeCopy.data(), DXBCParser.GetBlob(codeBlobIdx), codeTokens * sizeof(CShaderToken));
++  if (!valid_shader_tokens(codeCopy.data(), codeTokens)) {
++    errorOut << "Invalid DXBC bytecode: malformed shader code\0";
++    SM50_RETURN_ERROR(errorObj, ppError, 1);
++  }
++  CShaderToken *ShaderCode = codeCopy.data();
+   // 1. Collect information about the shader.
+   D3D10ShaderBinary::CShaderCodeParser CodeParser(ShaderCode);
+   CSignatureParser inputParser;
+@@ -1253,7 +1303,8 @@ AIRCONV_API int SM50Initialize(
        pRefl->GeometryShader.Primitive = sm50_shader->gs_input_primitive;
      }
      if (sm50_shader->shader_type == microsoft::D3D10_SB_PIXEL_SHADER) {
@@ -475,7 +570,7 @@ index cba4153..7f419da 100644
        case kOpSampleLevel:
        case kOpSampleGrad:
 diff --git a/src/airconv/dxil_metadata.cpp b/src/airconv/dxil_metadata.cpp
-index 88cfdeb..683689d 100644
+index 88cfdeb..2051c30 100644
 --- a/src/airconv/dxil_metadata.cpp
 +++ b/src/airconv/dxil_metadata.cpp
 @@ -1,5 +1,6 @@
@@ -485,7 +580,7 @@ index 88cfdeb..683689d 100644
  #include "dxil_metadata_reader.hpp"
  
  #include "llvm/IR/LLVMContext.h"
-@@ -422,4 +423,70 @@ parse_dxil_blob(StringRef blob) {
+@@ -422,4 +423,74 @@ parse_dxil_blob(StringRef blob) {
    return parse_bitcode(MemoryBufferRef(*bitcode, ""));
  }
  
@@ -509,6 +604,8 @@ index 88cfdeb..683689d 100644
 +Expected<std::pair<ResourceClass, uint32_t>>
 +resolve_binding(const EntryPoint &entry, const CallInst &create) {
 +  uint32_t lower, upper, space, res_class;
++  if (create.arg_size() < 2)
++    return make_error<UnsupportedFeature>("dxil: malformed handle creation");
 +  auto *bind = create.getArgOperand(1);
 +  if (!aggregate_u32(bind, 0, lower) || !aggregate_u32(bind, 1, upper) || !aggregate_u32(bind, 2, space) ||
 +      !aggregate_u32(bind, 3, res_class))
@@ -523,6 +620,8 @@ index 88cfdeb..683689d 100644
 +Expected<Resource>
 +resource_from_properties(const CallInst &annotate) {
 +  uint32_t basic, extended;
++  if (annotate.arg_size() < 3)
++    return make_error<UnsupportedFeature>("dxil: malformed handle annotation");
 +  auto *props = annotate.getArgOperand(2);
 +  if (!aggregate_u32(props, 0, basic) || !aggregate_u32(props, 1, extended))
 +    return make_error<UnsupportedFeature>("dxil: non-constant resource properties");
@@ -1234,7 +1333,7 @@ index 7a658d8..2170900 100644
  } // namespace dxmt
 \ No newline at end of file
 diff --git a/src/d3d12/d3d12_buffer.cpp b/src/d3d12/d3d12_buffer.cpp
-index 388392e..13c8c21 100644
+index 388392e..8f5b04c 100644
 --- a/src/d3d12/d3d12_buffer.cpp
 +++ b/src/d3d12/d3d12_buffer.cpp
 @@ -54,7 +54,11 @@ public:
@@ -1269,7 +1368,25 @@ index 388392e..13c8c21 100644
        buffer->rename(buffer->allocate(flags, pHeap->heap, Offset));
      else
        buffer->rename(buffer->allocate(flags));
-@@ -241,8 +255,7 @@ public:
+@@ -163,6 +177,8 @@ public:
+       return E_INVALIDARG;
+ 
+     auto [Heap, Index] = GetShaderVisibleDescriptorHeap(device_, Descriptor);
++    if (!Heap)
++      return E_INVALIDARG;
+     BufferSlice Slice;
+ 
+     if (ViewDesc.Format == DXGI_FORMAT_UNKNOWN || ViewDesc.Buffer.Flags & D3D12_BUFFER_SRV_FLAG_RAW) {
+@@ -207,6 +223,8 @@ public:
+       return E_INVALIDARG;
+ 
+     auto [Heap, Index] = GetShaderVisibleDescriptorHeap(device_, Descriptor);
++    if (!Heap)
++      return E_INVALIDARG;
+     BufferSlice Slice;
+ 
+     if (ViewDesc.Format == DXGI_FORMAT_UNKNOWN || ViewDesc.Buffer.Flags & D3D12_BUFFER_UAV_FLAG_RAW) {
+@@ -241,8 +259,7 @@ public:
  
    virtual HRESULT STDMETHODCALLTYPE
    CreateRenderTargetView(const D3D12_RENDER_TARGET_VIEW_DESC *pDesc, D3D12_CPU_DESCRIPTOR_HANDLE Descriptor) {
@@ -1279,7 +1396,7 @@ index 388392e..13c8c21 100644
    };
  
    virtual HRESULT STDMETHODCALLTYPE
-@@ -254,7 +267,11 @@ public:
+@@ -254,7 +271,11 @@ public:
        UINT *TotalTileCount, D3D12_PACKED_MIP_INFO *PackedMipInfo, D3D12_TILE_SHAPE *StandardTitleShape,
        UINT *SubresourceTilingCount, UINT FirstSubresourceTiling, D3D12_SUBRESOURCE_TILING *SubresourceTilings
    ) {
@@ -1292,8 +1409,143 @@ index 388392e..13c8c21 100644
    };
  };
  
+diff --git a/src/d3d12/d3d12_command_allocator.cpp b/src/d3d12/d3d12_command_allocator.cpp
+index 69c319b..11cf5f7 100644
+--- a/src/d3d12/d3d12_command_allocator.cpp
++++ b/src/d3d12/d3d12_command_allocator.cpp
+@@ -58,11 +58,18 @@ MTLD3D12CommandAllocatorImpl::Initialize() {
+     return E_OUTOFMEMORY;
+   cpu_heap_offset_ = 0;
+ 
++  FreeSpilledGPUHeap();
++  if (gpu_heap_size_ > kGPUHeapSize) {
++    gpu_heap_buffer_ = {};
++    free(gpu_heap_);
++    gpu_heap_ = nullptr;
++  }
+   if (!gpu_heap_)
+     gpu_heap_ = malloc(kGPUHeapSize);
+   if (!gpu_heap_)
+     return E_OUTOFMEMORY;
+   gpu_heap_offset_ = 0;
++  gpu_heap_size_ = kGPUHeapSize;
+ 
+   WMTBufferInfo buffer_info;
+   buffer_info.memory.set(gpu_heap_);
+@@ -87,6 +94,30 @@ MTLD3D12CommandAllocatorImpl::Initialize() {
+   return S_OK;
+ }
+ 
++bool
++MTLD3D12CommandAllocatorImpl::NewGPUHeap(size_t Size) {
++  void *memory = malloc(Size);
++  if (!memory)
++    return false;
++  WMTBufferInfo buffer_info;
++  buffer_info.memory.set(memory);
++  buffer_info.length = Size;
++  buffer_info.options = WMTResourceHazardTrackingModeUntracked;
++  WMT::Reference<WMT::Buffer> buffer = device_->GetMTLDevice().newBuffer(buffer_info);
++  if (!buffer) {
++    free(memory);
++    return false;
++  }
++  // Commands already recorded keep using the previous buffer until the allocator is reset.
++  spilled_gpu_heap_.emplace_back(std::move(gpu_heap_buffer_), gpu_heap_);
++  gpu_heap_buffer_ = std::move(buffer);
++  gpu_heap_buffer_address_ = buffer_info.gpu_address;
++  gpu_heap_ = memory;
++  gpu_heap_size_ = Size;
++  gpu_heap_offset_ = 0;
++  return true;
++}
++
+ HRESULT
+ STDMETHODCALLTYPE
+ MTLD3D12CommandAllocatorImpl::QueryInterface(REFIID riid, void **ppvObject) {
+diff --git a/src/d3d12/d3d12_command_allocator.hpp b/src/d3d12/d3d12_command_allocator.hpp
+index 8f92a67..c5b8220 100644
+--- a/src/d3d12/d3d12_command_allocator.hpp
++++ b/src/d3d12/d3d12_command_allocator.hpp
+@@ -26,6 +26,8 @@ namespace dxmt {
+ 
+ constexpr auto kCPUHeapSize = 0x400000u;
+ constexpr auto kGPUHeapSize = 0x400000u;
++/// Largest amount of arguments a single command may ask for.
++constexpr size_t kGPUHeapMaxCommand = 0x10000000u;
+ 
+ inline std::size_t
+ align_forward_adjustment(const void *const ptr, const std::size_t &alignment) noexcept {
+@@ -93,6 +95,8 @@ class MTLD3D12CommandAllocatorImpl : public MTLD3D12Pageable<MTLD3D12CommandAllo
+   WMT::Reference<WMT::Buffer> gpu_heap_buffer_;
+   void *gpu_heap_ = nullptr;
+   size_t gpu_heap_offset_;
++  size_t gpu_heap_size_ = 0;
++  std::vector<std::pair<WMT::Reference<WMT::Buffer>, void *>> spilled_gpu_heap_;
+   uint64_t gpu_heap_buffer_address_;
+ 
+   EncoderData *encoder_last;
+@@ -118,6 +122,7 @@ public:
+     gpu_heap_buffer_ = {};
+     free(gpu_heap_);
+     gpu_heap_ = nullptr;
++    FreeSpilledGPUHeap();
+   }
+ 
+   HRESULT
+@@ -166,7 +171,10 @@ public:
+ 
+   void *
+   AllocateCPUHeap(size_t Length, size_t Alignment) {
+-    assert(Length < kCPUHeapSize);
++    if (Length + Alignment >= kCPUHeapSize) {
++      ERR("CommandAllocator: ", Length, " bytes requested for a single command");
++      abort();
++    }
+     for (;;) {
+       std::size_t adjustment = align_forward_adjustment((void *)cpu_heap_offset_, Alignment);
+       auto aligned = cpu_heap_offset_ + adjustment;
+@@ -244,14 +252,37 @@ public:
+     return *storage;
+   }
+ 
++  bool NewGPUHeap(size_t Size);
++
++  void
++  FreeSpilledGPUHeap() {
++    for (auto &[buffer, memory] : spilled_gpu_heap_) {
++      buffer = {};
++      free(memory);
++    }
++    spilled_gpu_heap_.clear();
++  }
++
++  /// Makes the next allocations, up to Length bytes in all (alignment included), come from the same buffer.
++  bool
++  ReserveGPUHeap(size_t Length) {
++    if (Length < gpu_heap_size_ - gpu_heap_offset_)
++      return true;
++    return Length <= kGPUHeapMaxCommand && NewGPUHeap(std::max<size_t>(kGPUHeapSize, Length + 0x1000));
++  }
++
++  /// The offset is relative to `gpu_heap_buffer_` as it is after this call.
+   std::tuple<void *, size_t>
+   AllocateGPUHeap(size_t Length, size_t Alignment) {
+     if (!Length)
+       return {nullptr, 0};
++    if (!ReserveGPUHeap(Length + Alignment)) {
++      ERR("CommandAllocator: ", Length, " bytes of arguments requested for a single command");
++      abort();
++    }
+     std::size_t adjustment = align_forward_adjustment((void *)gpu_heap_offset_, Alignment);
+     auto aligned = gpu_heap_offset_ + adjustment;
+     gpu_heap_offset_ = aligned + Length;
+-    assert(gpu_heap_offset_ < kGPUHeapSize);
+     return {ptr_add(gpu_heap_, aligned), aligned};
+   }
+ 
 diff --git a/src/d3d12/d3d12_command_list.cpp b/src/d3d12/d3d12_command_list.cpp
-index 4938aec..319e5a2 100644
+index 4938aec..256857f 100644
 --- a/src/d3d12/d3d12_command_list.cpp
 +++ b/src/d3d12/d3d12_command_list.cpp
 @@ -225,12 +225,15 @@ class MTLD3D12GraphicsCommandListImpl : public MTLD3D12DeviceChild<MTLD3D12Graph
@@ -1341,7 +1593,29 @@ index 4938aec..319e5a2 100644
  
        auto render = StartCommandListPass<RenderEncoderData>();
        render->render_target_count = num_rtvs;
-@@ -833,8 +835,22 @@ public:
+@@ -440,6 +442,8 @@ public:
+           continue;
+         effective_rtvs++;
+         auto [Heap, Index] = GetRenderTargetHeap(device_, rtvs[i]);
++        if (!Heap)
++          continue;
+         auto AttachmentDesc = Heap->GetRenderTarget(Index);
+         if (!AttachmentDesc.Texture)
+           continue;
+@@ -455,9 +459,11 @@ public:
+       while (dsv.ptr) {
+         effective_rtvs++;
+         auto [Heap, Index] = GetRenderTargetHeap(device_, dsv);
++        if (!Heap)
++          break;
+         auto AttachmentDesc = Heap->GetRenderTarget(Index);
+         if (!AttachmentDesc.Texture)
+-          continue;
++          break;
+         auto dsv_planar_flags = DepthStencilPlanarFlags(AttachmentDesc.Texture->pixelFormat(AttachmentDesc.View));
+         if (dsv_planar_flags & 1) {
+           auto &rt = render->depth;
+@@ -833,8 +839,22 @@ public:
      cmd_draw.base_instance = StartInstanceLocation;
    };
  
@@ -1365,7 +1639,23 @@ index 4938aec..319e5a2 100644
      auto [Ptr, Offset] = allocator_->AllocateGPUHeap(sizeof(uint64_t) * pRootSig->UploadQwords * Count, 64);
      for (unsigned i = 0; i < Count; i++)
        memcpy(
-@@ -1130,7 +1146,7 @@ public:
+@@ -922,6 +942,15 @@ public:
+   ) {
+     if (!pDstBuffer || !pSrcBuffer)
+       return;
++    auto &dst = static_cast<MTLD3D12Resource *>(pDstBuffer)->buffer;
++    auto &src = static_cast<MTLD3D12Resource *>(pSrcBuffer)->buffer;
++    if (!dst || !src)
++      return;
++    auto fits = [=](UINT64 Length, UINT64 Offset) { return Offset <= Length && ByteCount <= Length - Offset; };
++    if (!fits(dst->length(), DstOffset) || !fits(src->length(), SrcOffset)) {
++      WARN("CopyBufferRegion: range outside of the buffer");
++      return;
++    }
+     if (!PreBlit())
+       return;
+ 
+@@ -1130,7 +1159,7 @@ public:
                               : WMTBlitOptionNone;
        } else {
          // so it is buffer to buffer copy?
@@ -1374,7 +1664,7 @@ index 4938aec..319e5a2 100644
        }
      }
    };
-@@ -1178,7 +1194,7 @@ public:
+@@ -1178,7 +1207,7 @@ public:
        const D3D12_TILE_REGION_SIZE *tile_region_size, ID3D12Resource *buffer, UINT64 buffer_offset,
        D3D12_TILE_COPY_FLAGS flags
    ) {
@@ -1383,7 +1673,7 @@ index 4938aec..319e5a2 100644
    };
  
    void STDMETHODCALLTYPE ResolveSubresource(
-@@ -1315,10 +1331,29 @@ public:
+@@ -1315,10 +1344,29 @@ public:
      // optimization hints later)
    };
  
@@ -1415,7 +1705,7 @@ index 4938aec..319e5a2 100644
    };
  
    void STDMETHODCALLTYPE
-@@ -1327,7 +1362,6 @@ public:
+@@ -1327,7 +1375,6 @@ public:
        return;
      if (pRootSignature) {
        rootsig_compute_ = static_cast<MTLD3D12RootSignature *>(pRootSignature);
@@ -1423,7 +1713,7 @@ index 4938aec..319e5a2 100644
      } else {
        rootsig_compute_ = nullptr;
      }
-@@ -1340,7 +1374,6 @@ public:
+@@ -1340,7 +1387,6 @@ public:
        return;
      if (pRootSignature) {
        rootsig_graphics_ = static_cast<MTLD3D12RootSignature *>(pRootSignature);
@@ -1431,7 +1721,7 @@ index 4938aec..319e5a2 100644
      } else {
        rootsig_graphics_ = nullptr;
      }
-@@ -1350,7 +1383,7 @@ public:
+@@ -1350,7 +1396,7 @@ public:
    void STDMETHODCALLTYPE SetComputeRootDescriptorTable(UINT Index, D3D12_GPU_DESCRIPTOR_HANDLE BaseDescriptor) {
      if (!rootsig_compute_)
        return;
@@ -1440,7 +1730,7 @@ index 4938aec..319e5a2 100644
        return;
      rootarg_compute_staging_[rootsig_compute_->SlotQwordOffsets[Index]] = BaseDescriptor.ptr;
      dirty_state_.set(DirtyState::ComputeRootArguments);
-@@ -1360,7 +1393,7 @@ public:
+@@ -1360,7 +1406,7 @@ public:
    SetGraphicsRootDescriptorTable(UINT Index, D3D12_GPU_DESCRIPTOR_HANDLE BaseDescriptor) {
      if (!rootsig_graphics_)
        return;
@@ -1449,7 +1739,7 @@ index 4938aec..319e5a2 100644
        return;
      rootarg_graphics_staging_[rootsig_graphics_->SlotQwordOffsets[Index]] = BaseDescriptor.ptr;
      dirty_state_.set(DirtyState::GraphicsRootArguments);
-@@ -1369,7 +1402,9 @@ public:
+@@ -1369,7 +1415,9 @@ public:
    void STDMETHODCALLTYPE SetComputeRoot32BitConstant(UINT Index, UINT Data, UINT DstOffset) {
      if (!rootsig_compute_)
        return;
@@ -1460,7 +1750,7 @@ index 4938aec..319e5a2 100644
        return;
      auto dst = reinterpret_cast<uint32_t *>(rootarg_compute_staging_ + rootsig_compute_->SlotQwordOffsets[Index]);
      dst[DstOffset] = Data;
-@@ -1380,7 +1415,9 @@ public:
+@@ -1380,7 +1428,9 @@ public:
    SetGraphicsRoot32BitConstant(UINT Index, UINT Data, UINT DstOffset) {
      if (!rootsig_graphics_)
        return;
@@ -1471,7 +1761,7 @@ index 4938aec..319e5a2 100644
        return;
      auto dst = reinterpret_cast<uint32_t *>(rootarg_graphics_staging_ + rootsig_graphics_->SlotQwordOffsets[Index]);
      dst[DstOffset] = Data;
-@@ -1391,7 +1428,9 @@ public:
+@@ -1391,7 +1441,9 @@ public:
    SetComputeRoot32BitConstants(UINT Index, UINT ConstantCount, const void *pData, UINT DstOffset) {
      if (!rootsig_compute_)
        return;
@@ -1482,7 +1772,7 @@ index 4938aec..319e5a2 100644
        return;
      auto src = reinterpret_cast<const uint32_t *>(pData);
      auto dst = reinterpret_cast<uint32_t *>(rootarg_compute_staging_ + rootsig_compute_->SlotQwordOffsets[Index]);
-@@ -1405,7 +1444,9 @@ public:
+@@ -1405,7 +1457,9 @@ public:
    SetGraphicsRoot32BitConstants(UINT Index, UINT ConstantCount, const void *pData, UINT DstOffset) {
      if (!rootsig_graphics_)
        return;
@@ -1493,7 +1783,7 @@ index 4938aec..319e5a2 100644
        return;
      auto src = reinterpret_cast<const uint32_t *>(pData);
      auto dst = reinterpret_cast<uint32_t *>(rootarg_graphics_staging_ + rootsig_graphics_->SlotQwordOffsets[Index]);
-@@ -1418,7 +1459,7 @@ public:
+@@ -1418,7 +1472,7 @@ public:
    void STDMETHODCALLTYPE SetComputeRootConstantBufferView(UINT Index, D3D12_GPU_VIRTUAL_ADDRESS VA) {
      if (!rootsig_compute_)
        return;
@@ -1502,7 +1792,7 @@ index 4938aec..319e5a2 100644
        return;
      rootarg_compute_staging_[rootsig_compute_->SlotQwordOffsets[Index]] = VA;
      dirty_state_.set(DirtyState::ComputeRootArguments);
-@@ -1428,7 +1469,7 @@ public:
+@@ -1428,7 +1482,7 @@ public:
    SetGraphicsRootConstantBufferView(UINT Index, D3D12_GPU_VIRTUAL_ADDRESS VA) {
      if (!rootsig_graphics_)
        return;
@@ -1511,7 +1801,7 @@ index 4938aec..319e5a2 100644
        return;
      rootarg_graphics_staging_[rootsig_graphics_->SlotQwordOffsets[Index]] = VA;
      dirty_state_.set(DirtyState::GraphicsRootArguments);
-@@ -1437,7 +1478,7 @@ public:
+@@ -1437,7 +1491,7 @@ public:
    void STDMETHODCALLTYPE SetComputeRootShaderResourceView(UINT Index, D3D12_GPU_VIRTUAL_ADDRESS VA) {
      if (!rootsig_compute_)
        return;
@@ -1520,7 +1810,7 @@ index 4938aec..319e5a2 100644
        return;
      rootarg_compute_staging_[rootsig_compute_->SlotQwordOffsets[Index]] = VA;
      dirty_state_.set(DirtyState::ComputeRootArguments);
-@@ -1447,7 +1488,7 @@ public:
+@@ -1447,7 +1501,7 @@ public:
    SetGraphicsRootShaderResourceView(UINT Index, D3D12_GPU_VIRTUAL_ADDRESS VA) {
      if (!rootsig_graphics_)
        return;
@@ -1529,7 +1819,7 @@ index 4938aec..319e5a2 100644
        return;
      rootarg_graphics_staging_[rootsig_graphics_->SlotQwordOffsets[Index]] = VA;
      dirty_state_.set(DirtyState::GraphicsRootArguments);
-@@ -1456,7 +1497,7 @@ public:
+@@ -1456,7 +1510,7 @@ public:
    void STDMETHODCALLTYPE SetComputeRootUnorderedAccessView(UINT Index, D3D12_GPU_VIRTUAL_ADDRESS VA) {
      if (!rootsig_compute_)
        return;
@@ -1538,7 +1828,7 @@ index 4938aec..319e5a2 100644
        return;
      rootarg_compute_staging_[rootsig_compute_->SlotQwordOffsets[Index]] = VA;
      dirty_state_.set(DirtyState::ComputeRootArguments);
-@@ -1466,7 +1507,7 @@ public:
+@@ -1466,7 +1520,7 @@ public:
    SetGraphicsRootUnorderedAccessView(UINT Index, D3D12_GPU_VIRTUAL_ADDRESS VA) {
      if (!rootsig_graphics_)
        return;
@@ -1547,7 +1837,7 @@ index 4938aec..319e5a2 100644
        return;
      rootarg_graphics_staging_[rootsig_graphics_->SlotQwordOffsets[Index]] = VA;
      dirty_state_.set(DirtyState::GraphicsRootArguments);
-@@ -1499,7 +1540,10 @@ public:
+@@ -1499,7 +1553,10 @@ public:
    };
  
    void STDMETHODCALLTYPE SOSetTargets(UINT StartSlot, UINT Count, const D3D12_STREAM_OUTPUT_BUFFER_VIEW *Views) {
@@ -1559,7 +1849,43 @@ index 4938aec..319e5a2 100644
    };
  
    void STDMETHODCALLTYPE
-@@ -1816,10 +1860,11 @@ public:
+@@ -1524,6 +1581,8 @@ public:
+       const D3D12_RECT *Rects
+   ) {
+     auto [Heap, Index] = GetRenderTargetHeap(device_, DSV);
++    if (!Heap)
++      return;
+     auto AttachmentDesc = Heap->GetRenderTarget(Index);
+     if (!AttachmentDesc.Texture)
+       return;
+@@ -1563,6 +1622,8 @@ public:
+       D3D12_CPU_DESCRIPTOR_HANDLE RTV, const FLOAT Color[4], UINT RectCount, const D3D12_RECT *Rects
+   ) {
+     auto [Heap, Index] = GetRenderTargetHeap(device_, RTV);
++    if (!Heap)
++      return;
+     auto AttachmentDesc = Heap->GetRenderTarget(Index);
+     if (!AttachmentDesc.Texture)
+       return;
+@@ -1603,6 +1664,8 @@ public:
+       const UINT Values[4], UINT RectCount, const D3D12_RECT *pRects
+   ) {
+     auto [Heap, Index] = GetShaderVisibleDescriptorHeap(device_, CpuHandle);
++    if (!Heap)
++      return;
+     auto &Descriptor = Heap->GetDescriptor(Index);
+     auto color = std::array<uint32_t, 4>({Values[0], Values[1], Values[2], Values[3]});
+     D3D12_RECT full_rect;
+@@ -1658,6 +1721,8 @@ public:
+       const float Values[4], UINT RectCount, const D3D12_RECT *pRects
+   ) {
+     auto [Heap, Index] = GetShaderVisibleDescriptorHeap(device_, CpuHandle);
++    if (!Heap)
++      return;
+     auto &Descriptor = Heap->GetDescriptor(Index);
+     auto color = std::array<float, 4>({Values[0], Values[1], Values[2], Values[3]});
+     D3D12_RECT full_rect;
+@@ -1816,10 +1881,11 @@ public:
    }
  
    void STDMETHODCALLTYPE SetPredication(ID3D12Resource *pBuffer, UINT64 AlignedBufferOffset, D3D12_PREDICATION_OP Op) {
@@ -1573,7 +1899,39 @@ index 4938aec..319e5a2 100644
  
    void STDMETHODCALLTYPE BeginEvent(UINT Metadata, const void *data, UINT size) {
      // TODO: no-op for now
-@@ -2002,7 +2047,7 @@ public:
+@@ -1844,7 +1910,22 @@ public:
+         return;
+       CountBufferAddress = count_buffer->buffer->current()->gpuAddress() + CountBufferOffset;
+     }
++    /// Arguments of every possible command, all in the same buffer: the resolver writes them from a single address.
++    auto ReserveArguments = [&](MTLD3D12RootSignature *pRootSig) {
++      size_t per_command = sizeof(DXMT_DRAW_DYNAMIC_IB_ARGUMENTS) + sizeof(D3D12_DISPATCH_ARGUMENTS) +
++                           D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT * 16 +
++                           (pRootSig ? pRootSig->UploadQwords * sizeof(uint64_t) : 0);
++      size_t samplers = pRootSig ? pRootSig->NumStaticSamplers * 4 * sizeof(uint64_t) : 0;
++      if (allocator_->ReserveGPUHeap(per_command * MaxCommandCount + 2 * samplers + 0x4000))
++        return true;
++      WARN("ExecuteIndirect: too many commands (", MaxCommandCount, ")");
++      return false;
++    };
+     if (sig->CommandType == D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH) {
++      if (!pso_compute_ || !ReserveArguments(rootsig_compute_.ptr()))
++        return;
++      if (sig->UpdateRootArguments && !rootsig_compute_)
++        return;
+       if (!PreDispatch(sig->UpdateRootArguments))
+         return;
+ 
+@@ -1866,6 +1947,8 @@ public:
+     uint32_t cp_count;
+     if (!to_metal_primitive_type(topology_, primitive_type, cp_count))
+       return;
++    if (!pso_graphics_ || !rootsig_graphics_ || !ReserveArguments(rootsig_graphics_.ptr()))
++      return;
+     bool encode_binding = sig->UpdateRootArguments || sig->UpdateIndexBuffer || sig->UpdateVertexBuffers ||
+                           pso_graphics_->is_geometry || pso_graphics_->is_tess;
+     DrawCallStatus status = PreDraw(encode_binding);
+@@ -2002,7 +2085,7 @@ public:
        ID3D12Resource *pDstBuffer, UINT64 DstOffset, ID3D12Resource *pSrcBuffer, UINT64 SrcOffset, UINT Dependencies,
        ID3D12Resource *const *ppDependentResources, const D3D12_SUBRESOURCE_RANGE_UINT64 *pDependentSubresourceRanges
    ) {
@@ -1582,7 +1940,7 @@ index 4938aec..319e5a2 100644
    }
  
    void STDMETHODCALLTYPE
-@@ -2010,7 +2055,7 @@ public:
+@@ -2010,7 +2093,7 @@ public:
        ID3D12Resource *pDstBuffer, UINT64 DstOffset, ID3D12Resource *pSrcBuffer, UINT64 SrcOffset, UINT Dependencies,
        ID3D12Resource *const *ppDependentResources, const D3D12_SUBRESOURCE_RANGE_UINT64 *pDependentSubresourceRanges
    ) {
@@ -1591,7 +1949,7 @@ index 4938aec..319e5a2 100644
    }
  
    void STDMETHODCALLTYPE
-@@ -2020,7 +2065,7 @@ public:
+@@ -2020,7 +2103,7 @@ public:
  
    void STDMETHODCALLTYPE
    SetSamplePositions(UINT NumSamplesPerPixel, UINT NumPixels, D3D12_SAMPLE_POSITION *pSamplePositions) {
@@ -1600,7 +1958,7 @@ index 4938aec..319e5a2 100644
    }
  
    void STDMETHODCALLTYPE
-@@ -2028,12 +2073,12 @@ public:
+@@ -2028,12 +2111,12 @@ public:
        ID3D12Resource *pDstResource, UINT DstSubresource, UINT DstX, UINT DstY, ID3D12Resource *pSrcResource,
        UINT SrcSubresource, D3D12_RECT *pSrcRect, DXGI_FORMAT Format, D3D12_RESOLVE_MODE ResolveMode
    ) {
@@ -1661,8 +2019,261 @@ index ce756c7..fa218fc 100644
          for (unsigned j = 0; j < arg.Constant.Num32BitValuesToSet; j++) {
            source << "reinterpret_cast<device uint *>(rootsig_qwords + " << offset << ")["
                   << (j + arg.Constant.DestOffsetIn32BitValues) << "] = arg.constant_" << i << "_" << j << ";\n";
+diff --git a/src/d3d12/d3d12_descriptor_heap.cpp b/src/d3d12/d3d12_descriptor_heap.cpp
+index 18e2760..8dca29e 100644
+--- a/src/d3d12/d3d12_descriptor_heap.cpp
++++ b/src/d3d12/d3d12_descriptor_heap.cpp
+@@ -22,9 +22,81 @@
+ #include "com/com_pointer.hpp"
+ #include "dxmt_sampler.hpp"
+ #include "log/log.hpp"
++#include "thread.hpp"
++#include <atomic>
++#include <mutex>
++#include <vector>
+ 
+ namespace dxmt {
+ 
++namespace {
++
++/// Fixed table, read without a lock: handles are looked up for every descriptor written or copied.
++struct HeapSlot {
++  std::atomic<uint64_t> key = 0; // heap number << 2 | kind, 0 when free
++  std::atomic<void *> heap = nullptr;
++};
++
++constexpr uint64_t kHeapSlots = 1 << 16;
++constexpr uint64_t kHeapGenerations = 1 << 23; // the handle keeps 39 bits
++HeapSlot heap_slots[kHeapSlots];
++dxmt::mutex heap_slots_mutex;
++std::vector<uint32_t> heap_free_slots;
++uint32_t heap_used_slots = 0;
++uint64_t heap_generation = 0;
++
++} // namespace
++
++uint64_t
++RegisterDescriptorHeap(void *Heap, DescriptorHeapKind Kind) {
++  std::lock_guard<dxmt::mutex> lock(heap_slots_mutex);
++  uint64_t slot;
++  if (!heap_free_slots.empty()) {
++    slot = heap_free_slots.back();
++    heap_free_slots.pop_back();
++  } else if (heap_used_slots < kHeapSlots) {
++    slot = heap_used_slots++;
++  } else {
++    return 0;
++  }
++  // Never zero, so that a null handle designates nothing.
++  heap_generation = heap_generation % (kHeapGenerations - 1) + 1;
++  uint64_t id = heap_generation << 16 | slot;
++  heap_slots[slot].heap.store(Heap, std::memory_order_relaxed);
++  heap_slots[slot].key.store(id << 2 | uint64_t(Kind), std::memory_order_release);
++  return id;
++}
++
++void
++UnregisterDescriptorHeap(uint64_t Id) {
++  if (!Id)
++    return;
++  std::lock_guard<dxmt::mutex> lock(heap_slots_mutex);
++  auto &slot = heap_slots[Id % kHeapSlots];
++  slot.key.store(0, std::memory_order_release);
++  slot.heap.store(nullptr, std::memory_order_relaxed);
++  heap_free_slots.push_back(Id % kHeapSlots);
++}
++
++void *
++FindDescriptorHeap(uint64_t Id, DescriptorHeapKind Kind) {
++  auto &slot = heap_slots[Id % kHeapSlots];
++  if (slot.key.load(std::memory_order_acquire) == (Id << 2 | uint64_t(Kind)))
++    return slot.heap.load(std::memory_order_relaxed);
++  ERR("D3D12: descriptor handle outside of any live heap of the expected type");
++  return nullptr;
++}
++
++/// Both ends of a descriptor copy, whose indices and count come from the application.
++static bool
++CopyFits(size_t FromSize, UINT From, size_t ToSize, UINT To, UINT Count) {
++  if (uint64_t(From) + Count <= FromSize && uint64_t(To) + Count <= ToSize)
++    return true;
++  WARN("CopyDescriptors: range outside of the heap");
++  return false;
++}
++
++
+ struct SRVTextureGPUStorage {
+   uint64_t resource_id;
+   uint64_t metadata;
+@@ -116,10 +188,12 @@ public:
+       );
+     }
+ 
+-    return S_OK;
++    handle_id = RegisterDescriptorHeap(static_cast<MTLD3D12DescriptorHeap *>(this), DescriptorHeapKind::Shader);
++    return handle_id ? S_OK : E_OUTOFMEMORY;
+   };
+ 
+   ~MTLD3D12DescriptorHeapImpl() {
++    UnregisterDescriptorHeap(handle_id);
+     if (buffer_) {
+       device_->UnregisterResidencyAndVA(buffer_->current());
+     } else {
+@@ -341,11 +415,16 @@ public:
+ 
+   virtual ShaderVisibleDescriptorCPUStorage const &
+   GetDescriptor(UINT Index) {
+-    return descriptors_[Index];
++    static const ShaderVisibleDescriptorCPUStorage null_descriptor;
++    return Index < descriptors_.size() ? descriptors_[Index] : null_descriptor;
+   }
+ 
+   virtual void
+   CopyDescriptors(UINT From, MTLD3D12DescriptorHeap *pHeapTo, UINT DescriptorTo, UINT CopyCount) {
++    if (!CopyFits(
++            descriptors_.size(), From, static_cast<MTLD3D12DescriptorHeapImpl *>(pHeapTo)->descriptors_.size(), DescriptorTo, CopyCount
++        ))
++      return;
+     for (unsigned i = 0; i < CopyCount; i++) {
+       static_cast<MTLD3D12DescriptorHeapImpl *>(pHeapTo)->descriptors_[DescriptorTo + i] = descriptors_[From + i];
+       static_cast<MTLD3D12DescriptorHeapImpl *>(pHeapTo)->mapped_argument_buffer_[DescriptorTo + i] =
+@@ -364,6 +443,10 @@ public:
+   MTLD3D12RenderTargetDescriptorHeapImpl(MTLD3D12Device *pDevice) :
+       MTLD3D12Pageable<MTLD3D12RenderTargetDescriptorHeap>(pDevice) {}
+ 
++  ~MTLD3D12RenderTargetDescriptorHeapImpl() {
++    UnregisterDescriptorHeap(handle_id);
++  }
++
+   HRESULT
+   Initialize(const D3D12_DESCRIPTOR_HEAP_DESC *pDesc) {
+     if (!pDesc)
+@@ -380,7 +463,8 @@ public:
+     default:
+       return E_INVALIDARG;
+     }
+-    return S_OK;
++    handle_id = RegisterDescriptorHeap(static_cast<MTLD3D12RenderTargetDescriptorHeap *>(this), DescriptorHeapKind::RenderTarget);
++    return handle_id ? S_OK : E_OUTOFMEMORY;
+   };
+ 
+   HRESULT
+@@ -435,11 +519,15 @@ public:
+ 
+   virtual MTL_RENDER_TARGET_DESC
+   GetRenderTarget(UINT Index) {
+-    return render_targets_[Index];
++    return Index < render_targets_.size() ? render_targets_[Index] : MTL_RENDER_TARGET_DESC{};
+   }
+ 
+   virtual void
+   CopyDescriptors(UINT From, MTLD3D12RenderTargetDescriptorHeap *pHeapTo, UINT DescriptorTo, UINT CopyCount) {
++    if (!CopyFits(
++            render_targets_.size(), From, static_cast<MTLD3D12RenderTargetDescriptorHeapImpl *>(pHeapTo)->render_targets_.size(), DescriptorTo, CopyCount
++        ))
++      return;
+     for (unsigned i = 0; i < CopyCount; i++) {
+       static_cast<MTLD3D12RenderTargetDescriptorHeapImpl *>(pHeapTo)->render_targets_[DescriptorTo + i] =
+           render_targets_[From + i];
+@@ -499,10 +587,12 @@ public:
+           reinterpret_cast<SamplerGPUStorage *>(malloc(samplers_.size() * sizeof(SamplerGPUStorage)));
+     }
+ 
+-    return S_OK;
++    handle_id = RegisterDescriptorHeap(static_cast<MTLD3D12SamplerDescriptorHeap *>(this), DescriptorHeapKind::Sampler);
++    return handle_id ? S_OK : E_OUTOFMEMORY;
+   };
+ 
+   ~MTLD3D12SamplerDescriptorHeapImpl() {
++    UnregisterDescriptorHeap(handle_id);
+      if (buffer_) {
+       device_->UnregisterResidencyAndVA(buffer_->current());
+     } else {
+@@ -574,6 +664,10 @@ public:
+ 
+   virtual void
+   CopyDescriptors(UINT From, MTLD3D12SamplerDescriptorHeap *pHeapTo, UINT DescriptorTo, UINT CopyCount) {
++    if (!CopyFits(
++            samplers_.size(), From, static_cast<MTLD3D12SamplerDescriptorHeapImpl *>(pHeapTo)->samplers_.size(), DescriptorTo, CopyCount
++        ))
++      return;
+     for (unsigned i = 0; i < CopyCount; i++) {
+       static_cast<MTLD3D12SamplerDescriptorHeapImpl *>(pHeapTo)->samplers_[DescriptorTo + i] = samplers_[From + i];
+       static_cast<MTLD3D12SamplerDescriptorHeapImpl *>(pHeapTo)->mapped_argument_buffer_[DescriptorTo + i] =
+diff --git a/src/d3d12/d3d12_descriptor_heap.hpp b/src/d3d12/d3d12_descriptor_heap.hpp
+index 3d8a1f2..ec77a87 100644
+--- a/src/d3d12/d3d12_descriptor_heap.hpp
++++ b/src/d3d12/d3d12_descriptor_heap.hpp
+@@ -38,16 +38,11 @@ struct EMBEDDED_DESCRIPTOR_HANDLE {
+   SIZE_T Descriptor : 20;
+   SIZE_T Heap       : 39;
+ 
+-  // assume pointer is 8-byte aligned, providing 3 free bits
+-  template <typename T>
+-  T *
+-  extract() {
+-    return reinterpret_cast<T *>((Heap << 8) | (Tag << 3));
+-  }
+-
+-  EMBEDDED_DESCRIPTOR_HANDLE(const void *heap, SIZE_T index) {
+-    Heap = (SIZE_T)heap >> 8;
+-    Tag = (SIZE_T)heap >> 3;
++  // The handle comes back from the application (an untrusted guest): Heap is a number looked up in the table of live
++  // heaps, never an address, and Tag stays zero.
++  EMBEDDED_DESCRIPTOR_HANDLE(uint64_t heap_id, SIZE_T index) {
++    Heap = heap_id;
++    Tag = 0;
+     Descriptor = index;
+   }
+ #endif
+@@ -75,6 +70,18 @@ struct EMBEDDED_DESCRIPTOR_HANDLE {
+ 
+ static_assert(sizeof(EMBEDDED_DESCRIPTOR_HANDLE) == sizeof(D3D12_CPU_DESCRIPTOR_HANDLE));
+ 
++enum class DescriptorHeapKind : uint32_t {
++  Shader = 1,
++  Sampler,
++  RenderTarget,
++};
++
++/// Number of a live heap, valid until its destruction; 0 if the table is full.
++uint64_t RegisterDescriptorHeap(void *Heap, DescriptorHeapKind Kind);
++void UnregisterDescriptorHeap(uint64_t Id);
++/// Heap designated by an application handle, or nullptr if it is not a live heap of this kind.
++void *FindDescriptorHeap(uint64_t Id, DescriptorHeapKind Kind);
++
+ enum class ShaderVisibleDescriptorType {
+   Null,
+   SRVTexture,
+@@ -130,6 +137,8 @@ struct ShaderVisibleDescriptorCPUStorage {
+ 
+ class MTLD3D12DescriptorHeap : public ID3D12DescriptorHeap {
+ public:
++  uint64_t handle_id = 0;
++
+   virtual HRESULT
+   AddShaderResourceView(UINT Index, Texture *Texture, TextureViewKey View, FLOAT ResourceMinLODClamp) = 0;
+ 
+@@ -158,6 +167,8 @@ public:
+ 
+ class MTLD3D12SamplerDescriptorHeap : public ID3D12DescriptorHeap {
+ public:
++  uint64_t handle_id = 0;
++
+   virtual HRESULT AddSampler(UINT Index, const D3D12_SAMPLER_DESC *Desc) = 0;
+ 
+   virtual void CopyDescriptors(UINT From, MTLD3D12SamplerDescriptorHeap *pHeapTo, UINT DescriptorTo, UINT CopyCount) = 0;
+@@ -175,6 +186,8 @@ struct MTL_RENDER_TARGET_DESC {
+ 
+ class MTLD3D12RenderTargetDescriptorHeap : public ID3D12DescriptorHeap {
+ public:
++  uint64_t handle_id = 0;
++
+   virtual HRESULT AddRenderTarget(UINT Index, MTL_RENDER_TARGET_DESC const *pDesc) = 0;
+   virtual MTL_RENDER_TARGET_DESC GetRenderTarget(UINT Index) = 0;
+ 
 diff --git a/src/d3d12/d3d12_device.cpp b/src/d3d12/d3d12_device.cpp
-index ef39940..143566a 100644
+index ef39940..d74fdbc 100644
 --- a/src/d3d12/d3d12_device.cpp
 +++ b/src/d3d12/d3d12_device.cpp
 @@ -276,9 +276,8 @@ public:
@@ -1712,7 +2323,88 @@ index ef39940..143566a 100644
        out->Native16BitShaderOpsSupported = TRUE;
        // TODO(d3d12): revise when d3d12 shared resource is implemented
        out->SharedResourceCompatibilityTier = D3D12_SHARED_RESOURCE_COMPATIBILITY_TIER_0;
-@@ -684,12 +687,30 @@ public:
+@@ -430,6 +433,8 @@ public:
+   void STDMETHODCALLTYPE
+   CreateConstantBufferView(const D3D12_CONSTANT_BUFFER_VIEW_DESC *pDesc, D3D12_CPU_DESCRIPTOR_HANDLE Descriptor) {
+     auto [Heap, Index] = GetShaderVisibleDescriptorHeap(this, Descriptor);
++    if (!Heap)
++      return;
+     if (pDesc)
+       Heap->AddConstantBufferView(Index, pDesc->BufferLocation, pDesc->SizeInBytes);
+     else
+@@ -442,6 +447,8 @@ public:
+   ) {
+     if (!pResource) {
+       auto [Heap, Index] = GetShaderVisibleDescriptorHeap(this, Descriptor);
++      if (!Heap)
++        return;
+       Heap->AddShaderResourceView(Index, pDesc);
+       return;
+     }
+@@ -456,6 +463,8 @@ public:
+   ) {
+     if (!pResource) {
+       auto [Heap, Index] = GetShaderVisibleDescriptorHeap(this, Descriptor);
++      if (!Heap)
++        return;
+       Heap->AddUnorderedAccessView(Index, pDesc);
+       return;
+     }
+@@ -469,6 +478,8 @@ public:
+   ) {
+     if (!pResource) {
+       auto [Heap, Index] = GetRenderTargetHeap(this, Descriptor);
++      if (!Heap)
++        return;
+       Heap->AddRenderTarget(Index, nullptr);
+       return;
+     }
+@@ -482,6 +493,8 @@ public:
+   ) {
+     if (!pResource) {
+       auto [Heap, Index] = GetRenderTargetHeap(this, Descriptor);
++      if (!Heap)
++        return;
+       Heap->AddRenderTarget(Index, nullptr);
+       return;
+     }
+@@ -492,6 +505,8 @@ public:
+   void STDMETHODCALLTYPE
+   CreateSampler(const D3D12_SAMPLER_DESC *pDesc, D3D12_CPU_DESCRIPTOR_HANDLE Descriptor) {
+     auto [Heap, Index] = GetSamplerDescriptorHeap(this, Descriptor);
++    if (!Heap)
++      return;
+     Heap->AddSampler(Index, pDesc);
+   };
+ 
+@@ -519,6 +534,8 @@ public:
+             GetShaderVisibleDescriptorHeap(this, DstDescriptorRangeOffsets[dst_range_idx]);
+         auto [SrcRangeHeap, SrcRangeIndex] =
+             GetShaderVisibleDescriptorHeap(this, SrcDescriptorRangeOffsets[src_range_idx]);
++        if (!SrcRangeHeap || !DstRangeHeap)
++          return;
+         SrcRangeHeap->CopyDescriptors(SrcRangeIndex + src_idx, DstRangeHeap, DstRangeIndex + dst_idx, copy_count);
+         break;
+       }
+@@ -526,6 +543,8 @@ public:
+       case D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER: {
+         auto [DstRangeHeap, DstRangeIndex] = GetSamplerDescriptorHeap(this, DstDescriptorRangeOffsets[dst_range_idx]);
+         auto [SrcRangeHeap, SrcRangeIndex] = GetSamplerDescriptorHeap(this, SrcDescriptorRangeOffsets[src_range_idx]);
++        if (!SrcRangeHeap || !DstRangeHeap)
++          return;
+         SrcRangeHeap->CopyDescriptors(SrcRangeIndex + src_idx, DstRangeHeap, DstRangeIndex + dst_idx, copy_count);
+         break;
+       }
+@@ -533,6 +552,8 @@ public:
+       case D3D12_DESCRIPTOR_HEAP_TYPE_DSV: {
+         auto [DstRangeHeap, DstRangeIndex] = GetRenderTargetHeap(this, DstDescriptorRangeOffsets[dst_range_idx]);
+         auto [SrcRangeHeap, SrcRangeIndex] = GetRenderTargetHeap(this, SrcDescriptorRangeOffsets[src_range_idx]);
++        if (!SrcRangeHeap || !DstRangeHeap)
++          return;
+         SrcRangeHeap->CopyDescriptors(SrcRangeIndex + src_idx, DstRangeHeap, DstRangeIndex + dst_idx, copy_count);
+         break;
+       }
+@@ -684,12 +705,30 @@ public:
    CreateSharedHandle(
        ID3D12DeviceChild *object, const SECURITY_ATTRIBUTES *attributes, DWORD access, const WCHAR *name, HANDLE *handle
    ) {
@@ -1743,7 +2435,7 @@ index ef39940..143566a 100644
    };
  
    HRESULT STDMETHODCALLTYPE
-@@ -761,7 +782,7 @@ public:
+@@ -761,7 +800,7 @@ public:
            PlaneFormats[0] = pDesc->Format;
            PlaneBytesPerTexel[0] = FormatDesc.BytesPerTexel;
            if (PlaneBytesPerTexel[0] == 0)
@@ -1752,7 +2444,7 @@ index ef39940..143566a 100644
          }
        }
  
-@@ -850,7 +871,11 @@ public:
+@@ -850,7 +889,11 @@ public:
        D3D12_TILE_SHAPE *StandardTileShape, UINT *SubresourceTilingCount, UINT FirstSubresourceTiling,
        D3D12_SUBRESOURCE_TILING *SubresourceTilings
    ) {
@@ -1766,7 +2458,7 @@ index ef39940..143566a 100644
  
    LUID *STDMETHODCALLTYPE
 diff --git a/src/d3d12/d3d12_device.hpp b/src/d3d12/d3d12_device.hpp
-index b5ef8da..29ed4b1 100644
+index b5ef8da..2e5c736 100644
 --- a/src/d3d12/d3d12_device.hpp
 +++ b/src/d3d12/d3d12_device.hpp
 @@ -17,6 +17,7 @@
@@ -1865,6 +2557,69 @@ index b5ef8da..29ed4b1 100644
  HRESULT
  CreatePlacedTexture(
      MTLD3D12Device *pDevice, MTLD3D12Heap *pHeap, UINT64 HeapOffset, const D3D12_RESOURCE_DESC *pDesc,
+@@ -285,7 +329,10 @@ inline std::tuple<MTLD3D12RenderTargetDescriptorHeap *, UINT>
+ GetRenderTargetHeap(MTLD3D12Device *pDevice, D3D12_CPU_DESCRIPTOR_HANDLE Handle) {
+ #ifdef DXMT_USE_EMBEDDED_HEAP_POINTER
+   EMBEDDED_DESCRIPTOR_HANDLE impl(Handle);
+-  return {impl.extract<MTLD3D12RenderTargetDescriptorHeap>(), (UINT)impl.Descriptor};
++  return {
++      static_cast<MTLD3D12RenderTargetDescriptorHeap *>(FindDescriptorHeap(impl.Heap, DescriptorHeapKind::RenderTarget)),
++      (UINT)impl.Descriptor
++  };
+ #else
+   IMPLEMENT_ME
+   return {};
+@@ -295,7 +342,7 @@ GetRenderTargetHeap(MTLD3D12Device *pDevice, D3D12_CPU_DESCRIPTOR_HANDLE Handle)
+ inline D3D12_CPU_DESCRIPTOR_HANDLE
+ GetRenderTargetDescriptor(MTLD3D12RenderTargetDescriptorHeap *pHeap, UINT Index) {
+ #ifdef DXMT_USE_EMBEDDED_HEAP_POINTER
+-  return EMBEDDED_DESCRIPTOR_HANDLE(pHeap, Index);
++  return EMBEDDED_DESCRIPTOR_HANDLE(pHeap->handle_id, Index);
+ #else
+   IMPLEMENT_ME
+   return {};
+@@ -306,7 +353,10 @@ inline std::tuple<MTLD3D12DescriptorHeap *, UINT>
+ GetShaderVisibleDescriptorHeap(MTLD3D12Device *pDevice, D3D12_CPU_DESCRIPTOR_HANDLE Handle) {
+ #ifdef DXMT_USE_EMBEDDED_HEAP_POINTER
+   EMBEDDED_DESCRIPTOR_HANDLE impl(Handle);
+-  return {impl.extract<MTLD3D12DescriptorHeap>(), (UINT)impl.Descriptor};
++  return {
++      static_cast<MTLD3D12DescriptorHeap *>(FindDescriptorHeap(impl.Heap, DescriptorHeapKind::Shader)),
++      (UINT)impl.Descriptor
++  };
+ #else
+   IMPLEMENT_ME
+   return {};
+@@ -316,7 +366,7 @@ GetShaderVisibleDescriptorHeap(MTLD3D12Device *pDevice, D3D12_CPU_DESCRIPTOR_HAN
+ inline D3D12_CPU_DESCRIPTOR_HANDLE
+ GetShaderVisibleDescriptor(MTLD3D12DescriptorHeap *pHeap, UINT Index) {
+ #ifdef DXMT_USE_EMBEDDED_HEAP_POINTER
+-  return EMBEDDED_DESCRIPTOR_HANDLE(pHeap, Index);
++  return EMBEDDED_DESCRIPTOR_HANDLE(pHeap->handle_id, Index);
+ #else
+   IMPLEMENT_ME
+   return {};
+@@ -328,7 +378,10 @@ inline std::tuple<MTLD3D12SamplerDescriptorHeap *, UINT>
+ GetSamplerDescriptorHeap(MTLD3D12Device *pDevice, D3D12_CPU_DESCRIPTOR_HANDLE Handle) {
+ #ifdef DXMT_USE_EMBEDDED_HEAP_POINTER
+   EMBEDDED_DESCRIPTOR_HANDLE impl(Handle);
+-  return {impl.extract<MTLD3D12SamplerDescriptorHeap>(), (UINT)impl.Descriptor};
++  return {
++      static_cast<MTLD3D12SamplerDescriptorHeap *>(FindDescriptorHeap(impl.Heap, DescriptorHeapKind::Sampler)),
++      (UINT)impl.Descriptor
++  };
+ #else
+   IMPLEMENT_ME
+   return {};
+@@ -338,7 +391,7 @@ GetSamplerDescriptorHeap(MTLD3D12Device *pDevice, D3D12_CPU_DESCRIPTOR_HANDLE Ha
+ inline D3D12_CPU_DESCRIPTOR_HANDLE
+ GetSamplerDescriptor(MTLD3D12SamplerDescriptorHeap *pHeap, UINT Index) {
+ #ifdef DXMT_USE_EMBEDDED_HEAP_POINTER
+-  return EMBEDDED_DESCRIPTOR_HANDLE(pHeap, Index);
++  return EMBEDDED_DESCRIPTOR_HANDLE(pHeap->handle_id, Index);
+ #else
+   IMPLEMENT_ME
+   return {};
 diff --git a/src/d3d12/d3d12_device_child.hpp b/src/d3d12/d3d12_device_child.hpp
 index 094fd72..d2fec52 100644
 --- a/src/d3d12/d3d12_device_child.hpp
@@ -2037,10 +2792,37 @@ index 402bcc9..f4455f0 100644
      D3D12_RESOURCE_STATE_STREAM_OUT | D3D12_RESOURCE_STATE_COPY_DEST | D3D12_RESOURCE_STATE_RESOLVE_DEST |
      D3D12_RESOURCE_STATE_VIDEO_DECODE_WRITE | D3D12_RESOURCE_STATE_VIDEO_PROCESS_WRITE |
 diff --git a/src/d3d12/d3d12_root_signature.cpp b/src/d3d12/d3d12_root_signature.cpp
-index 7a24aac..0c36b9e 100644
+index 7a24aac..f67a687 100644
 --- a/src/d3d12/d3d12_root_signature.cpp
 +++ b/src/d3d12/d3d12_root_signature.cpp
-@@ -454,6 +454,16 @@ public:
+@@ -309,6 +309,8 @@ D3D12CreateVersionedRootSignatureDeserializer(
+ 
+   const void *pRawRootSig;
+   UINT RawRootSigSize;
++  if (!microsoft::DXBCContainerFits(pBytecode, DataSize))
++    return E_INVALIDARG;
+   HRESULT hr = microsoft::DXBCGetRootSignature(pBytecode, &pRawRootSig, &RawRootSigSize);
+   if (FAILED(hr))
+     return hr;
+@@ -326,6 +328,8 @@ D3D12CreateRootSignatureDeserializer(const void *pBytecode, SIZE_T DataSize, REF
+ 
+   const void *pRawRootSig;
+   UINT RawRootSigSize;
++  if (!microsoft::DXBCContainerFits(pBytecode, DataSize))
++    return E_INVALIDARG;
+   HRESULT hr = microsoft::DXBCGetRootSignature(pBytecode, &pRawRootSig, &RawRootSigSize);
+   if (FAILED(hr))
+     return hr;
+@@ -391,6 +395,8 @@ public:
+   Initialize() {
+     const void *pRawRootSig;
+     UINT RawRootSigSize;
++    if (!microsoft::DXBCContainerFits(blob_.data(), blob_.size()))
++      return E_INVALIDARG;
+     HRESULT hr = microsoft::DXBCGetRootSignature(blob_.data(), &pRawRootSig, &RawRootSigSize);
+     if (FAILED(hr))
+       return hr;
+@@ -454,6 +460,16 @@ public:
  
      auto [offsets, total_qwords] = CalculateRootSignatureQwordOffsets(desc);
      qword_offsets_ = offsets;
@@ -2441,7 +3223,7 @@ index 021bcfe..33b0542 100644
  
    HRESULT STDMETHODCALLTYPE
 diff --git a/src/d3d12/d3d12_texture.cpp b/src/d3d12/d3d12_texture.cpp
-index 5d29ca1..f794158 100644
+index 5d29ca1..88c4385 100644
 --- a/src/d3d12/d3d12_texture.cpp
 +++ b/src/d3d12/d3d12_texture.cpp
 @@ -20,6 +20,9 @@
@@ -2506,7 +3288,34 @@ index 5d29ca1..f794158 100644
      if (texture && texture->current() && !texture->current()->flags().test(TextureAllocationFlag::AllocatedOnHeap))
        device_->UnregisterResidency(texture->current()->texture());
    }
-@@ -668,7 +708,7 @@ public:
+@@ -380,6 +420,8 @@ public:
+     }
+ 
+     auto [Heap, Index] = GetShaderVisibleDescriptorHeap(device_, Descriptor);
++    if (!Heap)
++      return E_INVALIDARG;
+     TextureViewKey View = texture->fullView;
+ 
+     TextureViewDescriptor view_descriptor;
+@@ -543,6 +585,8 @@ public:
+     }
+ 
+     auto [Heap, Index] = GetShaderVisibleDescriptorHeap(device_, Descriptor);
++    if (!Heap)
++      return E_INVALIDARG;
+     TextureViewKey View = texture->fullView;
+ 
+     TextureViewDescriptor view_descriptor;
+@@ -630,6 +674,8 @@ public:
+     }
+ 
+     auto [Heap, Index] = GetRenderTargetHeap(device_, Descriptor);
++    if (!Heap)
++      return E_INVALIDARG;
+     TextureViewKey View = texture->fullView;
+ 
+     TextureViewDescriptor view_descriptor;
+@@ -668,7 +714,7 @@ public:
      }
      case D3D12_RTV_DIMENSION_TEXTURE2D: {
        if (ViewDesc.Texture2D.PlaneSlice)
@@ -2515,7 +3324,7 @@ index 5d29ca1..f794158 100644
        view_descriptor.type = WMTTextureType2D; // FIXME: lowering to 2d array
        view_descriptor.firstMiplevel = ViewDesc.Texture2D.MipSlice;
        view_descriptor.miplevelCount = 1;
-@@ -679,7 +719,7 @@ public:
+@@ -679,7 +725,7 @@ public:
      }
      case D3D12_RTV_DIMENSION_TEXTURE2DARRAY: {
        if (ViewDesc.Texture2DArray.PlaneSlice)
@@ -2524,7 +3333,16 @@ index 5d29ca1..f794158 100644
        view_descriptor.type = WMTTextureType2DArray;
        view_descriptor.firstMiplevel = ViewDesc.Texture2DArray.MipSlice;
        view_descriptor.miplevelCount = 1;
-@@ -840,7 +880,11 @@ public:
+@@ -749,6 +795,8 @@ public:
+     }
+ 
+     auto [Heap, Index] = GetRenderTargetHeap(device_, Descriptor);
++    if (!Heap)
++      return E_INVALIDARG;
+     TextureViewKey View = texture->fullView;
+ 
+     TextureViewDescriptor view_descriptor;
+@@ -840,7 +888,11 @@ public:
        UINT *TotalTileCount, D3D12_PACKED_MIP_INFO *PackedMipInfo, D3D12_TILE_SHAPE *StandardTitleShape,
        UINT *SubresourceTilingCount, UINT FirstSubresourceTiling, D3D12_SUBRESOURCE_TILING *SubresourceTilings
    ) {
@@ -2537,7 +3355,7 @@ index 5d29ca1..f794158 100644
    };
  };
  
-@@ -859,6 +903,17 @@ CreateCommittedTexture(
+@@ -859,6 +911,17 @@ CreateCommittedTexture(
    return texture->QueryInterface(riid, ppResource);
  }
  
@@ -2555,7 +3373,7 @@ index 5d29ca1..f794158 100644
  HRESULT
  CreatePlacedTexture(
      MTLD3D12Device *pDevice, MTLD3D12Heap *pHeap, UINT64 HeapOffset, const D3D12_RESOURCE_DESC *pDesc,
-@@ -867,6 +922,9 @@ CreatePlacedTexture(
+@@ -867,6 +930,9 @@ CreatePlacedTexture(
    auto texture = Com(new MTLD3D12Texture(pDevice));
    D3D12_HEAP_DESC heap_desc = pHeap->GetDesc();
  

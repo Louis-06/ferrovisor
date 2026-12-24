@@ -535,6 +535,10 @@ impl FuseServer {
     }
 
     fn reopen(&self, node: u64, is_dir: bool, flags: i32) -> Option<Handle> {
+        // Passé en lecture seule depuis l'enregistrement : pas de fichier rouvert en écriture.
+        if self.cfg.readonly && flags & libc::O_ACCMODE != libc::O_RDONLY {
+            return None;
+        }
         if is_dir {
             let dir = self.walk(node).ok()?;
             let fd = sys_openat(dir.as_raw_fd(), c".", DIR_FLAGS, 0).ok()?;

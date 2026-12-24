@@ -190,7 +190,7 @@ impl Manager {
         if let Some(s) = &session {
             bundle.save(&session_hardware(s, &current))?;
         }
-        let resumed = self.reload_memory(bundle, &meta, &|_| {});
+        let resumed = self.reload_memory(bundle, &meta, &current, &|_| {});
         bundle.save(&current)?;
         let vm = resumed.map_err(failed)?;
         self.drop_suspended(bundle);

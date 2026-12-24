@@ -121,19 +121,11 @@ struct UpdateSheet: View {
     let model: AppModel
     private var updates: UpdateCheck { model.updates }
 
-    /// Markdown simple : gras, liens, code.
-    private var notes: AttributedString {
-        let text = ReleaseNotes.text(release.notes)
-        let options = AttributedString.MarkdownParsingOptions(
-            interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Ferrovisor \(release.version)").font(.title2.bold())
             ScrollView {
-                Text(notes).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                Text(ReleaseNotes.attributed(release.notes)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(height: 260)
             .padding(10)

@@ -892,6 +892,10 @@ impl Inner {
         loop {
             // Portail des instantanés, sauf si un appareil est branché : une commande peut alors
             // attendre un transfert qui a lui-même besoin du portail (et l'instantané est refusé).
+            // Un anneau refermé sur lui-même ne s'épuise jamais : l'arrêt de la machine doit passer quand même.
+            if self.stop.load(Ordering::SeqCst) {
+                return;
+            }
             let alone = self.lock().ports.iter().all(|p| p.dev.is_none());
             let _gate = alone.then(|| snap::gate().enter());
             let t = {
@@ -975,14 +979,18 @@ impl Inner {
 
     fn address_device(self: &Arc<Self>, slot: usize, t: &Trb) -> u32 {
         let input = t.param & !0xf;
-        self.close(slot, |i| i == 1);
-        let mut c = self.lock();
         let read = |off: u64| self.mem.read_u32(input.wrapping_add(off)).unwrap_or(0);
+        // Prise demandée, lue une seule fois. Si elle change, plus aucun point ne doit rester sur l'ancien appareil :
+        // il survivrait à son retrait.
+        let port = (read(32 + 4) >> 16 & 0xff) as usize;
+        let before = self.lock().slots[slot].as_ref().and_then(|s| s.port);
+        let moved = before.is_some_and(|p| p + 1 != port);
+        self.close(slot, |i| i == 1 || moved);
+        let mut c = self.lock();
         let (Some(out), 3) = (self.out_ctx(&c, slot), read(4) & 3) else {
             return CC_PARAMETER;
         };
         // Appareil derrière un concentrateur : non géré.
-        let port = (read(32 + 4) >> 16 & 0xff) as usize;
         if read(32) & 0xf_ffff != 0 || port == 0 || port > PORTS {
             return CC_PARAMETER;
         }
@@ -1030,13 +1038,13 @@ impl Inner {
         } else {
             (read(0) & !3, read(4) & !3)
         };
-        let (out, dev) = {
+        let (out, port, dev) = {
             let c = self.lock();
             let port = c.slots[slot].as_ref().and_then(|s| s.port);
             let (Some(out), Some(port)) = (self.out_ctx(&c, slot), port) else {
                 return CC_CONTEXT_STATE;
             };
-            (out, c.ports[port].dev.clone())
+            (out, port, c.ports[port].dev.clone())
         };
         let kind = |i: usize| read(32 * (i as u64 + 1) + 4) >> 3 & 7;
         // Types 1 et 5 : isochrone. Refus propre : le pilote garde le réglage précédent.
@@ -1045,6 +1053,11 @@ impl Inner {
         }
         self.close(slot, |i| i > 1 && (drop_flags | add) >> i & 1 != 0);
         let mut c = self.lock();
+        // Retiré pendant la fermeture des points : on ne rouvre rien dessus.
+        let dev = dev.filter(|d| {
+            let now = c.ports[port].dev.as_ref();
+            now.is_some_and(|n| Arc::ptr_eq(n, d))
+        });
         for i in 2..32usize {
             let at = 32 * i as u64;
             if drop_flags >> i & 1 != 0 {
@@ -1347,14 +1360,18 @@ impl Hub {
     pub fn detach(&self, i: usize) -> bool {
         let slots: Vec<usize> = {
             let mut c = self.0.lock();
-            if !c.ports.get(i).is_some_and(|p| p.dev.is_some()) {
+            let Some(dev) = c.ports.get_mut(i).and_then(|p| p.dev.take()) else {
                 return false;
-            }
-            c.ports[i].dev = None;
+            };
             c.plug(i);
             self.0.port_event(&mut c, i);
             (1..=MAX_SLOTS)
-                .filter(|s| c.slots[*s].as_ref().is_some_and(|s| s.port == Some(i)))
+                .filter(|s| {
+                    c.slots[*s].as_ref().is_some_and(|s| {
+                        let mut eps = s.eps.iter().flatten();
+                        s.port == Some(i) || eps.any(|e| Arc::ptr_eq(&e.dev, &dev))
+                    })
+                })
                 .collect()
         };
         for s in slots {
@@ -1845,6 +1862,42 @@ mod tests {
             d.mem.read(DATA, &mut sense);
             assert_eq!((sense[2], sense[12]), (5, 0x21));
         }
+    }
+
+    /// Un emplacement réadressé vers une autre prise ne garde rien de l'appareil précédent.
+    #[test]
+    fn appareil_retire_apres_changement_de_prise() {
+        let mut d = Driver::new();
+        let (a, _fa) = disk(Speed::High);
+        let (b, _fb) = disk(Speed::High);
+        let port = d.plug(a.clone());
+        assert_eq!(d.configure(&[(3, 6), (4, 2)]), CC_SUCCESS);
+        let other = d.x.hub().attach(b).unwrap();
+        assert_eq!(d.event().0, EV_PORT);
+        d.mem.write_u32(INPUT + 4, 3);
+        d.mem.write_u32(INPUT + 36, (other as u32 + 1) << 16);
+        assert_eq!(
+            d.command(INPUT, CR_ADDRESS_DEVICE << 10 | 1 << 24),
+            CC_SUCCESS
+        );
+        assert!(d.x.hub().detach(port));
+        let t0 = Instant::now();
+        while Arc::strong_count(&a) != 1 {
+            assert!(t0.elapsed() < Duration::from_secs(5), "appareil retenu");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn anneau_de_commandes_sans_fin_n_empeche_pas_l_arret() {
+        let mut d = Driver::new();
+        d.push(0, 0, 0, CR_NOOP << 10);
+        d.push(0, CMD, 0, TRB_LINK << 10);
+        d.w(DB_OFF, 0);
+        d.event();
+        let t0 = Instant::now();
+        drop(d);
+        assert!(t0.elapsed() < Duration::from_secs(5));
     }
 
     #[test]

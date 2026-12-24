@@ -1132,6 +1132,8 @@ impl Worker {
     /// Commandes de présentation « blt » du pilote Windows. Comme pour les autres contextes, un échec n'est pas
     /// remonté à l'invité.
     fn blt_submit(&mut self, ctx: u32, words: &[u32]) {
+        // Une présentation copie quelques images : au-delà, l'invité ne ferait qu'occuper le fil de la carte.
+        let mut left = 1u64 << 30;
         for c in gpu_blt::parse(words) {
             let ok = match &c {
                 gpu_blt::Cmd::SetType(res, shape) => {
@@ -1143,6 +1145,10 @@ impl Worker {
                             .set_type(*res, *shape, || SharedMap::new(api.info(*res)?.fd, size?))
                 }
                 gpu_blt::Cmd::Copy(c) => {
+                    let Some(rest) = left.checked_sub(c.bytes()) else {
+                        break;
+                    };
+                    left = rest;
                     c.resources().iter().all(|r| self.blt.attached(ctx, *r))
                         && self.blt.copy(c, &mut self.gpu)
                 }
