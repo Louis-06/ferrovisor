@@ -271,8 +271,8 @@ en: Put a stopped VM back in the legacy `user` mode (the engine's NAT, 10.0.2.15
 fr: Démon fv-netd : `status`, `start` ou `stop`
 en: fv-netd daemon: `status`, `start` or `stop`
 
-fr: Action : `status`, `start` ou `stop`
-en: Action: `status`, `start` or `stop`
+fr: Action (voir la description de la commande)
+en: Action (see the command description)
 
 fr: Redirections de ports du Mac vers les VM (réseaux Partagé et Interne)
 en: Port forwarding from the Mac to VMs (Shared and Internal networks)

@@ -82,7 +82,7 @@ fn localized_command_with(tr: &dyn Fn(&str) -> String) -> clap::Command {
             "proto" => "Protocole : `tcp` ou `udp`",
             "port" => "Port",
             "mode" => "Mode",
-            "action" => "Action : `status`, `start` ou `stop`",
+            "action" => "Action (voir la description de la commande)",
             "target" => "Cible : nom de VM, ou réseau (voir l'aide de la commande)",
             "snapshot" => "Nom de l'instantané",
             "description" => "Description libre",
