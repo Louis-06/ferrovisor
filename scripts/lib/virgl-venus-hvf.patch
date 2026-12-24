@@ -669,6 +669,120 @@ index 11e2187..6ec54d2 100644
     case VIRGL_RESOURCE_FD_SHM:
        /* validate the seals and size here */
        reply_fd_valid = !add_required_seals_to_fd(reply_fd) &&
+diff --git a/src/venus/venus-protocol/vn_protocol_renderer_cs.h b/src/venus/venus-protocol/vn_protocol_renderer_cs.h
+index e423c95..53e9d43 100644
+--- a/src/venus/venus-protocol/vn_protocol_renderer_cs.h
++++ b/src/venus/venus-protocol/vn_protocol_renderer_cs.h
+@@ -76,6 +76,12 @@ vn_cs_decoder_get_fatal(const struct vn_cs_decoder *dec)
+    return vkr_cs_decoder_get_fatal(d);
+ }
+ 
++static inline struct vkr_object *
++vn_cs_decoder_try_lookup_object(const struct vn_cs_decoder *dec, vn_object_id id, VkObjectType type)
++{
++    return vkr_cs_decoder_try_lookup_object((const struct vkr_cs_decoder *)dec, id, type);
++}
++
+ static inline void *
+ vn_cs_decoder_lookup_object(const struct vn_cs_decoder *dec, vn_object_id id, VkObjectType type)
+ {
+diff --git a/src/venus/venus-protocol/vn_protocol_renderer_device_memory.h b/src/venus/venus-protocol/vn_protocol_renderer_device_memory.h
+index d91a76f..ec09526 100644
+--- a/src/venus/venus-protocol/vn_protocol_renderer_device_memory.h
++++ b/src/venus/venus-protocol/vn_protocol_renderer_device_memory.h
+@@ -815,7 +815,9 @@ static inline void vn_encode_vkAllocateMemory_reply(struct vn_cs_encoder *enc, c
+ static inline void vn_decode_vkFreeMemory_args_temp(struct vn_cs_decoder *dec, struct vn_command_vkFreeMemory *args)
+ {
+     vn_decode_VkDevice_lookup(dec, &args->device);
+-    vn_decode_VkDeviceMemory_lookup(dec, &args->memory);
++    uint64_t memory_id;
++    vn_decode_uint64_t(dec, &memory_id);
++    args->memory = (VkDeviceMemory)(uintptr_t)vn_cs_decoder_try_lookup_object(dec, memory_id, VK_OBJECT_TYPE_DEVICE_MEMORY);
+     if (vn_decode_simple_pointer(dec)) {
+         vn_cs_decoder_set_fatal(dec);
+     } else {
+diff --git a/src/venus/vkr_cs.h b/src/venus/vkr_cs.h
+index c72c5cc..bf5092f 100644
+--- a/src/venus/vkr_cs.h
++++ b/src/venus/vkr_cs.h
+@@ -298,6 +298,28 @@ vkr_cs_decoder_peek(const struct vkr_cs_decoder *dec,
+    vkr_cs_decoder_peek_internal(dec, size, val, val_size);
+ }
+ 
++/* Like vkr_cs_decoder_lookup_object, for the one command that may name an object
++ * the host failed to create: the guest allocates memory without waiting for the
++ * result, and releases it when a later step fails.
++ */
++static inline struct vkr_object *
++vkr_cs_decoder_try_lookup_object(const struct vkr_cs_decoder *dec,
++                                 vkr_object_id id,
++                                 VkObjectType type)
++{
++   mtx_lock(dec->object_mutex);
++   const struct hash_entry *entry =
++      _mesa_hash_table_search((struct hash_table *)dec->object_table, &id);
++   struct vkr_object *obj = entry ? entry->data : NULL;
++   mtx_unlock(dec->object_mutex);
++   if (unlikely(obj && obj->type != type)) {
++      vkr_log("object %" PRIu64 " has type %d, not %d", id, obj->type, type);
++      vkr_cs_decoder_set_fatal(dec);
++      return NULL;
++   }
++   return obj;
++}
++
+ static inline struct vkr_object *
+ vkr_cs_decoder_lookup_object(const struct vkr_cs_decoder *dec,
+                              vkr_object_id id,
+diff --git a/src/venus/vkr_device_memory.c b/src/venus/vkr_device_memory.c
+index 1c460fd..f6dbdce 100644
+--- a/src/venus/vkr_device_memory.c
++++ b/src/venus/vkr_device_memory.c
+@@ -295,7 +295,7 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+    struct vkr_physical_device *physical_dev = dev->physical_device;
+ 
+    VkMemoryAllocateInfo *alloc_info = (VkMemoryAllocateInfo *)args->pAllocateInfo;
+-   const uint32_t mem_type_index = alloc_info->memoryTypeIndex;
++   uint32_t mem_type_index = alloc_info->memoryTypeIndex;
+    if (unlikely(mem_type_index >= physical_dev->memory_properties.memoryTypeCount)) {
+       args->ret = VK_ERROR_UNKNOWN;
+       return;
+@@ -333,7 +333,7 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+     * Skip forcing external if a valid VkImportMemoryResourceInfoMESA is provided, since
+     * the mapping will be directly set up from the existing virgl resource.
+     */
+-   const uint32_t property_flags =
++   uint32_t property_flags =
+       physical_dev->memory_properties.memoryTypes[mem_type_index].propertyFlags;
+    uint32_t valid_fd_types = 0;
+    int udmabuf_fd = -1;
+@@ -380,6 +380,26 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+       args->ret = dev->GetMemoryHostPointerPropertiesEXT(
+          dev->base.handle.device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
+          shm->ptr, &host_props);
++      const VkMemoryDedicatedAllocateInfo *dedicated =
++         vkr_find_struct(alloc_info->pNext, VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO);
++      if (args->ret == VK_SUCCESS && !(host_props.memoryTypeBits & (1u << mem_type_index)) &&
++          !(dedicated && dedicated->image)) {
++         /* Memory to export of a type private to the GPU (window system buffers):
++          * use an importable type that has at least the same properties.  Not for
++          * images, whose content may not live in the imported pages.
++          */
++         const VkPhysicalDeviceMemoryProperties *props = &physical_dev->memory_properties;
++         for (uint32_t i = 0; i < props->memoryTypeCount; i++) {
++            const uint32_t flags = props->memoryTypes[i].propertyFlags;
++            if ((host_props.memoryTypeBits & (1u << i)) &&
++                (flags & property_flags) == property_flags) {
++               mem_type_index = i;
++               property_flags = flags;
++               alloc_info->memoryTypeIndex = i;
++               break;
++            }
++         }
++      }
+       if (args->ret == VK_SUCCESS && !(host_props.memoryTypeBits & (1u << mem_type_index))) {
+          vkr_log("host memory import is unsupported for memory type %u", mem_type_index);
+          args->ret = VK_ERROR_INVALID_EXTERNAL_HANDLE;
 diff --git a/src/venus/vkr_ring.c b/src/venus/vkr_ring.c
 index dc6b578..7bc79df 100644
 --- a/src/venus/vkr_ring.c
@@ -731,11 +845,78 @@ index 09c204c..d6d38aa 100644
     {
        assert(ctx->retire_fences);
        ctx->retire_fences(ctx);
+diff --git a/src/vrend/vrend_decode.c b/src/vrend/vrend_decode.c
+index 7774a25..cb3be0e 100644
+--- a/src/vrend/vrend_decode.c
++++ b/src/vrend/vrend_decode.c
+@@ -2061,6 +2061,8 @@ static int vrend_decode_ctx_submit_cmd(struct virgl_context *ctx,
+    if (bret == false)
+       return EINVAL;
+ 
++   vrend_renderer_begin_submit();
++
+    if (VREND_DEBUG_ENABLED &&
+        vrend_debug(gdctx->grctx, dbg_dump_cmd_streams) &&
+        size > TRANSFER_HEADER_SIZE) {
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 7ea111b..c452869 100644
+index 7ea111b..782eca2 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
-@@ -7549,6 +7549,8 @@ static void vrend_renderer_use_threaded_sync(void)
+@@ -30,6 +30,8 @@
+ #include <stdio.h>
+ #include <string.h>
+ #include <errno.h>
++#include <sys/mman.h>
++#include <sys/stat.h>
+ #include "pipe/p_shader_tokens.h"
+ 
+ #include "pipe/p_defines.h"
+@@ -5360,6 +5362,34 @@ static void vrend_draw_bind_vertex_binding(struct vrend_context *ctx,
+    }
+ }
+ 
++static uint64_t shm_submit_serial = 1;
++
++void vrend_renderer_begin_submit(void)
++{
++   shm_submit_serial++;
++}
++
++static void vrend_resource_refresh_shm(struct vrend_resource *res)
++{
++   if (likely(!res->shm_ptr) || res->shm_serial == shm_submit_serial)
++      return;
++   res->shm_serial = shm_submit_serial;
++
++   const struct vrend_format_table *conv = &tex_conv_table[res->base.format];
++   GLint bound = 0;
++   glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
++   glBindBufferARB(GL_PIXEL_UNPACK_BUFFER_ARB, 0);
++   glBindTexture(GL_TEXTURE_2D, res->gl_id);
++   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
++   glPixelStorei(GL_UNPACK_ROW_LENGTH, res->shm_row_length);
++   glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, res->base.width0, res->base.height0,
++                   conv->glformat, conv->gltype,
++                   (const char *)res->shm_ptr + res->shm_offset);
++   glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
++   glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
++   glBindTexture(GL_TEXTURE_2D, bound);
++}
++
+ static GLuint vrend_draw_bind_samplers_shader(struct vrend_sub_context *sub_ctx,
+                                               int shader_type,
+                                               GLuint next_sampler_id)
+@@ -5375,6 +5405,9 @@ static GLuint vrend_draw_bind_samplers_shader(struct vrend_sub_context *sub_ctx,
+       int i = u_bit_scan(&mask);
+       struct vrend_sampler_view *tview = shader_view->views[i];
+ 
++      if (tview && tview->texture)
++         vrend_resource_refresh_shm(tview->texture);
++
+       if ((dirty & (1 << i)) && tview) {
+          glActiveTexture(GL_TEXTURE0 + next_sampler_id);
+          glUniform1i(sprog->sampler_locs[shader_type][sampler_index], next_sampler_id);
+@@ -7549,6 +7582,8 @@ static void vrend_renderer_use_threaded_sync(void)
     vrend_state.sync_context = vrend_clicbs->create_gl_context_surfaceless(0, &ctx_params);
     if (vrend_state.sync_context == NULL) {
        virgl_error("Failed to create sync opengl context\n");
@@ -744,7 +925,7 @@ index 7ea111b..c452869 100644
        return;
     }
  
-@@ -7557,6 +7559,8 @@ static void vrend_renderer_use_threaded_sync(void)
+@@ -7557,6 +7592,8 @@ static void vrend_renderer_use_threaded_sync(void)
        if (vrend_state.eventfd == -1) {
           virgl_error("Failed to create eventfd\n");
           vrend_clicbs->destroy_gl_context_surfaceless(vrend_state.sync_context);
@@ -753,7 +934,7 @@ index 7ea111b..c452869 100644
           return;
        }
     }
-@@ -7578,6 +7582,8 @@ static void vrend_renderer_use_threaded_sync(void)
+@@ -7578,6 +7615,8 @@ static void vrend_renderer_use_threaded_sync(void)
        mtx_destroy(&vrend_state.fence_mutex);
        cnd_destroy(&vrend_state.poll_cond);
        mtx_destroy(&vrend_state.poll_mutex);
@@ -762,3 +943,141 @@ index 7ea111b..c452869 100644
     }
  }
  
+@@ -9144,6 +9183,9 @@ void vrend_renderer_resource_destroy(struct vrend_resource *res)
+       glDeleteRenderbuffers(1, &res->rbo_id);
+    }
+ 
++   if (res->shm_ptr)
++      munmap(res->shm_ptr, res->shm_size);
++
+    if (has_bit(res->storage_bits, VREND_STORAGE_GL_MEMOBJ)) {
+       glDeleteMemoryObjectsEXT(1, &res->memobj);
+    }
+@@ -10290,6 +10332,7 @@ static int vrend_renderer_transfer_internal(struct vrend_context *ctx,
+    case VIRGL_TRANSFER_TO_HOST:
+       return vrend_renderer_transfer_write_iov(ctx, res, iov, num_iovs, info);
+    case VIRGL_TRANSFER_FROM_HOST:
++      vrend_resource_refresh_shm(res);
+       return vrend_renderer_transfer_send_iov(ctx, res, iov, num_iovs, info);
+ 
+    default:
+@@ -11096,6 +11139,8 @@ void vrend_renderer_resource_copy_region(struct vrend_context *ctx,
+       return;
+    }
+ 
++   vrend_resource_refresh_shm(src_res);
++
+    if (!resource_contains_box(src_res, src_box, src_level)) {
+       vrend_report_context_error(ctx, VIRGL_ERROR_CTX_ILLEGAL_CMD_BUFFER, src_handle);
+       return;
+@@ -11653,6 +11698,8 @@ void vrend_renderer_blit(struct vrend_context *ctx,
+    if (ctx->in_error)
+       return;
+ 
++   vrend_resource_refresh_shm(src_res);
++
+    if (unlikely(info->src.format >= VIRGL_FORMAT_MAX ||
+                 tex_conv_table[info->src.format].format == VIRGL_FORMAT_NONE)) {
+       vrend_report_context_error(ctx, VIRGL_ERROR_CTX_ILLEGAL_FORMAT, info->src.format);
+@@ -14015,6 +14062,47 @@ struct pipe_resource *vrend_get_blob_pipe(struct vrend_context *ctx, uint64_t bl
+    return NULL;
+ }
+ 
++/* Texture whose pixels live in shared memory written by another context.  The
++ * layout comes from the guest: everything is checked against the real size of
++ * the shared memory.
++ */
++static int vrend_resource_import_shm(struct vrend_resource *gr, int fd,
++                                     const struct vrend_renderer_resource_set_type_args *args)
++{
++   const uint32_t format = gr->base.format;
++   if (format >= VIRGL_FORMAT_MAX || !tex_conv_table[format].internalformat ||
++       !tex_conv_table[format].glformat || util_format_get_blockwidth(format) != 1 ||
++       util_format_get_blockheight(format) != 1)
++      return EINVAL;
++
++   const uint32_t bpp = util_format_get_blocksize(format);
++   const uint32_t stride = args->plane_strides[0];
++   const uint64_t row = (uint64_t)args->width * bpp;
++   struct stat st;
++   if (!bpp || !args->width || !args->height || stride % bpp || stride < row ||
++       args->width > vrend_state.max_texture_2d_size ||
++       args->height > vrend_state.max_texture_2d_size || fstat(fd, &st) || st.st_size <= 0 ||
++       args->plane_offsets[0] + (uint64_t)stride * (args->height - 1) + row >
++          (uint64_t)st.st_size)
++      return EINVAL;
++
++   void *ptr = mmap(NULL, st.st_size, PROT_READ, MAP_SHARED, fd, 0);
++   if (ptr == MAP_FAILED)
++      return ENOMEM;
++
++   const int ret = vrend_resource_alloc_texture(gr, format, NULL);
++   if (ret) {
++      munmap(ptr, st.st_size);
++      return ret;
++   }
++
++   gr->shm_ptr = ptr;
++   gr->shm_size = st.st_size;
++   gr->shm_offset = args->plane_offsets[0];
++   gr->shm_row_length = stride / bpp;
++   return 0;
++}
++
+ int
+ vrend_renderer_pipe_resource_set_type(struct vrend_context *ctx,
+                                       uint32_t res_id,
+@@ -14179,6 +14267,15 @@ vrend_renderer_pipe_resource_set_type(struct vrend_context *ctx,
+ #else /* HAVE_EPOXY_EGL_H */
+       {
+ #endif /* HAVE_EPOXY_EGL_H */
++         if (res->fd_type == VIRGL_RESOURCE_FD_SHM) {
++            const int ret = vrend_resource_import_shm(gr, res->fd, args);
++            if (ret) {
++               FREE(gr);
++               return ret;
++            }
++            goto typed;
++         }
++
+          int fd = -1;
+          GLenum internalformat = tex_conv_table[gr->base.format].internalformat;
+ 
+@@ -14215,6 +14312,7 @@ vrend_renderer_pipe_resource_set_type(struct vrend_context *ctx,
+          glBindTexture(gr->target, 0);
+          gr->is_imported = true;
+       }
++typed:
+       res->pipe_resource = &gr->base;
+    }
+ 
+diff --git a/src/vrend/vrend_renderer.h b/src/vrend/vrend_renderer.h
+index 814eb7e..5d6d9d1 100644
+--- a/src/vrend/vrend_renderer.h
++++ b/src/vrend/vrend_renderer.h
+@@ -126,6 +126,16 @@ struct vrend_resource {
+    uint32_t blob_id;
+    struct list_head head;
+    bool is_imported;
++
++   /* Pixels shared by another context (a Vulkan swapchain) that this GL cannot
++    * use as texture storage: they are copied into the texture before it is
++    * read, once per command submission.
++    */
++   void *shm_ptr;
++   size_t shm_size;
++   uint32_t shm_offset;
++   uint32_t shm_row_length;
++   uint64_t shm_serial;
+ };
+ 
+ #define VIRGL_TEXTURE_NEED_SWIZZLE        (1 << 0)
+@@ -634,6 +644,8 @@ vrend_renderer_pipe_resource_create(struct vrend_context *ctx, uint32_t blob_id,
+ 
+ struct pipe_resource *vrend_get_blob_pipe(struct vrend_context *ctx, uint64_t blob_id);
+ 
++void vrend_renderer_begin_submit(void);
++
+ int
+ vrend_renderer_pipe_resource_set_type(struct vrend_context *ctx,
+                                       uint32_t res_id,

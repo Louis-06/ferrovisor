@@ -351,7 +351,7 @@ traduit OpenGL en Direct3D 12, que Ferrovisor accélère : Blender voit une cart
 Trop lent pour travailler (amélioré ensuite : § 28o). Pendant le dessin, Blender n'utilise qu'un quart de cœur et le processus 3D attend presque tout le temps :
 la piste est l'attente entre les deux, pas la puissance de la carte.
 
-**Restent** : à la fermeture, `vkcube` s'arrête parfois sur une erreur de Venus, avec l'ancien moteur comme avec le nouveau. Non relus :
+**Restent** : à la fermeture, `vkcube` s'arrête parfois sur une erreur de Venus, avec l'ancien moteur comme avec le nouveau (corrigé en 28p). Non relus :
 présentation (DXGI), contextes différés, tessellation et vidéo de Direct3D 11. Dans Direct3D 12 et 11, certains décalages lus par la
 carte graphique elle-même ne sont pas vérifiés : ils restent dans la mémoire du processus 3D de la VM.
 
@@ -376,3 +376,21 @@ Vérifié : `d3d11_probe`, `d3d11_window`, `d3d11_close`, `d3d12_window`, `d3d12
 
 **Restent** : le pilote Windows dort au moins 1 ms à chaque réponse attendue ; il est signé, donc pas modifiable ici. Sans
 `--debug-gpu-force-workarounds`, Blender plante toujours dans `OpenGLOn12.dll`, à la même adresse.
+
+## 28p. Vulkan dans une fenêtre sous Linux
+
+`vkcube` ne plantait pas « parfois à la fermeture » : avec la carte Venus, il plantait à chaque lancement (10 sur 10), et sa
+fenêtre restait noire. Les essais réussis notés plus haut utilisaient sans doute `llvmpipe`, choisi quand le compte n'a pas accès
+à `/dev/dri/renderD128`. Trois causes, corrigées dans `scripts/lib/virgl-venus-hvf.patch` :
+
+1. la mémoire des images de fenêtre est demandée dans un type réservé à la carte, que MoltenVK ne sait pas importer. Un type
+   importable qui a au moins les mêmes propriétés la remplace, sauf pour la mémoire dédiée à une image ;
+2. Linux réserve la mémoire sans attendre la réponse, puis la libère si une étape échoue. Libérer une mémoire qui n'a jamais
+   existé arrêtait tout le contexte ; c'est maintenant sans effet ;
+3. le bureau reçoit l'image par `PIPE_RESOURCE_SET_TYPE`, qui n'était prévu qu'avec EGL. Avec l'OpenGL d'Apple (CGL), l'image
+   était refusée. Elle est maintenant recopiée depuis la mémoire partagée, au plus une fois par envoi de commandes. Les dimensions
+   données par la VM sont comparées à la taille réelle de cette mémoire.
+
+Kali (Xfce, X11), Apple M5 : 10 lancements sur 10 réussis, cube affiché ; trois fenêtres de tailles différentes ensemble ; arrêt
+forcé d'un cube sans effet sur le bureau ; modes de présentation 0 et 1 : environ 1 000 images/s, modes 2 et 3 : 59 images/s.
+Limites : Wayland non essayé ; ce que le bureau dessinerait lui-même dans une telle image serait perdu.

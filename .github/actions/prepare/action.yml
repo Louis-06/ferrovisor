@@ -9,10 +9,13 @@ runs:
   steps:
     - name: Xcode et Rust
       shell: bash
+      env:
+        # Version fixe, la même que sur le Mac de développement : une nouvelle version de Rust ajoute des contrôles.
+        RUST: "1.100.1"
       run: |
         sudo xcode-select -s /Applications/Xcode_27.3.app
-        rustup toolchain install stable --profile minimal -c rustfmt -c clippy
-        rustup default stable
+        rustup toolchain install "$RUST" --profile minimal -c rustfmt -c clippy
+        rustup default "$RUST"
         rustup target add aarch64-unknown-linux-musl aarch64-pc-windows-gnullvm
         rustc --version; swift --version
     - name: llvm-mingw (somme vérifiée)

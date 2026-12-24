@@ -62,6 +62,8 @@ la version exacte d'arrivée dans Linux n'a pas été recherchée, seulement 7.0
 
 ### 1.5 Ce que Venus ne fait pas ici : la présentation (observé)
 
+*Corrigé en 28p : les programmes Vulkan s'affichent maintenant dans une fenêtre sous X11.*
+
 - `vkmark` (paquet Debian `vkmark_2025.01-1+b1_arm64.deb`, sha256 `7ffc1e5a…311a`, installé dans le clone depuis `deb.debian.org` :
   Kali ne le propose pas) avec `--winsys headless` : `Aborted` à la création de la chaîne d'échange. Journal de l'hôte :
   `création du blob N (mem 2, flags 0x2, taille 0x4000) : -1` et, côté serveur de rendu, `vkr: host memory import is unsupported
