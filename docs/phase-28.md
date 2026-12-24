@@ -494,7 +494,8 @@ Dock qui ne bloquent plus la fermeture de session.
 La première ligne ne passe pas par le code changé : l'écart est la variation d'un passage à l'autre.
 
 **Écritures garanties (FUA)** : le drapeau était ignoré. Après une coupure de courant du Mac, une écriture annoncée comme garantie pouvait
-manquer. Il est maintenant respecté. Démarrage de Windows jusqu'à l'agent : 9,3 et 9,5 s avant, 11,0 et 10,0 s maintenant.
+manquer. Il est maintenant respecté. Démarrage de Windows jusqu'à l'agent, quatre
+essais alternés : 9,2 à 9,5 s avant, 9,6 à 9,9 s maintenant. L'écart vient sans doute de ces attentes (cause non mesurée).
 
 Essais sous Ubuntu, 2 à 4 programmes qui enregistrent sans arrêt : moteur tué, instantané à chaud puis retour, disque du Mac plein puis
 libéré. Aucun enregistrement garanti perdu, aucune erreur du système. Une vraie coupure de courant n'a pas été essayée.
@@ -502,8 +503,12 @@ libéré. Aucun enregistrement garanti perdu, aucune erreur du système. Une vra
 **Téléchargements** : un passage est limité à 30 s et seuls trois étaient permis par serveur ; une grosse image n'arrivait donc pas au bout
 sur une connexion lente. Un passage qui avance ne compte plus.
 
-**Installation de Linux en échec** : « Reprendre » et « Installer à la main » effacent le disque ; l'app et `fvctl` le disent et demandent
-confirmation.
+**Installation automatique en échec ou interrompue** : « Reprendre », « Installer à la main » et même « Démarrer » (après 1 Gio écrit,
+sans agent vu) vident le disque. L'app et `fvctl` demandent maintenant confirmation ; la règle est dans le cœur
+(`Manager::start_erases_disk`). Ces dialogues n'ont pas encore été essayés à l'écran.
+
+**App** : un échec de copie de fichiers est affiché ; moins de travail quand une fenêtre est masquée ; environ 400 lignes sans aucun appel
+retirées (exports UniFFI et restes de l'ancien moteur).
 
 **Réseau** : envoi depuis la VM 460 à 535 Mo/s, réception 760 à 1 120 Mo/s (Ubuntu, NAT). L'envoi se fait paquet par paquet ; le grouper
 (TSO) demanderait de revoir le démon, laissé pour après la bêta.

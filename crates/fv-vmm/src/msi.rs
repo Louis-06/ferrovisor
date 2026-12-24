@@ -114,11 +114,6 @@ impl MsiX {
         self.enabled
     }
 
-    /// Taille en octets de la table et du PBA (arrondi à 8).
-    pub fn table_size(&self) -> u64 {
-        self.entries.len() as u64 * 16
-    }
-
     /// Met à jour activation et masque de fonction (écriture du contrôle de message) ; les
     /// interruptions en attente sont livrées dès qu'elles ne sont plus masquées.
     pub fn set_control(&mut self, control: u16) {

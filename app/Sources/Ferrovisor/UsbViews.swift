@@ -64,6 +64,7 @@ struct UsbSection: View {
     let vm: VmInfo
     let model: AppModel
     let editable: Bool
+    @State private var visibility = VisibilityGate()
 
     var body: some View {
         Section("USB") {
@@ -81,9 +82,12 @@ struct UsbSection: View {
                     .font(.callout).foregroundStyle(.secondary).fullText()
             }
         }
+        .windowVisibility(visibility)
         .task(id: "usb-\(vm.name)-\(vm.state)") {
             guard vm.state == .running && vm.usbPorts else { return }
             while !Task.isCancelled {
+                await visibility.waitUntilVisible()
+                if Task.isCancelled { return }
                 await model.refreshUsb(vm.name)
                 try? await Task.sleep(for: .seconds(3))
             }

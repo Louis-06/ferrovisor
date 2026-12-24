@@ -190,9 +190,17 @@ final class AppModel {
     var usbDevices: [String: [UsbDeviceInfo]] = [:]
     var usbBusy: String?
 
+    /// Les lectures tournent en parallèle et peuvent finir dans le désordre.
+    @ObservationIgnored private var listRequested = 0
+    @ObservationIgnored private var listApplied = 0
+
     func refresh() async {
+        listRequested += 1
+        let request = listRequested
         do {
             let list = try await service.list()
+            guard request > listApplied else { return }
+            listApplied = request
             // Une affectation redessine tout ce qui lit la liste, même identique.
             if vms != list { vms = list }
             if !loaded { loaded = true }
@@ -530,6 +538,7 @@ final class AppModel {
     @discardableResult
     func start(_ name: String) async -> Bool {
         var ok = false
+        if (try? await service.startErasesDisk(name)) == true, !confirmEraseOnStart(name) { return false }
         finishTried.remove(name)
         let resuming = vms.first { $0.name == name }?.suspended == true
         let label =
@@ -541,6 +550,17 @@ final class AppModel {
             ok = true
         }
         return ok
+    }
+
+    private func confirmEraseOnStart(_ name: String) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .critical
+        alert.messageText = String(localized: "Réinstaller « \(name) » depuis le début ?")
+        alert.informativeText = InstallProgress.eraseWarning
+        alert.addButton(withTitle: String(localized: "Annuler"))
+        alert.addButton(withTitle: String(localized: "Réinstaller depuis le début")).hasDestructiveAction = true
+        NSApp.activate()
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     func pause(_ name: String) async {

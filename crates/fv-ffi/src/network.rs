@@ -307,14 +307,6 @@ impl From<&ShapeConfig> for ShapeInfo {
     }
 }
 
-/// Un profil prêt.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ShapeProfileInfo {
-    pub id: String,
-    pub label: String,
-    pub description: String,
-}
-
 /// Compteurs d'un sens du lien dégradé.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
 pub struct ShapeLaneInfo {
@@ -1015,24 +1007,6 @@ impl FvManager {
         Ok(self.manager.nic_set_link(&name, index as usize, up)?.into())
     }
 
-    /// Profils de qualité du lien prêts (Aucun, 3G, 4G, Wi-Fi médiocre, Satellite, Ligne perdue
-    /// à 10 %, Personnalisé).
-    pub fn list_shape_profiles(&self) -> Vec<ShapeProfileInfo> {
-        fv_core::network::SHAPE_PROFILES
-            .iter()
-            .map(|(id, label, d)| ShapeProfileInfo {
-                id: (*id).into(),
-                label: fv_i18n::tr(*label),
-                description: fv_i18n::tr(*d),
-            })
-            .collect()
-    }
-
-    /// Qualité du lien enregistrée de la carte `index`.
-    pub fn nic_shaping(&self, name: String, index: u32) -> Result<ShapeInfo, FvError> {
-        Ok((&self.manager.nic_shaping(&name, index as usize)?).into())
-    }
-
     /// Applique un profil prêt (`none` pour revenir à la normale), à chaud si la VM tourne.
     pub fn set_nic_shaping_profile(
         &self,
@@ -1140,17 +1114,6 @@ impl FvManager {
         Ok(self
             .manager
             .network_stats(None, Some(&name))
-            .unwrap_or_default()
-            .into_iter()
-            .map(Into::into)
-            .collect())
-    }
-
-    /// Statistiques de toutes les cartes d'un réseau.
-    pub fn network_stats(&self, network: String) -> Result<Vec<NicStats>, FvError> {
-        Ok(self
-            .manager
-            .network_stats(Some(&network), None)
             .unwrap_or_default()
             .into_iter()
             .map(Into::into)

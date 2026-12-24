@@ -119,45 +119,6 @@ pub fn attach_all(
     Ok(())
 }
 
-/// Numéro de descripteur sous lequel le moteur reçoit le socket de la carte `index` (hérité).
-pub const ENGINE_FD_BASE: i32 = 200;
-
-/// Crée, côté moteur, le socket datagramme de chaque carte : lié à `client_path`, tampons de
-/// 4 Mio (le tampon de réception par défaut de macOS, 4 Kio, ferait perdre ou retarder presque
-/// toutes les trames du démon vers le moteur) et connecté au socket du démon. Le moteur l'hérite via
-/// `local.type=fd` ; à appeler après `attach_all` (le socket du démon doit exister).
-pub fn open_engine_sockets(
-    bundle: &VmBundle,
-    config: &VmConfig,
-) -> Result<Vec<(i32, std::os::unix::net::UnixDatagram)>, BackendError> {
-    let mut out = Vec::new();
-    for n in nics(config, bundle) {
-        let _ = std::fs::remove_file(&n.client_path);
-        let s = std::os::unix::net::UnixDatagram::bind(&n.client_path)
-            .map_err(|e| BackendError::Share(format!("socket de la carte {} : {e}", n.index)))?;
-        {
-            use std::os::fd::AsRawFd;
-            for opt in [libc::SO_SNDBUF, libc::SO_RCVBUF] {
-                let v: libc::c_int = 4 << 20;
-                // SAFETY: descripteur valide, option entière.
-                unsafe {
-                    libc::setsockopt(
-                        s.as_raw_fd(),
-                        libc::SOL_SOCKET,
-                        opt,
-                        &v as *const _ as *const libc::c_void,
-                        std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-                    );
-                }
-            }
-        }
-        s.connect(&n.daemon_path)
-            .map_err(|e| BackendError::Share(format!("connexion de la carte {} : {e}", n.index)))?;
-        out.push((ENGINE_FD_BASE + n.index as i32, s));
-    }
-    Ok(out)
-}
-
 /// Nom de la carte `index` pour le moteur (identifiant du `-netdev` de l'ancien moteur, et de fv-vmm).
 pub fn engine_name(index: u32) -> String {
     format!("net{index}")
@@ -176,18 +137,6 @@ pub fn set_link_live(bundle: &VmBundle, index: u32, up: bool) -> Result<(), Back
         Some(&serde_json::json!({ "name": engine_name(index), "up": up })),
     )
     .map(|_| ())
-}
-
-/// Applique l'état de câble de la configuration à un moteur qui vient de démarrer (l'ancien moteur n'a pas
-/// d'option de démarrage « débranché » : `set_link` aussitôt après le lancement).
-pub fn apply_initial_links(bundle: &VmBundle, config: &VmConfig) {
-    for (i, a) in config.network.adapters.iter().enumerate() {
-        if a.link_down {
-            if let Err(e) = set_link_live(bundle, i as u32, false) {
-                tracing::warn!("câble de la carte {i} non débranché : {e}");
-            }
-        }
-    }
 }
 
 /// Déconnecte les cartes d'une VM (meilleur effort).

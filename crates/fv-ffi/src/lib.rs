@@ -20,7 +20,7 @@ mod snapshot;
 mod topology;
 mod tunnel;
 pub use agent::{AgentInfo, AgentListener, AgentSession, DropTicket, FileEntry};
-pub use display::{clamp_display_size, DisplaySession, DisplaySize, FrameSize, GuestLayoutKind};
+pub use display::{clamp_display_size, DisplaySession, DisplaySize, FrameSize};
 pub use images::{CancelToken, CatalogImage, ImageCacheState, ImageListener, ImagePhase};
 pub use logic::{
     EgressHealth, FirewallTemplateInfo, ForwardHealth, LinuxDistroChoice, LinuxSource, ShapeForm,
@@ -836,6 +836,11 @@ impl FvManager {
         Ok(())
     }
 
+    /// Le démarrage repart-il d'un disque vierge (installation automatique interrompue) ?
+    pub fn start_erases_disk(&self, name: String) -> Result<bool, FvError> {
+        Ok(self.manager.start_erases_disk(&name)?)
+    }
+
     pub fn eject_iso(&self, name: String) -> Result<(), FvError> {
         self.manager.eject(&name)?;
         Ok(())
@@ -1042,14 +1047,6 @@ impl FvManager {
 
     pub fn discard_suspended(&self, name: String) -> Result<(), FvError> {
         Ok(self.manager.discard_suspended(&name)?)
-    }
-
-    /// Pourquoi la VM ne peut pas être suspendue (`None` : elle le peut).
-    pub fn suspend_blocker(&self, name: String) -> Option<String> {
-        self.manager
-            .suspend_support(&name)
-            .err()
-            .map(|e| fv_i18n::tr(&e).to_string())
     }
 
     /// Change vCPU, mémoire et taille du disque (VM arrêtée ; le disque ne fait que grandir).

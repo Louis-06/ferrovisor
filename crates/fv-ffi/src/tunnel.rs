@@ -217,10 +217,6 @@ impl FvManager {
         Ok(self.manager.tunnel_set_autostart(&id, autostart)?)
     }
 
-    pub fn set_tunnel_token(&self, id: String, token: String) -> Result<(), FvError> {
-        Ok(self.manager.tunnel_set_token(&id, &token)?)
-    }
-
     pub fn tunnel_logs(&self, id: String, lines: u32) -> Result<Vec<String>, FvError> {
         Ok(self.manager.tunnel_logs(&id, lines as usize)?)
     }

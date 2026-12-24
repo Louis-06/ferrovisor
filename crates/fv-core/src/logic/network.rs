@@ -702,8 +702,6 @@ pub fn egress_live_text(opened: u64, refused: u64, cut: u64, udp: Option<bool>) 
 
 pub const EGRESS_NOTICE: &str = "Le trafic de cette carte sort par l'interface ou le proxy choisi, jamais autrement : si l'interface disparaît ou si le proxy ne répond plus, le trafic est bloqué (coupure de sécurité) et reprend tout seul au retour. Le DNS de la VM suit la même sortie (résolveur 1.1.1.1 par défaut), sans passer par le Mac.";
 
-pub const EGRESS_SHARED_ONLY: &str = "La sortie par interface ou proxy n'existe que sur les réseaux Partagés (avec accès Internet par le Mac).";
-
 /// Interfaces proposées : celles qui ont un lien d'abord, la route par défaut annotée.
 pub fn interface_menu_title(label: &str, is_default: bool, up: bool) -> String {
     let mut t = label.to_string();

@@ -42,6 +42,8 @@ struct DetailView: View {
     @State private var confirmingSecureBootCut = false
     @State private var confirmingForceStop = false
     @State private var editingHardware = false
+    @State private var confirmingReinstall = false
+    @State private var confirmingManualInstall = false
 
     private var busyLabel: String? { model.pending[vm.name] }
     private var idle: Bool { busyLabel == nil }
@@ -74,7 +76,6 @@ struct DetailView: View {
                 // Une fiche neuve par VM et par onglet : saisies et défilement ne passent pas de l'une à l'autre.
                 .id("\(vm.name)-\(model.detailTab.rawValue)")
         }
-        .onChange(of: vm.name) { fetchResult = nil }
         .task(id: "\(vm.name)-\(vm.state)-\(vm.secureBoot)") { await model.refreshSecureBoot(vm.name) }
         .task(id: "nics-\(vm.name)-\(vm.state)") {
             await model.loadNetworks()
@@ -187,13 +188,33 @@ struct DetailView: View {
             Text(label)
             if recovery {
                 Spacer()
-                Button("Reprendre") { Task { await model.retryInstall(vm.name) } }
-                Button("Installer à la main") { Task { await model.revertInstallToManual(vm.name) } }
+                Button("Réinstaller depuis le début") { confirmingReinstall = true }
+                Button("Installer à la main") { confirmingManualInstall = true }
             }
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+        .confirmationDialog(
+            "Réinstaller « \(vm.name) » depuis le début ?", isPresented: $confirmingReinstall,
+            titleVisibility: .visible
+        ) {
+            Button("Réinstaller depuis le début", role: .destructive) {
+                Task { await model.retryInstall(vm.name) }
+            }
+        } message: {
+            Text(InstallProgress.eraseWarning)
+        }
+        .confirmationDialog(
+            "Installer « \(vm.name) » à la main ?", isPresented: $confirmingManualInstall,
+            titleVisibility: .visible
+        ) {
+            Button("Effacer le disque et installer à la main", role: .destructive) {
+                Task { await model.revertInstallToManual(vm.name) }
+            }
+        } message: {
+            Text(InstallProgress.eraseWarning)
+        }
     }
 
     /// VM de l'ancien moteur : ne démarre plus (jamais de repli). La conversion n'existe plus que
@@ -766,7 +787,7 @@ struct DetailView: View {
 
     /// Linux : récupérer des fichiers de la VM vers le Mac (la copie par glisser-déposer
     /// Linux → Mac n'existe pas : le chemin est saisi, le dossier d'arrivée choisi).
-    @State private var fetchResult: String?
+    @State private var fetchResults: [String: String] = [:]
 
     private var guestFiles: some View {
         Section("Fichiers de la VM") {
@@ -779,7 +800,7 @@ struct DetailView: View {
             }
             .disabled(!isRunning || model.agents[vm.name]?.isConnected != true)
             .help("Copie un fichier ou dossier de la VM Linux (chemin absolu) dans un dossier du Mac")
-            if let fetchResult { Text(fetchResult).foregroundStyle(.secondary).fullText() }
+            if let result = fetchResults[vm.name] { Text(result).foregroundStyle(.secondary).fullText() }
         }
     }
 
@@ -795,7 +816,7 @@ struct DetailView: View {
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         let path = field.stringValue.trimmingCharacters(in: .whitespaces)
         guard path.hasPrefix("/") else {
-            fetchResult = String(localized: "Le chemin doit être absolu (commencer par /).")
+            fetchResults[vm.name] = String(localized: "Le chemin doit être absolu (commencer par /).")
             return
         }
         let panel = NSOpenPanel()
@@ -806,8 +827,9 @@ struct DetailView: View {
         guard panel.runModal() == .OK, let folder = panel.url, let agent = model.agents[vm.name] else {
             return
         }
-        fetchResult = String(localized: "Copie en cours…")
-        Task { fetchResult = await agent.fetchFromGuest(paths: [path], into: folder) }
+        let name = vm.name
+        fetchResults[name] = String(localized: "Copie en cours…")
+        Task { fetchResults[name] = await agent.fetchFromGuest(paths: [path], into: folder) }
     }
 
     /// « Monté sur Z: », échec signalé par l'agent, ou ce qui se passera au prochain démarrage.

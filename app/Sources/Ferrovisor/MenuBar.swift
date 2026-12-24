@@ -17,7 +17,7 @@ struct MenuBarContent: View {
                 } else {
                     Button(vm.startLabel) {
                         Task {
-                            if await model.start(vm.name) { show(vm.name) } else { showMain() }
+                            if await model.start(vm.name) { show(vm.name) } else { openWindow.showMain() }
                         }
                     }
                     .disabled(vm.state != .stopped || !vm.engineNative || model.pending[vm.name] != nil)
@@ -26,7 +26,7 @@ struct MenuBarContent: View {
             }
         }
         Divider()
-        Button("Ouvrir Ferrovisor") { showMain() }
+        Button("Ouvrir Ferrovisor") { openWindow.showMain() }
         Button("Quitter Ferrovisor") { NSApp.terminate(nil) }
             .help("Les VM en marche continuent")
     }
@@ -35,11 +35,13 @@ struct MenuBarContent: View {
         openWindow(id: "display", value: name)
         NSApp.activate()
     }
+}
 
+extension OpenWindowAction {
     /// Ramène la fenêtre principale si elle existe : `openWindow` en créerait une deuxième.
-    private func showMain() {
+    @MainActor func showMain() {
         let main = NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("main") == true }
-        if let main { main.makeKeyAndOrderFront(nil) } else { openWindow(id: "main") }
+        if let main { main.makeKeyAndOrderFront(nil) } else { self(id: "main") }
         NSApp.activate()
     }
 }

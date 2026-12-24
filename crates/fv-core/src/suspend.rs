@@ -118,12 +118,6 @@ impl Manager {
         }
     }
 
-    /// La VM peut-elle être suspendue ? `Err(raison)` sinon.
-    pub fn suspend_support(&self, name: &str) -> Result<(), String> {
-        let bundle = self.existing_bundle(name).map_err(|e| e.to_string())?;
-        self.backend.live_snapshot_support(&bundle)
-    }
-
     /// Écrit la mémoire de la VM sur le disque puis l'éteint. Sur échec, la VM continue.
     pub fn suspend(&self, name: &str, progress: ProgressFn<'_>) -> Result<(), CoreError> {
         let bundle = self.existing_bundle(name)?;

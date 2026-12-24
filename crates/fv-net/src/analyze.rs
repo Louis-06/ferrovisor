@@ -1686,20 +1686,6 @@ fn quic(c: &mut Ctx, d: &[u8], off: usize) -> bool {
     true
 }
 
-/// `true` si la charge UDP est un paquet QUIC à en-tête long (Initial, Handshake…).
-pub fn is_quic_long(d: &[u8]) -> bool {
-    let mut c = Ctx {
-        proto: String::new(),
-        src: String::new(),
-        dst: String::new(),
-        info: String::new(),
-        tree: vec![],
-        malformed: false,
-        ttl: None,
-    };
-    quic(&mut c, d, 0)
-}
-
 // -- Clés de flux (filtres, suivi TCP) -------------------------------------------------------
 
 /// Informations de couches 2 à 4, extraites sans analyse complète.

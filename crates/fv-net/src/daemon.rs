@@ -23,7 +23,7 @@ use crate::egress::{EgressConfig, Secret};
 use crate::firewall::{Direction, Firewall, FirewallConfig};
 use crate::gateway::Gateway;
 use crate::nat::{host_resolver, GuestFwd};
-use crate::pkt::{be16, eth_src, ip4, mac_to_string, parse_ip, parse_mac, Mac, ETH_ARP};
+use crate::pkt::{be16, eth_src, ip4, parse_ip, parse_mac, Mac, ETH_ARP};
 use crate::proto::*;
 use crate::shaping::ShapeConfig;
 use crate::shaping::{Fate, Lane, Shaper};
@@ -1978,11 +1978,6 @@ pub fn run(home: &Path) -> Result<bool, String> {
     log("arrêt");
     drop(lock);
     Ok(true)
-}
-
-/// Pour les tests : une trame prête à envoyer sur une carte (aide de `mac_to_string`).
-pub fn mac_str(m: &Mac) -> String {
-    mac_to_string(m)
 }
 
 #[cfg(test)]

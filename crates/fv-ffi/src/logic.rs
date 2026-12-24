@@ -118,16 +118,6 @@ pub fn linux_guess_distro(file_name: String) -> String {
     lc::guess_distro(&file_name).into()
 }
 
-#[uniffi::export]
-pub fn linux_is_valid_username(username: String) -> bool {
-    lc::is_valid_username(&username)
-}
-
-#[uniffi::export]
-pub fn linux_is_valid_password(password: String) -> bool {
-    lc::is_valid_password(&password)
-}
-
 /// Compte proposé d'après le nom de session du Mac.
 #[uniffi::export]
 pub fn linux_suggested_username(mac_user: String) -> String {
@@ -250,16 +240,6 @@ pub fn linux_creation_request(
 
 // ------------------------------------------------------------------ Catalogue d'images
 
-#[uniffi::export]
-pub fn image_size_text(bytes: u64) -> String {
-    fv_i18n::tr(text::size_text(bytes))
-}
-
-#[uniffi::export]
-pub fn image_duration_text(seconds: f64) -> String {
-    fv_i18n::tr(text::duration_text(seconds))
-}
-
 fn phase(p: ImagePhase) -> catalog::Phase {
     match p {
         ImagePhase::Connecting => catalog::Phase::Connecting,
@@ -317,11 +297,6 @@ pub fn image_needs_download(image: CatalogImage) -> bool {
     catalog::needs_download(&(&image).into())
 }
 
-#[uniffi::export]
-pub fn image_needs_removal(image: CatalogImage) -> bool {
-    catalog::needs_removal(&(&image).into())
-}
-
 /// Tailles de disque proposées (Gio), au moins le minimum de l'image.
 #[uniffi::export]
 pub fn image_disk_choices(image: Option<CatalogImage>) -> Vec<i64> {
@@ -342,22 +317,8 @@ pub fn image_clamped_disk(wanted: i64, image: Option<CatalogImage>) -> i64 {
 }
 
 #[uniffi::export]
-pub fn image_account_problem(user: String, image: Option<CatalogImage>) -> Option<String> {
-    fv_i18n::tr_opt(catalog::account_problem(
-        &user,
-        image.as_ref().map(catalog::ImageFacts::from).as_ref(),
-    ))
-}
-
-#[uniffi::export]
 pub fn image_notes(image: CatalogImage) -> Vec<String> {
     fv_i18n::tr_all(catalog::notes(&(&image).into()))
-}
-
-/// Image du catalogue de cette distribution (la première).
-#[uniffi::export]
-pub fn image_for_distro(id: String, list: Vec<CatalogImage>) -> Option<CatalogImage> {
-    list.into_iter().find(|i| i.distro == id)
 }
 
 /// Image par identifiant.
@@ -368,11 +329,6 @@ pub fn image_by_id(id: Option<String>, list: Vec<CatalogImage>) -> Option<Catalo
 }
 
 // ------------------------------------------------------------------ Instantanés et clonage
-
-#[uniffi::export]
-pub fn snapshot_size_text(bytes: u64) -> String {
-    fv_i18n::tr(snapshot::size_text(bytes))
-}
 
 #[uniffi::export]
 pub fn snapshot_kind_text(is_live: bool, while_running: bool, vm_state_bytes: u64) -> String {
@@ -626,11 +582,6 @@ pub fn tunnel_target_text(tunnel: TunnelItem, multiple_nics: bool) -> String {
 }
 
 #[uniffi::export]
-pub fn tunnel_state_title(state: String) -> String {
-    fv_i18n::tr(tunnel::state_title(&state))
-}
-
-#[uniffi::export]
 pub fn tunnel_state_icon(state: String) -> String {
     tunnel::state_icon(&state).into()
 }
@@ -741,11 +692,6 @@ pub fn tunnel_form_problem(form: TunnelForm, tools: Vec<TunnelTool>) -> Option<S
 #[uniffi::export]
 pub fn tunnel_is_public(form: TunnelForm) -> bool {
     tunnel::is_public(form.kind.into(), form.funnel)
-}
-
-#[uniffi::export]
-pub fn tunnel_valid_hostname(hostname: String) -> bool {
-    tunnel::valid_hostname(&hostname)
 }
 
 /// Faut-il relire les tunnels à ce tick (1 par seconde) ?
@@ -883,28 +829,13 @@ pub fn network_firewall_templates() -> Vec<FirewallTemplateInfo> {
 }
 
 #[uniffi::export]
-pub fn network_template_title(id: Option<String>) -> String {
-    fv_i18n::tr(net::template_title(id.as_deref()))
-}
-
-#[uniffi::export]
 pub fn network_firewall_title(template: Option<String>, rules: u32) -> String {
     fv_i18n::tr(net::firewall_title(template.as_deref(), rules))
 }
 
 #[uniffi::export]
-pub fn network_direction_title(direction: String) -> String {
-    fv_i18n::tr(net::direction_title(&direction))
-}
-
-#[uniffi::export]
 pub fn network_action_title(action: String) -> String {
     fv_i18n::tr(net::action_title(&action))
-}
-
-#[uniffi::export]
-pub fn network_proto_title(proto: String) -> String {
-    fv_i18n::tr(net::proto_title(&proto))
 }
 
 #[uniffi::export]
@@ -1073,22 +1004,12 @@ pub fn network_is_shape_none(shape: ShapeInfo) -> bool {
 }
 
 #[uniffi::export]
-pub fn network_shape_dir_text(dir_: ShapeDirInfo) -> String {
-    fv_i18n::tr(net::shape_dir_text(&dir(&dir_)))
-}
-
-#[uniffi::export]
 pub fn network_shape_summary(shape: ShapeInfo) -> String {
     fv_i18n::tr(net::shape_summary(
         &shape.profile,
         &dir(&shape.out),
         &dir(&shape.inn),
     ))
-}
-
-#[uniffi::export]
-pub fn network_percent_text(value: f32) -> String {
-    fv_i18n::tr(text::percent_text(value))
 }
 
 #[uniffi::export]
@@ -1199,16 +1120,6 @@ pub fn network_egress_menu_title(egress: EgressInfo, interfaces_: Vec<NetInterfa
 }
 
 #[uniffi::export]
-pub fn network_egress_title(egress: EgressInfo, interfaces_: Vec<NetInterface>) -> String {
-    fv_i18n::tr(net::egress_title(
-        &egress.mode,
-        &egress.host,
-        egress.port,
-        &interfaces(&interfaces_),
-    ))
-}
-
-#[uniffi::export]
 pub fn network_egress_health(
     egress: EgressInfo,
     live: Option<EgressLive>,
@@ -1245,11 +1156,6 @@ pub fn network_egress_live_text(live: Option<EgressLive>) -> Option<String> {
 #[uniffi::export]
 pub fn network_egress_notice() -> String {
     fv_i18n::tr(net::EGRESS_NOTICE)
-}
-
-#[uniffi::export]
-pub fn network_egress_shared_only() -> String {
-    fv_i18n::tr(net::EGRESS_SHARED_ONLY)
 }
 
 #[uniffi::export]
@@ -1346,21 +1252,10 @@ pub fn net_helper_sorted_interfaces(list: Vec<BridgeInterface>) -> Vec<BridgeInt
     order.into_iter().map(|i| list[i].clone()).collect()
 }
 
-#[uniffi::export]
-pub fn net_helper_default_interface(list: Vec<BridgeInterface>) -> Option<String> {
-    let views: Vec<net::BridgeIface> = list.iter().map(bridge).collect();
-    net::default_bridge_interface(&views)
-}
-
 fn summaries(list: &[NetworkSummary]) -> Vec<(String, NetKind, Option<String>)> {
     list.iter()
         .map(|n| (n.name.clone(), kind(n.kind), n.interface.clone()))
         .collect()
-}
-
-#[uniffi::export]
-pub fn net_helper_interface_taken(name: String, networks: Vec<NetworkSummary>) -> Option<String> {
-    fv_i18n::tr_opt(net::interface_taken(&name, &summaries(&networks)))
 }
 
 #[uniffi::export]
@@ -1376,20 +1271,6 @@ pub fn net_helper_create_problem(
         &subnet,
         &summaries(&networks),
     ))
-}
-
-#[uniffi::export]
-pub fn net_helper_subnet_problem(subnet: String) -> Option<String> {
-    fv_i18n::tr_opt(net::subnet_problem(&subnet))
-}
-
-/// Identifiants des modèles de pare-feu proposés pour ce type de réseau.
-#[uniffi::export]
-pub fn net_helper_firewall_templates(kind_: Option<NetworkKind>) -> Vec<String> {
-    net::firewall_templates_for(kind_.map(kind))
-        .into_iter()
-        .map(String::from)
-        .collect()
 }
 
 #[uniffi::export]

@@ -1015,10 +1015,18 @@ mod tests {
         f.handle_events(&fds, tags, res);
     }
 
-    fn setup(proto: FwdProto, port: u16) -> Forwarder {
-        let mut f = Forwarder::new(GW_IP, GW_MAC);
-        f.sync(&[PortForward::new(proto, port, "vm", 80)], &|_| true);
-        f
+    /// Redirection active et son port. Un autre essai peut prendre le port choisi : on en change.
+    fn setup(proto: FwdProto) -> (Forwarder, u16) {
+        for _ in 0..20 {
+            let port = free_port();
+            let rules = [PortForward::new(proto, port, "vm", 80)];
+            let mut f = Forwarder::new(GW_IP, GW_MAC);
+            f.sync(&rules, &|_| true);
+            if f.status(&rules, &mut |_: &PortForward| None, &|_| true)[0].active {
+                return (f, port);
+            }
+        }
+        panic!("aucun port libre");
     }
 
     fn guest_frame(proto: u8, sport: u16, dport: u16, l4: &[u8]) -> Vec<u8> {
@@ -1029,8 +1037,7 @@ mod tests {
     #[test]
     fn tcp_du_mac_vers_la_vm_et_retour() {
         let _serial = serial();
-        let port = free_port();
-        let mut f = setup(FwdProto::Tcp, port);
+        let (mut f, port) = setup(FwdProto::Tcp);
         let mut res = |_: &PortForward| Some((VM_IP, Some(VM_MAC)));
         let mut mac_side = TcpStream::connect(("127.0.0.1", port)).unwrap();
         mac_side.set_nonblocking(true).unwrap();
@@ -1119,8 +1126,7 @@ mod tests {
     #[test]
     fn vm_sans_adresse_connexion_refusee_avec_message() {
         let _serial = serial();
-        let port = free_port();
-        let mut f = setup(FwdProto::Tcp, port);
+        let (mut f, port) = setup(FwdProto::Tcp);
         let mut res = |_: &PortForward| None;
         let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
         for _ in 0..5 {
@@ -1147,10 +1153,7 @@ mod tests {
     #[test]
     fn udp_aller_retour_et_inactif_sans_la_vm() {
         let _serial = serial();
-        let s = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let port = s.local_addr().unwrap().port();
-        drop(s);
-        let mut f = setup(FwdProto::Udp, port);
+        let (mut f, port) = setup(FwdProto::Udp);
         let mut res = |_: &PortForward| Some((VM_IP, Some(VM_MAC)));
         let c = UdpSocket::bind("127.0.0.1:0").unwrap();
         c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
@@ -1222,8 +1225,7 @@ mod tests {
     #[test]
     fn arp_demande_quand_la_mac_est_inconnue() {
         let _serial = serial();
-        let port = free_port();
-        let mut f = setup(FwdProto::Tcp, port);
+        let (mut f, port) = setup(FwdProto::Tcp);
         let mut res = |_: &PortForward| Some((VM_IP, None));
         let _c = TcpStream::connect(("127.0.0.1", port)).unwrap();
         let mut arp = None;
@@ -1253,8 +1255,7 @@ mod tests {
     #[test]
     fn retransmission_rapide_et_expiration_avec_rst() {
         let _serial = serial();
-        let port = free_port();
-        let mut f = setup(FwdProto::Tcp, port);
+        let (mut f, port) = setup(FwdProto::Tcp);
         let mut res = |_: &PortForward| Some((VM_IP, Some(VM_MAC)));
         let mut mac_side = TcpStream::connect(("127.0.0.1", port)).unwrap();
         let mut syn = None;

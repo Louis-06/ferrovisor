@@ -44,6 +44,11 @@ public final class VmService: Sendable {
         try await Task.detached { [manager] in try manager.revertInstallToManual(name: name) }.value
     }
 
+    /// Le démarrage repart-il d'un disque vierge (installation automatique interrompue) ?
+    public func startErasesDisk(_ name: String) async throws -> Bool {
+        try await Task.detached { [manager] in try manager.startErasesDisk(name: name) }.value
+    }
+
     public func eject(_ name: String) async throws {
         try await Task.detached { [manager] in try manager.ejectIso(name: name) }.value
     }
@@ -361,10 +366,6 @@ public final class VmService: Sendable {
     }
 
     // MARK: Liens dégradés et sortie imposée (étape 15d)
-
-    public func shapeProfiles() async -> [ShapeProfileInfo] {
-        await Task.detached { [manager] in manager.listShapeProfiles() }.value
-    }
 
     public func setNicShapingProfile(_ name: String, index: UInt32, profile: String) async throws -> ShapeInfo {
         try await Task.detached { [manager] in

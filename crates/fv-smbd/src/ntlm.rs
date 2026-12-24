@@ -108,13 +108,6 @@ impl Ntlm {
         }
     }
 
-    /// Variante pour les tests : défi imposé.
-    pub fn with_challenge(user: &str, password: &str, challenge: [u8; 8]) -> Self {
-        let mut n = Self::new(user, password);
-        n.challenge = challenge;
-        n
-    }
-
     /// Traite le message 1 (NEGOTIATE) et produit le message 2 (CHALLENGE).
     pub fn negotiate(&mut self, msg: &[u8], now_filetime: u64) -> Result<Vec<u8>, NtlmError> {
         let mut r = Rd::new(msg);

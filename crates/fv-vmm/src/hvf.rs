@@ -752,12 +752,6 @@ pub fn gic_restore_state(data: &[u8]) -> Result<(), HvError> {
     )
 }
 
-/// Compteur de temps hôte (`mach_absolute_time`) et sa période : `(ticks, numer, denom)`.
-pub fn host_ticks() -> u64 {
-    // SAFETY: appel sans argument.
-    unsafe { mach_absolute_time() }
-}
-
 /// Décalage qui fait repartir le compteur virtuel des vCPU `saved` de la valeur enregistrée, plus
 /// `advance`. Unique : les compteurs des vCPU doivent rester égaux au tic près. Un vCPU en retard
 /// sur les autres donne à Linux (vDSO) une durée négative, lue comme un bond de plusieurs siècles :

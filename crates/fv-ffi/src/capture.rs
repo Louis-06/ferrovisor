@@ -3,18 +3,11 @@
 use std::path::Path;
 
 use fv_core::capture::{
-    check_filter, hex_decode, CaptureDir, CaptureInfo, CaptureSpec, CaptureTarget, CaptureVerdict,
-    PacketDetail, PacketPage, PacketRow, StreamData, TreeNode,
+    hex_decode, CaptureDir, CaptureInfo, CaptureSpec, CaptureTarget, CaptureVerdict, PacketDetail,
+    PacketPage, PacketRow, StreamData, TreeNode,
 };
 
 use crate::{FvError, FvManager};
-
-/// Vérifie un filtre de capture ou d'affichage. `None` : valide ; sinon le message d'erreur
-/// (trois lignes : erreur, filtre, repère).
-#[uniffi::export]
-pub fn check_capture_filter(text: String) -> Option<String> {
-    fv_i18n::tr_opt(check_filter(&text).err())
-}
 
 /// Une capture connue du démon.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]

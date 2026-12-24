@@ -44,6 +44,8 @@ final class AgentModel {
     @ObservationIgnored private var clipboardProviders: [ClipboardFileProvider] = []
     @ObservationIgnored private var lastPolled = -1
     @ObservationIgnored private var ownFilesChange: Int?
+    /// Dernier échec signalé : la même raison n'est pas répétée à chaque copie.
+    @ObservationIgnored private var clipboardFailure: String?
     @ObservationIgnored private var dragSeq: UInt64 = 0
     /// Réponse de l'agent à une sonde de glisser (posée par la vue d'affichage).
     @ObservationIgnored var onDragFiles: ((UInt64, [FileEntry], UInt64) -> Void)?
@@ -159,6 +161,9 @@ final class AgentModel {
         e.clipboardFiles = { [weak self] seq, items, total, replay in
             Task { @MainActor in self?.receiveFiles(seq, items, total, replay: replay) }
         }
+        e.clipboardPut = { [weak self] _, ok, message in
+            Task { @MainActor in self?.clipboardResult(ok ? nil : message) }
+        }
         e.dragFiles = { [weak self] seq, items, total in
             Task { @MainActor in self?.onDragFiles?(seq, items, total) }
         }
@@ -211,7 +216,8 @@ final class AgentModel {
     /// presse-papiers du Mac ; copie anticipée en arrière-plan si le volume est modeste.
     private func receiveFiles(_ seq: UInt64, _ items: [FileEntry], _ total: UInt64, replay: Bool) {
         guard clipboardEnabled, !replay, let client, !items.isEmpty else { return }
-        if client.exportUnavailableReason() != nil { return }
+        if let reason = client.exportUnavailableReason() { return clipboardResult(reason) }
+        clipboardResult(nil)
         clipboardExport?.cancelAndDiscard()
         let coordinator = FileExportCoordinator(
             client: client, registry: exports, source: .clipboard(seq), items: items)
@@ -263,7 +269,7 @@ final class AgentModel {
             while !Task.isCancelled {
                 let d = await Task.detached { try? client.guestDetails() }.value
                 guard let self, self.info != nil else { return }
-                if let d { self.details = d }
+                if let d, d != self.details { self.details = d }
                 try? await Task.sleep(for: .seconds(5))
             }
         }
@@ -433,8 +439,20 @@ final class AgentModel {
         case .text(let text): try? client.setClipboard(text)
         case .files(let paths):
             let urls = paths.map { URL(fileURLWithPath: $0) }
-            Task.detached { _ = try? client.putClipboardFiles(urls: urls) }
+            Task.detached { [weak self] in
+                do { _ = try client.putClipboardFiles(urls: urls) } catch {
+                    let reason = message(for: error)
+                    await self?.clipboardResult(reason)
+                }
+            }
         }
+    }
+
+    /// Fin d'une copie de fichiers (`nil` : réussie).
+    private func clipboardResult(_ failure: String?) {
+        defer { clipboardFailure = failure }
+        guard let failure, failure != clipboardFailure else { return }
+        report(String(localized: "Copie de fichiers impossible : \(failure)"))
     }
 
     /// Windows → Mac : écrit dans le presse-papiers et mémorise le compteur résultant.

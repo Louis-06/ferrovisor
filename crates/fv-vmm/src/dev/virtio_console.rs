@@ -315,10 +315,6 @@ pub struct ConsoleHandle {
 }
 
 impl ConsoleHandle {
-    /// Le port est-il connecté côté hôte (socket joint) ?
-    pub fn host_connected(&self) -> bool {
-        self.shared.connected.load(Ordering::Acquire)
-    }
     pub fn stop(&self) {
         self.shared.stop.store(true, Ordering::SeqCst);
         // Message vide : réveille le fil d'écriture pour qu'il se termine et lâche le cœur.

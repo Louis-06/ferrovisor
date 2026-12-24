@@ -13,7 +13,6 @@
 
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Sender;
 use std::sync::{Mutex, OnceLock};
 
 // Drapeaux de `virgl_renderer_init` (virglrenderer.h).
@@ -623,17 +622,4 @@ impl Virgl {
         // SAFETY: simples valeurs.
         unsafe { (self.create_fence)(fence as c_int, ctx) }
     }
-}
-
-/// Reçoit les clôtures retirées dans `tx` (remplace un récepteur précédent).
-pub fn forward_fences_to<T: Send + 'static>(
-    tx: Sender<T>,
-    wrap: impl Fn(FenceEvent) -> T + Send + Sync + 'static,
-) {
-    let tx = Mutex::new(tx);
-    set_fence_sink(Some(Box::new(move |e| {
-        if let Ok(t) = tx.lock() {
-            let _ = t.send(wrap(e));
-        }
-    })));
 }

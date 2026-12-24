@@ -2765,3 +2765,5 @@ fr: mot de passe vide sur l'entrée standard
 en: empty password on standard input
 fr: Effacer le disque de « {=} » et recommencer l'installation ?
 en: Erase the disk of “{1}” and start the installation again?
+fr: Installation interrompue : efface le disque et recommence sans demander
+en: Interrupted installation: erase the disk and start again without asking

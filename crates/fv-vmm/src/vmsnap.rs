@@ -77,14 +77,6 @@ impl Pause {
         self.m.lock().unwrap().want
     }
 
-    pub fn set_parked(&self, idx: usize, v: bool) {
-        let mut st = self.m.lock().unwrap();
-        if st.parked[idx] != v {
-            st.parked[idx] = v;
-            self.cv.notify_all();
-        }
-    }
-
     /// Point de garage d'un vCPU en exécution (haut de sa boucle, état cohérent). Renvoie `true`
     /// s'il s'est garé (puis a été relancé).
     pub fn park_point(&self, idx: usize, vcpu: &Vcpu) -> bool {

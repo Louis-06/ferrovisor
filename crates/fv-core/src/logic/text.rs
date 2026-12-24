@@ -159,12 +159,6 @@ pub fn trim_blank(s: &str) -> &str {
     })
 }
 
-/// Nombre entier tel qu'un champ de formulaire le donne (`Int(...)` de Swift) : signe facultatif,
-/// chiffres seulement.
-pub fn parse_int(s: &str) -> Option<i64> {
-    s.parse().ok()
-}
-
 /// Port saisi (`UInt16(...)` de Swift) : entier de 0 à 65535.
 pub fn parse_u16(s: &str) -> Option<u16> {
     s.parse().ok()

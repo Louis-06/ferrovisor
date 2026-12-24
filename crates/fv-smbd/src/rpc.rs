@@ -88,11 +88,6 @@ impl Pipe {
         }
     }
 
-    /// Réponse en attente ?
-    pub fn has_reply(&self) -> bool {
-        !self.out.is_empty()
-    }
-
     /// Prend la prochaine réponse ; `max` : taille du tampon du lecteur. Une réponse plus longue est
     /// coupée : `(données, true)` (STATUS_BUFFER_OVERFLOW), le reste est conservé.
     pub fn take_reply(&mut self, max: usize) -> Option<(Vec<u8>, bool)> {

@@ -67,10 +67,6 @@ pub fn secure_boot_enable() -> Guid {
 pub fn cert_x509() -> Guid {
     Guid::new("a5c059a1-94e4-4aa7-87b5-ab155c2bf072")
 }
-/// `EFI_CERT_SHA256_GUID`.
-pub fn cert_sha256() -> Guid {
-    Guid::new("c1c41626-504c-4092-aca9-41f936934328")
-}
 /// `EFI_CERT_TYPE_PKCS7_GUID` (enveloppe d'une variable authentifiée signée).
 pub fn cert_type_pkcs7() -> Guid {
     Guid::new("4aafd29d-68df-49ee-8aa9-347d375665a7")

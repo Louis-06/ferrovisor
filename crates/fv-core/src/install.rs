@@ -138,11 +138,6 @@ impl Manager {
         Ok(phase_of(&config, &bundle, &self.backend.status(&bundle)))
     }
 
-    /// L'agent invité s'est-il annoncé depuis le dernier démarrage de la VM ?
-    pub fn agent_seen(&self, name: &str) -> Result<bool, CoreError> {
-        Ok(self.existing_bundle(name)?.agent_seen_marker().exists())
-    }
-
     /// Attend que l'agent s'annonce (séance courante) ; `false` au délai ou si la VM s'arrête.
     pub fn wait_agent_seen(&self, name: &str, timeout: Duration) -> Result<bool, CoreError> {
         let bundle = self.existing_bundle(name)?;
@@ -166,19 +161,26 @@ impl Manager {
     /// encore attachée : une installation terminée est d'abord finalisée (jamais vidée).
     pub(crate) fn reset_interrupted_install(&self, bundle: &VmBundle) -> Result<(), CoreError> {
         let config = bundle.load()?;
-        if phase_of(&config, bundle, &self.backend.status(bundle)) != InstallPhase::Pending {
+        if !self.is_interrupted_install(bundle, &config) {
             return Ok(());
         }
-        // Garde-fou : l'agent s'est annoncé, donc Windows est installé ; jamais d'effacement.
-        if bundle.agent_seen_marker().exists() {
-            return Ok(());
-        }
-        let used = self.backend.disk_usage_bytes(bundle).unwrap_or(0);
-        if used < crate::AUTOKEY_DISK_THRESHOLD {
-            return Ok(());
-        }
-        warn!(name = %config.name, used, "installation interrompue : disque vidé avant la relance");
+        warn!(name = %config.name, "installation interrompue : disque vidé avant la relance");
         self.wipe_install_disk(bundle, &config)
+    }
+
+    /// Le prochain démarrage videra-t-il le disque ? À confirmer par l'utilisateur : il a pu
+    /// terminer l'installation à la main.
+    pub fn start_erases_disk(&self, name: &str) -> Result<bool, CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        let config = bundle.load()?;
+        Ok(self.is_interrupted_install(&bundle, &config))
+    }
+
+    fn is_interrupted_install(&self, bundle: &VmBundle, config: &VmConfig) -> bool {
+        phase_of(config, bundle, &self.backend.status(bundle)) == InstallPhase::Pending
+            // Garde-fou : l'agent s'est annoncé, donc Windows est installé ; jamais d'effacement.
+            && !bundle.agent_seen_marker().exists()
+            && self.backend.disk_usage_bytes(bundle).unwrap_or(0) >= crate::AUTOKEY_DISK_THRESHOLD
     }
 
     /// Remplace le disque par un disque vierge de même taille.
@@ -638,7 +640,9 @@ mod tests {
         r.fake.set_running(false);
         r.marks(false, true);
         // Disque déjà écrit par une installation interrompue : vidé avant la relance.
+        assert!(!r.m.start_erases_disk("w").unwrap(), "disque presque vide");
         r.fake.set_disk_usage(8 << 30);
+        assert!(r.m.start_erases_disk("w").unwrap(), "à confirmer d'abord");
         r.m.start("w").unwrap();
         assert!(r.b.load().unwrap().install_iso.is_some(), "ISO conservée");
         assert!(
@@ -673,6 +677,7 @@ mod tests {
         fs::write(&target, b"windows installe").unwrap();
         r.fake.set_disk_usage(8 << 30);
         r.marks(true, false);
+        assert!(!r.m.start_erases_disk("w").unwrap());
         r.m.start("w").unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"windows installe");
         assert!(r.b.load().unwrap().install_iso.is_none());

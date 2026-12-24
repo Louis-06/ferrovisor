@@ -261,11 +261,6 @@ impl Manager {
         }
         Ok(())
     }
-
-    /// État de l'extension de la partition du système.
-    pub fn disk_grow_state(&self, name: &str) -> Result<GrowState, CoreError> {
-        Ok(grow_state(&self.existing_bundle(name)?))
-    }
 }
 
 #[cfg(test)]

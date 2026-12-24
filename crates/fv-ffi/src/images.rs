@@ -203,11 +203,6 @@ impl FvManager {
         Ok(path.to_string_lossy().into_owned())
     }
 
-    /// Relit l'image du cache et en compare la somme à celle du catalogue.
-    pub fn verify_image(&self, id: String, cancel: Arc<CancelToken>) -> Result<(), FvError> {
-        Ok(self.manager.verify_image(&id, &cancel.flag, &|_| {})?)
-    }
-
     /// Retire l'image du cache ; renvoie la place libérée en octets.
     pub fn remove_image(&self, id: String) -> Result<u64, FvError> {
         Ok(self.manager.remove_image(&id)?)

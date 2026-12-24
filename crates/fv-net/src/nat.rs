@@ -666,10 +666,6 @@ impl Nat {
         self.cut_flows(|m| *m == mac, None);
     }
 
-    pub fn egress_of(&self, mac: &Mac) -> Option<&Arc<Egress>> {
-        self.egress.get(mac)
-    }
-
     /// Coupe les flux des cartes retenues par `pick` ; compte les coupures sur leur sortie.
     fn cut_flows(
         &mut self,

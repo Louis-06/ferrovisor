@@ -324,6 +324,9 @@ enum Command {
         /// l'installation (éjection de l'ISO et redémarrage : au prochain `start`)
         #[arg(long)]
         no_wait: bool,
+        /// Installation interrompue : efface le disque et recommence sans demander
+        #[arg(long, short = 'y')]
+        yes: bool,
     },
     /// Retire l'ISO d'installation et le média unattend (VM arrêtée)
     Eject { name: String },
@@ -6918,8 +6921,16 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             dry_run,
             no_autokey,
             no_wait,
+            yes,
         } => {
             let opts = StartOptions::default();
+            if !yes && !dry_run && manager.start_erases_disk(&name)? {
+                let question =
+                    format!("Effacer le disque de « {name} » et recommencer l'installation ?");
+                if let Some(code) = declined(&question) {
+                    return Ok(code);
+                }
+            }
             if dry_run {
                 let lines = manager.start_dry_run(&name, &opts)?;
                 if json_out {

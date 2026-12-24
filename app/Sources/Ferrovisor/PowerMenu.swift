@@ -26,6 +26,7 @@ struct PowerMenu: View {
     var offersStop = true
     /// La confirmation s'affiche dans la fenêtre principale.
     var offersDiscard = true
+    @Environment(\.openWindow) private var openWindow
 
     private var idle: Bool { model.pending[vm.name] == nil }
 
@@ -44,7 +45,10 @@ struct PowerMenu: View {
                     Button("Éteindre proprement") { Task { await model.stop(vm.name, force: false) } }
                 }
             } else if vm.suspended, offersDiscard {
-                Button("Abandonner l'état suspendu…", role: .destructive) { model.discarding = vm.name }
+                Button("Abandonner l'état suspendu…", role: .destructive) {
+                    model.discarding = vm.name
+                    openWindow.showMain()
+                }
             }
         }
         .disabled(!idle)

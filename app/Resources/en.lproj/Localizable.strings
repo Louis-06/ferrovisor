@@ -651,3 +651,9 @@
 "Supprimer ce tunnel ?" = "Delete this tunnel?";
 "La redirection créée pour lui et son jeton du Trousseau sont supprimés." = "The forwarding created for it and its Keychain token are deleted.";
 "La capture n'existe plus dans le démon réseau." = "The capture no longer exists in the network daemon.";
+"Le disque de la VM sera effacé, y compris un système que vous auriez installé à la main." = "The VM's disk will be erased, including any system you installed by hand.";
+"Réinstaller depuis le début" = "Reinstall from scratch";
+"Réinstaller « %@ » depuis le début ?" = "Reinstall “%@” from scratch?";
+"Installer « %@ » à la main ?" = "Install “%@” manually?";
+"Effacer le disque et installer à la main" = "Erase the disk and install manually";
+"Copie de fichiers impossible : %@" = "Cannot copy files: %@";

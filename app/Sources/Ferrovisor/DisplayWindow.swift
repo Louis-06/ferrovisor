@@ -97,8 +97,8 @@ final class DisplayModel {
                         try? await Task.sleep(for: .milliseconds(300))
                     }
                     resizer.detach()
-                    if Task.isCancelled { return }
                     d.close()
+                    if Task.isCancelled { return }
                     phase = .waiting(.stopped(afterStop: true))
                 } else {
                     failures += 1
@@ -230,6 +230,8 @@ struct DisplayWindow: View {
                     .help("Manettes, clés et disques USB à donner à la VM")
                     .task(id: name) {
                         while !Task.isCancelled {
+                            await dm.visibility.waitUntilVisible()
+                            if Task.isCancelled { return }
                             await model.refreshUsb(name)
                             try? await Task.sleep(for: .seconds(3))
                         }
@@ -264,11 +266,14 @@ struct DisplayWindow: View {
         .background(DisplayKeyObserver(name: name, model: model))
         .windowVisibility(dm.visibility)
         .task {
+            let model = model
             let service = model.service
             let coherence = model.coherence
             await dm.run {
                 // En Cohérence, la fenêtre Écran est masquée mais son suivi doit continuer.
                 if await coherence.activeVM != name { await dm.visibility.waitUntilVisible() }
+                // La liste du modèle suffit ; une VM qu'elle ne connaît pas encore est relue.
+                if let vm = await model.vms.first(where: { $0.name == name }) { return .found(vm) }
                 guard let list = try? await service.list() else { return .unavailable }
                 return list.first { $0.name == name }.map { .found($0) } ?? .missing
             }

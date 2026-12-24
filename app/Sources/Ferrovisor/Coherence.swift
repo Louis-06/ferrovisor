@@ -442,10 +442,6 @@ final class CoherenceController {
         enter(vm)
     }
 
-    func toggle(_ vm: String) {
-        if isActive { exit(nil) } else { enter(vm) }
-    }
-
     // MARK: Entrée
 
     func enter(_ vm: String) {

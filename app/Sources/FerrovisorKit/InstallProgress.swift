@@ -39,6 +39,9 @@ public enum InstallProgress {
     /// Libellé de l'opération de finalisation (affiché pendant `finishInstall`).
     public static let finalizingLabel = String(localized: "Finalisation : éjection de l'ISO et redémarrage de Windows…")
 
+    public static let eraseWarning = String(
+        localized: "Le disque de la VM sera effacé, y compris un système que vous auriez installé à la main.")
+
     /// Faut-il lancer la finalisation maintenant ? Une seule tentative par passage en `finalizing`
     /// (jamais de boucle si l'éjection ou le redémarrage échoue : l'erreur est affichée).
     public static func shouldFinish(

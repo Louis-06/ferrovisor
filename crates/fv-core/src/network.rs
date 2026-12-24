@@ -711,22 +711,6 @@ impl Manager {
         }
     }
 
-    /// Remplace le pare-feu de la carte (validé), appliqué à chaud si la VM tourne.
-    pub fn nic_firewall_set(
-        &self,
-        vm: &str,
-        n: usize,
-        cfg: FirewallConfig,
-    ) -> Result<(), CoreError> {
-        cfg.validate().map_err(e)?;
-        let (a, running) = self.edit_nic(vm, n, |a, _| {
-            a.firewall = cfg;
-            Ok(())
-        })?;
-        self.push_firewall(vm, n, &a, running);
-        Ok(())
-    }
-
     /// Applique un modèle (`allow_all`, `internet_only`, `local_blocked`, `cut`, ou son libellé)
     /// avec l'adressage du réseau de la carte.
     pub fn nic_firewall_template(

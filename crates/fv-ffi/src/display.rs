@@ -46,13 +46,6 @@ pub fn clamp_display_size(width: u32, height: u32) -> DisplaySize {
     DisplaySize { width, height }
 }
 
-/// Disposition clavier de l'invité (miroir de `fv_config::GuestLayout`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum GuestLayoutKind {
-    /// Windows « Français (France) ».
-    WindowsFrench,
-}
-
 fn layout_from(l: fv_config::GuestLayout) -> GuestLayout {
     match l {
         fv_config::GuestLayout::WindowsFrench => GuestLayout::WindowsFrench,
@@ -132,14 +125,6 @@ impl DisplaySession {
     pub fn send_key(&self, keycode: u16, down: bool) {
         let iso = self.iso_keyboard.load(Ordering::Relaxed);
         let _ = self.source.send_key(keycode, down, iso);
-    }
-
-    /// Disposition clavier de l'invité pour `send_char` (lue de la configuration à l'ouverture).
-    pub fn set_layout(&self, layout: GuestLayoutKind) {
-        let l = match layout {
-            GuestLayoutKind::WindowsFrench => GuestLayout::WindowsFrench,
-        };
-        *self.layout.lock().unwrap_or_else(|e| e.into_inner()) = l;
     }
 
     /// Tape un caractère en envoyant la combinaison de touches qui le produit sous la

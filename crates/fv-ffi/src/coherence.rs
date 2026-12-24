@@ -219,16 +219,6 @@ pub fn layout_is_valid(layout: LayoutInfo) -> bool {
     co::CoherenceLayout::from(layout).is_valid()
 }
 
-/// Rapport framebuffer / écran (points) : `(horizontal, vertical)`.
-#[uniffi::export]
-pub fn layout_scale(layout: LayoutInfo) -> MacPoint {
-    let l = co::CoherenceLayout::from(layout);
-    MacPoint {
-        x: l.scale_x(),
-        y: l.scale_y(),
-    }
-}
-
 /// Cadre Mac d'une fenêtre Windows.
 #[uniffi::export]
 pub fn layout_mac_frame(layout: LayoutInfo, rect: PixelRect) -> MacRect {
@@ -457,16 +447,6 @@ pub fn grab_cursor_zones(bounds: MacRect, insets: GrabInsetsInfo) -> Vec<CursorZ
         .collect()
 }
 
-/// Sens du curseur au point donné, s'il est sur une poignée.
-#[uniffi::export]
-pub fn grab_cursor_kind(
-    point: MacPoint,
-    bounds: MacRect,
-    insets: GrabInsetsInfo,
-) -> Option<ResizeCursorKind> {
-    co::cursor_kind(point.into(), bounds.into(), insets.into()).map(Into::into)
-}
-
 // ------------------------------------------------------------------ déroulement du mode
 
 /// Étape du mode Cohérence.
@@ -523,12 +503,6 @@ impl CoherenceFlow {
     }
     pub fn begin(&self, target: DisplaySize, now: f64) {
         self.inner.lock().unwrap().begin(core_size(target), now);
-    }
-    pub fn retarget(&self, new_target: DisplaySize, now: f64) {
-        self.inner
-            .lock()
-            .unwrap()
-            .retarget(core_size(new_target), now);
     }
     pub fn agent_result(&self, ok: bool, enabled: bool, message: String) {
         self.inner
@@ -637,9 +611,6 @@ impl DragRelay {
         Self {
             inner: Mutex::new(co::DragRelay::new()),
         }
-    }
-    pub fn held(&self) -> u8 {
-        self.inner.lock().unwrap().held()
     }
     pub fn is_active(&self) -> bool {
         self.inner.lock().unwrap().is_active()
@@ -808,18 +779,6 @@ pub enum ResizeActionInfo {
     SendAgent { size: DisplaySize },
 }
 
-/// Taille la plus proche respectant la limite de pixels du pilote.
-#[uniffi::export]
-pub fn reduced_display_size(size: DisplaySize, limit: u64) -> DisplaySize {
-    ffi_size(rz::reduced(core_size(size), limit))
-}
-
-/// Limite de surface du pilote d'affichage de Windows, en pixels.
-#[uniffi::export]
-pub fn driver_pixel_limit() -> u64 {
-    rz::DRIVER_PIXEL_LIMIT
-}
-
 /// Planificateur de redimensionnement et ses évènements (tick de 150 ms).
 #[derive(uniffi::Object)]
 pub struct ResizeDriver {
@@ -868,13 +827,6 @@ impl ResizeDriver {
     }
     pub fn clear_wanted(&self) {
         self.inner.lock().unwrap().planner.clear_wanted();
-    }
-    pub fn agent_resolution_result(&self, ok: bool, now: f64) {
-        self.inner
-            .lock()
-            .unwrap()
-            .planner
-            .agent_resolution_result(ok, now);
     }
     pub fn attach(&self, now: f64, agent_connected: bool, failures: u64) {
         self.inner
@@ -1019,9 +971,6 @@ impl ProxyPlanner {
         Self {
             inner: Mutex::new(ag::ProxyPlanner::new()),
         }
-    }
-    pub fn running(&self) -> Vec<String> {
-        self.inner.lock().unwrap().running()
     }
     pub fn step(
         &self,
@@ -1176,12 +1125,6 @@ impl DragOutState {
         Self {
             inner: Mutex::new(ft::DragOutState::new()),
         }
-    }
-    pub fn pressed(&self) -> bool {
-        self.inner.lock().unwrap().pressed()
-    }
-    pub fn probing(&self) -> Option<u64> {
-        self.inner.lock().unwrap().probing()
     }
     pub fn mouse_down(&self) {
         self.inner.lock().unwrap().mouse_down();

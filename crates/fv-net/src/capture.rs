@@ -758,11 +758,6 @@ impl Capture {
         self.exported.fetch_max(upto, Ordering::Relaxed);
         Ok(packets.len() as u64)
     }
-
-    /// Texte du vidage hexadécimal d'un paquet (aide pour fvctl).
-    pub fn hexdump_of(&self, seq: u64) -> Result<String, String> {
-        Ok(hexdump(&self.find(seq)?.0.data))
-    }
 }
 
 fn open_out(path: &str, overwrite: bool) -> Result<std::fs::File, String> {

@@ -685,26 +685,11 @@ impl AgentSession {
         })
     }
 
-    /// Le paquet du pilote 3D est-il disponible (embarqué dans l'app ou `target/guest`) ?
-    pub fn gpu_driver_package_available(&self) -> bool {
-        fv_backend::tools_media::find_gpu_driver_dir().is_some()
-    }
-
-    /// État du pilote 3D dans Windows (lecture seule). Bloquant : hors du fil principal.
-    pub fn gpu_driver_status(&self) -> Result<GpuDriverInfo, FvError> {
-        self.gpu_driver_op(fv_agent_proto::GpuDriverAction::Status, false)
-    }
-
     /// Installe le pilote 3D dans Windows (envoi du paquet, certificat de test, mode test si
     /// `testsigning`, `pnputil`). Ne redémarre pas Windows (`reboot_required`). Bloquant (jusqu'à
     /// plusieurs minutes) : hors du fil principal. À n'appeler qu'après confirmation de l'utilisateur.
     pub fn install_gpu_driver(&self, testsigning: bool) -> Result<GpuDriverInfo, FvError> {
         self.gpu_driver_op(fv_agent_proto::GpuDriverAction::Install, testsigning)
-    }
-
-    /// Désinstalle le pilote 3D (retour au pilote 2D) ; `testsigning` désactive aussi le mode test.
-    pub fn uninstall_gpu_driver(&self, testsigning: bool) -> Result<GpuDriverInfo, FvError> {
-        self.gpu_driver_op(fv_agent_proto::GpuDriverAction::Uninstall, testsigning)
     }
 
     /// Mène l'opération 3D armée dans la configuration de la VM (installation puis vérification
