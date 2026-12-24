@@ -132,7 +132,8 @@ Non commencée : le moteur est écrit pour les processeurs ARM, il faudrait en r
 ## Versions futures (après la v1)
 
 - **Direct3D 12 : shaders de maillage, lancer de rayons, atomiques 64 bits** : demandés par une partie des jeux récents. Les modèles 6.0 à 6.6 sont faits (28l).
-- **OpenGL dans Windows** : aucun pilote ; Blender, par exemple, refuse de démarrer.
+- **OpenGL dans Windows** : aucun pilote. Le pack de compatibilité gratuit de Microsoft (Store) suffit pour ouvrir Blender avec
+  une option, mais à 2 images/s (`phase-28.md`, § 28n).
 
 Décidé le 2026-12-16 : hors v1.
 

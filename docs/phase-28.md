@@ -230,7 +230,7 @@ Autres corrections, trouvées avec de vrais programmes :
 | Godot 4.8 (ARM, Direct3D 12, Forward+) | image correcte, 38 images/s |
 | Unigine Valley 1.0 (x86 émulé, Direct3D 11, qualité haute) | image correcte, 36 à 39 images/s |
 | Paint.NET 5.2.1 (ARM) | interface accélérée, ouvre et affiche des images |
-| Blender 5.3.1 (ARM) | **refuse de démarrer** : il demande OpenGL 4.3 ou un Vulkan complet |
+| Blender 5.3.1 (ARM) | **refuse de démarrer** : il demande OpenGL 4.3 ou un Vulkan complet (avec le pack de Microsoft : § 28n) |
 
 Limites : pas de shaders de maillage, de lancer de rayons, d'atomiques 64 bits ni de coordonnées barycentriques (annoncés absents) ;
 `CalculateLevelOfDetail` refusé dans un shader de calcul. Pas d'OpenGL dans Windows, et le Vulkan du pilote signé ne sait pas afficher
@@ -338,6 +338,18 @@ très au-dessus de ce qu'un écran affiche.
 | Redémarrage de l'invité, puis arrêt forcé du processus OpenGL | la VM continue, s'arrête proprement, aucun processus laissé |
 | `~/Library/Application Support` partagé : Ubuntu (virtio-fs) et Windows (`fv-smbd`) | données de Ferrovisor refusées |
 | Ubuntu sans 3D : suspension et reprise | OK, à l'heure |
+
+**Blender 5.3.1 (ARM) avec le pack « OpenCL, OpenGL & Vulkan Compatibility Pack » de Microsoft** (1.2608.3.0, gratuit, Store). Le pack
+traduit OpenGL en Direct3D 12, que Ferrovisor accélère : Blender voit une carte OpenGL 4.6.
+
+| Lancement | Résultat |
+|---|---|
+| Normal | fenêtre vide, puis plantage dans `OpenGLOn12.dll` au dessin de la scène (2 essais sur 2) ; cause non trouvée |
+| `--debug-gpu-force-workarounds` | interface et scène exactes ; vue 3D à 2,3 images/s (solide) et 1,9 (matériaux), fenêtre 1600x1000 ; rendu EEVEE 960x540 en 41 s |
+| `--gpu-backend vulkan` | aucune carte acceptée (Venus : ni `VK_KHR_swapchain` ni geometry shaders ; pack : pas de « dual source blending ») ; retour à OpenGL |
+
+Trop lent pour travailler. Pendant le dessin, Blender n'utilise qu'un quart de cœur et le processus 3D attend presque tout le temps :
+la piste est l'attente entre les deux, pas la puissance de la carte.
 
 **Restent** : à la fermeture, `vkcube` s'arrête parfois sur une erreur de Venus, avec l'ancien moteur comme avec le nouveau. Non relus :
 présentation (DXGI), contextes différés, tessellation et vidéo de Direct3D 11. Dans Direct3D 12 et 11, certains décalages lus par la
