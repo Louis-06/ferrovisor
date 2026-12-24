@@ -275,6 +275,7 @@ impl<R: Read + Seek> IsoReader<R> {
     fn list_dir_in(&mut self, path: &str, roots: Vec<Root>) -> Result<Vec<Entry>, ImageError> {
         let comps = components(path)?;
         let mut out: Vec<Entry> = Vec::new();
+        let mut names = std::collections::HashSet::new();
         let mut found = false;
         for root in roots {
             let Some(dir) = self.walk(root, &comps)? else {
@@ -290,7 +291,7 @@ impl<R: Read + Seek> IsoReader<R> {
                 joliet: root.joliet,
             })?;
             for e in list {
-                if !out.iter().any(|o| o.name.eq_ignore_ascii_case(&e.name)) {
+                if names.insert(e.name.to_ascii_lowercase()) {
                     out.push(e);
                 }
             }

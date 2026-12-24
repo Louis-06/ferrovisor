@@ -340,6 +340,10 @@ impl PciHost {
     }
 
     pub fn ecam_read(&mut self, offset: u64, size: usize) -> u64 {
+        // Les registres font 32 bits : un accès plus large en lit deux.
+        if size == 8 {
+            return self.ecam_read(offset, 4) | self.ecam_read(offset + 4, 4) << 32;
+        }
         let (bus, dev, func, reg) = Self::decode(offset);
         if bus != 0 || func != 0 {
             return u64::from(VENDOR_NONE);
@@ -351,6 +355,11 @@ impl PciHost {
     }
 
     pub fn ecam_write(&mut self, offset: u64, size: usize, value: u64) {
+        if size == 8 {
+            self.ecam_write(offset, 4, value);
+            self.ecam_write(offset + 4, 4, value >> 32);
+            return;
+        }
         let (bus, dev, func, reg) = Self::decode(offset);
         if bus != 0 || func != 0 {
             return;
@@ -628,6 +637,18 @@ mod tests {
         h.ecam_write(ecam(1, at as u64 + 2), 2, 0x0000);
         assert_eq!(h.ecam_read(ecam(1, at as u64 + 2), 2), 0x0003);
         assert_eq!(h.next_slot(), 2);
+    }
+
+    #[test]
+    fn acces_de_64_bits() {
+        let mut h = PciHost::new();
+        h.add_device(Box::new(Dummy::new()));
+        let id = h.ecam_read(ecam(1, 0), 4) | h.ecam_read(ecam(1, 4), 4) << 32;
+        assert_eq!(h.ecam_read(ecam(1, 0), 8), id);
+        h.ecam_write(ecam(1, 0x20), 8, 0xbf_0000_0000);
+        h.ecam_write(ecam(1, 0x04), 2, u64::from(CMD_MEMORY));
+        assert!(h.serves(0xbf_0000_0100));
+        h.ecam_write(ecam(1, 0xfc), 8, u64::MAX);
     }
 
     #[test]

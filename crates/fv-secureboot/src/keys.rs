@@ -5,6 +5,7 @@
 
 use std::fs;
 use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -278,6 +279,16 @@ fn write_new(path: &Path, bytes: &[u8], mode: u32) -> Result<(), SbError> {
 /// (génération interrompue) repart de zéro.
 pub fn ensure_key(dir: &Path, spec: KeySpec) -> Result<bool, SbError> {
     ensure_dir(dir)?;
+    // L'app et `fvctl` peuvent demander les clés en même temps : une seule génération à la fois.
+    let lock = fs::File::open(dir)
+        .map_err(|e| SbError::io(format!("ouverture de {}", dir.display()), e))?;
+    // SAFETY: descripteur valide ; le verrou est rendu à sa fermeture.
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(SbError::io(
+            format!("verrou de {}", dir.display()),
+            std::io::Error::last_os_error(),
+        ));
+    }
     let (key, der, pem) = (spec.key_path(dir), spec.cert_path(dir), spec.pem_path(dir));
     if key.exists() && der.exists() {
         return Ok(false);

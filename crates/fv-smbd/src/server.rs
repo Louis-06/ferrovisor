@@ -23,6 +23,8 @@ use crate::wire::{slice, utf16le_to_string, Rd, Wr};
 pub const MAX_IO: usize = 1 << 20;
 /// Taille maximale d'une trame (en-tête et corps compris).
 pub const MAX_FRAME: usize = MAX_IO + 128 * 1024;
+/// Plus grande réponse (requêtes composées comprises).
+const MAX_REPLY: usize = 0xFF_0000;
 /// Taille maximale d'une trame avant l'authentification.
 pub const MAX_PREAUTH_FRAME: usize = 64 * 1024;
 pub const MAX_SESSIONS: usize = 8;
@@ -354,7 +356,7 @@ impl Server {
         let mut outs: Vec<Out> = Vec::new();
         let mut cc = Cc::default();
         let mut off = 0usize;
-        let mut count = 0;
+        let (mut count, mut total) = (0, 0usize);
         loop {
             count += 1;
             let Some(hdr) = parse_hdr(&frame[off..]) else {
@@ -379,7 +381,15 @@ impl Server {
             };
             let msg = &frame[off..end];
             if let Some(o) = self.process(&hdr, msg, &mut cc) {
+                total += o.body.len() + HDR_LEN + 8;
                 outs.push(o);
+            }
+            // La longueur d'une trame tient sur 24 bits.
+            if total > MAX_REPLY {
+                self.log
+                    .line("réponse composée trop grande : connexion fermée");
+                self.terminate = true;
+                return None;
             }
             if self.terminate || hdr.next == 0 || count >= 64 {
                 break;

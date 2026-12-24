@@ -104,7 +104,7 @@ final class CoherenceProxies {
         if case .hello(let key, let pid) = event {
             pending[ObjectIdentifier(connection)] = nil
             // Un relais obsolète (même clé) est remplacé.
-            if let old = connections[key], old !== connection { old.close() }
+            if let old = connections[key], old !== connection { old.closeAfterPosts() }
             connections[key] = connection
             if let app = NSRunningApplication(processIdentifier: pid) { apps[key] = app }
             CoherenceController.trace("relais « \(groups[key]?.name ?? key) » connecté (pid \(pid))")
@@ -167,7 +167,7 @@ final class CoherenceProxies {
         let command = group.proxyCommand()
         if !force && lastSent[key] == command { return }
         lastSent[key] = command
-        connection.send(command)
+        connection.post(command)
     }
 
     /// PNG de l'icône d'une application, gardé à côté de ses bundles (`AppProxies/<vm>/<hash>.png`).
@@ -183,7 +183,7 @@ final class CoherenceProxies {
         try? FileManager.default.createDirectory(
             at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         if (try? png.write(to: file, options: .atomic)) != nil {
-            connection.send(ProxyCommand.icon(path: file.path))
+            connection.post(ProxyCommand.icon(path: file.path))
         }
     }
 
@@ -262,7 +262,7 @@ final class CoherenceProxies {
         }
         quitting.insert(key)
         let app = apps[key]
-        connections[key]?.send(ProxyCommand.quit)
+        connections[key]?.post(ProxyCommand.quit)
         // Filet : un relais qui n'obéit pas est arrêté.
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(1.5))
@@ -277,10 +277,10 @@ final class CoherenceProxies {
         let running = apps
         for key in keys {
             quitting.insert(key)
-            connections[key]?.send(ProxyCommand.quit)
+            connections[key]?.post(ProxyCommand.quit)
         }
-        for c in connections.values { c.close() }
-        for c in pending.values { c.close() }
+        for c in connections.values { c.closeAfterPosts() }
+        for c in pending.values { c.closeAfterPosts() }
         connections = [:]
         pending = [:]
         server?.stop()

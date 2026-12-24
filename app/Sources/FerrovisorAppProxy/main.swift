@@ -148,12 +148,22 @@ final class ProxyDelegate: NSObject, NSApplicationDelegate {
         return false
     }
 
-    /// ⌘Q, « Quitter » du Dock, arrêt de session : on ne quitte pas, on demande à Ferrovisor de
-    /// fermer les fenêtres de l'application Windows (le relais disparaît quand elles sont fermées).
+    /// ⌘Q, « Quitter » du Dock : on ne quitte pas, on demande à Ferrovisor de fermer les fenêtres
+    /// de l'application Windows (le relais disparaît quand elles sont fermées). Fermeture de
+    /// session, redémarrage, extinction : on quitte, sinon macOS interrompt l'opération.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if exiting { return .terminateNow }
+        if exiting || endsSession() { return .terminateNow }
         send(.quit)
         return .terminateCancel
+    }
+
+    private func endsSession() -> Bool {
+        let reason = NSAppleEventManager.shared().currentAppleEvent?
+            .attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason))?.enumCodeValue
+        let ending = [
+            kAELogOut, kAEReallyLogOut, kAERestart, kAEShowRestartDialog, kAEShutDown, kAEShowShutdownDialog,
+        ]
+        return reason.map { r in ending.contains { OSType($0) == r } } ?? false
     }
 
     // MARK: Menus

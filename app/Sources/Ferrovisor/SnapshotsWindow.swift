@@ -4,6 +4,7 @@ import SwiftUI
 /// Fenêtre « Instantanés » d'une VM : liste chronologique, prise, retour et suppression.
 struct SnapshotsWindow: View {
     @Environment(AppModel.self) private var model
+    @State private var visibility = VisibilityGate()
     let name: String
 
     private var vm: VmInfo? { model.vms.first { $0.name == name } }
@@ -114,8 +115,11 @@ struct SnapshotsWindow: View {
         } message: { offer in
             Text("\(offer.reason)\n\(snapshotRunningDiskExplanation())\n\(snapshotShutdownOfferExplanation(linux: isLinux))")
         }
+        .windowVisibility(visibility)
         .task {
             while !Task.isCancelled {
+                await visibility.waitUntilVisible()
+                if Task.isCancelled { return }
                 await model.loadSnapshots(name)
                 try? await Task.sleep(for: .seconds(2))
             }

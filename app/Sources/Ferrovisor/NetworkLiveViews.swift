@@ -333,6 +333,8 @@ struct Sparkline: View {
 /// Feuille « Pare-feu » d'une carte : modèles, règles ordonnées avec compteurs, ajout de règle.
 struct FirewallSheet: View {
     @Environment(AppModel.self) private var model
+    /// Modèle choisi qui effacerait des règles personnalisées : à confirmer.
+    @State private var pendingTemplate: FirewallTemplateInfo?
 
     var body: some View {
         @Bindable var ui = model.networkUI
@@ -348,7 +350,15 @@ struct FirewallSheet: View {
             Text("Modèle").font(.headline)
             HStack(spacing: 8) {
                 ForEach(networkFirewallTemplates(), id: \.id) { t in
-                    Button(t.title) { Task { await model.applyTemplate(t.id) } }
+                    Button(t.title) {
+                        // Sans nom de modèle, les règles ont été saisies à la main.
+                        if let fw, fw.template == nil, !fw.rules.isEmpty {
+                            pendingTemplate = t
+                        } else {
+                            Task { await model.applyTemplate(t.id) }
+                        }
+                    }
+                    .disabled(ui.firewallBusy)
                         .help(t.detail)
                         .buttonStyle(.bordered)
                         .tint(fw?.template == t.id ? .accentColor : nil)
@@ -378,6 +388,7 @@ struct FirewallSheet: View {
                                 } label: { Image(systemName: "minus.circle") }
                                     .buttonStyle(.borderless)
                                     .help("Retirer cette règle")
+                                    .disabled(ui.firewallBusy)
                             }
                             .font(.callout)
                         }
@@ -419,6 +430,15 @@ struct FirewallSheet: View {
         }
         .padding(20)
         .frame(width: 720, height: 620)
+        .confirmationDialog(
+            "Remplacer les règles personnalisées ?",
+            isPresented: Binding(get: { pendingTemplate != nil }, set: { if !$0 { pendingTemplate = nil } }),
+            titleVisibility: .visible, presenting: pendingTemplate
+        ) { t in
+            Button("Remplacer", role: .destructive) { Task { await model.applyTemplate(t.id) } }
+        } message: { t in
+            Text("Le modèle « \(t.title) » efface les règles ajoutées à la main sur cette carte.")
+        }
     }
 }
 

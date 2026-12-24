@@ -1418,9 +1418,17 @@ enum InstallCommand {
     Retry,
     /// Abandonne l'installation automatique et repasse en installation assistée (manuelle) :
     /// média de réponses effacé, disque vierge, ISO conservée
-    Manual,
+    Manual {
+        /// Ne demande pas de confirmation
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
     /// Annule : arrête la VM, efface le média de réponses et le disque (même effet que `manual`)
-    Cancel,
+    Cancel {
+        /// Ne demande pas de confirmation
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
 }
 
 fn vm_json(v: &VmInfo) -> serde_json::Value {
@@ -1589,8 +1597,31 @@ fn run_install(
             }
             watch_install(manager, vm, json_out)?;
         }
-        InstallCommand::Manual | InstallCommand::Cancel => {
-            let cancel = matches!(command, InstallCommand::Cancel);
+        InstallCommand::Manual { yes } | InstallCommand::Cancel { yes } => {
+            let cancel = matches!(command, InstallCommand::Cancel { .. });
+            // Le disque n'est effacé que si une installation automatique est en cours : sinon le
+            // cœur refuse, sans rien demander.
+            let phase = manager.install_phase(vm)?;
+            if !yes
+                && !matches!(
+                    phase,
+                    fv_core::InstallPhase::None | fv_core::InstallPhase::Finalizing
+                )
+            {
+                match confirm_text(&format!(
+                    "Effacer le disque de « {vm} » et repasser en installation assistée ?"
+                )) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        alerter!("Annulé.");
+                        return Ok(ExitCode::from(1));
+                    }
+                    Err(e) => {
+                        alerter!("fvctl : {e}");
+                        return Ok(ExitCode::from(2));
+                    }
+                }
+            }
             manager.revert_to_manual(vm)?;
             if json_out {
                 print_json(&json!({ "name": vm, "unattended": false }));
@@ -2261,6 +2292,11 @@ fn run_shape(
         || a.rate.is_some()
         || a.duplicate.is_some()
         || a.reorder.is_some();
+    if a.profile.is_some() && (a.inbound || a.out) {
+        return Err(net_err(
+            "--profile s'applique aux deux sens : retirez --in et --out",
+        ));
+    }
     if a.profile.is_some() && custom {
         return Err(net_err(
             "donnez soit --profile, soit des réglages (--latency, --jitter, --loss, --rate…), pas les deux",
@@ -2361,7 +2397,11 @@ fn run_egress(
                     std::io::stdin()
                         .read_line(&mut l)
                         .map_err(|e| net_err(e.to_string()))?;
-                    Some(l.trim_end_matches(['\r', '\n']).to_string())
+                    let p = l.trim_end_matches(['\r', '\n']).to_string();
+                    if p.is_empty() {
+                        return Err(net_err("mot de passe vide sur l'entrée standard"));
+                    }
+                    Some(p)
                 } else {
                     std::env::var("FV_PROXY_PASSWORD")
                         .ok()
@@ -2931,6 +2971,13 @@ fn run_firewall(
     let net_err = |s: String| CoreError::Network(s);
     let cfg = match command {
         FirewallCommand::Templates => {
+            if json_out {
+                print_json(&json!(fv_core::network::FW_TEMPLATES
+                    .iter()
+                    .map(|(id, label)| json!({ "id": id, "label": label }))
+                    .collect::<Vec<_>>()));
+                return Ok(ExitCode::SUCCESS);
+            }
             for (id, label) in fv_core::network::FW_TEMPLATES {
                 println!("{id:<14} {}", fv_i18n::tr(label));
             }
@@ -3347,7 +3394,7 @@ fn run_tunnel(
 }
 
 fn run_net_helper(command: NetHelperCommand, json_out: bool) -> Result<ExitCode, CoreError> {
-    let q = |p: &std::path::Path| format!("'{}'", p.display());
+    let q = |p: &std::path::Path| fv_core::logic::network::shell_quote(&p.display().to_string());
     match command {
         NetHelperCommand::Status => {
             let st = fv_core::network::helper_state();
@@ -3908,10 +3955,11 @@ fn run_network(
             "stop" => {
                 let home = manager.data_home();
                 if fv_net::client::is_running(&home) {
-                    let _ = fv_net::client::request::<serde_json::Value>(
+                    fv_net::client::request::<serde_json::Value>(
                         &home,
                         fv_net::proto::Request::Shutdown,
-                    );
+                    )
+                    .map_err(CoreError::Network)?;
                 }
                 if !json_out {
                     dire!("fv-netd : arrêt demandé.");
@@ -5660,15 +5708,18 @@ fn export_to(
         if let Some(r) = got {
             break r;
         }
-        // Progression : le dernier point reçu, au plus une ligne par seconde.
-        let progress = wait_event(events, Duration::ZERO, |e| match e {
-            AgentEvent::ExportProgress {
-                id: got,
-                done_bytes,
-                total_bytes,
-            } if *got == id => Some((*done_bytes, *total_bytes)),
-            _ => None,
-        });
+        // Progression : le dernier point reçu, au plus une ligne par seconde. Tous sont retirés.
+        let progress = std::iter::from_fn(|| {
+            wait_event(events, Duration::ZERO, |e| match e {
+                AgentEvent::ExportProgress {
+                    id: got,
+                    done_bytes,
+                    total_bytes,
+                } if *got == id => Some((*done_bytes, *total_bytes)),
+                _ => None,
+            })
+        })
+        .last();
         if let (Some((done, total)), false) = (progress, quiet) {
             if last_progress.elapsed() >= Duration::from_secs(1) {
                 alerter!("  copie : {done} / {total} octets");
@@ -7491,7 +7542,12 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                     }
                 }
                 CidataCommand::Detach { force } => {
-                    if manager.finish_cidata(&vm, force)? {
+                    let detached = manager.finish_cidata(&vm, force)?;
+                    if json_out {
+                        print_json(&json!({ "name": vm, "detached": detached }));
+                        return Ok(ExitCode::from(u8::from(!detached && st.attached)));
+                    }
+                    if detached {
                         dire!("Média cidata détaché et supprimé.");
                     } else if !st.attached {
                         dire!("Rien à faire : pas de média cidata.");
@@ -7674,11 +7730,19 @@ fn usb(manager: &Manager, c: UsbCommand, json_out: bool) -> Result<(), CoreError
         }
         UsbCommand::Attach { name, id } => {
             manager.usb_attach(&name, &id)?;
-            dire!("Appareil branché à « {name} ».");
+            if json_out {
+                print_json(&json!({ "name": name, "id": id, "attached": true }));
+            } else {
+                dire!("Appareil branché à « {name} ».");
+            }
         }
         UsbCommand::Detach { name, id } => {
             manager.usb_detach(&name, &id)?;
-            dire!("Appareil rendu au Mac.");
+            if json_out {
+                print_json(&json!({ "name": name, "id": id, "attached": false }));
+            } else {
+                dire!("Appareil rendu au Mac.");
+            }
         }
         UsbCommand::Ports { name, state } => {
             let info = match state.as_deref() {

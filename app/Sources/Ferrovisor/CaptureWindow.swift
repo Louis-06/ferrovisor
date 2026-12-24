@@ -67,7 +67,7 @@ private struct CaptureContent: View {
                     Button { Task { await model.stop() } } label: { Label("Arrêter", systemImage: "stop.fill") }
                 } else {
                     Button { Task { await model.start() } } label: { Label("Démarrer", systemImage: "record.circle") }
-                        .disabled(model.captureFilterProblem != nil || CaptureLogic.startBlock(vmRunning: vmRunning, isNetworkScope: model.target.isNetwork) != nil)
+                        .disabled(model.starting || model.captureFilterProblem != nil || CaptureLogic.startBlock(vmRunning: vmRunning, isNetworkScope: model.target.isNetwork) != nil)
                 }
                 if let vm = model.target.vm, !model.isRunning {
                     let nics = app.networkUI.nics[vm] ?? []

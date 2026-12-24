@@ -122,6 +122,29 @@ private func samplePNG(_ n: Int = 64) -> Data {
         #expect(client.send(Data("x".utf8)) == false)
     }
 
+    @Test func envoisDifferesPuisFermeture() async throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("s.sock").path
+        let server = try UnixServer(path: path)
+        defer { server.stop() }
+        server.start { conn in
+            conn.startReading(onLine: { _ in }, onClose: {})
+            for i in 0..<50 { conn.post(ProxyCommand.icon(path: "/\(i).png")) }
+            conn.closeAfterPosts()
+        }
+        let commands = Box<[ProxyCommand]>([])
+        let closed = Box(false)
+        let client = try connectUnix(path: path)
+        client.startReading(
+            onLine: { line in
+                if let c = ProxyWire.decode(ProxyCommand.self, line: line) { commands.modify { $0.append(c) } }
+            },
+            onClose: { closed.set(true) })
+        try await wait { closed.value }
+        #expect(commands.value == (0..<50).map { .icon(path: "/\($0).png") })
+    }
+
     @Test func connexionRefuseeSansServeur() {
         let dir = tempDir()
         defer { try? FileManager.default.removeItem(at: dir) }

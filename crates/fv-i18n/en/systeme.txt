@@ -1059,3 +1059,5 @@ fr: VM de l'ancien moteur : {=}
 en: Old-engine VMs: {1}
 fr: ces VM ne démarrent plus ; les convertir avec la version 1.0.0-alpha.1 : fvctl convert-backend NOM --to native
 en: these VMs no longer start; convert them with version 1.0.0-alpha.1: fvctl convert-backend NAME --to native
+fr: verrou de {}
+en: Locking {1}

@@ -4,8 +4,10 @@ import Foundation
 extension AppModel {
     func loadSnapshots(_ name: String) async {
         do {
-            snapshotUI.list[name] = try await service.listSnapshots(name)
-            snapshotUI.listError[name] = nil
+            let list = try await service.listSnapshots(name)
+            // Relevé périodique : rien n'est redessiné si rien n'a changé.
+            if snapshotUI.list[name] != list { snapshotUI.list[name] = list }
+            if snapshotUI.listError[name] != nil { snapshotUI.listError[name] = nil }
         } catch {
             snapshotUI.listError[name] = message(for: error)
         }

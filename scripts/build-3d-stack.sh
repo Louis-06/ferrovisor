@@ -78,7 +78,7 @@ if want deps; then
         brew list --versions "$f" >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install "$f"
     done
     [ -x "$WORK/venv/bin/python3" ] || "$PY" -m venv "$WORK/venv"
-    "$WORK/venv/bin/pip" install -q mako pyyaml packaging
+    "$WORK/venv/bin/pip" install -q --require-hashes -r "$ROOT/scripts/lib/requirements-3d.txt"
 fi
 
 if want llvm; then
@@ -95,7 +95,8 @@ if want llvm; then
         -DLLVM_INCLUDE_TESTS=Off -DLLVM_INCLUDE_BENCHMARKS=Off -DLLVM_INCLUDE_EXAMPLES=Off \
         -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUG_REPORT_URL="https://github.com/3Shain/dxmt" -DPACKAGE_VENDOR="DXMT" \
         -DLLVM_VERSION_PRINTER_SHOW_HOST_TARGET_INFO=Off
-    cmake --build llvm-build && cmake --install llvm-build
+    cmake --build llvm-build
+    cmake --install llvm-build
 fi
 
 if want egl; then
@@ -148,7 +149,9 @@ if want virgl; then
     git_pin virglrenderer "$VIRGL_URL" "$VIRGL_REV"
     # Correctifs Venus sous HVF/ANGLE (bit IDLE initial de vkr_ring, interrogation des clôtures sans fil de synchro,
     # repli vrend sans contexte de synchro) : voir scripts/lib/virgl-venus-hvf.patch. Revenir d'abord à la révision figée.
-    git -C virglrenderer reset -q --hard "$VIRGL_REV" && git -C virglrenderer clean -fdq src server && git -C virglrenderer apply "$ROOT/scripts/lib/virgl-venus-hvf.patch"
+    git -C virglrenderer reset -q --hard "$VIRGL_REV"
+    git -C virglrenderer clean -fdq src server
+    git -C virglrenderer apply "$ROOT/scripts/lib/virgl-venus-hvf.patch"
     (cd virglrenderer && rm -rf build && CPPFLAGS="-I$INSTALL/include" LDFLAGS="-L$INSTALL/lib" \
         meson setup build --prefix="$INSTALL" --buildtype=release -Dplatforms=egl -Dvenus=true -Dneptune=true -Dtests=false \
         && meson compile -C build && meson install -C build)

@@ -299,22 +299,24 @@ pub fn collect_efi<R: Read + Seek>(
     if !out.iter().any(|(n, _)| n == "BOOTAA64.EFI") {
         out.clear();
         total = 0;
-        let mut images: Vec<Vec<u8>> = Vec::new();
-        for b in r.boot_images().into_iter().filter(|b| b.platform == 0xEF) {
-            if let Ok(d) = r.read_boot_image(&b, 64 << 20) {
-                images.push(d);
-            }
-        }
-        for p in [
+        // Une image à la fois : une ISO peut en annoncer des dizaines de 64 Mio.
+        let boot: Vec<_> = r
+            .boot_images()
+            .into_iter()
+            .filter(|b| b.platform == 0xEF)
+            .take(8)
+            .collect();
+        let files = [
             "/boot/grub/efi.img",
             "/images/efiboot.img",
             "/images/efidisk.img",
-        ] {
-            if let Ok(d) = r.read_file(p, 64 << 20) {
-                images.push(d);
-            }
-        }
-        for img in images {
+        ];
+        for i in 0..boot.len() + files.len() {
+            let img = match boot.get(i) {
+                Some(b) => r.read_boot_image(b, 64 << 20),
+                None => r.read_file(files[i - boot.len()], 64 << 20),
+            };
+            let Ok(img) = img else { continue };
             let Ok(fat) = FatReader::new(&img) else {
                 continue;
             };

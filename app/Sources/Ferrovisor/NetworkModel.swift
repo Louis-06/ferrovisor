@@ -25,6 +25,10 @@ final class NetworkUI {
     var firewallTarget: FirewallTarget?
     var firewall: FirewallInfo?
     var firewallError: String?
+    /// Modification du pare-feu en cours : les numéros de règle affichés ne sont plus sûrs.
+    var firewallBusy = false
+    /// Lecture des cartes d'une VM en échec (les dernières connues restent affichées).
+    var nicsError: [String: String] = [:]
     var ruleDirection = "out"
     var ruleAction = "block"
     var ruleProto = "any"
@@ -132,8 +136,13 @@ extension AppModel {
     func loadNetworkDetail() async {
         guard let name = networkUI.selected else { return }
         do {
-            networkUI.detail = try await service.networkDetail(name)
+            let detail = try await service.networkDetail(name)
+            // Une autre sélection a pu être faite pendant la lecture.
+            guard name == networkUI.selected else { return }
+            if networkUI.detail != detail { networkUI.detail = detail }
+            if networkUI.listError != nil { networkUI.listError = nil }
         } catch {
+            guard name == networkUI.selected else { return }
             networkUI.detail = nil
             networkUI.listError = message(for: error)
         }
@@ -291,9 +300,20 @@ extension AppModel {
     }
 
     func loadNics(_ vm: String) async {
-        let nics = try? await service.vmNics(vm)
-        // Relevé périodique : rien n'est redessiné si rien n'a changé.
-        if networkUI.nics[vm] != nics { networkUI.nics[vm] = nics }
+        do {
+            let nics = try await service.vmNics(vm)
+            // Relevé périodique : rien n'est redessiné si rien n'a changé.
+            if networkUI.nics[vm] != nics { networkUI.nics[vm] = nics }
+            if networkUI.nicsError[vm] != nil { networkUI.nicsError[vm] = nil }
+        } catch {
+            // VM disparue : ses cartes sont oubliées (elles ne doivent plus retenir un réseau).
+            if !vms.contains(where: { $0.name == vm }) {
+                networkUI.nics[vm] = nil
+                networkUI.nicsError[vm] = nil
+            } else if networkUI.nicsError[vm] != message(for: error) {
+                networkUI.nicsError[vm] = message(for: error)
+            }
+        }
     }
 
     func loadAllNics() async {
@@ -363,21 +383,26 @@ extension AppModel {
 
     func applyTemplate(_ id: String) async {
         let ui = networkUI
-        guard let t = ui.firewallTarget else { return }
+        guard let t = ui.firewallTarget, !ui.firewallBusy else { return }
+        ui.firewallBusy = true
+        defer { ui.firewallBusy = false }
         do {
             ui.firewall = try await service.applyFirewallTemplate(t.vm, index: t.index, template: id)
             ui.firewallError = nil
+            await refreshStats(t.vm)
             await loadNics(t.vm)
         } catch { ui.firewallError = message(for: error) }
     }
 
     func addRule() async {
         let ui = networkUI
-        guard let t = ui.firewallTarget else { return }
+        guard let t = ui.firewallTarget, !ui.firewallBusy else { return }
         if let p = networkRuleProblem(proto: ui.ruleProto, net: ui.ruleNet, ports: ui.rulePorts) {
             ui.firewallError = p
             return
         }
+        ui.firewallBusy = true
+        defer { ui.firewallBusy = false }
         do {
             ui.firewall = try await service.addFirewallRule(
                 t.vm, index: t.index, direction: ui.ruleDirection, action: ui.ruleAction, proto: ui.ruleProto,
@@ -385,15 +410,20 @@ extension AppModel {
             ui.ruleNet = ""
             ui.rulePorts = ""
             ui.firewallError = nil
+            await refreshStats(t.vm)
             await loadNics(t.vm)
         } catch { ui.firewallError = message(for: error) }
     }
 
     func removeRule(_ rule: UInt32) async {
         let ui = networkUI
-        guard let t = ui.firewallTarget else { return }
+        guard let t = ui.firewallTarget, !ui.firewallBusy else { return }
+        ui.firewallBusy = true
+        defer { ui.firewallBusy = false }
         do {
             ui.firewall = try await service.removeFirewallRule(t.vm, index: t.index, rule: rule)
+            // Les compteurs relevés en direct portent encore l'ancienne liste.
+            await refreshStats(t.vm)
             await loadNics(t.vm)
         } catch { ui.firewallError = message(for: error) }
     }
@@ -488,9 +518,15 @@ extension AppModel {
 
     func openProxySheet(_ vm: String, index: UInt32, mode: String) async {
         let ui = networkUI
-        let cur = try? await service.nicEgress(vm, index: index)
+        let cur: EgressInfo
+        do {
+            cur = try await service.nicEgress(vm, index: index)
+        } catch {
+            errorMessage = message(for: error)
+            return
+        }
         ui.egressMode = mode
-        if let cur, cur.mode == mode {
+        if cur.mode == mode {
             ui.egressHost = cur.host
             ui.egressPort = String(cur.port)
             ui.egressUser = cur.user ?? ""
@@ -501,7 +537,7 @@ extension AppModel {
             ui.egressPort = mode == "http" ? "8080" : "1080"
             ui.egressUser = ""
             ui.egressDns = ""
-            ui.egressHasStoredPassword = cur?.hasPassword ?? false
+            ui.egressHasStoredPassword = cur.hasPassword
         }
         ui.egressPassword = ""
         ui.egressError = nil

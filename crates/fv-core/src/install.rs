@@ -383,6 +383,13 @@ impl Manager {
                 "« {name} » n'a pas d'installation automatique Linux en cours"
             )));
         }
+        // Terminée mais pas encore finalisée : le disque contient le système installé.
+        if self.install_phase(name)? == InstallPhase::Finalizing {
+            return Err(CoreError::Install(format!(
+                "l'installation de « {name} » est terminée : `fvctl start {name}` la finalise (disque \
+                 conservé)"
+            )));
+        }
         if self.backend.status(&bundle) != VmState::Stopped {
             self.stop(name, false)?;
         }

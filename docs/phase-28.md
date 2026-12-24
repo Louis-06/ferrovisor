@@ -433,3 +433,47 @@ pause, copie le disque, l'UEFI et le TPM, puis la relance. Au retour, le systèm
 - Ubuntu en 3D : retour, fichier d'origine retrouvé, aucun service en échec.
 
 « Suspendre » reste impossible avec la 3D ; « Pause » fonctionne.
+
+## 28r. Révision complète du code
+
+Relecture du moteur, du cœur, du réseau, des partages, de l'application et des agents, puis essais dans de vraies VM.
+
+**Ce que ça change pour l'utilisateur :**
+
+- **Disque du Mac plein** : la VM se met en pause au lieu de voir ses écritures échouer. Place libérée, « Reprendre » et tout
+  continue. Essai : 2,5 Go écrits par Linux sur un petit volume rempli en cours de route, somme de contrôle identique, aucune erreur
+  dans le système.
+- **Instantanés et suspensions** : une coupure pendant l'opération ne laisse plus d'état intermédiaire. Essai : moteur tué pendant
+  une suspension, Windows redémarre avec ses fichiers.
+- **Un seul moteur par disque** : un verrou empêche deux moteurs d'écrire dans la même image.
+- **Connexions longues** : une connexion TCP sans trafic est gardée 2 h (10 min avant), puis fermée proprement.
+- **Résolveur DNS** : suivi quand le Mac change de réseau.
+- **Dossier partagé Windows** : les verrous de fichiers et le partage exclusif sont respectés, comme sur un serveur Windows (Office,
+  bases de données).
+- **Dossier partagé Linux** : un fichier lent du Mac ne fige plus la VM.
+- **Application** : les erreurs s'affichent toujours sur la fenêtre regardée ; quitter pendant un clone ou un instantané demande
+  confirmation ; un gros fichier glissé vers le Finder n'est plus effacé avant la fin de la copie.
+
+**Au repos** (Mac M5, processeur d'un seul cœur = 100 %) :
+
+| Mesure | Avant | Maintenant |
+|---|---|---|
+| Windows 11 en 3D, bureau immobile | 13 à 40 % | 4 à 8 % |
+| dont copie de l'écran 3D | 11 % | 1 % |
+| Ubuntu en 3D | non mesuré | 2,6 % |
+| Démon réseau | non mesuré | 0,1 % |
+| Application ouverte (barre des menus) | non mesuré | 0,3 % |
+| Agent dans Windows | non mesuré | 0,2 % |
+
+**Débits** (VM Windows, NAT) : redirection de port 830 à 1020 Mo/s vers la VM, 325 à 360 Mo/s au retour ; dossier partagé 300 Mo écrits
+en 1 à 1,4 s et relus en 1 à 1,3 s ; 300 petits fichiers en 0,3 s. Ubuntu, virtio-fs : 1 000 petits fichiers en 0,17 s.
+
+**Limites connues :** un programme Windows qui attend la libération d'un verrou de fichier reçoit un refus immédiat, à lui de
+réessayer.
+
+**Durcissement issu de la relecture :** le bac à sable du moteur protège aussi les dossiers qui contiennent des secrets contre un
+renommage, et la cible des secrets qui sont des liens ; filtres de capture, requêtes au démon réseau et réponses SMB composées bornés ;
+génération des clés Secure Boot sous verrou ; variables UEFI d'une mise à jour interrompue conservées ; accès PCI de 64 bits corrects ;
+outils Python de la construction de la pile 3D figés par somme de contrôle. Interface : confirmation avant d'effacer des règles de
+pare-feu saisies à la main ou un tunnel, capture précédente gardée si l'enregistrement est annulé, fenêtres masquées au repos, relais du
+Dock qui ne bloquent plus la fermeture de session.

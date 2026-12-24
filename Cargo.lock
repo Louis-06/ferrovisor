@@ -1099,6 +1099,7 @@ dependencies = [
  "fv-catalog",
  "fv-config",
  "fv-net",
+ "libc",
  "rand_core",
  "rsa",
  "serde",

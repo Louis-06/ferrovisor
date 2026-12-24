@@ -6,6 +6,7 @@ struct NetworksWindow: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
     @State private var confirmingDelete = false
+    @State private var visibility = VisibilityGate()
 
     var body: some View {
         @Bindable var ui = model.networkUI
@@ -44,9 +45,17 @@ struct NetworksWindow: View {
                 .frame(minWidth: 560)
         }
         .frame(minWidth: 820, minHeight: 440)
+        .windowVisibility(visibility)
         .task {
             await model.loadNetworks()
             await model.loadNetHelper()
+            // Baux, compteurs et état du démon : relus tant que la fenêtre est visible.
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                await visibility.waitUntilVisible()
+                if Task.isCancelled { return }
+                await model.loadNetworks()
+            }
         }
         .onChange(of: ui.selected) { _, _ in Task { await model.loadNetworkDetail() } }
         .sheet(

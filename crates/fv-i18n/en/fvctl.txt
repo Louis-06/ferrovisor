@@ -2754,3 +2754,12 @@ fr: Relancez avec --disk-only (disque seul, VM en marche) ou --shutdown (arrêt 
 en: Run again with --disk-only (disk only, VM running) or --shutdown (shut down, then cold snapshot).
 fr: VM en marche : le disque seul, sans la mémoire ni arrêt (seul choix avec la 3D). Au retour, le système démarre comme après une coupure de courant
 en: Running VM: the disk only, without memory or shutdown (the only choice with 3D). When you go back to it, the system starts as after a power cut
+
+fr: Effacer le disque de « {=} » et repasser en installation assistée ?
+en: Erase the disk of “{1}” and switch back to assisted installation?
+
+fr: --profile s'applique aux deux sens : retirez --in et --out
+en: --profile applies to both directions: remove --in and --out
+
+fr: mot de passe vide sur l'entrée standard
+en: empty password on standard input

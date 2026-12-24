@@ -649,6 +649,9 @@ struct DetailView: View {
         let block = networkNicEditBlock(running: isRunning, stopped: isStopped)
         let editable = idle && block == nil
         return Section("Cartes réseau") {
+            if let e = model.networkUI.nicsError[vm.name] {
+                Text(e).font(.callout).foregroundStyle(.red).fullText().textSelection(.enabled)
+            }
             if nics.isEmpty {
                 Text(networkLegacyNotice()).font(.callout).foregroundStyle(.secondary).fullText()
                 Button {

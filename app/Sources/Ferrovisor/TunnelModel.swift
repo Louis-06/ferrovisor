@@ -8,6 +8,8 @@ import Observation
 final class TunnelUI {
     /// Tunnels par VM.
     var tunnels: [String: [TunnelItem]] = [:]
+    /// Lecture de la liste en échec, par VM (la dernière liste connue reste affichée).
+    var listError: [String: String] = [:]
     /// Outils détectés (cloudflared, tailscale).
     var tools: [TunnelTool] = []
     /// VM pour laquelle la feuille d'ajout est ouverte.
@@ -34,12 +36,19 @@ final class TunnelUI {
 extension AppModel {
     func loadTunnels(_ vm: String) async {
         let ui = tunnelUI
-        let list = (try? await service.tunnels(vm: vm)) ?? []
-        if ui.tunnels[vm] != list { ui.tunnels[vm] = list }
+        do {
+            let list = try await service.tunnels(vm: vm)
+            if ui.tunnels[vm] != list { ui.tunnels[vm] = list }
+            if ui.listError[vm] != nil { ui.listError[vm] = nil }
+        } catch {
+            if ui.listError[vm] != message(for: error) { ui.listError[vm] = message(for: error) }
+        }
     }
 
     func loadTunnelTools() async {
-        tunnelUI.tools = (try? await service.tunnelTools()) ?? []
+        do {
+            tunnelUI.tools = try await service.tunnelTools()
+        } catch { tunnelUI.toolError = message(for: error) }
     }
 
     /// Mémorise (ou oublie : `path == nil`) le chemin d'un outil, puis relit la détection.
@@ -116,7 +125,9 @@ extension AppModel {
 
     func showTunnelLog(_ t: TunnelItem) async {
         tunnelUI.logTarget = t
-        tunnelUI.logLines = (try? await service.tunnelLogs(t.id, lines: 200)) ?? []
+        do {
+            tunnelUI.logLines = try await service.tunnelLogs(t.id, lines: 200)
+        } catch { tunnelUI.logLines = [message(for: error)] }
     }
 
     func copyTunnelURL(_ t: TunnelItem) {

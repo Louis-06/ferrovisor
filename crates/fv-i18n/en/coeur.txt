@@ -1527,3 +1527,6 @@ fr: verrou de
 en: Locking
 fr: {} est déjà en cours de téléchargement ailleurs (l'app ou fvctl)
 en: {1} is already being downloaded elsewhere (the app or fvctl)
+
+fr: l'installation de « {=} » est terminée : `fvctl start {=}` la finalise (disque conservé)
+en: Installation of “{1}” is finished: `fvctl start {2}` finalizes it (disk kept)

@@ -48,6 +48,8 @@ public final class UnixConnection: @unchecked Sendable {
     private var closed = false
     private var readerRunning = false
     private var fdClosed = false
+    /// File des envois et fermetures différés : un correspondant bloqué ne retient pas l'appelant.
+    private let writer = DispatchQueue(label: "fv-proxy-write")
 
     init(fd: Int32) {
         self.fd = fd
@@ -64,7 +66,8 @@ public final class UnixConnection: @unchecked Sendable {
         return closed
     }
 
-    /// Écrit tout `data` ; `false` si la connexion est fermée ou bloquée.
+    /// Écrit tout `data` ; `false` si la connexion est fermée ou bloquée. Un échec la ferme : une
+    /// ligne à moitié écrite rendrait la suite illisible.
     @discardableResult
     public func send(_ data: Data) -> Bool {
         lock.lock()
@@ -77,6 +80,7 @@ public final class UnixConnection: @unchecked Sendable {
             }
             if n < 0 {
                 if errno == EINTR { continue }
+                closeLocked()
                 return false
             }
             offset += n
@@ -88,6 +92,17 @@ public final class UnixConnection: @unchecked Sendable {
     public func send<T: Encodable>(_ message: T) -> Bool {
         guard let line = ProxyWire.encode(message) else { return false }
         return send(line)
+    }
+
+    /// Envoie hors du fil appelant, dans l'ordre des appels.
+    public func post<T: Encodable>(_ message: T) {
+        guard let line = ProxyWire.encode(message) else { return }
+        writer.async { self.send(line) }
+    }
+
+    /// Ferme après les envois déjà demandés par `post`.
+    public func closeAfterPosts() {
+        writer.async { self.close() }
     }
 
     /// Lit sur un fil dédié jusqu'à la fermeture : `onLine` pour chaque ligne reçue, puis
@@ -130,6 +145,10 @@ public final class UnixConnection: @unchecked Sendable {
     public func close() {
         lock.lock()
         defer { lock.unlock() }
+        closeLocked()
+    }
+
+    private func closeLocked() {
         guard !closed else { return }
         closed = true
         shutdown(fd, SHUT_RDWR)

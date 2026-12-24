@@ -28,6 +28,8 @@ final class CaptureModel {
     var streamHex = false
     var followLive = true
     var message: String?
+    /// Démarrage en cours : un second démarrage créerait une capture orpheline.
+    private(set) var starting = false
 
     private var cursor: UInt64 = 0
     private var origin: UInt64 = 0
@@ -53,11 +55,11 @@ final class CaptureModel {
     // MARK: Démarrer, arrêter
 
     func start() async {
-        guard captureFilterProblem == nil else { return }
+        guard captureFilterProblem == nil, !starting else { return }
+        starting = true
+        defer { starting = false }
         closed = false
         message = nil
-        if let old = status { try? await service.removeCapture(old.id) }
-        reset()
         var file: String?
         if writeFile {
             let panel = NSSavePanel()
@@ -66,6 +68,9 @@ final class CaptureModel {
             guard panel.runModal() == .OK, let url = panel.url else { return }
             file = url.path
         }
+        // Après le panneau : « Annuler » garde les paquets de la capture précédente.
+        if let old = status { try? await service.removeCapture(old.id) }
+        reset()
         do {
             let st = try await service.startCapture(
                 vm: target.vm ?? "", nic: nic, network: target.network ?? "", filter: captureFilter.trimmingCharacters(in: .whitespaces),
@@ -153,8 +158,14 @@ final class CaptureModel {
                 break
             }
         }
-        if let list = try? await service.listCaptures(), let cur = list.first(where: { $0.id == st.id }) {
-            status = cur
+        if let list = try? await service.listCaptures(), gen == readGeneration, status?.id == st.id {
+            if let cur = list.first(where: { $0.id == st.id }) {
+                status = cur
+            } else {
+                // Capture disparue du démon (arrêt, redémarrage) : la lecture s'arrête là.
+                status?.running = false
+                message = String(localized: "La capture n'existe plus dans le démon réseau.")
+            }
         }
     }
 

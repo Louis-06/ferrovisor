@@ -69,15 +69,19 @@ const AUTOSTART: &[&str] = &[
     "Library/Scripts",
 ];
 
-/// Dossiers qui contiennent les précédents : ni renommés ni supprimés, sinon un faux prendrait leur place.
-const PARENTS: &[&str] = &[
-    "",
-    ".local",
-    ".cargo",
-    "Library",
-    "Library/Application Support",
-    "Library/Containers",
-];
+/// Dossiers qui contiennent les précédents, dossier personnel compris : ni renommés ni supprimés, sinon un faux
+/// prendrait leur place, ou un secret deviendrait lisible sous un autre chemin.
+fn parents() -> Vec<&'static str> {
+    let mut v: Vec<&str> = SECRETS
+        .iter()
+        .chain(AUTOSTART)
+        .flat_map(|p| p.match_indices('/').map(|(i, _)| &p[..i]))
+        .collect();
+    v.push("");
+    v.sort_unstable();
+    v.dedup();
+    v
+}
 
 /// Programmes du Mac : pas d'écriture.
 const PROGRAMS: &[&str] = &["/Applications", "/Library", "/opt/homebrew", "/usr/local"];
@@ -94,14 +98,22 @@ fn profile(home: &Path, programs: &[PathBuf]) -> (String, Vec<(String, PathBuf)>
         rules
     };
     let in_home = |v: &[&str]| v.iter().map(|p| home.join(p)).collect::<Vec<_>>();
-    let secrets = add("SECRET", in_home(SECRETS), "subpath");
+    // Un secret qui est un lien (dossier géré ailleurs) : sa cible est fermée aussi.
+    let mut closed = in_home(SECRETS);
+    let targets: Vec<PathBuf> = closed
+        .iter()
+        .filter_map(|p| std::fs::canonicalize(p).ok())
+        .filter(|t| !closed.contains(t) && t.as_path() != home)
+        .collect();
+    closed.extend(targets);
+    let secrets = add("SECRET", closed, "subpath");
     let mut read_only = add("AUTO", in_home(AUTOSTART), "subpath");
     read_only += &add(
         "SYS",
         PROGRAMS.iter().map(PathBuf::from).collect(),
         "subpath",
     );
-    let parents = add("PARENT", in_home(PARENTS), "literal");
+    let parents = add("PARENT", in_home(&parents()), "literal");
     let exec = add("EXEC", programs.to_vec(), "literal");
     let mut p = format!(
         "(version 1)\n(allow default)\n(deny process-exec*)\n(deny lsopen)\n(deny appleevent-send)\n\
@@ -213,9 +225,17 @@ mod tests {
     fn ferme_programmes_secrets_et_demarrage_automatique() {
         if std::env::var_os(CHILD).is_none() {
             let home = tempfile::tempdir().unwrap();
-            for d in [".ssh", "Library/LaunchAgents", ".local", "VMs"] {
+            for d in [
+                ".ssh",
+                "Library/LaunchAgents",
+                "Library/Application Support/Google/Chrome",
+                ".local",
+                "VMs/cles",
+            ] {
                 std::fs::create_dir_all(home.path().join(d)).unwrap();
             }
+            std::os::unix::fs::symlink("VMs/cles", home.path().join(".aws")).unwrap();
+            std::fs::write(home.path().join("VMs/cles/c"), "x").unwrap();
             for f in [".ssh/cle", "VMs/disque", "Library/LaunchAgents/a"] {
                 std::fs::write(home.path().join(f), "x").unwrap();
             }
@@ -249,6 +269,9 @@ mod tests {
         assert!(std::fs::write(home.join(".zshrc"), "x").is_err());
         assert!(std::fs::rename(home.join("Library"), home.join("VMs/l")).is_err());
         assert!(std::fs::rename(home.join(".local"), home.join("l")).is_err());
+        let support = home.join("Library/Application Support");
+        assert!(std::fs::rename(support.join("Google"), support.join("G")).is_err());
+        assert!(std::fs::read(home.join("VMs/cles/c")).is_err());
         std::fs::rename(home.join("VMs"), home.join("autre")).unwrap();
         println!("bac à sable vérifié");
     }

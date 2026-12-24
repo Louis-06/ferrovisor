@@ -189,7 +189,8 @@ extension AppModel {
 
     func topologyDragEnded(vm: String, existing: UInt32?, at p: TopoPoint) async {
         let t = topology
-        defer { t.drag = nil }
+        // Effacé tout de suite : un glisser commencé pendant le déplacement n'est pas touché.
+        t.drag = nil
         guard let v = topoVM(vm) else { return }
         let node = topologyNodeAt(point: p, graph: t.graph, positions: t.positions, excluding: topologyVmId(name: vm))
         let nics = networkUI.nics[vm] ?? []

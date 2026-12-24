@@ -795,6 +795,8 @@ pub fn dump_from_memory(mem: &GuestMemory) -> Option<Vec<(String, Vec<u8>)>> {
     };
     let entries: Vec<u64> = xsdt[36..]
         .chunks_exact(8)
+        // Table écrite par l'invité : une vraie machine en a une dizaine.
+        .take(64)
         .map(|c| u64::from_le_bytes(c.try_into().unwrap()))
         .collect();
     push(xsdt, &mut out);

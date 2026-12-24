@@ -15,6 +15,8 @@ const FV_SIGNATURE: &[u8; 4] = b"_FVH";
 const STORE_HEADER_LEN: usize = 28;
 const START_ID: u16 = 0x55AA;
 const VAR_ADDED: u8 = 0x3F;
+/// Remplacement en cours : encore valable tant que la nouvelle version n'est pas « ajoutée ».
+const VAR_IN_TRANSITION: u8 = 0x3E;
 const AUTH_HEADER_LEN: usize = 60;
 const PLAIN_HEADER_LEN: usize = 32;
 const STORE_FORMATTED: u8 = 0x5A;
@@ -126,7 +128,8 @@ impl VarStore {
     fn walk(&self) -> Result<Vec<Variable>, SbError> {
         let h = self.header_len();
         let b = &self.image;
-        let mut out = Vec::new();
+        let mut out: Vec<Variable> = Vec::new();
+        let mut old: Vec<Variable> = Vec::new();
         let mut p = self.store + STORE_HEADER_LEN;
         while p + h <= self.end && u16::from_le_bytes([b[p], b[p + 1]]) == START_ID {
             let state = b[p + 2];
@@ -145,13 +148,18 @@ impl VarStore {
             if next > self.end {
                 return Err(SbError::Format("variable débordant du magasin".into()));
             }
-            if state == VAR_ADDED {
+            if matches!(state, VAR_ADDED | VAR_IN_TRANSITION) {
                 let name_u16: Vec<u16> = b[name_start..data_start]
                     .chunks_exact(2)
                     .map(|c| u16::from_le_bytes([c[0], c[1]]))
                     .take_while(|c| *c != 0)
                     .collect();
-                out.push(Variable {
+                let list = if state == VAR_ADDED {
+                    &mut out
+                } else {
+                    &mut old
+                };
+                list.push(Variable {
                     name: String::from_utf16_lossy(&name_u16),
                     guid,
                     attributes,
@@ -160,6 +168,12 @@ impl VarStore {
                 });
             }
             p = align4(next);
+        }
+        // Mise à jour interrompue par une coupure : l'ancienne version est la seule valable.
+        for v in old {
+            if !out.iter().any(|o| o.name == v.name && o.guid == v.guid) {
+                out.push(v);
+            }
         }
         Ok(out)
     }
@@ -306,5 +320,24 @@ pub(crate) mod tests {
     fn magasin_plein() {
         let mut s = VarStore::parse(&fake_image(true)).unwrap();
         assert!(s.set(var("Gros", &vec![0u8; 0x5000])).is_err());
+    }
+
+    #[test]
+    fn mise_a_jour_interrompue_garde_l_ancienne_version() {
+        for (states, want) in [([0x3E, 0x3D], "a"), ([0x3E, VAR_ADDED], "b")] {
+            let mut s = VarStore::parse(&fake_image(true)).unwrap();
+            let first = s.store + STORE_HEADER_LEN;
+            s.set(var("X", b"a")).unwrap();
+            let len = AUTH_HEADER_LEN + 4 + 1;
+            let second = align4(first + len);
+            let mut img = s.to_image();
+            img.copy_within(first..first + len, second);
+            img[second + len - 1] = b'b';
+            img[first + 2] = states[0];
+            img[second + 2] = states[1];
+            let s = VarStore::parse(&img).unwrap();
+            assert_eq!(s.variables().len(), 1);
+            assert_eq!(s.variables()[0].data, want.as_bytes());
+        }
     }
 }

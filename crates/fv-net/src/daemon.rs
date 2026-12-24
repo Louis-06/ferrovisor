@@ -1855,10 +1855,16 @@ fn lease_infos(l: &[Lease], names: &HashMap<Mac, String>, now: u64) -> Vec<Lease
     v
 }
 
+/// Taille d'une requête au plus.
+const MAX_REQUEST: u64 = 4 << 20;
+
 fn serve_conn(d: Arc<Netd>, s: UnixStream) {
     let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
     let mut line = String::new();
-    if BufReader::new(&s).read_line(&mut line).is_err() {
+    if BufReader::new(std::io::Read::take(&s, MAX_REQUEST))
+        .read_line(&mut line)
+        .is_err()
+    {
         return;
     }
     let resp = match serde_json::from_str::<Envelope<Request>>(&line) {

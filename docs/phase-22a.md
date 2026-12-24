@@ -7,8 +7,8 @@ disque `Ferrovisor-<version>-arm64.dmg`. Version de cette préversion : `1.0.0-a
 ## Construire
 
 ```sh
-cargo xtask dmg        # construit l'app complète dans dist/dmg/Ferrovisor.app, puis dist/Ferrovisor-<version>-arm64.dmg
-cargo xtask verify     # contrôle aussi dist/dmg/Ferrovisor.app (ou : cargo xtask verify CHEMIN/Ferrovisor.app)
+cargo xtask dmg        # construit l'app complète dans dist/dmg.noindex/Ferrovisor.app, puis dist/Ferrovisor-<version>-arm64.dmg
+cargo xtask verify     # contrôle aussi dist/dmg.noindex/Ferrovisor.app (ou : cargo xtask verify CHEMIN/Ferrovisor.app)
 cargo xtask app        # seulement l'app (build/Ferrovisor.app, ou FV_APP_OUT) ; les composants absents sont signalés
 ```
 

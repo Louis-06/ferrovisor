@@ -42,7 +42,7 @@ const USAGE: &str = "usage : cargo xtask <commande>
                             épinglées) dans target/guest/viogpu3d-arm64
   net-helper                assistant réseau privilégié et son installateur (signature ad hoc)
   verify [APP]              contrôle les artefacts déjà construits (ELF, PE, Mach-O, signatures) et
-                            l'app empaquetée (APP, sinon dist/dmg/Ferrovisor.app si elle existe)
+                            l'app empaquetée (APP, sinon dist/dmg.noindex/Ferrovisor.app si elle existe)
   trial [--accept] VM…      essai complet avant une version : clone chaque VM de base, la démarre, ouvre une
                             fenêtre, compare l'écran, suspend, reprend, arrête et supprime le clone
                             (--accept : les écrans obtenus deviennent la référence)

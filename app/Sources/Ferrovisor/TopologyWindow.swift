@@ -32,6 +32,7 @@ struct TopologyWindow: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var visibility = VisibilityGate()
 
     var body: some View {
         @Bindable var ui = model.topology
@@ -42,10 +43,13 @@ struct TopologyWindow: View {
         .frame(minWidth: 900, minHeight: 520)
         .toolbar { toolbar }
         .overlay(alignment: .top) { noticeBanner }
+        .windowVisibility(visibility)
         .task(id: phase == .active) {
             guard phase == .active else { return }
             var tick = 0
             while !Task.isCancelled {
+                await visibility.waitUntilVisible()
+                if Task.isCancelled { return }
                 await model.refreshTopology(full: tick % 5 == 0)
                 tick += 1
                 try? await Task.sleep(for: .seconds(1))
@@ -106,9 +110,9 @@ struct TopologyWindow: View {
         switch model.topology.confirm {
         case .removeNic(let vm, let i):
             guard let nic = model.networkUI.nics[vm]?.first(where: { $0.index == i }) else { return "" }
-            return String(localized: "La carte \(Int(i) + 1) et son adresse sur « \(nic.network) » sont retirées de la VM. Les VM en marche ne sont jamais modifiées.")
+            return String(localized: "La carte \(Int(i) + 1) et son adresse sur « \(networkLabel(nic.network)) » sont retirées de la VM. Les VM en marche ne sont jamais modifiées.")
         case .deleteNetwork(let n):
-            return String(localized: "Le réseau « \(n) » et ses réservations d'adresses sont supprimés. Aucune VM n'y est branchée. Cette action est définitive.")
+            return String(localized: "Le réseau « \(networkLabel(n)) » et ses réservations d'adresses sont supprimés. Aucune VM n'y est branchée. Cette action est définitive.")
         case nil: return ""
         }
     }
@@ -478,7 +482,7 @@ struct NicMenu: View {
             Divider()
             Menu("Déplacer la carte vers") {
                 ForEach(others, id: \.self) { n in
-                    Button(n) { Task { await model.topologyMove(vm: vm, index: index, to: n) } }
+                    Button(networkLabel(n)) { Task { await model.topologyMove(vm: vm, index: index, to: n) } }
                 }
             }
             Button("Retirer cette carte…", role: .destructive) { model.topologyAskRemoveNic(vm: vm, index: index) }
@@ -497,11 +501,11 @@ struct NodeMenu: View {
         case .vm:
             let nics = model.networkUI.nics[node.title] ?? []
             ForEach(nics, id: \.index) { nic in
-                Menu("Carte \(Int(nic.index) + 1) · \(nic.network)") { NicMenu(vm: node.title, index: nic.index) }
+                Menu("Carte \(Int(nic.index) + 1) · \(networkLabel(nic.network))") { NicMenu(vm: node.title, index: nic.index) }
             }
             Menu("Ajouter une carte sur") {
                 ForEach(model.networkUI.networks.map(\.name), id: \.self) { n in
-                    Button(n) { Task { await model.topologyAdd(vm: node.title, to: n) } }
+                    Button(networkLabel(n)) { Task { await model.topologyAdd(vm: node.title, to: n) } }
                 }
             }
             Divider()

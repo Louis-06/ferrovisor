@@ -101,6 +101,12 @@ enum Tok {
 }
 
 fn tokenize(src: &str) -> Result<Vec<(Tok, usize)>, FilterError> {
+    if src.len() > MAX_FILTER {
+        return Err(FilterError {
+            col: 0,
+            msg: "filtre trop long".into(),
+        });
+    }
     let ch: Vec<char> = src.chars().collect();
     let mut out = vec![];
     let mut i = 0;
@@ -162,7 +168,12 @@ fn tokenize(src: &str) -> Result<Vec<(Tok, usize)>, FilterError> {
     Ok(out)
 }
 
+/// Bornes d'un filtre : son analyse et son évaluation sont récursives.
+const MAX_FILTER: usize = 4096;
+const MAX_NESTING: usize = 64;
+
 struct Parser {
+    depth: usize,
     toks: Vec<(Tok, usize)>,
     pos: usize,
     end: usize,
@@ -222,6 +233,16 @@ impl Parser {
     }
 
     fn not(&mut self) -> Result<Expr, FilterError> {
+        if self.depth >= MAX_NESTING {
+            return self.err("trop de niveaux imbriqués");
+        }
+        self.depth += 1;
+        let e = self.primary();
+        self.depth -= 1;
+        e
+    }
+
+    fn primary(&mut self) -> Result<Expr, FilterError> {
         match self.peek() {
             Some(Tok::Not) => {
                 self.pos += 1;
@@ -406,6 +427,7 @@ impl Filter {
             });
         }
         let mut p = Parser {
+            depth: 0,
             toks,
             pos: 0,
             end: src.chars().count(),
@@ -709,5 +731,14 @@ mod tests {
                 let _ = f.matches(&fr[..n], Verdict::Pass);
             }
         }
+    }
+
+    #[test]
+    fn filtres_demesures_refuses() {
+        assert!(Filter::parse(&"!".repeat(4000)).is_err());
+        assert!(Filter::parse(&"(".repeat(4000)).is_err());
+        assert!(Filter::parse(&"tcp ".repeat(5000)).is_err());
+        assert!(Filter::parse(&"tcp ".repeat(1000)).is_ok());
+        assert!(Filter::parse("not (tcp or (udp and not port 53))").is_ok());
     }
 }

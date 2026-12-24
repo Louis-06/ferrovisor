@@ -223,12 +223,15 @@ fn fetch_openssl(d: &Dirs) -> Res<()> {
     fs::create_dir_all(&dl).map_err(ctx("création de dl"))?;
     let tgz = dl.join(format!("openssl-{OPENSSL_VERSION}.tar.gz"));
     if !tgz.exists() {
+        // Un téléchargement interrompu ne doit pas passer pour l'archive.
+        let part = dl.join("openssl.part");
         crate::util::run(
             command("curl")
                 .args(["-fsSL", "--proto", "=https", "-o"])
-                .arg(&tgz)
+                .arg(&part)
                 .arg(OPENSSL_URL),
         )?;
+        fs::rename(&part, &tgz).map_err(ctx("mise en place de l'archive"))?;
     }
     let got = sha256_file(&tgz)?;
     if got != OPENSSL_SHA256 {

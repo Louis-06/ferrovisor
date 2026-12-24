@@ -102,7 +102,7 @@ pub fn run(args: &[&str]) -> Res<()> {
         },
         &mut failures,
     );
-    let default_app = r.join("dist/dmg/Ferrovisor.app");
+    let default_app = r.join("dist/dmg.noindex/Ferrovisor.app");
     let app_arg: Option<&Path> = match args.first() {
         Some(a) => Some(Path::new(a)),
         None => default_app.is_dir().then_some(default_app.as_path()),

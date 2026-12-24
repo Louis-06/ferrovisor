@@ -4,6 +4,7 @@ import SwiftUI
 /// Section « Tunnels » de la fiche d'une VM : Cloudflare (rapide, nommé) et Tailscale.
 struct TunnelsSection: View {
     @Environment(AppModel.self) private var model
+    @State private var visibility = VisibilityGate()
     let vm: String
     let running: Bool
     let hasNics: Bool
@@ -16,6 +17,7 @@ struct TunnelsSection: View {
                 "Rend un service de la VM joignable de l'extérieur, avec des outils que vous installez vous-même (Ferrovisor ne télécharge ni n'installe rien)."
             )
             .font(.callout).foregroundStyle(.secondary).fullText()
+            .windowVisibility(visibility)
             .task(id: "\(vm)-\(running)") {
                 await model.loadTunnelTools()
                 await model.loadTunnels(vm)
@@ -23,6 +25,8 @@ struct TunnelsSection: View {
             .task(id: "poll-\(vm)-\(running)") {
                 var tick = 0
                 while !Task.isCancelled {
+                    await visibility.waitUntilVisible()
+                    if Task.isCancelled { return }
                     if tunnelShouldReload(tick: Int64(tick), tunnels: model.tunnelUI.tunnels[vm] ?? []) {
                         await model.loadTunnels(vm)
                     }
@@ -47,6 +51,9 @@ struct TunnelsSection: View {
             if !hasNics {
                 Text("Les tunnels exigent le réseau de Ferrovisor : ajoutez d'abord une carte à cette VM, ci-dessus.")
                     .font(.callout).foregroundStyle(.secondary).fullText()
+            }
+            if let e = ui.listError[vm] {
+                Text(e).font(.callout).foregroundStyle(.red).fullText().textSelection(.enabled)
             }
             ForEach(list, id: \.id) { t in
                 TunnelRow(t: t, multipleNics: (model.networkUI.nics[vm]?.count ?? 0) > 1)
@@ -98,6 +105,7 @@ struct TunnelRow: View {
     @Environment(AppModel.self) private var model
     let t: TunnelItem
     let multipleNics: Bool
+    @State private var confirmingRemove = false
 
     var body: some View {
         let block = tunnelStartBlock(tunnel: t)
@@ -122,11 +130,18 @@ struct TunnelRow: View {
                 }
                 .buttonStyle(.borderless).help("Journal du tunnel")
                 Button(role: .destructive) {
-                    Task { await model.removeTunnel(t) }
+                    confirmingRemove = true
                 } label: {
                     Image(systemName: "minus.circle")
                 }
                 .buttonStyle(.borderless).help("Supprimer le tunnel (et sa redirection, son jeton)")
+                .confirmationDialog(
+                    "Supprimer ce tunnel ?", isPresented: $confirmingRemove, titleVisibility: .visible
+                ) {
+                    Button("Supprimer", role: .destructive) { Task { await model.removeTunnel(t) } }
+                } message: {
+                    Text("La redirection créée pour lui et son jeton du Trousseau sont supprimés.")
+                }
             }
             HStack(spacing: 8) {
                 Text(tunnelStateLine(tunnel: t)).font(.callout).foregroundStyle(.secondary).lineLimit(2)

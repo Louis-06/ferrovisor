@@ -206,14 +206,28 @@ pub fn build_linux_tools_iso(tools_dir: &Path, agent: &Path) -> Result<PathBuf, 
         .collect();
     let bytes = fv_image::iso9660::build(LINUX_TOOLS_LABEL, &entries)
         .map_err(|e| BackendError::ToolsMedia(e.to_string()))?;
-    let building = tools_dir.join(".building-linux.iso");
-    fs::write(&building, bytes)
-        .map_err(|e| BackendError::io(format!("écriture de {}", building.display()), e))?;
-    fs::rename(&building, &iso)
-        .map_err(|e| BackendError::io(format!("création de {}", iso.display()), e))?;
+    publish_iso(&iso, &bytes)?;
     fs::write(&marker, expected)
         .map_err(|e| BackendError::io(format!("écriture de {}", marker.display()), e))?;
     Ok(iso)
+}
+
+/// Écrit l'ISO sous un nom temporaire propre à cet appel (l'app et `fvctl` peuvent la fabriquer en
+/// même temps), puis la met en place d'un coup.
+fn publish_iso(iso: &Path, bytes: &[u8]) -> Result<(), BackendError> {
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let building = iso.with_extension(format!("{}-{n}.part", std::process::id()));
+    let r = fs::write(&building, bytes)
+        .map_err(|e| BackendError::io(format!("écriture de {}", building.display()), e))
+        .and_then(|()| {
+            fs::rename(&building, iso)
+                .map_err(|e| BackendError::io(format!("création de {}", iso.display()), e))
+        });
+    if r.is_err() {
+        let _ = fs::remove_file(&building);
+    }
+    r
 }
 
 /// Nom du dossier du paquet du pilote 3D (`target/guest/viogpu3d-arm64`, `Resources/…` dans l'app).
@@ -852,11 +866,7 @@ pub fn build_tools_iso_with(
     info!(drivers = ?names, "pilotes lus dans l'ISO virtio-win");
     let bytes = build_tools_iso_bytes(&files)?;
 
-    let building = tools_dir.join(".building.iso");
-    fs::write(&building, bytes)
-        .map_err(|e| BackendError::io(format!("écriture de {}", building.display()), e))?;
-    fs::rename(&building, &iso)
-        .map_err(|e| BackendError::io(format!("création de {}", iso.display()), e))?;
+    publish_iso(&iso, &bytes)?;
     fs::write(&marker, expected)
         .map_err(|e| BackendError::io(format!("écriture de {}", marker.display()), e))?;
     Ok(iso)
@@ -893,6 +903,13 @@ pub fn status(cache_dir: &Path, tools_dir: &Path) -> ToolsMediaStatus {
 mod tests {
     use super::*;
 
+    fn has_part(dir: &Path) -> bool {
+        fs::read_dir(dir).is_ok_and(|d| {
+            d.flatten()
+                .any(|e| e.path().extension().is_some_and(|x| x == "part"))
+        })
+    }
+
     #[test]
     fn media_linux_construit_en_rust_avec_son_etiquette() {
         let d = tempfile::tempdir().unwrap();
@@ -917,7 +934,7 @@ mod tests {
         fs::write(&agent, b"\x7fELFautre-agent").unwrap();
         build_linux_tools_iso(&tools, &agent).unwrap();
         assert!(String::from_utf8_lossy(&fs::read(&iso).unwrap()).contains("autre-agent"));
-        assert!(!tools.join(".building-linux.iso").exists());
+        assert!(!has_part(&tools));
     }
 
     #[test]
@@ -1272,7 +1289,7 @@ mod tests {
         let tools = d.path().join("tools");
         let out = build_tools_iso_with(&tools, &virtio, Some(&agent)).unwrap();
         assert_eq!(out, tools_iso_path(&tools));
-        assert!(!tools.join(".building.iso").exists());
+        assert!(!has_part(&tools));
 
         let mut r = IsoReader::open(&out).unwrap();
         assert_eq!(r.label(), "FV_TOOLS");
@@ -1327,7 +1344,7 @@ mod tests {
         fs::write(&bad, vec![0u8; 100_000]).unwrap();
         let e = build_tools_iso_with(&d.path().join("t"), &bad, None).unwrap_err();
         assert!(matches!(e, BackendError::ToolsMedia(_)), "{e:?}");
-        assert!(!d.path().join("t").join(".building.iso").exists());
+        assert!(!has_part(&d.path().join("t")));
         // ISO tronquée : erreur, pas de panique.
         let full = fv_image::iso9660::build(
             "virtio-win",

@@ -6,9 +6,12 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 
 const MAX_SIZE: u64 = 1 << 20;
+const MAX_LINES: u32 = 10_000;
 
 pub struct Log {
     file: Option<File>,
+    /// Lignes que cette connexion peut encore écrire : le fichier n'est tourné qu'à l'ouverture.
+    left: u32,
     pub trace: bool,
 }
 
@@ -16,6 +19,7 @@ impl Log {
     pub fn none() -> Self {
         Self {
             file: None,
+            left: 0,
             trace: false,
         }
     }
@@ -35,10 +39,18 @@ impl Log {
                 .open(p)
                 .ok()
         });
-        Self { file, trace }
+        Self {
+            file,
+            left: MAX_LINES,
+            trace,
+        }
     }
 
     pub fn line(&mut self, msg: &str) {
+        if self.left == 0 && !self.trace {
+            return;
+        }
+        self.left = self.left.saturating_sub(1);
         if let Some(f) = self.file.as_mut() {
             let t = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

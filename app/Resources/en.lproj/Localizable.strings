@@ -645,3 +645,9 @@
 "Quitter maintenant l'interrompt. Les machines virtuelles en marche, elles, continuent sans l'application." = "Quitting now interrupts it. Running virtual machines keep running without the app.";
 "Quitter quand même" = "Quit Anyway";
 "Le disque du Mac est plein : « %@ » est en pause, rien n'est perdu. Libérez de la place, puis reprenez-la." = "The Mac's disk is full: “%@” is paused and nothing is lost. Free up some space, then resume it.";
+"Remplacer les règles personnalisées ?" = "Replace the custom rules?";
+"Remplacer" = "Replace";
+"Le modèle « %@ » efface les règles ajoutées à la main sur cette carte." = "The “%@” template erases the rules added by hand on this card.";
+"Supprimer ce tunnel ?" = "Delete this tunnel?";
+"La redirection créée pour lui et son jeton du Trousseau sont supprimés." = "The forwarding created for it and its Keychain token are deleted.";
+"La capture n'existe plus dans le démon réseau." = "The capture no longer exists in the network daemon.";
