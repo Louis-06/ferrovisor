@@ -35,7 +35,7 @@ fn stats(png_path: &Path) -> Option<(f64, usize)> {
         n += 1;
         colors.insert((px[0], px[1 % bpp], px[2 % bpp]));
     }
-    (n > 0).then(|| (sum as f64 / n as f64, colors.len()))
+    (n > 0).then_some((sum as f64 / n as f64, colors.len()))
 }
 
 /// Vrai pour un écran de bureau (fond d'écran clair et riche) ; faux pour un écran noir ou
