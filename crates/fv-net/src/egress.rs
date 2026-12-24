@@ -308,6 +308,13 @@ fn raw_interfaces() -> Vec<RawIf> {
     out
 }
 
+/// `ip` est-elle une adresse du Mac ou du routeur ?
+pub(crate) fn is_mac_or_router(ip: Ipv4Addr) -> bool {
+    ip.is_loopback()
+        || fv_macos::netif::default_gateway() == Some(ip)
+        || raw_interfaces().iter().any(|i| i.addrs.contains(&ip))
+}
+
 fn ifindex(name: &str) -> u32 {
     let Ok(c) = std::ffi::CString::new(name) else {
         return 0;
@@ -1264,6 +1271,12 @@ fn dns_via_proxy(sh: &Shared, spec: &ProxySpec, resolver: SocketAddrV4, nat: Uni
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adresses_du_mac_reconnues() {
+        assert!(is_mac_or_router(Ipv4Addr::LOCALHOST));
+        assert!(!is_mac_or_router(Ipv4Addr::new(203, 0, 113, 7)));
+    }
     use crate::testproxy::{ProxyOpts, TestProxy};
     use std::io::{BufRead, BufReader};
     use std::net::TcpListener;

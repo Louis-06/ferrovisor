@@ -273,7 +273,9 @@ impl Forwarder {
     }
 
     pub fn learn(&mut self, ip: Ipv4Addr, mac: Mac) {
-        if !ip.is_unspecified() && !self.items.is_empty() {
+        // Seules les adresses du réseau comptent : la table reste petite.
+        let local = ip.octets()[..3] == self.tx.gw_ip.octets()[..3];
+        if local && !self.items.is_empty() {
             self.arp.insert(ip, mac);
         }
     }

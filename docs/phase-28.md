@@ -263,6 +263,13 @@ instantanés, mises à jour, fabrication sur GitHub.
 | Copie d'écran 3D | travail par commande plafonné |
 | Reprise d'un instantané ou d'une VM suspendue (Linux) | un dossier retiré ou passé en lecture seule depuis redevenait accessible comme avant : les réglages actuels décident |
 | Mises à jour | image téléchargée par `fvctl` marquée comme venant d'Internet ; liens des notes de version limités à GitHub |
+| PCI, virtio | une écriture dans la configuration étendue arrêtait le moteur ; des descripteurs superposés occupaient un processeur sans fin |
+| Réseau partagé (NAT) | une VM qui prenait l'adresse IP d'une autre recevait ses réponses : elles vont maintenant à la carte qui a ouvert l'échange |
+| Tunnel sur un pont | l'adresse annoncée par la VM pouvait être celle du Mac ou du routeur : refusée |
+| Pare-feu, noms | trames à étiquette VLAN non filtrées ; noms `wpad` et `isatap` qu'une VM pouvait prendre pour attirer le trafic des autres |
+| Cohérence | nombre de fenêtres et d'icônes, format et taille des images : bornés avant d'atteindre macOS |
+| Agent | file d'attente du relais bornée en octets ; sous Windows, seul un programme du dossier de l'agent peut être l'assistant, et il ne peut plus se faire passer pour le service |
+| `fv-smbd` | un renommage pouvait écraser un lien symbolique du Mac |
 | Rapport de diagnostic | chemins `/home`, `/tmp` et mots de passe au format JSON masqués |
 | Fabrication | une version étiquetée ne reprend rien du cache ; révision de LLVM vérifiée |
 
@@ -283,5 +290,6 @@ démarrage de Windows, `Get-Tpm` répond.
 | Ubuntu suspendu, dossier retiré, reprise | dossier absent |
 
 **Restent** : OpenGL de Linux décodé dans le moteur ; durée de vie de certains objets Direct3D 12 confiée au programme de la VM, comme le
-veut l'API (une faute reste enfermée dans le processus 3D) ; NVMe, réseau, `fv-smbd` et l'essentiel de Direct3D 11 n'ont pas été relus cette
-fois-ci.
+veut l'API (une faute reste enfermée dans le processus 3D) ; l'essentiel de Direct3D 11, la relecture d'un état de VM enregistré
+et une partie de l'agent n'ont pas été relus cette fois-ci. Sur un pont, une VM peut encore annoncer l'adresse d'une autre machine
+du réseau local, et l'assistant réseau root reconnaît Ferrovisor au compte et au nom du programme : voir `SECURITY.md`.

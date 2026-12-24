@@ -19,6 +19,27 @@ pub const PIPE_SDDL: &str = "O:SYD:(A;;GA;;;SY)(A;;0x12019b;;;IU)";
 /// Droits demandés par l'assistant à l'ouverture du tube (`GENERIC_WRITE` demanderait 0x4).
 pub const PIPE_CLIENT_ACCESS: u32 = 0x0012_019B;
 
+/// L'assistant tourne sous le compte de l'utilisateur : ce que seul le service produit (résultat de commande, de mise à jour, d'identité, de pilote) n'a pas à venir de lui.
+pub fn allowed_from_assistant(msg: &GuestMessage) -> bool {
+    !matches!(
+        msg,
+        GuestMessage::Info(_)
+            | GuestMessage::IdentityResult { .. }
+            | GuestMessage::UpdateResult { .. }
+            | GuestMessage::ExecResult { .. }
+            | GuestMessage::GpuDriverResult { .. }
+    )
+}
+
+/// Deux chemins Windows complets désignent-ils des fichiers du même dossier ?
+pub fn same_folder(a: &str, b: &str) -> bool {
+    let dir = |p: &str| {
+        let p = p.strip_prefix(r"\\?\").unwrap_or(p);
+        p.rfind('\\').map(|i| p[..i].to_lowercase())
+    };
+    dir(a).is_some() && dir(a) == dir(b)
+}
+
 /// Dossier privé : SYSTEM et Administrateurs seuls, sans héritage du parent.
 pub const DOSSIER_PRIVE_SDDL: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
 /// `%ProgramData%\Ferrovisor` : en plus, lecture pour les utilisateurs (le diagnostic de
@@ -4125,5 +4146,24 @@ mod tests_droits {
         assert_eq!(PIPE_CLIENT_ACCESS, (0x12_0089 | 0x12_0116) & !0x4);
         assert!(PIPE_SDDL.contains(&format!("(A;;{PIPE_CLIENT_ACCESS:#x};;;IU)")));
         assert!(proprietaire_sur(PIPE_SDDL));
+    }
+
+    #[test]
+    fn assistant_limite_a_ses_messages() {
+        assert!(!allowed_from_assistant(&GuestMessage::UpdateResult {
+            ok: true,
+            message: String::new()
+        }));
+        assert!(allowed_from_assistant(&GuestMessage::WindowsUpdate {
+            seq: 1,
+            windows: vec![]
+        }));
+        let exe = r"C:\Program Files\Ferrovisor\fv-agent.exe";
+        assert!(same_folder(
+            r"\\?\c:\program files\ferrovisor\fv-agent.old",
+            exe
+        ));
+        assert!(!same_folder(r"C:\Users\x\fv-agent.exe", exe));
+        assert!(!same_folder("", ""));
     }
 }

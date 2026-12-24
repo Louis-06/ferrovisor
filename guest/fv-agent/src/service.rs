@@ -39,9 +39,9 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientSessionId,
-    PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
-    PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
+    GetNamedPipeClientSessionId, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+    PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 use windows_sys::Win32::System::RemoteDesktop::{
     WTSFreeMemory, WTSGetActiveConsoleSessionId, WTSQuerySessionInformationW, WTSQueryUserToken,
@@ -58,18 +58,19 @@ use windows_sys::Win32::System::Shutdown::{
     ExitWindowsEx, EWX_POWEROFF, EWX_REBOOT, EWX_SHUTDOWN, SHTDN_REASON_FLAG_PLANNED,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, OpenProcessToken,
-    SetEvent, TerminateProcess, WaitForSingleObject, CREATE_UNICODE_ENVIRONMENT,
-    PROCESS_INFORMATION, STARTUPINFOW,
+    CreateEventW, CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, OpenProcess,
+    OpenProcessToken, QueryFullProcessImageNameW, SetEvent, TerminateProcess, WaitForSingleObject,
+    CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    STARTUPINFOW,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
 use crate::diag::report_service;
 use crate::io::{read_lines, write_all, Event, Io, ReadEnd};
 use crate::logic::{
-    launch_due, login_size_verdict, merge_diagnostics, route_host_message,
-    session_event_wants_launch, Action, DIAG_ASSISTANT_TIMEOUT, LOGIN_SIZE_ARG, LOGIN_SIZE_NO_3D,
-    LOGIN_SIZE_TRIES, PIPE_NAME, PIPE_SDDL, SERVICE_NAME,
+    allowed_from_assistant, launch_due, login_size_verdict, merge_diagnostics, route_host_message,
+    same_folder, session_event_wants_launch, Action, DIAG_ASSISTANT_TIMEOUT, LOGIN_SIZE_ARG,
+    LOGIN_SIZE_NO_3D, LOGIN_SIZE_TRIES, PIPE_NAME, PIPE_SDDL, SERVICE_NAME,
 };
 use crate::win::{agent_build, hello_for, log, set_role, wide, Role};
 
@@ -456,7 +457,11 @@ fn handle_assistant_line(line: &str) {
                 send_port(GuestMessage::Diagnostics { text });
             }
         }
-        Ok(m) => send_port(m),
+        Ok(m) if allowed_from_assistant(&m) => send_port(m),
+        Ok(_) => log(
+            "WARN",
+            "message réservé au service, reçu de l'assistant : ignoré",
+        ),
         Err(e) => log("WARN", &format!("message de l'assistant ignoré : {e}")),
     }
 }
@@ -574,6 +579,29 @@ fn wait_for_client(pipe: HANDLE, ev: &Event) -> Result<bool, u32> {
     }
 }
 
+/// Le programme client du tube est-il dans le dossier de l'agent ? Le dossier et non le fichier :
+/// une mise à jour renomme l'ancien exécutable pendant qu'il tourne encore.
+fn client_is_agent(pipe: HANDLE) -> bool {
+    let mut pid = 0u32;
+    let mut buf = [0u16; 1040];
+    let mut n = buf.len() as u32;
+    // SAFETY: tube connecté, tampons de la taille annoncée ; le processus est refermé par `Handle`.
+    let ok = unsafe {
+        if GetNamedPipeClientProcessId(pipe, &mut pid) == 0 {
+            return false;
+        }
+        let p = Handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid));
+        !p.0.is_null() && QueryFullProcessImageNameW(p.0, 0, buf.as_mut_ptr(), &mut n) != 0
+    };
+    let Ok(own) = std::env::current_exe() else {
+        return false;
+    };
+    ok && same_folder(
+        &String::from_utf16_lossy(&buf[..n as usize]),
+        &own.to_string_lossy(),
+    )
+}
+
 fn pipe_thread() {
     let Some(sd) = pipe_security() else {
         // SAFETY: lecture du dernier code d'erreur du thread.
@@ -656,7 +684,9 @@ fn pipe_thread() {
         let console = unsafe { WTSGetActiveConsoleSessionId() };
         // Seule la session de la console peut être l'assistant : un autre utilisateur interactif
         // ne doit pas pouvoir se faire passer pour lui (le tube est ouvert aux « IU »).
-        if !known || session != console {
+        // Son programme doit venir du dossier de l'agent : ce qui passe ici (presse-papiers, accès au
+        // partage de transfert) n'est pas pour un autre programme de la session.
+        if !known || session != console || !client_is_agent(h) {
             log(
                 "WARN",
                 &format!("connexion refusée (session {session}, console {console})"),

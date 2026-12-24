@@ -219,6 +219,8 @@ struct Tcp {
     down: u64,
     /// Carte (MAC) qui a ouvert le flux.
     owner: Mac,
+    /// Destinataire des réponses : la MAC de la dernière trame reçue de la carte.
+    mac: Mac,
     /// Établissement par un proxy (étape 15d) : le fil auxiliaire écrit `K` (réussi) ou `F` dans le
     /// socket, au lieu du `POLLOUT` d'une connexion directe.
     proxied: bool,
@@ -345,6 +347,8 @@ struct Udp {
     up: u64,
     down: u64,
     owner: Mac,
+    /// Destinataire des réponses : la MAC de la dernière trame reçue de la carte.
+    mac: Mac,
     /// Socket fourni par une sortie imposée : une erreur d'envoi retire le flux.
     via_egress: bool,
 }
@@ -366,6 +370,7 @@ pub struct FlowInfo {
 
 /// Une réponse d'écho reçue par un fil de ping.
 struct PingReply {
+    mac: Mac,
     gip: Ipv4Addr,
     guest_src: Ipv4Addr,
     dst: Ipv4Addr,
@@ -758,9 +763,17 @@ impl Nat {
         self.dhcp = Some(h);
     }
 
-    /// Trame IPv4 vers l'invité `gip` (adresse MAC apprise).
-    fn ip_to_guest(&mut self, gip: Ipv4Addr, src: Ipv4Addr, proto: u8, l4: &[u8]) -> Vec<u8> {
-        let mac = self.hosts.get(&gip).copied().unwrap_or(BROADCAST_MAC);
+    /// Trame IPv4 vers l'invité `gip`.
+    /// L'adresse MAC est celle de la carte qui a ouvert l'échange, jamais une table commune par
+    /// adresse IP : une autre VM pourrait s'y inscrire et recevoir les réponses.
+    fn ip_to_guest(
+        &mut self,
+        mac: Mac,
+        gip: Ipv4Addr,
+        src: Ipv4Addr,
+        proto: u8,
+        l4: &[u8],
+    ) -> Vec<u8> {
         let id = self.next_id();
         build_ip_frame(mac, self.cfg.gateway_mac, id, src, gip, proto, l4)
     }
@@ -822,7 +835,10 @@ impl Nat {
                     // Source usurpée : abandon (0.0.0.0 reste permis pour le DHCP).
                     i.src == Ipv4Addr::UNSPECIFIED || only.map_or(true, |o| i.src == o)
                 }) {
-                    if ip.src != Ipv4Addr::UNSPECIFIED {
+                    // Ne sert qu'à la détection de doublon du mode historique (un seul /24).
+                    if self.cfg.arp_whole_subnet
+                        == Some([ip.src.octets()[0], ip.src.octets()[1], ip.src.octets()[2]])
+                    {
                         self.hosts.insert(ip.src, self.cur_mac);
                     }
                     match ip.proto {
@@ -874,14 +890,15 @@ impl Nat {
         }
         let (id, seq) = (be16(p, 4), be16(p, 6));
         if self.cfg.is_gateway_addr(ip.dst) {
-            self.send_echo_reply(ip.src, ip.dst, id, seq, &p[8..]);
+            self.send_echo_reply(self.cur_mac, ip.src, ip.dst, id, seq, &p[8..]);
             return;
         }
         if forbidden_dst(ip.dst) || self.cfg.in_subnet(ip.dst) {
             return; // destination interdite ou locale sans propriétaire : ni relais ni réponse
         }
         let eg = self.egress.get(&self.cur_card).cloned();
-        let (gip, dst, tx, src, data) = (
+        let (mac, gip, dst, tx, src, data) = (
+            self.cur_mac,
             ip.src,
             self.map_dst(ip.dst),
             self.ping_tx.clone(),
@@ -909,6 +926,7 @@ impl Nat {
                 drop(slot);
                 if let Some(d) = reply {
                     let _ = tx.send(PingReply {
+                        mac,
                         gip,
                         guest_src: src,
                         dst: src,
@@ -920,14 +938,22 @@ impl Nat {
             });
     }
 
-    fn send_echo_reply(&mut self, gip: Ipv4Addr, from: Ipv4Addr, id: u16, seq: u16, data: &[u8]) {
+    fn send_echo_reply(
+        &mut self,
+        mac: Mac,
+        gip: Ipv4Addr,
+        from: Ipv4Addr,
+        id: u16,
+        seq: u16,
+        data: &[u8],
+    ) {
         let mut icmp = vec![0u8, 0, 0, 0];
         icmp.extend_from_slice(&id.to_be_bytes());
         icmp.extend_from_slice(&seq.to_be_bytes());
         icmp.extend_from_slice(data);
         let c = checksum(&icmp);
         icmp[2..4].copy_from_slice(&c.to_be_bytes());
-        let f = self.ip_to_guest(gip, from, PROTO_ICMP, &icmp);
+        let f = self.ip_to_guest(mac, gip, from, PROTO_ICMP, &icmp);
         self.push(f);
     }
 
@@ -1008,6 +1034,7 @@ impl Nat {
                     up: 0,
                     down: 0,
                     owner: card,
+                    mac: self.cur_mac,
                     via_egress,
                 },
             );
@@ -1015,6 +1042,7 @@ impl Nat {
         if let Some(f) = self.udp.get_mut(&key) {
             f.last_active = Instant::now();
             f.up += data.len() as u64;
+            f.mac = self.cur_mac;
             if let Err(e) = f.sock.send(data) {
                 // Fil auxiliaire parti (proxy sans UDP, association close) : le flux est retiré.
                 if f.via_egress && e.kind() != std::io::ErrorKind::WouldBlock {
@@ -1068,7 +1096,8 @@ impl Nat {
         s.extend_from_slice(data);
         let c = l4_checksum(key.dst, key.gip, PROTO_TCP, &s);
         s[16..18].copy_from_slice(&c.to_be_bytes());
-        let f = self.ip_to_guest(key.gip, key.dst, PROTO_TCP, &s);
+        let mac = self.tcp.get(key).map_or(self.cur_mac, |f| f.mac);
+        let f = self.ip_to_guest(mac, key.gip, key.dst, PROTO_TCP, &s);
         self.push(f);
     }
 
@@ -1111,6 +1140,9 @@ impl Nat {
 
         if self.tcp.get(&key).is_some_and(|f| f.owner != self.cur_card) {
             return; // flux d'une autre carte (adresse IP usurpée) : ni touché ni répondu
+        }
+        if let Some(f) = self.tcp.get_mut(&key) {
+            f.mac = self.cur_mac;
         }
         if flags & F_RST != 0 {
             self.tcp.remove(&key);
@@ -1234,6 +1266,7 @@ impl Nat {
                             up: 0,
                             down: 0,
                             owner: src_mac,
+                            mac: self.cur_mac,
                             proxied,
                             dup_acks: 0,
                             retx: 0,
@@ -1484,7 +1517,7 @@ impl Nat {
     fn drain_pings(&mut self) {
         while let Ok(r) = self.ping_rx.try_recv() {
             let _ = r.dst;
-            self.send_echo_reply(r.gip, r.guest_src, r.id, r.seq, &r.data);
+            self.send_echo_reply(r.mac, r.gip, r.guest_src, r.id, r.seq, &r.data);
         }
     }
 
@@ -1499,10 +1532,11 @@ impl Nat {
                     u.last_active = Instant::now();
                     u.down += n as u64;
                     let (gip, sport, dst, dport) = u.key;
+                    let mac = u.mac;
                     // Les datagrammes trop gros pour la MTU de l'invité sont abandonnés.
                     if n <= 1472 {
                         let udp = build_udp(dst, gip, dport, sport, &buf[..n]);
-                        let f = self.ip_to_guest(gip, dst, PROTO_UDP, &udp);
+                        let f = self.ip_to_guest(mac, gip, dst, PROTO_UDP, &udp);
                         self.push(f);
                     }
                 }
@@ -1545,8 +1579,8 @@ impl Nat {
                     self.send_tcp(&k, F_SYN | F_ACK, iss, rcv, w, &[], true);
                 } else {
                     let (rcv, k) = (f.rcv_nxt, *key);
-                    self.tcp.remove(&k);
                     self.send_tcp(&k, F_RST | F_ACK, 0, rcv, 0, &[], false);
+                    self.tcp.remove(&k);
                 }
             }
             return;
@@ -1624,8 +1658,9 @@ impl Nat {
     }
 
     fn reset_flow(&mut self, key: &TcpKey) {
-        if let Some(f) = self.tcp.remove(key) {
-            self.send_tcp(key, F_RST | F_ACK, f.snd_nxt, f.rcv_nxt, 0, &[], false);
+        if let Some((snd, rcv)) = self.tcp.get(key).map(|f| (f.snd_nxt, f.rcv_nxt)) {
+            self.send_tcp(key, F_RST | F_ACK, snd, rcv, 0, &[], false);
+            self.tcp.remove(key);
         }
     }
 
@@ -1682,8 +1717,8 @@ impl Nat {
                 TcpState::Connecting => {
                     if now.duration_since(f.created) > CONNECT_TIMEOUT {
                         let rcv = f.rcv_nxt;
-                        self.tcp.remove(&k);
                         self.send_tcp(&k, F_RST | F_ACK, 0, rcv, 0, &[], false);
+                        self.tcp.remove(&k);
                     }
                     continue;
                 }
@@ -2514,7 +2549,12 @@ mod tests {
         let rst = tcp_seg(50001, 445, 8, 0, F_RST, &[]);
         s.handle_guest_frame_from(&from_guest(B_MAC, A_IP, SMB, PROTO_TCP, &rst), Some(B_MAC));
         assert_eq!(s.tcp.len(), 1);
-        s.forget_card(&A_MAC);
+        // B écrit ensuite avec l'adresse IP de A : ce qui revient pour A va toujours à A.
+        s.handle_guest_frame_from(&ping(B_MAC, A_IP, GW), Some(B_MAC));
+        take(&q);
+        let key = *s.tcp.keys().next().unwrap();
+        s.reset_flow(&key);
+        assert_eq!(take(&q)[0][..6], other);
         assert!(s.tcp.is_empty());
     }
 

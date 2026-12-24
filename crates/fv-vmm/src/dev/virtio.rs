@@ -106,7 +106,13 @@ pub struct Io<'a> {
     /// Files dont au moins une chaîne a été rendue pendant ce traitement.
     used_mask: u64,
     config_changed: bool,
+    /// Chaînes encore permises pendant ce traitement : un anneau « used » posé sur l'anneau
+    /// « avail » se remplirait à mesure qu'on le vide, sans fin et verrou tenu. Un pilote normal
+    /// notifie après chaque ajout : rien n'est oublié.
+    budget: u32,
 }
+
+const CHAINS_PER_PASS: u32 = 16 * QUEUE_MAX as u32;
 
 impl Io<'_> {
     /// Retire la prochaine chaîne disponible de la file `q`.
@@ -128,6 +134,7 @@ impl Io<'_> {
         }
         // Les entrées de l'anneau ne se lisent qu'après l'index (le pilote les écrit avant).
         fence(Ordering::Acquire);
+        self.budget = self.budget.checked_sub(1)?;
         let slot = u64::from(queue.last_avail % size);
         let head = self.mem.read_u16(queue.avail + 4 + 2 * slot)?;
         queue.last_avail = queue.last_avail.wrapping_add(1);
@@ -456,6 +463,7 @@ impl VirtioCore {
             driver_ok: *device_status & STATUS_DRIVER_OK != 0,
             used_mask: 0,
             config_changed: false,
+            budget: CHAINS_PER_PASS,
         };
         f(backend.as_mut(), &mut io);
         let (used_mask, cfg) = (io.used_mask, io.config_changed);
@@ -1153,6 +1161,31 @@ mod tests {
         fn reset(&mut self) {
             self.resets += 1;
         }
+    }
+
+    /// Anneaux superposés : chaque chaîne rendue en annonce une nouvelle. Le traitement finit.
+    #[test]
+    fn anneaux_superposes_sans_boucle_infinie() {
+        let mem = GuestMemory::new(0x4000_0000, 0x1_0000).unwrap();
+        let mut queues = [Queue {
+            size: 8,
+            ready: true,
+            desc: 0x4000_0000,
+            avail: 0x4000_1000,
+            used: 0x4000_1000,
+            ..Queue::default()
+        }];
+        mem.write_u16(0x4000_1002, 1);
+        let mut io = Io {
+            mem: &mem,
+            queues: &mut queues,
+            driver_ok: true,
+            used_mask: 0,
+            config_changed: false,
+            budget: CHAINS_PER_PASS,
+        };
+        Echo { resets: 0 }.notify(&mut io, 0);
+        assert_eq!(io.budget, 0);
     }
 
     #[test]

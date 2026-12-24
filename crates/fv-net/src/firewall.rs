@@ -541,8 +541,11 @@ impl Firewall {
         if et == ETH_ARP {
             return true;
         }
-        let Some(p) = parse_pkt(frame) else {
-            if self.cfg.block_other {
+        // Étiquette VLAN : les règles ne liraient pas ce qu'elle transporte, et beaucoup de systèmes
+        // l'ignorent à la réception. Un invité n'a pas à en poser.
+        let tagged = matches!(et, 0x8100 | 0x88a8 | 0x9100);
+        let Some(p) = parse_pkt(frame).filter(|_| !tagged) else {
+            if self.cfg.block_other || tagged {
                 self.other_blocked += 1;
                 return false;
             }
@@ -657,6 +660,16 @@ mod tests {
         assert!(!f.is_active());
         assert!(f.check(Direction::Out, &tcp("10.0.2.100", "10.0.2.101", 22)));
         assert_eq!(f.stats().blocked_total, 0);
+    }
+
+    #[test]
+    fn etiquette_vlan_bloquee_si_le_pare_feu_est_actif() {
+        let mut t = tcp("10.0.2.100", "1.1.1.1", 443);
+        t.splice(12..12, [0x81, 0, 0, 5]);
+        assert!(Firewall::default().check(Direction::Out, &t));
+        let mut cfg = FirewallConfig::default();
+        cfg.rules = vec![Rule::new(Direction::Out, Action::Block).ports("443")];
+        assert!(!Firewall::new(cfg).unwrap().check(Direction::Out, &t));
     }
 
     #[test]

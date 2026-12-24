@@ -986,7 +986,7 @@ mod tests {
         assert!(String::from_utf8_lossy(&buf[..n]).contains("\"window_activate\""));
         c.write_all(
             b"{\"v\":1,\"type\":\"windows_update\",\"seq\":9,\"windows\":[{\"id\":77,\"pid\":1,\"title\":\"t\",\"rect\":{\"x\":1,\"y\":2,\"width\":300,\"height\":200},\"z\":0,\"kind\":\"menu\",\"owner\":0,\"topmost\":false,\"foreground\":true,\"minimized\":false}]}\n\
-{\"v\":1,\"type\":\"window_icon\",\"id\":77,\"png_b64\":\"cG5n\"}\n\
+{\"v\":1,\"type\":\"window_icon\",\"id\":77,\"png_b64\":\"iVBORw0KGgoAAAANSUhEUgAAACAAAAAg\"}\n\
 {\"v\":1,\"type\":\"coherence_result\",\"ok\":true,\"enabled\":true,\"message\":\"\"}\n",
         )
         .unwrap();
@@ -997,7 +997,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert_eq!(rec.0.lock().unwrap()[5], "windows 9 1 Some(Menu) 300");
-        assert_eq!(rec.0.lock().unwrap()[6], "icon 77 3");
+        assert_eq!(rec.0.lock().unwrap()[6], "icon 77 24");
         assert_eq!(rec.0.lock().unwrap()[7], "coherence true true");
         s.close();
         assert!(matches!(

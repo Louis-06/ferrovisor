@@ -1608,12 +1608,14 @@ impl Inner {
                 }
                 self.emit(AgentEvent::UpdateResult { ok, message });
             }
-            GuestMessage::WindowsUpdate { seq, windows } => {
+            GuestMessage::WindowsUpdate { seq, mut windows } => {
+                windows.truncate(MAX_WINDOWS);
                 self.emit(AgentEvent::WindowsUpdate { seq, windows })
             }
             GuestMessage::WindowIcon { id, png_b64 } => {
                 match fv_agent_proto::base64_decode(&png_b64) {
-                    Ok(png) => self.emit(AgentEvent::WindowIcon { id, png }),
+                    Ok(png) if safe_icon(&png) => self.emit(AgentEvent::WindowIcon { id, png }),
+                    Ok(_) => warn!("icône de fenêtre {id} refusée"),
                     Err(e) => warn!("icône de fenêtre {id} ignorée : {e}"),
                 }
             }
@@ -1622,6 +1624,7 @@ impl Inner {
                 exe_path,
                 png_b64,
             } => match fv_agent_proto::base64_decode(&png_b64) {
+                Ok(png) if !safe_icon(&png) => warn!("icône d'application {exe_path} refusée"),
                 Ok(png) => self.emit(AgentEvent::AppIcon {
                     app_id,
                     exe_path,
@@ -1704,6 +1707,24 @@ impl Inner {
     }
 }
 
+/// Fenêtres prises en compte dans une liste : chacune devient une vraie fenêtre du Mac.
+const MAX_WINDOWS: usize = 256;
+
+/// Icône venue de la VM : un PNG, de taille raisonnable *une fois décodé*. Vérifié avant de la
+/// confier au décodeur d'images du système.
+fn safe_icon(png: &[u8]) -> bool {
+    const MAX_SIDE: u32 = 1024;
+    let side = |at: usize| {
+        png.get(at..at + 4)
+            .and_then(|b| b.try_into().ok())
+            .map_or(0, u32::from_be_bytes)
+    };
+    png.len() <= 2 * 1024 * 1024
+        && png.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
+        && (1..=MAX_SIDE).contains(&side(16))
+        && (1..=MAX_SIDE).contains(&side(20))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1712,6 +1733,19 @@ mod tests {
     use std::io::{BufRead, BufReader};
     use std::os::unix::net::UnixListener;
     use std::sync::mpsc::{channel, Receiver};
+
+    /// Début d'un PNG de 32 × 32.
+    const ICON: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x20\0\0\0\x20";
+
+    #[test]
+    fn icones_de_la_vm_controlees() {
+        assert!(safe_icon(ICON));
+        let mut big = ICON.to_vec();
+        big[17] = 1; // 65568 pixels de large
+        assert!(!safe_icon(&big));
+        assert!(!safe_icon(b"GIF89a"));
+        assert!(!safe_icon(&ICON[..20]));
+    }
 
     #[test]
     fn montages_en_rafale_dedoublonnes() {
@@ -2687,11 +2721,11 @@ mod tests {
             &mut sock,
             &GuestMessage::WindowIcon {
                 id: 9,
-                png_b64: fv_agent_proto::base64_encode(b"png"),
+                png_b64: fv_agent_proto::base64_encode(ICON),
             },
         );
         match recv(&rx) {
-            AgentEvent::WindowIcon { id: 9, png } => assert_eq!(png, b"png"),
+            AgentEvent::WindowIcon { id: 9, png } => assert_eq!(png, ICON),
             e => panic!("{e:?}"),
         }
         write_msg(
@@ -2699,7 +2733,7 @@ mod tests {
             &GuestMessage::AppIcon {
                 app_id: "A!B".into(),
                 exe_path: r"C:\a.exe".into(),
-                png_b64: fv_agent_proto::base64_encode(b"png"),
+                png_b64: fv_agent_proto::base64_encode(ICON),
             },
         );
         match recv(&rx) {
@@ -2709,7 +2743,7 @@ mod tests {
                 png,
             } => {
                 assert_eq!((app_id.as_str(), exe_path.as_str()), ("A!B", r"C:\a.exe"));
-                assert_eq!(png, b"png");
+                assert_eq!(png, ICON);
             }
             e => panic!("{e:?}"),
         }

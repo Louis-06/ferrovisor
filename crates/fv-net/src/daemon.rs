@@ -767,7 +767,11 @@ impl Netd {
             .unwrap()
             .get(&c.network)
             .is_some_and(|d| d.kind.is_passive());
-        CardView::Present { ip: c.ip, passive }
+        // Sur un pont, l'adresse est celle que la VM annonce : jamais une adresse du Mac ou du
+        // routeur, sinon le tunnel publierait un de leurs services.
+        let ip =
+            c.ip.filter(|ip| !passive || !crate::egress::is_mac_or_router(*ip));
+        CardView::Present { ip, passive }
     }
 
     /// Tunnels : relance ceux des VM dont les cartes ont été restaurées (sans jeton : un client le renvoie, voir `client::resume_secrets`), après avoir retiré les restes d'un démon précédent.

@@ -6396,6 +6396,13 @@ fn run_native_smoke(
     use fv_backend::{native, NativeBackend};
     // Dossier court : le chemin de la socket Unix est limité à 103 octets.
     let root = PathBuf::from(format!("/tmp/fv-native-{}", std::process::id()));
+    // Créé ici et à nous seuls : un dossier préparé par un autre compte est refusé.
+    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+        .create(&root)
+        .map_err(|source| CoreError::Io {
+            context: root.display().to_string(),
+            source,
+        })?;
     let manager = Manager::with_backend(root.clone(), Box::new(NativeBackend::new()));
     let name = "native-smoke";
     manager.create(CreateRequest {

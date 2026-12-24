@@ -381,3 +381,4 @@ id invalide
 action invalide
 vérifiés
 défaut
+message réservé au service, reçu de l'assistant : ignoré

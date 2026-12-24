@@ -19,7 +19,7 @@ use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -32,6 +32,8 @@ use crate::process::{pid_alive, read_pid};
 
 /// Lignes en attente par destinataire avant de le déconnecter.
 const QUEUE_LINES: usize = 512;
+/// Octets en attente par destinataire avant de le déconnecter (une ligne peut faire 8 Mio).
+const QUEUE_BYTES: usize = 64 * 1024 * 1024;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const READ_POLL: Duration = Duration::from_millis(250);
 const ACCEPT_POLL: Duration = Duration::from_millis(40);
@@ -81,12 +83,18 @@ type Line = Arc<str>;
 struct Peer {
     id: u64,
     tx: SyncSender<Line>,
+    /// Octets confiés au fil d'écriture et pas encore partis.
+    pending: Arc<AtomicUsize>,
     stream: UnixStream,
 }
 
 impl Peer {
     /// Met une ligne en file ; `false` si le destinataire est à jeter (file pleine ou fermée).
     fn push(&self, line: &Line) -> bool {
+        if self.pending.fetch_add(line.len(), Ordering::Relaxed) + line.len() > QUEUE_BYTES {
+            warn!(id = self.id, "destinataire trop lent, déconnecté");
+            return false;
+        }
         match self.tx.try_send(line.clone()) {
             Ok(()) => true,
             Err(TrySendError::Full(_)) => {
@@ -190,15 +198,17 @@ impl Shared {
         let _ = writer.set_write_timeout(Some(WRITE_TIMEOUT));
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = sync_channel::<Line>(QUEUE_LINES);
+        let pending = Arc::new(AtomicUsize::new(0));
         let peer = Peer {
             id,
             tx,
+            pending: pending.clone(),
             stream: closer,
         };
         // Le fil d'écriture vit tant que l'émetteur (dans le hub) vit.
         std::thread::Builder::new()
             .name(format!("fv-relay-w{id}"))
-            .spawn(move || write_loop(writer, rx))
+            .spawn(move || write_loop(writer, rx, &pending))
             .ok()?;
         let mut hub = lock(&self.hub);
         match side {
@@ -317,12 +327,13 @@ impl Shared {
     }
 }
 
-fn write_loop(mut stream: UnixStream, rx: Receiver<Line>) {
+fn write_loop(mut stream: UnixStream, rx: Receiver<Line>, pending: &AtomicUsize) {
     for line in rx {
         if stream.write_all(line.as_bytes()).is_err() {
             let _ = stream.shutdown(std::net::Shutdown::Both);
             return;
         }
+        pending.fetch_sub(line.len(), Ordering::Relaxed);
     }
 }
 

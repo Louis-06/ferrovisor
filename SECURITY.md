@@ -128,7 +128,11 @@ Only test on your own machines and your own VMs.
   password.
 - **Kali** starts without Secure Boot.
 - **The shared clipboard** can be read by the VM while the option is on.
-- **A Cloudflare tunnel makes the target service public on the Internet.**
+- **A Cloudflare tunnel makes the target service public on the Internet.** On a bridged network, the target address is the
+  one the VM announces. Ferrovisor refuses the Mac's and the router's addresses, but a hostile VM could still announce the
+  address of another machine of your network. Use the default network for a tunnel to a VM you do not trust.
+- **The network helper recognises Ferrovisor by your account and the program's name.** Another program of your own account
+  could imitate it and open a bridge on a network interface. It gives nothing more than that: no command, no file.
 - **A network capture** may contain sensitive data in clear text.
 - **The app is neither signed with an Apple developer account nor notarized**, so macOS cannot confirm where a copy comes
   from. Only use the image from this repository's Releases page, compare its SHA-256 with the one published there, or

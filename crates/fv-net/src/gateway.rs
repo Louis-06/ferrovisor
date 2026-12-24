@@ -41,6 +41,9 @@ fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// Noms que des systèmes cherchent d'eux-mêmes : jamais tirés du nom d'hôte annoncé par un invité.
+const RESERVED_NAMES: &[&str] = &["wpad", "isatap", "localhost"];
+
 /// Vue des noms pour le DNS (emprunte la passerelle).
 struct View<'a> {
     gw: &'a Gateway,
@@ -62,6 +65,10 @@ impl Names for View<'_> {
         }
         // Le nom de VM prime : le nom d'hôte demandé par un invité ne sert qu'à défaut, et jamais
         // s'il reprend le nom d'une VM connectée.
+        // `wpad` et `isatap` donneraient à l'invité qui les prend le trafic des autres VM.
+        if RESERVED_NAMES.contains(&label) {
+            return v;
+        }
         if v.is_empty() && !self.gw.cards.values().any(|n| n == label) {
             for l in d.active(self.gw.now) {
                 if l.hostname.as_deref() == Some(label) && !v.contains(&l.ip) {
@@ -543,6 +550,15 @@ mod tests {
             PROTO_UDP,
             &udp,
         )
+    }
+
+    #[test]
+    fn nom_reserve_jamais_pris_par_un_invite() {
+        let mut g = gw(NetKind::Shared, true);
+        lease(&mut g, A, Some("wpad"));
+        lease(&mut g, B, Some("kali"));
+        assert!(View { gw: &g }.lookup("wpad").is_empty());
+        assert_eq!(View { gw: &g }.lookup("kali").len(), 1);
     }
 
     /// DISCOVER puis REQUEST : adresse obtenue.

@@ -739,6 +739,10 @@ fn aucun_acces_hors_du_dossier() {
     assert_ne!(e.c.rename(f, "..\\dehors\\f", false).status, 0);
     assert_ne!(e.c.rename(f, "lien-dossier\\f", false).status, 0);
     assert!(!e.outside.join("f").exists());
+    // Renommer sur le nom d'un lien, avec ou sans remplacement : le lien du Mac reste.
+    assert_ne!(e.c.rename(f, "alias", false).status, 0);
+    assert_ne!(e.c.rename(f, "alias", true).status, 0);
+    assert!(e.share.join("alias").is_symlink());
     e.c.close(f);
     // Un dossier remplacé par un lien pendant que Windows le tient ouvert : les opérations par
     // chemin (renommage, suppression) ne suivent pas le lien.

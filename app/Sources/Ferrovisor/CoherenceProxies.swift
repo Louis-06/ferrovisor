@@ -143,7 +143,9 @@ final class CoherenceProxies {
     }
 
     func setIcon(appId: String, exePath: String, png: Data) {
-        guard let key = appKey(appId: appId, exePath: exePath), icons[key] != png else { return }
+        guard let key = appKey(appId: appId, exePath: exePath), icons[key] != png,
+            icons[key] != nil || icons.count < 256
+        else { return }
         icons[key] = png
         sendIcon(key)
     }

@@ -37,6 +37,21 @@ pub fn default_route_interface() -> Option<String> {
     }
 }
 
+/// Adresse du routeur (route par défaut principale) ; `None` hors connexion ou hors macOS.
+pub fn default_gateway() -> Option<std::net::Ipv4Addr> {
+    #[cfg(target_os = "macos")]
+    {
+        crate::routes::parse_dump(&crate::routes::dump_ipv4()?)
+            .into_iter()
+            .find(crate::routes::Route::is_primary_default)?
+            .gateway
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod sc {
     use crate::cf::{self, CFArrayRef, CFStringRef};

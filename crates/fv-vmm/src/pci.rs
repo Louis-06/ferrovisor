@@ -216,6 +216,10 @@ impl ConfigSpace {
     }
 
     pub fn write(&mut self, off: usize, size: usize, val: u32) {
+        // Espace étendu (0x100 et plus) : absent, comme en lecture.
+        if off + size > self.data.len() {
+            return;
+        }
         for k in 0..size {
             let o = off + k;
             let byte = (val >> (8 * k)) as u8;
@@ -558,6 +562,8 @@ mod tests {
         let mut h = PciHost::new();
         h.add_device(Box::new(Dummy::new()));
         // BAR0 32 bits 4 Kio : sonde puis affectation.
+        h.ecam_write(ecam(1, 0x100), 4, 1);
+        h.ecam_write(ecam(1, 0xff), 4, 1);
         h.ecam_write(ecam(1, 0x10), 4, 0xffff_ffff);
         assert_eq!(h.ecam_read(ecam(1, 0x10), 4), 0xffff_f000);
         // BAR4 64 bits préchargeable 16 Kio (moitiés basse et haute).

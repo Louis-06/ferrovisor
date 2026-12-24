@@ -1074,7 +1074,12 @@ impl Server {
         let dst_parent = share.parent_dir(&new.comps)?;
         let dst_name = le_name(&new.comps);
         let dst_c = fsp::valid_name(&dst_name).map_err(|_| status::OBJECT_NAME_INVALID)?;
-        if let Some(existing) = fsops::lookup(dst_parent.as_raw_fd(), &dst_name)? {
+        let existing = fsops::lookup(dst_parent.as_raw_fd(), &dst_name)?;
+        if existing.is_none() && fsp::fstatat(dst_parent.as_raw_fd(), &dst_c).is_ok() {
+            // Lien symbolique, tube… du Mac, invisible pour l'invité : jamais écrasé.
+            return Err(status::OBJECT_NAME_COLLISION);
+        }
+        if let Some(existing) = existing {
             let same = fsp::key(&existing.st) == ident;
             if !same {
                 if !replace {
