@@ -37,7 +37,7 @@ body:
     attributes:
       label: Ferrovisor version
       description: Shown in Ferrovisor > About Ferrovisor. If you built it yourself, give the commit.
-      placeholder: 1.0.0-alpha.4
+      placeholder: 1.0.0-alpha.5
     validations:
       required: true
   - type: input

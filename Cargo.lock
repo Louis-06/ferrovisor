@@ -837,14 +837,14 @@ dependencies = [
 
 [[package]]
 name = "fv-3d-hostprobes"
-version = "1.0.0-alpha.4"
+version = "1.0.0-alpha.5"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "fv-3d-tools"
-version = "1.0.0-alpha.4"
+version = "1.0.0-alpha.5"
 dependencies = [
  "ash",
  "tempfile",
@@ -853,7 +853,7 @@ dependencies = [
 
 [[package]]
 name = "fv-agent"
-version = "1.0.0-alpha.4"
+version = "1.0.0-alpha.5"
 dependencies = [
  "fv-agent-core",
  "fv-agent-proto",
@@ -865,7 +865,7 @@ dependencies = [
 
 [[package]]
 name = "fv-agent-core"
-version = "1.0.0-alpha.4"
+version = "1.0.0-alpha.5"
 dependencies = [
  "fv-agent-proto",
  "sha2 0.10.9",
@@ -873,7 +873,7 @@ dependencies = [
 
 [[package]]
 name = "fv-agent-linux"
-version = "1.0.0-alpha.4"
+version = "1.0.0-alpha.5"
 dependencies = [
  "fv-agent-core",
  "fv-agent-proto",
@@ -886,7 +886,7 @@ dependencies = [
 
 [[package]]
 name = "fv-agent-proto"
-version = "1.0.0-alpha.4"
+version = "1.0.0-alpha.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -895,7 +895,7 @@ dependencies = [
 
 [[package]]
 name = "fv-agent-relay"
-version = "1.0.0-alpha.4"
+version = "1.0.0-alpha.5"
 dependencies = [
  "fv-backend",
  "fv-config",
@@ -905,7 +905,7 @@ dependencies = [
 
 [[package]]
 name = "fv-backend"
-version = "1.0.0-alpha.4"
+version = "1.0.0-alpha.5"
 dependencies = [
  "fv-agent-core",
  "fv-agent-proto",
@@ -926,7 +926,7 @@ dependencies = [
 
 [[package]]
 name = "fv-catalog"
-version = "1.0.0-alpha.4"
+version = "1.0.0-alpha.5"
 dependencies = [
  "fv-config",
  "libc",
@@ -941,7 +941,7 @@ dependencies = [
 
 [[package]]
 name = "fv-config"
-version = "1.0.0-alpha.4"
+version = "1.0.0-alpha.5"
 dependencies = [
  "chrono",
  "fv-net",
@@ -955,7 +955,7 @@ dependencies = [
 
 [[package]]
 name = "fv-core"
-version = "1.0.0-alpha.4"
+version = "1.0.0-alpha.5"
 dependencies = [
  "chrono",
  "fv-agent-proto",
@@ -981,7 +981,7 @@ dependencies = [
 
 [[package]]
 name = "fv-display"
-version = "1.0.0-alpha.4"
+version = "1.0.0-alpha.5"
 dependencies = [
  "tempfile",
  "thiserror",
@@ -990,7 +990,7 @@ dependencies = [
 
 [[package]]
 name = "fv-ffi"
-version = "1.0.0-alpha.4"
+version = "1.0.0-alpha.5"
 dependencies = [
  "fv-agent-proto",
  "fv-backend",
@@ -1007,7 +1007,7 @@ dependencies = [
 
 [[package]]
 name = "fv-fspass"
-version = "1.0.0-alpha.4"
+version = "1.0.0-alpha.5"
 dependencies = [
  "libc",
  "tempfile",
@@ -1015,7 +1015,7 @@ dependencies = [
 
 [[package]]
 name = "fv-helper-common"
-version = "1.0.0-alpha.4"
+version = "1.0.0-alpha.5"
 dependencies = [
  "libc",
  "sha2 0.10.9",
@@ -1024,11 +1024,11 @@ dependencies = [
 
 [[package]]
 name = "fv-i18n"
-version = "1.0.0-alpha.4"
+version = "1.0.0-alpha.5"
 
 [[package]]
 name = "fv-image"
-version = "1.0.0-alpha.4"
+version = "1.0.0-alpha.5"
 dependencies = [
  "chrono",
  "flate2",
@@ -1041,7 +1041,7 @@ dependencies = [
 
 [[package]]
 name = "fv-macos"
-version = "1.0.0-alpha.4"
+version = "1.0.0-alpha.5"
 dependencies = [
  "libc",
  "tempfile",
@@ -1049,7 +1049,7 @@ dependencies = [
 
 [[package]]
 name = "fv-net"
-version = "1.0.0-alpha.4"
+version = "1.0.0-alpha.5"
 dependencies = [
  "fv-fspass",
  "fv-macos",
@@ -1073,7 +1073,7 @@ dependencies = [
 
 [[package]]
 name = "fv-net-helper-setup"
-version = "1.0.0-alpha.4"
+version = "1.0.0-alpha.5"
 dependencies = [
  "fv-net-proto",
  "libc",
@@ -1094,7 +1094,7 @@ dependencies = [
 
 [[package]]
 name = "fv-secureboot"
-version = "1.0.0-alpha.4"
+version = "1.0.0-alpha.5"
 dependencies = [
  "fv-catalog",
  "fv-config",
@@ -1111,7 +1111,7 @@ dependencies = [
 
 [[package]]
 name = "fv-smbd"
-version = "1.0.0-alpha.4"
+version = "1.0.0-alpha.5"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -1132,7 +1132,7 @@ dependencies = [
 
 [[package]]
 name = "fv-tpmd"
-version = "1.0.0-alpha.4"
+version = "1.0.0-alpha.5"
 dependencies = [
  "libc",
  "sha2 0.10.9",
@@ -1141,7 +1141,7 @@ dependencies = [
 
 [[package]]
 name = "fv-usb"
-version = "1.0.0-alpha.4"
+version = "1.0.0-alpha.5"
 dependencies = [
  "fv-macos",
  "libc",
@@ -1151,7 +1151,7 @@ dependencies = [
 
 [[package]]
 name = "fv-vmm"
-version = "1.0.0-alpha.4"
+version = "1.0.0-alpha.5"
 dependencies = [
  "acpi_tables",
  "fv-display",
@@ -1167,7 +1167,7 @@ dependencies = [
 
 [[package]]
 name = "fvctl"
-version = "1.0.0-alpha.4"
+version = "1.0.0-alpha.5"
 dependencies = [
  "chrono",
  "clap",
@@ -2421,7 +2421,7 @@ dependencies = [
 
 [[package]]
 name = "uniffi-bindgen"
-version = "1.0.0-alpha.4"
+version = "1.0.0-alpha.5"
 dependencies = [
  "uniffi",
 ]
@@ -2964,7 +2964,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "1.0.0-alpha.4"
+version = "1.0.0-alpha.5"
 dependencies = [
  "fv-i18n",
  "fv-macos",
