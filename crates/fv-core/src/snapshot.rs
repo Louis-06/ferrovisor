@@ -121,6 +121,10 @@ pub struct Snapshot {
     /// Instantané converti depuis un autre moteur (étape 17e) ; `None` : pris par Ferrovisor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub converted_from: Option<SnapshotOrigin>,
+    /// Disque copié sans arrêter la VM (3D active) : le système démarrera comme après une coupure
+    /// de courant.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub while_running: bool,
 }
 
 /// Un instantané tel que présenté à l'utilisateur.
@@ -751,6 +755,18 @@ impl Manager {
         description: &str,
         progress: ProgressFn<'_>,
     ) -> Result<Snapshot, CoreError> {
+        self.take_snapshot_with(name, snap_name, description, false, progress)
+    }
+
+    /// `disk_only` : sur une VM en marche, le disque seul (sans la mémoire).
+    fn take_snapshot_with(
+        &self,
+        name: &str,
+        snap_name: &str,
+        description: &str,
+        disk_only: bool,
+        progress: ProgressFn<'_>,
+    ) -> Result<Snapshot, CoreError> {
         let bundle = self.existing_bundle(name)?;
         self.refuse_legacy(&bundle)?;
         let snap_name = validate_snapshot_name(snap_name)?;
@@ -774,6 +790,9 @@ impl Manager {
         let meta = match self.backend.status(&bundle) {
             VmState::Stopped => {
                 self.take_cold(&bundle, &config, &snap_name, description, progress)?
+            }
+            VmState::Running if disk_only => {
+                self.take_running_disk(&bundle, &config, &snap_name, description, progress)?
             }
             VmState::Running => {
                 self.take_live(&bundle, &config, &snap_name, description, progress)?
@@ -814,7 +833,100 @@ impl Manager {
             hardware: Some(hardware),
             media: Some(media),
             converted_from: None,
+            while_running: false,
         }
+    }
+
+    /// Instantané du disque seul, VM en marche : pour les VM dont la mémoire ne se sauvegarde pas
+    /// (3D active). L'invité écrit d'abord ce qu'il garde en mémoire, puis la VM est figée le temps
+    /// de copier le disque, l'UEFI et le TPM. Au retour, le système démarre comme après une coupure
+    /// de courant : ce qui n'était pas enregistré dans les programmes n'y est pas.
+    pub fn take_snapshot_disk_only(
+        &self,
+        name: &str,
+        snap_name: &str,
+        description: &str,
+        progress: ProgressFn<'_>,
+    ) -> Result<Snapshot, CoreError> {
+        self.take_snapshot_with(name, snap_name, description, true, progress)
+    }
+
+    fn take_running_disk(
+        &self,
+        bundle: &VmBundle,
+        config: &VmConfig,
+        name: &str,
+        description: &str,
+        progress: ProgressFn<'_>,
+    ) -> Result<Snapshot, CoreError> {
+        let state = self.backend.vm_run_state(bundle)?;
+        if !matches!(state.status.as_str(), "running" | "paused") {
+            return Err(CoreError::Snapshot(format!(
+                "la VM n'est pas dans un état permettant l'instantané (« {} »)",
+                state.status
+            )));
+        }
+        let id = new_id(bundle);
+        let tmp = bundle.snapshots_dir().join(format!("{id}.partial"));
+        if state.running {
+            progress(Progress::new(
+                "Écriture des données en attente dans la VM",
+                None,
+            ));
+            self.flush_guest_disk(bundle, config);
+        }
+        progress(Progress::new("Mise en pause de la VM", None));
+        let mut guard = PauseGuard {
+            manager: self,
+            bundle,
+            paused_by_us: state.running,
+        };
+        if state.running {
+            self.backend.vm_pause(bundle)?;
+        }
+        let copied = copy_state_files(bundle, &tmp)
+            .and_then(|()| Ok(self.backend.create_disk_snapshot_paused(bundle, &id)?));
+        guard.resume();
+        if let Err(e) = copied {
+            let _ = remove_any(&tmp);
+            return Err(e);
+        }
+        let mut meta = self.new_meta(
+            bundle,
+            id,
+            name,
+            description,
+            SnapshotKind::Cold,
+            hardware_of(config, config.tools_media),
+            media_of(&tmp),
+        );
+        meta.while_running = true;
+        self.finish_snapshot_dir(bundle, &tmp, &meta)?;
+        Ok(meta)
+    }
+
+    /// Demande au système invité d'écrire sur le disque ce qu'il garde en mémoire. Au mieux : sans
+    /// agent, la copie reste valable, mais les dernières secondes de travail peuvent y manquer.
+    fn flush_guest_disk(&self, bundle: &VmBundle, config: &VmConfig) {
+        if !bundle.agent_socket().exists() {
+            return;
+        }
+        let link = crate::agent::AgentLink::connect(bundle, |_| {});
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while link.agent_info().is_none() && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let command = if config.is_linux() {
+            "sync"
+        } else {
+            "powershell -NoProfile -NonInteractive -Command \"Write-VolumeCache -DriveLetter $env:SystemDrive[0]\""
+        };
+        match link.exec_sync(command, std::time::Duration::from_secs(30)) {
+            Ok(out) if out.trim().is_empty() => {}
+            Ok(out) => warn!(sortie = out.trim(), "écriture des données de l'invité"),
+            Err(e) => warn!(%e, "écriture des données de l'invité non faite"),
+        }
+        link.close();
     }
 
     /// Instantané à froid : copie UEFI/TPM/config, puis instantané du disque, puis métadonnées.
@@ -1484,6 +1596,36 @@ mod tests {
         m.take_snapshot_after_shutdown("w", "repli2", "", false, &noop)
             .unwrap();
         assert_eq!(m.status("w").unwrap(), VmState::Stopped);
+    }
+
+    #[test]
+    fn disque_seul_vm_en_marche() {
+        let (_d, m, fake, b) = setup();
+        m.start("w").unwrap();
+        // La mémoire ne se sauvegarde pas (3D) : le disque seul reste possible, VM figée puis reprise.
+        fake.fail("live_save_blocked");
+        let s = m.take_snapshot_disk_only("w", "disque", "", &noop).unwrap();
+        assert!(s.while_running && s.kind == SnapshotKind::Cold && !s.vm_state);
+        assert!(!fake.is_paused(), "VM reprise");
+        let log = fake.log();
+        let pos = |s: &str| log.iter().rposition(|l| l == s).unwrap();
+        assert!(pos("pause") < pos("create_disk_paused"));
+        assert!(pos("create_disk_paused") < pos("resume"));
+        assert!(b.snapshot_dir(&s.id).join("tpm/state").is_file());
+        // Échec de la copie : VM reprise, rien ne reste.
+        fake.fail("create");
+        assert!(m.take_snapshot_disk_only("w", "raté", "", &noop).is_err());
+        assert!(!fake.is_paused());
+        assert_eq!(m.snapshots("w").unwrap().len(), 1);
+        // Une VM déjà en pause le reste.
+        fake.clear_failures();
+        fake.set_paused(true);
+        m.take_snapshot_disk_only("w", "pause", "", &noop).unwrap();
+        assert!(fake.is_paused());
+        // VM arrêtée : un instantané à froid ordinaire.
+        m.stop("w", true).unwrap();
+        let froid = m.take_snapshot_disk_only("w", "froid", "", &noop).unwrap();
+        assert!(!froid.while_running);
     }
 
     #[test]

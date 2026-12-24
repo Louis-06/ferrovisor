@@ -26,6 +26,8 @@ pub struct SnapshotInfo {
     pub created_at: i64,
     /// Avec la mémoire (instantané à chaud) ; sinon à froid.
     pub is_live: bool,
+    /// Disque copié sans arrêter la VM.
+    pub while_running: bool,
     /// Taille de la mémoire enregistrée, en octets (0 à froid).
     pub vm_state_bytes: u64,
     /// L'instantané existe encore dans le disque (faux = à retirer de la liste).
@@ -44,6 +46,7 @@ impl From<SnapshotEntry> for SnapshotInfo {
             description: e.meta.description,
             created_at: e.meta.created_at.timestamp(),
             is_live: e.meta.kind == SnapshotKind::Live,
+            while_running: e.meta.while_running,
             vm_state_bytes: e.vm_state_bytes,
             disk_present: e.disk_present,
             current: e.current,
@@ -103,6 +106,23 @@ impl FvManager {
         let snap =
             self.manager
                 .take_snapshot(&name, &snapshot_name, &description, &bridge(listener))?;
+        self.snapshot_info(&name, &snap.id)
+    }
+
+    /// Instantané du disque seul, sans arrêter la VM (figée quelques secondes).
+    pub fn take_snapshot_disk_only(
+        &self,
+        name: String,
+        snapshot_name: String,
+        description: String,
+        listener: Option<Arc<dyn ProgressListener>>,
+    ) -> Result<SnapshotInfo, FvError> {
+        let snap = self.manager.take_snapshot_disk_only(
+            &name,
+            &snapshot_name,
+            &description,
+            &bridge(listener),
+        )?;
         self.snapshot_info(&name, &snap.id)
     }
 

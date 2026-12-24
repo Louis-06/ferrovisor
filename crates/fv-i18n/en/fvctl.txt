@@ -2009,8 +2009,6 @@ en: with memory
 fr:   (état courant)
 en:   (current state)
 
-fr: Relancez avec --shutdown pour arrêter la VM puis prendre un instantané à froid.
-en: Run again with --shutdown to stop the VM, then take a cold snapshot.
 
 fr: Instantané « {=} » pris ({}, id {=}).
 en: Snapshot “{1}” taken ({2}, id {3}).
@@ -2752,3 +2750,7 @@ en: Returns a device to the Mac
 
 fr: Prises USB de la VM : `on` ou `off`, VM arrêtée. Sans argument, affiche le réglage
 en: USB ports of the VM: `on` or `off`, VM stopped. Without an argument, shows the setting
+fr: Relancez avec --disk-only (disque seul, VM en marche) ou --shutdown (arrêt puis instantané à froid).
+en: Run again with --disk-only (disk only, VM running) or --shutdown (shut down, then cold snapshot).
+fr: VM en marche : le disque seul, sans la mémoire ni arrêt (seul choix avec la 3D). Au retour, le système démarre comme après une coupure de courant
+en: Running VM: the disk only, without memory or shutdown (the only choice with 3D). When you go back to it, the system starts as after a power cut

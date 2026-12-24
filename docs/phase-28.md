@@ -394,3 +394,42 @@ fenêtre restait noire. Les essais réussis notés plus haut utilisaient sans do
 Kali (Xfce, X11), Apple M5 : 10 lancements sur 10 réussis, cube affiché ; trois fenêtres de tailles différentes ensemble ; arrêt
 forcé d'un cube sans effet sur le bureau ; modes de présentation 0 et 1 : environ 1 000 images/s, modes 2 et 3 : 59 images/s.
 Limites : Wayland non essayé ; ce que le bureau dessinerait lui-même dans une telle image serait perdu.
+
+## 28q. Direct3D 11 : fin de la relecture, instantané avec la 3D
+
+**Moteur 3D** (`scripts/lib/dxmt-d3d12-native.patch`). La relecture couvre maintenant la présentation, les contextes différés, la
+tessellation et la vidéo. Corrigé :
+
+- un dessin direct puis indexé (ou un index de 16 puis de 32 bits) avec les mêmes shaders de tessellation ou de géométrie gardait
+  l'ancienne façon de lire les sommets : le second dessin n'apparaissait pas ;
+- un patch de tessellation incomplet, ou sans point de contrôle, n'est plus envoyé à la carte ; les tailles sont calculées sur
+  64 bits ;
+- une liste de commandes terminée avec une requête ouverte relisait de la mémoire déjà libérée ;
+- un événement placé dans une liste pouvait être signalé avant la fin du travail de cette liste ;
+- une vingtaine d'appels non pris en charge arrêtaient le programme : ils renvoient une erreur ou sont ignorés.
+
+Nouvelle sonde `d3d11_lists` (15 essais) : 2 ratés avec l'ancien moteur, 0 avec le nouveau. Les autres sondes passent toujours.
+
+**Restent** : pas de décodage vidéo par la carte ; une liste jouée dans une autre liste est ignorée ; pas de sortie en lignes ou en
+points de la tessellation, ni de geometry shader ou de « stream output » après elle.
+
+**Mesures** (Apple M5, VM à 4 cœurs, fenêtre 1600x900 ; les anciennes valeurs de Valley viennent d'une fenêtre 1280x720, donc
+plus légère) :
+
+| Programme | Versions précédentes | Maintenant |
+|---|---|---|
+| Unigine Valley 1.0 (x86 émulé, Direct3D 11, qualité haute, sans anticrénelage) | 36 à 39 images/s | 46 images/s |
+| Godot 4.8 ARM (Direct3D 12, 400 objets, ombres, 12 lumières) | non mesuré avec cette scène | 212 à 222 images/s |
+
+Godot occupe la carte graphique du Mac à 99 % ; Valley à 40 % environ : l'attente entre la VM et le moteur 3D y est négligeable, le
+frein probable est l'émulation x86 de Windows. Les valeurs de Valley sont lues à l'écran, à un seul endroit du parcours.
+
+**Instantané d'une VM en 3D, sans l'arrêter.** La mémoire d'une VM en 3D ne peut pas être enregistrée : les programmes de la VM
+gardent des adresses propres à la carte graphique, qui changent à la reprise. À la place, `fvctl snapshot <vm> take <nom>
+--disk-only` (ou « Disque seul, sans arrêter la VM » dans l'app) demande au système d'écrire ses données en attente, met la VM en
+pause, copie le disque, l'UEFI et le TPM, puis la relance. Au retour, le système démarre comme après une coupure de courant.
+
+- Windows, Godot en marche : 3,5 s en tout, image figée 0,18 s ; retour, fichier d'origine retrouvé, `chkdsk` sans problème ;
+- Ubuntu en 3D : retour, fichier d'origine retrouvé, aucun service en échec.
+
+« Suspendre » reste impossible avec la 3D ; « Pause » fonctionne.

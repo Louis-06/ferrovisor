@@ -1327,11 +1327,139 @@ index 39efb1e..1ff2921 100644
        /* A typed buffer UAV is a texture buffer the shader writes, and Metal
         * cannot write some formats it writes as a texture that way
         * (BGRA8Unorm): FORMAT_SUPPORT2_UAV_TYPED_STORE has one bit for both. */
+diff --git a/src/d3d11/d3d11_context_def.cpp b/src/d3d11/d3d11_context_def.cpp
+index 5043375..3ce96d5 100644
+--- a/src/d3d11/d3d11_context_def.cpp
++++ b/src/d3d11/d3d11_context_def.cpp
+@@ -219,7 +219,7 @@ public:
+           ret->second = {new_allocation.ptr(), id};
+         }
+         // collect allocated buffers and recycle them when the command list is released
+-        ctx_state.current_cmdlist->used_dynamic_lineartextures.push_back({dynamic, new_allocation, false});
++        ctx_state.current_cmdlist->used_dynamic_lineartextures.push_back({dynamic, new_allocation, true});
+         EmitST([allocation = new_allocation, texture = Rc(dynamic->texture)](ArgumentEncodingContext &enc) mutable {
+           auto _ = texture->rename(forward_rc(allocation));
+         });
+@@ -264,9 +264,6 @@ public:
+       }
+       return S_OK;
+     }
+-    if (pMappedResource == nullptr) {
+-      UNIMPLEMENTED("map-on-default: map");
+-    }
+     return E_FAIL;
+   }
+ 
+@@ -415,7 +412,13 @@ public:
+   void
+   STDMETHODCALLTYPE
+   ExecuteCommandList(ID3D11CommandList *pCommandList, BOOL RestoreContextState) override{
+-    UNIMPLEMENTED("ExecuteCommandList on deferred context");
++    NOT_SUPPORTED("ExecuteCommandList on deferred context");
++    // The state is reset or kept as if the list had been executed.
++    ResetEncodingContextState();
++    if (RestoreContextState)
++      RestoreEncodingContextState();
++    else
++      ResetD3D11ContextState();
+   }
+ 
+   HRESULT 
+@@ -423,20 +426,25 @@ public:
+   FinishCommandList(BOOL RestoreDeferredContextState, ID3D11CommandList **ppCommandList) override {
+     ResetEncodingContextState();
+ 
++    // End() removes the query from the map
++    while (!ctx_state.building_visibility_queries.empty()) {
++      auto query = ctx_state.building_visibility_queries.begin()->second.first;
++      End(query.ptr());
++    }
++
+     ctx_state.current_cmdlist->promote_flush = promote_flush;
+     promote_flush = false;
+ 
+-    for (const auto &[_, building_query] : ctx_state.building_visibility_queries) {
+-      End(building_query.first.ptr());
+-    }
+-    ctx_state.building_visibility_queries.clear();
+     D3D11_ASSERT(
+         ctx_state.current_cmdlist->visibility_query_count == ctx_state.current_cmdlist->issued_visibility_query.size()
+     );
+     ctx_state.current_dynamic_buffer_allocations.clear();
+     ctx_state.current_dynamic_texture_allocations.clear();
+ 
+-    *ppCommandList = std::move(ctx_state.current_cmdlist);
++    if (ppCommandList)
++      *ppCommandList = std::move(ctx_state.current_cmdlist);
++    else
++      ctx_state.current_cmdlist = nullptr;
+     device->CreateCommandList((ID3D11CommandList **)&ctx_state.current_cmdlist);
+ 
+     if (RestoreDeferredContextState)
 diff --git a/src/d3d11/d3d11_context_imm.cpp b/src/d3d11/d3d11_context_imm.cpp
-index 9b4105b..d8cd0df 100644
+index 9b4105b..12196ea 100644
 --- a/src/d3d11/d3d11_context_imm.cpp
 +++ b/src/d3d11/d3d11_context_imm.cpp
-@@ -618,7 +618,6 @@ public:
+@@ -293,9 +293,6 @@ public:
+         coherent_seq_id = cmd_queue.CoherentSeqId();
+       };
+     };
+-    if (pMappedResource == nullptr) {
+-      UNIMPLEMENTED("map-on-default: map");
+-    }
+     return E_INVALIDARG;
+   }
+ 
+@@ -532,6 +529,9 @@ public:
+   ExecuteCommandList(ID3D11CommandList *pCommandList, BOOL RestoreContextState) override {
+     std::lock_guard<d3d11_device_mutex> lock(mutex);
+ 
++    if (unlikely(!pCommandList))
++      return;
++
+     ResetEncodingContextState();
+ 
+     Com<MTLD3D11CommandList, false> cmdlist = static_cast<MTLD3D11CommandList *>(pCommandList);
+@@ -545,14 +545,6 @@ public:
+       query->DoDeferredQuery(query_list[index].ptr());
+     }
+ 
+-    for (const auto &query : cmdlist->issued_event_query) {
+-      End(query.ptr());
+-    }
+-
+-    for (const auto &query : cmdlist->issued_timestamp_query) {
+-      End(query.ptr());
+-    }
+-
+     for (const auto &staging : cmdlist->read_staging_resources) {
+       staging->useCopySource(seq_id);
+     }
+@@ -573,13 +565,22 @@ public:
+       used_dynamic.texture->updateImmediateName(seq_id, Rc(used_dynamic.allocation), true);
+     }
+ 
+-    EmitOP([cmdlist = std::move(cmdlist), query_list = std::move(query_list)](ArgumentEncodingContext &enc) {
++    EmitOP([cmdlist = cmdlist, query_list = std::move(query_list)](ArgumentEncodingContext &enc) {
+       // Finished command list should clean up the encoding context
+       enc.pushDeferredVisibilityQueries(query_list.data());
+       cmdlist->Execute(enc);
+       enc.popDeferredVisibilityQueries();
+     });
+ 
++    // These complete after the work of the list, never before.
++    for (const auto &query : cmdlist->issued_event_query) {
++      End(query.ptr());
++    }
++
++    for (const auto &query : cmdlist->issued_timestamp_query) {
++      End(query.ptr());
++    }
++
+     if (RestoreContextState)
+       RestoreEncodingContextState();
+     else
+@@ -618,7 +619,6 @@ public:
    };
  
    HRESULT STDMETHODCALLTYPE Signal(ID3D11Fence *pFence, UINT64 Value) override {
@@ -1340,7 +1468,7 @@ index 9b4105b..d8cd0df 100644
  
      /* One hold of the (recursive) device lock over the signal, its flush and
 diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
-index 0dde018..98f9747 100644
+index 0dde018..48bafe6 100644
 --- a/src/d3d11/d3d11_context_impl.cpp
 +++ b/src/d3d11/d3d11_context_impl.cpp
 @@ -281,8 +281,8 @@ struct Subresource {
@@ -1421,7 +1549,117 @@ index 0dde018..98f9747 100644
          return;
        if (auto staging_dst = GetStagingResource(pDstBuffer, 0)) {
          SwitchToBlitEncoder(CommandBufferState::ReadbackBlitEncoderActive);
-@@ -3869,8 +3884,11 @@ public:
+@@ -1258,7 +1273,8 @@ public:
+           return;
+         }
+         if (CopyFlags & D3D11_COPY_NO_OVERWRITE) {
+-          Map(pDstResource, 0, D3D11_MAP_WRITE_NO_OVERWRITE, 0, &mapped);
++          if (FAILED(Map(pDstResource, 0, D3D11_MAP_WRITE_NO_OVERWRITE, 0, &mapped)))
++            return;
+           auto [allocation, sub] = GetDynamicBufferAllocation(dynamic);
+           allocation->updateContents(copy_offset, pSrcData, copy_len, sub);
+           Unmap(pDstResource, 0);
+@@ -1512,12 +1528,15 @@ public:
+       draw_argument->InstanceCount = InstanceCount;
+       draw_argument->StartInstance = StartInstanceLocation;
+ 
++      // No patch topology bound, or not enough vertices for one patch: nothing to draw.
++      if (!NumControlPoint || VertexCountPerInstance < NumControlPoint)
++        return;
+       auto PatchCountPerInstance = VertexCountPerInstance / NumControlPoint;
+       auto PatchPerGroup = 32 / enc.tess_threads_per_patch;
+       auto ThreadsPerPatch = enc.tess_threads_per_patch;
+       auto PatchPerObjectInstance = (PatchCountPerInstance - 1) / PatchPerGroup + 1;
+ 
+-      if (PatchPerObjectInstance * InstanceCount > max_object_threadgroups) {
++      if (uint64_t(PatchPerObjectInstance) * InstanceCount > max_object_threadgroups) {
+         WARN(
+             "Omitted mesh draw (TS) because of too many object threadgroups (", PatchPerObjectInstance, "x",
+             InstanceCount, ")"
+@@ -1553,12 +1572,15 @@ public:
+       draw_argument->InstanceCount = InstanceCount;
+       draw_argument->StartInstance = BaseInstance;
+ 
++      // No patch topology bound, or not enough vertices for one patch: nothing to draw.
++      if (!NumControlPoint || IndexCountPerInstance < NumControlPoint)
++        return;
+       auto PatchCountPerInstance = IndexCountPerInstance / NumControlPoint;
+       auto PatchPerGroup = 32 / enc.tess_threads_per_patch;
+       auto ThreadsPerPatch = enc.tess_threads_per_patch;
+       auto PatchPerObjectInstance = (PatchCountPerInstance - 1) / PatchPerGroup + 1;
+ 
+-      if (PatchPerObjectInstance * InstanceCount > max_object_threadgroups) {
++      if (uint64_t(PatchPerObjectInstance) * InstanceCount > max_object_threadgroups) {
+         WARN(
+             "Omitted mesh draw (TS) because of too many object threadgroups (", PatchPerObjectInstance, "x",
+             InstanceCount, ")"
+@@ -1598,7 +1620,7 @@ public:
+       auto [vertex_per_warp, vertex_increment_per_wrap] = get_gs_vertex_count(topo);
+       auto warp_count = (VertexCountPerInstance - 1) / vertex_increment_per_wrap + 1;
+ 
+-      if (warp_count * InstanceCount > max_object_threadgroups) {
++      if (uint64_t(warp_count) * InstanceCount > max_object_threadgroups) {
+         WARN("Omitted mesh draw (GS) because of too many object threadgroups(", warp_count, "x", InstanceCount, ")");
+         return;
+       }
+@@ -1634,7 +1656,7 @@ public:
+       auto [vertex_per_warp, vertex_increment_per_wrap] = get_gs_vertex_count(topo);
+       auto warp_count = (IndexCountPerInstance - 1) / vertex_increment_per_wrap + 1;
+ 
+-      if (warp_count * InstanceCount > max_object_threadgroups) {
++      if (uint64_t(warp_count) * InstanceCount > max_object_threadgroups) {
+         WARN("Omitted mesh draw (GS) because of too many object threadgroups(", warp_count, "x", InstanceCount, ")");
+         return;
+       }
+@@ -3243,7 +3265,8 @@ public:
+       const D3D11_TILE_REGION_SIZE *region_sizes, ID3D11Buffer *pool, UINT range_count, const UINT *range_flags,
+       const UINT *pool_start_offsets, const UINT *range_tile_counts, UINT flags
+   ) override {
+-    UNIMPLEMENTED("tiled resource: update mapping");
++    NOT_SUPPORTED("tiled resource: update mapping");
++    return E_NOTIMPL;
+   };
+ 
+   HRESULT STDMETHODCALLTYPE CopyTileMappings(
+@@ -3251,30 +3274,32 @@ public:
+       ID3D11Resource *src_resource, const D3D11_TILED_RESOURCE_COORDINATE *src_start_coordinate,
+       const D3D11_TILE_REGION_SIZE *region_size, UINT flags
+   ) override {
+-    UNIMPLEMENTED("tiled resource: copy mapping");
++    NOT_SUPPORTED("tiled resource: copy mapping");
++    return E_NOTIMPL;
+   };
+ 
+   void STDMETHODCALLTYPE CopyTiles(
+       ID3D11Resource *resource, const D3D11_TILED_RESOURCE_COORDINATE *start_coordinate,
+       const D3D11_TILE_REGION_SIZE *size, ID3D11Buffer *buffer, UINT64 start_offset, UINT flags
+   ) override {
+-    UNIMPLEMENTED("tiled resource: copy tiles");
++    NOT_SUPPORTED("tiled resource: copy tiles");
+   };
+ 
+   void STDMETHODCALLTYPE UpdateTiles(
+       ID3D11Resource *dst_resource, const D3D11_TILED_RESOURCE_COORDINATE *dst_start_coordinate,
+       const D3D11_TILE_REGION_SIZE *dst_region_size, const void *src_data, UINT flags
+   ) override {
+-    UNIMPLEMENTED("tiled resource: update tiles");
++    NOT_SUPPORTED("tiled resource: update tiles");
+   };
+ 
+   HRESULT STDMETHODCALLTYPE ResizeTilePool(ID3D11Buffer *pool, UINT64 size) override {
+-    UNIMPLEMENTED("tiled resource: resize");
++    NOT_SUPPORTED("tiled resource: resize");
++    return E_NOTIMPL;
+   };
+ 
+   void STDMETHODCALLTYPE
+   TiledResourceBarrier(ID3D11DeviceChild *before_barrier, ID3D11DeviceChild *after_barrier) override {
+-    UNIMPLEMENTED("tiled resource: barrier");
++    // No tiled resource can exist: nothing to order.
+   };
+ 
+   WINBOOL STDMETHODCALLTYPE
+@@ -3869,8 +3894,11 @@ public:
        SrcBox.left = 0;
        SrcBox.right = src_desc.ByteWidth;
      }
@@ -1434,8 +1672,70 @@ index 0dde018..98f9747 100644
      if (auto staging_dst = GetStagingResource(pDstResource, DstSubresource)) {
        if (auto staging_src = GetStagingResource(pSrcResource, SrcSubresource)) {
          SwitchToBlitEncoder(CommandBufferState::BlitEncoderActive);
+@@ -4258,7 +4286,8 @@ public:
+      * decompressed stand-in, so it cannot serve as the block source. */
+     if (auto staging_dst = GetStagingResource(cmd.pDst, cmd.DstSubresource)) {
+       if (GetStagingResource(cmd.pSrc, cmd.SrcSubresource)) {
+-        UNIMPLEMENTED("copy texture: from compressed staging to staging");
++        NOT_SUPPORTED("copy texture: from compressed staging to staging");
++        return;
+       } else if (auto src = GetTexture(cmd.pSrc)) {
+         if (cmd.SrcFormat.Flag & MTL_DXGI_FORMAT_EMULATED_BC) {
+           /* the texture holds decompressed texels; recovering blocks would
+@@ -4376,7 +4405,8 @@ public:
+      * uint source feeding a stand-in texture is out of reach. */
+     if (auto staging_dst = GetStagingResource(cmd.pDst, cmd.DstSubresource)) {
+       if (GetStagingResource(cmd.pSrc, cmd.SrcSubresource)) {
+-        UNIMPLEMENTED("copy texture: staging to compressed staging");
++        NOT_SUPPORTED("copy texture: staging to compressed staging");
++        return;
+       } else if (auto src = GetTexture(cmd.pSrc)) {
+         /* readback of uint texels into rows of blocks; sound under emulation
+          * too, since the uint source is a real texture and staging keeps the
+@@ -5056,9 +5086,25 @@ public:
+     Desc.SampleCount = state_.OutputMerger.SampleCount;
+   }
+ 
++  /**
++  Pipelines that fetch vertices themselves (tessellation, geometry) are compiled for one way of
++  reading the index buffer: a ready pipeline can't serve a draw that reads it differently.
++  */
++  template <bool IndexedDraw>
++  void
++  CheckMeshPipelineIndexMode() {
++    DXGI_FORMAT mode = !IndexedDraw ? DXGI_FORMAT_UNKNOWN
++                       : state_.InputAssembler.IndexBufferFormat == DXGI_FORMAT_R32_UINT ? DXGI_FORMAT_R32_UINT
++                                                                                         : DXGI_FORMAT_R16_UINT;
++    if (mesh_pipeline_index_mode != mode)
++      InvalidateRenderPipeline();
++    mesh_pipeline_index_mode = mode;
++  }
++
+   template <bool IndexedDraw>
+   DrawCallStatus
+   FinalizeTessellationRenderPipeline() {
++    CheckMeshPipelineIndexMode<IndexedDraw>();
+     if (cmdbuf_state == CommandBufferState::TessellationRenderPipelineReady)
+       return DrawCallStatus::Tessellation;
+     auto HS = GetManagedShader<PipelineStage::Hull>();
+@@ -5143,6 +5189,7 @@ public:
+   template <bool IndexedDraw>
+   DrawCallStatus
+   FinalizeGeometryRenderPipeline() {
++    CheckMeshPipelineIndexMode<IndexedDraw>();
+     if (cmdbuf_state == CommandBufferState::GeometryRenderPipelineReady)
+       return DrawCallStatus::Geometry;
+     if (!SwitchToRenderEncoder()) {
+@@ -5517,6 +5564,7 @@ protected:
+   MTLD3D11Device *device;
+   CommandBufferState cmdbuf_state = CommandBufferState::Idle;
+   CommandBufferState previous_render_pipeline_state = CommandBufferState::Idle;
++  DXGI_FORMAT mesh_pipeline_index_mode = DXGI_FORMAT_UNKNOWN;
+   ContextInternalState &ctx_state;
+   ContextInternalState::device_mutex_t &mutex;
+ 
 diff --git a/src/d3d11/d3d11_device.cpp b/src/d3d11/d3d11_device.cpp
-index bc9f802..aee4fef 100644
+index bc9f802..63193e7 100644
 --- a/src/d3d11/d3d11_device.cpp
 +++ b/src/d3d11/d3d11_device.cpp
 @@ -1,3 +1,4 @@
@@ -1460,7 +1760,83 @@ index bc9f802..aee4fef 100644
          ((char *)pShaderBytecode)[0] == 'D' &&
          ((char *)pShaderBytecode)[1] == 'X' &&
          ((char *)pShaderBytecode)[2] == 'B' &&
-@@ -1190,6 +1192,9 @@ public:
+@@ -448,6 +450,8 @@ public:
+       UINT ContextFlags,
+       ID3D11DeviceContext **ppDeferredContext) override{
+     ID3D11DeviceContext3 *ppDeferredContext3;
++    if (!ppDeferredContext)
++      return feature_flags_ & D3D11_CREATE_DEVICE_SINGLETHREADED ? DXGI_ERROR_INVALID_CALL : S_FALSE;
+     HRESULT hr = CreateDeferredContext3(ContextFlags, &ppDeferredContext3);
+     if (hr == S_OK)
+       *ppDeferredContext = static_cast<ID3D11DeviceContext *>(ppDeferredContext3);
+@@ -467,6 +471,8 @@ public:
+     }
+ 
+     if (Format == DXGI_FORMAT_UNKNOWN) {
++      if (!pFormatSupport)
++        return E_INVALIDARG;
+       *pFormatSupport =
+           D3D11_FORMAT_SUPPORT_BUFFER | D3D11_FORMAT_SUPPORT_CPU_LOCKABLE;
+       return S_OK;
+@@ -755,6 +761,8 @@ public:
+       UINT ContextFlags,
+       ID3D11DeviceContext1 **ppDeferredContext) override{
+     ID3D11DeviceContext3 *ppDeferredContext3;
++    if (!ppDeferredContext)
++      return feature_flags_ & D3D11_CREATE_DEVICE_SINGLETHREADED ? DXGI_ERROR_INVALID_CALL : S_FALSE;
+     HRESULT hr = CreateDeferredContext3(ContextFlags, &ppDeferredContext3);
+     if (hr == S_OK)
+       *ppDeferredContext = static_cast<ID3D11DeviceContext1 *>(ppDeferredContext3);
+@@ -826,6 +834,8 @@ public:
+   HRESULT STDMETHODCALLTYPE
+   CreateDeferredContext2(UINT ContextFlags, ID3D11DeviceContext2 **ppDeferredContext) override {
+     ID3D11DeviceContext3 *ppDeferredContext3;
++    if (!ppDeferredContext)
++      return feature_flags_ & D3D11_CREATE_DEVICE_SINGLETHREADED ? DXGI_ERROR_INVALID_CALL : S_FALSE;
+     HRESULT hr = CreateDeferredContext3(ContextFlags, &ppDeferredContext3);
+     if (hr == S_OK)
+       *ppDeferredContext = static_cast<ID3D11DeviceContext2 *>(ppDeferredContext3);
+@@ -837,7 +847,11 @@ public:
+       D3D11_PACKED_MIP_DESC *mip_desc, D3D11_TILE_SHAPE *tile_shape,
+       UINT *subresource_tiling_count, UINT first_subresource_tiling,
+       D3D11_SUBRESOURCE_TILING *subresource_tiling) override{
+-    UNIMPLEMENTED("tiled resource: get resource tiling");
++    NOT_SUPPORTED("tiled resource: get resource tiling");
++    if (tile_count)
++      *tile_count = 0;
++    if (subresource_tiling_count)
++      *subresource_tiling_count = 0;
+   }
+ 
+   HRESULT STDMETHODCALLTYPE
+@@ -1027,6 +1041,8 @@ public:
+     UINT ContextFlags, ID3D11DeviceContext3 **ppDeferredContext) override {
+     if (feature_flags_ & D3D11_CREATE_DEVICE_SINGLETHREADED)
+       return DXGI_ERROR_INVALID_CALL;
++    if (!ppDeferredContext)
++      return S_FALSE;
+     *ppDeferredContext = std::move(dxmt::CreateDeferredContext(this, ContextFlags));
+     return S_OK;
+   }
+@@ -1036,7 +1052,7 @@ public:
+       ID3D11Resource *pDstResource, UINT DstSubresource, const D3D11_BOX *pDstBox, const void *pSrcData,
+       UINT SrcRowPitch, UINT SrcDepthPitch
+   ) override {
+-    UNIMPLEMENTED("map-on-default: write resource");
++    NOT_SUPPORTED("map-on-default: write resource");
+   }
+ 
+   void STDMETHODCALLTYPE
+@@ -1044,7 +1060,7 @@ public:
+       void *pDstData, UINT DstRowPitch, UINT DstDepthPitch, ID3D11Resource *SrcResource, UINT SrcSubresource,
+       const D3D11_BOX *pSrcBox
+   ) override {
+-    UNIMPLEMENTED("map-on-default: read resource");
++    NOT_SUPPORTED("map-on-default: read resource");
+   }
+ 
+   WMT::Device STDMETHODCALLTYPE GetMTLDevice() override {
+@@ -1190,6 +1206,9 @@ public:
    }
  
    ~MTLD3D11DXGIDevice() {
@@ -1470,6 +1846,16 @@ index bc9f802..aee4fef 100644
      if (local_kmt_) {
        D3DKMT_DESTROYDEVICE destroy = {};
        destroy.hDevice = local_kmt_;
+@@ -1272,7 +1291,8 @@ public:
+   CreateSurface(const DXGI_SURFACE_DESC *desc, UINT surface_count,
+                 DXGI_USAGE usage, const DXGI_SHARED_RESOURCE *shared_resource,
+                 IDXGISurface **surface) override{
+-    UNIMPLEMENTED("CreateSurface");
++    NOT_SUPPORTED("CreateSurface");
++    return E_NOTIMPL;
+   }
+ 
+   HRESULT STDMETHODCALLTYPE
 diff --git a/src/d3d11/d3d11_input_layout.cpp b/src/d3d11/d3d11_input_layout.cpp
 index 8c03b2b..31a64cd 100644
 --- a/src/d3d11/d3d11_input_layout.cpp
@@ -1562,6 +1948,20 @@ index ec17d04..1cf375a 100644
      uint32_t num_metal_so_elements;
      if (FAILED(ExtractMTLStreamOutputElements(
              device, pShaderBytecode, NumEntries, pEntries, buffer.data(),
+diff --git a/src/d3d11/d3d11_private.h b/src/d3d11/d3d11_private.h
+index 96fb723..fe4bfba 100644
+--- a/src/d3d11/d3d11_private.h
++++ b/src/d3d11/d3d11_private.h
+@@ -16,6 +16,9 @@ extern "C" void _massert (const char *_Message, const char *_File, unsigned _Lin
+   abort();                                                                                                             \
+   __builtin_unreachable();
+ 
++// For calls a program may legally make: tell, and let the caller return an error.
++#define NOT_SUPPORTED(text) Logger::err(str::format(__FILE__, ":", __FUNCTION__, ": ", #text, " is not supported."))
++
+ #define UNREACHABLE                                                                                                    \
+   Logger::err(str::format(__FILE__, ":", __FUNCTION__, " runs into an unreachable path."));                            \
+   __builtin_unreachable();
 diff --git a/src/d3d11/d3d11_resource.hpp b/src/d3d11/d3d11_resource.hpp
 index 93a8868..0da650e 100644
 --- a/src/d3d11/d3d11_resource.hpp
@@ -1750,6 +2150,23 @@ index 7e7c27d..78e9d52 100644
      }
    }
  
+diff --git a/src/d3d11/d3d11_swapchain.cpp b/src/d3d11/d3d11_swapchain.cpp
+index b5039e2..d8f9714 100644
+--- a/src/d3d11/d3d11_swapchain.cpp
++++ b/src/d3d11/d3d11_swapchain.cpp
+@@ -1124,6 +1124,12 @@ CreateSwapChain(
+     return DXGI_ERROR_INVALID_CALL;
+   InitReturnPtr(ppSwapChain);
+ 
++#ifndef _WIN32
++  // Native build: there is no window to draw into, the host presents by itself.
++  ERR("CreateSwapChain: no window system in a native build");
++  return DXGI_ERROR_UNSUPPORTED;
++#endif
++
+   DWORD window_process_id;
+   GetWindowThreadProcessId(hWnd, &window_process_id);
+   if (GetProcessId(GetCurrentProcess()) != window_process_id) {
 diff --git a/src/d3d11/d3d11_texture_device.cpp b/src/d3d11/d3d11_texture_device.cpp
 index d3dd002..0df8c5d 100644
 --- a/src/d3d11/d3d11_texture_device.cpp
@@ -2051,7 +2468,7 @@ index 8f92a67..c5b8220 100644
    }
  
 diff --git a/src/d3d12/d3d12_command_list.cpp b/src/d3d12/d3d12_command_list.cpp
-index 4938aec..256857f 100644
+index 4938aec..869b76d 100644
 --- a/src/d3d12/d3d12_command_list.cpp
 +++ b/src/d3d12/d3d12_command_list.cpp
 @@ -225,12 +225,15 @@ class MTLD3D12GraphicsCommandListImpl : public MTLD3D12DeviceChild<MTLD3D12Graph
@@ -2121,7 +2538,27 @@ index 4938aec..256857f 100644
          auto dsv_planar_flags = DepthStencilPlanarFlags(AttachmentDesc.Texture->pixelFormat(AttachmentDesc.View));
          if (dsv_planar_flags & 1) {
            auto &rt = render->depth;
-@@ -833,8 +839,22 @@ public:
+@@ -719,6 +725,9 @@ public:
+       draw_argument->IndexFormat = DXGI_FORMAT_UNKNOWN;
+       draw_argument->IndexBuffer = 0;
+ 
++      // No patch topology set, or not enough vertices for one patch: nothing to draw.
++      if (!cp_count || VertexCountPerInstance < cp_count)
++        return;
+       auto PatchCountPerInstance = VertexCountPerInstance / cp_count;
+       auto PatchPerGroup = 32 / pso_graphics_->tess_threads_per_patch;
+       auto ThreadsPerPatch = pso_graphics_->tess_threads_per_patch;
+@@ -802,6 +811,9 @@ public:
+       draw_argument->IndexFormat = index_type == WMTIndexTypeUInt16 ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT;
+       draw_argument->IndexBuffer = index_buffer_address;
+ 
++      // No patch topology set, or not enough vertices for one patch: nothing to draw.
++      if (!cp_count || IndexCountPerInstance < cp_count)
++        return;
+       auto PatchCountPerInstance = IndexCountPerInstance / cp_count;
+       auto PatchPerGroup = 32 / pso_graphics_->tess_threads_per_patch;
+       auto ThreadsPerPatch = pso_graphics_->tess_threads_per_patch;
+@@ -833,8 +845,22 @@ public:
      cmd_draw.base_instance = StartInstanceLocation;
    };
  
@@ -2145,7 +2582,7 @@ index 4938aec..256857f 100644
      auto [Ptr, Offset] = allocator_->AllocateGPUHeap(sizeof(uint64_t) * pRootSig->UploadQwords * Count, 64);
      for (unsigned i = 0; i < Count; i++)
        memcpy(
-@@ -922,6 +942,15 @@ public:
+@@ -922,6 +948,15 @@ public:
    ) {
      if (!pDstBuffer || !pSrcBuffer)
        return;
@@ -2161,7 +2598,7 @@ index 4938aec..256857f 100644
      if (!PreBlit())
        return;
  
-@@ -1130,7 +1159,7 @@ public:
+@@ -1130,7 +1165,7 @@ public:
                               : WMTBlitOptionNone;
        } else {
          // so it is buffer to buffer copy?
@@ -2170,7 +2607,7 @@ index 4938aec..256857f 100644
        }
      }
    };
-@@ -1178,7 +1207,7 @@ public:
+@@ -1178,7 +1213,7 @@ public:
        const D3D12_TILE_REGION_SIZE *tile_region_size, ID3D12Resource *buffer, UINT64 buffer_offset,
        D3D12_TILE_COPY_FLAGS flags
    ) {
@@ -2179,7 +2616,7 @@ index 4938aec..256857f 100644
    };
  
    void STDMETHODCALLTYPE ResolveSubresource(
-@@ -1315,10 +1344,29 @@ public:
+@@ -1315,10 +1350,29 @@ public:
      // optimization hints later)
    };
  
@@ -2211,7 +2648,7 @@ index 4938aec..256857f 100644
    };
  
    void STDMETHODCALLTYPE
-@@ -1327,7 +1375,6 @@ public:
+@@ -1327,7 +1381,6 @@ public:
        return;
      if (pRootSignature) {
        rootsig_compute_ = static_cast<MTLD3D12RootSignature *>(pRootSignature);
@@ -2219,7 +2656,7 @@ index 4938aec..256857f 100644
      } else {
        rootsig_compute_ = nullptr;
      }
-@@ -1340,7 +1387,6 @@ public:
+@@ -1340,7 +1393,6 @@ public:
        return;
      if (pRootSignature) {
        rootsig_graphics_ = static_cast<MTLD3D12RootSignature *>(pRootSignature);
@@ -2227,7 +2664,7 @@ index 4938aec..256857f 100644
      } else {
        rootsig_graphics_ = nullptr;
      }
-@@ -1350,7 +1396,7 @@ public:
+@@ -1350,7 +1402,7 @@ public:
    void STDMETHODCALLTYPE SetComputeRootDescriptorTable(UINT Index, D3D12_GPU_DESCRIPTOR_HANDLE BaseDescriptor) {
      if (!rootsig_compute_)
        return;
@@ -2236,7 +2673,7 @@ index 4938aec..256857f 100644
        return;
      rootarg_compute_staging_[rootsig_compute_->SlotQwordOffsets[Index]] = BaseDescriptor.ptr;
      dirty_state_.set(DirtyState::ComputeRootArguments);
-@@ -1360,7 +1406,7 @@ public:
+@@ -1360,7 +1412,7 @@ public:
    SetGraphicsRootDescriptorTable(UINT Index, D3D12_GPU_DESCRIPTOR_HANDLE BaseDescriptor) {
      if (!rootsig_graphics_)
        return;
@@ -2245,7 +2682,7 @@ index 4938aec..256857f 100644
        return;
      rootarg_graphics_staging_[rootsig_graphics_->SlotQwordOffsets[Index]] = BaseDescriptor.ptr;
      dirty_state_.set(DirtyState::GraphicsRootArguments);
-@@ -1369,7 +1415,9 @@ public:
+@@ -1369,7 +1421,9 @@ public:
    void STDMETHODCALLTYPE SetComputeRoot32BitConstant(UINT Index, UINT Data, UINT DstOffset) {
      if (!rootsig_compute_)
        return;
@@ -2256,7 +2693,7 @@ index 4938aec..256857f 100644
        return;
      auto dst = reinterpret_cast<uint32_t *>(rootarg_compute_staging_ + rootsig_compute_->SlotQwordOffsets[Index]);
      dst[DstOffset] = Data;
-@@ -1380,7 +1428,9 @@ public:
+@@ -1380,7 +1434,9 @@ public:
    SetGraphicsRoot32BitConstant(UINT Index, UINT Data, UINT DstOffset) {
      if (!rootsig_graphics_)
        return;
@@ -2267,7 +2704,7 @@ index 4938aec..256857f 100644
        return;
      auto dst = reinterpret_cast<uint32_t *>(rootarg_graphics_staging_ + rootsig_graphics_->SlotQwordOffsets[Index]);
      dst[DstOffset] = Data;
-@@ -1391,7 +1441,9 @@ public:
+@@ -1391,7 +1447,9 @@ public:
    SetComputeRoot32BitConstants(UINT Index, UINT ConstantCount, const void *pData, UINT DstOffset) {
      if (!rootsig_compute_)
        return;
@@ -2278,7 +2715,7 @@ index 4938aec..256857f 100644
        return;
      auto src = reinterpret_cast<const uint32_t *>(pData);
      auto dst = reinterpret_cast<uint32_t *>(rootarg_compute_staging_ + rootsig_compute_->SlotQwordOffsets[Index]);
-@@ -1405,7 +1457,9 @@ public:
+@@ -1405,7 +1463,9 @@ public:
    SetGraphicsRoot32BitConstants(UINT Index, UINT ConstantCount, const void *pData, UINT DstOffset) {
      if (!rootsig_graphics_)
        return;
@@ -2289,7 +2726,7 @@ index 4938aec..256857f 100644
        return;
      auto src = reinterpret_cast<const uint32_t *>(pData);
      auto dst = reinterpret_cast<uint32_t *>(rootarg_graphics_staging_ + rootsig_graphics_->SlotQwordOffsets[Index]);
-@@ -1418,7 +1472,7 @@ public:
+@@ -1418,7 +1478,7 @@ public:
    void STDMETHODCALLTYPE SetComputeRootConstantBufferView(UINT Index, D3D12_GPU_VIRTUAL_ADDRESS VA) {
      if (!rootsig_compute_)
        return;
@@ -2298,7 +2735,7 @@ index 4938aec..256857f 100644
        return;
      rootarg_compute_staging_[rootsig_compute_->SlotQwordOffsets[Index]] = VA;
      dirty_state_.set(DirtyState::ComputeRootArguments);
-@@ -1428,7 +1482,7 @@ public:
+@@ -1428,7 +1488,7 @@ public:
    SetGraphicsRootConstantBufferView(UINT Index, D3D12_GPU_VIRTUAL_ADDRESS VA) {
      if (!rootsig_graphics_)
        return;
@@ -2307,7 +2744,7 @@ index 4938aec..256857f 100644
        return;
      rootarg_graphics_staging_[rootsig_graphics_->SlotQwordOffsets[Index]] = VA;
      dirty_state_.set(DirtyState::GraphicsRootArguments);
-@@ -1437,7 +1491,7 @@ public:
+@@ -1437,7 +1497,7 @@ public:
    void STDMETHODCALLTYPE SetComputeRootShaderResourceView(UINT Index, D3D12_GPU_VIRTUAL_ADDRESS VA) {
      if (!rootsig_compute_)
        return;
@@ -2316,7 +2753,7 @@ index 4938aec..256857f 100644
        return;
      rootarg_compute_staging_[rootsig_compute_->SlotQwordOffsets[Index]] = VA;
      dirty_state_.set(DirtyState::ComputeRootArguments);
-@@ -1447,7 +1501,7 @@ public:
+@@ -1447,7 +1507,7 @@ public:
    SetGraphicsRootShaderResourceView(UINT Index, D3D12_GPU_VIRTUAL_ADDRESS VA) {
      if (!rootsig_graphics_)
        return;
@@ -2325,7 +2762,7 @@ index 4938aec..256857f 100644
        return;
      rootarg_graphics_staging_[rootsig_graphics_->SlotQwordOffsets[Index]] = VA;
      dirty_state_.set(DirtyState::GraphicsRootArguments);
-@@ -1456,7 +1510,7 @@ public:
+@@ -1456,7 +1516,7 @@ public:
    void STDMETHODCALLTYPE SetComputeRootUnorderedAccessView(UINT Index, D3D12_GPU_VIRTUAL_ADDRESS VA) {
      if (!rootsig_compute_)
        return;
@@ -2334,7 +2771,7 @@ index 4938aec..256857f 100644
        return;
      rootarg_compute_staging_[rootsig_compute_->SlotQwordOffsets[Index]] = VA;
      dirty_state_.set(DirtyState::ComputeRootArguments);
-@@ -1466,7 +1520,7 @@ public:
+@@ -1466,7 +1526,7 @@ public:
    SetGraphicsRootUnorderedAccessView(UINT Index, D3D12_GPU_VIRTUAL_ADDRESS VA) {
      if (!rootsig_graphics_)
        return;
@@ -2343,7 +2780,7 @@ index 4938aec..256857f 100644
        return;
      rootarg_graphics_staging_[rootsig_graphics_->SlotQwordOffsets[Index]] = VA;
      dirty_state_.set(DirtyState::GraphicsRootArguments);
-@@ -1499,7 +1553,10 @@ public:
+@@ -1499,7 +1559,10 @@ public:
    };
  
    void STDMETHODCALLTYPE SOSetTargets(UINT StartSlot, UINT Count, const D3D12_STREAM_OUTPUT_BUFFER_VIEW *Views) {
@@ -2355,7 +2792,7 @@ index 4938aec..256857f 100644
    };
  
    void STDMETHODCALLTYPE
-@@ -1524,6 +1581,8 @@ public:
+@@ -1524,6 +1587,8 @@ public:
        const D3D12_RECT *Rects
    ) {
      auto [Heap, Index] = GetRenderTargetHeap(device_, DSV);
@@ -2364,7 +2801,7 @@ index 4938aec..256857f 100644
      auto AttachmentDesc = Heap->GetRenderTarget(Index);
      if (!AttachmentDesc.Texture)
        return;
-@@ -1563,6 +1622,8 @@ public:
+@@ -1563,6 +1628,8 @@ public:
        D3D12_CPU_DESCRIPTOR_HANDLE RTV, const FLOAT Color[4], UINT RectCount, const D3D12_RECT *Rects
    ) {
      auto [Heap, Index] = GetRenderTargetHeap(device_, RTV);
@@ -2373,7 +2810,7 @@ index 4938aec..256857f 100644
      auto AttachmentDesc = Heap->GetRenderTarget(Index);
      if (!AttachmentDesc.Texture)
        return;
-@@ -1603,6 +1664,8 @@ public:
+@@ -1603,6 +1670,8 @@ public:
        const UINT Values[4], UINT RectCount, const D3D12_RECT *pRects
    ) {
      auto [Heap, Index] = GetShaderVisibleDescriptorHeap(device_, CpuHandle);
@@ -2382,7 +2819,7 @@ index 4938aec..256857f 100644
      auto &Descriptor = Heap->GetDescriptor(Index);
      auto color = std::array<uint32_t, 4>({Values[0], Values[1], Values[2], Values[3]});
      D3D12_RECT full_rect;
-@@ -1658,6 +1721,8 @@ public:
+@@ -1658,6 +1727,8 @@ public:
        const float Values[4], UINT RectCount, const D3D12_RECT *pRects
    ) {
      auto [Heap, Index] = GetShaderVisibleDescriptorHeap(device_, CpuHandle);
@@ -2391,7 +2828,7 @@ index 4938aec..256857f 100644
      auto &Descriptor = Heap->GetDescriptor(Index);
      auto color = std::array<float, 4>({Values[0], Values[1], Values[2], Values[3]});
      D3D12_RECT full_rect;
-@@ -1816,10 +1881,11 @@ public:
+@@ -1816,10 +1887,11 @@ public:
    }
  
    void STDMETHODCALLTYPE SetPredication(ID3D12Resource *pBuffer, UINT64 AlignedBufferOffset, D3D12_PREDICATION_OP Op) {
@@ -2405,7 +2842,7 @@ index 4938aec..256857f 100644
  
    void STDMETHODCALLTYPE BeginEvent(UINT Metadata, const void *data, UINT size) {
      // TODO: no-op for now
-@@ -1844,7 +1910,22 @@ public:
+@@ -1844,7 +1916,22 @@ public:
          return;
        CountBufferAddress = count_buffer->buffer->current()->gpuAddress() + CountBufferOffset;
      }
@@ -2428,7 +2865,7 @@ index 4938aec..256857f 100644
        if (!PreDispatch(sig->UpdateRootArguments))
          return;
  
-@@ -1866,6 +1947,8 @@ public:
+@@ -1866,6 +1953,8 @@ public:
      uint32_t cp_count;
      if (!to_metal_primitive_type(topology_, primitive_type, cp_count))
        return;
@@ -2437,7 +2874,7 @@ index 4938aec..256857f 100644
      bool encode_binding = sig->UpdateRootArguments || sig->UpdateIndexBuffer || sig->UpdateVertexBuffers ||
                            pso_graphics_->is_geometry || pso_graphics_->is_tess;
      DrawCallStatus status = PreDraw(encode_binding);
-@@ -2002,7 +2085,7 @@ public:
+@@ -2002,7 +2091,7 @@ public:
        ID3D12Resource *pDstBuffer, UINT64 DstOffset, ID3D12Resource *pSrcBuffer, UINT64 SrcOffset, UINT Dependencies,
        ID3D12Resource *const *ppDependentResources, const D3D12_SUBRESOURCE_RANGE_UINT64 *pDependentSubresourceRanges
    ) {
@@ -2446,7 +2883,7 @@ index 4938aec..256857f 100644
    }
  
    void STDMETHODCALLTYPE
-@@ -2010,7 +2093,7 @@ public:
+@@ -2010,7 +2099,7 @@ public:
        ID3D12Resource *pDstBuffer, UINT64 DstOffset, ID3D12Resource *pSrcBuffer, UINT64 SrcOffset, UINT Dependencies,
        ID3D12Resource *const *ppDependentResources, const D3D12_SUBRESOURCE_RANGE_UINT64 *pDependentSubresourceRanges
    ) {
@@ -2455,7 +2892,7 @@ index 4938aec..256857f 100644
    }
  
    void STDMETHODCALLTYPE
-@@ -2020,7 +2103,7 @@ public:
+@@ -2020,7 +2109,7 @@ public:
  
    void STDMETHODCALLTYPE
    SetSamplePositions(UINT NumSamplesPerPixel, UINT NumPixels, D3D12_SAMPLE_POSITION *pSamplePositions) {
@@ -2464,7 +2901,7 @@ index 4938aec..256857f 100644
    }
  
    void STDMETHODCALLTYPE
-@@ -2028,12 +2111,12 @@ public:
+@@ -2028,12 +2117,12 @@ public:
        ID3D12Resource *pDstResource, UINT DstSubresource, UINT DstX, UINT DstY, ID3D12Resource *pSrcResource,
        UINT SrcSubresource, D3D12_RECT *pSrcRect, DXGI_FORMAT Format, D3D12_RESOLVE_MODE ResolveMode
    ) {
@@ -3901,6 +4338,19 @@ index 953f5c5..af8172c 100644
    'd3d12_swapchain.cpp',
    'd3d12_texture.cpp',
    '../d3d10/d3d10_blob.cpp',
+diff --git a/src/dxgi/dxgi_adapter.cpp b/src/dxgi/dxgi_adapter.cpp
+index bdc91da..f2da8ec 100644
+--- a/src/dxgi/dxgi_adapter.cpp
++++ b/src/dxgi/dxgi_adapter.cpp
+@@ -226,7 +226,7 @@ public:
+   HRESULT STDMETHODCALLTYPE
+   RegisterHardwareContentProtectionTeardownStatusEvent(HANDLE event,
+                                                        DWORD *cookie) override {
+-    assert(0 && "TODO");
++    return E_NOTIMPL;
+   }
+ 
+   void STDMETHODCALLTYPE
 diff --git a/src/dxmt-native/dxmt_native_d3d12.exports b/src/dxmt-native/dxmt_native_d3d12.exports
 index 0d7b799..e6ed746 100644
 --- a/src/dxmt-native/dxmt_native_d3d12.exports
@@ -4190,6 +4640,33 @@ index 0b87a00..3e9dcc0 100644
  /* One subresource rectangle drawn onto another with a sampler: what a blit
   * encoder cannot do (scale, filter, convert, turn).  The pass is its own;
   * the caller has ended whatever pass was open. */
+diff --git a/src/dxmt/dxmt_command.metal b/src/dxmt/dxmt_command.metal
+index 55a876c..db32786 100644
+--- a/src/dxmt/dxmt_command.metal
++++ b/src/dxmt/dxmt_command.metal
+@@ -460,10 +460,10 @@ struct DXMTTSDispatchMarshal {
+ 
+     device DXMTDispatchArguments& output = task.dispatch_arguments_out;
+ 
+-    uint patch_count_per_instance = task.draw_arguments.x / (uint)task.control_point_count;
++    uint patch_count_per_instance = task.draw_arguments.x / (task.control_point_count ? (uint)task.control_point_count : 1u);
+     uint x = (patch_count_per_instance - 1) / task.patch_per_group + 1;
+-    if ((task.draw_arguments.x * task.draw_arguments.y) == 0 ||
+-        x * task.draw_arguments.y > task.max_object_threadgroups) {
++    if (task.control_point_count == 0 || patch_count_per_instance == 0 || task.draw_arguments.y == 0 ||
++        (ulong)x * task.draw_arguments.y > task.max_object_threadgroups) {
+       output.x = 0;
+       output.y = 0;
+       output.z = 0;
+@@ -498,7 +498,7 @@ struct DXMTGSDispatchMarshal {
+ 
+     uint x = (task.draw_arguments.x - 1) / task.vertex_count_per_warp + 1;
+     if ((task.draw_arguments.x * task.draw_arguments.y) == 0 ||
+-        x * task.draw_arguments.y > task.max_object_threadgroups) {
++        (ulong)x * task.draw_arguments.y > task.max_object_threadgroups) {
+       output.x = 0;
+       output.y = 0;
+       output.z = 0;
 diff --git a/src/dxmt/dxmt_command_queue.cpp b/src/dxmt/dxmt_command_queue.cpp
 index 89ffc37..355dda5 100644
 --- a/src/dxmt/dxmt_command_queue.cpp

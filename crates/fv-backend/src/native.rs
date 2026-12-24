@@ -966,6 +966,21 @@ impl Backend for NativeBackend {
         crate::native_snapshot::create(bundle, tag)
     }
 
+    /// En pause, le moteur a attendu la fin des écritures en cours : le fichier ne bouge plus.
+    fn create_disk_snapshot_paused(
+        &self,
+        bundle: &VmBundle,
+        tag: &str,
+    ) -> Result<(), BackendError> {
+        let state = self.vm_run_state(bundle)?;
+        if state.status != "paused" {
+            return Err(BackendError::Snapshot(
+                "la VM n'est pas en pause : disque non copié".into(),
+            ));
+        }
+        crate::native_snapshot::create(bundle, tag)
+    }
+
     fn apply_disk_snapshot(&self, bundle: &VmBundle, tag: &str) -> Result<(), BackendError> {
         if self.status(bundle) != VmState::Stopped {
             return Err(BackendError::AlreadyRunning);

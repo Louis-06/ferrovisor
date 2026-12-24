@@ -218,6 +218,17 @@ impl Backend for FakeBackend {
         self.add_snap(b, tag, 0);
         Ok(())
     }
+    fn create_disk_snapshot_paused(&self, b: &VmBundle, tag: &str) -> Result<(), BackendError> {
+        if !self.is_paused() {
+            return Err(BackendError::Snapshot("VM pas en pause".into()));
+        }
+        if self.failing("create") {
+            return Err(BackendError::Snapshot("échec simulé (create)".into()));
+        }
+        self.push("create_disk_paused");
+        self.add_snap(b, tag, 0);
+        Ok(())
+    }
     fn apply_disk_snapshot(&self, b: &VmBundle, tag: &str) -> Result<(), BackendError> {
         self.require_stopped()?;
         if self.failing("apply") {

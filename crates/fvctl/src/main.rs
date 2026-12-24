@@ -1093,6 +1093,10 @@ enum SnapshotCommand {
         /// Avec --shutdown : redémarre la VM ensuite
         #[arg(long, requires = "shutdown")]
         restart: bool,
+        /// VM en marche : le disque seul, sans la mémoire ni arrêt (seul choix avec la 3D). Au
+        /// retour, le système démarre comme après une coupure de courant
+        #[arg(long, conflicts_with = "shutdown")]
+        disk_only: bool,
     },
     /// Revient à un instantané (identifiant ou nom)
     Restore {
@@ -6174,6 +6178,7 @@ fn run_snapshot(
                         e.meta.name,
                         local.format("%d/%m/%Y %H:%M"),
                         match e.meta.kind {
+                            _ if e.meta.while_running => t!("disque seul"),
                             fv_core::SnapshotKind::Cold => t!("à froid"),
                             fv_core::SnapshotKind::Live => t!("avec mémoire"),
                         },
@@ -6203,8 +6208,11 @@ fn run_snapshot(
             description,
             shutdown,
             restart,
+            disk_only,
         } => {
-            let snap = if shutdown {
+            let snap = if disk_only {
+                manager.take_snapshot_disk_only(vm, &name, &description, &progress)
+            } else if shutdown {
                 manager.take_snapshot_after_shutdown(vm, &name, &description, restart, &progress)
             } else {
                 manager.take_snapshot(vm, &name, &description, &progress)
@@ -6213,7 +6221,7 @@ fn run_snapshot(
                 Ok(s) => s,
                 Err(CoreError::LiveUnsupported(m)) => {
                     alerter!("fvctl : {m}");
-                    alerter!("Relancez avec --shutdown pour arrêter la VM puis prendre un instantané à froid.");
+                    alerter!("Relancez avec --disk-only (disque seul, VM en marche) ou --shutdown (arrêt puis instantané à froid).");
                     return Ok(ExitCode::from(1));
                 }
                 Err(e) => return Err(e),
@@ -6225,6 +6233,7 @@ fn run_snapshot(
                     "Instantané « {} » pris ({}, id {}).",
                     snap.name,
                     match snap.kind {
+                        _ if snap.while_running => "disque seul",
                         fv_core::SnapshotKind::Cold => "à froid",
                         fv_core::SnapshotKind::Live => "avec la mémoire",
                     },

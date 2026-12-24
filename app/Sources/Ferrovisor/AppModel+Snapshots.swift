@@ -57,6 +57,15 @@ extension AppModel {
             })
     }
 
+    /// Repli sans arrêt : le disque seul, VM figée quelques secondes.
+    func takeSnapshotDiskOnly(_ offer: ShutdownOffer) async {
+        await runLong(offer.vm, String(localized: "Instantané…")) { progress in
+            _ = try await service.takeSnapshotDiskOnly(
+                offer.vm, snapshotName: offer.snapshotName, description: offer.description,
+                progress: progress)
+        }
+    }
+
     /// Repli : arrête la VM proprement, instantané à froid, puis redémarre la VM.
     func takeSnapshotAfterShutdown(_ offer: ShutdownOffer) async {
         await runLong(offer.vm, String(localized: "Arrêt de la VM…")) { progress in

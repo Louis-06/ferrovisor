@@ -520,6 +520,18 @@ public final class VmService: Sendable {
         }.value
     }
 
+    /// Disque seul, sans arrêter la VM (figée quelques secondes).
+    public func takeSnapshotDiskOnly(
+        _ name: String, snapshotName: String, description: String,
+        progress: @escaping ProgressHandler
+    ) async throws -> SnapshotInfo {
+        let bridge = ProgressBridge(progress)
+        return try await Task.detached { [manager] in
+            try manager.takeSnapshotDiskOnly(
+                name: name, snapshotName: snapshotName, description: description, listener: bridge)
+        }.value
+    }
+
     /// Repli : arrêt propre de Windows, instantané à froid, redémarrage optionnel.
     public func takeSnapshotAfterShutdown(
         _ name: String, snapshotName: String, description: String, restart: Bool,

@@ -375,8 +375,8 @@ pub fn snapshot_size_text(bytes: u64) -> String {
 }
 
 #[uniffi::export]
-pub fn snapshot_kind_text(is_live: bool, vm_state_bytes: u64) -> String {
-    fv_i18n::tr(snapshot::kind_text(is_live, vm_state_bytes))
+pub fn snapshot_kind_text(is_live: bool, while_running: bool, vm_state_bytes: u64) -> String {
+    fv_i18n::tr(snapshot::kind_text(is_live, while_running, vm_state_bytes))
 }
 
 #[uniffi::export]
@@ -434,6 +434,11 @@ pub fn snapshot_shutdown_offer_button(linux: bool) -> String {
 #[uniffi::export]
 pub fn snapshot_shutdown_offer_explanation(linux: bool) -> String {
     fv_i18n::tr(snapshot::shutdown_offer_explanation(linux))
+}
+
+#[uniffi::export]
+pub fn snapshot_running_disk_explanation() -> String {
+    fv_i18n::tr(snapshot::RUNNING_DISK_EXPLANATION)
 }
 
 #[uniffi::export]

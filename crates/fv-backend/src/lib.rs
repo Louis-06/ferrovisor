@@ -164,6 +164,14 @@ pub trait Backend: Send + Sync {
     fn create_disk_snapshot(&self, _bundle: &VmBundle, _tag: &str) -> Result<(), BackendError> {
         Err(BackendError::Unsupported("instantanés".into()))
     }
+    /// Instantané du disque d'une VM en marche mais **en pause** (rien ne s'écrit pendant la copie).
+    fn create_disk_snapshot_paused(
+        &self,
+        _bundle: &VmBundle,
+        _tag: &str,
+    ) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported("instantanés".into()))
+    }
     /// Revient à un instantané interne du disque (VM arrêtée uniquement).
     fn apply_disk_snapshot(&self, _bundle: &VmBundle, _tag: &str) -> Result<(), BackendError> {
         Err(BackendError::Unsupported("instantanés".into()))

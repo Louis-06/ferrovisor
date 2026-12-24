@@ -43,6 +43,7 @@ More pictures in the [networking guide](docs/en/networking-guide.md).
 | Area | State |
 |---|---|
 | Native Rust engine (UEFI, Secure Boot, TPM 2.0, snapshots, clones) | works, lightly tested |
+| Disk-only snapshot of a running VM, also with 3D (the system then starts as after a power cut) | new |
 | Changing processors, memory and disk size (growing only) after creation; pausing a VM; suspending it to disk (not with 3D) | new |
 | Menu bar icon, VMs started when you log in | new |
 | Diagnostic report for bug reports (Help menu, or `fvctl diagnostic`) | new |

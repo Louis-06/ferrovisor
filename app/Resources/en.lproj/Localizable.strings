@@ -364,6 +364,7 @@
 "Positions physiques" = "Physical key positions";
 "Première configuration" = "First-time setup";
 "Prendre l'instantané" = "Take snapshot";
+"Disque seul, sans arrêter la VM" = "Disk only, without stopping the VM";
 "Prendre un instantané" = "Take a snapshot";
 "Prendre un instantané, revenir à un état précédent" = "Take a snapshot, go back to an earlier state";
 "Prendre un instantané…" = "Take snapshot…";

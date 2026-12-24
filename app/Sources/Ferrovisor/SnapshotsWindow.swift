@@ -105,11 +105,14 @@ struct SnapshotsWindow: View {
                 get: { ui.shutdownOffer?.vm == name }, set: { if !$0 { ui.shutdownOffer = nil } }),
             titleVisibility: .visible, presenting: ui.shutdownOffer
         ) { offer in
+            Button("Disque seul, sans arrêter la VM") {
+                Task { await model.takeSnapshotDiskOnly(offer) }
+            }
             Button(snapshotShutdownOfferButton(linux: isLinux)) {
                 Task { await model.takeSnapshotAfterShutdown(offer) }
             }
         } message: { offer in
-            Text("\(offer.reason)\n\(snapshotShutdownOfferExplanation(linux: isLinux))")
+            Text("\(offer.reason)\n\(snapshotRunningDiskExplanation())\n\(snapshotShutdownOfferExplanation(linux: isLinux))")
         }
         .task {
             while !Task.isCancelled {
@@ -173,7 +176,7 @@ struct SnapshotsWindow: View {
                     Text(snap.description).foregroundStyle(.secondary).lineLimit(2)
                 }
                 Text(
-                    "\(Date(timeIntervalSince1970: TimeInterval(snap.createdAt)).formatted(date: .abbreviated, time: .shortened)) · \(snapshotKindText(isLive: snap.isLive, vmStateBytes: snap.vmStateBytes))"
+                    "\(Date(timeIntervalSince1970: TimeInterval(snap.createdAt)).formatted(date: .abbreviated, time: .shortened)) · \(snapshotKindText(isLive: snap.isLive, whileRunning: snap.whileRunning, vmStateBytes: snap.vmStateBytes))"
                 )
                 .font(.caption).foregroundStyle(.secondary)
                 if !snap.diskPresent {

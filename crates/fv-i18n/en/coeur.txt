@@ -1511,3 +1511,11 @@ en: this folder contains Ferrovisor's VMs and settings: it cannot be shared
 
 fr: ce dossier contient les données de Ferrovisor, que Samba ne sait pas cacher à la VM : choisissez un dossier plus précis
 en: this folder contains Ferrovisor's data, which Samba cannot hide from the VM: choose a more specific folder
+fr: Disque seul, VM en marche
+en: Disk only, VM running
+fr: « Disque seul » garde la VM en marche : elle se fige quelques secondes. Si vous revenez à cet instantané, le système démarrera comme après une coupure de courant : enregistrez d'abord votre travail.
+en: “Disk only” keeps the VM running: it freezes for a few seconds. If you go back to this snapshot, the system will start as after a power cut: save your work first.
+fr: Écriture des données en attente dans la VM
+en: Writing pending data in the VM
+fr: la VM n'est pas en pause : disque non copié
+en: the VM is not paused: disk not copied

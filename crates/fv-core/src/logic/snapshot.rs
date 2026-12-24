@@ -4,7 +4,10 @@
 pub use super::text::snapshot_size_text as size_text;
 
 /// Nature de l'instantané, pour la liste.
-pub fn kind_text(is_live: bool, vm_state_bytes: u64) -> String {
+pub fn kind_text(is_live: bool, while_running: bool, vm_state_bytes: u64) -> String {
+    if while_running {
+        return "Disque seul, VM en marche".into();
+    }
     if !is_live {
         return "À froid".into();
     }
@@ -88,6 +91,11 @@ pub fn shutdown_offer_explanation(linux: bool) -> String {
     )
 }
 
+/// Texte du disque seul, proposé quand la mémoire ne peut pas être enregistrée.
+pub const RUNNING_DISK_EXPLANATION: &str =
+    "« Disque seul » garde la VM en marche : elle se fige quelques secondes. Si vous revenez à cet \
+     instantané, le système démarrera comme après une coupure de courant : enregistrez d'abord votre travail.";
+
 /// Un nom de VM valide : 1 à 64 caractères parmi A-Z a-z 0-9 espace _ - (règle de `fv-config`,
 /// la même que celle de `fvctl`).
 pub fn is_valid_vm_name(name: &str) -> bool {
@@ -129,9 +137,13 @@ mod tests {
 
     #[test]
     fn nature() {
-        assert_eq!(kind_text(false, 0), "À froid");
-        assert_eq!(kind_text(true, 106_954_752), "Avec mémoire (102 Mio)");
-        assert_eq!(kind_text(true, 0), "Avec mémoire");
+        assert_eq!(kind_text(false, false, 0), "À froid");
+        assert_eq!(
+            kind_text(true, false, 106_954_752),
+            "Avec mémoire (102 Mio)"
+        );
+        assert_eq!(kind_text(true, false, 0), "Avec mémoire");
+        assert_eq!(kind_text(false, true, 0), "Disque seul, VM en marche");
     }
 
     #[test]
