@@ -6,6 +6,8 @@ use std::path::PathBuf;
 pub enum Command {
     Install {
         binary: Option<PathBuf>,
+        /// `fv-netd` à autoriser.
+        client: Option<PathBuf>,
         uid: u32,
         no_sandbox: bool,
         dry_run: bool,
@@ -19,13 +21,15 @@ pub enum Command {
 }
 
 pub const USAGE: &str = "usage :
-  fv-net-helper-setup install --uid N [--binary CHEMIN] [--no-sandbox] [--dry-run]
+  fv-net-helper-setup install --uid N [--binary CHEMIN] [--client CHEMIN] [--no-sandbox] [--dry-run]
   fv-net-helper-setup uninstall [--purge-logs] [--dry-run]
   fv-net-helper-setup --version
 
 install   installe ou met à jour l'assistant réseau (root requis, sauf avec --dry-run).
           --uid est obligatoire (aucune variable d'environnement n'est lue) ; sans --binary,
-          le binaire fv-net-helper est cherché à côté de ce programme.
+          le binaire fv-net-helper est cherché à côté de ce programme. --client : le fv-netd seul
+          autorisé à demander une interface (par défaut, celui de la même app). Il est reconnu à sa
+          signature : à refaire quand l'app change.
 uninstall retire l'assistant ; le journal est conservé sauf avec --purge-logs.
 --dry-run affiche les actions prévues sans rien modifier.";
 
@@ -39,12 +43,18 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         "--version" => Ok(Command::Version),
         "--help" | "-h" => Ok(Command::Help),
         "install" => {
+            let mut client = None;
             let (mut binary, mut uid, mut no_sandbox, mut dry_run) = (None, None, false, false);
             while let Some(a) = it.next() {
                 match a.as_str() {
                     "--binary" => {
                         binary = Some(PathBuf::from(
                             it.next().ok_or("--binary demande un chemin")?,
+                        ))
+                    }
+                    "--client" => {
+                        client = Some(PathBuf::from(
+                            it.next().ok_or("--client demande un chemin")?,
                         ))
                     }
                     "--uid" => {
@@ -68,6 +78,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             }
             Ok(Command::Install {
                 binary,
+                client,
                 uid,
                 no_sandbox,
                 dry_run,
@@ -108,12 +119,15 @@ mod tests {
                 "501",
                 "--binary",
                 "/a b/fv",
+                "--client",
+                "/a b/fv-netd",
                 "--no-sandbox",
                 "--dry-run"
             ])
             .unwrap(),
             Command::Install {
                 binary: Some("/a b/fv".into()),
+                client: Some("/a b/fv-netd".into()),
                 uid: 501,
                 no_sandbox: true,
                 dry_run: true

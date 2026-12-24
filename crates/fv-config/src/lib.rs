@@ -5,7 +5,9 @@ mod config;
 mod error;
 mod host;
 
-pub use bundle::{data_root, vms_root, CloneIdentityRequest, VmBundle, BUNDLE_EXTENSION};
+pub use bundle::{
+    data_root, protected_roots, vms_root, CloneIdentityRequest, VmBundle, BUNDLE_EXTENSION,
+};
 pub use config::{
     convert_command, legacy_start_refusal, validate_name, BackendKind, DisplayConfig,
     DisplayFrontend, FirmwareConfig, GpuDriverTask, GpuMode, GuestLayout, GuestOs, KeyboardConfig,

@@ -1218,10 +1218,27 @@ fn parse_desktop_dir(text: &str) -> Option<PathBuf> {
     (plain && rel.components().next().is_some()).then(|| rel.to_path_buf())
 }
 
+/// Petit fichier texte de l'utilisateur : ni périphérique, ni tube (la lecture ne finirait jamais), 64 Kio au plus.
+fn read_small(p: &Path) -> Option<String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(p)
+        .ok()?;
+    if !f.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut s = String::new();
+    f.take(64 * 1024).read_to_string(&mut s).ok()?;
+    Some(s)
+}
+
 /// Bureau de l'utilisateur, s'il existe : vrai dossier (pas un lien) qui lui appartient.
 fn desktop_dir(acc: &Account) -> Option<PathBuf> {
     use std::os::unix::fs::MetadataExt;
-    let configured = fs::read_to_string(acc.home.join(".config/user-dirs.dirs")).ok();
+    let configured = read_small(&acc.home.join(".config/user-dirs.dirs"));
     let names = match &configured {
         Some(t) => vec![parse_desktop_dir(t)?],
         None => vec!["Desktop".into(), "Bureau".into()],

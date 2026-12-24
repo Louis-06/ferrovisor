@@ -577,6 +577,9 @@ impl VirtioGpu {
                 usize::from(r.u8()?),
                 usize::from(r.u8()?),
             ];
+            if layout.iter().any(|&l| l > 3) {
+                return crate::snap::err("virtio-gpu : format de pixels invalide");
+            }
             let pixels = r.sparse(MAX_HOST_BYTES as usize)?;
             if pixels.len() as u64 != u64::from(width) * u64::from(height) * 4 {
                 return crate::snap::err("virtio-gpu : taille de pixels incohérente");
@@ -613,6 +616,14 @@ impl VirtioGpu {
                 w: r.u32()?,
                 h: r.u32()?,
             };
+            // Mêmes bornes que `set_scanout` ; la ressource peut avoir été détruite depuis.
+            let fits = self
+                .resources
+                .get(&resource)
+                .map_or(true, |res| rect.within(res.width, res.height));
+            if rect.w > MAX_SIZE.0 || rect.h > MAX_SIZE.1 || !fits {
+                return crate::snap::err("virtio-gpu : écran hors de sa ressource");
+            }
             Some(Scanout { resource, rect })
         } else {
             None
@@ -622,7 +633,8 @@ impl VirtioGpu {
         self.shared.events_read.store(r.u32()?, Ordering::Release);
         let (fw, fh) = (r.u32()?, r.u32()?);
         let pixels = r.sparse(MAX_HOST_BYTES as usize)?;
-        if pixels.len() as u64 != u64::from(fw) * u64::from(fh) * 4 && !pixels.is_empty() {
+        if fw > MAX_DIM || fh > MAX_DIM || pixels.len() as u64 != u64::from(fw) * u64::from(fh) * 4
+        {
             return crate::snap::err("virtio-gpu : image présentée incohérente");
         }
         let mut f = self.shared.frame.lock().unwrap();

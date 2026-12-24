@@ -452,6 +452,16 @@ impl std::fmt::Debug for Credentials {
     }
 }
 
+/// Un des dossiers protégés `roots` (chemins réels) est-il dans `folder`, ou l'inverse ?
+fn holds_protected(folder: &Path, roots: &[PathBuf]) -> bool {
+    let real = folder
+        .canonicalize()
+        .unwrap_or_else(|_| folder.to_path_buf());
+    roots
+        .iter()
+        .any(|p| p.starts_with(&real) || real.starts_with(p))
+}
+
 /// Écrit `smb.conf` pour le dossier configuré (rapide, sans toucher à la base de comptes).
 /// `smbd` relit sa configuration à chaque connexion (mode inetd) : suffit quand seul le dossier
 /// ou « lecture seule » change, même VM en marche.
@@ -473,6 +483,13 @@ pub fn write_conf(
                 "le dossier partagé n'existe pas : {}",
                 folder.path.display()
             )));
+        }
+        // Une VM Linux peut provoquer ce repli elle-même (agent qui annonce ne pas gérer virtio-fs).
+        if holds_protected(&folder.path, &fv_config::protected_roots()) {
+            return Err(share_err(
+                "ce dossier contient les données de Ferrovisor, que Samba ne sait pas cacher à la VM : choisissez un \
+                 dossier plus précis",
+            ));
         }
     }
     mkdir_private(layout.root(), 0o700)?;
@@ -742,6 +759,7 @@ pub fn rust_conf_json(
         "user": user,
         "password_file": path_str(&layout.password_file())?,
         "shares": shares,
+        "protected": fv_config::protected_roots(),
         "log_dir": path_str(&layout.logs())?,
     });
     serde_json::to_string_pretty(&v).map_err(|e| share_err(format!("configuration fv-smbd : {e}")))
@@ -1167,6 +1185,15 @@ pub fn validate_folder(path: &Path) -> Result<(), BackendError> {
     if path == Path::new("/") {
         return Err(share_err("partager la racine du disque n'est pas permis"));
     }
+    let real = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    if fv_config::protected_roots()
+        .iter()
+        .any(|p| real.starts_with(p))
+    {
+        return Err(share_err(
+            "ce dossier contient les VM et les réglages de Ferrovisor : il ne peut pas être partagé",
+        ));
+    }
     if !path
         .to_str()
         .is_some_and(|s| !s.chars().any(char::is_control))
@@ -1501,6 +1528,13 @@ mod tests {
         // Dossier absent ou chemin relatif : refusé.
         assert!(write_conf(&b, Some(&folder("/n/existe/pas", false)), "louis").is_err());
         assert!(write_conf(&b, Some(&folder("relatif", false)), "louis").is_err());
+        // Samba ne cache pas les données de Ferrovisor : ni elles, ni un dossier qui les contient.
+        let root = d.path().canonicalize().unwrap();
+        let data = root.join("donnees");
+        let roots = [data.clone()];
+        for (p, held) in [(&root, true), (&data, true), (&share, false)] {
+            assert_eq!(holds_protected(p, &roots), held, "{p:?}");
+        }
     }
 
     #[test]

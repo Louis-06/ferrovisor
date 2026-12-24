@@ -7,6 +7,9 @@ un `fv-vmm` signé dans `target/signed` (`FV_VMM`), sur des clones arrêtés de 
 
 ## 1. Ce qui marche (mesuré)
 
+> Depuis l'étape 28n, `vrend` ne tourne plus dans `fv-vmm` mais dans son propre processus, confiné : voir `phase-28.md`, § 28n.
+> Le § 4 décrit la situation d'origine.
+
 Le bureau Linux est accéléré par **virgl** : le moteur `vrend` de `libvirglrenderer` est maintenant intégré à `fv-vmm`
 (capsets 1 et 2, contextes 3D, ressources, `SUBMIT_3D`, transferts, supports, clôtures, scanout d'une ressource 3D vers
 l'écran de Ferrovisor). Venus (capset 4, Vulkan) fonctionne à côté.
@@ -105,8 +108,7 @@ corps tronqués refusés avec une réponse d'erreur (jamais de panique : un test
 extrêmes). Le contenu des commandes `SUBMIT_3D` n'est pas relu par nous (c'est le décodeur de la bibliothèque).
 
 **Désactivé par défaut** : sans `fvctl gpu VM virgl` (ou `FV_EXPERIMENTAL_LINUX_3D`), une VM Linux n'a ni virgl ni Venus.
-Ne pas activer pour une VM qui exécute du code non fiable tant que la pile n'est pas isolée (piste : confiner le moteur GL
-dans un processus séparé comme le serveur de rendu de Venus).
+Le moteur GL est isolé depuis l'étape 28n.
 
 ## 5. Limites connues
 

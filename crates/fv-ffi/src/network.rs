@@ -836,6 +836,8 @@ impl FvManager {
             HelperState::NotInstalled => ("not_installed", None, false),
             HelperState::NotRunning { .. } => ("not_running", None, false),
             HelperState::Outdated { installed, .. } => ("outdated", Some(installed.clone()), false),
+            // Même remède pour l'app : le bouton de mise à jour.
+            HelperState::OtherClient { version } => ("outdated", Some(version.clone()), false),
             HelperState::Ready { version, sandboxed } => {
                 ("ready", Some(version.clone()), *sandboxed)
             }

@@ -379,6 +379,10 @@ fn hardware_mismatch(snap: &Snapshot, config: &VmConfig) -> Option<String> {
     if hw.install_iso != config.install_iso.is_some() {
         diffs.push("ISO d'installation branché ou retiré".into());
     }
+    // Les autres périphériques reviennent avec la mémoire, mais jamais un micro que l'utilisateur a coupé depuis.
+    if hw.mic && !(config.audio && config.mic) {
+        diffs.push("micro coupé depuis : réactivez-le pour reprendre cette séance".into());
+    }
     (!diffs.is_empty()).then(|| {
         format!(
             "le matériel de la VM a changé depuis l'instantané ({})",

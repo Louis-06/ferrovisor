@@ -2,7 +2,7 @@
 name = "fv-net-helper"
 description = "Démon root minimal : ouvre une interface vmnet (pont, hôte seul) ou BPF et relaie ses trames à fv-netd (étape 15e)"
 # Même version que fv-net-proto (HELPER_VERSION) : voir ce crate.
-version = "0.1.0"
+version = "0.2.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true

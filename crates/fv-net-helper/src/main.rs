@@ -26,7 +26,7 @@ extern "C" fn on_signal(_: libc::c_int) {
 
 fn usage() -> ! {
     eprintln!(
-        "usage : fv-net-helper --uid N [--socket-dir D] [--log F] [--any-client] [--no-sandbox] | --selftest | --version"
+        "usage : fv-net-helper --uid N --client EMPREINTE [--socket-dir D] [--log F] [--any-client] [--no-sandbox] | --selftest | --version"
     );
     std::process::exit(2)
 }
@@ -62,6 +62,7 @@ fn main() {
     let mut uid: Option<u32> = None;
     let mut socket_dir = PathBuf::from(SOCKET_DIR);
     let mut log_path = PathBuf::from(LOG_PATH);
+    let mut client = None;
     let mut any_client = false;
     let mut no_sandbox = false;
     let mut args = std::env::args().skip(1);
@@ -77,6 +78,10 @@ fn main() {
             }
             "--log" => log_path = args.next().map(PathBuf::from).unwrap_or_else(|| usage()),
             "--selftest" => std::process::exit(selftest()),
+            "--client" => match args.next().and_then(|v| v.parse().ok()) {
+                Some(c) => client = Some(c),
+                None => usage(),
+            },
             "--any-client" => any_client = true,
             "--no-sandbox" => no_sandbox = true,
             _ => usage(),
@@ -114,6 +119,7 @@ fn main() {
             socket_dir,
             socket_name: SOCKET_NAME.into(),
             allowed_uid: uid,
+            client,
             any_client,
             max_links: MAX_LINKS,
         },

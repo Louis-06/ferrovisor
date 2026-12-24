@@ -109,6 +109,8 @@ static DIAG_WAIT: Mutex<Option<Sender<String>>> = Mutex::new(None);
 
 struct Assistant {
     id: u64,
+    /// Session Windows de l'assistant : ce qui vient du Mac ne va qu'à celle de la console.
+    session: u32,
     io: Arc<Io>,
     tx: SyncSender<String>,
     closing: Arc<AtomicBool>,
@@ -153,6 +155,16 @@ fn forward_to_assistant(line: &str) -> bool {
     let Some(a) = guard.as_ref() else {
         return false;
     };
+    // SAFETY: appel sans argument.
+    if a.session != unsafe { WTSGetActiveConsoleSessionId() } {
+        log(
+            "INFO",
+            "changement d'utilisateur : ancien assistant déconnecté",
+        );
+        a.drop_connection();
+        *guard = None;
+        return false;
+    }
     match a.tx.try_send(format!("{line}\n")) {
         Ok(()) => true,
         Err(_) => {
@@ -479,6 +491,7 @@ fn attach_assistant(io: Io, session: u32) {
         }
         *cur = Some(Assistant {
             id,
+            session,
             io: io.clone(),
             tx,
             closing: closing.clone(),

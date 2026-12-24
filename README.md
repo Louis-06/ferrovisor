@@ -90,7 +90,8 @@ image: it checks the published SHA-256, opens the image, and installs nothing by
 `fvctl update --download`.
 
 Bridged and host-only networks need a small privileged helper, installed only at your request with your administrator
-password; everything else runs under your own account.
+password; everything else runs under your own account. The helper only trusts the exact version of Ferrovisor it was
+installed with: after an update of the app, install it again from the **Networks** window.
 
 To use the command line tool from anywhere:
 

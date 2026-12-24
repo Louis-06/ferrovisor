@@ -10,9 +10,10 @@ use std::time::Duration;
 use fv_helper_common::sock::{connect_trusted, TrustError};
 use serde::Serialize;
 
+use crate::codeid::CdHash;
 use crate::wire::{recv_line, send_line};
 use crate::{
-    HelperIface, LinkInfo, Request, Response, BINARY_PATH, HELPER_VERSION, PLIST_PATH,
+    Answer, HelperIface, LinkInfo, Request, Response, BINARY_PATH, HELPER_VERSION, PLIST_PATH,
     PROTOCOL_VERSION,
 };
 
@@ -119,10 +120,19 @@ impl HelperClient {
         let s = connect_trusted(&self.path, self.expected_server_uid)?;
         let line = serde_json::to_string(req).map_err(|e| ClientError::Protocol(e.to_string()))?;
         send_line(s.as_raw_fd(), &line, fd.map(AsRawFd::as_raw_fd)).map_err(ClientError::Io)?;
-        let (resp, fds) = recv_line(s.as_raw_fd(), timeout).map_err(ClientError::Io)?;
-        drop(fds);
-        let r: Response =
-            serde_json::from_slice(&resp).map_err(|e| ClientError::Protocol(e.to_string()))?;
+        let recv = || -> Result<Response, ClientError> {
+            let (resp, fds) = recv_line(s.as_raw_fd(), timeout).map_err(ClientError::Io)?;
+            drop(fds);
+            serde_json::from_slice(&resp).map_err(|e| ClientError::Protocol(e.to_string()))
+        };
+        let mut r = recv()?;
+        // Un assistant d'avant la version 0.2 répond tout de suite, sans défi.
+        if let Some(answer) = r.challenge.take() {
+            let line = serde_json::to_string(&Answer { answer })
+                .map_err(|e| ClientError::Protocol(e.to_string()))?;
+            send_line(s.as_raw_fd(), &line, None).map_err(ClientError::Io)?;
+            r = recv()?;
+        }
         if r.ok {
             Ok(r)
         } else {
@@ -140,6 +150,7 @@ impl HelperClient {
             version: r.version.unwrap_or_default(),
             proto: r.proto.unwrap_or(0),
             sandboxed: r.sandboxed.unwrap_or(false),
+            client: r.client.and_then(|c| c.parse().ok()),
         })
     }
 
@@ -203,6 +214,8 @@ pub struct Hello {
     pub version: String,
     pub proto: u32,
     pub sandboxed: bool,
+    /// Programme autorisé à ouvrir une interface.
+    pub client: Option<CdHash>,
 }
 
 /// État de l'assistant installé.
@@ -220,6 +233,10 @@ pub enum HelperState {
         installed: String,
         expected: String,
     },
+    /// Bonne version, mais installé pour un autre `fv-netd` : l'app a été mise à jour depuis.
+    OtherClient {
+        version: String,
+    },
     Ready {
         version: String,
         sandboxed: bool,
@@ -235,7 +252,7 @@ impl HelperState {
     pub fn describe(&self) -> String {
         match self {
             Self::NotInstalled => {
-                "assistant réseau non installé (sudo scripts/install-net-helper.sh)".into()
+                "assistant réseau non installé".into()
             }
             Self::NotRunning { detail } => {
                 format!("assistant réseau installé mais injoignable : {detail}")
@@ -244,9 +261,13 @@ impl HelperState {
                 installed,
                 expected,
             } => format!(
-                "assistant réseau en version {installed}, {expected} attendue : relancer \
-                 sudo scripts/install-net-helper.sh"
+                "assistant réseau en version {installed}, {expected} attendue : à réinstaller"
             ),
+            Self::OtherClient { .. } => {
+                "assistant réseau à réautoriser : il n'accepte que la version de Ferrovisor avec laquelle il a été \
+                 installé, et l'app a changé depuis"
+                    .into()
+            }
             Self::Ready { version, sandboxed } => format!(
                 "assistant réseau installé et prêt (version {version}, {})",
                 if *sandboxed {
@@ -259,17 +280,31 @@ impl HelperState {
     }
 }
 
-/// Sonde l'assistant système.
-pub fn probe() -> HelperState {
+/// Sonde l'assistant système. `netd` : empreinte du `fv-netd` de cette copie de Ferrovisor, si elle est lisible.
+pub fn probe(netd: Option<CdHash>) -> HelperState {
     probe_with(
         &HelperClient::system(),
         Path::new(BINARY_PATH),
         Path::new(PLIST_PATH),
+        netd,
     )
 }
 
-pub fn probe_with(client: &HelperClient, binary: &Path, plist: &Path) -> HelperState {
+pub fn probe_with(
+    client: &HelperClient,
+    binary: &Path,
+    plist: &Path,
+    netd: Option<CdHash>,
+) -> HelperState {
     match client.hello() {
+        Ok(h)
+            if h.version == HELPER_VERSION
+                && h.proto == PROTOCOL_VERSION
+                && netd.is_some()
+                && h.client != netd =>
+        {
+            HelperState::OtherClient { version: h.version }
+        }
         Ok(h) if h.version == HELPER_VERSION && h.proto == PROTOCOL_VERSION => HelperState::Ready {
             version: h.version,
             sandboxed: h.sandboxed,
@@ -298,13 +333,13 @@ mod tests {
     fn etat_sans_assistant() {
         let d = tempfile::tempdir().unwrap();
         let c = HelperClient::new(d.path().join("absent/x.sock"), 0);
-        let s = probe_with(&c, &d.path().join("bin"), &d.path().join("plist"));
+        let s = probe_with(&c, &d.path().join("bin"), &d.path().join("plist"), None);
         assert_eq!(s, HelperState::NotInstalled);
-        assert!(s.describe().contains("install-net-helper.sh"));
+        assert!(s.describe().contains("non installé"));
         // binaire présent mais socket absent : installé mais injoignable
         std::fs::write(d.path().join("bin"), b"x").unwrap();
         assert!(matches!(
-            probe_with(&c, &d.path().join("bin"), &d.path().join("plist")),
+            probe_with(&c, &d.path().join("bin"), &d.path().join("plist"), None),
             HelperState::NotRunning { .. }
         ));
     }

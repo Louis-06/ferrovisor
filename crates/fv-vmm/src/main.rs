@@ -51,6 +51,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
   --share TAG=DOSSIER[,ro][,uid=N][,gid=N]
                         dossier partagé virtio-fs (Linux : mount -t virtiofs TAG ...), répétable ;
                         l'invité voit uid:gid (1000 par défaut), jamais rien hors de DOSSIER
+  --protect DOSSIER     jamais montré par un dossier partagé, même s'il est dedans ; répétable
   --input               clavier et tablette virtio-input
   --vnc unix:CHEMIN     serveur VNC (RFB 3.8) de l'écran et des entrées, sur un socket Unix
   --qmp CHEMIN          socket de contrôle (QMP : system_powerdown, system_reset, quit,
@@ -112,6 +113,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
         rng: bool,
         audio: bool,
         mic: bool,
+        protect: Vec<std::path::PathBuf>,
         usb: bool,
         nested: bool,
         shares: Vec<fv_vmm::dev::virtio_fs::ShareSpec>,
@@ -158,6 +160,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             rng: false,
             audio: false,
             mic: false,
+            protect: Vec::new(),
             usb: false,
             nested: false,
             shares: Vec::new(),
@@ -297,6 +300,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
                 "--nested" => a.nested = true,
                 "--mic" => a.mic = true,
                 "--usb" => a.usb = true,
+                "--protect" => a.protect.push(val("--protect")?.into()),
                 "--share" => a
                     .shares
                     .push(fv_vmm::dev::virtio_fs::ShareSpec::parse(&val("--share")?)?),
@@ -346,6 +350,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
                 return ExitCode::from(2);
             }
         };
+        fv_fspass::protect(&args.protect);
         let console = Console::new();
         match args.serial.as_str() {
             "stdio" => {
@@ -601,6 +606,18 @@ fn main() -> std::process::ExitCode {
     // par surface partagée : au-delà, plus aucune image ne se crée et le bureau devient noir. Fait
     // avant tout le reste : les processus de rendu héritent de la limite.
     fv_fspass::raise_nofile_limit();
+    // Processus du moteur OpenGL d'une VM Linux, lancé par la machine elle-même.
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|a| a == "--gl-server") {
+        let args: Vec<_> = args.collect();
+        return match fv_vmm::glproc::serve(&args) {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("[fv-vmm] moteur OpenGL : {e}");
+                std::process::ExitCode::from(1)
+            }
+        };
+    }
     app::main()
 }
 

@@ -76,13 +76,14 @@ Only test on your own machines and your own VMs.
   server, which inherits the sandbox, and macOS's own disk permission dialog), read your keys, keychains, mail and browser
   data, or write to the places macOS or your terminal run at login.
 - **3D commands from the VM are processed in separate processes with a stricter sandbox**: no network, no access to your files, no
-  other program. Each guest program using Direct3D or Vulkan has its own process.
+  other program. Each guest program using Direct3D or Vulkan has its own process; OpenGL in Linux VMs has one per VM.
 - Windows file sharing uses `fv-smbd`, an SMB3 server written in Rust. It requires credentials and does not follow links
   leading outside the shared folder. New Linux VMs use virtio-fs, with the same rule.
 - Files coming from the VM are first moved out of its reach, then checked: names are validated, symbolic links are
   refused, and nothing is overwritten. Delivered files are marked as downloaded, so macOS asks before opening a program.
-- The privileged network helper is optional and installed only with your consent. It runs in a sandbox, checks who is
-  calling and restricts the allowed operations.
+- The privileged network helper is optional and installed only with your consent. It runs in a sandbox, restricts the allowed
+  operations, and only opens a network for the exact Ferrovisor program it was installed with: it compares the code signature
+  fingerprint of the caller. After each update of the app, the helper therefore has to be installed again.
 - Catalog images are verified against their SHA-256 hash.
 - Linux VM passwords are only stored hashed; the medium carrying the hash is deleted once setup is complete.
 - Secure Boot is on by default when the guest system supports it.
@@ -99,7 +100,8 @@ Only test on your own machines and your own VMs.
   attacker who escaped the VM could still read and change most of your documents and use the network. macOS offers no supported way
   to write such a sandbox; if it cannot be applied, the engine says so in its log and runs without it.
 - **A shared folder that contains protected places** (your whole home folder, for example) hides them from the VM: `.ssh`,
-  `Library/Keychains` and the like are refused there.
+  `Library/Keychains` and the like are refused there, and so are Ferrovisor's own VMs and settings. When the share goes
+  through Homebrew's Samba (an option, or a fallback for old Linux guests), a folder that contains Ferrovisor's data is refused.
 - **The default network lets a VM reach services listening on the Mac's `127.0.0.1`**, through the gateway address
   `10.0.2.2`. This is handy for development, but a local service that asks for no password is then open to the VM.
 - **Programs saved by a VM directly in a shared folder are not marked as downloaded.** Check them before opening them on
@@ -109,8 +111,7 @@ Only test on your own machines and your own VMs.
 - **3D acceleration is experimental, and on by default for new Windows VMs** (when the Mac runs macOS 26 or later). You can
   turn it off when creating the VM or later in its settings; it stays off for Linux and for existing VMs. It makes large C and
   C++ libraries process commands from the VM, and they have only been partly reviewed. The sandbox above limits what a flaw there would
-  give, except for OpenGL on Linux: virglrenderer's OpenGL decoder runs inside the engine process, and Apple's OpenGL driver
-  compiles the VM's shaders (see `docs/phase-20c.md`, in French). Turn 3D off for a VM you do not trust.
+  give, but the graphics drivers of macOS still run the VM's shaders. Turn 3D off for a VM you do not trust.
 - **The Windows 3D driver is a third-party binary with full rights inside the VM.** It comes from the UTM project
   (`viogpu-wddm` v0.6), is signed by Microsoft and is shipped unmodified; Ferrovisor pins the SHA-256 of each file. It
   includes a small service running as LocalSystem that sets the screen resolution. It has no rights on the Mac, and it is
@@ -131,8 +132,8 @@ Only test on your own machines and your own VMs.
 - **A Cloudflare tunnel makes the target service public on the Internet.** On a bridged network, the target address is the
   one the VM announces. Ferrovisor refuses the Mac's and the router's addresses, but a hostile VM could still announce the
   address of another machine of your network. Use the default network for a tunnel to a VM you do not trust.
-- **The network helper recognises Ferrovisor by your account and the program's name.** Another program of your own account
-  could imitate it and open a bridge on a network interface. It gives nothing more than that: no command, no file.
+- **Another program of your own account can still drive Ferrovisor**, by running `fvctl` or the app like you do, and so open a
+  bridge through the network helper. It gives nothing more than that: no command run as root, no file.
 - **A network capture** may contain sensitive data in clear text.
 - **The app is neither signed with an Apple developer account nor notarized**, so macOS cannot confirm where a copy comes
   from. Only use the image from this repository's Releases page, compare its SHA-256 with the one published there, or

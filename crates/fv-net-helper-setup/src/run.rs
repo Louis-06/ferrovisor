@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use fv_net_proto::codeid::cdhash_of_macho;
 use sha2::{Digest, Sha256};
 
 use crate::fsops::{self, DirFd, Owner};
@@ -105,6 +106,8 @@ impl Sys for RealSys {
 #[derive(Debug, Clone)]
 pub struct InstallOpts {
     pub binary: PathBuf,
+    /// `fv-netd` autorisé, reconnu ensuite à l'empreinte de sa signature.
+    pub client: PathBuf,
     pub uid: u32,
     pub no_sandbox: bool,
     pub dry_run: bool,
@@ -448,7 +451,11 @@ pub fn install(
     let bytes = fsops::read_regular_file(&opts.binary, MAX_BINARY)
         .map_err(|e| format!("binaire illisible ({}) : {e}", opts.binary.display()))?;
     macho::verify_helper_binary(&bytes).map_err(|e| format!("{} : {e}", opts.binary.display()))?;
-    let actions = plan_install(l, opts.uid, opts.no_sandbox)?;
+    let client = fsops::read_regular_file(&opts.client, MAX_BINARY)
+        .map_err(|e| e.to_string())
+        .and_then(|b| cdhash_of_macho(&b))
+        .map_err(|e| format!("fv-netd inutilisable ({}) : {e}", opts.client.display()))?;
+    let actions = plan_install(l, opts.uid, &client, opts.no_sandbox)?;
 
     if opts.dry_run {
         let _ = writeln!(

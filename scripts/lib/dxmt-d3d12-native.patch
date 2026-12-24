@@ -357,7 +357,7 @@ index 0a73f60..024bd20 100644
  };
  
 diff --git a/src/airconv/dxbc_signature.cpp b/src/airconv/dxbc_signature.cpp
-index 7e65872..83d1277 100644
+index 7e65872..4ba6dca 100644
 --- a/src/airconv/dxbc_signature.cpp
 +++ b/src/airconv/dxbc_signature.cpp
 @@ -1,3 +1,4 @@
@@ -401,7 +401,16 @@ index 7e65872..83d1277 100644
          .type = msl_float4,
          .interpolation = interpolation,
          .pull_mode = false
-@@ -581,10 +582,10 @@ void handle_signature_ps(
+@@ -574,6 +575,8 @@ void handle_signature_ps(
+     case D3D10_SB_OPERAND_TYPE_OUTPUT: {
+       // normal output register
+       auto reg = Inst.m_Operands[0].m_Index[0].m_RegIndex;
++      // A pixel shader has 8 color outputs; the tables of the pipeline too
++      if (reg >= 8) break;
+       auto mask = Inst.m_Operands[0].m_WriteMask >> 4;
+       auto sig = findOutputElement([=](Signature sig) {
+         return (sig.reg() == reg) && ((sig.mask() & mask) != 0);
+@@ -581,10 +584,10 @@ void handle_signature_ps(
        max_output_register = std::max(reg + 1, max_output_register);
        pso_valid_output_reg_mask |= (1 << reg);
        if (sig.mask() == 0) break;
@@ -415,7 +424,7 @@ index 7e65872..83d1277 100644
          sm50_shader->ps_output_declared_sint_mask |= (1 << reg);
        signature_handlers.push_back([=](SignatureContext &ctx) {
          auto type = component_type_from_pixel_format(ctx.pixel_formats[reg]);
-@@ -620,9 +621,10 @@ void handle_signature_ps(
+@@ -620,9 +623,10 @@ void handle_signature_ps(
              .type = to_msl_type(declared_type),
            });
          }
@@ -1260,6 +1269,64 @@ index f1516a8..760dec2 100644
  };
  
  } // namespace dxmt::dxil
+diff --git a/src/d3d11/d3d11_buffer.cpp b/src/d3d11/d3d11_buffer.cpp
+index 39efb1e..1ff2921 100644
+--- a/src/d3d11/d3d11_buffer.cpp
++++ b/src/d3d11/d3d11_buffer.cpp
+@@ -211,6 +211,8 @@ public:
+         return E_INVALIDARG;
+       }
+       // StructuredBuffer
++      if (!ClampBufferView(desc.ByteWidth, desc.StructureByteStride, finalDesc.Buffer.FirstElement, finalDesc.Buffer.NumElements))
++        return E_INVALIDARG;
+       CalculateBufferViewOffsetAndSize(
+           this->desc, desc.StructureByteStride, finalDesc.Buffer.FirstElement, finalDesc.Buffer.NumElements, offset,
+           size
+@@ -223,6 +225,8 @@ public:
+         return E_INVALIDARG;
+       if (finalDesc.Format != DXGI_FORMAT_R32_TYPELESS)
+         return E_INVALIDARG;
++      if (!ClampBufferView(desc.ByteWidth, sizeof(uint32_t), finalDesc.Buffer.FirstElement, finalDesc.Buffer.NumElements))
++        return E_INVALIDARG;
+       CalculateBufferViewOffsetAndSize(
+           this->desc, sizeof(uint32_t), finalDesc.Buffer.FirstElement, finalDesc.Buffer.NumElements, offset, size
+       );
+@@ -238,6 +242,8 @@ public:
+         ERR("D3D11Buffer::CreateShaderResourceView: not an ordinary or packed format: ", finalDesc.Format);
+         return E_FAIL;
+       }
++      if (!ClampBufferView(desc.ByteWidth, format.BytesPerTexel, finalDesc.Buffer.FirstElement, finalDesc.Buffer.NumElements))
++        return E_INVALIDARG;
+ 
+       view_format = format.PixelFormat;
+       offset = finalDesc.Buffer.FirstElement * format.BytesPerTexel;
+@@ -285,6 +291,8 @@ public:
+         return E_INVALIDARG;
+       }
+       // StructuredBuffer
++      if (!ClampBufferView(desc.ByteWidth, desc.StructureByteStride, finalDesc.Buffer.FirstElement, finalDesc.Buffer.NumElements))
++        return E_INVALIDARG;
+       CalculateBufferViewOffsetAndSize(
+           this->desc, desc.StructureByteStride, finalDesc.Buffer.FirstElement, finalDesc.Buffer.NumElements, offset,
+           size
+@@ -301,6 +309,8 @@ public:
+         return E_INVALIDARG;
+       if (finalDesc.Format != DXGI_FORMAT_R32_TYPELESS)
+         return E_INVALIDARG;
++      if (!ClampBufferView(desc.ByteWidth, sizeof(uint32_t), finalDesc.Buffer.FirstElement, finalDesc.Buffer.NumElements))
++        return E_INVALIDARG;
+       CalculateBufferViewOffsetAndSize(
+           this->desc, sizeof(uint32_t), finalDesc.Buffer.FirstElement, finalDesc.Buffer.NumElements, offset, size
+       );
+@@ -316,6 +326,8 @@ public:
+         ERR("D3D11Buffer::CreateUnorderedAccessView: not an ordinary or packed format: ", finalDesc.Format);
+         return E_FAIL;
+       }
++      if (!ClampBufferView(desc.ByteWidth, format.BytesPerTexel, finalDesc.Buffer.FirstElement, finalDesc.Buffer.NumElements))
++        return E_INVALIDARG;
+       /* A typed buffer UAV is a texture buffer the shader writes, and Metal
+        * cannot write some formats it writes as a texture that way
+        * (BGRA8Unorm): FORMAT_SUPPORT2_UAV_TYPED_STORE has one bit for both. */
 diff --git a/src/d3d11/d3d11_context_imm.cpp b/src/d3d11/d3d11_context_imm.cpp
 index 9b4105b..d8cd0df 100644
 --- a/src/d3d11/d3d11_context_imm.cpp
@@ -1272,11 +1339,128 @@ index 9b4105b..d8cd0df 100644
      auto fence = static_cast<MTLD3D11Fence *>(pFence);
  
      /* One hold of the (recursive) device lock over the signal, its flush and
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index 0dde018..98f9747 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -281,8 +281,8 @@ struct Subresource {
+ class BlitObject {
+ public:
+   ID3D11Resource *pResource;
+-  MTL_DXGI_FORMAT_DESC FormatDescription;
+-  D3D11_RESOURCE_DIMENSION Dimension;
++  MTL_DXGI_FORMAT_DESC FormatDescription = {};
++  D3D11_RESOURCE_DIMENSION Dimension = D3D11_RESOURCE_DIMENSION_UNKNOWN;
+   union {
+     D3D11_TEXTURE1D_DESC Texture1DDesc;
+     D3D11_TEXTURE2D_DESC1 Texture2DDesc;
+@@ -349,6 +349,9 @@ public:
+       return;
+     if (DstFormat.PixelFormat == WMTPixelFormatInvalid)
+       return;
++    // D3D11 copies within a typeless group, or blocks as texels of their size: the byte sizes always match
++    if (SrcFormat.BytesPerTexel && DstFormat.BytesPerTexel && SrcFormat.BytesPerTexel != DstFormat.BytesPerTexel)
++      return;
+ 
+     switch (Dst_.Dimension) {
+     default: {
+@@ -963,14 +966,22 @@ public:
+           enc.clear_uav_cmd.begin(color, buffer.ptr());
+         });
+       }
++      // The clear writes what it is given: keep it inside the resource (a buffer is a row of 32-bit elements)
++      LONG max_x, max_y;
++      if (desc.ViewDimension != D3D11_UAV_DIMENSION_BUFFER) {
++        max_x = uav->texture()->width();
++        max_y = uav->texture()->height();
++      } else {
++        max_x = std::min<uint64_t>(uav->buffer()->length() / 4, INT32_MAX);
++        max_y = 1;
++      }
+       for (unsigned i = 0; i < NumRects; i++) {
+         auto rect = pRect[i];
+-        uint32_t rect_offset_x = std::max(rect.left, (LONG)0);
+-        uint32_t rect_offset_y = std::max(rect.top, (LONG)0);
+-        int32_t rect_width = rect.right - rect_offset_x;
+-        int32_t rect_height = rect.bottom - rect_offset_y;
+-        if (rect_height <= 0 || rect_width <= 0)
++        LONG left = std::max(rect.left, (LONG)0), top = std::max(rect.top, (LONG)0);
++        LONG right = std::min(rect.right, max_x), bottom = std::min(rect.bottom, max_y);
++        if (right <= left || bottom <= top)
+           continue;
++        uint32_t rect_offset_x = left, rect_offset_y = top, rect_width = right - left, rect_height = bottom - top;
+         EmitOP([=](ArgumentEncodingContext &enc) {
+           enc.clear_uav_cmd.clear(rect_offset_x, rect_offset_y, rect_width, rect_height);
+         });
+@@ -1083,13 +1094,13 @@ public:
+ 
+     BlitObject Dst(device, pDstResource);
+     BlitObject Src(device, pSrcResource);
++    if (Src.Dimension != Dst.Dimension)
++      return;
+ 
+     switch (Dst.Dimension) {
+     case D3D11_RESOURCE_DIMENSION_UNKNOWN:
+       break;
+     case D3D11_RESOURCE_DIMENSION_BUFFER: {
+-      if (Src.Dimension != D3D11_RESOURCE_DIMENSION_BUFFER)
+-        return;
+       CopyBuffer((ID3D11Buffer *)pDstResource, 0, 0, 0, 0, (ID3D11Buffer *)pSrcResource, 0, nullptr);
+       break;
+     }
+@@ -1172,7 +1183,11 @@ public:
+     std::lock_guard<mutex_t> lock(mutex);
+ 
+     if (auto uav = static_cast<D3D11UnorderedAccessView *>(pSrcView)) {
+-      if (!uav->hasCounter())
++      if (!uav->hasCounter() || !pDstBuffer)
++        return;
++      D3D11_BUFFER_DESC dst_desc;
++      pDstBuffer->GetDesc(&dst_desc);
++      if (DstAlignedByteOffset % 4 || dst_desc.ByteWidth < 4 || DstAlignedByteOffset > dst_desc.ByteWidth - 4)
+         return;
+       if (auto staging_dst = GetStagingResource(pDstBuffer, 0)) {
+         SwitchToBlitEncoder(CommandBufferState::ReadbackBlitEncoderActive);
+@@ -3869,8 +3884,11 @@ public:
+       SrcBox.left = 0;
+       SrcBox.right = src_desc.ByteWidth;
+     }
+-    if (SrcBox.right <= SrcBox.left)
++    // Clip to both buffers
++    SrcBox.right = std::min(SrcBox.right, src_desc.ByteWidth);
++    if (SrcBox.right <= SrcBox.left || DstX >= dst_desc.ByteWidth)
+       return;
++    SrcBox.right = SrcBox.left + std::min(SrcBox.right - SrcBox.left, dst_desc.ByteWidth - DstX);
+     if (auto staging_dst = GetStagingResource(pDstResource, DstSubresource)) {
+       if (auto staging_src = GetStagingResource(pSrcResource, SrcSubresource)) {
+         SwitchToBlitEncoder(CommandBufferState::BlitEncoderActive);
 diff --git a/src/d3d11/d3d11_device.cpp b/src/d3d11/d3d11_device.cpp
-index bc9f802..54912a4 100644
+index bc9f802..aee4fef 100644
 --- a/src/d3d11/d3d11_device.cpp
 +++ b/src/d3d11/d3d11_device.cpp
-@@ -1190,6 +1190,9 @@ public:
+@@ -1,3 +1,4 @@
++#include "DXBCParser/DXBCUtils.h"
+ #include "com/com_guid.hpp"
+ #include "d3d11_fence.hpp"
+ #include "d3d11_input_layout.hpp"
+@@ -220,7 +221,7 @@ public:
+ 
+     if (!pInputElementDescs)
+       return E_INVALIDARG;
+-    if (!pShaderBytecodeWithInputSignature)
++    if (!microsoft::DXBCContainerFits(pShaderBytecodeWithInputSignature, BytecodeLength))
+       return E_INVALIDARG;
+ 
+     // TODO: must get shader reflection info
+@@ -272,6 +273,7 @@ public:
+       WARN("Class linkage not supported");
+ 
+     if (NumEntries > 0 && RasterizedStream == D3D11_SO_NO_RASTERIZED_STREAM &&
++        microsoft::DXBCContainerFits(pShaderBytecode, BytecodeLength) &&
+         ((char *)pShaderBytecode)[0] == 'D' &&
+         ((char *)pShaderBytecode)[1] == 'X' &&
+         ((char *)pShaderBytecode)[2] == 'B' &&
+@@ -1190,6 +1192,9 @@ public:
    }
  
    ~MTLD3D11DXGIDevice() {
@@ -1286,6 +1470,150 @@ index bc9f802..54912a4 100644
      if (local_kmt_) {
        D3DKMT_DESTROYDEVICE destroy = {};
        destroy.hDevice = local_kmt_;
+diff --git a/src/d3d11/d3d11_input_layout.cpp b/src/d3d11/d3d11_input_layout.cpp
+index 8c03b2b..31a64cd 100644
+--- a/src/d3d11/d3d11_input_layout.cpp
++++ b/src/d3d11/d3d11_input_layout.cpp
+@@ -29,9 +29,14 @@ HRESULT ExtractMTLInputLayoutElements(
+   const D3D11_SIGNATURE_PARAMETER *pParameters;
+   auto num_parameters = parser.GetParameters(&pParameters);
+ 
++  if (NumElements > std::size(append_offset))
++    return E_INVALIDARG;
++
+   UINT attribute_count = 0;
+   for (UINT j = 0; j < NumElements; j++) {
+     auto &desc = pInputElementDescs[j];
++    if (desc.InputSlot >= std::size(append_offset))
++      return E_INVALIDARG;
+ 
+     MTL_DXGI_FORMAT_DESC metal_format;
+     if (FAILED(MTLQueryDXGIFormat(device->GetMTLDevice(), desc.Format, metal_format))) {
+@@ -61,6 +66,8 @@ HRESULT ExtractMTLInputLayoutElements(
+     if (pSig == pParameters + num_parameters)
+       continue; // shader has no such input register, so skip it
+     auto &inputSig = *pSig;
++    if (inputSig.Register >= 32)
++      return E_INVALIDARG;
+     auto &attribute = pInputLayout[attribute_count++];
+ 
+     attribute.Format = metal_format.AttributeFormat;
+@@ -74,13 +81,13 @@ HRESULT ExtractMTLInputLayoutElements(
+         desc.InputSlotClass == D3D11_INPUT_PER_INSTANCE_DATA
+             ? desc.InstanceDataStepRate
+             : 1;
+-    register_mask |= (1 << inputSig.Register);
++    register_mask |= (1u << inputSig.Register);
+   }
+   for (UINT i = 0; i < num_parameters; i++) {
+     auto &inputSig = pParameters[i];
+     if (inputSig.SystemValue != D3D10_SB_NAME_UNDEFINED) 
+       continue; // ignore SIV & SGV
+-    if (!(register_mask & (1 << inputSig.Register))) {
++    if (inputSig.Register >= 32 || !(register_mask & (1u << inputSig.Register))) {
+       WARN("CreateInputLayout: Vertex shader expects ", inputSig.SemanticName,
+            "_", inputSig.SemanticIndex, " but it's not in input layout element descriptors");
+       return E_INVALIDARG;
+diff --git a/src/d3d11/d3d11_pipeline_cache.cpp b/src/d3d11/d3d11_pipeline_cache.cpp
+index ec17d04..1cf375a 100644
+--- a/src/d3d11/d3d11_pipeline_cache.cpp
++++ b/src/d3d11/d3d11_pipeline_cache.cpp
+@@ -104,6 +104,23 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
+     CachedSM50Shader(CachedSM50Shader &&moved) = delete;
+     CachedSM50Shader(const CachedSM50Shader &copy) = delete;
+ 
++    /* The slots a shader declares index the context's binding arrays. */
++    bool slots_valid() {
++      const uint32_t count = reflection_.NumConstantBuffers + reflection_.NumArguments;
++      for (uint32_t i = 0; i < count; i++) {
++        uint32_t limit = 0;
++        switch (arguments_info_buffer[i].Type) {
++        case SM50BindingType::ConstantBuffer: limit = D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT; break;
++        case SM50BindingType::Sampler: limit = D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT; break;
++        case SM50BindingType::SRV: limit = D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT; break;
++        case SM50BindingType::UAV: limit = D3D11_1_UAV_SLOT_COUNT; break;
++        }
++        if (arguments_info_buffer[i].SM50BindingSlot >= limit)
++          return false;
++      }
++      return true;
++    }
++
+     virtual sm50_shader_t handle() { return shader; };
+     virtual MTL_SHADER_REFLECTION &reflection() { return reflection_; }
+     virtual MTL_SM50_SHADER_ARGUMENT *constant_buffers_info() {
+@@ -236,6 +253,10 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
+       return nullptr;
+     }
+     auto shader = std::make_unique<CachedSM50Shader>(this, sm50, sha1, reflection);
++    if (!shader->slots_valid()) {
++      ERR("Shader declares a binding slot D3D11 does not have");
++      return nullptr;
++    }
+     {
+       std::unique_lock<std::shared_mutex> lock(mutex_shares);
+       auto result = shaders_.find(sha1);
+@@ -355,6 +376,8 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
+     std::lock_guard<dxmt::mutex> lock(mutex_so_);
+     std::vector<MTL_SHADER_STREAM_OUTPUT_ELEMENT_DESC> buffer(NumEntries * 4);
+     std::array<uint32_t, 4> strides = {{}};
++    if (NumStrides > strides.size() || NumEntries > D3D11_SO_STREAM_COUNT * D3D11_SO_OUTPUT_COMPONENT_COUNT)
++      return E_INVALIDARG;
+     uint32_t num_metal_so_elements;
+     if (FAILED(ExtractMTLStreamOutputElements(
+             device, pShaderBytecode, NumEntries, pEntries, buffer.data(),
+diff --git a/src/d3d11/d3d11_resource.hpp b/src/d3d11/d3d11_resource.hpp
+index 93a8868..0da650e 100644
+--- a/src/d3d11/d3d11_resource.hpp
++++ b/src/d3d11/d3d11_resource.hpp
+@@ -644,6 +644,16 @@ HRESULT GetLinearTextureLayout(MTLD3D11Device *pDevice,
+                                uint32_t &BytesPerRow, uint32_t &BytesPerImage,
+                                uint32_t &BytesPerSlice, bool Aligned = true);
+ 
++/* Keeps a buffer view inside its buffer. False: it starts past the end. */
++constexpr bool
++ClampBufferView(uint32_t byte_width, uint32_t element_stride, uint32_t first_element, uint32_t &num_elements) {
++  const uint32_t total = element_stride ? byte_width / element_stride : 0;
++  if (first_element >= total)
++    return false;
++  num_elements = std::min(num_elements, total - first_element);
++  return true;
++}
++
+ constexpr void
+ CalculateBufferViewOffsetAndSize(const D3D11_BUFFER_DESC &buffer_desc,
+                                  uint32_t element_stride,
+diff --git a/src/d3d11/d3d11_resource_helper.cpp b/src/d3d11/d3d11_resource_helper.cpp
+index 6624ed6..a2488bc 100644
+--- a/src/d3d11/d3d11_resource_helper.cpp
++++ b/src/d3d11/d3d11_resource_helper.cpp
+@@ -314,6 +314,26 @@ CreateMTLTextureDescriptorInternal(
+     return E_FAIL;
+   }
+ 
++  /* The D3D11 limits.  Layouts below, staging buffers and uploads are
++   * computed in 32 bits: a subresource past them must not exist. */
++  const bool is_3d = Dimension == D3D11_RESOURCE_DIMENSION_TEXTURE3D;
++  const uint32_t max_dim = is_3d ? D3D11_REQ_TEXTURE3D_U_V_OR_W_DIMENSION : D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
++  if (Width > max_dim || Height > max_dim || Depth > max_dim || ArraySize > D3D11_REQ_TEXTURE2D_ARRAY_AXIS_DIMENSION ||
++      MipLevels > 32u - __builtin_clz(Width | Height | Depth) ||
++      ((MiscFlags & D3D11_RESOURCE_MISC_TEXTURECUBE) && ArraySize % 6)) {
++    ERR("CreateMTLTextureDescriptorInternal: invalid size ", Width, "x", Height, "x", Depth, " array ", ArraySize,
++        " mips ", MipLevels);
++    return E_INVALIDARG;
++  }
++  const bool blocks = metal_format.Flag & MTL_DXGI_FORMAT_BC;
++  const bool decompressed = metal_format.Flag & MTL_DXGI_FORMAT_EMULATED_BC;
++  const uint64_t row = blocks && !decompressed ? uint64_t(align(Width, 4u) / 4) * metal_format.BytesPerTexel
++                                               : uint64_t(align(Width, 4u)) * (decompressed ? 16 : metal_format.BytesPerTexel);
++  if (align(row, uint64_t(256)) * align(Height, 4u) * Depth > UINT32_MAX) {
++    ERR("CreateMTLTextureDescriptorInternal: texture too large");
++    return E_OUTOFMEMORY;
++  }
++
+   auto shared_flag = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+   if ((MiscFlags & shared_flag) == shared_flag) // check mutually exclusive flags
+     return E_INVALIDARG;
 diff --git a/src/d3d11/d3d11_shader.cpp b/src/d3d11/d3d11_shader.cpp
 index 78d409f..5a8cb3e 100644
 --- a/src/d3d11/d3d11_shader.cpp
@@ -1298,11 +1626,175 @@ index 78d409f..5a8cb3e 100644
  
      sm50_bitcode_t compile_result = nullptr;
      sm50_error_t sm50_err = nullptr;
+diff --git a/src/d3d11/d3d11_state_object.cpp b/src/d3d11/d3d11_state_object.cpp
+index 7e7c27d..78e9d52 100644
+--- a/src/d3d11/d3d11_state_object.cpp
++++ b/src/d3d11/d3d11_state_object.cpp
+@@ -26,6 +26,14 @@
+ 
+ namespace dxmt {
+ 
++/* Enums come unchecked from the caller: a value past the table reads its
++ * first entry. */
++template <typename T, size_t N>
++constexpr T
++pick(const T (&map)[N], uint32_t index) {
++  return map[index < N ? index : 0];
++}
++
+ constexpr WMTCompareFunction kCompareFunctionMap[] = {
+   WMTCompareFunctionNever, // padding 0
+   WMTCompareFunctionNever, // 1 - 1
+@@ -321,19 +329,19 @@ public:
+       auto i = desc_.IndependentBlendEnable ? rt : 0;
+       auto &renderTarget = desc_.RenderTarget[i];
+       auto &attachment_desc = info->colors[rt];
+-      attachment_desc.write_mask = kColorWriteMaskMap[renderTarget.RenderTargetWriteMask];
++      attachment_desc.write_mask = pick(kColorWriteMaskMap, renderTarget.RenderTargetWriteMask);
+       if (renderTarget.BlendEnable && attachment_desc.pixel_format != WMTPixelFormatInvalid) {
+         if (!any_bit_set(m_parent->GetMTLPixelFormatCapability(attachment_desc.pixel_format) & FormatCapability::Blend)) {
+           WARN("Blending is enabled on RTV of non-blendable format ", attachment_desc.pixel_format);
+           continue;
+         }
+-        attachment_desc.alpha_blend_operation = kBlendOpMap[renderTarget.BlendOpAlpha];
+-        attachment_desc.rgb_blend_operation = kBlendOpMap[renderTarget.BlendOp];
++        attachment_desc.alpha_blend_operation = pick(kBlendOpMap, renderTarget.BlendOpAlpha);
++        attachment_desc.rgb_blend_operation = pick(kBlendOpMap, renderTarget.BlendOp);
+         attachment_desc.blending_enabled = renderTarget.BlendEnable;
+-        attachment_desc.src_alpha_blend_factor = kBlendAlphaFactorMap[renderTarget.SrcBlendAlpha];
+-        attachment_desc.src_rgb_blend_factor = kBlendFactorMap[renderTarget.SrcBlend];
+-        attachment_desc.dst_alpha_blend_factor = kBlendAlphaFactorMap[renderTarget.DestBlendAlpha];
+-        attachment_desc.dst_rgb_blend_factor = kBlendFactorMap[renderTarget.DestBlend];
++        attachment_desc.src_alpha_blend_factor = pick(kBlendAlphaFactorMap, renderTarget.SrcBlendAlpha);
++        attachment_desc.src_rgb_blend_factor = pick(kBlendFactorMap, renderTarget.SrcBlend);
++        attachment_desc.dst_alpha_blend_factor = pick(kBlendAlphaFactorMap, renderTarget.DestBlendAlpha);
++        attachment_desc.dst_rgb_blend_factor = pick(kBlendFactorMap, renderTarget.DestBlend);
+       }
+     }
+     /*
+@@ -350,7 +358,7 @@ public:
+       ERR("OutputMerger LogicOp is not supported");
+ #else
+       info->logic_operation_enabled = true;
+-      info->logic_operation = kLogicOpMap[desc_.RenderTarget[0].LogicOp];
++      info->logic_operation = pick(kLogicOpMap, desc_.RenderTarget[0].LogicOp);
+ #endif
+     }
+     info->alpha_to_coverage_enabled = desc_.AlphaToCoverageEnable;
+@@ -581,7 +589,7 @@ HRESULT StateObjectCache<D3D11_DEPTH_STENCIL_DESC, IMTLD3D11DepthStencilState>::
+   info.front_stencil.enabled = false;
+   info.back_stencil.enabled = false;
+   if (pDesc->DepthEnable) {
+-    info.depth_compare_function = kCompareFunctionMap[pDesc->DepthFunc];
++    info.depth_compare_function = pick(kCompareFunctionMap, pDesc->DepthFunc);
+     info.depth_write_enabled = pDesc->DepthWriteMask == D3D11_DEPTH_WRITE_MASK_ALL;
+   } 
+ 
+@@ -590,25 +598,25 @@ HRESULT StateObjectCache<D3D11_DEPTH_STENCIL_DESC, IMTLD3D11DepthStencilState>::
+     info.back_stencil.enabled = true;
+     {
+       info.front_stencil.depth_stencil_pass_op =
+-          (kStencilOperationMap[pDesc->FrontFace.StencilPassOp]);
++          (pick(kStencilOperationMap, pDesc->FrontFace.StencilPassOp));
+       info.front_stencil.stencil_fail_op =
+-          (kStencilOperationMap[pDesc->FrontFace.StencilFailOp]);
++          (pick(kStencilOperationMap, pDesc->FrontFace.StencilFailOp));
+       info.front_stencil.depth_fail_op =
+-          (kStencilOperationMap[pDesc->FrontFace.StencilDepthFailOp]);
++          (pick(kStencilOperationMap, pDesc->FrontFace.StencilDepthFailOp));
+       info.front_stencil.stencil_compare_function =
+-          kCompareFunctionMap[pDesc->FrontFace.StencilFunc];
++          pick(kCompareFunctionMap, pDesc->FrontFace.StencilFunc);
+       info.front_stencil.write_mask = pDesc->StencilWriteMask;
+       info.front_stencil.read_mask = pDesc->StencilReadMask;
+     }
+     {
+       info.back_stencil.depth_stencil_pass_op =
+-          (kStencilOperationMap[pDesc->BackFace.StencilPassOp]);
++          (pick(kStencilOperationMap, pDesc->BackFace.StencilPassOp));
+       info.back_stencil.stencil_fail_op =
+-          (kStencilOperationMap[pDesc->BackFace.StencilFailOp]);
++          (pick(kStencilOperationMap, pDesc->BackFace.StencilFailOp));
+       info.back_stencil.depth_fail_op =
+-          (kStencilOperationMap[pDesc->BackFace.StencilDepthFailOp]);
++          (pick(kStencilOperationMap, pDesc->BackFace.StencilDepthFailOp));
+       info.back_stencil.stencil_compare_function =
+-          kCompareFunctionMap[pDesc->BackFace.StencilFunc];
++          pick(kCompareFunctionMap, pDesc->BackFace.StencilFunc);
+       info.back_stencil.write_mask = pDesc->StencilWriteMask;
+       info.back_stencil.read_mask = pDesc->StencilReadMask;
+     }
+@@ -738,13 +746,13 @@ StateObjectCache<D3D11_SAMPLER_DESC, D3D11SamplerState>::CreateStateObject(
+   // address modes
+   // U-S  V-T W-R
+   if (desc.AddressU > 0 && desc.AddressU < 6) {
+-    info.s_address_mode = kAddressModeMap[desc.AddressU - 1];
++    info.s_address_mode = pick(kAddressModeMap, desc.AddressU - 1);
+   }
+   if (desc.AddressV > 0 && desc.AddressV < 6) {
+-    info.t_address_mode = kAddressModeMap[desc.AddressV - 1];
++    info.t_address_mode = pick(kAddressModeMap, desc.AddressV - 1);
+   }
+   if (desc.AddressW > 0 && desc.AddressW < 6) {
+-    info.r_address_mode = kAddressModeMap[desc.AddressW - 1];
++    info.r_address_mode = pick(kAddressModeMap, desc.AddressW - 1);
+   }
+ 
+   info.compare_function = WMTCompareFunctionNever;
+@@ -752,7 +760,7 @@ StateObjectCache<D3D11_SAMPLER_DESC, D3D11SamplerState>::CreateStateObject(
+     if (desc.ComparisonFunc < 1 || desc.ComparisonFunc > 8) {
+       WARN("CreateSamplerState: invalid ComparisonFunc");
+     } else {
+-      info.compare_function = kCompareFunctionMap[desc.ComparisonFunc];
++      info.compare_function = pick(kCompareFunctionMap, desc.ComparisonFunc);
+     }
+   }
+ 
 diff --git a/src/d3d11/d3d11_texture_device.cpp b/src/d3d11/d3d11_texture_device.cpp
-index d3dd002..cde641b 100644
+index d3dd002..0df8c5d 100644
 --- a/src/d3d11/d3d11_texture_device.cpp
 +++ b/src/d3d11/d3d11_texture_device.cpp
-@@ -451,6 +451,9 @@ HRESULT CreateDeviceTextureInternal(MTLD3D11Device *pDevice,
+@@ -210,7 +210,8 @@ public:
+     if (FAILED(InitializeAndNormalizeViewDescriptor(
+             this->m_parent, this->desc.MipLevels, arraySize, this->texture_.ptr(), finalDesc,
+             attachment_desc, descriptor
+-        ))) {
++        )) ||
++        !this->texture_->contains(descriptor)) {
+       return E_FAIL;
+     }
+     if (IsIntegerColorFormat(descriptor.format))
+@@ -243,7 +244,8 @@ public:
+     if (FAILED(InitializeAndNormalizeViewDescriptor(
+             this->m_parent, this->desc.MipLevels, arraySize, this->texture_.ptr(), finalDesc,
+             attachment_desc, descriptor
+-        ))) {
++        )) ||
++        !this->texture_->contains(descriptor)) {
+       return E_FAIL;
+     }
+     if (!ppView) {
+@@ -272,7 +274,8 @@ public:
+     }
+     if (FAILED(InitializeAndNormalizeViewDescriptor(
+             this->m_parent, this->desc.MipLevels, arraySize, this->texture_.ptr(), finalDesc, descriptor
+-        ))) {
++        )) ||
++        !this->texture_->contains(descriptor)) {
+       ERR("DeviceTexture: Failed to create texture SRV");
+       return E_FAIL;
+     }
+@@ -301,7 +304,8 @@ public:
+     }
+     if (FAILED(InitializeAndNormalizeViewDescriptor(
+             this->m_parent, this->desc.MipLevels, arraySize, this->texture_.ptr(), finalDesc, descriptor
+-        ))) {
++        )) ||
++        !this->texture_->contains(descriptor)) {
+       ERR("DeviceTexture: Failed to create texture UAV");
+       return E_FAIL;
+     }
+@@ -451,6 +455,9 @@ HRESULT CreateDeviceTextureInternal(MTLD3D11Device *pDevice,
          return hr;
        texture = std::move(shm_texture);
        initialize(std::move(shm_allocation));
@@ -1312,6 +1804,20 @@ index d3dd002..cde641b 100644
        *ppTexture = reinterpret_cast<typename tag::COM_IMPL *>(
            ref(new DeviceTexture<tag>(&finalDesc, std::move(texture), pod, pDevice))
        );
+diff --git a/src/d3d11/d3d11_texture_dynamic.cpp b/src/d3d11/d3d11_texture_dynamic.cpp
+index 12479e8..2f24fdc 100644
+--- a/src/d3d11/d3d11_texture_dynamic.cpp
++++ b/src/d3d11/d3d11_texture_dynamic.cpp
+@@ -83,7 +83,8 @@ public:
+     }
+     if (FAILED(InitializeAndNormalizeViewDescriptor(
+             this->m_parent, this->desc.MipLevels, arraySize, this->texture_.ptr(), finalDesc, descriptor
+-        ))) {
++        )) ||
++        !this->texture_->contains(descriptor)) {
+       ERR("DynamicTexture: Failed to create texture SRV");
+       return E_FAIL;
+     }
 diff --git a/src/d3d12/d3d12.cpp b/src/d3d12/d3d12.cpp
 index 7a658d8..2170900 100644
 --- a/src/d3d12/d3d12.cpp
@@ -3792,6 +4298,25 @@ index c83b01f..387233b 100644
  Rc<TextureAllocation>
  Texture::import(mach_port_t mach_port) {
    Flags<TextureAllocationFlag> flags;
+diff --git a/src/dxmt/dxmt_texture.hpp b/src/dxmt/dxmt_texture.hpp
+index ddb2f79..9672331 100644
+--- a/src/dxmt/dxmt_texture.hpp
++++ b/src/dxmt/dxmt_texture.hpp
+@@ -248,6 +248,14 @@ public:
+     return std::max(info_.depth >> view.mip_start, 1u);
+   }
+ 
++  /** Whether the view only names mip levels and slices the texture has. */
++  bool
++  contains(TextureViewDescriptor const &view) const {
++    return view.miplevelCount && view.firstMiplevel < info_.mipmap_level_count &&
++           view.miplevelCount <= info_.mipmap_level_count - view.firstMiplevel && view.arraySize &&
++           view.firstArraySlice < arrayLength() && view.arraySize <= arrayLength() - view.firstArraySlice;
++  }
++
+   /**
+   \warning for cube texture, this would be multiple of 6.
+   */
 diff --git a/src/winemetal/Metal.hpp b/src/winemetal/Metal.hpp
 index 1779a81..8633c48 100644
 --- a/src/winemetal/Metal.hpp

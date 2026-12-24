@@ -65,6 +65,7 @@ impl Env {
                     hidden: true,
                 },
             ],
+            protected: Vec::new(),
             log_dir: None,
         };
         let (a, b) = UnixStream::pair().unwrap();
@@ -236,6 +237,7 @@ fn dialecte_trop_ancien_refuse() {
             read_only: false,
             hidden: false,
         }],
+        protected: Vec::new(),
         log_dir: None,
     };
     let mut server = Server::new(cfg, PW.into());
@@ -1397,6 +1399,7 @@ fn negociation_smb1_multi_protocole_de_windows() {
             read_only: false,
             hidden: false,
         }],
+        protected: Vec::new(),
         log_dir: None,
     };
     let mut server = Server::new(cfg, PW.into());

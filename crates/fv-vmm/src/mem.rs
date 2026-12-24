@@ -1,6 +1,8 @@
 //! Mémoire de l'invité : région de RAM unique (mmap anonyme) et accès DMA pour les périphériques.
 
 use std::io;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Taille de page de l'hôte et granule du mappage HVF (16 Kio sur Apple Silicon).
 pub const PAGE: usize = 16 * 1024;
@@ -40,10 +42,76 @@ impl HostRegion {
         })
     }
 
+    /// Alloue `len` octets que d'autres processus peuvent projeter : la région et son descripteur (segment sans nom).
+    pub fn shared(len: usize) -> io::Result<(Self, OwnedFd)> {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let len = len.div_ceil(PAGE) * PAGE;
+        for _ in 0..16 {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let name = std::ffi::CString::new(format!("/fv-{}-{n}", std::process::id())).unwrap();
+            // SAFETY: nom valide ; `O_EXCL` refuse un segment préparé par un autre, et le nom disparaît aussitôt.
+            let fd = unsafe {
+                let fd = libc::shm_open(
+                    name.as_ptr(),
+                    libc::O_RDWR | libc::O_CREAT | libc::O_EXCL,
+                    0o600 as libc::c_uint,
+                );
+                if fd < 0 {
+                    let e = io::Error::last_os_error();
+                    if e.kind() == io::ErrorKind::AlreadyExists {
+                        continue;
+                    }
+                    return Err(e);
+                }
+                libc::shm_unlink(name.as_ptr());
+                OwnedFd::from_raw_fd(fd)
+            };
+            // SAFETY: descripteur valide.
+            if unsafe { libc::ftruncate(fd.as_raw_fd(), len as libc::off_t) } < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            return Ok((Self::from_shared(&fd, len)?, fd));
+        }
+        Err(io::ErrorKind::AlreadyExists.into())
+    }
+
+    /// Projette `len` octets d'un segment partagé, qui doit les contenir.
+    pub fn from_shared(fd: &OwnedFd, len: usize) -> io::Result<Self> {
+        let len = len.div_ceil(PAGE) * PAGE;
+        // SAFETY: fstat remplit une structure locale.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if len == 0 || (st.st_size as u64) < len as u64 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "segment partagé trop court",
+            ));
+        }
+        // SAFETY: nouvelle projection, dans la taille du segment.
+        let ptr = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                fd.as_raw_fd(),
+                0,
+            )
+        };
+        if ptr == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self {
+            ptr: ptr.cast(),
+            len,
+        })
+    }
+
     /// Mappage privé (copie à l'écriture) d'un fichier, `len` octets (le fichier peut être plus
     /// court : le reste est à zéro, ou plus long : il est tronqué).
     pub fn from_file(file: &std::fs::File, len: usize, writable: bool) -> io::Result<Self> {
-        use std::os::fd::AsRawFd;
         let region = Self::anonymous(len)?;
         let mut done = 0usize;
         while done < len {
@@ -129,6 +197,7 @@ impl Drop for HostRegion {
 pub struct GuestMemory {
     base: u64,
     region: HostRegion,
+    shared: Option<OwnedFd>,
 }
 
 impl GuestMemory {
@@ -136,7 +205,22 @@ impl GuestMemory {
         Ok(Self {
             base,
             region: HostRegion::anonymous(size)?,
+            shared: None,
         })
+    }
+
+    /// RAM que le processus du moteur OpenGL peut projeter ([`crate::glproc`]).
+    pub fn new_shared(base: u64, size: usize) -> io::Result<Self> {
+        let (region, fd) = HostRegion::shared(size)?;
+        Ok(Self {
+            base,
+            region,
+            shared: Some(fd),
+        })
+    }
+
+    pub fn shared_fd(&self) -> Option<i32> {
+        self.shared.as_ref().map(AsRawFd::as_raw_fd)
     }
 
     pub fn base(&self) -> u64 {

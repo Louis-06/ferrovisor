@@ -274,10 +274,10 @@ index b7ff91f..f0be936 100644
     }
  #if defined(__APPLE__)
 diff --git a/src/neptune/npt_resource.c b/src/neptune/npt_resource.c
-index 50d6624..410d0c3 100644
+index 50d6624..814bb36 100644
 --- a/src/neptune/npt_resource.c
 +++ b/src/neptune/npt_resource.c
-@@ -24,11 +24,160 @@
+@@ -24,11 +24,165 @@
  #include "neptune-protocol/npt_protocol_host_dispatch_types.h"
  #include "neptune-protocol/npt_protocol_host_id3d12resource.h"
  
@@ -376,7 +376,7 @@ index 50d6624..410d0c3 100644
 +}
 +
 +/* Bytes of one texel, or of one 4x4 block (*block set).  0: the format has
-+ * no single answer (planar, packed video); only its rows are then counted. */
++ * no single answer (planar, packed video). */
 +static uint32_t
 +npt_format_bytes(DXGI_FORMAT format, bool *block)
 +{
@@ -390,7 +390,7 @@ index 50d6624..410d0c3 100644
 +      return 12;
 +   if (f >= 9 && f <= 22)
 +      return 8;
-+   if ((f >= 23 && f <= 47) || f == 67 || (f >= 87 && f <= 93))
++   if ((f >= 23 && f <= 47) || (f >= 67 && f <= 69) || (f >= 87 && f <= 93))
 +      return 4;
 +   if ((f >= 48 && f <= 59) || f == 85 || f == 86 || f == 115)
 +      return 2;
@@ -405,6 +405,9 @@ index 50d6624..410d0c3 100644
 +                 uint32_t row_pitch, uint32_t depth_pitch)
 +{
 +   uint64_t w = e->width, h = e->height, d = e->depth;
++   /* For a buffer only left and right count, whatever the other sides say. */
++   if (box && e->buffer)
++      return box->right > box->left ? box->right - box->left : 0;
 +   if (box) {
 +      if (box->right <= box->left || box->bottom <= box->top ||
 +          box->back <= box->front)
@@ -416,7 +419,9 @@ index 50d6624..410d0c3 100644
 +   if (e->buffer)
 +      return w;
 +   bool block;
-+   const uint32_t texel = npt_format_bytes(e->format, &block);
++   uint32_t texel = npt_format_bytes(e->format, &block);
++   if (!texel)
++      texel = 16; /* unknown: never less than what is read */
 +   if (block) {
 +      w = (w + 3) / 4;
 +      h = (h + 3) / 4;
@@ -439,7 +444,7 @@ index 50d6624..410d0c3 100644
                      bool has_box,
                      uint32_t box_left, uint32_t box_top, uint32_t box_front,
                      uint32_t box_right, uint32_t box_bottom, uint32_t box_back,
-@@ -50,7 +199,28 @@ npt_resource_update(struct npt_context *ctx, uint64_t context_id,
+@@ -50,7 +204,28 @@ npt_resource_update(struct npt_context *ctx, uint64_t context_id,
      * shape. WriteToSubresource requires the resource to be mapped, and the
      * guest's no-pointer Map is local bookkeeping that never reaches the host,
      * so the bracket has to be applied here. */
@@ -469,7 +474,7 @@ index 50d6624..410d0c3 100644
        PFN_ID3D12Resource_WriteToSubresource wts12 =
           NPT_COM_VTBL_FUNC(PFN_ID3D12Resource_WriteToSubresource,
                             npt_com_vtable(resource),
-@@ -232,6 +402,37 @@ npt_sync_map_remove(struct npt_context *ctx, struct npt_sync_map_entry *e)
+@@ -232,6 +407,37 @@ npt_sync_map_remove(struct npt_context *ctx, struct npt_sync_map_entry *e)
        ctx->sync_maps.entries[--ctx->sync_maps.count];
  }
  
@@ -507,7 +512,7 @@ index 50d6624..410d0c3 100644
  static HRESULT
  npt_resource_map_pinned(struct npt_context *ctx,
                          uint64_t context_id, uint64_t resource_id,
-@@ -369,6 +570,12 @@ npt_resource_map_pinned(struct npt_context *ctx,
+@@ -369,6 +575,12 @@ npt_resource_map_pinned(struct npt_context *ctx,
        bound = byte_size;
     if (bound > shmem_res->size - shmem_offset)
        bound = shmem_res->size - shmem_offset;
@@ -520,7 +525,7 @@ index 50d6624..410d0c3 100644
     const bool external = external_cookie != NPT_EXTERNAL_COOKIE_NONE;
     const uint32_t mapped_size = external ? 0 : (uint32_t)bound;
  
-@@ -376,6 +583,7 @@ npt_resource_map_pinned(struct npt_context *ctx,
+@@ -376,6 +588,7 @@ npt_resource_map_pinned(struct npt_context *ctx,
        memcpy((uint8_t *)shmem_res->u.data + shmem_offset, mapped.pData,
               mapped_size);
  
@@ -528,7 +533,7 @@ index 50d6624..410d0c3 100644
     struct npt_sync_map_entry *entry =
        npt_sync_map_find(ctx, resource_id, subresource);
     if (entry) {
-@@ -386,6 +594,7 @@ npt_resource_map_pinned(struct npt_context *ctx,
+@@ -386,6 +599,7 @@ npt_resource_map_pinned(struct npt_context *ctx,
     } else {
        entry = npt_sync_map_add(ctx);
        if (!entry) {
@@ -536,7 +541,7 @@ index 50d6624..410d0c3 100644
           npt_log("map_resource: sync map table OOM");
           return NPT_E_OUTOFMEMORY;
        }
-@@ -399,6 +608,7 @@ npt_resource_map_pinned(struct npt_context *ctx,
+@@ -399,6 +613,7 @@ npt_resource_map_pinned(struct npt_context *ctx,
        .persistent   = !!(access_flags & NPT_MAP_ACCESS_PERSISTENT),
        .external     = external,
     };
@@ -544,7 +549,7 @@ index 50d6624..410d0c3 100644
  
     *out_row_pitch = mapped.RowPitch;
     *out_depth_pitch = mapped.DepthPitch;
-@@ -428,7 +638,8 @@ npt_resource_unmap_pinned(struct npt_context *ctx,
+@@ -428,7 +643,8 @@ npt_resource_unmap_pinned(struct npt_context *ctx,
        return NPT_E_INVALIDARG;
  
     /* Bounds check the slot window. */
@@ -554,7 +559,7 @@ index 50d6624..410d0c3 100644
        npt_log("unmap_resource: slot window [%u, %u+%" PRIu64 ") "
                "exceeds shmem size %zu",
                shmem_offset, shmem_offset, byte_size,
-@@ -478,6 +689,10 @@ npt_resource_unmap_pinned(struct npt_context *ctx,
+@@ -478,6 +694,10 @@ npt_resource_unmap_pinned(struct npt_context *ctx,
           uint64_t bound = byte_size;
           if ((uint64_t)shmem_offset + bound > shmem_res->size)
              bound = shmem_res->size - shmem_offset;
@@ -565,7 +570,7 @@ index 50d6624..410d0c3 100644
           memcpy(mapped.pData, slot_src, (size_t)bound);
        }
  
-@@ -486,15 +701,18 @@ npt_resource_unmap_pinned(struct npt_context *ctx,
+@@ -486,15 +706,18 @@ npt_resource_unmap_pinned(struct npt_context *ctx,
     }
  
     /* Paired with a prior MAP_RESOURCE. */
@@ -584,7 +589,7 @@ index 50d6624..410d0c3 100644
        npt_log("unmap_resource: resource 0x%" PRIx64 " is persistent, "
                "ignoring unmap", resource_id);
        return NPT_E_FAIL;
-@@ -507,8 +725,13 @@ npt_resource_unmap_pinned(struct npt_context *ctx,
+@@ -507,8 +730,13 @@ npt_resource_unmap_pinned(struct npt_context *ctx,
        uint64_t bound = byte_size ? byte_size : entry->mapped_size;
        if (bound > entry->mapped_size)
           bound = entry->mapped_size;
@@ -598,7 +603,7 @@ index 50d6624..410d0c3 100644
  
     if (!context_id) {
        D3D12_RANGE written_range;
-@@ -527,8 +750,6 @@ npt_resource_unmap_pinned(struct npt_context *ctx,
+@@ -527,8 +755,6 @@ npt_resource_unmap_pinned(struct npt_context *ctx,
           return NPT_E_FAIL;
        }
        unmap12(resource, subresource, wr);
@@ -607,7 +612,7 @@ index 50d6624..410d0c3 100644
        return NPT_S_OK;
     }
  
-@@ -544,8 +765,6 @@ npt_resource_unmap_pinned(struct npt_context *ctx,
+@@ -544,8 +770,6 @@ npt_resource_unmap_pinned(struct npt_context *ctx,
                          npt_com_vtable(imm_ctx),
                          NPT_VTBL_ID3D11DeviceContext_Unmap);
     unmap_fn(imm_ctx, resource, subresource);

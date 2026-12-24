@@ -1075,6 +1075,9 @@ impl Server {
         let dst_name = le_name(&new.comps);
         let dst_c = fsp::valid_name(&dst_name).map_err(|_| status::OBJECT_NAME_INVALID)?;
         let existing = fsops::lookup(dst_parent.as_raw_fd(), &dst_name)?;
+        for st in std::iter::once(&src).chain(&existing).map(|i| &i.st) {
+            fsp::check_movable(st).map_err(status::from_errno)?;
+        }
         if existing.is_none() && fsp::fstatat(dst_parent.as_raw_fd(), &dst_c).is_ok() {
             // Lien symbolique, tube… du Mac, invisible pour l'invité : jamais écrasé.
             return Err(status::OBJECT_NAME_COLLISION);

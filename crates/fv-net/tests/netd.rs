@@ -1260,8 +1260,7 @@ fn pont_les_vm_sont_sur_le_reseau_reel() {
     let up = Arc::new(FakeUplinks::default());
     let (dir, d) = setup_with(&[NetworkDef::bridge("br", "en7")], up.clone());
     // Sans assistant : la carte n'est pas connectée, le message dit quoi faire.
-    *up.fail.lock().unwrap() =
-        Some("assistant réseau non installé (sudo scripts/install-net-helper.sh)".into());
+    *up.fail.lock().unwrap() = Some("assistant réseau non installé".into());
     let mac_a = [0x52, 0x54, 0, 0, 0, 1];
     let (dp, cp) = card_paths(dir.path(), "a100000000", 0);
     let req = |dp: &std::path::Path, cp: &std::path::Path, vm: &str, mac: Mac| AttachReq {

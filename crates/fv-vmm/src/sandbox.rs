@@ -61,11 +61,22 @@ const AUTOSTART: &[&str] = &[
     ".config",
     ".local/bin",
     ".cargo/bin",
+    ".ferrovisor",
     "Applications",
     "Library/LaunchAgents",
     "Library/Application Scripts",
     "Library/Services",
     "Library/Scripts",
+];
+
+/// Dossiers qui contiennent les précédents : ni renommés ni supprimés, sinon un faux prendrait leur place.
+const PARENTS: &[&str] = &[
+    "",
+    ".local",
+    ".cargo",
+    "Library",
+    "Library/Application Support",
+    "Library/Containers",
 ];
 
 /// Programmes du Mac : pas d'écriture.
@@ -90,11 +101,13 @@ fn profile(home: &Path, programs: &[PathBuf]) -> (String, Vec<(String, PathBuf)>
         PROGRAMS.iter().map(PathBuf::from).collect(),
         "subpath",
     );
+    let parents = add("PARENT", in_home(PARENTS), "literal");
     let exec = add("EXEC", programs.to_vec(), "literal");
     let mut p = format!(
         "(version 1)\n(allow default)\n(deny process-exec*)\n(deny lsopen)\n(deny appleevent-send)\n\
          (deny job-creation)\n(deny mach-lookup (global-name-regex #\"^com\\.apple\\.pasteboard\"))\n\
          (deny file-read-data file-read-xattr file-write*{secrets})\n(deny file-write*{read_only})\n\
+         (deny file-write-unlink{parents})\n\
          (allow process-exec* (literal \"{AUTHOPEN}\") (with no-sandbox))\n"
     );
     if !exec.is_empty() {
@@ -111,10 +124,61 @@ pub fn enter(programs: &[PathBuf]) -> Result<(), String> {
     let home = real(Path::new(&home.ok_or("HOME absent")?));
     let programs: Vec<PathBuf> = programs.iter().map(|p| real(p)).collect();
     let (text, params) = profile(&home, &programs);
+    apply(&text, &params)
+}
+
+/// Profil du processus du moteur OpenGL ([`crate::glproc`]) : le même que celui des processus de rendu
+/// (`render_sandbox.c`). Il lui faut la carte graphique, ses bibliothèques et le cache de shaders de Metal, rien d'autre.
+const GL_PROFILE: &str = r#"(version 1)
+(allow default)
+(deny process-exec*)
+(deny process-fork)
+(deny network*)
+(deny lsopen)
+(deny appleevent-send)
+(deny job-creation)
+(deny mach-register)
+(deny mach-priv-task-port)
+(deny signal (target others))
+(deny mach-lookup
+   (global-name-regex #"^com\.apple\.pasteboard")
+   (global-name-regex #"^com\.apple\.(SecurityServer|securityd|secd|tccd|accountsd)")
+   (global-name-regex #"^com\.apple\.(replayd|screencapture|coreservices\.appleevents)"))
+(deny file-read-data
+   (subpath "/Users")
+   (subpath "/Volumes")
+   (subpath "/private/var/folders")
+   (subpath (param "HOME")))
+(deny file-read-xattr (subpath (param "HOME")))
+(allow file-read-data file-read-xattr (subpath (param "PREFIX")))
+(deny file-write*)
+(allow file-read-data file-read-xattr file-write*
+   (literal "/dev/null")
+   (subpath (param "METAL")))
+"#;
+
+/// Bac à sable du moteur OpenGL (irréversible). `prefix` : dossier de la pile 3D.
+pub fn enter_gl(prefix: &Path) -> Result<(), String> {
+    let real = |p: &Path| std::fs::canonicalize(p).map_err(|e| format!("{} : {e}", p.display()));
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty());
+    let metal = crate::virgl::user_cache().ok_or("dossier de cache inconnu")?;
+    let metal = metal.join("com.apple.metal");
+    std::fs::create_dir_all(&metal).map_err(|e| e.to_string())?;
+    apply(
+        GL_PROFILE,
+        &[
+            ("HOME".into(), real(Path::new(&home.ok_or("HOME absent")?))?),
+            ("PREFIX".into(), real(prefix)?),
+            ("METAL".into(), real(&metal)?),
+        ],
+    )
+}
+
+fn apply(text: &str, params: &[(String, PathBuf)]) -> Result<(), String> {
     let c = |s: &[u8]| CString::new(s).map_err(|e| e.to_string());
     let text = c(text.as_bytes())?;
     let mut strings = Vec::new();
-    for (k, v) in &params {
+    for (k, v) in params {
         strings.push(c(k.as_bytes())?);
         strings.push(c(v.as_os_str().as_encoded_bytes())?);
     }
@@ -149,7 +213,7 @@ mod tests {
     fn ferme_programmes_secrets_et_demarrage_automatique() {
         if std::env::var_os(CHILD).is_none() {
             let home = tempfile::tempdir().unwrap();
-            for d in [".ssh", "Library/LaunchAgents", "VMs"] {
+            for d in [".ssh", "Library/LaunchAgents", ".local", "VMs"] {
                 std::fs::create_dir_all(home.path().join(d)).unwrap();
             }
             for f in [".ssh/cle", "VMs/disque", "Library/LaunchAgents/a"] {
@@ -183,6 +247,46 @@ mod tests {
         assert!(std::fs::read(home.join("Library/LaunchAgents/a")).is_ok());
         assert!(std::fs::write(home.join("Library/LaunchAgents/b"), "x").is_err());
         assert!(std::fs::write(home.join(".zshrc"), "x").is_err());
+        assert!(std::fs::rename(home.join("Library"), home.join("VMs/l")).is_err());
+        assert!(std::fs::rename(home.join(".local"), home.join("l")).is_err());
+        std::fs::rename(home.join("VMs"), home.join("autre")).unwrap();
+        println!("bac à sable vérifié");
+    }
+
+    #[test]
+    fn le_moteur_opengl_ne_lit_ni_n_ecrit_rien() {
+        if std::env::var_os(CHILD).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(home.path().join("3d")).unwrap();
+            for f in ["document", "3d/lib"] {
+                std::fs::write(home.path().join(f), "x").unwrap();
+            }
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "--nocapture"])
+                .arg("sandbox::tests::le_moteur_opengl_ne_lit_ni_n_ecrit_rien")
+                .env(CHILD, "1")
+                .env("HOME", home.path())
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned()
+                + &String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{text}");
+            assert!(text.contains("bac à sable vérifié"), "{text}");
+            return;
+        }
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        enter_gl(&home.join("3d")).unwrap();
+        assert!(Command::new("/bin/cat").arg("/dev/null").output().is_err());
+        assert!(std::fs::read(home.join("document")).is_err());
+        assert!(std::fs::write(home.join("document"), "y").is_err());
+        assert!(std::fs::write(home.join("3d/lib"), "y").is_err());
+        assert!(std::fs::write("/tmp/fv-essai-gl", "y").is_err());
+        assert_eq!(std::fs::read(home.join("3d/lib")).unwrap(), b"x");
+        assert!(std::net::TcpStream::connect(addr).is_err());
+        // Ce dont il a besoin : de la mémoire partagée.
+        crate::mem::HostRegion::shared(crate::mem::PAGE).unwrap();
         println!("bac à sable vérifié");
     }
 }

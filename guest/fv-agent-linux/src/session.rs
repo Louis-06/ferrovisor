@@ -358,7 +358,14 @@ fn serve(stream: UnixStream) {
         match reader.read(&mut buf) {
             Ok(0) | Err(_) => break,
             Ok(n) => {
-                for line in splitter.push(&buf[..n]).into_iter().flatten() {
+                // Après un changement d'utilisateur, l'ancien assistant ne parle plus au Mac.
+                let active = authorized(uid, crate::seat::active_user_uid());
+                for line in splitter
+                    .push(&buf[..n])
+                    .into_iter()
+                    .flatten()
+                    .filter(|_| active)
+                {
                     relay_up(&line);
                 }
             }

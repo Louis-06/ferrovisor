@@ -25,6 +25,9 @@ pub struct Config {
     /// Fichier qui contient le mot de passe (droits 0600). Il n'est jamais passé en argument.
     pub password_file: PathBuf,
     pub shares: Vec<ShareCfg>,
+    /// Dossiers jamais montrés, même si un partage les contient (ceux des VM de Ferrovisor).
+    #[serde(default)]
+    pub protected: Vec<PathBuf>,
     /// Dossier du journal (facultatif).
     #[serde(default)]
     pub log_dir: Option<PathBuf>,

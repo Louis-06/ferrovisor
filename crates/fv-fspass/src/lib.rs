@@ -14,6 +14,9 @@
 //! - Les noms sont validés ([`valid_name`]) : ni vides, ni `.`, ni `..`, ni `/`, ni NUL, 255 octets
 //!   au plus.
 //!
+//! - Les dossiers protégés ([`protect`]) restent inaccessibles même quand le dossier partagé les contient : une VM ne doit
+//!   pas pouvoir écrire dans les fichiers des VM, ni leurs réglages. Ils sont reconnus à leur identité, pas à leur chemin.
+//!
 //! Les fonctions rendent des `errno` **de macOS** : à chaque appelant de les traduire (Linux pour
 //! FUSE, NTSTATUS pour SMB).
 
@@ -21,6 +24,7 @@ use std::ffi::{CStr, CString};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
+use std::sync::RwLock;
 
 /// Longueur maximale d'un nom (un seul élément).
 pub const NAME_MAX: usize = 255;
@@ -63,6 +67,58 @@ pub fn last_errno() -> Errno {
         .unwrap_or(libc::EIO)
 }
 
+/// Identités des dossiers protégés, et de leurs dossiers parents.
+struct Protected {
+    hidden: Vec<(u64, u64)>,
+    pinned: Vec<(u64, u64)>,
+}
+
+static PROTECTED: RwLock<Protected> = RwLock::new(Protected {
+    hidden: Vec::new(),
+    pinned: Vec::new(),
+});
+
+fn protected() -> std::sync::RwLockReadGuard<'static, Protected> {
+    PROTECTED.read().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Rend `paths` (absolus) inaccessibles à tous les partages de ce processus. Leurs dossiers parents restent visibles mais ne
+/// peuvent plus être déplacés : sinon il suffirait d'en mettre un faux à la place. Un chemin absent est ignoré.
+pub fn protect<P: AsRef<Path>>(paths: &[P]) {
+    let mut p = PROTECTED.write().unwrap_or_else(|e| e.into_inner());
+    for path in paths {
+        let Ok(real) = std::fs::canonicalize(path) else {
+            continue;
+        };
+        for (i, dir) in real.ancestors().enumerate() {
+            use std::os::unix::fs::MetadataExt;
+            let Ok(m) = std::fs::symlink_metadata(dir) else {
+                continue;
+            };
+            let k = (u64::from(m.dev() as u32), m.ino());
+            let list = if i == 0 { &mut p.hidden } else { &mut p.pinned };
+            if !list.contains(&k) {
+                list.push(k);
+            }
+        }
+    }
+}
+
+fn visible(st: libc::stat) -> Result<libc::stat, Errno> {
+    if is_dir(&st) && protected().hidden.contains(&key(&st)) {
+        return Err(libc::EACCES);
+    }
+    Ok(st)
+}
+
+/// L'objet peut-il être renommé ou remplacé ? À appeler sur la source et la destination d'un renommage.
+pub fn check_movable(st: &libc::stat) -> Result<(), Errno> {
+    if is_dir(st) && protected().pinned.contains(&key(st)) {
+        return Err(libc::EACCES);
+    }
+    visible(*st).map(|_| ())
+}
+
 /// `fstatat(AT_SYMLINK_NOFOLLOW)`.
 pub fn fstatat(dirfd: RawFd, name: &CStr) -> Result<libc::stat, Errno> {
     // SAFETY: `st` est une structure valide à remplir ; `name` est terminé par NUL.
@@ -71,7 +127,7 @@ pub fn fstatat(dirfd: RawFd, name: &CStr) -> Result<libc::stat, Errno> {
         if libc::fstatat(dirfd, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) != 0 {
             return Err(last_errno());
         }
-        Ok(st)
+        visible(st)
     }
 }
 
@@ -90,7 +146,7 @@ pub fn fstat(fd: RawFd) -> Result<libc::stat, Errno> {
 /// `openat` ; le descripteur rendu appartient à l'appelant. `O_NOFOLLOW` est toujours ajouté.
 pub fn openat(dirfd: RawFd, name: &CStr, flags: i32, mode: u32) -> Result<OwnedFd, Errno> {
     // SAFETY: `name` est terminé par NUL ; le descripteur rendu nous appartient.
-    unsafe {
+    let fd = unsafe {
         let fd = libc::openat(
             dirfd,
             name.as_ptr(),
@@ -100,8 +156,13 @@ pub fn openat(dirfd: RawFd, name: &CStr, flags: i32, mode: u32) -> Result<OwnedF
         if fd < 0 {
             return Err(last_errno());
         }
-        Ok(OwnedFd::from_raw_fd(fd))
+        OwnedFd::from_raw_fd(fd)
+    };
+    // La racine d'un partage se rouvre par « . » : elle peut être dans un dossier protégé (dossiers de transfert).
+    if name != c"." && !protected().hidden.is_empty() {
+        visible(fstat(fd.as_raw_fd())?)?;
     }
+    Ok(fd)
 }
 
 /// Ouvre la racine d'un partage (suit les liens du chemin d'**entrée** choisi par l'utilisateur).
@@ -253,5 +314,32 @@ mod tests {
         assert!(openat(rfd.as_raw_fd(), c"l", libc::O_RDONLY, 0).is_err());
         let st = fstatat(rfd.as_raw_fd(), c"l").unwrap();
         assert!(is_lnk(&st));
+    }
+
+    #[test]
+    fn dossier_protege_invisible_et_parents_fixes() {
+        let d = tempfile::tempdir().unwrap();
+        let secret = d.path().join("Library/Donnees");
+        std::fs::create_dir_all(secret.join("VMs")).unwrap();
+        std::fs::create_dir(d.path().join("libre")).unwrap();
+        protect(&[secret, d.path().join("absent")]);
+        let root = open_root(d.path()).unwrap();
+        let lib = walk_dirs(root.as_raw_fd(), [b"Library".as_slice()]).unwrap();
+        assert_eq!(
+            fstatat(lib.as_raw_fd(), c"Donnees").err(),
+            Some(libc::EACCES)
+        );
+        assert_eq!(
+            openat(lib.as_raw_fd(), c"Donnees", libc::O_RDONLY, 0).err(),
+            Some(libc::EACCES)
+        );
+        let inside = [b"Library".as_slice(), b"Donnees", b"VMs"];
+        assert_eq!(
+            walk_dirs(root.as_raw_fd(), inside).err(),
+            Some(WalkError::Errno(libc::EACCES))
+        );
+        let st = |n| fstatat(root.as_raw_fd(), n).unwrap();
+        assert_eq!(check_movable(&st(c"Library")), Err(libc::EACCES));
+        assert_eq!(check_movable(&st(c"libre")), Ok(()));
     }
 }

@@ -30,6 +30,7 @@ fn main() -> ExitCode {
         }
         Command::Install {
             binary,
+            client,
             uid,
             no_sandbox,
             dry_run,
@@ -41,11 +42,19 @@ fn main() -> ExitCode {
                     return ExitCode::from(1);
                 }
             };
+            let client = match client.map(Ok).unwrap_or_else(default_client) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("install-net-helper : {e}");
+                    return ExitCode::from(1);
+                }
+            };
             install(
                 &layout,
                 (0, 0),
                 &InstallOpts {
                     binary,
+                    client,
                     uid,
                     no_sandbox,
                     dry_run,
@@ -89,4 +98,16 @@ fn default_binary() -> Result<PathBuf, String> {
     } else {
         Err("binaire introuvable : lancer cargo xtask net-helper d'abord (ou --binary)".into())
     }
+}
+
+/// `fv-netd` de la même app (`Contents/Resources/net-helper` → `Contents/MacOS`), ou à côté de l'installateur (dépôt).
+fn default_client() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("exécutable courant : {e}"))?;
+    let dir = exe
+        .parent()
+        .ok_or("dossier de l'installateur introuvable")?;
+    [dir.join("fv-netd"), dir.join("../../MacOS/fv-netd")]
+        .into_iter()
+        .find(|p| p.is_file())
+        .ok_or_else(|| "fv-netd introuvable à côté de l'installateur (ou --client)".into())
 }

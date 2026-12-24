@@ -368,6 +368,9 @@ impl VirtioCore {
         }
         for q in &mut self.queues {
             q.size = r.u16()?;
+            if !q.size.is_power_of_two() || q.size > QUEUE_MAX {
+                return snap::err("virtio : taille de file invalide");
+            }
             q.ready = r.bool()?;
             q.desc = r.u64()?;
             q.avail = r.u64()?;

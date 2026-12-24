@@ -919,12 +919,12 @@ fr: refusé par l'assistant réseau
 en: refused by the network helper
 fr: description de l'interface absente
 en: interface description missing
-fr: assistant réseau non installé (sudo scripts/install-net-helper.sh)
-en: network helper not installed (sudo scripts/install-net-helper.sh)
+fr: assistant réseau non installé
+en: network helper not installed
 fr: assistant réseau installé mais injoignable : {}
 en: network helper installed but unreachable: {1}
-fr: assistant réseau en version {=}, {=} attendue : relancer sudo scripts/install-net-helper.sh
-en: network helper is version {1}, {2} expected: run sudo scripts/install-net-helper.sh again
+fr: assistant réseau en version {=}, {=} attendue : à réinstaller
+en: network helper is version {1}, {2} expected: reinstall it
 fr: assistant réseau installé et prêt (version {=}, {})
 en: network helper installed and ready (version {1}, {2})
 fr: bac à sable actif
@@ -945,3 +945,42 @@ fr: sous-réseau {=} refusé : adresses privées seulement (10/8, 172.16/12, 192
 en: subnet {1} refused: private addresses only (10/8, 172.16/12, 192.168/16)
 fr: sous-réseau {=} refusé : recouvre un réseau du Mac ({=}/{=})
 en: subnet {1} refused: it overlaps a Mac network ({2}/{3})
+
+fr: assistant réseau à réautoriser : il n'accepte que la version de Ferrovisor avec laquelle il a été installé, et l'app a changé depuis
+en: network helper needs your approval again: it only accepts the Ferrovisor version it was installed with, and the app has changed since
+
+fr: l'assistant réseau ne reconnaît pas cette version de Ferrovisor : réinstallez-le (fenêtre Réseaux de l'app, ou `fvctl net-helper install-command`)
+en: the network helper does not recognise this version of Ferrovisor: reinstall it (Networks window of the app, or `fvctl net-helper install-command`)
+
+fr: --client demande un chemin
+en: --client needs a path
+
+fr: fv-netd introuvable à côté de l'installateur (ou --client)
+en: fv-netd not found next to the installer (or --client)
+
+fr: empreinte de signature illisible (40 chiffres hexadécimaux)
+en: unreadable signature fingerprint (40 hexadecimal digits)
+
+fr: exécutable tronqué
+en: truncated executable
+
+fr: pas un exécutable Mach-O 64 bits mince
+en: not a thin 64-bit Mach-O executable
+
+fr: commande de chargement incohérente
+en: inconsistent load command
+
+fr: exécutable non signé
+en: unsigned executable
+
+fr: signature illisible
+en: unreadable signature
+
+fr: signature à plusieurs empreintes ou sans SHA-256
+en: signature with several fingerprints or without SHA-256
+
+fr: programme signé sans protection renforcée (options runtime)
+en: program signed without the hardened runtime
+
+fr: signature sans empreinte de code
+en: signature without a code fingerprint

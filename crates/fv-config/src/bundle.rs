@@ -49,6 +49,18 @@ pub fn data_root() -> PathBuf {
     )
 }
 
+/// Dossiers de données de Ferrovisor (celui en service et celui par défaut), en chemins réels : jamais montrés à une VM par un
+/// dossier partagé. Elle y changerait les réglages des VM (dossiers partagés, micro) ou leurs disques.
+pub fn protected_roots() -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let mut v: Vec<PathBuf> = [data_root(), data_root_from(None, home)]
+        .iter()
+        .filter_map(|p| p.canonicalize().ok())
+        .collect();
+    v.dedup();
+    v
+}
+
 /// Dossier racine des VM : `<data_root>/VMs`.
 pub fn vms_root() -> PathBuf {
     data_root().join("VMs")

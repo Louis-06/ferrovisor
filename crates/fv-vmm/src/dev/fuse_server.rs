@@ -1203,7 +1203,14 @@ impl FuseServer {
         let od = self.walk(old_parent)?;
         let nd = self.walk(new_parent)?;
         let src = sys_fstatat(od.as_raw_fd(), &cold)?;
-        let dst = sys_fstatat(nd.as_raw_fd(), &cnew).ok();
+        let dst = match sys_fstatat(nd.as_raw_fd(), &cnew) {
+            Ok(st) => Some(st),
+            Err(lx::ENOENT) => None,
+            Err(e) => return Err(e),
+        };
+        for st in std::iter::once(&src).chain(&dst) {
+            fv_fspass::check_movable(st).map_err(errno_to_linux)?;
+        }
         let r = if flags == 0 {
             // SAFETY: noms terminés par NUL, descripteurs de dossiers ouverts.
             unsafe { libc::renameat(od.as_raw_fd(), cold.as_ptr(), nd.as_raw_fd(), cnew.as_ptr()) }

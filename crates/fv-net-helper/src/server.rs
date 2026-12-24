@@ -9,11 +9,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use fv_helper_common::codeid::{check_peer, peer_token, CdHash};
 use fv_helper_common::sock::{authorize, bind_private_socket, is_unix_dgram, Caller};
 use fv_net_proto::policy::{self, IfaceClass};
 use fv_net_proto::wire::{recv_line, send_line};
 use fv_net_proto::{
-    truncate_utf8, Backend, HelperIface, LinkInfo, Request, Response, HELPER_VERSION,
+    truncate_utf8, Answer, Backend, HelperIface, LinkInfo, Request, Response, HELPER_VERSION,
     MAX_ERROR_BYTES, MAX_LINKS, PROTOCOL_VERSION,
 };
 
@@ -29,7 +30,10 @@ pub struct ServerConfig {
     pub socket_name: String,
     /// Seul utilisateur autorisé (celui qui a installé l'assistant).
     pub allowed_uid: u32,
-    /// Ne contrôle pas le nom de l'exécutable client (essais) : l'uid reste vérifié.
+    /// Seul programme autorisé à ouvrir ou fermer une interface : le `fv-netd` de l'app installée (empreinte écrite par
+    /// l'installateur dans le plist, que root seul peut modifier). Absent : aucune ouverture.
+    pub client: Option<CdHash>,
+    /// Ne contrôle pas le programme client (essais) : l'uid reste vérifié.
     pub any_client: bool,
     pub max_links: usize,
 }
@@ -156,6 +160,39 @@ impl Server {
         authorize(s, self.cfg.allowed_uid, &names)
     }
 
+    /// Le demandeur est-il le `fv-netd` autorisé, et est-ce bien lui qui a parlé ? Le noyau donne le jeton du dernier
+    /// processus à s'être servi du socket : il est contrôlé, puis un défi imprévisible est envoyé, et le jeton doit être le
+    /// même quand la réponse arrive. Un programme qui prépare sa demande puis devient `fv-netd` (`exec`) ne peut pas répondre.
+    fn verify_client(&self, s: &UnixStream) -> Result<(), String> {
+        let want = self
+            .cfg
+            .client
+            .as_ref()
+            .ok_or("aucun programme autorisé (assistant à réinstaller)")?;
+        let fd = s.as_raw_fd();
+        let token = |e: std::io::Error| format!("jeton du pair : {e}");
+        let before = peer_token(fd).map_err(token)?;
+        check_peer(&before, want)?;
+        let mut n = [0u8; 16];
+        // SAFETY: tampon local de 16 octets.
+        if unsafe { libc::getentropy(n.as_mut_ptr().cast(), n.len()) } != 0 {
+            return Err("défi impossible à tirer".into());
+        }
+        let nonce: String = n.iter().map(|b| format!("{b:02x}")).collect();
+        let ask = Response {
+            challenge: Some(nonce.clone()),
+            ..Response::default()
+        };
+        send_line(fd, &resp_json(&ask), None).map_err(|e| format!("envoi du défi : {e}"))?;
+        let (line, _fds) = recv_line(fd, READ_TIMEOUT).map_err(|e| format!("défi : {e}"))?;
+        let after = peer_token(fd).map_err(token)?;
+        let a: Answer = serde_json::from_slice(&line).map_err(|e| format!("défi : {e}"))?;
+        if a.answer != nonce || after != before {
+            return Err("réponse au défi refusée".into());
+        }
+        check_peer(&after, want)
+    }
+
     /// Traite une connexion : une requête, une réponse.
     pub fn handle(&mut self, s: UnixStream) {
         let _ = s.set_nonblocking(false);
@@ -210,6 +247,21 @@ impl Server {
                 );
                 return;
             }
+            if policy::needs_identity(&req) {
+                if let Err(why) = self.verify_client(&s) {
+                    self.log
+                        .warn(&format!("programme refusé ({}) : {why}", who.describe()));
+                    let _ = send_line(
+                        s.as_raw_fd(),
+                        &resp_json(&Response::err(
+                            "l'assistant réseau ne reconnaît pas cette version de Ferrovisor : réinstallez-le \
+                             (fenêtre Réseaux de l'app, ou `fvctl net-helper install-command`)",
+                        )),
+                        None,
+                    );
+                    return;
+                }
+            }
         }
         self.reap();
         // Les descripteurs joints à autre chose qu'une ouverture sont fermés (drop), jamais utilisés.
@@ -225,6 +277,7 @@ impl Server {
                 version: Some(HELPER_VERSION.into()),
                 proto: Some(PROTOCOL_VERSION),
                 sandboxed: Some(fv_helper_common::sandbox::ACTIVE.load(Ordering::SeqCst)),
+                client: self.cfg.client.map(|c| c.to_string()),
                 ..Response::default()
             },
             Request::Interfaces {} => Response {
@@ -685,6 +738,7 @@ mod tests {
                 socket_dir: sock_dir.clone(),
                 socket_name: "s.sock".into(),
                 allowed_uid: uid.unwrap_or(me),
+                client: None,
                 any_client,
                 max_links: 2,
             },
@@ -977,6 +1031,7 @@ mod tests {
                     socket_dir: dir.path().join("run"),
                     socket_name: "s.sock".into(),
                     allowed_uid: me + 1,
+                    client: None,
                     any_client: true,
                     max_links: 2,
                 },
@@ -1003,6 +1058,7 @@ mod tests {
                 socket_dir: dir.path().join("run"),
                 socket_name: "s.sock".into(),
                 allowed_uid: me,
+                client: None,
                 any_client: true,
                 max_links: 2,
             },
@@ -1041,5 +1097,167 @@ mod tests {
         let c = HelperClient::new(r.dir.path().join("run/s.sock"), 0);
         let e = c.hello().unwrap_err();
         assert!(e.to_string().contains("non fiable"), "{e}");
+    }
+
+    // ---- Identité du programme -----------------------------------------------------------------------------------
+    // Le programme de test est copié sous le nom `fv-netd` et signé, puis lancé pour jouer le client.
+
+    const ROLE: &str = "server::tests::role_client";
+
+    fn copy_signed(dir: &std::path::Path, id: &str) -> std::path::PathBuf {
+        let d = dir.join(id);
+        std::fs::create_dir(&d).unwrap();
+        let p = d.join("fv-netd");
+        std::fs::copy(std::env::current_exe().unwrap(), &p).unwrap();
+        let o = std::process::Command::new("/usr/bin/codesign")
+            .args(["--force", "--options", "runtime", "-i", id, "-s", "-"])
+            .arg(&p)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{o:?}");
+        p
+    }
+
+    fn play(
+        exe: &std::path::Path,
+        mode: &str,
+        sock: &std::path::Path,
+        real: &std::path::Path,
+    ) -> String {
+        let o = std::process::Command::new(exe)
+            .args([
+                "--ignored",
+                "--exact",
+                ROLE,
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("FV_ROLE", mode)
+            .env("FV_ROLE_SOCK", sock)
+            .env("FV_ROLE_REAL", real)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    }
+
+    /// Joué par la copie : `ouvre` se comporte comme `fv-netd`, `dort` ne fait rien, `usurpe` envoie sa demande puis devient
+    /// le vrai `fv-netd` pendant qu'un processus fils, qui garde le socket, répond au défi.
+    #[test]
+    #[ignore = "joué par les tests d'identité"]
+    fn role_client() {
+        let Ok(mode) = std::env::var("FV_ROLE") else {
+            return;
+        };
+        let sock = PathBuf::from(std::env::var_os("FV_ROLE_SOCK").unwrap());
+        // SAFETY: lecture sans effet de bord.
+        let me = unsafe { libc::geteuid() };
+        match mode.as_str() {
+            "ouvre" => match HelperClient::new(sock, me).open_bridge("en7", false, "lab") {
+                Ok(_) => println!("OUVERT"),
+                Err(e) => println!("REFUS {e}"),
+            },
+            "dort" => std::thread::sleep(Duration::from_secs(3)),
+            "usurpe" => {
+                let s = UnixStream::connect(&sock).unwrap();
+                let (_mine, theirs) = UnixDatagram::pair().unwrap();
+                let fd = s.as_raw_fd();
+                // SAFETY: retire « fermer à l'exec » : le vrai `fv-netd` hérite du socket.
+                unsafe { libc::fcntl(fd, libc::F_SETFD, 0) };
+                // SAFETY: le fils n'utilise que des lectures et écritures sur le socket, puis sort.
+                if unsafe { libc::fork() } == 0 {
+                    std::thread::sleep(Duration::from_millis(700));
+                    let req = r#"{"op":"open_bridge","interface":"en7","label":"lab"}"#;
+                    // Le père, devenu `fv-netd`, ne s'est plus servi du socket depuis `connect`.
+                    let _ = send_line(fd, req, Some(theirs.as_raw_fd()));
+                    if let Ok((l, _)) = recv_line(fd, Duration::from_secs(2)) {
+                        let r: Response = serde_json::from_slice(&l).unwrap();
+                        if let Some(answer) = r.challenge {
+                            println!("DEFI");
+                            let a = serde_json::to_string(&Answer { answer }).unwrap();
+                            let _ = send_line(fd, &a, None);
+                            if let Ok((l, _)) = recv_line(fd, Duration::from_secs(2)) {
+                                println!("SUITE {}", String::from_utf8_lossy(&l));
+                            }
+                        } else {
+                            println!("REFUS {:?}", r.error);
+                        }
+                    }
+                    use std::io::Write;
+                    let _ = std::io::stdout().flush();
+                    // SAFETY: sortie immédiate du fils.
+                    unsafe { libc::_exit(0) };
+                }
+                use std::os::unix::process::CommandExt;
+                let real = std::env::var_os("FV_ROLE_REAL").unwrap();
+                let e = std::process::Command::new(real)
+                    .args(["--ignored", "--exact", ROLE])
+                    .env("FV_ROLE", "dort")
+                    .exec();
+                panic!("{e}");
+            }
+            m => panic!("{m}"),
+        }
+    }
+
+    #[test]
+    fn seul_le_programme_signe_ouvre_une_interface() {
+        let d = tempfile::tempdir().unwrap();
+        let real = copy_signed(d.path(), "vrai");
+        let other = copy_signed(d.path(), "autre");
+        // Même nom, même code, sans protection renforcée.
+        std::fs::create_dir(d.path().join("nu")).unwrap();
+        let bare = d.path().join("nu/fv-netd");
+        std::fs::copy(std::env::current_exe().unwrap(), &bare).unwrap();
+        let hash =
+            fv_helper_common::codeid::cdhash_of_macho(&std::fs::read(&real).unwrap()).unwrap();
+
+        let run = |client: Option<CdHash>| {
+            // SAFETY: lecture sans effet de bord.
+            let me = unsafe { libc::geteuid() };
+            let dir = tempfile::tempdir().unwrap();
+            let backend = FakeBackend::new();
+            let mut server = Server::bind(
+                ServerConfig {
+                    socket_dir: dir.path().join("s"),
+                    socket_name: "x.sock".into(),
+                    allowed_uid: me,
+                    client,
+                    any_client: false,
+                    max_links: 2,
+                },
+                backend,
+                Arc::new(Logger::open(Some(&dir.path().join("log")))),
+            )
+            .unwrap();
+            let sock = server.socket_path();
+            let stop = Arc::new(AtomicBool::new(false));
+            let s2 = stop.clone();
+            let t = std::thread::spawn(move || server.run(&s2));
+            (dir, sock, stop, t)
+        };
+
+        let (dir, sock, stop, t) = run(Some(hash));
+        assert!(play(&real, "ouvre", &sock, &real).contains("OUVERT"));
+        for exe in [&other, &bare] {
+            let o = play(exe, "ouvre", &sock, &real);
+            assert!(o.contains("REFUS") && !o.contains("OUVERT"), "{o}");
+        }
+        let o = play(&bare, "usurpe", &sock, &real);
+        assert!(!o.contains("\"ok\":true"), "{o}");
+        assert!(
+            o.contains("REFUS") || o.contains("SUITE") || o.contains("DEFI"),
+            "{o}"
+        );
+        let log = std::fs::read_to_string(dir.path().join("log")).unwrap();
+        assert_eq!(log.matches("pont sur en7 demandé").count(), 1, "{log}");
+        assert!(log.matches("programme refusé").count() >= 3, "{log}");
+        stop.store(true, Ordering::SeqCst);
+        t.join().unwrap();
+
+        // Assistant installé sans empreinte : personne n'ouvre rien.
+        let (_dir, sock, stop, t) = run(None);
+        assert!(play(&real, "ouvre", &sock, &real).contains("REFUS"));
+        stop.store(true, Ordering::SeqCst);
+        t.join().unwrap();
     }
 }

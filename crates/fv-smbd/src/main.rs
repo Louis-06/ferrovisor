@@ -56,6 +56,7 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    fv_fspass::protect(&cfg.protected);
     let password = match cfg.read_password() {
         Ok(p) => p,
         Err(e) => {

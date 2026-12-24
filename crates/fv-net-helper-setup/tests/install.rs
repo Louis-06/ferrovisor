@@ -133,9 +133,35 @@ fn fake(e: &Env) -> Fake {
     }
 }
 
+/// Un programme signé avec la protection renforcée, comme le `fv-netd` de l'app.
+fn signed_netd(root: &std::path::Path) -> PathBuf {
+    let p = root.join("src/fv-netd");
+    if !p.exists() {
+        for (tool, args) in [
+            (
+                "/usr/bin/lipo",
+                vec!["/bin/echo", "-thin", "arm64e", "-output"],
+            ),
+            (
+                "/usr/bin/codesign",
+                vec!["--force", "--options", "runtime", "-s", "-"],
+            ),
+        ] {
+            let o = std::process::Command::new(tool)
+                .args(args)
+                .arg(&p)
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{o:?}");
+        }
+    }
+    p
+}
+
 fn opts(e: &Env) -> InstallOpts {
     InstallOpts {
         binary: e.src.clone(),
+        client: signed_netd(&e.root),
         uid: e.uid,
         no_sandbox: false,
         dry_run: false,
@@ -168,6 +194,11 @@ fn installation_complete() {
     assert!(plist.contains(&format!("<string>{}</string>", e.layout.bin_dst.display())));
     assert!(plist.contains(&format!("<string>{}</string>", e.uid)));
     assert!(!plist.contains("--no-sandbox"));
+    let netd = std::fs::read(signed_netd(&e.root)).unwrap();
+    let hash = fv_net_proto::codeid::cdhash_of_macho(&netd).unwrap();
+    assert!(plist.contains(&format!(
+        "<string>--client</string>\n        <string>{hash}</string>"
+    )));
     let (m, _, _) = mode_and_owner(&e.layout.log_dir).unwrap();
     assert_eq!(m, 0o755);
     // Aucun reste : dossier de travail supprimé, pas de fichier temporaire.

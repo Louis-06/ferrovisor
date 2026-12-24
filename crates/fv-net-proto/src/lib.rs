@@ -11,11 +11,11 @@
 pub mod client;
 pub mod policy;
 
-pub use fv_helper_common::wire;
+pub use fv_helper_common::{codeid, wire};
 use serde::{Deserialize, Serialize};
 
 /// Version du protocole de commande (changée si les messages changent de façon incompatible).
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 /// Version de l'assistant attendue par cette version de Ferrovisor. L'assistant installé doit
 /// avoir la même : sinon `fvctl net-helper status` et l'app demandent la mise à jour.
 pub const HELPER_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -139,6 +139,13 @@ pub struct LinkInfo {
     pub dropped_frames: u64,
 }
 
+/// Réponse du client au défi de l'assistant (voir [`Response::challenge`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Answer {
+    pub answer: String,
+}
+
 /// Réponse.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Response {
@@ -156,6 +163,13 @@ pub struct Response {
     pub interfaces: Option<Vec<HelperIface>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub links: Option<Vec<LinkInfo>>,
+    /// Empreinte du seul programme qui peut ouvrir une interface (`Hello`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
+    /// Défi à renvoyer avant la vraie réponse : prouve que le programme contrôlé est encore celui qui parle (sinon, un
+    /// autre programme pourrait envoyer sa demande puis se remplacer par `fv-netd`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub challenge: Option<String>,
     /// Interface qui vient d'être ouverte.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<LinkInfo>,

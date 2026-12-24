@@ -57,12 +57,15 @@ pub struct HelperUplinks;
 /// État de l'assistant installé (lecture seule : un `hello`).
 pub use fv_net_proto::client::HelperState;
 pub fn helper_state() -> HelperState {
-    probe()
+    let netd = crate::client::daemon_binary()
+        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|b| fv_net_proto::codeid::cdhash_of_macho(&b).ok());
+    probe(netd)
 }
 
 /// Phrase d'erreur quand l'assistant n'est pas là : dit quoi faire.
 pub fn helper_unavailable(why: &str) -> String {
-    let st = probe();
+    let st = helper_state();
     format!(
         "{} : {why}. Installation : « Installer l'assistant réseau… » (fenêtre Réseaux de l'app) \
          ou `fvctl net-helper install-command`",

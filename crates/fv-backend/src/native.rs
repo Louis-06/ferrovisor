@@ -324,6 +324,9 @@ pub fn build_vmm_args_with_media(
     ]);
     // Linux : dossiers partagés (utilisateur, transfert, boîte d'envoi) par virtio-fs, sans Samba.
     if crate::sharing::linux_uses_virtiofs(bundle, config) {
+        for p in fv_config::protected_roots() {
+            args.extend(["--protect".into(), p.display().to_string()]);
+        }
         for sh in crate::sharing::virtiofs_shares(bundle, config) {
             args.extend([
                 "--share".into(),

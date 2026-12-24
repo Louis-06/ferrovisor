@@ -186,6 +186,12 @@ impl Manager {
         // Le matériel doit être celui de la séance suspendue ; les réglages modifiés depuis
         // reviennent aussitôt après et compteront au prochain vrai démarrage.
         let current = bundle.load()?;
+        // Un micro coupé pendant la suspension ne se rallume pas tout seul.
+        if meta.hardware.as_ref().is_some_and(|h| h.mic) && !(current.audio && current.mic) {
+            return Err(failed(
+                "micro coupé depuis : réactivez-le pour reprendre cette séance".into(),
+            ));
+        }
         let session = VmBundle::at(bundle.snapshot_dir(id)).load().ok();
         if let Some(s) = &session {
             bundle.save(&session_hardware(s, &current))?;

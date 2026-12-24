@@ -1502,3 +1502,12 @@ en: macOS is using this device: it cannot go into a VM
 
 fr: démarrez la VM avant d'y brancher un appareil
 en: start the VM before connecting a device to it
+
+fr: micro coupé depuis : réactivez-le pour reprendre cette séance
+en: microphone turned off since then: turn it back on to resume this session
+
+fr: ce dossier contient les VM et les réglages de Ferrovisor : il ne peut pas être partagé
+en: this folder contains Ferrovisor's VMs and settings: it cannot be shared
+
+fr: ce dossier contient les données de Ferrovisor, que Samba ne sait pas cacher à la VM : choisissez un dossier plus précis
+en: this folder contains Ferrovisor's data, which Samba cannot hide from the VM: choose a more specific folder

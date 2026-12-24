@@ -74,14 +74,13 @@ Il ne doit pas devenir : (1) une porte vers root, (2) un moyen de couper la conn
 1. **Socket dans un dossier root** `/var/run/ferrovisor-net/` (`root`, `0755`), socket `0600` appartenant à l'utilisateur
    installateur ; dossier fermé (`0700`) pendant la création ; un ancien socket n'est retiré que s'il est un socket
    (`fv_helper_common::sock::bind_private_socket`, même code que l'assistant USB).
-2. **Appelant** : `getpeereid` (uid == uid installateur ; **root refusé** : `--uid 0` est rejeté au démarrage) +
-   `LOCAL_PEERPID` → `proc_pidpath` → nom de l'exécutable. Par opération : **seul `fv-netd` peut ouvrir ou fermer** une
-   interface ; `fv-netd`, `fvctl`, `Ferrovisor` (et le binaire installé de l'assistant lui-même, pour `--selftest`)
-   peuvent `hello`, `interfaces`, `links`. Les refus sont journalisés (uid, pid, chemin). Limite connue, identique à
-   l'assistant USB : le nom d'exécutable est une défense en profondeur ; **un processus de l'utilisateur qui s'appellerait
-   `fv-netd` passerait**. La barrière réelle est l'uid. Conséquence assumée : tout code tournant sous votre compte peut
-   demander un pont, donc envoyer et recevoir des trames sur le réseau de l'interface choisie (comme le ferait vous-même
-   avec `sudo`). Il n'obtient pas root et ne peut pas viser une interface non physique.
+2. **Appelant** : `getpeereid` (uid == uid installateur ; **root refusé** : `--uid 0` est rejeté au démarrage), puis, depuis
+   l'étape 28n, l'**empreinte de signature** de l'appelant. L'installateur lit celle du `fv-netd` de l'app (SHA-256 du répertoire
+   de code, `--client EMPREINTE` dans la plist) ; à chaque connexion, le démon demande au noyau celle du processus d'en face
+   (`LOCAL_PEERTOKEN` puis `csops_audittoken`, donc sans course sur le numéro de processus) et exige un programme signé, avec
+   protection renforcée, non débogué. **Seul ce `fv-netd` peut ouvrir ou fermer** une interface. Un défi à usage unique lie la
+   demande à la connexion. Conséquence : l'assistant est à réinstaller après chaque mise à jour de l'app (`fvctl net-helper
+   status` et l'app le disent). Reste possible : un programme du même compte qui pilote Ferrovisor normalement (`fvctl`).
 3. **Client** : `fv-netd` refuse de parler si le dossier du socket n'appartient pas à root ou est modifiable par d'autres,
    si le socket est un lien, ou si le serveur n'est pas root : un faux démon d'un processus utilisateur ne reçoit ni
    demande ni descripteur.

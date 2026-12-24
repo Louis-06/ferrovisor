@@ -5,12 +5,11 @@
 //! `scripts/package-3d-stack.sh` (install names en `@rpath` : le préfixe peut être déplacé). Sans elle, `fv-vmm` se construit et tourne en 2D ; seule
 //! l'option `--gpu virgl` échoue, avec un message explicite.
 //!
-//! Modèle d'usage (comme `hw/display/virtio-gpu-virgl.c` de QEMU, mais **sans moteur GL** :
-//! `VIRGL_RENDERER_NO_VIRGL`, c'est-à-dire Venus et Neptune seulement, qui passent par le serveur
-//! de rendu `virgl_render_server`) : une seule initialisation par processus, tous les appels depuis
-//! le fil de travail du GPU (voir `dev/virtio_gpu3d.rs`), les clôtures retirées arrivent par les
-//! rappels `write_context_fence` (depuis un fil quelconque de la bibliothèque) et sont renvoyées
-//! au fil de travail par un canal.
+//! Modèle d'usage (comme `hw/display/virtio-gpu-virgl.c` de QEMU) : une seule initialisation par processus, tous les
+//! appels depuis un même fil. Sous Windows, sans moteur OpenGL (`VIRGL_RENDERER_NO_VIRGL`) : Venus et Neptune seulement, qui
+//! passent par le serveur de rendu `virgl_render_server`. Sous Linux, avec OpenGL, dans un processus à part
+//! ([`crate::glproc`]). Les clôtures retirées arrivent par les rappels `write_context_fence` (depuis un fil quelconque de la
+//! bibliothèque) et sont renvoyées au fil de travail par un canal.
 
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::path::{Path, PathBuf};
@@ -172,27 +171,28 @@ extern "C" fn cb_write_context_fence(
     ring_idx: u32,
     fence_id: u64,
 ) {
-    if let Ok(g) = SINK.lock() {
-        if let Some(f) = g.as_ref() {
-            f(FenceEvent {
-                ctx_id,
-                ring_idx,
-                fence_id,
-            });
-        }
-    }
+    emit_fence(FenceEvent {
+        ctx_id,
+        ring_idx,
+        fence_id,
+    });
 }
 
 extern "C" fn cb_write_fence(_cookie: *mut c_void, fence: u32) {
     // Clôtures « globales » (sans anneau) de `vrend` : contexte 0 et anneau `u32::MAX` dans
     // l'événement (aucun contexte réel n'a l'identifiant 0).
+    emit_fence(FenceEvent {
+        ctx_id: 0,
+        ring_idx: u32::MAX,
+        fence_id: u64::from(fence),
+    });
+}
+
+/// Transmet une clôture retirée au récepteur installé.
+pub fn emit_fence(e: FenceEvent) {
     if let Ok(g) = SINK.lock() {
         if let Some(f) = g.as_ref() {
-            f(FenceEvent {
-                ctx_id: 0,
-                ring_idx: u32::MAX,
-                fence_id: u64::from(fence),
-            });
+            f(e);
         }
     }
 }
@@ -308,9 +308,8 @@ fn load(prefix: &Path) -> Result<Loaded, String> {
     })
 }
 
-/// Dossier du cache de shaders de la VM rangée dans `vm`, créé au besoin parmi les caches de macOS.
-fn shader_cache(vm: &Path) -> Option<PathBuf> {
-    use std::hash::{Hash, Hasher};
+/// Dossier des caches de l'utilisateur, celui de macOS (`/var/folders/…/C`).
+pub(crate) fn user_cache() -> Option<PathBuf> {
     let mut buf = [0u8; libc::PATH_MAX as usize];
     // SAFETY: tampon de la taille annoncée ; le résultat est terminé par un zéro.
     let n = unsafe {
@@ -324,9 +323,15 @@ fn shader_cache(vm: &Path) -> Option<PathBuf> {
     if n == 0 || n > buf.len() || base.is_empty() {
         return None;
     }
+    Some(base.to_str().ok()?.into())
+}
+
+/// Dossier du cache de shaders de la VM rangée dans `vm`, créé au besoin parmi les caches de macOS.
+fn shader_cache(vm: &Path) -> Option<PathBuf> {
+    use std::hash::{Hash, Hasher};
     let mut h = std::hash::DefaultHasher::new();
     vm.hash(&mut h);
-    let dir = Path::new(base.to_str().ok()?)
+    let dir = user_cache()?
         .join("dxmt")
         .join(format!("vm-{:016x}", h.finish()));
     std::fs::create_dir_all(&dir).ok()?;

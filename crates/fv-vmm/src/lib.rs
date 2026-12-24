@@ -13,6 +13,8 @@ pub mod dev;
 pub mod esr;
 pub mod fdt;
 pub mod glctx;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub mod glproc;
 pub mod hostmem;
 pub mod insn;
 pub mod keymap;

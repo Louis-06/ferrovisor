@@ -29,6 +29,11 @@ pub fn allowed_clients(req: &Request) -> &'static [&'static str] {
     }
 }
 
+/// Cette requête exige-t-elle, en plus du nom, l'identité exacte du programme ?
+pub fn needs_identity(req: &Request) -> bool {
+    allowed_clients(req) == OPEN_CLIENTS
+}
+
 /// Ce que le système dit d'une interface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IfaceClass {

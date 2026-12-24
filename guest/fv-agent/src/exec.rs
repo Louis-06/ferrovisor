@@ -26,7 +26,7 @@ pub fn handle(msg: &HostMessage, send: fn(GuestMessage)) {
     };
     let (id, command) = (*id, command.clone());
     let timeout = timeout_from_ms(*timeout_ms);
-    log("INFO", &format!("exec {id} : {command}"));
+    log("INFO", &format!("exec {id} ({} caractères)", command.len()));
     let spawned = std::thread::Builder::new()
         .name("fv-exec".into())
         .spawn(move || send(run(id, &command, timeout)));

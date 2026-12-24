@@ -665,9 +665,13 @@ impl Vm {
 
         // RAM
         let ram_size = spec.ram_mib * 1024 * 1024;
-        let mem = Arc::new(
-            GuestMemory::new(RAM_BASE, ram_size as usize).map_err(|e| format!("RAM : {e}"))?,
-        );
+        let opengl = matches!(spec.gpu, GpuSpec::Virgl { .. }) && spec.gl_opengl;
+        let mem = if opengl {
+            GuestMemory::new_shared(RAM_BASE, ram_size as usize)
+        } else {
+            GuestMemory::new(RAM_BASE, ram_size as usize)
+        };
+        let mem = Arc::new(mem.map_err(|e| format!("RAM : {e}"))?);
         // SAFETY: la RAM vit autant que la VM (`_mem`), taille alignée sur la page.
         unsafe {
             hvf::vm_map(

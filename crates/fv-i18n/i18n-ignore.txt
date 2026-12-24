@@ -382,3 +382,19 @@ action invalide
 vérifiés
 défaut
 message réservé au service, reçu de l'assistant : ignoré
+# Assistant réseau : journal du service (jamais affiché par l'app) et plist de launchd.
+aucun programme autorisé (assistant à réinstaller)
+jeton du pair : {}
+défi impossible à tirer
+envoi du défi : {}
+défi : {}
+réponse au défi refusée
+programme refusé ({}) : {}
+jeton du pair incomplet
+état de signature : {}
+signature non protégée (état {})
+empreinte de signature : {}
+<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\nx20   <key>Label</key><string>{}</string>\nx20   <key>ProgramArguments</key>\nx20   <array>\nx20       <string>{}</string>\nx20       <string>--uid</string>\nx20       <string>{}</string>\nx20       <string>--client</string>\nx20       <string>{}</string>\n{}x20   </array>\nx20   <key>RunAtLoad</key><true/>\nx20   <key>KeepAlive</key><true/>\nx20   <key>ThrottleInterval</key><integer>10</integer>\nx20   <key>ProcessType</key><string>Interactive</string>\nx20   <key>StandardOutPath</key><string>/dev/null</string>\nx20   <key>StandardErrorPath</key><string>/dev/null</string>\n</dict>\n</plist>\n
+# Agents invités : journaux.
+exec {} ({} caractères)
+changement d'utilisateur : ancien assistant déconnecté

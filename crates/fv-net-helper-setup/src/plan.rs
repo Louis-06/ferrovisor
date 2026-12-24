@@ -3,6 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+use fv_net_proto::codeid::CdHash;
+
 /// Emplacements (ceux du système en production ; des dossiers temporaires dans les tests).
 #[derive(Debug, Clone)]
 pub struct Layout {
@@ -42,11 +44,12 @@ impl Layout {
     }
 }
 
-/// Fichier `.plist` de launchd : même texte, caractère pour caractère, que le script shell.
+/// Fichier `.plist` de launchd. `client` : empreinte du `fv-netd` autorisé.
 pub fn plist_text(
     label: &str,
     bin_dst: &Path,
     uid: u32,
+    client: &CdHash,
     no_sandbox: bool,
 ) -> Result<String, String> {
     let bin = bin_dst.to_str().ok_or("chemin du démon non UTF-8")?;
@@ -71,6 +74,8 @@ pub fn plist_text(
 \x20       <string>{bin}</string>\n\
 \x20       <string>--uid</string>\n\
 \x20       <string>{uid}</string>\n\
+\x20       <string>--client</string>\n\
+\x20       <string>{client}</string>\n\
 {ns}\x20   </array>\n\
 \x20   <key>RunAtLoad</key><true/>\n\
 \x20   <key>KeepAlive</key><true/>\n\
@@ -181,8 +186,13 @@ impl Action {
     }
 }
 
-pub fn plan_install(l: &Layout, uid: u32, no_sandbox: bool) -> Result<Vec<Action>, String> {
-    let plist = plist_text(&l.label, &l.bin_dst, uid, no_sandbox)?;
+pub fn plan_install(
+    l: &Layout,
+    uid: u32,
+    client: &CdHash,
+    no_sandbox: bool,
+) -> Result<Vec<Action>, String> {
+    let plist = plist_text(&l.label, &l.bin_dst, uid, client, no_sandbox)?;
     Ok(vec![
         Action::CreateStage,
         Action::StageBinary,
@@ -224,11 +234,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn plist_identique_au_script_sans_bac_a_sable_desactive() {
+    fn plist_exact() {
         let t = plist_text(
             "io.github.ferrovisor.net-helper",
             Path::new("/Library/PrivilegedHelperTools/io.github.ferrovisor.net-helper"),
             501,
+            &CdHash([0xab; 20]),
             false,
         )
         .unwrap();
@@ -242,6 +253,8 @@ mod tests {
         <string>/Library/PrivilegedHelperTools/io.github.ferrovisor.net-helper</string>
         <string>--uid</string>
         <string>501</string>
+        <string>--client</string>
+        <string>abababababababababababababababababababab</string>
     </array>
     <key>RunAtLoad</key><true/>
     <key>KeepAlive</key><true/>
@@ -257,23 +270,21 @@ mod tests {
 
     #[test]
     fn plist_avec_no_sandbox() {
-        let t = plist_text("a.b", Path::new("/x/y"), 7, true).unwrap();
-        assert!(t.contains(
-            "        <string>7</string>\n        <string>--no-sandbox</string>\n    </array>\n"
-        ));
+        let t = plist_text("a.b", Path::new("/x/y"), 7, &CdHash([0; 20]), true).unwrap();
+        assert!(t.contains("00</string>\n        <string>--no-sandbox</string>\n    </array>\n"));
     }
 
     #[test]
     fn plist_refuse_les_caracteres_xml() {
-        assert!(plist_text("a<b", Path::new("/x"), 1, false).is_err());
-        assert!(plist_text("a", Path::new("/x&y"), 1, false).is_err());
-        assert!(plist_text("a", Path::new("/x\"y"), 1, false).is_err());
+        assert!(plist_text("a<b", Path::new("/x"), 1, &CdHash([0; 20]), false).is_err());
+        assert!(plist_text("a", Path::new("/x&y"), 1, &CdHash([0; 20]), false).is_err());
+        assert!(plist_text("a", Path::new("/x\"y"), 1, &CdHash([0; 20]), false).is_err());
     }
 
     #[test]
     fn plan_d_installation_dans_l_ordre_du_script() {
         let l = Layout::system();
-        let p = plan_install(&l, 501, false).unwrap();
+        let p = plan_install(&l, 501, &CdHash([0; 20]), false).unwrap();
         let noms: Vec<String> = p
             .iter()
             .map(|a| format!("{a:?}").chars().take(12).collect())

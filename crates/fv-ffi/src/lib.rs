@@ -1280,7 +1280,12 @@ mod tests {
             ),
             (None, false, "Z")
         );
-        let shared = dir.path().join("a partager");
+        let elsewhere = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            m.set_share("p".into(), dir.path().to_string_lossy().into(), false),
+            Err(FvError::InvalidConfig { .. })
+        ));
+        let shared = elsewhere.path().join("a partager");
         std::fs::create_dir_all(&shared).unwrap();
         let path = shared.to_string_lossy().into_owned();
         let ch = m.set_share("p".into(), path.clone(), true).unwrap();

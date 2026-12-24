@@ -289,7 +289,56 @@ démarrage de Windows, `Get-Tpm` répond.
 | Ubuntu : bureau 3D, dossier partagé, suspension et reprise (deux fois), instantané à chaud | OK |
 | Ubuntu suspendu, dossier retiré, reprise | dossier absent |
 
-**Restent** : OpenGL de Linux décodé dans le moteur ; durée de vie de certains objets Direct3D 12 confiée au programme de la VM, comme le
-veut l'API (une faute reste enfermée dans le processus 3D) ; l'essentiel de Direct3D 11, la relecture d'un état de VM enregistré
-et une partie de l'agent n'ont pas été relus cette fois-ci. Sur un pont, une VM peut encore annoncer l'adresse d'une autre machine
-du réseau local, et l'assistant réseau root reconnaît Ferrovisor au compte et au nom du programme : voir `SECURITY.md`.
+**Restent** : durée de vie de certains objets Direct3D 12 confiée au programme de la VM, comme le veut l'API (une faute reste
+enfermée dans le processus 3D). Sur un pont, une VM peut encore annoncer l'adresse d'une autre machine du réseau local. La suite de
+l'audit est au § 28n.
+
+## 28n. Fin de l'audit, OpenGL de Linux isolé, assistant réseau
+
+**OpenGL de Linux dans son propre processus** (`crates/fv-vmm/src/glproc.rs`). `vrend` décode en C des commandes et des shaders
+écrits par l'invité ; il tournait dans le processus de la machine. `fv-vmm` se relance maintenant lui-même (`--gl-server`), une fois
+par VM, avec un bac à sable aussi strict que celui des processus Direct3D : ni réseau, ni programme, ni fichier de l'utilisateur.
+
+- Commandes sur une prise Unix, en messages de mots de 32 bits. Celles qui ne rendent rien (tampons de commandes, clôtures)
+  ne sont pas attendues. Celles dont dépend la mémoire de l'invité le sont : au retour d'un détachement, le moteur ne touche plus
+  aux pages, que l'invité peut réutiliser.
+- La RAM de ces VM est un segment partagé sans nom, que le moteur projette : il en a besoin pour les transferts. Les pixels de l'écran
+  reviennent par un second segment, les blobs de Vulkan par passage de descripteur (taille vérifiée).
+- La machine ne croit rien de ce que répond le moteur : ni tailles, ni adresses. S'il s'arrête, les clôtures en attente sont
+  rendues et l'invité continue sans 3D ; avant, toute la VM tombait.
+- Windows est inchangé : sans OpenGL, la bibliothèque ne fait que relayer vers des processus déjà isolés.
+
+| Mesure (Ubuntu 26.04, `glmark2`) | Dans le moteur | Isolé |
+|---|---|---|
+| Score hors écran, 1280x720 | 2249 | 2352 |
+| `desktop` plein écran, 1920x1080 (3 mesures) | 735 à 1029 images/s | 466 à 766 images/s |
+| `build` plein écran (3 mesures) | 3291 à 3736 images/s | 2707 à 3151 images/s |
+
+Hors écran, l'écart est dans le bruit. À l'écran, chaque image coûte des allers-retours en plus : environ un quart d'images en moins,
+très au-dessus de ce qu'un écran affiche.
+
+**Défauts corrigés**
+
+| Où | Défaut |
+|---|---|
+| Direct3D 11 (DXMT) | tailles de textures, couches et niveaux non bornés ; numéros de registres des shaders et des entrées utilisés comme indices sans contrôle ; vues et copies hors de la ressource ; valeurs d'énumération hors des tables |
+| Neptune | taille d'une boîte de copie mal calculée pour un tampon ou un format rare |
+| Dossier partagé | un dossier qui contient les données de Ferrovisor laissait la VM changer ses propres réglages (partages, micro) ou les disques des autres : elles sont cachées, et leurs dossiers parents ne peuvent pas être déplacés. Samba ne sait pas le faire : un tel dossier y est refusé |
+| Reprise d'une VM suspendue ou d'un instantané | un micro coupé depuis se rallumait : la reprise est refusée tant qu'il n'est pas réactivé |
+| État enregistré | écran, curseur et files virtio relus sans vérifier leurs tailles |
+| Agents | les commandes lancées depuis le Mac étaient écrites en clair dans le journal de l'invité (elles peuvent contenir un secret) : seule leur longueur l'est ; après un changement d'utilisateur, l'assistant de l'ancienne session ne reçoit plus rien ; fichiers de réglages lus sans suivre un tube |
+
+**Assistant réseau** : il ne reconnaît plus Ferrovisor à son nom mais à l'empreinte de sa signature. Voir `phase-15e.md`, § 3.
+**À réinstaller une fois par version de l'app.**
+
+| Essai (VM jetables) | Résultat |
+|---|---|
+| Windows : `d3d11_probe`, `d3d11_window`, `d3d11_close`, `d3d12_probe --complet`, `d3d12_window`, `vk_probe` | exacts |
+| Ubuntu et Kali en 3D : bureau, `glxinfo` accéléré, `vkcube` (Kali) | OK |
+| Redémarrage de l'invité, puis arrêt forcé du processus OpenGL | la VM continue, s'arrête proprement, aucun processus laissé |
+| `~/Library/Application Support` partagé : Ubuntu (virtio-fs) et Windows (`fv-smbd`) | données de Ferrovisor refusées |
+| Ubuntu sans 3D : suspension et reprise | OK, à l'heure |
+
+**Restent** : à la fermeture, `vkcube` s'arrête parfois sur une erreur de Venus, avec l'ancien moteur comme avec le nouveau. Non relus :
+présentation (DXGI), contextes différés, tessellation et vidéo de Direct3D 11. Dans Direct3D 12 et 11, certains décalages lus par la
+carte graphique elle-même ne sont pas vérifiés : ils restent dans la mémoire du processus 3D de la VM.

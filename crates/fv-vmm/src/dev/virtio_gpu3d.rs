@@ -16,6 +16,7 @@
 //!   changé (équivalent du correctif `qemu-fv-scanout.patch`).
 
 use std::collections::{HashMap, HashSet};
+use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -33,10 +34,11 @@ use super::virtio_gpu_gl::{
     parse_transfer, CmdRing, GlTable,
 };
 use crate::bus::IrqLine;
+use crate::glproc::Engine;
 use crate::hostmem::{HostMem, Mapper};
 use crate::mem::{GuestMemory, PAGE};
 use crate::msi::MsiSink;
-use crate::virgl::{self, CreateBlobArgs, FenceEvent, VBox, Virgl};
+use crate::virgl::{self, CreateBlobArgs, FenceEvent, VBox};
 
 // Commandes (virtio_gpu.h).
 const CMD_RESOURCE_CREATE_2D: u32 = 0x101;
@@ -387,8 +389,6 @@ struct GlScanout {
     /// Contenu à relire (clôture de l'écran ou `RESOURCE_FLUSH` depuis la dernière lecture).
     dirty: bool,
     last: Instant,
-    /// Tampon de lecture (`w * h * 4`), réutilisé.
-    buf: Vec<u8>,
 }
 
 /// Projection (lecture seule) du segment de mémoire partagée du blob de scanout.
@@ -432,7 +432,7 @@ struct Worker {
     ticket: Option<Ticket>,
     /// Plafond des blobs alloués côté hôte (`host_blob_budget`).
     blob_budget: u64,
-    api: Virgl,
+    api: Engine,
     gpu: VirtioGpu,
     mem: Arc<GuestMemory>,
     hostmem: HostMem,
@@ -508,6 +508,12 @@ impl Worker {
             }
             if !self.pending.is_empty() {
                 self.api.poll();
+                if self.api.dead() {
+                    // Plus aucune clôture ne viendra : l'invité n'attend pas pour rien.
+                    for p in std::mem::take(&mut self.pending) {
+                        self.finish(p.ticket, p.epoch, p.chain, p.resp);
+                    }
+                }
                 // Les clôtures retirées par `poll` arrivent par le canal depuis ce même fil : on les
                 // traite tout de suite (sinon elles attendraient le tour suivant, soit 2 ms de plus).
                 while let Ok(m) = rx.try_recv() {
@@ -1118,7 +1124,7 @@ impl Worker {
             self.blt_submit(h.ctx, &words);
             return RESP_OK_NODATA;
         }
-        let r = self.api.submit(h.ctx, &mut words);
+        let r = self.api.submit(h.ctx, words);
         if r != 0 && self.trace {
             eprintln!(
                 "[fv-vmm] gpu3d : submit contexte {} ({size} octets) -> {r}",
@@ -1137,12 +1143,12 @@ impl Worker {
         for c in gpu_blt::parse(words) {
             let ok = match &c {
                 gpu_blt::Cmd::SetType(res, shape) => {
-                    let api = self.api;
+                    let api = &self.api;
                     let size = self.res.get(res).map(|b| b.size);
                     self.blt.attached(ctx, *res)
-                        && self
-                            .blt
-                            .set_type(*res, *shape, || SharedMap::new(api.info(*res)?.fd, size?))
+                        && self.blt.set_type(*res, *shape, || {
+                            SharedMap::new(api.share(*res)?.as_raw_fd(), size?)
+                        })
                 }
                 gpu_blt::Cmd::Copy(c) => {
                     let Some(rest) = left.checked_sub(c.bytes()) else {
@@ -1234,7 +1240,7 @@ impl Worker {
             );
             return RESP_ERR_UNSPEC;
         }
-        if self.api.info(id).is_none() {
+        if !self.api.exists(id) {
             self.api.resource_unref(id);
             return RESP_ERR_UNSPEC;
         }
@@ -1275,7 +1281,7 @@ impl Worker {
         if blob.mapped.is_some() {
             return (RESP_ERR_UNSPEC, Vec::new());
         }
-        let (ptr, size) = match self.api.map(id) {
+        let (ptr, size) = match self.api.map(id, blob.size) {
             Ok(v) => v,
             Err(e) => {
                 eprintln!("[fv-vmm] gpu3d : map du blob {id} : {e}");
@@ -1372,16 +1378,13 @@ impl Worker {
         if !rect_ok || u64::from(stride) < u64::from(fw) * 4 || need > blob.size {
             return RESP_ERR_INVALID_PARAMETER;
         }
-        let Some(info) = self.api.info(id) else {
-            return RESP_ERR_INVALID_RESOURCE_ID;
-        };
-        if info.fd < 0 {
+        let Some(fd) = self.api.share(id) else {
             eprintln!("[fv-vmm] gpu3d : blob {id} sans segment de mémoire partagée");
             return RESP_ERR_UNSPEC;
-        }
-        // SAFETY: descripteur appartenant au moteur ; fstat sur une structure locale.
+        };
+        // SAFETY: descripteur valide ; fstat sur une structure locale.
         let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        if unsafe { libc::fstat(info.fd, &mut st) } < 0 || st.st_size <= 0 {
+        if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } < 0 || st.st_size <= 0 {
             return RESP_ERR_UNSPEC;
         }
         let len = (st.st_size as u64).min(blob.size) as usize;
@@ -1395,7 +1398,7 @@ impl Worker {
                 len,
                 libc::PROT_READ,
                 libc::MAP_SHARED,
-                info.fd,
+                fd.as_raw_fd(),
                 0,
             )
         };
@@ -1526,10 +1529,7 @@ impl Worker {
         }
         let mut back = GlBacking(iov);
         // SAFETY: le tampon d'`iovec` est conservé dans `vbacking` (adresse stable) jusqu'au détachement.
-        let r = unsafe {
-            self.api
-                .attach_iov(id, back.0.as_mut_ptr(), back.0.len() as libc::c_int)
-        };
+        let r = unsafe { self.api.attach_iov(id, &mut back.0) };
         if r != 0 {
             return RESP_ERR_UNSPEC;
         }
@@ -1575,32 +1575,17 @@ impl Worker {
             return RESP_ERR_INVALID_CONTEXT_ID;
         }
         let mut vb: VBox = t.vbox;
-        let r = if h.kind == CMD_TRANSFER_TO_HOST_3D {
-            self.api.transfer_to_host(
-                t.resource,
-                h.ctx,
-                t.level,
-                t.stride,
-                t.layer_stride,
-                &mut vb,
-                t.offset,
-            )
-        } else {
-            // SAFETY: `iov` nul : le moteur écrit dans le support attaché (borné par `check_transfer`).
-            unsafe {
-                self.api.transfer_from_host(
-                    t.resource,
-                    h.ctx,
-                    t.level,
-                    t.stride,
-                    t.layer_stride,
-                    &mut vb,
-                    t.offset,
-                    std::ptr::null_mut(),
-                    0,
-                )
-            }
-        };
+        // Le support attaché borne la copie (`check_transfer`).
+        let r = self.api.transfer(
+            h.kind == CMD_TRANSFER_TO_HOST_3D,
+            t.resource,
+            h.ctx,
+            t.level,
+            t.stride,
+            t.layer_stride,
+            &mut vb,
+            t.offset,
+        );
         if r != 0 {
             if self.trace {
                 eprintln!(
@@ -1628,7 +1613,6 @@ impl Worker {
         if a.target != 2 || a.width == 0 || a.height == 0 || a.width > 256 || a.height > 256 {
             return None;
         }
-        let mut buf = vec![0u8; a.width as usize * a.height as usize * 4];
         let mut vb = VBox {
             x: 0,
             y: 0,
@@ -1637,22 +1621,15 @@ impl Worker {
             h: a.height,
             d: 1,
         };
-        let mut iov = libc::iovec {
-            iov_base: buf.as_mut_ptr().cast(),
-            iov_len: buf.len(),
-        };
-        // SAFETY: `iov` couvre `buf` (w * h * 4 octets), vivant pendant l'appel ; la boîte est la
-        // ressource entière.
-        let r = unsafe {
-            self.api
-                .transfer_from_host(id, 0, 0, a.width * 4, 0, &mut vb, 0, &mut iov, 1)
-        };
-        if r != 0 {
-            if self.trace {
-                eprintln!("[fv-vmm] gpu3d : lecture du curseur {id} : {r}");
+        let mut buf = match self.api.read_pixels(id, &mut vb, <[u8]>::to_vec) {
+            Ok(v) => v,
+            Err(r) => {
+                if self.trace {
+                    eprintln!("[fv-vmm] gpu3d : lecture du curseur {id} : {r}");
+                }
+                return None;
             }
-            return None;
-        }
+        };
         // Le quatrième octet du pixel est celui que les trois couleurs n'occupent pas.
         let alpha = 6 - l.iter().sum::<usize>();
         for px in buf.chunks_exact_mut(4) {
@@ -1698,7 +1675,6 @@ impl Worker {
             layout,
             dirty: true,
             last: Instant::now() - REFRESH,
-            buf: vec![0u8; w as usize * h as usize * 4],
         });
         self.refresh_gl_scanout(true);
         // La taille a pu changer sans qu'aucun pixel n'ait varié.
@@ -1741,38 +1717,34 @@ impl Worker {
             h,
             d: 1,
         };
-        let mut iov = libc::iovec {
-            iov_base: g.buf.as_mut_ptr().cast(),
-            iov_len: g.buf.len(),
-        };
-        // SAFETY: `iov` couvre `buf` (w * h * 4 octets), vivant pendant l'appel ; boîte déjà bornée.
-        let r = unsafe {
-            self.api
-                .transfer_from_host(g.res, 0, 0, w * 4, 0, &mut vb, 0, &mut iov, 1)
-        };
-        if r != 0 {
-            if self.trace {
-                eprintln!("[fv-vmm] gpu3d : lecture de l'écran {} : {r}", g.res);
-            }
-            return;
-        }
         let (w, h) = (w as usize, h as usize);
-        let mut f = self.gpu.shared.frame.lock().unwrap();
-        if f.width as usize != w || f.height as usize != h {
-            return;
-        }
-        let l = g.layout;
-        let mut changed = false;
-        for (dst, src) in f.pixels.chunks_exact_mut(4).zip(g.buf.chunks_exact(4)) {
-            let px = [src[l[0]], src[l[1]], src[l[2]], 0xff];
-            if dst != px {
-                dst.copy_from_slice(&px);
-                changed = true;
+        let (l, shared) = (g.layout, &self.gpu.shared);
+        // Copie les pixels vers l'image présentée ; vrai si elle a changé.
+        let present = |buf: &[u8]| {
+            let mut f = shared.frame.lock().unwrap();
+            if f.width as usize != w || f.height as usize != h {
+                return false;
             }
-        }
-        drop(f);
-        if changed {
-            self.gpu.shared.generation.fetch_add(1, Ordering::AcqRel);
+            let mut changed = false;
+            for (dst, src) in f.pixels.chunks_exact_mut(4).zip(buf.chunks_exact(4)) {
+                let px = [src[l[0]], src[l[1]], src[l[2]], 0xff];
+                if dst != px {
+                    dst.copy_from_slice(&px);
+                    changed = true;
+                }
+            }
+            changed
+        };
+        match self.api.read_pixels(g.res, &mut vb, present) {
+            Ok(true) => {
+                shared.generation.fetch_add(1, Ordering::AcqRel);
+            }
+            Ok(false) => {}
+            Err(r) => {
+                if self.trace {
+                    eprintln!("[fv-vmm] gpu3d : lecture de l'écran {} : {r}", g.res);
+                }
+            }
         }
     }
 
@@ -1852,8 +1824,8 @@ pub fn new_gpu3d(
         let _ = tx.send(Msg::Quit);
         let _ = th.join();
     }
-    let api = virgl::api(prefix)?;
-    api.init_once(opengl)?;
+    let max_pixels = MAX_SIZE.0 as usize * MAX_SIZE.1 as usize * 4;
+    let api = Engine::open(prefix, opengl, &mem, max_pixels)?;
     let wanted: &[u32] = if opengl {
         &[
             virgl::CAPSET_VIRGL,
