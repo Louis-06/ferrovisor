@@ -430,8 +430,8 @@ mod tests {
             .unwrap();
         let cb = VmBundle::at(&c.path);
         let (u, meta) = lire_cidata(&cb);
-        assert!(u.contains("\nhostname: mon-clone-2\n"), "{u}");
-        assert!(meta.contains("local-hostname: mon-clone-2\n"));
+        assert!(u.contains("\nhostname: 'mon-clone-2'\n"), "{u}");
+        assert!(meta.contains("local-hostname: 'mon-clone-2'\n"));
         assert!(!meta.contains("iid-0123456789abcdef"));
         assert!(
             u.contains(&format!("passwd: '{hash}'")),
@@ -456,7 +456,7 @@ mod tests {
             .clone_vm("Mon Clone_2", "troisieme", CloneOptions::default(), &noop)
             .unwrap();
         let (u2, _) = lire_cidata(&VmBundle::at(&c2.path));
-        assert!(u2.contains("\nhostname: troisieme\n"));
+        assert!(u2.contains("\nhostname: 'troisieme'\n"));
     }
 
     #[test]
@@ -472,7 +472,7 @@ mod tests {
         let cb = VmBundle::at(&c.path);
         let (u, meta) = lire_cidata(&cb);
         assert!(
-            u.contains("\nhostname: copie-2\n")
+            u.contains("\nhostname: 'copie-2'\n")
                 && !u.contains("\n    passwd:")
                 && !u.contains("$6$")
         );

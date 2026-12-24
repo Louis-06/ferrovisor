@@ -14,6 +14,17 @@ static PENDING: AtomicBool = AtomicBool::new(false);
 /// La pause en cours vient d'un disque plein.
 static PAUSED: AtomicBool = AtomicBool::new(false);
 
+/// Un vidage refusé attend d'être rejoué : il n'est pas dans l'état des files, un instantané le perdrait.
+static WAITING: AtomicBool = AtomicBool::new(false);
+
+pub fn set_waiting(on: bool) {
+    WAITING.store(on, Ordering::SeqCst);
+}
+
+pub fn waiting() -> bool {
+    WAITING.load(Ordering::SeqCst)
+}
+
 pub fn is_full(e: &std::io::Error) -> bool {
     matches!(e.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT))
 }

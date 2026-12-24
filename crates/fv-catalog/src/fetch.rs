@@ -208,9 +208,13 @@ pub(crate) fn fetch_target(
     let mut complete = fs::metadata(&part).is_ok_and(|m| m.len() == e.size);
     if !complete {
         'mirrors: for url in urls {
-            // Trois essais par miroir pour les coupures de connexion (la reprise continue où
-            // l'on s'est arrêté) ; un refus HTTP passe directement au miroir suivant.
-            for attempt in 1..=3 {
+            // Trois essais par miroir sans progrès (la reprise continue où l'on s'est arrêté) ; un
+            // refus HTTP passe directement au miroir suivant. `timeout_recv_body` borne la durée de
+            // chaque passage : sur une connexion lente, une grosse image en demande beaucoup.
+            let len = || fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+            let (mut attempt, mut best) = (0, len());
+            while attempt < 3 {
+                attempt += 1;
                 if opts.cancel.load(Ordering::Relaxed) {
                     return Err(CatalogError::Cancelled);
                 }
@@ -224,6 +228,7 @@ pub(crate) fn fetch_target(
                         errors.push(format!("{} : {m}", host_of(url)));
                         continue 'mirrors;
                     }
+                    Err(DlError::Retry(_)) if len() > best => (attempt, best) = (0, len()),
                     Err(DlError::Retry(m)) => {
                         errors.push(format!("{} (essai {attempt}) : {m}", host_of(url)));
                     }
@@ -597,6 +602,22 @@ mod tests {
         assert_eq!(r.len(), 2, "{r:?}");
         assert_eq!(r[0].1, None);
         assert!(r[1].1.is_some_and(|s| s > 0 && s <= 1_000_000));
+    }
+
+    /// Connexion lente : bien plus de trois passages, chacun avance.
+    #[test]
+    fn beaucoup_de_passages_qui_avancent() {
+        let env = env();
+        let step = env.data.len() as u64 / 10 + 1;
+        env.server.set_fault("img.qcow2", Fault::CutAlways(step));
+        let p = run(&env, &AtomicBool::new(false)).unwrap();
+        assert_eq!(std::fs::read(p).unwrap(), env.data);
+        assert!(env.server.requests().len() >= 10);
+        // Sans progrès, trois essais seulement.
+        let env = self::env();
+        env.server.set_fault("img.qcow2", Fault::CutAlways(0));
+        assert!(run(&env, &AtomicBool::new(false)).is_err());
+        assert_eq!(env.server.requests().len(), 3);
     }
 
     #[test]

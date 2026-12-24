@@ -364,6 +364,7 @@ fn read_rect(
     match enc {
         ENC_RAW => {
             let r = Rect { x, y, w, h };
+            check_rect(&fb.lock(), r)?; // avant d'allouer
             let len = w as usize * h as usize * 4;
             scratch.resize(len, 0);
             rd.read_exact(scratch)?;

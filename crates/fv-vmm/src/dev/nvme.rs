@@ -11,6 +11,10 @@
 //! files de soumission, exécute les lectures/écritures sur le fichier hôte, puis publie les
 //! complétions et lève l'interruption. Les commandes d'administration (rares) sont exécutées sous
 //! le verrou d'état.
+//!
+//! Un vidage (Flush, ou écriture FUA une fois faite) attend le support du Mac plusieurs millisecondes :
+//! un second fil s'en charge, pour que les lectures et écritures suivantes n'attendent pas. Un seul
+//! appel au système sert toutes les demandes reçues avant lui.
 
 use std::fs::File;
 use std::os::unix::fs::FileExt;
@@ -53,6 +57,8 @@ const REG_ASQ: u64 = 0x28;
 const REG_ACQ: u64 = 0x30;
 
 const CC_EN: u32 = 1;
+/// Écriture à garantir sur le support avant sa complétion (Force Unit Access).
+const CDW12_FUA: u32 = 1 << 30;
 const CSTS_RDY: u32 = 1;
 const CSTS_SHST_COMPLETE: u32 = 2 << 2;
 
@@ -157,6 +163,16 @@ impl Command {
 #[derive(Debug)]
 struct HostFull;
 
+/// Vidage demandé, pas encore terminé.
+struct PendingFlush {
+    cqid: u16,
+    sqid: u16,
+    cid: u16,
+    generation: u64,
+    /// Retient un instantané jusqu'à la complétion ; absent quand le disque du Mac est plein.
+    hold: Option<snap::GateHold>,
+}
+
 /// Registres et files (protégés par un verrou).
 struct Ctrl {
     cc: u32,
@@ -173,8 +189,12 @@ struct Ctrl {
     coalescing: u32,
     /// Change à chaque remise à zéro : une complétion d'avant ne va pas dans les files d'après.
     generation: u64,
-    /// Une commande est en cours dans le fil d'E/S.
-    busy: bool,
+    /// File de soumission de la commande en cours dans le fil d'E/S.
+    busy: Option<u16>,
+    /// Vidages en attente ou en cours, dans l'ordre des demandes.
+    flushes: Vec<PendingFlush>,
+    /// Le dernier vidage a manqué de place sur le Mac : plus aucun ne retient le portail.
+    flush_full: bool,
     /// Le pilote a coupé le contrôleur pendant cette commande : RDY tombera à sa fin.
     closing: bool,
 }
@@ -193,13 +213,39 @@ impl Ctrl {
             queues_granted: 0,
             coalescing: 0,
             generation: 0,
-            busy: false,
+            busy: None,
+            flushes: Vec::new(),
+            flush_full: false,
             closing: false,
         }
     }
 
     fn enabled(&self) -> bool {
         self.cc & CC_EN != 0
+    }
+
+    /// La file `cqid` peut-elle recevoir une complétion de plus que celles déjà promises ?
+    fn has_room(&self, cqid: u16) -> bool {
+        let Some(cq) = self.cqs.get(cqid as usize).copied().flatten() else {
+            return false;
+        };
+        let used = usize::from((cq.tail + cq.size - cq.head) % cq.size);
+        let promised = self
+            .flushes
+            .iter()
+            .filter(|f| f.cqid == cqid && f.generation == self.generation)
+            .count();
+        used + promised + 1 < usize::from(cq.size)
+    }
+
+    /// Tête à annoncer pour la file `sqid` : la commande en cours garde sa place, elle peut y revenir
+    /// (disque du Mac plein).
+    fn sq_head(&self, sqid: u16) -> u16 {
+        match self.sqs.get(sqid as usize).copied().flatten() {
+            Some(q) if self.busy == Some(sqid) => (q.head + q.size - 1) % q.size,
+            Some(q) => q.head,
+            None => 0,
+        }
     }
 
     fn reset_queues(&mut self) {
@@ -216,6 +262,9 @@ struct Inner {
     ns: Namespace,
     ctrl: Mutex<Ctrl>,
     wake: Condvar,
+    flush_wake: Condvar,
+    /// Les vidages passent par leur propre fil (absent dans les tests sans fil).
+    deferred: bool,
     stop: AtomicBool,
     irq: Arc<dyn IrqLine>,
     msix: Mutex<MsiX>,
@@ -226,7 +275,7 @@ struct Inner {
 pub struct Nvme {
     cfg: ConfigSpace,
     inner: Arc<Inner>,
-    worker: Option<JoinHandle<()>>,
+    workers: Vec<JoinHandle<()>>,
     msix_cap: usize,
 }
 
@@ -276,22 +325,30 @@ impl Nvme {
             ns,
             ctrl: Mutex::new(Ctrl::new()),
             wake: Condvar::new(),
+            flush_wake: Condvar::new(),
+            deferred: spawn,
             stop: AtomicBool::new(false),
             irq,
             msix: Mutex::new(MsiX::new(MSIX_VECTORS, msi)),
             serial: serial.to_string(),
         });
-        let worker = spawn.then(|| {
-            let w = inner.clone();
-            std::thread::Builder::new()
-                .name("nvme-io".into())
-                .spawn(move || worker_main(&w))
-                .expect("thread d'E/S NVMe")
-        });
+        let mut workers = Vec::new();
+        if spawn {
+            for (name, main) in [
+                ("nvme-io", worker_main as fn(&Inner)),
+                ("nvme-flush", flush_main),
+            ] {
+                let w = inner.clone();
+                let t = std::thread::Builder::new()
+                    .name(name.into())
+                    .spawn(move || main(&w));
+                workers.push(t.expect("thread d'E/S NVMe"));
+            }
+        }
         Self {
             cfg,
             inner,
-            worker,
+            workers,
             msix_cap,
         }
     }
@@ -337,6 +394,7 @@ impl Nvme {
 
     fn load_ctrl(&mut self, r: &mut SnapReader) -> SnapResult<()> {
         let mut c = self.inner.ctrl.lock().unwrap();
+        c.generation += 1;
         c.cc = r.u32()?;
         c.csts = r.u32()?;
         c.intms = r.u32()?;
@@ -500,7 +558,8 @@ impl Drop for Nvme {
         // Prend le verrou pour ne pas perdre le réveil d'un thread sur le point d'attendre.
         drop(self.inner.ctrl.lock().unwrap());
         self.inner.wake.notify_all();
-        if let Some(w) = self.worker.take() {
+        self.inner.flush_wake.notify_all();
+        for w in self.workers.drain(..) {
             let _ = w.join();
         }
         self.inner.irq.set_level(false);
@@ -590,7 +649,55 @@ impl PciDevice for Nvme {
     }
 }
 
-fn worker_main(inner: &Arc<Inner>) {
+/// Vidages : jamais dans le fil d'E/S, qu'ils bloqueraient.
+fn flush_main(inner: &Inner) {
+    let mut c = inner.ctrl.lock().unwrap();
+    loop {
+        if inner.stop.load(Ordering::SeqCst) {
+            return;
+        }
+        if c.flushes.is_empty() {
+            c = inner.flush_wake.wait(c).unwrap();
+            continue;
+        }
+        // Un vidage couvre toutes les écritures terminées avant lui, donc toutes ces demandes.
+        let n = c.flushes.len();
+        let retry = c.flush_full;
+        drop(c);
+        // Sans témoin (disque plein), le portail peut être fermé : on attend la reprise.
+        let gate = retry.then(|| snap::gate().enter());
+        match inner.sync() {
+            Ok(st) => {
+                let done: Vec<PendingFlush> = {
+                    let mut c = inner.ctrl.lock().unwrap();
+                    c.flush_full = false;
+                    c.flushes.drain(..n).collect()
+                };
+                if retry {
+                    crate::diskfull::set_waiting(false);
+                }
+                for f in done {
+                    inner.post(f.cqid, f.sqid, f.cid, st, 0, f.generation, false);
+                    drop(f.hold);
+                }
+            }
+            Err(HostFull) => {
+                crate::diskfull::set_waiting(true);
+                {
+                    let mut c = inner.ctrl.lock().unwrap();
+                    c.flush_full = true;
+                    c.flushes.iter_mut().for_each(|f| f.hold = None);
+                }
+                drop(gate);
+                crate::diskfull::report();
+                std::thread::sleep(crate::diskfull::RETRY);
+            }
+        }
+        c = inner.ctrl.lock().unwrap();
+    }
+}
+
+fn worker_main(inner: &Inner) {
     loop {
         {
             let mut c = inner.ctrl.lock().unwrap();
@@ -611,14 +718,10 @@ fn worker_main(inner: &Arc<Inner>) {
 impl Inner {
     fn has_work(&self, c: &Ctrl) -> bool {
         c.enabled()
-            && c.sqs.iter().flatten().any(|sq| {
-                sq.head != sq.tail
-                    && c.cqs
-                        .get(sq.cqid as usize)
-                        .copied()
-                        .flatten()
-                        .is_some_and(|cq| (cq.tail + 1) % cq.size != cq.head)
-            })
+            && c.sqs
+                .iter()
+                .flatten()
+                .any(|sq| sq.head != sq.tail && c.has_room(sq.cqid))
     }
 
     fn enable(&self, c: &mut Ctrl) {
@@ -653,8 +756,8 @@ impl Inner {
         c.reset_queues();
         // Le pilote attend RDY = 0 avant de réutiliser ses tampons : la commande en cours doit
         // avoir fini d'y écrire.
-        c.closing = c.busy;
-        c.csts = if c.busy { CSTS_RDY } else { 0 };
+        c.closing = c.busy.is_some();
+        c.csts = if c.closing { CSTS_RDY } else { 0 };
         c.intms = 0;
     }
 
@@ -703,10 +806,7 @@ impl Inner {
                     if sq.head == sq.tail {
                         continue;
                     }
-                    let Some(cq) = c.cqs.get(sq.cqid as usize).copied().flatten() else {
-                        continue;
-                    };
-                    if (cq.tail + 1) % cq.size == cq.head {
+                    if !c.has_room(sq.cqid) {
                         continue; // file de complétion pleine : on attend la sonnette
                     }
                     let mut raw = [0u8; 64];
@@ -720,7 +820,7 @@ impl Inner {
                         sq.cqid,
                         c.generation,
                     ));
-                    c.busy = true;
+                    c.busy = Some(qid as u16);
                     break;
                 }
                 match found {
@@ -730,15 +830,7 @@ impl Inner {
             };
             let Some(cmd) = cmd else {
                 // Entrée illisible : on la complète en erreur de transfert.
-                self.complete(
-                    cq,
-                    sqid,
-                    sq_head,
-                    0,
-                    status(0, SC_DATA_TRANSFER),
-                    0,
-                    generation,
-                );
+                self.complete(cq, sqid, 0, status(0, SC_DATA_TRANSFER), 0, generation);
                 continue;
             };
             let (st, result) = if sqid == 0 {
@@ -752,6 +844,24 @@ impl Inner {
                 }
             } else {
                 match self.io(&cmd) {
+                    Ok(SC_OK) if self.wants_sync(&cmd) => {
+                        if self.deferred {
+                            let mut c = self.ctrl.lock().unwrap();
+                            let hold = (!c.flush_full).then(|| snap::gate().hold());
+                            c.flushes.push(PendingFlush {
+                                cqid: cq,
+                                sqid,
+                                cid: cmd.cid,
+                                generation,
+                                hold,
+                            });
+                            Self::idle(&mut c);
+                            self.flush_wake.notify_one();
+                            continue;
+                        }
+                        let st = self.sync();
+                        (st.unwrap_or(status(0, SC_DATA_TRANSFER)), 0)
+                    }
                     Ok(st) => (st, 0),
                     Err(HostFull) => {
                         // La commande reprend sa place dans la file : rien n'est perdu, ni pour
@@ -771,36 +881,45 @@ impl Inner {
                     }
                 }
             };
-            self.complete(cq, sqid, sq_head, cmd.cid, st, result, generation);
+            self.complete(cq, sqid, cmd.cid, st, result, generation);
         }
     }
 
     /// La commande en cours est finie.
     fn idle(c: &mut Ctrl) {
-        c.busy = false;
+        c.busy = None;
         if std::mem::take(&mut c.closing) {
             c.csts &= !CSTS_RDY;
         }
     }
 
-    /// Publie une entrée de complétion et signale l'interruption.
+    /// Termine la commande en cours du fil d'E/S.
+    fn complete(&self, cqid: u16, sqid: u16, cid: u16, st: u16, result: u32, generation: u64) {
+        self.post(cqid, sqid, cid, st, result, generation, true);
+    }
+
+    /// Publie une entrée de complétion et signale l'interruption. `current` : c'est la commande en
+    /// cours du fil d'E/S (sinon un vidage).
     #[allow(clippy::too_many_arguments)]
-    fn complete(
+    fn post(
         &self,
         cqid: u16,
         sqid: u16,
-        sq_head: u16,
         cid: u16,
         st: u16,
         result: u32,
         generation: u64,
+        current: bool,
     ) {
         let vector = {
             let mut c = self.ctrl.lock().unwrap();
-            Self::idle(&mut c);
+            if current {
+                Self::idle(&mut c);
+            }
             if c.generation != generation {
                 return;
             }
+            let sq_head = c.sq_head(sqid);
             let Some(cq) = c.cqs.get_mut(cqid as usize).and_then(Option::as_mut) else {
                 return;
             };
@@ -906,6 +1025,10 @@ impl Inner {
             return (status(SCT_CMD_SPECIFIC, SC_INVALID_QID), 0);
         }
         c.sqs[qid] = None;
+        // Ses vidages en attente n'ont plus de demandeur.
+        for f in c.flushes.iter_mut().filter(|f| f.sqid as usize == qid) {
+            f.generation = u64::MAX;
+        }
         (SC_OK, 0)
     }
 
@@ -1069,19 +1192,31 @@ impl Inner {
 
     // ---- E/S ------------------------------------------------------------------------------
 
-    /// Exécute une lecture, une écriture ou un vidage ; `Err` : le disque du Mac est plein.
+    /// La commande doit-elle attendre que ses données soient sur le support ? Flush, ou écriture FUA.
+    fn wants_sync(&self, cmd: &Command) -> bool {
+        !self.ns.readonly
+            && (cmd.opcode == 0x00 || cmd.opcode == 0x01 && cmd.cdw12 & CDW12_FUA != 0)
+    }
+
+    /// Vide le cache du disque (`F_FULLFSYNC` : jusqu'au support, pas seulement jusqu'à son cache).
+    fn sync(&self) -> Result<u16, HostFull> {
+        self.outcome(0x00, self.ns.file.sync_data().map(|()| SC_OK))
+    }
+
+    /// Exécute une lecture ou une écriture ; `Err` : le disque du Mac est plein.
     fn io(&self, cmd: &Command) -> Result<u16, HostFull> {
-        match self.transfer(cmd) {
+        self.outcome(cmd.opcode, self.transfer(cmd))
+    }
+
+    fn outcome(&self, opcode: u8, r: std::io::Result<u16>) -> Result<u16, HostFull> {
+        match r {
             Ok(st) => Ok(st),
             Err(e) if crate::diskfull::is_full(&e) => Err(HostFull),
             Err(e) => {
                 // Bornée : un disque en panne échoue à chaque commande.
                 static SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
                 if SEEN.fetch_add(1, Ordering::Relaxed) < 20 {
-                    eprintln!(
-                        "fv-vmm : erreur du disque virtuel (commande {:#x}) : {e}",
-                        cmd.opcode
-                    );
+                    eprintln!("fv-vmm : erreur du disque virtuel (commande {opcode:#x}) : {e}");
                 }
                 Ok(status(0, SC_DATA_TRANSFER))
             }
@@ -1094,14 +1229,7 @@ impl Inner {
         }
         let bs = u64::from(self.ns.block_size);
         match cmd.opcode {
-            0x00 => {
-                // Flush
-                if self.ns.readonly {
-                    return Ok(status(0, SC_OK));
-                }
-                self.ns.file.sync_data()?;
-                Ok(0)
-            }
+            0x00 => Ok(SC_OK), // Flush : fait ensuite (`wants_sync`)
             0x01 | 0x02 => {
                 let slba = u64::from(cmd.cdw10) | u64::from(cmd.cdw11) << 32;
                 let nlb = u64::from(cmd.cdw12 & 0xffff) + 1;
@@ -1755,17 +1883,112 @@ mod tests {
         r.enable();
         let old = {
             let mut c = r.dev.inner.ctrl.lock().unwrap();
-            c.busy = true;
+            c.busy = Some(0);
             c.generation
         };
         r.w(REG_CC, 4, 0);
         assert_eq!(r.r(REG_CSTS, 4) & u64::from(CSTS_RDY), u64::from(CSTS_RDY));
-        r.dev.inner.complete(0, 0, 1, 7, 0, 0, old);
+        r.dev.inner.complete(0, 0, 7, 0, 0, old);
         assert_eq!(r.r(REG_CSTS, 4) & u64::from(CSTS_RDY), 0);
         r.enable();
         assert_eq!(r.r(REG_CSTS, 4) & u64::from(CSTS_RDY), u64::from(CSTS_RDY));
-        r.dev.inner.complete(0, 0, 1, 7, 0, 0, old);
+        r.dev.inner.complete(0, 0, 7, 0, 0, old);
         let c = r.dev.inner.ctrl.lock().unwrap();
         assert_eq!(c.cqs[0].unwrap().tail, 0, "complétion d'avant écartée");
+    }
+
+    /// Vidages en attente : la place de leurs complétions est réservée, et ceux d'une séance finie
+    /// sont oubliés.
+    #[test]
+    fn vidages_en_attente() {
+        let mut r = rig(false, 512, 64);
+        r.enable();
+        r.io_queues(0);
+        let mut c = r.dev.inner.ctrl.lock().unwrap();
+        let generation = c.generation;
+        for cid in 0..15 {
+            assert!(c.has_room(1), "{cid}");
+            c.flushes.push(PendingFlush {
+                cqid: 1,
+                sqid: 1,
+                cid,
+                generation,
+                hold: None,
+            });
+        }
+        assert!(!c.has_room(1), "file de 16 entrées : 15 utilisables");
+        c.sqs[1].as_mut().unwrap().head = 0;
+        c.busy = Some(1);
+        assert_eq!(c.sq_head(1), 15, "la commande en cours garde sa place");
+        c.busy = None;
+        assert_eq!(c.sq_head(1), 0);
+        c.generation += 1;
+        assert!(c.has_room(1));
+    }
+
+    /// Avec les vrais fils : écritures ordinaires, FUA et vidages mêlés sont tous complétés, une
+    /// fois chacun, et le portail attend les vidages en vol.
+    #[test]
+    fn vidages_dans_leur_fil() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("d.img");
+        std::fs::write(&p, vec![0u8; 512 * 256]).unwrap();
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&p)
+            .unwrap();
+        let mem = Arc::new(GuestMemory::new(RAM, 8 << 20).unwrap());
+        let mut dev = Nvme::new(
+            Namespace::new(file, false, 512).unwrap(),
+            mem.clone(),
+            Arc::new(Line::default()),
+            Arc::new(Sink::default()),
+            "VIDAGES",
+        );
+        dev.bar_write(0, REG_AQA, 4, 15 | 15 << 16);
+        dev.bar_write(0, REG_ASQ, 8, ASQ);
+        dev.bar_write(0, REG_ACQ, 8, ACQ);
+        dev.bar_write(0, REG_CC, 4, 1);
+        let wait = |at: u64| {
+            let t = std::time::Instant::now();
+            while mem.read_u16(at + 14).unwrap() & 1 == 0 {
+                assert!(t.elapsed().as_secs() < 10, "complétion absente");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
+        mem.write(ASQ, &cmd(0x05, 1, 0, IOCQ, 0, 63 << 16 | 1, 1, 0));
+        mem.write(
+            ASQ + 64,
+            &cmd(0x01, 2, 0, IOSQ, 0, 63 << 16 | 1, 1 << 16 | 1, 0),
+        );
+        dev.bar_write(0, DOORBELL_OFF, 4, 2);
+        wait(ACQ + 16);
+        mem.write(BUF, &[0x5a; 512]);
+        for i in 0..60u16 {
+            let c = match i % 3 {
+                0 => cmd(0x01, i, 1, BUF, 0, u32::from(i), 0, 0),
+                1 => cmd(0x01, i, 1, BUF, 0, u32::from(i), 0, CDW12_FUA),
+                _ => cmd(0x00, i, 1, 0, 0, 0, 0, 0),
+            };
+            mem.write(IOSQ + u64::from(i) * 64, &c);
+        }
+        dev.bar_write(0, DOORBELL_OFF + 8, 4, 60);
+        wait(IOCQ + 59 * 16);
+        let mut seen: Vec<u16> = (0..60)
+            .map(|i| {
+                let e = IOCQ + i * 16;
+                assert_eq!(mem.read_u16(e + 14).unwrap() >> 1, 0, "statut");
+                mem.read_u16(e + 12).unwrap()
+            })
+            .collect();
+        seen.sort_unstable();
+        assert_eq!(seen, (0..60).collect::<Vec<_>>());
+        let disk = std::fs::read(&p).unwrap();
+        for i in 0..60 {
+            let want = if i % 3 == 2 { 0 } else { 0x5a };
+            assert_eq!(disk[i * 512], want, "secteur {i}");
+        }
+        drop(dev); // arrêt propre des fils
     }
 }

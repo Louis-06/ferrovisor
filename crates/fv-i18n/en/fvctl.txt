@@ -2763,3 +2763,5 @@ en: --profile applies to both directions: remove --in and --out
 
 fr: mot de passe vide sur l'entrée standard
 en: empty password on standard input
+fr: Effacer le disque de « {=} » et recommencer l'installation ?
+en: Erase the disk of “{1}” and start the installation again?

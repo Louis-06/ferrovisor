@@ -460,7 +460,28 @@ impl Drop for GateGuard<'_> {
     }
 }
 
+/// Travail en vol confié à un autre fil : le portail attend aussi sa fin (relâché à la destruction).
+pub struct GateHold(&'static Gate);
+
+impl Drop for GateHold {
+    fn drop(&mut self) {
+        let mut st = self.0.state.lock().unwrap();
+        st.active -= 1;
+        if st.active == 0 {
+            self.0.cv.notify_all();
+        }
+    }
+}
+
 impl Gate {
+    /// Prolonge le travail du fil courant, qui doit déjà être dans le portail.
+    pub fn hold(&'static self) -> GateHold {
+        let mut st = self.state.lock().unwrap();
+        debug_assert!(st.active > 0);
+        st.active += 1;
+        GateHold(self)
+    }
+
     pub const fn new() -> Self {
         Self {
             state: Mutex::new(GateState {

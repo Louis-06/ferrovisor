@@ -110,7 +110,7 @@ fn creation_depuis_image_cloud_ecrit_cidata_sans_secret_dans_la_config() {
     let ci = fs::read(b.cidata_iso()).unwrap();
     let text = String::from_utf8_lossy(&ci);
     assert!(!text.contains("Tr3s-Secret"));
-    assert!(text.contains("passwd: '$6$") && text.contains("local-hostname: mon-ubuntu"));
+    assert!(text.contains("passwd: '$6$") && text.contains("local-hostname: 'mon-ubuntu'"));
     assert!(text.contains("name: louis") && text.contains("groups: [sudo, adm]"));
 }
 

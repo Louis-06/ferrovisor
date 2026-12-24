@@ -1415,7 +1415,11 @@ enum InstallCommand {
     /// Suit l'installation jusqu'au bout (éjection de l'ISO et redémarrage compris)
     Watch,
     /// Reprend après un échec, un délai dépassé ou une interruption : disque vierge, redémarrage
-    Retry,
+    Retry {
+        /// Ne demande pas de confirmation
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
     /// Abandonne l'installation automatique et repasse en installation assistée (manuelle) :
     /// média de réponses effacé, disque vierge, ISO conservée
     Manual {
@@ -1547,6 +1551,21 @@ fn watch_install(manager: &Manager, name: &str, json_out: bool) -> Result<(), Co
     }
 }
 
+/// Demande confirmation ; code de sortie si la réponse n'est pas oui.
+fn declined(question: &str) -> Option<ExitCode> {
+    match confirm_text(question) {
+        Ok(true) => None,
+        Ok(false) => {
+            alerter!("Annulé.");
+            Some(ExitCode::from(1))
+        }
+        Err(e) => {
+            alerter!("fvctl : {e}");
+            Some(ExitCode::from(2))
+        }
+    }
+}
+
 /// `fvctl install NOM …` : suivi, reprise et abandon d'une installation automatique Linux.
 fn run_install(
     manager: &Manager,
@@ -1588,7 +1607,20 @@ fn run_install(
         InstallCommand::Watch => {
             watch_install(manager, vm, json_out)?;
         }
-        InstallCommand::Retry => {
+        InstallCommand::Retry { yes } => {
+            // Dans un autre état, le cœur refuse sans rien effacer.
+            let erases = matches!(
+                manager.install_phase(vm)?,
+                fv_core::InstallPhase::Failed
+                    | fv_core::InstallPhase::TimedOut
+                    | fv_core::InstallPhase::Pending
+            );
+            let question = format!("Effacer le disque de « {vm} » et recommencer l'installation ?");
+            if !yes && erases {
+                if let Some(code) = declined(&question) {
+                    return Ok(code);
+                }
+            }
             let r = manager.retry_install(vm)?;
             if json_out {
                 print_json(&json!({ "name": vm, "running": r }));
@@ -1608,18 +1640,10 @@ fn run_install(
                     fv_core::InstallPhase::None | fv_core::InstallPhase::Finalizing
                 )
             {
-                match confirm_text(&format!(
-                    "Effacer le disque de « {vm} » et repasser en installation assistée ?"
-                )) {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        alerter!("Annulé.");
-                        return Ok(ExitCode::from(1));
-                    }
-                    Err(e) => {
-                        alerter!("fvctl : {e}");
-                        return Ok(ExitCode::from(2));
-                    }
+                let question =
+                    format!("Effacer le disque de « {vm} » et repasser en installation assistée ?");
+                if let Some(code) = declined(&question) {
+                    return Ok(code);
                 }
             }
             manager.revert_to_manual(vm)?;

@@ -14,7 +14,7 @@ use fv_helper_common::sock::{authorize, bind_private_socket, is_unix_dgram, Call
 use fv_net_proto::policy::{self, IfaceClass};
 use fv_net_proto::wire::{recv_line, send_line};
 use fv_net_proto::{
-    truncate_utf8, Answer, Backend, HelperIface, LinkInfo, Request, Response, HELPER_VERSION,
+    truncate_utf8, Answer, HelperIface, LinkInfo, Request, Response, HELPER_VERSION,
     MAX_ERROR_BYTES, MAX_LINKS, PROTOCOL_VERSION,
 };
 
@@ -558,14 +558,12 @@ fn resp_json(r: &Response) -> String {
     serde_json::to_string(r).unwrap_or_else(|_| r#"{"ok":false}"#.into())
 }
 
-/// Le repli BPF, pour les messages : exposé pour la documentation du démon.
-pub const _BACKENDS: [Backend; 2] = [Backend::Vmnet, Backend::Bpf];
-
 #[cfg(test)]
 pub mod testing {
     //! Faux système pour les tests : des paires de sockets font office de réseau physique.
     use super::*;
     use crate::link::{Link, LinkMeta};
+    use fv_net_proto::Backend;
     use std::os::fd::RawFd;
     use std::sync::Mutex;
 
@@ -708,6 +706,7 @@ mod tests {
     use super::testing::*;
     use super::*;
     use fv_net_proto::client::HelperClient;
+    use fv_net_proto::Backend;
     use std::os::unix::fs::PermissionsExt;
 
     struct Rig {

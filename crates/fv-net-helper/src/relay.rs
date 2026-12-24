@@ -5,7 +5,6 @@
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixDatagram;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Duration;
 
 use fv_net_proto::MAX_FRAME;
 
@@ -137,6 +136,3 @@ pub fn run(link: &mut dyn Link, sock: &UnixDatagram, stop: &AtomicBool, c: &Coun
         }
     }
 }
-
-/// Durée maximale d'attente de l'arrêt d'un relais (boucle `IDLE_MS` + fermeture de vmnet).
-pub const STOP_WAIT: Duration = Duration::from_secs(8);

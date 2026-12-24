@@ -225,7 +225,8 @@ pub fn user_data(c: &CloudInit<'_>) -> String {
         } else {
             String::new()
         },
-        host = c.hostname,
+        // Entre guillemets : une VM peut s'appeler « 123 » ou « on ».
+        host = yaml_quote(c.hostname),
         user = c.username,
         groups = groups,
     )
@@ -234,7 +235,8 @@ pub fn user_data(c: &CloudInit<'_>) -> String {
 pub fn meta_data(c: &CloudInit<'_>) -> String {
     format!(
         "instance-id: {}\nlocal-hostname: {}\n",
-        c.instance_id, c.hostname
+        c.instance_id,
+        yaml_quote(c.hostname)
     )
 }
 
@@ -328,6 +330,7 @@ pub fn rebrand_for_clone(iso: &[u8], hostname: &str) -> Result<Vec<u8>, ImageErr
             "nom d'hôte invalide : « {hostname} »"
         )));
     }
+    let hostname = &yaml_quote(hostname);
     let (label, files) = crate::iso9660::read_flat(iso)?;
     let get = |n: &str| {
         files
@@ -461,8 +464,8 @@ keyboard:
             String::from_utf8(files.iter().find(|f| f.0 == n).unwrap().1.clone()).unwrap()
         };
         let (u, m) = (text("user-data"), text("meta-data"));
-        assert!(u.contains("\nhostname: t16h-copie\n") && !u.contains("hostname: ubuntu-test"));
-        assert!(m.contains("local-hostname: t16h-copie\n"));
+        assert!(u.contains("\nhostname: 't16h-copie'\n") && !u.contains("ubuntu-test"));
+        assert!(m.contains("local-hostname: 't16h-copie'\n"));
         assert!(!m.contains("iid-1\n") && m.starts_with("instance-id: iid-"));
         // Compte, hachage et agent inchangés ; le reste du user-data identique.
         assert!(u.contains(&format!("passwd: '{hash}'")) && u.contains("name: louis"));
@@ -502,7 +505,7 @@ keyboard:
         c.hostname = "clone-1";
         let ud = user_data(&c);
         assert!(!ud.contains("\n    passwd:") && !ud.contains("$6$"), "{ud}");
-        assert!(ud.contains("lock_passwd: false") && ud.contains("hostname: clone-1"));
+        assert!(ud.contains("lock_passwd: false") && ud.contains("hostname: 'clone-1'"));
         let iso = build_iso(&c).unwrap();
         assert!(!iso.windows(3).any(|w| w == b"$6$"));
         assert!(build_iso(&sample("pas-un-hash")).is_err());
@@ -607,7 +610,7 @@ keyboard:
         let text = String::from_utf8_lossy(&iso);
         assert!(!text.contains("Tr3s-Secret!"), "jamais en clair");
         assert!(
-            text.contains("instance-id: iid-1") && text.contains("local-hostname: ubuntu-test")
+            text.contains("instance-id: iid-1") && text.contains("local-hostname: 'ubuntu-test'")
         );
         assert!(text.contains("name: \"e*\"") && !text.contains("macaddress"));
     }

@@ -477,3 +477,33 @@ génération des clés Secure Boot sous verrou ; variables UEFI d'une mise à jo
 outils Python de la construction de la pile 3D figés par somme de contrôle. Interface : confirmation avant d'effacer des règles de
 pare-feu saisies à la main ou un tunnel, capture précédente gardée si l'enregistrement est annulé, fenêtres masquées au repos, relais du
 Dock qui ne bloquent plus la fermeture de session.
+
+## 28s. Avant la bêta : disque et téléchargements
+
+**Disque virtuel** (`dev/nvme.rs`). Le fil d'E/S traite une commande à la fois ; il attendait aussi les vidages (`F_FULLFSYNC`, environ
+4 ms sur ce Mac), et tout le reste avec lui. Un second fil s'en charge, un seul vidage sert toutes les demandes déjà reçues. Windows 11,
+4 lectures de 4 Kio en parallèle, sans cache, deux passages de 4 s :
+
+| Pendant la mesure | Avant | Maintenant |
+|---|---|---|
+| rien d'autre | 27 500 à 42 100 lectures/s | 20 300 à 38 600 lectures/s |
+| 1 programme enregistre en continu | 2 900 à 3 100 lectures/s | 17 700 à 23 600 lectures/s |
+| 4 programmes enregistrent | 1 400 à 1 500 lectures/s | 23 300 à 42 300 lectures/s |
+| enregistrements garantis, 4 programmes | 370 à 380 par seconde | 480 à 490 par seconde |
+
+La première ligne ne passe pas par le code changé : l'écart est la variation d'un passage à l'autre.
+
+**Écritures garanties (FUA)** : le drapeau était ignoré. Après une coupure de courant du Mac, une écriture annoncée comme garantie pouvait
+manquer. Il est maintenant respecté. Démarrage de Windows jusqu'à l'agent : 9,3 et 9,5 s avant, 11,0 et 10,0 s maintenant.
+
+Essais sous Ubuntu, 2 à 4 programmes qui enregistrent sans arrêt : moteur tué, instantané à chaud puis retour, disque du Mac plein puis
+libéré. Aucun enregistrement garanti perdu, aucune erreur du système. Une vraie coupure de courant n'a pas été essayée.
+
+**Téléchargements** : un passage est limité à 30 s et seuls trois étaient permis par serveur ; une grosse image n'arrivait donc pas au bout
+sur une connexion lente. Un passage qui avance ne compte plus.
+
+**Installation de Linux en échec** : « Reprendre » et « Installer à la main » effacent le disque ; l'app et `fvctl` le disent et demandent
+confirmation.
+
+**Réseau** : envoi depuis la VM 460 à 535 Mo/s, réception 760 à 1 120 Mo/s (Ubuntu, NAT). L'envoi se fait paquet par paquet ; le grouper
+(TSO) demanderait de revoir le démon, laissé pour après la bêta.

@@ -273,6 +273,9 @@ pub(crate) fn save(sh: &Shared, req: &SaveRequest) -> Result<SaveInfo, String> {
         }
     }
     check_supported(sh)?;
+    if crate::diskfull::waiting() {
+        return Err("le disque du Mac était plein : reprenez la VM, puis réessayez".into());
+    }
     let n = sh.cpus.len();
     let mut steps = Vec::new();
     let t = Instant::now();

@@ -17,11 +17,25 @@ extern "C" fn on_sigint(_: libc::c_int) {
     CANCEL.store(true, Ordering::Relaxed);
 }
 
-fn catch_ctrl_c() {
+/// Ctrl-C redevient ordinaire à la destruction : le reste de la commande ne lit pas `CANCEL`.
+struct CtrlC;
+
+impl Drop for CtrlC {
+    fn drop(&mut self) {
+        // SAFETY: rétablit l'action par défaut.
+        unsafe {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+        }
+    }
+}
+
+#[must_use]
+fn catch_ctrl_c() -> CtrlC {
     // SAFETY: le gestionnaire n'écrit qu'un booléen atomique (async-signal-safe).
     unsafe {
         libc::signal(libc::SIGINT, on_sigint as *const () as libc::sighandler_t);
     }
+    CtrlC
 }
 
 fn state_label(s: CacheState) -> String {
@@ -139,7 +153,7 @@ impl Meter {
 /// Télécharge `e` dans le cache (ou le vérifie s'il y est déjà).
 pub fn pull(manager: &Manager, e: &Entry, quiet: bool) -> Result<std::path::PathBuf, CoreError> {
     CANCEL.store(false, Ordering::Relaxed);
-    catch_ctrl_c();
+    let _ctrl_c = catch_ctrl_c();
     let meter = std::cell::RefCell::new(Meter::new(quiet));
     let r = manager.fetch_image(
         e.id,
@@ -252,7 +266,7 @@ pub fn run(
             let e = resolve(&image)?;
             let t = Instant::now();
             CANCEL.store(false, Ordering::Relaxed);
-            catch_ctrl_c();
+            let _ctrl_c = catch_ctrl_c();
             let meter = std::cell::RefCell::new(Meter::new(json_out));
             let r = manager.verify_image(e.id, &CANCEL, &|p| meter.borrow_mut().show(p));
             meter.borrow().finish();

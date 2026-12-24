@@ -18,6 +18,8 @@ pub enum Fault {
     Status(u16),
     /// Coupe la connexion après `n` octets de corps, une seule fois.
     CutOnce(u64),
+    /// Coupe chaque connexion après `n` octets de corps.
+    CutAlways(u64),
     /// Ignore `Range` : répond 200 avec tout le fichier.
     IgnoreRange,
     /// Répond 200 avec une courte page HTML (comme une page de blocage anti-robots).
@@ -209,7 +211,7 @@ fn serve(
     h.push_str("\r\n");
     conn.write_all(h.as_bytes())?;
     let mut remaining = match fault {
-        Some(Fault::CutOnce(n)) => n.min(len),
+        Some(Fault::CutOnce(n) | Fault::CutAlways(n)) => n.min(len),
         _ => len,
     };
     let mut buf = vec![0u8; 64 * 1024];
