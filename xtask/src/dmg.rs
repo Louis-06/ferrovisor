@@ -11,7 +11,7 @@ const READ_ME: &str = "Ferrovisor {version} (arm64, macOS 15 ou plus récent)
 =====================================================
 
 Ferrovisor est un hyperviseur open source pour Mac Apple Silicon : machines virtuelles Windows 11 ARM
-et Linux, sans QEMU. Cette version est une préversion (alpha), signée « ad hoc » : elle n'est pas
+et Linux, sans QEMU. Cette version est une préversion (bêta), signée « ad hoc » : elle n'est pas
 notariée par Apple.
 
 1. Installation
@@ -68,7 +68,7 @@ Licence Apache-2.0. Code source et signalement de problèmes : dépôt GitHub du
 const READ_ME_EN: &str = "Ferrovisor {version} (arm64, macOS 15 or later)
 ================================================
 
-Ferrovisor runs Windows 11 ARM and arm64 Linux virtual machines on Apple Silicon Macs. This is an alpha
+Ferrovisor runs Windows 11 ARM and arm64 Linux virtual machines on Apple Silicon Macs. This is a beta
 version: expect bugs and back up anything important. It has only been tested on an M5 Mac with macOS 27.
 
 1. Install

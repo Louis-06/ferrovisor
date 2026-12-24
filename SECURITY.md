@@ -2,7 +2,7 @@
 
 ## Project status
 
-Ferrovisor is **alpha software**. It has had **no independent security audit**.
+Ferrovisor is **beta software**. It has had **no independent security audit**.
 
 - Do not run malware in it, and do not rely on it to contain a hostile system.
 - Do not keep sensitive data in it without a backup elsewhere.

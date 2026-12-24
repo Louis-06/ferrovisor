@@ -1,8 +1,8 @@
 # Ferrovisor
 
 > [!WARNING]
-> **Alpha software, not finished.** Some features are missing, others may break, and the VM format may change
-> without a migration path. Back up anything important, and do not use Ferrovisor to contain hostile code.
+> **Beta software, tested on one Mac only.** Expect bugs. Back up anything important, and do not use Ferrovisor to
+> contain hostile code.
 
 Ferrovisor is an open-source virtualization app for **Apple Silicon Macs**. It aims for an experience close to
 Parallels Desktop, with Windows 11 ARM and arm64 Linux as guest systems. Its engine, `fv-vmm`, is written in Rust on
@@ -70,10 +70,6 @@ If you try another Mac or macOS version, please
 [tell us how it went](https://github.com/Louis-06/ferrovisor/issues/new/choose), even when everything works.
 
 ## Install
-
-> [!NOTE]
-> **Known issue in 1.0.0-alpha.1 and 1.0.0-alpha.2:** with 3D acceleration on, some Windows text can disappear (for
-> example file names in File Explorer). Files are not affected. This is fixed in 1.0.0-alpha.3.
 
 You need an Apple Silicon Mac. For Windows, you must provide the Windows 11 ARM ISO and hold a valid license.
 
