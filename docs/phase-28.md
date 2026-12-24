@@ -348,9 +348,31 @@ traduit OpenGL en Direct3D 12, que Ferrovisor accélère : Blender voit une cart
 | `--debug-gpu-force-workarounds` | interface et scène exactes ; vue 3D à 2,3 images/s (solide) et 1,9 (matériaux), fenêtre 1600x1000 ; rendu EEVEE 960x540 en 41 s |
 | `--gpu-backend vulkan` | aucune carte acceptée (Venus : ni `VK_KHR_swapchain` ni geometry shaders ; pack : pas de « dual source blending ») ; retour à OpenGL |
 
-Trop lent pour travailler. Pendant le dessin, Blender n'utilise qu'un quart de cœur et le processus 3D attend presque tout le temps :
+Trop lent pour travailler (amélioré ensuite : § 28o). Pendant le dessin, Blender n'utilise qu'un quart de cœur et le processus 3D attend presque tout le temps :
 la piste est l'attente entre les deux, pas la puissance de la carte.
 
 **Restent** : à la fermeture, `vkcube` s'arrête parfois sur une erreur de Venus, avec l'ancien moteur comme avec le nouveau. Non relus :
 présentation (DXGI), contextes différés, tessellation et vidéo de Direct3D 11. Dans Direct3D 12 et 11, certains décalages lus par la
 carte graphique elle-même ne sont pas vérifiés : ils restent dans la mémoire du processus 3D de la VM.
+
+## 28o. Des réponses 3D plus rapides sous Windows
+
+Une trace des silences entre Blender et le moteur 3D a montré deux trous : 27 ms à chaque petite texture partagée, 10 à 46 ms à
+chaque fin de travail, alors que la carte avait fini. La cause était dans `fv-vmm` : le fil qui traite les commandes recopiait
+l'écran de la VM (37 Mo en 3840x2400) **avant** de rendre ses réponses. Il y passait 71 % de son temps.
+
+- L'écran est recopié par son propre fil (`crates/fv-vmm/src/dev/scanout.rs`) : toutes les 16 ms, ou au changement d'image.
+- Les réponses partent dès que les commandes sont traitées.
+
+Tous les programmes 3D de Windows passent par ce chemin ; seul Blender a été mesuré.
+
+| Blender 5.3.1, fenêtre 1600x1000, écran 3840x2400 | Avant | Après |
+|---|---|---|
+| Vue solide | 2,3 images/s | 14,9 images/s |
+| Vue matériaux | 1,9 image/s | 10,8 images/s |
+| Rendu EEVEE 960x540 (premier rendu de la séance) | 41 s | 18 s |
+
+Vérifié : `d3d11_probe`, `d3d11_window`, `d3d11_close`, `d3d12_window`, `d3d12_probe --complet`, bureau Ubuntu en 3D.
+
+**Restent** : le pilote Windows dort au moins 1 ms à chaque réponse attendue ; il est signé, donc pas modifiable ici. Sans
+`--debug-gpu-force-workarounds`, Blender plante toujours dans `OpenGLOn12.dll`, à la même adresse.

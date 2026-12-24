@@ -1,0 +1,260 @@
+//! Écran 3D sous Windows : recopie du blob affiché vers l'image présentée, dans son propre fil.
+//!
+//! La recopie d'un écran 4K prend plusieurs millisecondes. Faite par le fil des commandes, elle retardait d'autant
+//! chaque réponse à l'invité (étape 28o) : 71 % du temps de ce fil dans Blender.
+
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use super::virtio_gpu::Shared;
+
+/// Période de relecture : l'invité peut dessiner dans le blob affiché sans prévenir.
+const REFRESH: Duration = Duration::from_millis(16);
+/// Écart minimal entre deux recopies, même si l'invité change de blob plus souvent.
+const MIN_GAP: Duration = Duration::from_millis(7);
+
+/// Projection (lecture seule) du segment de mémoire partagée du blob.
+pub(super) struct ScanMap {
+    pub ptr: *mut libc::c_void,
+    pub len: usize,
+}
+
+// SAFETY: projection en lecture seule, valide jusqu'à `drop`.
+unsafe impl Send for ScanMap {}
+// SAFETY: idem ; aucune écriture par ce pointeur.
+unsafe impl Sync for ScanMap {}
+
+impl Drop for ScanMap {
+    fn drop(&mut self) {
+        // SAFETY: projection obtenue par mmap.
+        unsafe { libc::munmap(self.ptr, self.len) };
+    }
+}
+
+pub(super) struct BlobScanout {
+    pub res: u32,
+    pub map: ScanMap,
+    /// Rectangle affiché (x, y, largeur, hauteur).
+    pub rect: (u32, u32, u32, u32),
+    pub stride: usize,
+    pub offset: usize,
+    pub layout: [usize; 3],
+}
+
+#[derive(Default)]
+struct Slot {
+    scan: Option<Arc<BlobScanout>>,
+    /// Nouveau blob, pas encore recopié.
+    fresh: bool,
+    quit: bool,
+}
+
+type Shelf = Arc<(Mutex<Slot>, Condvar)>;
+
+/// Blob affiché et fil qui le recopie.
+pub(super) struct Presenter {
+    slot: Shelf,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Presenter {
+    pub fn new(shared: Arc<Shared>) -> std::io::Result<Self> {
+        let slot = Shelf::default();
+        let s = slot.clone();
+        let thread = std::thread::Builder::new()
+            .name("gpu3d-ecran".into())
+            .spawn(move || run(&s, &shared))?;
+        Ok(Self {
+            slot,
+            thread: Some(thread),
+        })
+    }
+
+    /// Affiche `scan`.
+    pub fn set(&self, scan: BlobScanout) {
+        let mut s = self.slot.0.lock().unwrap();
+        s.scan = Some(Arc::new(scan));
+        s.fresh = true;
+        drop(s);
+        self.slot.1.notify_one();
+    }
+
+    /// Plus de blob affiché. Une recopie en cours finit sous le verrou de l'image ; aucune ne commence après.
+    pub fn clear(&self) {
+        self.slot.0.lock().unwrap().scan = None;
+    }
+
+    /// Taille du blob affiché.
+    pub fn size(&self) -> Option<(u32, u32)> {
+        let s = self.slot.0.lock().unwrap();
+        s.scan.as_ref().map(|s| (s.rect.2, s.rect.3))
+    }
+
+    pub fn shows(&self, res: u32) -> bool {
+        let s = self.slot.0.lock().unwrap();
+        s.scan.as_ref().is_some_and(|s| s.res == res)
+    }
+}
+
+impl Drop for Presenter {
+    fn drop(&mut self) {
+        self.slot.0.lock().unwrap().quit = true;
+        self.slot.1.notify_one();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn run(slot: &Shelf, shared: &Shared) {
+    loop {
+        {
+            let mut s = slot.0.lock().unwrap();
+            let t0 = Instant::now();
+            loop {
+                if s.quit {
+                    return;
+                }
+                if s.scan.is_none() {
+                    s = slot.1.wait(s).unwrap();
+                    continue;
+                }
+                let due = if s.fresh { MIN_GAP } else { REFRESH };
+                let Some(left) = due.checked_sub(t0.elapsed()).filter(|d| !d.is_zero()) else {
+                    break;
+                };
+                s = slot.1.wait_timeout(s, left).unwrap().0;
+            }
+        }
+        // L'image d'abord, le blob ensuite : après `clear`, plus rien n'est écrit par-dessus l'écran 2D.
+        let mut f = shared.frame.lock().unwrap();
+        let scan = {
+            let mut s = slot.0.lock().unwrap();
+            s.fresh = false;
+            s.scan.clone()
+        };
+        let Some(sc) = scan else { continue };
+        if (f.width, f.height) != (sc.rect.2, sc.rect.3) {
+            continue;
+        }
+        let changed = copy(&sc, &mut f.pixels);
+        drop(f);
+        if changed {
+            shared.generation.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// Recopie le blob dans `dst` (BGRX serré) ; `true` si un pixel a changé.
+fn copy(sc: &BlobScanout, dst: &mut [u8]) -> bool {
+    let (x, y, w, _) = sc.rect;
+    let row_len = w as usize * 4;
+    // SAFETY: projection valide de `len` octets, gardée par `sc`.
+    let src = unsafe { std::slice::from_raw_parts(sc.map.ptr as *const u8, sc.map.len) };
+    let mut changed = false;
+    let mut row = vec![0u8; row_len];
+    for (line, drow) in dst.chunks_exact_mut(row_len).enumerate() {
+        let s = sc.offset + (y as usize + line) * sc.stride + x as usize * 4;
+        let Some(srow) = src.get(s..s + row_len) else {
+            break;
+        };
+        let srow: &[u8] = match sc.layout {
+            [0, 1, 2] => srow,
+            l => {
+                for (o, p) in row.chunks_exact_mut(4).zip(srow.chunks_exact(4)) {
+                    o[0] = p[l[0]];
+                    o[1] = p[l[1]];
+                    o[2] = p[l[2]];
+                    o[3] = 0xff;
+                }
+                &row
+            }
+        };
+        if drow != srow {
+            drow.copy_from_slice(srow);
+            changed = true;
+        }
+    }
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Blob de 2 × 2 pixels, rempli de `v`.
+    fn blob(res: u32, v: u8) -> BlobScanout {
+        // SAFETY: projection anonyme d'une page, libérée par `ScanMap`.
+        let ptr = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                16384,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANON,
+                -1,
+                0,
+            )
+        };
+        assert_ne!(ptr, libc::MAP_FAILED);
+        // SAFETY: la page vient d'être projetée.
+        unsafe { std::ptr::write_bytes(ptr as *mut u8, v, 64) };
+        BlobScanout {
+            res,
+            map: ScanMap { ptr, len: 16384 },
+            rect: (0, 0, 2, 2),
+            stride: 16,
+            offset: 0,
+            layout: [0, 1, 2],
+        }
+    }
+
+    fn wait(sh: &Shared, v: u8) -> bool {
+        (0..200).any(|_| {
+            std::thread::sleep(Duration::from_millis(5));
+            sh.frame.lock().unwrap().pixels.iter().all(|p| *p == v)
+        })
+    }
+
+    #[test]
+    fn affiche_change_puis_se_tait() {
+        let sh = Shared::new(2, 2);
+        {
+            let mut f = sh.frame.lock().unwrap();
+            (f.width, f.height) = (2, 2);
+            f.pixels = vec![0; 16];
+        }
+        let p = Presenter::new(sh.clone()).unwrap();
+        p.set(blob(1, 7));
+        assert!(wait(&sh, 7));
+        assert!(p.shows(1) && p.size() == Some((2, 2)));
+        p.set(blob(2, 9));
+        assert!(wait(&sh, 9) && !p.shows(1));
+        // Une fois retiré, le blob n'écrase plus l'écran 2D.
+        p.clear();
+        sh.frame.lock().unwrap().pixels.fill(3);
+        std::thread::sleep(REFRESH * 3);
+        assert!(wait(&sh, 3));
+        // Taille différente de l'image : rien n'est écrit.
+        sh.frame.lock().unwrap().pixels = vec![5; 4];
+        sh.frame.lock().unwrap().width = 1;
+        p.set(blob(3, 1));
+        std::thread::sleep(REFRESH * 3);
+        assert!(wait(&sh, 5));
+    }
+
+    #[test]
+    fn composantes_reordonnees() {
+        let b = blob(1, 0);
+        // SAFETY: la page du blob, inscriptible dans ce test.
+        unsafe { std::ptr::copy_nonoverlapping([1u8, 2, 3, 4].as_ptr(), b.map.ptr as *mut u8, 4) };
+        let b = BlobScanout {
+            layout: [2, 1, 0],
+            ..b
+        };
+        let mut d = [0u8; 16];
+        assert!(copy(&b, &mut d));
+        assert_eq!(d[..4], [3, 2, 1, 0xff]);
+        assert!(!copy(&b, &mut d));
+    }
+}
