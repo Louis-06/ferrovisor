@@ -110,6 +110,14 @@ final class FileExportCoordinator: @unchecked Sendable {
         return job.outcome ?? .failure(String(localized: "délai dépassé"))
     }
 
+    /// L'export est lancé et pas encore terminé.
+    var isExporting: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let job else { return false }
+        return job.outcome == nil
+    }
+
     func cancelAndDiscard() {
         lock.lock()
         let j = job
@@ -211,6 +219,8 @@ final class ClipboardFileProvider: NSObject, NSPasteboardItemDataProvider, @unch
 final class DragPromiseDelegate: NSObject, NSFilePromiseProviderDelegate, @unchecked Sendable {
     let coordinator: FileExportCoordinator
     private let queue = OperationQueue()
+    private let trackerLock = NSLock()
+    private var tracker = DeliveryTracker()
 
     init(coordinator: FileExportCoordinator) {
         self.coordinator = coordinator
@@ -227,6 +237,8 @@ final class DragPromiseDelegate: NSObject, NSFilePromiseProviderDelegate, @unche
         _ p: NSFilePromiseProvider, writePromiseTo url: URL,
         completionHandler: @escaping (Error?) -> Void
     ) {
+        track { $0.begin() }
+        defer { track { $0.end() } }
         let outcome = coordinator.result()
         let i = index(p)
         guard outcome.ok, i < outcome.items.count else {
@@ -260,11 +272,27 @@ final class DragPromiseDelegate: NSObject, NSFilePromiseProviderDelegate, @unche
         }
     }
 
-    /// Fin de la session : le Finder peut encore demander les fichiers un moment, puis on nettoie.
+    private func track<T>(_ body: (inout DeliveryTracker) -> T) -> T {
+        trackerLock.lock()
+        defer { trackerLock.unlock() }
+        return body(&tracker)
+    }
+
+    /// Fin de la session : le Finder demande ensuite les fichiers, à son rythme. Nettoyage 120 s
+    /// après la fin de l'export et de la dernière livraison (aussi pour un glisser abandonné).
     func discardLater() {
-        let coordinator = coordinator
-        Task.detached {
-            try? await Task.sleep(for: .seconds(120))
+        Task.detached { [self] in
+            let ended = Date()
+            while true {
+                try? await Task.sleep(for: .seconds(5))
+                // Un export resté sans réponse au-delà de son délai ne retient plus le nettoyage.
+                let running =
+                    coordinator.isExporting
+                    && Date().timeIntervalSince(ended) < transferExportTimeout()
+                if track({ $0.shouldDiscard(exportRunning: running, now: Date(), grace: 120) }) {
+                    break
+                }
+            }
             coordinator.cancelAndDiscard()
         }
     }

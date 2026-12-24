@@ -299,16 +299,33 @@ impl VmBundle {
 
     /// Enregistre la configuration de façon atomique (fichier temporaire + rename).
     pub fn save(&self, config: &VmConfig) -> Result<(), ConfigError> {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static SEQ: AtomicU32 = AtomicU32::new(0);
         let path = self.config_path();
-        let tmp = self.root.join("config.json.tmp");
+        // Nom propre à cette écriture : l'app et `fvctl` peuvent enregistrer au même instant.
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = self
+            .root
+            .join(format!("config.json.{}-{n}.tmp", std::process::id()));
         let json = serde_json::to_vec_pretty(config).map_err(|source| ConfigError::Json {
             path: path.clone(),
             source,
         })?;
-        fs::write(&tmp, json)
-            .map_err(|e| ConfigError::io(format!("écriture de {}", tmp.display()), e))?;
-        fs::rename(&tmp, &path)
-            .map_err(|e| ConfigError::io(format!("remplacement de {}", path.display()), e))
+        // Vraiment sur le disque avant de remplacer l'ancienne : une coupure de courant ne doit pas laisser
+        // une configuration vide.
+        let written = fs::File::create(&tmp).and_then(|mut f| {
+            std::io::Write::write_all(&mut f, &json)?;
+            f.sync_all()
+        });
+        written
+            .map_err(|e| ConfigError::io(format!("écriture de {}", tmp.display()), e))
+            .and_then(|()| {
+                fs::rename(&tmp, &path)
+                    .map_err(|e| ConfigError::io(format!("remplacement de {}", path.display()), e))
+            })
+            .inspect_err(|_| {
+                let _ = fs::remove_file(&tmp);
+            })
     }
 }
 

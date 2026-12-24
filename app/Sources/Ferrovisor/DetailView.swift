@@ -926,11 +926,13 @@ private struct Gpu3dDialogs: ViewModifier {
 /// Relevés et feuilles de l'onglet Réseau.
 private struct NetworkTasks: ViewModifier {
     @Environment(AppModel.self) private var model
+    @State private var visibility = VisibilityGate()
     let vm: VmInfo
     private var isRunning: Bool { vm.state == .running }
 
     func body(content: Content) -> some View {
         content
+        .windowVisibility(visibility)
         // Statistiques en direct : une fois par seconde tant que la VM tourne et que la fiche est affichée.
         .task(id: "stats-\(vm.name)-\(vm.state)") {
             guard isRunning || vm.state == .starting else {
@@ -939,6 +941,8 @@ private struct NetworkTasks: ViewModifier {
             }
             var tick = 0
             while !Task.isCancelled {
+                await visibility.waitUntilVisible()
+                if Task.isCancelled { return }
                 await model.refreshStats(vm.name)
                 // L'adresse arrive quelques secondes après le démarrage : relecture chaque seconde
                 // tant qu'une carte n'en a pas, toutes les 5 s ensuite (bail renouvelé, changé).

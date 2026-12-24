@@ -27,6 +27,21 @@ fn suspended_marker(bundle: &VmBundle) -> PathBuf {
     bundle.root().join("suspended")
 }
 
+/// Réglages de l'utilisateur, mis de côté le temps de relancer le matériel de la séance suspendue.
+fn kept_config(bundle: &VmBundle) -> PathBuf {
+    bundle.root().join("config.before-resume.json")
+}
+
+/// Reprise interrompue (arrêt brutal) : remet les réglages de l'utilisateur.
+pub(crate) fn recover_session_config(bundle: &VmBundle) {
+    let kept = kept_config(bundle);
+    if kept.is_file() {
+        if let Err(e) = fs::rename(&kept, bundle.config_path()) {
+            warn!(%e, "réglages d'avant la reprise non remis");
+        }
+    }
+}
+
 fn paused_marker(bundle: &VmBundle) -> PathBuf {
     bundle.run_dir().join("paused")
 }
@@ -40,6 +55,11 @@ pub(crate) fn suspended_id(bundle: &VmBundle) -> Option<String> {
 /// La VM est-elle figée ? Le marqueur d'une séance précédente ne compte pas.
 pub(crate) fn is_paused(bundle: &VmBundle, state: &VmState) -> bool {
     *state == VmState::Running && paused_marker(bundle).exists()
+}
+
+/// Pause décidée par `fv-vmm`, faute de place sur le disque du Mac (voir `diskfull.rs`).
+pub(crate) fn paused_by_full_disk(bundle: &VmBundle) -> bool {
+    fs::read_to_string(paused_marker(bundle)).is_ok_and(|s| s.trim() == "disk-full")
 }
 
 pub(crate) fn clear_paused(bundle: &VmBundle) {
@@ -165,14 +185,13 @@ impl Manager {
     }
 
     /// Reprend une VM suspendue. Sur échec, elle reste suspendue : l'utilisateur peut réessayer
-    /// ou abandonner sa mémoire ([`Manager::discard_suspended`]).
+    /// ou abandonner sa mémoire ([`Manager::discard_suspended`]). Verrou d'opération tenu.
     pub(crate) fn resume_suspended(
         &self,
         bundle: &VmBundle,
         name: &str,
         id: &str,
     ) -> Result<RunningVm, CoreError> {
-        let _lock = OpLock::acquire_suspended(bundle, name)?;
         let failed = |why: String| {
             CoreError::Suspend(format!(
                 "la VM n'a pas pu reprendre : {why}. Réessayez, ou abandonnez l'état suspendu \
@@ -194,10 +213,19 @@ impl Manager {
         }
         let session = VmBundle::at(bundle.snapshot_dir(id)).load().ok();
         if let Some(s) = &session {
+            let kept = kept_config(bundle);
+            let tmp = kept.with_extension("tmp");
+            fs::copy(bundle.config_path(), &tmp)
+                .and_then(|_| fs::rename(&tmp, &kept))
+                .map_err(|source| CoreError::Io {
+                    context: "sauvegarde des réglages".into(),
+                    source,
+                })?;
             bundle.save(&session_hardware(s, &current))?;
         }
         let resumed = self.reload_memory(bundle, &meta, &current, &|_| {});
         bundle.save(&current)?;
+        let _ = remove_any(&kept_config(bundle));
         let vm = resumed.map_err(failed)?;
         self.drop_suspended(bundle);
         self.sync_guest_clock(bundle);

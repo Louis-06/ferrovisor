@@ -27,6 +27,52 @@ pub fn pid_alive(pid: u32) -> bool {
 }
 
 /// Envoie un signal.
+/// Pid du fichier `path` si ce processus vit encore **et** que c'est bien lui qui l'a écrit : après un
+/// redémarrage du Mac, le même numéro peut appartenir à un tout autre programme.
+pub fn read_live_pid(path: &Path) -> Option<u32> {
+    let pid = read_pid(path)?;
+    let written = fs::metadata(path).and_then(|m| m.modified()).ok()?;
+    (pid_alive(pid) && started_before(pid, written)).then_some(pid)
+}
+
+/// Le processus existait-il déjà à l'instant `t` ? `false` aussi pour un processus terminé que son parent
+/// n'a pas encore relevé.
+#[cfg(target_os = "macos")]
+fn started_before(pid: u32, t: std::time::SystemTime) -> bool {
+    /// L'horloge du Mac peut être corrigée de peu entre les deux instants.
+    const SLACK: Duration = Duration::from_secs(5);
+    // SAFETY: `proc_bsdinfo` n'est fait que d'entiers : tout à zéro est valide.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: tampon de `size` octets, valide pendant l'appel.
+    let n = unsafe {
+        libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            std::ptr::from_mut(&mut info).cast(),
+            size,
+        )
+    };
+    n == size && std::time::UNIX_EPOCH + Duration::from_secs(info.pbi_start_tvsec) <= t + SLACK
+}
+
+#[cfg(not(target_os = "macos"))]
+fn started_before(_: u32, _: std::time::SystemTime) -> bool {
+    true
+}
+
+/// Relève l'enfant à sa fin. Sans cela, une VM lancée par l'app resterait, éteinte, un processus
+/// « zombie » que `kill(pid, 0)` déclare vivant.
+pub fn reap(mut child: Child) {
+    let _ = std::thread::Builder::new()
+        .name("fv-reap".into())
+        .stack_size(64 * 1024)
+        .spawn(move || {
+            let _ = child.wait();
+        });
+}
+
 pub fn signal(pid: u32, sig: libc::c_int) {
     if let Ok(pid) = libc::pid_t::try_from(pid) {
         if pid > 0 {
@@ -177,5 +223,32 @@ mod tests {
         child.wait().unwrap();
         assert_eq!(fs::read_to_string(&log).unwrap().trim(), "bonjour");
         assert_eq!(tail(&log, 5), "bonjour");
+    }
+
+    #[test]
+    fn pid_d_un_autre_programme_ou_zombie_n_est_pas_vivant() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("vmm.pid");
+        fs::write(&f, std::process::id().to_string()).unwrap();
+        assert_eq!(read_live_pid(&f), Some(std::process::id()));
+        // Fichier d'avant un redémarrage du Mac : le processus d'aujourd'hui est plus jeune que lui.
+        let old = std::time::SystemTime::now() - Duration::from_secs(30 * 24 * 3600);
+        File::options()
+            .write(true)
+            .open(&f)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        #[cfg(target_os = "macos")]
+        assert_eq!(read_live_pid(&f), None);
+        // Enfant terminé mais pas relevé, puis relevé.
+        let child = Command::new("/usr/bin/true").spawn().unwrap();
+        let pid = child.id();
+        fs::write(&f, pid.to_string()).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        #[cfg(target_os = "macos")]
+        assert_eq!(read_live_pid(&f), None);
+        reap(child);
+        assert!(wait_gone(pid, Duration::from_secs(5)));
     }
 }

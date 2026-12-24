@@ -238,7 +238,8 @@ impl NvDir {
         decode_file(&self.load_raw(name)?)
     }
 
-    /// Écrit l'état (fichier temporaire puis renommage : un arrêt brutal laisse l'ancien état).
+    /// Écrit l'état (fichier temporaire, synchronisation, renommage : un arrêt brutal ou une coupure
+    /// laisse l'ancien état ou le nouveau, jamais un fichier partiel).
     pub fn store(&self, name: &str, plain: &[u8]) -> Result<(), u32> {
         let file = encode_file(plain)?;
         let path = self.file_path(name, false)?;
@@ -255,11 +256,18 @@ impl NvDir {
                 f.set_permissions(fs::Permissions::from_mode(self.mode))?;
             }
             f.write_all(&file)?;
+            // Le contenu doit être sur le disque avant que le nom ne le désigne.
+            f.sync_all()?;
             drop(f);
             fs::rename(&tmp, &path)
         })();
         match res {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                // Rend le renommage durable. Un échec n'est pas remonté : le nouvel état est en
+                // place, et le TPM passerait en panne pour une écriture faite.
+                let _ = fs::File::open(&self.dir).and_then(|d| d.sync_all());
+                Ok(())
+            }
             Err(_) => {
                 let _ = fs::remove_file(&tmp);
                 Err(TPM_FAIL)
@@ -433,6 +441,17 @@ mod tests {
         nv.delete("permall", true).unwrap();
         assert_eq!(nv.delete("permall", false), Ok(()));
         assert_eq!(nv.delete("permall", true), Err(TPM_FAIL));
+    }
+
+    #[test]
+    fn ecriture_ratee_sans_temporaire() {
+        let d = tempfile::tempdir().unwrap();
+        let nv = NvDir::new(d.path(), None).unwrap();
+        // La destination est un dossier : le renommage échoue.
+        let path = nv.file_path("permall", false).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert_eq!(nv.store("permall", b"etat"), Err(TPM_FAIL));
+        assert!(!nv.file_path("permall", true).unwrap().exists());
     }
 
     #[test]

@@ -444,7 +444,6 @@ impl MmioDevice for TpmCrb {
             R_CTRL_CANCEL => {}
             _ => {}
         }
-        let _ = R_CMD_ADDR;
     }
 }
 

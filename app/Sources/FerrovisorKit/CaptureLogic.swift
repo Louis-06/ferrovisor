@@ -11,6 +11,27 @@ extension HexLineInfo: Identifiable {}
 extension StreamBlockInfo: Identifiable {}
 
 public enum CaptureLogic {
+    /// Dossier des copies pcapng ouvertes dans Wireshark.
+    public static var temporaryFolder: URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("ferrovisor-captures", isDirectory: true)
+    }
+
+    /// Efface les copies de plus d'un jour : pas plus tôt, Wireshark peut encore les lire
+    /// (« Enregistrer sous » repart du fichier).
+    public static func purgeTemporaryCaptures(
+        in folder: URL = temporaryFolder, olderThan age: TimeInterval = 86_400, now: Date = Date()
+    ) {
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        for file in files where file.pathExtension == "pcapng" {
+            guard
+                let date = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                now.timeIntervalSince(date) > age
+            else { continue }
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
     /// Nombre maximal de lignes gardées côté interface (les plus anciennes sortent) : la liste reste
     /// fluide même avec des dizaines de milliers de paquets, le tampon complet reste dans le démon.
     public static let displayLimit = 50_000

@@ -2416,6 +2416,19 @@ extern "C" fn on_sigint(_: libc::c_int) {
     STOP_LIVE.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Capture de `capture live` : arrêtée et retirée sur toute sortie (erreur, tube fermé, fin).
+struct LiveCapture<'a> {
+    manager: &'a Manager,
+    id: u32,
+}
+
+impl Drop for LiveCapture<'_> {
+    fn drop(&mut self) {
+        let _ = self.manager.capture_stop(self.id);
+        let _ = self.manager.capture_remove(self.id);
+    }
+}
+
 fn dir_text(d: fv_core::capture::CaptureDir) -> &'static str {
     match d {
         fv_core::capture::CaptureDir::FromVm => "VM→",
@@ -2714,12 +2727,20 @@ fn run_capture(
         } => {
             let spec = spec_of(&target, nic, filter, file, false, snaplen, 8)?;
             let c = manager.capture_start(spec)?;
+            let live = LiveCapture { manager, id: c.id };
             // SAFETY: gestionnaire minimal (drapeau atomique).
             unsafe {
-                libc::signal(libc::SIGINT, on_sigint as *const () as usize);
+                for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+                    libc::signal(signal, on_sigint as *const () as usize);
+                }
             }
             if !json_out {
-                alerter!("{} — Ctrl-C pour arrêter.", c.target_text);
+                // `writeln!` : un tube fermé (`| head`) ne doit pas faire paniquer.
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "{}",
+                    t!("{} — Ctrl-C pour arrêter.", c.target_text)
+                );
             }
             let start = std::time::Instant::now();
             let (mut after, mut shown) = (1u64, 0usize);
@@ -2727,10 +2748,15 @@ fn run_capture(
                 let p = manager.capture_read(c.id, after, 500, "")?;
                 after = p.next;
                 for r in &p.rows {
-                    if json_out {
-                        print_json(&serde_json::to_value(r).unwrap_or_default());
+                    let line = if json_out {
+                        let value = serde_json::to_value(r).unwrap_or_default();
+                        serde_json::to_string_pretty(&value).unwrap_or_default()
                     } else {
-                        println!("{}", packet_line(r, false));
+                        packet_line(r, false)
+                    };
+                    if writeln!(std::io::stdout(), "{line}").is_err() {
+                        STOP_LIVE.store(true, std::sync::atomic::Ordering::Relaxed);
+                        break;
                     }
                     shown += 1;
                     if count.is_some_and(|n| shown >= n) {
@@ -2746,13 +2772,17 @@ fn run_capture(
                 }
             }
             let end = manager.capture_stop(c.id);
-            let _ = manager.capture_remove(c.id);
+            drop(live);
             if !json_out {
                 if let Ok(e) = end {
-                    alerter!(
-                        "{shown} paquet(s) affiché(s) ; {} retenus, {} bloqués.",
-                        e.matched,
-                        e.blocked
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "{}",
+                        t!(
+                            "{shown} paquet(s) affiché(s) ; {} retenus, {} bloqués.",
+                            e.matched,
+                            e.blocked
+                        )
                     );
                 }
             }

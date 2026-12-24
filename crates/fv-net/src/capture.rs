@@ -7,6 +7,7 @@
 use std::collections::VecDeque;
 use std::io::{BufWriter, Write};
 use std::net::IpAddr;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -269,6 +270,22 @@ struct FileCtl {
     error: Mutex<Option<String>>,
 }
 
+/// En dessous de cet espace libre sur le volume, l'écriture s'arrête : un fichier sans limite
+/// remplirait le disque du Mac.
+const MIN_FREE: u64 = 2 << 30;
+/// Espacement des contrôles d'espace libre (jamais à chaque paquet).
+const FREE_CHECK: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Espace disponible sur le volume du fichier ; `None` si inconnu (on continue alors d'écrire).
+fn free_space(f: &std::fs::File) -> Option<u64> {
+    // SAFETY: structure remplie par l'appel sur un descripteur valide.
+    unsafe {
+        let mut s: libc::statvfs = std::mem::zeroed();
+        (libc::fstatvfs(f.as_raw_fd(), &mut s) == 0)
+            .then(|| u64::from(s.f_bavail).saturating_mul(s.f_frsize as u64))
+    }
+}
+
 struct CapState {
     ring: VecDeque<Stored>,
     ring_bytes: usize,
@@ -294,6 +311,10 @@ pub struct Capture {
     blocked: AtomicU64,
     overwritten: AtomicU64,
     fctl: FileCtl,
+    /// Numéro suivant le dernier paquet déjà exporté (le démon attend avant de quitter sinon).
+    exported: AtomicU64,
+    /// Compteur de captures actives du concentrateur (le fil d'écriture peut arrêter la capture).
+    active: Arc<AtomicUsize>,
     writer: Mutex<Option<std::thread::JoinHandle<()>>>,
     st: Mutex<CapState>,
 }
@@ -678,13 +699,31 @@ impl Capture {
         })
     }
 
+    /// Des paquets du tampon ne sont ni exportés ni (entièrement) dans un fichier.
+    fn has_unexported(&self) -> bool {
+        let in_file = self.spec.file.is_some()
+            && self.fctl.dropped.load(Ordering::Relaxed) == 0
+            && self.fctl.error.lock().unwrap().is_none();
+        let st = self.st.lock().unwrap();
+        !in_file && !st.ring.is_empty() && self.exported.load(Ordering::Relaxed) < st.next_seq
+    }
+
+    /// Arrête l'enregistrement (une seule fois).
+    fn halt(&self) {
+        if self.running.swap(false, Ordering::Relaxed) {
+            self.active.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
     /// Écrit le tampon (éventuellement filtré) dans un fichier pcapng. Renvoie le nombre de paquets.
     pub fn export(&self, path: &str, filter: &Filter, overwrite: bool) -> Result<u64, String> {
         if !path.starts_with('/') {
             return Err("chemin absolu requis".into());
         }
+        let upto;
         let (packets, ifaces): (Vec<Stored>, Vec<(String, String)>) = {
             let st = self.st.lock().unwrap();
+            upto = st.next_seq;
             (
                 st.ring
                     .iter()
@@ -716,6 +755,7 @@ impl Capture {
             w.write_all(&b).map_err(|e| e.to_string())?;
         }
         w.flush().map_err(|e| e.to_string())?;
+        self.exported.fetch_max(upto, Ordering::Relaxed);
         Ok(packets.len() as u64)
     }
 
@@ -745,11 +785,24 @@ fn open_out(path: &str, overwrite: bool) -> Result<std::fs::File, String> {
 /// Fil d'écriture du fichier pcapng : copie les nouveaux paquets du tampon par lots, les écrit,
 /// vide le fichier quand il n'y a plus rien à écrire, et se termine (après un dernier passage) quand
 /// la capture est arrêtée.
-fn file_writer(cap: Arc<Capture>, mut w: BufWriter<std::fs::File>) {
+fn file_writer(cap: Arc<Capture>, mut w: BufWriter<std::fs::File>, min_free: u64) {
+    let mut checked: Option<std::time::Instant> = None;
     let mut cursor = 1u64;
     let mut ifaces_written = 0usize;
     let mut out: Vec<u8> = Vec::with_capacity(2 << 20);
     loop {
+        if checked.map_or(true, |t| t.elapsed() >= FREE_CHECK) {
+            checked = Some(std::time::Instant::now());
+            if free_space(w.get_ref()).is_some_and(|n| n < min_free) {
+                *cap.fctl.error.lock().unwrap() = Some(format!(
+                    "capture arrêtée : moins de {} Mio libres sur le volume du fichier",
+                    min_free >> 20
+                ));
+                let _ = w.flush();
+                cap.halt();
+                return;
+            }
+        }
         let running = cap.is_running();
         out.clear();
         let mut n = 0u64;
@@ -809,7 +862,9 @@ fn file_writer(cap: Arc<Capture>, mut w: BufWriter<std::fs::File>) {
 
 #[derive(Default)]
 pub struct CaptureHub {
-    active: AtomicUsize,
+    active: Arc<AtomicUsize>,
+    /// Espace libre minimal des fichiers (0 : valeur par défaut ; modifiable par les tests).
+    min_free: std::sync::atomic::AtomicU64,
     next_id: AtomicU32,
     caps: Mutex<Vec<Arc<Capture>>>,
 }
@@ -864,6 +919,8 @@ impl CaptureHub {
             blocked: AtomicU64::new(0),
             overwritten: AtomicU64::new(0),
             fctl: FileCtl::default(),
+            exported: AtomicU64::new(0),
+            active: self.active.clone(),
             writer: Mutex::new(None),
             st: Mutex::new(CapState {
                 ring: VecDeque::new(),
@@ -872,17 +929,24 @@ impl CaptureHub {
                 ifaces: vec![],
             }),
         });
+        self.active.fetch_add(1, Ordering::Relaxed);
         if let Some(w) = file {
             let c2 = cap.clone();
+            let min_free = match self.min_free.load(Ordering::Relaxed) {
+                0 => MIN_FREE,
+                n => n,
+            };
             let h = std::thread::Builder::new()
                 .name(format!("cap-file-{id}"))
-                .spawn(move || file_writer(c2, w))
-                .map_err(|e| e.to_string())?;
+                .spawn(move || file_writer(c2, w, min_free))
+                .map_err(|e| {
+                    cap.halt();
+                    e.to_string()
+                })?;
             *cap.writer.lock().unwrap() = Some(h);
         }
         let info = cap.info();
         caps.push(cap);
-        self.active.fetch_add(1, Ordering::Relaxed);
         Ok(info)
     }
 
@@ -903,15 +967,18 @@ impl CaptureHub {
     /// Arrête la capture (le tampon reste lisible, le fichier est vidé et fermé).
     pub fn stop(&self, id: u32) -> Result<CaptureInfo, String> {
         let c = self.get(id)?;
-        if c.running.swap(false, Ordering::Relaxed) {
-            self.active.fetch_sub(1, Ordering::Relaxed);
-        }
+        c.halt();
         // Le fil d'écriture vide ce qui reste du tampon puis ferme le fichier.
         let h = c.writer.lock().unwrap().take();
         if let Some(h) = h {
             let _ = h.join();
         }
         Ok(c.info())
+    }
+
+    /// Une capture détient des paquets non exportés.
+    pub fn has_unexported(&self) -> bool {
+        self.caps.lock().unwrap().iter().any(|c| c.has_unexported())
     }
 
     /// Arrête puis libère la capture et son tampon.
@@ -1411,5 +1478,48 @@ mod tests {
         assert!(hub.start(r).unwrap_err().contains("chemin absolu"));
         hub.remove(1).unwrap();
         assert!(hub.get(1).is_err());
+    }
+
+    #[test]
+    fn disque_presque_plein_arrete_la_capture_et_donnees_a_exporter() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = CaptureHub::new();
+        let target = CaptureTarget::Network {
+            network: "n".into(),
+        };
+        let ev = Ev {
+            network: "n",
+            vm: Some("v"),
+            nic: 0,
+            dir: Dir::FromVm,
+        };
+        // Sans fichier : les paquets sont à exporter, puis ne le sont plus.
+        let id = hub.start(CaptureSpec::new(target.clone())).unwrap().id;
+        assert!(!hub.has_unexported());
+        hub.record(&ev, Verdict::Pass, &[0u8; 60]);
+        hub.stop(id).unwrap();
+        assert!(hub.has_unexported());
+        let out = dir.path().join("x.pcapng");
+        hub.get(id)
+            .unwrap()
+            .export(out.to_str().unwrap(), &Filter::parse("").unwrap(), false)
+            .unwrap();
+        assert!(!hub.has_unexported());
+        // Seuil d'espace libre inatteignable : arrêt propre avec la raison.
+        hub.min_free.store(u64::MAX, Ordering::Relaxed);
+        let mut spec = CaptureSpec::new(target);
+        spec.file = Some(dir.path().join("y.pcapng").to_string_lossy().into());
+        let id = hub.start(spec).unwrap().id;
+        let c = hub.get(id).unwrap();
+        for _ in 0..500 {
+            if !c.is_running() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!c.is_running() && !hub.is_active());
+        assert!(c.info().file_error.unwrap().contains("libres"));
+        hub.stop(id).unwrap();
+        assert!(!hub.is_active());
     }
 }

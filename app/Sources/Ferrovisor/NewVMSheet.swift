@@ -147,6 +147,8 @@ struct NewVMSheet: View {
                     dismiss()
                 }
                 .keyboardShortcut(.cancelAction)
+                // La création elle-même ne s'interrompt pas, contrairement au téléchargement.
+                .disabled(draft.creating && draft.downloadToken == nil)
                 Button(createTitle(draft)) { create() }
                     .keyboardShortcut(.defaultAction)
                     .buttonStyle(.borderedProminent)
@@ -157,6 +159,7 @@ struct NewVMSheet: View {
         }
         .padding(20)
         .frame(width: 480)
+        .interactiveDismissDisabled(draft.creating && draft.downloadToken == nil)
         .task { await model.loadImageCatalog() }
         .onChange(of: draft.catalogId) { _, _ in
             draft.diskGiB = Int(

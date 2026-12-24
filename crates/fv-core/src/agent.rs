@@ -310,7 +310,8 @@ struct Inner {
     /// Attend la réponse de l'agent à une demande d'informations de l'invité.
     info_wait: Mutex<Vec<std::sync::mpsc::Sender<fv_agent_proto::GuestInfo>>>,
     /// Attend la réponse de l'agent à l'opération sur le pilote 3D en cours.
-    gpu_wait: Mutex<Option<std::sync::mpsc::Sender<GpuDriverReport>>>,
+    /// Demande en cours sur le pilote 3D : son numéro et où rendre la réponse.
+    gpu_wait: Mutex<Option<(u64, std::sync::mpsc::Sender<GpuDriverReport>)>>,
     /// Une opération sur le pilote 3D à la fois.
     gpu_busy: Mutex<()>,
     /// Empreintes d'exécutable déjà proposées pendant cette connexion au relais.
@@ -645,6 +646,7 @@ impl AgentLink {
             .bundle
             .as_ref()
             .ok_or_else(|| AgentError::Transfer("lien sans bundle de VM".into()))?;
+        fv_backend::transfer::cleanup_bundle(bundle);
         let ticket = fv_backend::transfer::prepare_drop(bundle, inputs)
             .map_err(|e| AgentError::Transfer(e.to_string()))?;
         lock(&self.inner.drops).insert(ticket.id.clone(), None);
@@ -909,7 +911,9 @@ impl Inner {
             return Err(AgentError::NotConnected);
         }
         let (tx, rx) = std::sync::mpsc::channel();
-        *lock(&self.gpu_wait) = Some(tx);
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        *lock(&self.gpu_wait) = Some((id, tx));
         let result = (|| {
             let mut files = Vec::new();
             if action == GpuDriverAction::Install {
@@ -956,7 +960,7 @@ impl Inner {
                 }
             }
             self.send(&HostMessage::GpuDriver {
-                id: 1,
+                id,
                 action,
                 files,
                 testsigning,
@@ -1648,7 +1652,7 @@ impl Inner {
                 self.emit(AgentEvent::LaunchResult { ok, message })
             }
             GuestMessage::GpuDriverResult {
-                id: _,
+                id,
                 ok,
                 step,
                 message,
@@ -1663,8 +1667,12 @@ impl Inner {
                     reboot_required,
                     status,
                 };
-                if let Some(tx) = lock(&self.gpu_wait).as_ref() {
-                    let _ = tx.send(report.clone());
+                // Réponse tardive à une demande abandonnée : ne pas la prendre pour la nôtre (0 : échec
+                // d'un fichier déposé, avant la demande elle-même).
+                if let Some((want, tx)) = lock(&self.gpu_wait).as_ref() {
+                    if id == *want || id == 0 {
+                        let _ = tx.send(report.clone());
+                    }
                 }
                 self.emit(AgentEvent::GpuDriverResult(report));
             }

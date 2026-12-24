@@ -156,6 +156,8 @@ impl Manager {
     /// automatiquement à une VM existante.
     pub fn set_secure_boot(&self, name: &str, on: bool) -> Result<VmInfo, CoreError> {
         let bundle = self.existing_bundle(name)?;
+        // Refusé aussi sur une VM suspendue : sa mémoire va avec les variables UEFI actuelles.
+        let _lock = crate::snapshot::OpLock::acquire(&bundle, name)?;
         let mut config = bundle.load()?;
         if !matches!(self.backend.status(&bundle), VmState::Stopped) {
             return Err(CoreError::Running(name.to_string()));

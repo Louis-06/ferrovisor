@@ -17,7 +17,7 @@ use fv_config::{VmBundle, VmConfig};
 use tracing::{info, warn};
 
 use crate::process::{
-    pid_alive, read_pid, signal, spawn_detached, stop_timeout_message, tail, wait_gone,
+    read_live_pid, read_pid, signal, spawn_detached, stop_timeout_message, tail, wait_gone,
     wait_gone_with_grace,
 };
 use crate::qmp::qmp_execute_with;
@@ -218,10 +218,7 @@ fn linux_gpu_args(config: &VmConfig, gpu3d: bool) -> Vec<String> {
         if gpu3d { "virgl" } else { "virtio" }.into(),
     ];
     if gpu3d {
-        a.extend([
-            "--hostmem".into(),
-            crate::common::hostmem_mib(config.memory_mib).to_string(),
-        ]);
+        a.extend(["--hostmem".into(), crate::common::HOSTMEM_MIB.to_string()]);
     }
     if gpu3d {
         // Moteur OpenGL (virgl/vrend par CGL) en plus de Venus : bureau accéléré (étape 20c).
@@ -294,7 +291,7 @@ pub fn build_vmm_args_with_media(
                 "--gpu".into(),
                 "virgl".into(),
                 "--hostmem".into(),
-                crate::common::hostmem_mib(config.memory_mib).to_string(),
+                crate::common::HOSTMEM_MIB.to_string(),
             ]),
         }
     }
@@ -523,7 +520,7 @@ impl NativeBackend {
         command: &str,
         args: Option<&serde_json::Value>,
     ) -> Result<serde_json::Value, BackendError> {
-        if !read_pid(&bundle.vmm_pid_file()).is_some_and(pid_alive) {
+        if read_live_pid(&bundle.vmm_pid_file()).is_none() {
             return Err(BackendError::NotRunning);
         }
         let s = UnixStream::connect(bundle.qmp_socket())
@@ -539,7 +536,7 @@ impl NativeBackend {
         command: &str,
         args: Option<&serde_json::Value>,
     ) -> Result<serde_json::Value, BackendError> {
-        if !read_pid(&bundle.vmm_pid_file()).is_some_and(pid_alive) {
+        if read_live_pid(&bundle.vmm_pid_file()).is_none() {
             return Err(BackendError::NotRunning);
         }
         let s = UnixStream::connect(bundle.qmp_socket())
@@ -551,7 +548,7 @@ impl NativeBackend {
 
     /// Arrête le relais d'agent de la VM (SIGTERM, puis SIGKILL), s'il tourne.
     fn kill_relay(bundle: &VmBundle) {
-        if let Some(pid) = read_pid(&bundle.agent_relay_pid_file()).filter(|p| pid_alive(*p)) {
+        if let Some(pid) = read_live_pid(&bundle.agent_relay_pid_file()) {
             signal(pid, libc::SIGTERM);
             if !wait_gone(pid, Duration::from_secs(2)) {
                 signal(pid, libc::SIGKILL);
@@ -575,6 +572,7 @@ impl NativeBackend {
                 && bundle.agent_socket().exists()
                 && bundle.agent_relay_pid_file().exists()
             {
+                crate::process::reap(child);
                 return Ok(());
             }
             let dead = child.try_wait().ok().flatten();
@@ -622,12 +620,13 @@ impl NativeBackend {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
+        crate::process::reap(child);
         Ok(())
     }
 
     fn kill_swtpm(bundle: &VmBundle) {
         // Le TPM se termine seul (--terminate) quand fv-vmm ferme le canal de contrôle.
-        if let Some(pid) = read_pid(&bundle.swtpm_pid_file()).filter(|p| pid_alive(*p)) {
+        if let Some(pid) = read_live_pid(&bundle.swtpm_pid_file()) {
             if !wait_gone(pid, Duration::from_secs(3)) {
                 signal(pid, libc::SIGTERM);
                 wait_gone(pid, Duration::from_secs(3));
@@ -706,7 +705,7 @@ impl NativeBackend {
     }
 
     fn stop_inner(&self, bundle: &VmBundle, graceful: bool) -> Result<(), BackendError> {
-        let Some(pid) = read_pid(&bundle.vmm_pid_file()).filter(|p| pid_alive(*p)) else {
+        let Some(pid) = read_live_pid(&bundle.vmm_pid_file()) else {
             Self::clean_run_dir(bundle);
             return Err(BackendError::NotRunning);
         };
@@ -816,6 +815,7 @@ impl Backend for NativeBackend {
         self.prepare(bundle)?;
         Self::clean_run_dir(bundle);
         crate::process::reset_session_markers(bundle);
+        crate::transfer::cleanup_bundle(bundle);
         let config = bundle.load()?;
         // Reprise d'une VM suspendue : il faut exactement ce matériel, même si les réglages ont
         // changé entre-temps.
@@ -888,6 +888,7 @@ impl Backend for NativeBackend {
             std::thread::sleep(Duration::from_millis(20));
         }
         let pid = read_pid(&pidf).unwrap_or_else(|| child.id());
+        crate::process::reap(child);
         if share.is_some() {
             // Les liens d'agent ne montent le partage que si la redirection SMB est active.
             let _ = fs::write(bundle.share_active_marker(), "");
@@ -920,9 +921,9 @@ impl Backend for NativeBackend {
     }
 
     fn status(&self, bundle: &VmBundle) -> VmState {
-        match read_pid(&bundle.vmm_pid_file()) {
-            Some(pid) if pid_alive(pid) => VmState::Running,
-            _ => VmState::Stopped,
+        match read_live_pid(&bundle.vmm_pid_file()) {
+            Some(_) => VmState::Running,
+            None => VmState::Stopped,
         }
     }
 
@@ -1386,7 +1387,7 @@ mod tests {
         let i = a.iter().position(|x| x == "--gpu").unwrap();
         assert_eq!(a[i + 1], "virgl");
         let j = a.iter().position(|x| x == "--hostmem").unwrap();
-        assert_eq!(a[j + 1], crate::common::hostmem_mib(8192).to_string());
+        assert_eq!(a[j + 1], crate::common::HOSTMEM_MIB.to_string());
     }
 
     #[test]
@@ -1449,7 +1450,7 @@ mod tests {
             "3D Linux : moteur OpenGL"
         );
         let j = a.iter().position(|x| x == "--hostmem").unwrap();
-        assert_eq!(a[j + 1], crate::common::hostmem_mib(8192).to_string());
+        assert_eq!(a[j + 1], crate::common::HOSTMEM_MIB.to_string());
         assert!(a.contains(&"1920x1080".to_string()));
         assert!(a.contains(&"--rng".to_string()));
     }

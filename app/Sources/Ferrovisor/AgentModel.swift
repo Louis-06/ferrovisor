@@ -17,7 +17,8 @@ final class AgentModel {
     var info: AgentInfo?
     /// Détails de l'invité Linux (distribution, noyau, cartes réseau), lus à la connexion.
     private(set) var details: GuestDetails?
-    var errorMessage: String?
+    /// Erreur à montrer à l'utilisateur (posée par le modèle de l'app).
+    @ObservationIgnored private let report: @MainActor (String) -> Void
     /// Nombre de refus de l'agent à une demande de résolution (lu par le contrôleur d'affichage).
     private(set) var resolutionFailures = 0
     /// Dernière mise à l'échelle de Windows demandée à l'agent par l'hôte (en %), si connue.
@@ -53,8 +54,9 @@ final class AgentModel {
     @ObservationIgnored var onAppIcon: ((String, String, Data) -> Void)?
     @ObservationIgnored var onCoherenceResult: ((Bool, Bool, String) -> Void)?
 
-    init(name: String, clipboardEnabled: Bool) {
+    init(name: String, clipboardEnabled: Bool, report: @escaping @MainActor (String) -> Void) {
         self.name = name
+        self.report = report
         self.clipboardEnabled = clipboardEnabled
         sync = ClipboardSyncState(initialChangeCount: Int64(NSPasteboard.general.changeCount))
         open()
@@ -138,7 +140,7 @@ final class AgentModel {
                 },
                 fileEvents: fileEvents())
         } catch {
-            errorMessage = message(for: error)
+            report(message(for: error))
             return
         }
         poller = Task { [weak self] in
@@ -185,7 +187,7 @@ final class AgentModel {
             try body(client)
             return true
         } catch {
-            errorMessage = message(for: error)
+            report(message(for: error))
             return false
         }
     }
@@ -218,6 +220,7 @@ final class AgentModel {
         let pbItems = clipboardProviders.map { provider -> NSPasteboardItem in
             let item = NSPasteboardItem()
             item.setDataProvider(provider, forTypes: [.fileURL])
+            LazyClipboard.mark(item)
             return item
         }
         let pb = NSPasteboard.general
@@ -250,9 +253,7 @@ final class AgentModel {
         try? client?.dragFinish(seq: seq, dropped: dropped)
     }
 
-    /// Compare l'empreinte de l'agent à l'exécutable embarqué et le met à jour s'il diffère
-    /// (une tentative par exécutable et par connexion, côté Rust). Trace sur stderr et dans
-    /// `updateNote`.
+    /// Détails de l'invité Linux, à la connexion de l'agent.
     private func loadDetails(for i: AgentInfo) {
         guard i.os == "linux", let client else { return }
         detailsPoller?.cancel()
@@ -268,6 +269,9 @@ final class AgentModel {
         }
     }
 
+    /// Compare l'empreinte de l'agent à l'exécutable embarqué et le met à jour s'il diffère
+    /// (une tentative par exécutable et par connexion, côté Rust). Trace sur stderr et dans
+    /// `updateNote`.
     private func checkAgentUpdate() {
         guard let client else { return }
         let vm = name
@@ -295,7 +299,7 @@ final class AgentModel {
         do {
             try client.requestResolution(width: UInt32(clamping: width), height: UInt32(clamping: height))
         } catch {
-            errorMessage = message(for: error)
+            report(message(for: error))
         }
     }
 
@@ -312,7 +316,7 @@ final class AgentModel {
             try client.setDisplayScale(percent: percent)
             sentScale = percent
         } catch {
-            errorMessage = message(for: error)
+            report(message(for: error))
         }
     }
 
@@ -327,7 +331,7 @@ final class AgentModel {
             mount = nil
             return try client.mountShare()
         } catch {
-            errorMessage = message(for: error)
+            report(message(for: error))
             return false
         }
     }
@@ -416,13 +420,15 @@ final class AgentModel {
         let count = pb.changeCount
         guard count != lastPolled else { return }
         lastPolled = count
-        // Ne pas relire (donc ne pas déclencher) nos propres éléments paresseux.
-        let own = count == ownFilesChange
+        // Partage coupé ou agent absent : le presse-papiers n'est pas lu du tout.
+        guard clipboardEnabled, isConnected, let client else { return }
+        // Ne pas relire (donc ne pas déclencher) nos éléments paresseux, ni ceux d'une autre VM.
+        let own = count == ownFilesChange || LazyClipboard.isMarked(pb)
         let files: [URL] = own ? [] : (pb.readObjects(
             forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? [])
         let change = sync.localChange(
             changeCount: Int64(count), text: own ? nil : pb.string(forType: .string), files: files.map(\.path))
-        guard let change, clipboardEnabled, isConnected, let client else { return }
+        guard let change else { return }
         switch change {
         case .text(let text): try? client.setClipboard(text)
         case .files(let paths):
@@ -449,7 +455,7 @@ final class AgentModel {
             try client.shutdown(reboot: reboot)
             return true
         } catch {
-            errorMessage = message(for: error)
+            report(message(for: error))
             return false
         }
     }

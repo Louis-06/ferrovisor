@@ -19,6 +19,7 @@ pub mod secret;
 pub mod shaping;
 pub mod smbreap;
 pub mod switch;
+mod tcpsend;
 pub mod testkit;
 pub mod testproxy;
 pub mod tunnel;

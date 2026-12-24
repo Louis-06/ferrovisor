@@ -188,6 +188,21 @@ pub(crate) fn fetch_target(
         return Ok(dest);
     }
     let part = cache.dir().join(format!("{}.part", e.file_name));
+    // L'app et `fvctl` ne doivent pas écrire le même fichier en même temps ; tombe avec `_lock`.
+    let lock_path = cache.dir().join(format!("{}.lock", e.file_name));
+    let _lock = lock_download(&lock_path)
+        .map_err(|er| CatalogError::path_io("verrou de", &lock_path, er))?
+        .ok_or_else(|| {
+            CatalogError::Network(format!(
+                "{} est déjà en cours de téléchargement ailleurs (l'app ou fvctl)",
+                e.file_name
+            ))
+        })?;
+    if dest.is_file() {
+        // Fini par l'autre entre-temps.
+        cache.verify_target(e, opts.cancel, opts.progress)?;
+        return Ok(dest);
+    }
     let ag = agent(allow_http);
     let mut errors: Vec<String> = Vec::new();
     let mut complete = fs::metadata(&part).is_ok_and(|m| m.len() == e.size);
@@ -246,6 +261,26 @@ pub(crate) fn fetch_target(
         .map_err(|er| CatalogError::path_io("synchronisation de", &part, er))?;
     fs::rename(&part, &dest).map_err(|er| CatalogError::path_io("renommage de", &part, er))?;
     Ok(dest)
+}
+
+/// Verrou d'un téléchargement ; `None` : un autre processus (ou fil) le tient.
+fn lock_download(path: &std::path::Path) -> std::io::Result<Option<fs::File>> {
+    use std::os::fd::AsRawFd;
+    let f = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)?;
+    // SAFETY: descripteur ouvert, valide pendant l'appel.
+    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        return Ok(Some(f));
+    }
+    let e = std::io::Error::last_os_error();
+    if e.raw_os_error() == Some(libc::EWOULDBLOCK) {
+        Ok(None)
+    } else {
+        Err(e)
+    }
 }
 
 enum DlError {

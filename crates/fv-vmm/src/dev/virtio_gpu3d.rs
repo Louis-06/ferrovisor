@@ -707,6 +707,7 @@ impl Worker {
 
     /// Exécute une commande de la file de contrôle et prépare sa réponse.
     fn command(&mut self, epoch: u64, chain: Chain, cmd: &[u8]) {
+        self.scan.poke();
         let Some(h) = Hdr::parse(cmd) else {
             let bad = Hdr {
                 kind: 0,
@@ -782,7 +783,7 @@ impl Worker {
                 self.scan.clear();
                 self.gl_scan = None;
                 let r = self.gpu.handle_ctrl(cmd);
-                self.finish_2d(epoch, chain, r, &h);
+                self.finish_2d(epoch, chain, r);
                 return;
             }
             CMD_GET_CAPSET_INFO => self.capset_info(body),
@@ -806,13 +807,13 @@ impl Worker {
                         h.response(RESP_ERR_UNSPEC, &[])
                     }
                 };
-                self.finish_2d(epoch, chain, r, &h);
+                self.finish_2d(epoch, chain, r);
                 return;
             }
             _ => {
                 // Commandes 2D : état propre à `VirtioGpu`.
                 let r = self.gpu.handle_ctrl(cmd);
-                self.finish_2d(epoch, chain, r, &h);
+                self.finish_2d(epoch, chain, r);
                 return;
             }
         };
@@ -843,7 +844,7 @@ impl Worker {
         }
     }
 
-    fn finish_2d(&mut self, epoch: u64, chain: Chain, resp: Vec<u8>, _h: &Hdr) {
+    fn finish_2d(&mut self, epoch: u64, chain: Chain, resp: Vec<u8>) {
         self.reply(epoch, chain, resp);
     }
 

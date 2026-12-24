@@ -310,6 +310,22 @@ pub fn count_simulated(out: &str) -> u32 {
 }
 
 // ----- Exécution -----
+/// Lignes d'une sortie de commande ; un octet hors UTF-8 (nom de fichier, langue) n'interrompt
+/// pas la lecture, ce qui bloquerait la commande sur un tube plein.
+fn lossy_lines(mut r: impl BufRead) -> impl Iterator<Item = String> {
+    let mut buf = Vec::new();
+    std::iter::from_fn(move || {
+        buf.clear();
+        match r.read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => None,
+            Ok(_) => {
+                let line = buf.strip_suffix(b"\n").unwrap_or(&buf);
+                let line = line.strip_suffix(b"\r").unwrap_or(line);
+                Some(String::from_utf8_lossy(line).into_owned())
+            }
+        }
+    })
+}
 
 fn log_line(f: &mut Option<fs::File>, s: &str) {
     use std::io::Write;
@@ -344,7 +360,7 @@ pub(crate) fn run_apt(cmd: &str, total: u32, kind: &str, step: &str) -> Result<(
     };
     let mut last = Instant::now() - Duration::from_secs(5);
     let mut tail: Vec<String> = Vec::new();
-    for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+    for line in lossy_lines(BufReader::new(stdout)) {
         log_line(&mut logf, &line);
         if tail.len() >= 8 {
             tail.remove(0);
@@ -756,6 +772,13 @@ fn mark_initial_setup_done(acc: crate::share::Account) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sortie_non_utf8_lue_jusqu_au_bout() {
+        let out: &[u8] = b"un\r\nd\xe9j\xe0\ntrois";
+        let lines: Vec<String> = lossy_lines(out).collect();
+        assert_eq!(lines, ["un", "d\u{fffd}j\u{fffd}", "trois"]);
+    }
 
     #[test]
     fn marqueur_gnome_sans_suivre_de_lien() {

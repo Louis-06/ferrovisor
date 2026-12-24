@@ -53,7 +53,7 @@ use std::mem::{size_of, zeroed, ManuallyDrop};
 use std::ptr::{null, null_mut};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -101,10 +101,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, GetWindowThreadProcessId, IsWindowVisible, MsgWaitForMultipleObjects,
     PeekMessageW, PostMessageW, PostThreadMessageW, RegisterClassW, SetCursorPos,
     SetLayeredWindowAttributes, SetWindowPos, ShowWindow, TranslateMessage, WindowFromPoint,
-    HWND_TOPMOST, LWA_ALPHA, MSG, PM_REMOVE, QS_ALLINPUT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, WM_LBUTTONDOWN,
-    WM_MOUSEMOVE, WM_QUIT, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    HWND_TOPMOST, LWA_ALPHA, MSG, PM_NOREMOVE, PM_REMOVE, QS_ALLINPUT, SM_CXVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE,
+    WM_APP, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_QUIT, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::logic::{
@@ -282,6 +283,7 @@ fn supervisor(rx: Receiver<DropJob>) {
             worker = None;
             continue;
         }
+        wake(w.tid.load(Ordering::SeqCst));
         loop {
             match w.done.recv_timeout(Duration::from_millis(250)) {
                 Ok(Outcome::Final((ok, effect, message))) => {
@@ -362,13 +364,17 @@ fn worker(
     if let Err(e) = unsafe { OleInitialize(None) } {
         log("ERROR", &format!("OleInitialize a échoué : {e}"));
     }
+    create_message_queue();
     // SAFETY: appel sans argument.
     tid.store(unsafe { GetCurrentThreadId() }, Ordering::SeqCst);
     loop {
         if abandoned.load(Ordering::SeqCst) {
             return;
         }
-        match rx.recv_timeout(Duration::from_millis(20)) {
+        pump_messages();
+        poll_pending();
+        // Lu après la distribution des messages : une demande postée ensuite réveille l'attente.
+        match rx.try_recv() {
             Ok(job) => {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     perform(&job, &abandoned)
@@ -386,11 +392,39 @@ fn worker(
                 }
                 let _ = done.send(result);
             }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
+            Err(TryRecvError::Empty) => {
+                // Sans dépôt à suivre, seul un message (COM, demande) a à réveiller le fil.
+                let waiting = PENDING.with(|p| !p.borrow().is_empty());
+                wait_for_message(if waiting { 20 } else { IDLE_WAIT_MS });
+            }
+            Err(TryRecvError::Disconnected) => break,
         }
-        pump_messages();
-        poll_pending();
+    }
+}
+
+/// Attente au repos d'un fil STA, par sécurité : une demande le réveille par message.
+pub(crate) const IDLE_WAIT_MS: u32 = 1000;
+
+/// Attend un message pour le fil appelant, au plus `ms` millisecondes.
+pub(crate) fn wait_for_message(ms: u32) {
+    // SAFETY: attente de messages sans handle.
+    unsafe { MsgWaitForMultipleObjects(0, null(), 0, ms, QS_ALLINPUT) };
+}
+
+/// Crée la file de messages du fil appelant : un `PostThreadMessageW` ne peut alors plus échouer.
+pub(crate) fn create_message_queue() {
+    // SAFETY: consultation sans retrait sur le fil appelant.
+    unsafe {
+        let mut msg: MSG = zeroed();
+        PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE);
+    }
+}
+
+/// Réveille le fil `tid` (0 : pas encore annoncé, il consultera son canal de lui-même).
+pub(crate) fn wake(tid: u32) {
+    if tid != 0 {
+        // SAFETY: simple envoi d'un message de fil sans données.
+        unsafe { PostThreadMessageW(tid, WM_APP, 0, 0) };
     }
 }
 

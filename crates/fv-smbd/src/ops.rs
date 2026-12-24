@@ -1,11 +1,12 @@
 //! Commandes sur les fichiers : CREATE, CLOSE, FLUSH, READ, WRITE, LOCK, IOCTL, QUERY_DIRECTORY,
 //! QUERY_INFO, SET_INFO.
 
-use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, RawFd};
 
 use fv_fspass as fsp;
 
 use crate::fsops::{self, info, Info};
+use crate::locks::{share_conflict, Lock};
 use crate::names::{self, Pattern, SmbPath};
 use crate::proto::*;
 use crate::rpc::Pipe;
@@ -59,7 +60,20 @@ fn wants_write(a: u32) -> bool {
     a & (FILE_WRITE_DATA | FILE_APPEND_DATA | GENERIC_WRITE | GENERIC_ALL) != 0
 }
 
+/// Verrous d'octets au plus par ouverture.
+const MAX_LOCKS: usize = 1024;
+
 type R<T> = Result<T, Status>;
+
+/// Écrit les données sur le disque ; un échec doit remonter au client (écriture « write-through »
+/// et FLUSH), sinon il croit les données en sûreté.
+fn sync_fd(fd: RawFd) -> R<()> {
+    // SAFETY: `fsync` ne touche pas la mémoire.
+    if unsafe { libc::fsync(fd) } != 0 {
+        return Err(status::from_errno(fsp::last_errno()));
+    }
+    Ok(())
+}
 
 fn le_name(path: &[Vec<u8>]) -> Vec<u8> {
     path.last().cloned().unwrap_or_default()
@@ -145,6 +159,39 @@ impl Server {
         Ok(())
     }
 
+    /// Refuse l'ouverture (droits `access`, partage `share`) incompatible avec une ouverture
+    /// existante du même fichier.
+    fn check_sharing(&self, ident: (u64, u64), access: u32, share: u32) -> R<()> {
+        let clash = self.opens.values().any(|o| {
+            !matches!(o.kind, Kind::Pipe(_))
+                && o.ident == ident
+                && share_conflict((access, share), (o.access, o.share_access))
+        });
+        if clash {
+            return Err(status::SHARING_VIOLATION);
+        }
+        Ok(())
+    }
+
+    /// Une lecture ou une écriture de `id` heurte-t-elle un verrou ? Lire : verrou exclusif d'un
+    /// autre ; écrire : tout verrou partagé, ou exclusif d'un autre.
+    fn lock_conflict(&self, id: u64, offset: u64, len: u64, write: bool) -> bool {
+        let Some(ident) = self.opens.get(&id).map(|o| o.ident) else {
+            return false;
+        };
+        len > 0
+            && self
+                .opens
+                .iter()
+                .filter(|(_, o)| o.ident == ident)
+                .any(|(owner, o)| {
+                    o.locks.iter().any(|l| {
+                        let blocks = if l.exclusive { *owner != id } else { write };
+                        blocks && l.overlaps(offset, len)
+                    })
+                })
+    }
+
     fn alloc_open(&mut self, o: Open) -> R<u64> {
         if self.opens.len() >= MAX_OPENS {
             return Err(status::TOO_MANY_OPENED_FILES);
@@ -196,7 +243,7 @@ impl Server {
         r.skip(16)?;
         let access = r.u32()?;
         let _attrs = r.u32()?;
-        let _share_access = r.u32()?;
+        let share_access = r.u32()?;
         let disp = r.u32()?;
         let opts = r.u32()?;
         let name_off = usize::from(r.u16()?);
@@ -249,6 +296,7 @@ impl Server {
             let share = &self.shares[share_idx];
             let fd = fsops::reopen_dir(share.root.as_raw_fd())?;
             let st = fsp::fstat(fd.as_raw_fd()).map_err(status::from_errno)?;
+            self.check_sharing(fsp::key(&st), access, share_access)?;
             (Kind::Dir(fd), st, Vec::new())
         } else {
             let share = &self.shares[share_idx];
@@ -284,6 +332,9 @@ impl Server {
             }
             if let Some(f) = found {
                 let truncate = matches!(disp, FILE_OVERWRITE | FILE_OVERWRITE_IF | FILE_SUPERSEDE);
+                // Avant toute troncature. Écraser un fichier, c'est y écrire.
+                let extra = if truncate { FILE_WRITE_DATA } else { 0 };
+                self.check_sharing(fsp::key(&f.st), access | extra, share_access)?;
                 if truncate {
                     action = if disp == FILE_SUPERSEDE { 0 } else { 3 };
                 }
@@ -353,6 +404,8 @@ impl Server {
             ident,
             access,
             delete_on_close,
+            share_access,
+            locks: Vec::new(),
             listing: None,
         })?;
         cc.file_id = Some(id);
@@ -385,6 +438,8 @@ impl Server {
             ident: (0, 0),
             access: ACCESS_FULL,
             delete_on_close: false,
+            share_access: 7,
+            locks: Vec::new(),
             listing: None,
         })?;
         cc.file_id = Some(id);
@@ -463,10 +518,7 @@ impl Server {
         let f = parse_fid(&mut r).ok_or(status::INVALID_PARAMETER)?;
         let id = self.fid(cx, cc, &f)?;
         if let Kind::File(fd) = &self.opens[&id].kind {
-            // SAFETY: descripteur valide.
-            if unsafe { libc::fsync(fd.as_raw_fd()) } != 0 {
-                return Err(status::from_errno(fsp::last_errno()));
-            }
+            sync_fd(fd.as_raw_fd())?;
         }
         Ok(Reply::ok(vec![4, 0, 0, 0]))
     }
@@ -493,6 +545,7 @@ impl Server {
         {
             return Err(status::INVALID_PARAMETER);
         }
+        let locked = self.lock_conflict(id, offset, len as u64, false);
         let o = self.opens.get_mut(&id).ok_or(status::FILE_CLOSED)?;
         let mut w = Wr::with_capacity(16 + len);
         match &mut o.kind {
@@ -516,6 +569,9 @@ impl Server {
             Kind::File(fd) => {
                 if !can_read(o.access) {
                     return Err(status::ACCESS_DENIED);
+                }
+                if locked {
+                    return Err(status::FILE_LOCK_CONFLICT);
                 }
                 if len == 0 {
                     w.u16(17).u8(80).u8(0).u32(0).u32(0).u32(0).u8(0);
@@ -583,6 +639,15 @@ impl Server {
         let shares_ro = cx.share.is_some_and(|i| self.shares[i].readonly);
         let server_name = crate::ntlm::SERVER_NAME;
         let entries = self.share_entries();
+        // « À la fin du fichier » : la plage à contrôler commence à la taille actuelle.
+        let at = match self.opens.get(&id).map(|o| &o.kind) {
+            Some(Kind::File(fd)) if offset == u64::MAX => fsp::fstat(fd.as_raw_fd())
+                .map_err(status::from_errno)?
+                .st_size
+                .max(0) as u64,
+            _ => offset,
+        };
+        let locked = self.lock_conflict(id, at, len as u64, true);
         let o = self.opens.get_mut(&id).ok_or(status::FILE_CLOSED)?;
         let count = match &mut o.kind {
             Kind::Dir(_) => return Err(status::INVALID_DEVICE_REQUEST),
@@ -595,14 +660,10 @@ impl Server {
                 if shares_ro || !can_write(o.access) {
                     return Err(status::ACCESS_DENIED);
                 }
-                let mut off = offset;
-                if off == u64::MAX {
-                    // « à la fin du fichier ».
-                    off = fsp::fstat(fd.as_raw_fd())
-                        .map_err(status::from_errno)?
-                        .st_size
-                        .max(0) as u64;
+                if locked {
+                    return Err(status::FILE_LOCK_CONFLICT);
                 }
+                let off = at;
                 if off > i64::MAX as u64
                     || off
                         .checked_add(len as u64)
@@ -634,10 +695,7 @@ impl Server {
                     done += n as usize;
                 }
                 if flags & 1 != 0 {
-                    // SAFETY: descripteur valide.
-                    unsafe {
-                        libc::fsync(fd.as_raw_fd());
-                    }
+                    sync_fd(fd.as_raw_fd())?;
                 }
                 len
             }
@@ -655,14 +713,80 @@ impl Server {
         let n = usize::from(r.u16()?);
         let _seq = r.u32()?;
         let f = parse_fid(&mut r).ok_or(status::INVALID_PARAMETER)?;
-        let _ = self.fid(cx, cc, &f)?;
+        let id = self.fid(cx, cc, &f)?;
         if n == 0 || n > 64 {
             return Err(status::INVALID_PARAMETER);
         }
+        const SHARED: u32 = 0x1;
+        const EXCLUSIVE: u32 = 0x2;
+        const UNLOCK: u32 = 0x4;
+        const FAIL_IMMEDIATELY: u32 = 0x10;
+        let mut ranges = Vec::with_capacity(n);
         for _ in 0..n {
-            r.skip(24)?;
+            let (start, len, flags) = (r.u64()?, r.u64()?, r.u32()?);
+            r.skip(4)?;
+            if u128::from(start) + u128::from(len) > 1 << 64 {
+                return Err(status::INVALID_LOCK_RANGE);
+            }
+            ranges.push((start, len, flags));
         }
-        // Pas de verrou réel : le Mac est l'unique propriétaire des fichiers partagés.
+        if !matches!(self.opens.get(&id).map(|o| &o.kind), Some(Kind::File(_))) {
+            return Err(status::INVALID_PARAMETER);
+        }
+        let unlock = ranges[0].2 == UNLOCK;
+        let valid = |fl: u32| {
+            if unlock {
+                fl == UNLOCK
+            } else {
+                matches!(fl & !FAIL_IMMEDIATELY, SHARED | EXCLUSIVE)
+            }
+        };
+        if !ranges.iter().all(|x| valid(x.2)) {
+            return Err(status::INVALID_PARAMETER);
+        }
+        if unlock {
+            let o = self.opens.get_mut(&id).ok_or(status::FILE_CLOSED)?;
+            for (start, len, _) in ranges {
+                let i = o
+                    .locks
+                    .iter()
+                    .position(|l| l.start == start && l.len == len)
+                    .ok_or(status::RANGE_NOT_LOCKED)?;
+                o.locks.swap_remove(i);
+            }
+        } else {
+            // Tout ou rien : un refus rend les plages déjà prises par cette requête.
+            let held = self.opens[&id].locks.len();
+            if held + ranges.len() > MAX_LOCKS {
+                return Err(status::INSUFFICIENT_RESOURCES);
+            }
+            let ident = self.opens[&id].ident;
+            for (start, len, flags) in ranges {
+                let exclusive = flags & EXCLUSIVE != 0;
+                // Un exclusif heurte tout recouvrement, le sien compris ; un partagé seulement
+                // l'exclusif d'un autre.
+                let clash =
+                    self.opens
+                        .iter()
+                        .filter(|(_, o)| o.ident == ident)
+                        .any(|(owner, o)| {
+                            o.locks.iter().any(|l| {
+                                (exclusive || (l.exclusive && *owner != id))
+                                    && l.overlaps(start, len)
+                            })
+                        });
+                let o = self.opens.get_mut(&id).ok_or(status::FILE_CLOSED)?;
+                if clash {
+                    o.locks.truncate(held);
+                    return Err(status::LOCK_NOT_GRANTED);
+                }
+                o.locks.push(Lock {
+                    start,
+                    len,
+                    exclusive,
+                });
+            }
+        }
         Ok(Reply::ok(vec![4, 0, 0, 0]))
     }
 
@@ -777,7 +901,7 @@ impl Server {
         let mut first = false;
         if restart {
             o.listing = None; // l'ancienne liste ne compte plus
-            let entries = fsops::read_dir(fd.as_raw_fd(), o.path.is_empty(), &Pattern::new(&pat))?;
+            let entries = fsops::read_dir(fd.as_raw_fd(), &Pattern::new(&pat))?;
             self.reserve_listing(cx.sid, id, entries.len())?;
             first = true;
             let o = self.opens.get_mut(&id).ok_or(status::FILE_CLOSED)?;
@@ -1468,5 +1592,22 @@ fn encode_entry(class: u8, e: &fsops::DirEntry) -> Vec<u8> {
     w.0
 }
 
-#[allow(dead_code)]
-fn _keep(_: OwnedFd) {}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn echec_de_fsync_signale() {
+        let mut fds = [0; 2];
+        // SAFETY: tableau de deux descripteurs, fermés aussitôt après.
+        unsafe {
+            assert_eq!(libc::pipe(fds.as_mut_ptr()), 0);
+        }
+        assert!(sync_fd(fds[0]).is_err());
+        // SAFETY: descripteurs ouverts ci-dessus.
+        unsafe {
+            libc::close(fds[0]);
+            libc::close(fds[1]);
+        }
+    }
+}

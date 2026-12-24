@@ -25,6 +25,9 @@ const BACKUP_DIR: &str = ".restore-backup";
 const COMMITTED: &str = "committed";
 /// Posé dans `.restore-backup/` quand les médias (`cidata`, demande d'identité) ont été mis de côté.
 const MEDIA_TOUCHED: &str = "media-touched";
+/// Dans `.restore-backup/` : éléments qui n'existaient pas avant la restauration, un par ligne. Écrit
+/// en premier : ce qui n'est ni dans la sauvegarde ni dans cette liste n'a pas encore été déplacé.
+const ABSENT: &str = "absent";
 const CURRENT: &str = "current";
 const MAX_NAME_CHARS: usize = 100;
 const MAX_DESCRIPTION_CHARS: usize = 1000;
@@ -452,15 +455,21 @@ pub(crate) fn unattended_install_running(config: &VmConfig) -> bool {
 // Transaction de restauration (VM arrêtée)
 // ---------------------------------------------------------------------------------------------
 
-fn move_back(from: &Path, to: &Path) -> std::io::Result<()> {
-    remove_any(to)?;
+/// Remet un élément mis de côté. Peut être rejoué après une interruption, à n'importe quel moment.
+fn move_back(backup: &Path, name: &str, to: &Path, absent: &str) -> std::io::Result<()> {
+    let from = backup.join(name);
     if from.exists() {
-        fs::rename(from, to)?;
+        remove_any(to)?;
+        fs::rename(from, to)
+    } else if absent.lines().any(|l| l == name) {
+        remove_any(to)
+    } else {
+        // L'original n'avait pas encore été déplacé (ou l'a déjà été en retour) : il est en place.
+        Ok(())
     }
-    Ok(())
 }
 
-/// Remet l'état d'origine à partir de la sauvegarde `backup` (EFI, TPM, configuration).
+/// Remet l'état d'origine à partir de la sauvegarde `backup` (disque, EFI, TPM, configuration).
 fn rollback(bundle: &VmBundle, backup: &Path) -> Result<(), CoreError> {
     let mut first_err = None;
     let mut keep = |r: std::io::Result<()>, what: &str| {
@@ -469,23 +478,20 @@ fn rollback(bundle: &VmBundle, backup: &Path) -> Result<(), CoreError> {
             first_err.get_or_insert(io_err(format!("retour arrière ({what})"), e));
         }
     };
+    let absent = fs::read_to_string(backup.join(ABSENT)).unwrap_or_default();
+    let back = |name: &str, to: &Path| move_back(backup, name, to, &absent);
+    keep(back(DISK_BACKUP, &active_disk_path(bundle)), "disque");
     keep(
-        move_back(&backup.join("efi-vars.fd"), &bundle.efi_vars_path()),
+        back("efi-vars.fd", &bundle.efi_vars_path()),
         "variables UEFI",
     );
-    keep(move_back(&backup.join("tpm"), &bundle.tpm_dir()), "TPM");
-    let saved_config = backup.join("config.json");
-    if saved_config.exists() {
-        keep(
-            fs::copy(&saved_config, bundle.config_path()).map(|_| ()),
-            "configuration",
-        );
-    }
+    keep(back("tpm", &bundle.tpm_dir()), "TPM");
     if backup.join(MEDIA_TOUCHED).exists() {
         for (path, name) in MEDIA_FILES.map(|(f, n)| (f(bundle), n)) {
-            keep(move_back(&backup.join(name), &path), name);
+            keep(back(name, &path), name);
         }
     }
+    keep(back("config.json", &bundle.config_path()), "configuration");
     match first_err {
         None => {
             let _ = fs::remove_dir_all(backup);
@@ -500,7 +506,7 @@ fn rollback(bundle: &VmBundle, backup: &Path) -> Result<(), CoreError> {
 
 /// Termine une restauration interrompue (arrêt brutal pendant la transaction) et nettoie les
 /// dossiers temporaires d'un instantané interrompu. À appeler VM arrêtée, verrou tenu.
-fn recover_interrupted(bundle: &VmBundle) -> Result<(), CoreError> {
+pub(crate) fn recover_interrupted(bundle: &VmBundle) -> Result<(), CoreError> {
     let backup = bundle.snapshots_dir().join(BACKUP_DIR);
     if backup.exists() {
         if backup.join(COMMITTED).exists() {
@@ -511,6 +517,7 @@ fn recover_interrupted(bundle: &VmBundle) -> Result<(), CoreError> {
             rollback(bundle, &backup)?;
         }
     }
+    crate::suspend::recover_session_config(bundle);
     if let Ok(entries) = fs::read_dir(bundle.snapshots_dir()) {
         for e in entries.flatten() {
             if e.file_name().to_string_lossy().ends_with(".partial") {
@@ -601,14 +608,40 @@ fn restore_cold_inner(
     hook(RestoreStep::Backup)?;
     let backup = bundle.snapshots_dir().join(BACKUP_DIR);
     fs::create_dir(&backup).map_err(|e| io_err(format!("création de {}", backup.display()), e))?;
+    let disk = active_disk_path(bundle);
     let saved = (|| -> std::io::Result<()> {
+        // D'abord ce qui n'existe pas, puis les copies (faites sous un autre nom) : interrompue ici, la
+        // sauvegarde ne fait jamais prendre un fichier incomplet pour l'original.
+        let mut absent = String::new();
+        let mut note = |p: &Path, name: &str| {
+            if !p.exists() {
+                absent.push_str(name);
+                absent.push('\n');
+            }
+        };
+        note(&bundle.efi_vars_path(), "efi-vars.fd");
+        note(&bundle.tpm_dir(), "tpm");
+        if meta.media.is_some() {
+            for (f, name) in MEDIA_FILES {
+                note(&f(bundle), name);
+            }
+        }
+        fs::write(backup.join(ABSENT), absent)?;
+        let aside = |src: &Path, name: &str| -> std::io::Result<()> {
+            let tmp = backup.join(format!("{name}.partial"));
+            clone_file(src, &tmp)?;
+            fs::rename(&tmp, backup.join(name))
+        };
+        aside(&bundle.config_path(), "config.json")?;
+        if disk.is_file() {
+            aside(&disk, DISK_BACKUP)?;
+        }
         if bundle.efi_vars_path().exists() {
             fs::rename(bundle.efi_vars_path(), backup.join("efi-vars.fd"))?;
         }
         if bundle.tpm_dir().exists() {
             fs::rename(bundle.tpm_dir(), backup.join("tpm"))?;
         }
-        fs::copy(bundle.config_path(), backup.join("config.json"))?;
         // Médias (instantané récent) : mis de côté, puis remplacés par ceux de l'instantané.
         if meta.media.is_some() {
             fs::write(backup.join(MEDIA_TOUCHED), "")?;
@@ -617,9 +650,6 @@ fn restore_cold_inner(
                     fs::rename(&path, backup.join(name))?;
                 }
             }
-        }
-        if keep_backup {
-            clone_file(&active_disk_path(bundle), &backup.join(DISK_BACKUP))?;
         }
         Ok(())
     })();
@@ -644,11 +674,6 @@ fn restore_cold_inner(
                         .map_err(|e| io_err(format!("restauration de {name}"), e))?;
                 }
             }
-            // Le disque restauré refera sa première configuration si le média est revenu : la
-            // preuve que l'invité l'avait terminée ne vaut plus.
-            if dir.join("cidata.iso").is_file() {
-                let _ = fs::remove_file(bundle.provisioned_marker());
-            }
         }
         hook(RestoreStep::Config)?;
         if let Some(c) = &new_config {
@@ -664,6 +689,11 @@ fn restore_cold_inner(
     match result {
         Ok(()) => {
             let _ = fs::write(backup.join(COMMITTED), "");
+            // Le disque restauré refera sa première configuration si le média est revenu : la preuve que
+            // l'invité l'avait terminée ne vaut plus.
+            if meta.media.is_some() && dir.join("cidata.iso").is_file() {
+                let _ = fs::remove_file(bundle.provisioned_marker());
+            }
             if !keep_backup {
                 let _ = fs::remove_dir_all(&backup);
             }
@@ -682,8 +712,8 @@ fn restore_cold_inner(
 /// disque, l'UEFI, le TPM et la configuration d'origine. VM arrêtée, verrou tenu.
 fn undo_kept_restore(bundle: &VmBundle) -> Result<(), CoreError> {
     let backup = bundle.snapshots_dir().join(BACKUP_DIR);
-    move_back(&backup.join(DISK_BACKUP), &active_disk_path(bundle))
-        .map_err(|e| io_err("retour arrière du disque".into(), e))?;
+    // D'abord : interrompu ensuite, le retour reprendra au lieu d'être pris pour une réussite.
+    remove_any(&backup.join(COMMITTED)).map_err(|e| io_err("retour arrière".into(), e))?;
     rollback(bundle, &backup)
 }
 
@@ -1354,7 +1384,11 @@ impl Manager {
         let bundle = self.existing_bundle(name)?;
         self.refuse_legacy(&bundle)?;
         let _lock = OpLock::acquire_suspended(&bundle, name)?;
-        let metas = read_metas(&bundle);
+        let mut metas = read_metas(&bundle);
+        // La mémoire d'une VM suspendue n'est pas un instantané de l'utilisateur.
+        if let Some(id) = crate::suspend::suspended_id(&bundle) {
+            metas.retain(|m| m.id != id);
+        }
         let meta = find(&metas, key)?.clone();
         let stopped = match self.backend.status(&bundle) {
             VmState::Stopped => {
@@ -2206,5 +2240,86 @@ mod tests {
             .unwrap();
         let v = seen.into_inner().unwrap();
         assert!(v.iter().any(|p| p.contains("disque")) && v.last().unwrap() == "Terminé");
+    }
+
+    /// Coupure nette pendant une restauration, à chaque étape : au prochain usage, tout est d'origine.
+    #[test]
+    fn coupure_pendant_une_restauration_puis_demarrage() {
+        for step in [
+            RestoreStep::Efi,
+            RestoreStep::Tpm,
+            RestoreStep::Media,
+            RestoreStep::Config,
+            RestoreStep::Disk,
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let (m, fake) = crate::testutil::manager(d.path());
+            let info = m.create(crate::testutil::req("v")).unwrap();
+            let b = VmBundle::at(&info.path);
+            fake.set_state(&b, "avant");
+            let snap = m.take_snapshot("v", "s", "", &|_| {}).unwrap();
+            fake.set_state(&b, "maintenant");
+            // La panique saute le retour arrière, comme un arrêt brutal.
+            let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                restore_cold_with(&m, &b, &snap, false, &|s| {
+                    assert!(s != step, "coupure");
+                    Ok(())
+                })
+            }));
+            assert!(cut.is_err(), "{step:?}");
+            m.start("v").unwrap();
+            assert_eq!(
+                fs::read_to_string(b.efi_vars_path()).unwrap(),
+                "maintenant",
+                "{step:?}"
+            );
+            assert_eq!(
+                fs::read_to_string(b.tpm_dir().join("state")).unwrap(),
+                "maintenant",
+                "{step:?}"
+            );
+            assert_eq!(
+                fs::read_to_string(b.raw_disk_path()).unwrap(),
+                "maintenant",
+                "{step:?}"
+            );
+            assert!(!b.snapshots_dir().join(BACKUP_DIR).exists());
+        }
+    }
+
+    /// Sauvegarde coupée avant d'avoir déplacé quoi que ce soit : les originaux ne sont pas effacés.
+    #[test]
+    fn sauvegarde_a_peine_commencee_n_efface_rien() {
+        let d = tempfile::tempdir().unwrap();
+        let (m, fake) = crate::testutil::manager(d.path());
+        let info = m.create(crate::testutil::req("v")).unwrap();
+        let b = VmBundle::at(&info.path);
+        fake.set_state(&b, "v1");
+        let backup = b.snapshots_dir().join(BACKUP_DIR);
+        fs::create_dir_all(&backup).unwrap();
+        fs::write(backup.join("config.json.partial"), "coupé").unwrap();
+        recover_interrupted(&b).unwrap();
+        assert_eq!(fs::read_to_string(b.efi_vars_path()).unwrap(), "v1");
+        assert_eq!(fs::read_to_string(b.tpm_dir().join("state")).unwrap(), "v1");
+        assert_eq!(b.load().unwrap().name, "v");
+        // Un élément noté absent, posé par la restauration, repart.
+        fs::create_dir_all(&backup).unwrap();
+        fs::write(backup.join(ABSENT), "efi-vars.fd\n").unwrap();
+        recover_interrupted(&b).unwrap();
+        assert!(!b.efi_vars_path().exists());
+        assert!(b.tpm_dir().exists());
+    }
+
+    #[test]
+    fn demarrage_refuse_pendant_une_autre_operation() {
+        let d = tempfile::tempdir().unwrap();
+        let (m, _fake) = crate::testutil::manager(d.path());
+        m.create(crate::testutil::req("v")).unwrap();
+        let b = m.existing_bundle("v").unwrap();
+        let lock = OpLock::acquire(&b, "v").unwrap();
+        assert!(matches!(m.start("v"), Err(CoreError::Busy(_))));
+        assert!(matches!(m.delete("v"), Err(CoreError::Busy(_))));
+        drop(lock);
+        m.start("v").unwrap();
     }
 }

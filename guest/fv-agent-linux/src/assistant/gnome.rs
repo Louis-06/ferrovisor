@@ -359,74 +359,45 @@ fn spawn_display_watch(conn: Connection, tx: Sender<Event>) {
         });
 }
 
-/// L'extension est-elle sur le bus ?
-fn ext_present(conn: &Connection) -> bool {
-    zbus::blocking::fdo::DBusProxy::new(conn)
-        .ok()
-        .and_then(|d| {
-            let name = zbus::names::BusName::try_from(EXT_BUS).ok()?;
-            d.name_has_owner(name).ok()
-        })
-        .unwrap_or(false)
+/// Essais d'activation de l'extension, tant qu'elle n'a jamais été reliée.
+const ENABLE_TRIES: u32 = 6;
+
+/// Attente après l'essai numéro `tries` (à partir de 1) : 20 s doublées, plafonnées à 5 min ;
+/// `None` quand il n'y en a plus.
+fn enable_delay(tries: u32) -> Option<Duration> {
+    (tries < ENABLE_TRIES).then(|| Duration::from_secs((20 << tries.saturating_sub(1)).min(300)))
 }
 
-fn spawn_clipboard_watch(conn: Connection, tx: Sender<Event>, ok: Arc<AtomicBool>) {
+/// Active l'extension, livrée dans /usr/share/gnome-shell/extensions (équivalent de
+/// `gnome-extensions enable`) : prise en compte tout de suite si GNOME Shell la connaît déjà
+/// (installée avant la connexion).
+fn enable_extension() -> String {
+    let r = std::process::Command::new("gnome-extensions")
+        .args(["enable", EXT_UUID])
+        .stdin(std::process::Stdio::null())
+        .output();
+    match &r {
+        Ok(o) if o.status.success() => "ok".to_string(),
+        Ok(o) => format!("code {:?}", o.status.code()),
+        Err(e) => e.to_string(),
+    }
+}
+
+/// Propriétaire actuel du nom de l'extension.
+fn ext_owner(bus: &zbus::blocking::fdo::DBusProxy<'_>) -> Option<String> {
+    let name = zbus::names::BusName::try_from(EXT_BUS).ok()?;
+    bus.get_name_owner(name).ok().map(|o| o.to_string())
+}
+
+/// Signaux de l'extension. Le flux suit les changements de propriétaire du nom : il reste valable
+/// quand l'extension disparaît puis revient, seul l'abonnement est à refaire.
+fn spawn_clipboard_signals(conn: Connection, tx: Sender<Event>) {
     let _ = std::thread::Builder::new()
-        .name("fv-gnome-clip".into())
-        .spawn(move || {
-            let mut last_enable = Instant::now() - Duration::from_secs(60);
-            let mut warned = false;
-            loop {
-                if !ext_present(&conn) {
-                    if ok.swap(false, Ordering::SeqCst) {
-                        let _ = tx.send(Event::Capabilities);
-                    }
-                    // L'extension est livrée dans /usr/share/gnome-shell/extensions et activée
-                    // ici (équivalent de `gnome-extensions enable`) : prise en compte tout de suite
-                    // si GNOME Shell la connaît déjà (installée avant la connexion).
-                    if last_enable.elapsed() > Duration::from_secs(20) {
-                        last_enable = Instant::now();
-                        let r = std::process::Command::new("gnome-extensions")
-                            .args(["enable", EXT_UUID])
-                            .stdin(std::process::Stdio::null())
-                            .output();
-                        if !warned {
-                            warned = true;
-                            log(
-                                "INFO",
-                                &format!(
-                                    "extension GNOME Shell {EXT_UUID} absente du bus : activation demandée ({})",
-                                    match &r {
-                                        Ok(o) if o.status.success() => "ok".to_string(),
-                                        Ok(o) => format!("code {:?}", o.status.code()),
-                                        Err(e) => e.to_string(),
-                                    }
-                                ),
-                            );
-                        }
-                    }
-                    std::thread::sleep(Duration::from_secs(2));
-                    continue;
-                }
-                let Ok(p) = Proxy::new(&conn, EXT_BUS, EXT_PATH, EXT_BUS) else {
-                    std::thread::sleep(Duration::from_secs(2));
-                    continue;
-                };
-                let Ok(it) = p.receive_signal("Changed") else {
-                    std::thread::sleep(Duration::from_secs(2));
-                    continue;
-                };
-                // Abonnement : l'extension n'envoie les changements (en direct, jamais en
-                // diffusion) qu'à l'agent installé qui le demande.
-                if let Err(e) = p.call::<_, _, ()>("Subscribe", &()) {
-                    log("WARN", &format!("extension GNOME : abonnement refusé : {e}"));
-                    std::thread::sleep(Duration::from_secs(5));
-                    continue;
-                }
-                if !ok.swap(true, Ordering::SeqCst) {
-                    log("INFO", "extension GNOME Shell du presse-papiers reliée");
-                    let _ = tx.send(Event::Capabilities);
-                }
+        .name("fv-gnome-signals".into())
+        .spawn(move || loop {
+            let it = Proxy::new(&conn, EXT_BUS, EXT_PATH, EXT_BUS)
+                .and_then(|p| p.receive_signal("Changed"));
+            if let Ok(it) = it {
                 for m in it {
                     if let Ok(text) = m.body().deserialize::<String>() {
                         if tx.send(Event::Clipboard(text)).is_err() {
@@ -434,9 +405,80 @@ fn spawn_clipboard_watch(conn: Connection, tx: Sender<Event>, ok: Arc<AtomicBool
                         }
                     }
                 }
-                ok.store(false, Ordering::SeqCst);
-                let _ = tx.send(Event::Capabilities);
-                std::thread::sleep(Duration::from_secs(1));
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        });
+}
+
+/// Abonnement, refait à chaque nouveau propriétaire du nom (l'extension est désactivée au
+/// verrouillage de l'écran puis réactivée).
+fn spawn_clipboard_watch(conn: Connection, tx: Sender<Event>, ok: Arc<AtomicBool>) {
+    spawn_clipboard_signals(conn.clone(), tx.clone());
+    let _ = std::thread::Builder::new()
+        .name("fv-gnome-clip".into())
+        .spawn(move || {
+            let pause = |s| std::thread::sleep(Duration::from_secs(s));
+            let (bus, mut changes) = loop {
+                // Écoute en place avant de lire le propriétaire : aucun changement n'est manqué.
+                let watch = zbus::blocking::fdo::DBusProxy::new(&conn).and_then(|bus| {
+                    let it = bus.receive_name_owner_changed_with_args(&[(0, EXT_BUS)])?;
+                    Ok((bus, it))
+                });
+                match watch {
+                    Ok(w) => break w,
+                    Err(_) => pause(2),
+                }
+            };
+            let mut subscribed: Option<String> = None;
+            let mut linked = false;
+            let (mut tries, mut next_try) = (0, Some(Instant::now()));
+            loop {
+                let owner = ext_owner(&bus);
+                if subscribed.is_some() && subscribed != owner {
+                    subscribed = None;
+                    if ok.swap(false, Ordering::SeqCst) {
+                        let _ = tx.send(Event::Capabilities);
+                    }
+                }
+                if owner.is_some() && subscribed != owner {
+                    // L'extension n'envoie les changements (en direct, jamais en diffusion) qu'à
+                    // l'agent installé qui le demande.
+                    let r = Proxy::new(&conn, EXT_BUS, EXT_PATH, EXT_BUS)
+                        .and_then(|p| p.call::<_, _, ()>("Subscribe", &()));
+                    if let Err(e) = r {
+                        log("WARN", &format!("extension GNOME : abonnement refusé : {e}"));
+                        pause(5);
+                        continue;
+                    }
+                    subscribed = owner.clone();
+                    linked = true;
+                    if !ok.swap(true, Ordering::SeqCst) {
+                        log("INFO", "extension GNOME Shell du presse-papiers reliée");
+                        let _ = tx.send(Event::Capabilities);
+                    }
+                }
+                // Jamais reliée : quelques activations, de plus en plus espacées. Une extension
+                // vue puis retirée n'est pas réactivée (l'utilisateur a pu la couper).
+                if let Some(at) = next_try.filter(|_| !linked) {
+                    if Instant::now() >= at {
+                        tries += 1;
+                        let r = enable_extension();
+                        if tries == 1 {
+                            log(
+                                "INFO",
+                                &format!("extension GNOME Shell {EXT_UUID} absente du bus : activation demandée ({r})"),
+                            );
+                        }
+                        next_try = enable_delay(tries).map(|d| Instant::now() + d);
+                    }
+                    if next_try.is_some() {
+                        pause(2);
+                        continue;
+                    }
+                }
+                if changes.next().is_none() {
+                    return;
+                }
             }
         });
 }
@@ -538,6 +580,12 @@ impl Backend for Gnome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activations_espacees_et_limitees() {
+        let delays: Vec<u64> = (1..).map_while(enable_delay).map(|d| d.as_secs()).collect();
+        assert_eq!(delays, [20, 40, 80, 160, 300]);
+    }
 
     fn mode(id: &str, w: i32, h: i32, refresh: f64, scales: &[f64], current: bool) -> ModeInfo {
         ModeInfo {

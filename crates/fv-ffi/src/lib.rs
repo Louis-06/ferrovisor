@@ -317,6 +317,8 @@ pub struct VmInfo {
     /// La partition du système n'a pas pu être étendue : raison à afficher.
     pub disk_grow_error: Option<String>,
     pub paused: bool,
+    /// Figée faute de place sur le disque du Mac.
+    pub disk_full: bool,
     pub suspended: bool,
     pub install_iso: Option<String>,
     /// Média « Outils Ferrovisor » attaché (lecteur FV_TOOLS dans l'invité).
@@ -420,6 +422,7 @@ impl From<CoreInfo> for VmInfo {
             memory_mib: c.memory_mib,
             disk_gib: c.disk_gib,
             paused: v.paused,
+            disk_full: v.disk_full,
             suspended: v.suspended,
             disk_grow_pending: v.disk_grow == fv_core::GrowState::Pending,
             disk_grow_error: match v.disk_grow {

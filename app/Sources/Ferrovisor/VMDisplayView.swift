@@ -123,6 +123,17 @@ final class DisplayNSView: NSView {
             ) { [weak self] _ in
                 MainActor.assumeIsolated { self?.releaseAllKeys() }
             })
+        // Retour sur la fenêtre : la vue est restée premier répondant, `becomeFirstResponder`
+        // ne sera pas rappelé ; disposition et modificateurs sont à relire.
+        observers.append(
+            NotificationCenter.default.addObserver(
+                forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.window?.firstResponder === self else { return }
+                    self.keys.focusGained()
+                }
+            })
         // Plein écran et changement d'écran : la taille voulue est à recalculer (anti-rebond
         // côté contrôleur).
         for name in [

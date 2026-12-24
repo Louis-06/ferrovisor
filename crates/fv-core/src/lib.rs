@@ -319,6 +319,8 @@ pub struct VmInfo {
     pub disk_grow: GrowState,
     /// VM figée (elle tourne, mais l'invité ne s'exécute pas).
     pub paused: bool,
+    /// Figée par le moteur : le disque du Mac est plein.
+    pub disk_full: bool,
     /// VM éteinte dont la mémoire est enregistrée : le prochain démarrage la reprend.
     pub suspended: bool,
     /// La VM s'est arrêtée de façon inattendue pendant sa dernière séance (plantage du moteur) :
@@ -853,6 +855,7 @@ impl Manager {
             gpu3d,
             disk_grow: hardware::grow_state(&bundle),
             paused,
+            disk_full: paused && suspend::paused_by_full_disk(&bundle),
             suspended: suspend::suspended_id(&bundle).is_some(),
             unexpected_stop,
         })
@@ -1117,6 +1120,11 @@ impl Manager {
                 secure_boot: p.enroll.is_some(),
             };
         }
+        // Construite à l'écart puis publiée d'un coup : elle n'apparaît, et ne peut démarrer, qu'une fois
+        // complète ; une création coupée net ne laisse pas de VM sans disque.
+        let dest = bundle;
+        let building = clone::Building::begin(&self.root, &config.name)?;
+        let bundle = building.bundle();
         bundle.create(&config)?;
         let result = (|| -> Result<(), CoreError> {
             if let Some(p) = &prepared {
@@ -1141,11 +1149,9 @@ impl Manager {
             }
             Ok(())
         })();
-        if let Err(e) = result {
-            // Ne pas laisser un bundle à moitié créé.
-            let _ = fs::remove_dir_all(bundle.root());
-            return Err(e);
-        }
+        result?;
+        building.publish(&dest)?;
+        let bundle = dest;
         info!(name = %config.name, secure_boot = config.firmware.secure_boot, "VM créée");
         self.info(bundle)
     }
@@ -1170,7 +1176,12 @@ impl Manager {
         let bundle = self.existing_bundle(name)?;
         // VM de l'ancien moteur : refus net avant tout effet de bord (jamais de repli silencieux).
         self.refuse_legacy(&bundle)?;
+        // Tenu jusqu'à ce que la VM soit lancée : l'app et `fvctl` ne doivent pas la démarrer deux fois,
+        // ni pendant un instantané, une restauration ou un clone.
+        let _lock = snapshot::OpLock::acquire_suspended(&bundle, name)?;
         if self.backend.status(&bundle) == VmState::Stopped {
+            // Une restauration coupée net laisserait un disque et un TPM qui ne vont pas ensemble.
+            snapshot::recover_interrupted(&bundle)?;
             suspend::clear_paused(&bundle);
             if let Some(id) = suspend::suspended_id(&bundle) {
                 return self.resume_suspended(&bundle, name, &id);
@@ -2041,6 +2052,7 @@ impl Manager {
     /// Supprime une VM et son bundle (refusé si elle tourne).
     pub fn delete(&self, name: &str) -> Result<(), CoreError> {
         let bundle = self.existing_bundle(name)?;
+        let _lock = snapshot::OpLock::acquire_suspended(&bundle, name)?;
         if self.backend.status(&bundle) != VmState::Stopped {
             return Err(CoreError::Running(name.to_string()));
         }

@@ -145,6 +145,8 @@ struct SpiLine(u32);
 #[derive(Default)]
 struct IntxLines {
     state: Mutex<IntxState>,
+    /// Une ligne vient de monter : le chien de garde a du travail.
+    raised: Condvar,
 }
 
 #[derive(Default)]
@@ -171,6 +173,12 @@ impl IntxLines {
                 while let Some(l) = weak.upgrade() {
                     {
                         let mut st = l.state.lock().unwrap();
+                        if st.asserted == [0; 4] {
+                            // Aucune ligne haute (cas normal avec MSI-X) : pas de réveils à vide.
+                            // Délai court : la machine peut disparaître entre-temps.
+                            let limit = Duration::from_millis(500);
+                            st = l.raised.wait_timeout(st, limit).unwrap().0;
+                        }
                         let now = Instant::now();
                         for line in 0..4 {
                             let stale = st.asserted[line] != 0
@@ -219,6 +227,9 @@ impl IrqLine for IntxLine {
         if before != after {
             hvf::gic_set_spi(SPI_BASE + SPI_PCI_INTX + line as u32, after);
             st.since[line] = after.then(Instant::now);
+            if after {
+                self.lines.raised.notify_one();
+            }
         } else if level && after {
             // Nouvelle demande sur une ligne déjà haute : le délai d'acquittement repart.
             st.since[line] = Some(Instant::now());
@@ -533,8 +544,12 @@ impl ControlHub {
         Arc::new(Self::default())
     }
     pub fn attach(&self, h: StopHandle) {
-        *self.cur.lock().unwrap() = Some(h);
+        *self.cur.lock().unwrap() = Some(h.clone());
         self.attached.notify_all();
+        // `quit` reçu pendant un redémarrage, quand aucune machine n'était là pour l'entendre.
+        if self.quit_requested() {
+            h.power_off();
+        }
     }
     /// La machine courante, attendue si elle est en cours de création : le canal de contrôle
     /// s'ouvre avant elle, et une reprise s'y connecte aussitôt.
@@ -615,6 +630,32 @@ pub struct Vm {
     _agent: Option<ConsoleHandle>,
     _net: Vec<NetHandle>,
     _hv: HvVm,
+}
+
+/// Un disque inscriptible n'a qu'un moteur à la fois : deux VM sur le même fichier le détruiraient.
+/// Le verrou tombe avec le fichier ; au redémarrage de la machine, l'ancien peut mettre un instant.
+fn lock_disk(file: &std::fs::File, path: &std::path::Path) -> Result<(), String> {
+    use std::os::fd::AsRawFd;
+    let start = Instant::now();
+    loop {
+        // SAFETY: descripteur ouvert, valide pendant l'appel.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(());
+        }
+        let e = std::io::Error::last_os_error();
+        if e.raw_os_error() != Some(libc::EWOULDBLOCK) {
+            // Volume sans verrous (réseau) : comme avant.
+            eprintln!("fv-vmm : disque {} non verrouillé : {e}", path.display());
+            return Ok(());
+        }
+        if start.elapsed() > Duration::from_secs(3) {
+            return Err(format!(
+                "le disque {} est déjà utilisé par une autre machine",
+                path.display()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn map_flash(ptr: usize, ipa: u64, size: usize, write_trap: bool) -> impl FnMut(bool) + Send {
@@ -829,6 +870,9 @@ impl Vm {
                     .write(!*readonly)
                     .open(path)
                     .map_err(|e| format!("disque {} : {e}", path.display()))?;
+                if !*readonly {
+                    lock_disk(&file, path)?;
+                }
                 let mut h = host.lock().unwrap();
                 let irq = Arc::new(IntxLine {
                     lines: intx.clone(),
@@ -844,6 +888,9 @@ impl Vm {
                     .write(!n.readonly)
                     .open(&n.path)
                     .map_err(|e| format!("NVMe {} : {e}", n.path.display()))?;
+                if !n.readonly {
+                    lock_disk(&file, &n.path)?;
+                }
                 let ns = Namespace::new(file, n.readonly, n.block_size)
                     .map_err(|e| format!("NVMe {} : {e}", n.path.display()))?;
                 let mut h = host.lock().unwrap();

@@ -19,15 +19,16 @@ use serde::{Deserialize, Serialize};
 use crate::def::{FwdProto, PortForward};
 use crate::nat::{F_ACK, F_FIN, F_PSH, F_RST, F_SYN};
 use crate::pkt::*;
+use crate::tcpsend::{initial_cwnd, set_keepalive, Resend, SendState, IDLE_ESTABLISHED, IDLE_HALF};
 
 const MSS: usize = 1460;
 const WINDOW: usize = 65535;
 const BIG_WINDOW: usize = 1 << 20;
 const WS_SHIFT: u8 = 4;
-const RTO: Duration = Duration::from_millis(300);
 const SYN_RETRY: Duration = Duration::from_millis(500);
 const SYN_TRIES: u32 = 10;
-const IDLE_TCP: Duration = Duration::from_secs(600);
+/// Connexions TCP simultanées, toutes redirections confondues.
+const MAX_CONNS: usize = 4096;
 const IDLE_UDP: Duration = Duration::from_secs(60);
 const READ_BURST: usize = 32;
 const MAX_OUT: usize = 512;
@@ -68,27 +69,33 @@ struct Conn {
     gport: u16,
     eph: u16,
     iss: u32,
-    snd_una: u32,
-    snd_nxt: u32,
+    /// Émission vers la VM (même logique que le NAT), accessible directement.
+    snd: SendState,
     rcv_nxt: u32,
-    guest_wnd: u32,
-    snd_shift: u8,
     ws_offer: Option<u8>,
     cap: usize,
-    mss: usize,
     host_wbuf: VecDeque<u8>,
-    unacked: VecDeque<u8>,
-    last_tx: Instant,
     last_active: Instant,
     syn_tries: u32,
     guest_fin: bool,
     host_eof: bool,
-    fin_sent: bool,
-    fin_acked: bool,
     host_shut_wr: bool,
     /// Octets Mac -> VM et VM -> Mac.
     to_vm: u64,
     to_mac: u64,
+}
+
+impl std::ops::Deref for Conn {
+    type Target = SendState;
+    fn deref(&self) -> &SendState {
+        &self.snd
+    }
+}
+
+impl std::ops::DerefMut for Conn {
+    fn deref_mut(&mut self) -> &mut SendState {
+        &mut self.snd
+    }
 }
 
 impl Conn {
@@ -189,6 +196,13 @@ impl Tx {
         self.tcp(c, F_SYN, c.iss, 0, 65535, &opts, &[]);
     }
 
+    fn resend(&mut self, c: &Conn, r: &Resend) {
+        for (i, d) in r.data.chunks(c.mss).enumerate() {
+            let seq = r.start.wrapping_add((i * c.mss) as u32);
+            self.tcp(c, F_ACK | F_PSH, seq, c.rcv_nxt, c.adv_window(), &[], d);
+        }
+    }
+
     fn ack(&mut self, c: &Conn) {
         self.tcp(c, F_ACK, c.snd_nxt, c.rcv_nxt, c.adv_window(), &[], &[]);
     }
@@ -209,6 +223,9 @@ pub struct Forwarder {
     backlog: usize,
     /// Adresses MAC apprises (ARP, trames reçues).
     arp: HashMap<Ipv4Addr, Mac>,
+    /// Durées d'inactivité (établie, à moitié fermée) et plafond (modifiables par les tests).
+    idle: (Duration, Duration),
+    max_conns: usize,
 }
 
 impl Default for Forwarder {
@@ -257,6 +274,8 @@ impl Forwarder {
             isn: 0x2000_0000,
             backlog: 0,
             arp: HashMap::new(),
+            idle: (IDLE_ESTABLISHED, IDLE_HALF),
+            max_conns: MAX_CONNS,
         }
     }
 
@@ -424,8 +443,7 @@ impl Forwarder {
             for (k, c) in &it.conns {
                 let mut ev = 0;
                 if c.st == St::Established {
-                    let in_flight = seq_diff(c.snd_nxt, c.snd_una).max(0) as u32;
-                    if room && !c.host_eof && in_flight < c.guest_wnd {
+                    if room && !c.host_eof && c.in_flight() < c.send_limit() {
                         ev |= libc::POLLIN;
                     }
                     if !c.host_wbuf.is_empty() {
@@ -481,9 +499,10 @@ impl Forwarder {
                 );
                 continue; // `sock` est fermé : connexion refusée
             };
-            if sock.set_nonblocking(true).is_err() {
+            if sock.set_nonblocking(true).is_err() || !self.make_room() {
                 continue;
             }
+            set_keepalive(sock.as_raw_fd());
             let _ = sock.set_nodelay(true);
             let gmac = self.mac_for(gip, mac);
             let eph = self.new_eph();
@@ -497,23 +516,15 @@ impl Forwarder {
                 gport: spec.target_port,
                 eph,
                 iss: self.isn,
-                snd_una: self.isn,
-                snd_nxt: self.isn.wrapping_add(1),
+                snd: SendState::new(self.isn, self.isn.wrapping_add(1), 536, now),
                 rcv_nxt: 0,
-                guest_wnd: 0,
-                snd_shift: 0,
                 ws_offer: Some(WS_SHIFT),
                 cap: BIG_WINDOW,
-                mss: 536,
                 host_wbuf: VecDeque::new(),
-                unacked: VecDeque::new(),
-                last_tx: now,
                 last_active: now,
                 syn_tries: 1,
                 guest_fin: false,
                 host_eof: false,
-                fin_sent: false,
-                fin_acked: false,
                 host_shut_wr: false,
                 to_vm: 0,
                 to_mac: 0,
@@ -527,6 +538,29 @@ impl Forwarder {
             it.accepted += 1;
             it.last_refusal = None;
             it.conns.insert(eph, c);
+        }
+    }
+
+    /// Au plafond, la connexion inactive depuis le plus longtemps (plus de la durée « à moitié
+    /// fermée ») est coupée pour faire place.
+    fn make_room(&mut self) -> bool {
+        if self.items.iter().map(|i| i.conns.len()).sum::<usize>() < self.max_conns {
+            return true;
+        }
+        let now = Instant::now();
+        let victim = self
+            .items
+            .iter()
+            .enumerate()
+            .flat_map(|(n, i)| i.conns.iter().map(move |(k, c)| (n, *k, c.last_active)))
+            .filter(|(_, _, t)| now.duration_since(*t) > self.idle.1)
+            .min_by_key(|(_, _, t)| *t);
+        match victim {
+            Some((n, k, _)) => {
+                self.reset(n, k);
+                true
+            }
+            None => false,
         }
     }
 
@@ -684,6 +718,7 @@ impl Forwarder {
                     }
                 }
                 c.mss = mss.clamp(100, MSS);
+                c.cwnd = initial_cwnd(c.mss);
                 c.snd_shift = ws.unwrap_or(0);
                 if ws.is_none() {
                     c.ws_offer = None;
@@ -704,20 +739,9 @@ impl Forwarder {
             return true;
         }
         if flags & F_ACK != 0 {
-            let acked = seq_diff(ack, c.snd_una);
-            let outstanding = seq_diff(c.snd_nxt, c.snd_una);
-            if acked > 0 && acked <= outstanding {
-                let mut k = acked as usize;
-                if c.fin_sent && ack == c.snd_nxt {
-                    c.fin_acked = true;
-                    k -= 1;
-                }
-                let k = k.min(c.unacked.len());
-                c.unacked.drain(..k);
-                c.snd_una = ack;
-                c.last_tx = Instant::now();
+            if let Some(r) = c.snd.on_ack(ack, wnd, payload.is_empty(), flags) {
+                self.tx.resend(c, &r);
             }
-            c.guest_wnd = wnd << c.snd_shift;
         }
         let mut reply = false;
         if flags & F_SYN != 0 {
@@ -798,8 +822,7 @@ impl Forwarder {
                 let Some(c) = self.items[n].conns.get_mut(&key) else {
                     return;
                 };
-                let in_flight = seq_diff(c.snd_nxt, c.snd_una).max(0) as usize;
-                let room = (c.guest_wnd as usize).saturating_sub(in_flight).min(c.mss);
+                let room = c.room();
                 if room == 0 {
                     break;
                 }
@@ -811,11 +834,8 @@ impl Forwarder {
                     }
                     Ok(k) => {
                         c.last_active = Instant::now();
-                        let seq = c.snd_nxt;
-                        c.snd_nxt = c.snd_nxt.wrapping_add(k as u32);
-                        c.unacked.extend(&buf[..k]);
+                        let seq = c.record_sent(&buf[..k]);
                         c.to_vm += k as u64;
-                        c.last_tx = Instant::now();
                         let c = &*c;
                         self.tx.tcp(
                             c,
@@ -848,6 +868,19 @@ impl Forwarder {
             self.tx
                 .tcp(&c, F_RST | F_ACK, c.snd_nxt, c.rcv_nxt, 0, &[], &[]);
         }
+    }
+
+    /// Prochaine échéance (SYN, retransmission, fin à envoyer), pour la boucle d'événements.
+    pub fn next_deadline(&self) -> Option<Instant> {
+        self.items
+            .iter()
+            .flat_map(|i| i.conns.values())
+            .filter_map(|c| match c.st {
+                St::SynSent => Some(c.last_tx + SYN_RETRY),
+                St::Established if c.host_eof && !c.fin_sent => Some(Instant::now()),
+                St::Established => c.rto_deadline(),
+            })
+            .min()
     }
 
     /// Retransmissions, fins de vie.
@@ -899,21 +932,10 @@ impl Forwarder {
                                 .tcp(c, F_FIN | F_ACK, seq, c.rcv_nxt, c.adv_window(), &[], &[]);
                             continue;
                         }
-                        if now.duration_since(c.last_tx) >= RTO {
-                            if !c.unacked.is_empty() {
-                                let k2 = c.unacked.len().min(c.mss);
-                                let data: Vec<u8> = c.unacked.iter().take(k2).copied().collect();
-                                c.last_tx = now;
+                        if c.rto_due(now) {
+                            if let Some(r) = c.snd.on_timeout(now) {
                                 let c = &*c;
-                                self.tx.tcp(
-                                    c,
-                                    F_ACK | F_PSH,
-                                    c.snd_una,
-                                    c.rcv_nxt,
-                                    c.adv_window(),
-                                    &[],
-                                    &data,
-                                );
+                                self.tx.resend(c, &r);
                             } else if c.fin_sent && !c.fin_acked {
                                 c.last_tx = now;
                                 let c = &*c;
@@ -928,11 +950,17 @@ impl Forwarder {
                                 );
                             }
                         }
-                        let c = &*c;
-                        if (c.guest_fin && c.fin_acked)
-                            || now.duration_since(c.last_active) > IDLE_TCP
-                        {
+                        let limit = if c.guest_fin || c.host_eof {
+                            self.idle.1
+                        } else {
+                            self.idle.0
+                        };
+                        if c.guest_fin && c.fin_acked {
                             remove = true;
+                        } else if now.duration_since(c.last_active) > limit {
+                            // RST : la VM doit savoir que la connexion n'existe plus.
+                            self.reset(n, k);
+                            continue;
                         }
                     }
                 }
@@ -1220,5 +1248,61 @@ mod tests {
             }
         }
         assert_eq!(&syn.expect("SYN")[0..6], &VM_MAC);
+    }
+
+    #[test]
+    fn retransmission_rapide_et_expiration_avec_rst() {
+        let _serial = serial();
+        let port = free_port();
+        let mut f = setup(FwdProto::Tcp, port);
+        let mut res = |_: &PortForward| Some((VM_IP, Some(VM_MAC)));
+        let mut mac_side = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let mut syn = None;
+        for _ in 0..500 {
+            step(&mut f, &mut res);
+            if let Some(s) = f.take_out().into_iter().next() {
+                syn = Some(s);
+                break;
+            }
+        }
+        let syn = syn.expect("SYN");
+        let iseq = tcp_of(&syn).0;
+        let eph = be16(parse_ip(&syn).unwrap().payload, 0);
+        let send = |f: &mut Forwarder, ack: u32, flags: u8| {
+            let seg = tcp_seg(
+                80,
+                eph,
+                if flags & F_SYN != 0 { 5000 } else { 5001 },
+                ack,
+                flags,
+                &[],
+            );
+            let fr = guest_frame(PROTO_TCP, 80, eph, &seg);
+            assert!(f.handle_guest_ip(VM_MAC, &parse_ip(&fr).unwrap()));
+        };
+        send(&mut f, iseq + 1, F_SYN | F_ACK);
+        f.take_out();
+        mac_side.write_all(&[7u8; 100]).unwrap();
+        for _ in 0..500 {
+            step(&mut f, &mut res);
+            if f.take_out().iter().any(|o| !tcp_of(o).3.is_empty()) {
+                break;
+            }
+        }
+        // Le premier ACK à fenêtre identique compte : trois doublons renvoient le segment.
+        for _ in 0..3 {
+            send(&mut f, iseq + 1, F_ACK);
+        }
+        let out = f.take_out();
+        assert!(
+            out.iter().any(|o| tcp_of(o).3 == [7u8; 100]),
+            "retransmission rapide"
+        );
+        send(&mut f, iseq + 101, F_ACK);
+        f.idle.0 = Duration::ZERO;
+        std::thread::sleep(Duration::from_millis(2));
+        f.timers();
+        assert!(f.take_out().iter().any(|o| tcp_of(o).2 & F_RST != 0));
+        assert!(f.items[0].conns.is_empty());
     }
 }

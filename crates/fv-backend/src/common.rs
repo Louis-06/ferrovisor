@@ -75,11 +75,9 @@ pub fn shell_quote_always(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-/// Taille de la fenêtre mémoire des blobs 3D (`hostmem`, BAR de `virtio-gpu-gl`) pour une VM de
-/// `memory_mib` Mio : toujours 4 Gio. 1 Gio et 2 Gio ne suffisent pas : l'écran de connexion à
+/// Taille de la fenêtre mémoire des blobs 3D (`hostmem`, BAR de `virtio-gpu-gl`), quelle que soit
+/// la mémoire de la VM : 4 Gio. 1 Gio et 2 Gio ne suffisent pas : l'écran de connexion à
 /// 3840x2400 et DWM épuisent la fenêtre (RESOURCE_CREATE_BLOB refusé, erreur 0x1200, écran
 /// inactif), mesuré sur win11-test (4 Gio de RAM). Ce n'est qu'un espace d'adressage : la mémoire
 /// n'est consommée qu'à l'usage, indépendamment de la RAM de la VM.
-pub fn hostmem_mib(_memory_mib: u64) -> u64 {
-    4096
-}
+pub const HOSTMEM_MIB: u64 = 4096;

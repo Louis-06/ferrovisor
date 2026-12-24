@@ -425,6 +425,7 @@ struct FirewallSheet: View {
 /// Redirections de ports d'un réseau Partagé ou Interne (fenêtre « Réseaux »).
 struct ForwardsSection: View {
     @Environment(AppModel.self) private var model
+    @State private var visibility = VisibilityGate()
     let network: NetworkSummary
 
     var body: some View {
@@ -476,11 +477,14 @@ struct ForwardsSection: View {
                 Text(networkLegacyForwardsNotice()).font(.caption).foregroundStyle(.secondary)
             }
         }
+        .windowVisibility(visibility)
         .task(id: network.name) {
             await model.loadForwards()
             // Rafraîchit l'état (connexions, adresse de la VM) tant que la fenêtre est ouverte.
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(2))
+                await visibility.waitUntilVisible()
+                if Task.isCancelled { return }
                 await model.loadForwards()
             }
         }

@@ -467,7 +467,9 @@ impl Virgl {
     pub fn context_create(&self, ctx: u32, flags: u32, name: &str) -> c_int {
         let n = CString::new(name.replace('\0', "")).unwrap();
         // SAFETY: chaîne C valide pendant l'appel.
-        unsafe { (self.context_create_with_flags)(ctx, flags, name.len() as u32, n.as_ptr()) }
+        unsafe {
+            (self.context_create_with_flags)(ctx, flags, n.as_bytes().len() as u32, n.as_ptr())
+        }
     }
 
     pub fn context_destroy(&self, ctx: u32) {

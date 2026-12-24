@@ -20,9 +20,11 @@ extension AppModel {
     ) async {
         pending[name] = label
         progress[name] = nil
+        criticalOperations += 1
         defer {
             pending[name] = nil
             progress[name] = nil
+            criticalOperations -= 1
         }
         let handler: ProgressHandler = { [weak self] phase, fraction in
             Task { @MainActor in
@@ -99,6 +101,8 @@ extension AppModel {
     }
 
     func deleteSnapshot(_ target: SnapshotTarget) async {
+        criticalOperations += 1
+        defer { criticalOperations -= 1 }
         await run(target.vm, String(localized: "Suppression de « \(target.snapshot.name) »…")) {
             try await service.deleteSnapshot(target.vm, snapshot: target.snapshot.id)
         }

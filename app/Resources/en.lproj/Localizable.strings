@@ -641,3 +641,7 @@
 "Manettes, clés et disques USB" = "USB controllers, sticks and disks";
 "Les appareils se branchent ici quand la VM est en marche." = "Devices are connected here while the VM is running.";
 "Manettes, clés et disques USB à donner à la VM" = "USB controllers, sticks and disks to give to the VM";
+"Quitter pendant une opération en cours ?" = "Quit while an operation is in progress?";
+"Quitter maintenant l'interrompt. Les machines virtuelles en marche, elles, continuent sans l'application." = "Quitting now interrupts it. Running virtual machines keep running without the app.";
+"Quitter quand même" = "Quit Anyway";
+"Le disque du Mac est plein : « %@ » est en pause, rien n'est perdu. Libérez de la place, puis reprenez-la." = "The Mac's disk is full: “%@” is paused and nothing is lost. Free up some space, then resume it.";

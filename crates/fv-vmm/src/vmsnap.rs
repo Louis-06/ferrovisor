@@ -154,10 +154,16 @@ pub(crate) fn pause_all(sh: &Shared) -> Result<(), String> {
     loop {
         let ids = sh.hv_ids.lock().unwrap().clone();
         hvf::vcpus_exit(&ids);
+        // Inactif (hors tension, démarrage en attente) : rien à copier. Lu avant de prendre `m` : un vCPU
+        // qui démarre prend `power` puis `m`, l'ordre inverse bloquerait les deux. `want` est déjà
+        // vrai : un vCPU inactif ici le reste.
+        let idle: Vec<bool> = sh
+            .cpus
+            .iter()
+            .map(|c| !matches!(*c.power.lock().unwrap(), Power::Running))
+            .collect();
         let st = sh.pause.m.lock().unwrap();
-        // Garé, ou inactif (hors tension, démarrage en attente) : rien à copier.
-        let idle = |i: usize| !matches!(*sh.cpus[i].power.lock().unwrap(), Power::Running);
-        if (0..n).all(|i| st.parked[i] || idle(i)) {
+        if (0..n).all(|i| st.parked[i] || idle[i]) {
             break;
         }
         if Instant::now() > deadline {
@@ -221,7 +227,10 @@ fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".partial");
     let tmp = std::path::PathBuf::from(tmp);
-    std::fs::write(&tmp, data).map_err(|e| format!("écriture de {} : {e}", tmp.display()))?;
+    std::fs::write(&tmp, data).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("écriture de {} : {e}", tmp.display())
+    })?;
     std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("publication de {} : {e}", path.display())

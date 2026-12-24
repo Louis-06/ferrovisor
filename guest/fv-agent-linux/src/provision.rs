@@ -11,8 +11,6 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-const RESULT: &str = "/run/cloud-init/result.json";
-const DISABLED: &str = "/run/cloud-init/disabled";
 const CLOUD_DIR: &str = "/run/cloud-init";
 
 /// `(état, détail)` à partir des éléments lus (fonction pure, testée).
@@ -102,19 +100,42 @@ pub fn current_in(state_dir: &Path, cloud_dir: &Path) -> (&'static str, String) 
 }
 
 pub fn current() -> (&'static str, String) {
-    let _ = (RESULT, DISABLED);
     current_in(Path::new(crate::target::STATE_DIR), Path::new(CLOUD_DIR))
+}
+
+/// Ce qui, en changeant, fait republier l'état : y compris le détail de l'avancement du bureau et
+/// des paquets de langue, écrit par un autre processus et que le résumé ne reprend pas.
+fn change_key(
+    provision: (&str, &str),
+    desktop: (&str, &str),
+    regional: (&str, &str),
+) -> [String; 6] {
+    [
+        provision.0,
+        provision.1,
+        desktop.0,
+        desktop.1,
+        regional.0,
+        regional.1,
+    ]
+    .map(String::from)
 }
 
 /// Surveille l'état et le publie à l'hôte à chaque changement (cloud-init ne prévient personne).
 pub fn start() {
     std::thread::spawn(|| {
-        let mut last = String::new();
+        let mut last = None;
         loop {
             let (s, d) = current();
-            let key = format!("{s}|{d}");
-            if key != last {
-                last = key;
+            let desktop = crate::desktop::read_state();
+            let (region, region_detail) = crate::regional::read_state();
+            let key = change_key(
+                (s, &d),
+                (&desktop.state, &desktop.detail),
+                (&region, &region_detail),
+            );
+            if last.as_ref() != Some(&key) {
+                last = Some(key);
                 crate::session::publish();
             }
             std::thread::sleep(Duration::from_secs(if s == "running" || s == "none" {
@@ -141,6 +162,18 @@ mod tests {
         assert_eq!(decide(Done, "done", "", "pending").0, "running");
         assert_eq!(decide(Done, "done", "", "failed").0, "done");
         assert_eq!(decide(Done, "none", "", "none"), ("done", String::new()));
+    }
+
+    #[test]
+    fn l_avancement_change_la_cle() {
+        let key = |detail| {
+            change_key(
+                ("running", "installation du bureau en cours"),
+                ("installing", detail),
+                ("none", ""),
+            )
+        };
+        assert_ne!(key("paquets : 1/100"), key("paquets : 2/100"));
     }
 
     #[test]

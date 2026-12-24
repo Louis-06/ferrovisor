@@ -36,6 +36,9 @@ pub const ENC_CURSOR_ALPHA: i32 = -314;
 const DEFAULT_SIZE: (u32, u32) = (640, 480);
 /// Période de scrutation d'un client (lecture avec délai).
 const POLL: Duration = Duration::from_millis(12);
+/// Même chose quand rien n'a bougé depuis [`REST_AFTER`] ; une entrée du client réveille aussitôt.
+const REST_POLL: Duration = Duration::from_millis(33);
+const REST_AFTER: Duration = Duration::from_millis(500);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Délai maximal pour recevoir la fin d'un message commencé.
 const MESSAGE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -130,7 +133,10 @@ struct OutRect {
 }
 
 fn encode_update(rects: &[OutRect]) -> Vec<u8> {
-    let mut m = vec![0u8, 0];
+    // Réservé d'un coup : une image 4K fait 33 Mo, à ne pas recopier à chaque agrandissement.
+    let len = 4 + rects.iter().map(|r| 12 + r.data.len()).sum::<usize>();
+    let mut m = Vec::with_capacity(len);
+    m.extend_from_slice(&[0u8, 0]);
     m.extend_from_slice(&(rects.len() as u16).to_be_bytes());
     for r in rects {
         for v in [r.x, r.y, r.w, r.h] {
@@ -351,6 +357,8 @@ impl Client {
     }
 
     fn run(&mut self) -> io::Result<()> {
+        let (mut last_activity, mut last_gen, mut resting) =
+            (Instant::now(), self.console.generation(), false);
         loop {
             if self.stop.load(Ordering::Relaxed) {
                 return Ok(());
@@ -358,11 +366,26 @@ impl Client {
             let mut t = [0u8; 1];
             match self.stream.read(&mut t) {
                 Ok(0) => return Ok(()),
-                Ok(_) => self.message(t[0])?,
+                Ok(_) => {
+                    last_activity = Instant::now();
+                    self.message(t[0])?;
+                }
                 Err(e) if is_timeout(&e) => {}
                 Err(e) => return Err(e),
             }
             self.try_update()?;
+            let gen = self.console.generation();
+            if gen != last_gen {
+                last_gen = gen;
+                last_activity = Instant::now();
+            }
+            let rest = last_activity.elapsed() >= REST_AFTER;
+            if rest != resting {
+                resting = rest;
+                let _ = self
+                    .stream
+                    .set_read_timeout(Some(if rest { REST_POLL } else { POLL }));
+            }
         }
     }
 
@@ -675,7 +698,7 @@ impl VncServer {
                                 .spawn(move || serve_client(stream, console, stop, &name));
                         }
                         Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                            std::thread::sleep(Duration::from_millis(20));
+                            crate::ctl::wait_readable(&listener, crate::ctl::ACCEPT_WAIT);
                         }
                         Err(_) => std::thread::sleep(Duration::from_millis(100)),
                     }
@@ -696,6 +719,7 @@ impl VncServer {
     pub fn shutdown(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(t) = self.thread.take() {
+            let _ = UnixStream::connect(&self.path);
             let _ = t.join();
         }
         let _ = std::fs::remove_file(&self.path);

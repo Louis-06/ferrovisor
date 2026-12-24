@@ -918,6 +918,24 @@ fn fichier_supprime_reste_lisible_par_sa_poignee() {
 }
 
 #[test]
+fn fichier_supprime_se_tronque_et_se_mesure_par_sa_poignee() {
+    let mut fx = mk(false);
+    let (ent, fh) = fx.create(ROOT_ID, "tmp", 0o644).unwrap();
+    fx.write(fh, 0, b"0123456789").unwrap();
+    assert_eq!(fx.unlink(ROOT_ID, "tmp"), 0);
+    // `ftruncate` (poignée donnée), puis `fstat` sans poignée.
+    let body = setattr_body(FATTR_SIZE | FATTR_FH, fh, 4, 0, (0, 0, 0, 0));
+    assert_eq!(fx.call(op::SETATTR, ent.id, &body).0, 0);
+    assert_eq!(fx.read(fh, 0, 10).unwrap(), b"0123");
+    assert!(fx.getattr(ent.id).is_ok());
+    // Une poignée d'un autre fichier ne sert pas.
+    let body = setattr_body(FATTR_SIZE | FATTR_FH, fh + 100, 1, 0, (0, 0, 0, 0));
+    assert_eq!(fx.call(op::SETATTR, ent.id, &body).0, lx::ENOENT);
+    fx.release(fh);
+    assert!(fx.getattr(ent.id).is_err());
+}
+
+#[test]
 fn numero_d_inode_reutilise_ne_reprend_pas_l_ancien_noeud() {
     let mut fx = mk(false);
     fs::write(fx.share.join("a"), "1").unwrap();

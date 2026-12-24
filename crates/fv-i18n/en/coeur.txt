@@ -1519,3 +1519,11 @@ fr: Écriture des données en attente dans la VM
 en: Writing pending data in the VM
 fr: la VM n'est pas en pause : disque non copié
 en: the VM is not paused: disk not copied
+fr: retour arrière
+en: Rollback
+fr: sauvegarde des réglages
+en: Saving the settings
+fr: verrou de
+en: Locking
+fr: {} est déjà en cours de téléchargement ailleurs (l'app ou fvctl)
+en: {1} is already being downloaded elsewhere (the app or fvctl)

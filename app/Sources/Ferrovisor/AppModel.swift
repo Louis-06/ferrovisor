@@ -23,7 +23,14 @@ final class AppModel {
     var toolsHint: [String: String] = [:]
     let updates = UpdateCheck()
     let menuBar = MenuBarSettings()
-    var errorMessage: String?
+    /// Toute erreur posée ici s'affiche aussitôt, sur la fenêtre regardée (voir `ErrorAlert`).
+    var errorMessage: String? {
+        didSet { if let errorMessage { errorAlert.show(errorMessage) } }
+    }
+    @ObservationIgnored private let errorAlert = ErrorAlert()
+    /// Opérations qu'un arrêt de l'app interromprait (voir `hasCriticalOperation`).
+    @ObservationIgnored var criticalOperations = 0
+    @ObservationIgnored private var diskFullShown: Set<String> = []
     var toolChecks: [ToolCheck] = []
     var showNewVM = false
     /// Confirmation de suppression (état porté par le modèle faute de @State, voir FerrovisorApp).
@@ -104,11 +111,8 @@ final class AppModel {
             selection: selection)
     }
 
-    /// Une erreur doit s'afficher dans la fenêtre que l'utilisateur regarde : la fenêtre Écran clé
-    /// quand il y en a une (sinon l'alerte, posée sur la liste, restait invisible derrière).
-    func shouldShowError(inDisplay vm: String?) -> Bool {
-        errorMessage != nil && keyDisplayVM == vm
-    }
+    /// Une opération en cours s'arrêterait avec l'app (les VM, elles, continuent sans elle).
+    var hasCriticalOperation: Bool { criticalOperations > 0 || draft.creating || cloneUI.working }
 
     func openNewVM() {
         draft.reset(limits: limits)
@@ -132,10 +136,25 @@ final class AppModel {
             // Une par une : leurs démarrages simultanés se disputeraient le disque.
             for name in LoginStart.targets(vms) { await start(name) }
         }
+        var last = Date()
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(2))
+            let interval = PollPolicy.listInterval(
+                idle: pending.isEmpty && vms.allSatisfy { $0.state == .stopped },
+                hidden: Self.nothingOnScreen)
+            // Marge d'une demi-seconde : le sommeil n'est pas exact.
+            guard Date().timeIntervalSince(last) > interval - 0.5 else { continue }
             await refresh()
+            last = Date()
         }
+    }
+
+    /// App cachée, ou plus aucune fenêtre visible.
+    private static var nothingOnScreen: Bool {
+        NSApp.isHidden
+            || !NSApp.windows.contains {
+                $0.styleMask.contains(.titled) && $0.occlusionState.contains(.visible)
+            }
     }
 
     /// Rapport à joindre à un signalement : choix du fichier, écriture, puis Finder.
@@ -180,6 +199,7 @@ final class AppModel {
             syncAgents()
             finishInstallations(list)
             driveGpu3d(list)
+            warnDiskFull(list)
             if let sel = selection, !list.contains(where: { $0.name == sel }) {
                 selection = nil
             }
@@ -189,6 +209,16 @@ final class AppModel {
         } catch {
             errorMessage = message(for: error)
         }
+    }
+
+    /// Le disque du Mac s'est rempli : le moteur a figé la VM avant que son système n'en souffre.
+    private func warnDiskFull(_ list: [VmInfo]) {
+        let full = Set(list.filter(\.diskFull).map(\.name))
+        for name in full.subtracting(diskFullShown).sorted() {
+            errorMessage = String(
+                localized: "Le disque du Mac est plein : « \(name) » est en pause, rien n'est perdu. Libérez de la place, puis reprenez-la.")
+        }
+        diskFullShown = full
     }
 
     /// Installation automatique terminée (Windows s'est éteint seul, agent vu, aucun arrêt demandé) :
@@ -231,7 +261,14 @@ final class AppModel {
     /// Un lien d'agent par VM en marche ; fermé quand la VM s'arrête ou disparaît.
     private func syncAgents() {
         for vm in vms where vm.state == .running {
-            let agent = agents[vm.name] ?? AgentModel(name: vm.name, clipboardEnabled: vm.clipboardSharing)
+            // `agents` n'est affecté que pour une entrée manquante : toute affectation redessine.
+            if let agent = agents[vm.name] {
+                agent.setClipboardEnabled(vm.clipboardSharing)
+                continue
+            }
+            let agent = AgentModel(name: vm.name, clipboardEnabled: vm.clipboardSharing) {
+                [weak self] in self?.errorMessage = $0
+            }
             agent.setClipboardEnabled(vm.clipboardSharing)
             agents[vm.name] = agent
         }
@@ -366,11 +403,11 @@ final class AppModel {
     func enableGpu3d(_ name: String, cutSecureBoot: Bool, thenStart: Bool = false) async {
         gpu3dTried.remove(name)
         gpuDriverMessage[name] = nil
-        await run(name, String(localized: "Activation de la 3D…")) {
+        let ok = await run(name, String(localized: "Activation de la 3D…")) {
             try await service.enableGpu3d(name, cutSecureBoot: cutSecureBoot)
         }
         await refreshSecureBoot(name)
-        if thenStart, errorMessage == nil { await start(name) }
+        if thenStart, ok { await start(name) }
     }
 
     /// Coupe la 3D. Pilote installé : la désinstallation est armée (la VM est démarrée au besoin,
@@ -380,11 +417,11 @@ final class AppModel {
         gpu3dTried.remove(name)
         gpuDriverMessage[name] = nil
         var needsStart = false
-        await run(name, String(localized: "Désactivation de la 3D…")) {
+        let ok = await run(name, String(localized: "Désactivation de la 3D…")) {
             let uninstall = try await service.disableGpu3d(name)
             needsStart = uninstall && vms.first(where: { $0.name == name })?.state == .stopped
         }
-        if needsStart, errorMessage == nil { await start(name) }
+        if needsStart, ok { await start(name) }
     }
 
     /// Relance l'installation automatique après un échec.
@@ -405,7 +442,7 @@ final class AppModel {
     /// Toute la logique est dans le cœur Rust ; l'état s'affiche via `VmInfo.gpu3dPhase`.
     private func driveGpu3d(_ list: [VmInfo]) {
         for vm in list {
-            if vm.gpu3dPhase == .none || vm.gpu3dPhase == .failed {
+            if Gpu3dFlow.forgetsAttempt(phase: vm.gpu3dPhase, state: vm.state) {
                 gpu3dTried.remove(vm.name)
                 continue
             }
@@ -424,7 +461,11 @@ final class AppModel {
     }
 
     private func runGpu3dTask(_ name: String, _ client: AgentClient) async {
-        defer { pending[name] = nil }
+        criticalOperations += 1
+        defer {
+            pending[name] = nil
+            criticalOperations -= 1
+        }
         do {
             let r = try await Task.detached { try client.runGpu3dTask() }.value
             if r.finished {
@@ -456,6 +497,8 @@ final class AppModel {
             return
         }
         gpuDriverMessage[name] = nil
+        criticalOperations += 1
+        defer { criticalOperations -= 1 }
         await run(name, String(localized: "Installation du pilote 3D dans Windows… (quelques minutes)")) {
             let r = try await Task.detached { try client.installGpuDriver(testsigning: testsigning) }.value
             gpuDriverMessage[name] = r.message
@@ -467,15 +510,20 @@ final class AppModel {
     /// VM dont l'abandon de l'état suspendu attend une confirmation.
     var discarding: String?
 
-    func run(_ name: String, _ label: String, _ work: () async throws -> Void) async {
+    /// Renvoie `true` si `work` a réussi (l'échec est affiché).
+    @discardableResult
+    func run(_ name: String, _ label: String, _ work: () async throws -> Void) async -> Bool {
         pending[name] = label
         defer { pending[name] = nil }
+        var ok = true
         do {
             try await work()
         } catch {
+            ok = false
             errorMessage = message(for: error)
         }
         await refresh()
+        return ok
     }
 
     /// Démarre la VM ; renvoie `true` si le démarrage a réussi.
@@ -504,6 +552,8 @@ final class AppModel {
     }
 
     func suspend(_ name: String) async {
+        criticalOperations += 1
+        defer { criticalOperations -= 1 }
         await run(name, String(localized: "Enregistrement de la mémoire…")) {
             try await service.suspend(name)
         }

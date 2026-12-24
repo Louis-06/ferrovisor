@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixDatagram, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, Mutex};
@@ -42,7 +42,8 @@ enum Tx {
     /// NAT utilisateur historique : canal + réveil du fil `slirp`.
     Nat(SyncSender<Vec<u8>>, Mutex<UnixStream>),
     /// Réseau `fv-netd` : socket datagramme Unix (une trame par datagramme).
-    Socket(UnixDatagram),
+    /// Socket connecté à `fv-netd`, et son chemin (reconnexion).
+    Socket(UnixDatagram, PathBuf),
 }
 
 pub struct VirtioNet {
@@ -163,7 +164,7 @@ impl VirtioNet {
                         let _ = tx.try_send(data[HDR_LEN..].to_vec());
                         sent = true;
                     }
-                    Tx::Socket(s) => send_frame(s, &data[HDR_LEN..]),
+                    Tx::Socket(s, peer) => send_frame(s, peer, &data[HDR_LEN..]),
                 }
             }
             io.complete(1, &chain, 0);
@@ -218,6 +219,11 @@ impl VirtioBackend for VirtioNet {
 
     fn poll(&mut self, io: &mut Io) {
         self.deliver(io);
+    }
+
+    /// Le système qui redémarre ne doit pas recevoir les trames destinées au précédent.
+    fn reset(&mut self) {
+        self.rx.lock().unwrap().clear();
     }
 }
 
@@ -321,9 +327,16 @@ impl SocketNet {
     }
 }
 
+/// Attente quand la file de réception est pleine : d'abord brève, puis de plus en plus longue.
+const FULL_NAP: Duration = Duration::from_micros(300);
+const FULL_NAP_MAX: Duration = Duration::from_millis(50);
+
 /// Envoi non bloquant avec une courte attente si le tampon du socket est plein (comme une carte
 /// dont la file d'émission est saturée : au-delà de 2 ms la trame est perdue).
-fn send_frame(s: &UnixDatagram, frame: &[u8]) {
+///
+/// `peer` : si `fv-netd` a redémarré, son socket est neuf au même chemin ; on s'y reconnecte, sinon
+/// tout ce que la VM envoie serait perdu jusqu'à son redémarrage.
+fn send_frame(s: &UnixDatagram, peer: &Path, frame: &[u8]) {
     for attempt in 0..2 {
         match s.send(frame) {
             Ok(_) => return,
@@ -336,6 +349,23 @@ fn send_frame(s: &UnixDatagram, frame: &[u8]) {
                 // SAFETY: un seul pollfd valide.
                 unsafe {
                     libc::poll(&mut p, 1, 2);
+                }
+            }
+            Err(e)
+                if attempt == 0
+                    && matches!(
+                        e.raw_os_error(),
+                        Some(
+                            libc::ECONNREFUSED
+                                | libc::ENOTCONN
+                                | libc::EDESTADDRREQ
+                                | libc::ECONNRESET
+                                | libc::EPIPE
+                        )
+                    ) =>
+            {
+                if s.connect(peer).is_err() {
+                    return;
                 }
             }
             Err(_) => return,
@@ -373,7 +403,10 @@ pub fn new_net_socket(
     let link = link_state(&cfg.id, cfg.link_up);
     let backend = VirtioNet {
         rx: rx.clone(),
-        tx: Tx::Socket(sock.try_clone().map_err(|e| e.to_string())?),
+        tx: Tx::Socket(
+            sock.try_clone().map_err(|e| e.to_string())?,
+            cfg.socket.clone(),
+        ),
         mac: cfg.mac,
         link: link.clone(),
     };
@@ -391,6 +424,7 @@ pub fn new_net_socket(
         .name("net-sock".into())
         .spawn(move || {
             let mut buf = vec![0u8; 65536];
+            let mut nap = FULL_NAP;
             while a2.load(std::sync::atomic::Ordering::Relaxed) {
                 let mut p = libc::pollfd {
                     fd: reader.as_raw_fd(),
@@ -423,7 +457,15 @@ pub fn new_net_socket(
                     core.poll();
                 }
                 if full {
-                    std::thread::sleep(Duration::from_micros(300));
+                    // Invité arrêté, en pause ou sans pilote : la file ne se vide pas, on espace.
+                    std::thread::sleep(nap);
+                    nap = if rx.lock().unwrap().len() >= 2048 {
+                        (nap * 2).min(FULL_NAP_MAX)
+                    } else {
+                        FULL_NAP
+                    };
+                } else {
+                    nap = FULL_NAP;
                 }
             }
         })

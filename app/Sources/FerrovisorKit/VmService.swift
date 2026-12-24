@@ -575,9 +575,6 @@ public final class VmService: Sendable {
         }.value
     }
 
-    // MARK: Moteur (phase 11)
-
-    /// Moteur qui serait retenu pour cette demande de création (calcul pur, instantané).
     // MARK: Catalogue d'images cloud (étape 16b)
 
     /// Le catalogue avec l'état du cache de chaque image.

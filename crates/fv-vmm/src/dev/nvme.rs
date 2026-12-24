@@ -153,6 +153,10 @@ impl Command {
     }
 }
 
+/// Le disque du Mac n'a plus de place : la commande devra être rejouée.
+#[derive(Debug)]
+struct HostFull;
+
 /// Registres et files (protégés par un verrou).
 struct Ctrl {
     cc: u32,
@@ -167,6 +171,12 @@ struct Ctrl {
     queues_granted: u16,
     /// Dernière valeur écrite pour la coalescence d'interruptions (renvoyée telle quelle).
     coalescing: u32,
+    /// Change à chaque remise à zéro : une complétion d'avant ne va pas dans les files d'après.
+    generation: u64,
+    /// Une commande est en cours dans le fil d'E/S.
+    busy: bool,
+    /// Le pilote a coupé le contrôleur pendant cette commande : RDY tombera à sa fin.
+    closing: bool,
 }
 
 impl Ctrl {
@@ -182,6 +192,9 @@ impl Ctrl {
             cqs: vec![None; MAX_IO_QUEUES + 1],
             queues_granted: 0,
             coalescing: 0,
+            generation: 0,
+            busy: false,
+            closing: false,
         }
     }
 
@@ -194,6 +207,7 @@ impl Ctrl {
         self.cqs.iter_mut().for_each(|q| *q = None);
         self.queues_granted = 0;
         self.coalescing = 0;
+        self.generation += 1;
     }
 }
 
@@ -632,11 +646,15 @@ impl Inner {
             ien: true,
         });
         c.csts = CSTS_RDY;
+        c.closing = false;
     }
 
     fn disable(&self, c: &mut Ctrl) {
         c.reset_queues();
-        c.csts = 0;
+        // Le pilote attend RDY = 0 avant de réutiliser ses tampons : la commande en cours doit
+        // avoir fini d'y écrire.
+        c.closing = c.busy;
+        c.csts = if c.busy { CSTS_RDY } else { 0 };
         c.intms = 0;
     }
 
@@ -648,7 +666,11 @@ impl Inner {
             false
         } else {
             let c = self.ctrl.lock().unwrap();
-            c.intms & 1 == 0 && c.cqs.iter().flatten().any(|q| q.ien && q.head != q.tail)
+            let level =
+                c.intms & 1 == 0 && c.cqs.iter().flatten().any(|q| q.ien && q.head != q.tail);
+            // Sous le verrou : sinon un niveau plus ancien pourrait écraser celui-ci.
+            self.irq.set_level(level);
+            return;
         };
         self.irq.set_level(level);
     }
@@ -670,7 +692,7 @@ impl Inner {
             // instantané : le portail attend sa fin et retient la suivante.
             let _gate = snap::gate().enter();
             // Retire une commande (la file doit pouvoir accueillir sa complétion).
-            let (sqid, cmd, sq_head, cq) = {
+            let (sqid, cmd, sq_head, cq, generation) = {
                 let mut c = self.ctrl.lock().unwrap();
                 if !c.enabled() {
                     return;
@@ -696,7 +718,9 @@ impl Inner {
                         ok.then(|| Command::parse(&raw)),
                         new_head,
                         sq.cqid,
+                        c.generation,
                     ));
+                    c.busy = true;
                     break;
                 }
                 match found {
@@ -706,26 +730,77 @@ impl Inner {
             };
             let Some(cmd) = cmd else {
                 // Entrée illisible : on la complète en erreur de transfert.
-                self.complete(cq, sqid, sq_head, 0, status(0, SC_DATA_TRANSFER), 0);
+                self.complete(
+                    cq,
+                    sqid,
+                    sq_head,
+                    0,
+                    status(0, SC_DATA_TRANSFER),
+                    0,
+                    generation,
+                );
                 continue;
             };
             let (st, result) = if sqid == 0 {
                 let mut c = self.ctrl.lock().unwrap();
                 match self.admin(&mut c, &cmd) {
                     Some(r) => r,
-                    None => continue,
+                    None => {
+                        Self::idle(&mut c);
+                        continue;
+                    }
                 }
             } else {
-                (self.io(&cmd), 0)
+                match self.io(&cmd) {
+                    Ok(st) => (st, 0),
+                    Err(HostFull) => {
+                        // La commande reprend sa place dans la file : rien n'est perdu, ni pour
+                        // l'invité ni pour un instantané. La machine est mise en pause.
+                        let mut c = self.ctrl.lock().unwrap();
+                        if c.generation == generation {
+                            if let Some(q) = c.sqs[sqid as usize].as_mut() {
+                                q.head = (sq_head + q.size - 1) % q.size;
+                            }
+                        }
+                        Self::idle(&mut c);
+                        drop(c);
+                        drop(_gate);
+                        crate::diskfull::report();
+                        std::thread::sleep(crate::diskfull::RETRY);
+                        continue;
+                    }
+                }
             };
-            self.complete(cq, sqid, sq_head, cmd.cid, st, result);
+            self.complete(cq, sqid, sq_head, cmd.cid, st, result, generation);
+        }
+    }
+
+    /// La commande en cours est finie.
+    fn idle(c: &mut Ctrl) {
+        c.busy = false;
+        if std::mem::take(&mut c.closing) {
+            c.csts &= !CSTS_RDY;
         }
     }
 
     /// Publie une entrée de complétion et signale l'interruption.
-    fn complete(&self, cqid: u16, sqid: u16, sq_head: u16, cid: u16, st: u16, result: u32) {
+    #[allow(clippy::too_many_arguments)]
+    fn complete(
+        &self,
+        cqid: u16,
+        sqid: u16,
+        sq_head: u16,
+        cid: u16,
+        st: u16,
+        result: u32,
+        generation: u64,
+    ) {
         let vector = {
             let mut c = self.ctrl.lock().unwrap();
+            Self::idle(&mut c);
+            if c.generation != generation {
+                return;
+            }
             let Some(cq) = c.cqs.get_mut(cqid as usize).and_then(Option::as_mut) else {
                 return;
             };
@@ -994,44 +1069,59 @@ impl Inner {
 
     // ---- E/S ------------------------------------------------------------------------------
 
-    fn io(&self, cmd: &Command) -> u16 {
+    /// Exécute une lecture, une écriture ou un vidage ; `Err` : le disque du Mac est plein.
+    fn io(&self, cmd: &Command) -> Result<u16, HostFull> {
+        match self.transfer(cmd) {
+            Ok(st) => Ok(st),
+            Err(e) if crate::diskfull::is_full(&e) => Err(HostFull),
+            Err(e) => {
+                // Bornée : un disque en panne échoue à chaque commande.
+                static SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                if SEEN.fetch_add(1, Ordering::Relaxed) < 20 {
+                    eprintln!(
+                        "fv-vmm : erreur du disque virtuel (commande {:#x}) : {e}",
+                        cmd.opcode
+                    );
+                }
+                Ok(status(0, SC_DATA_TRANSFER))
+            }
+        }
+    }
+
+    fn transfer(&self, cmd: &Command) -> std::io::Result<u16> {
         if cmd.nsid != 1 && cmd.nsid != 0xffff_ffff {
-            return status(0, SC_INVALID_NS);
+            return Ok(status(0, SC_INVALID_NS));
         }
         let bs = u64::from(self.ns.block_size);
         match cmd.opcode {
             0x00 => {
                 // Flush
                 if self.ns.readonly {
-                    return status(0, SC_OK);
+                    return Ok(status(0, SC_OK));
                 }
-                match self.ns.file.sync_data() {
-                    Ok(()) => 0,
-                    Err(_) => status(0, SC_DATA_TRANSFER),
-                }
+                self.ns.file.sync_data()?;
+                Ok(0)
             }
             0x01 | 0x02 => {
                 let slba = u64::from(cmd.cdw10) | u64::from(cmd.cdw11) << 32;
                 let nlb = u64::from(cmd.cdw12 & 0xffff) + 1;
                 if slba.checked_add(nlb).map_or(true, |e| e > self.ns.blocks) {
-                    return status(0, SC_LBA_RANGE);
+                    return Ok(status(0, SC_LBA_RANGE));
                 }
                 let len = (nlb * bs) as usize;
                 if len > MAX_TRANSFER {
-                    return status(0, SC_INVALID_FIELD);
+                    return Ok(status(0, SC_INVALID_FIELD));
                 }
                 if cmd.opcode == 0x01 {
                     if self.ns.readonly {
-                        return status(0, SC_READ_ONLY);
+                        return Ok(status(0, SC_READ_ONLY));
                     }
                     let mut buf = vec![0u8; len];
                     if let Err(sc) = self.read_prp(cmd.prp1, cmd.prp2, &mut buf) {
-                        return status(0, sc);
+                        return Ok(status(0, sc));
                     }
-                    match self.ns.file.write_all_at(&buf, slba * bs) {
-                        Ok(()) => 0,
-                        Err(_) => status(0, SC_DATA_TRANSFER),
-                    }
+                    self.ns.file.write_all_at(&buf, slba * bs)?;
+                    Ok(0)
                 } else {
                     let mut buf = vec![0u8; len];
                     // Une lecture au-delà de la fin réelle du fichier donne des zéros.
@@ -1045,16 +1135,16 @@ impl Inner {
                             Ok(0) => break,
                             Ok(n) => done += n,
                             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                            Err(_) => return status(0, SC_DATA_TRANSFER),
+                            Err(e) => return Err(e),
                         }
                     }
                     match self.write_prp(cmd.prp1, cmd.prp2, &buf) {
-                        Ok(()) => 0,
-                        Err(sc) => status(0, sc),
+                        Ok(()) => Ok(0),
+                        Err(sc) => Ok(status(0, sc)),
                     }
                 }
             }
-            _ => status(0, SC_INVALID_OPCODE),
+            _ => Ok(status(0, SC_INVALID_OPCODE)),
         }
     }
 
@@ -1655,5 +1745,27 @@ mod tests {
         // Un état d'un autre disque est refusé.
         let mut c = rig(false, 512, 256);
         assert!(PciDevice::load_state(&mut c.dev, &mut SnapReader::new(&bytes)).is_err());
+    }
+
+    /// Le pilote coupe le contrôleur pendant une commande : RDY ne tombe qu'à la fin de celle-ci, et
+    /// sa complétion n'atterrit pas dans les files de la séance suivante.
+    #[test]
+    fn coupure_pendant_une_commande() {
+        let mut r = rig(false, 512, 64);
+        r.enable();
+        let old = {
+            let mut c = r.dev.inner.ctrl.lock().unwrap();
+            c.busy = true;
+            c.generation
+        };
+        r.w(REG_CC, 4, 0);
+        assert_eq!(r.r(REG_CSTS, 4) & u64::from(CSTS_RDY), u64::from(CSTS_RDY));
+        r.dev.inner.complete(0, 0, 1, 7, 0, 0, old);
+        assert_eq!(r.r(REG_CSTS, 4) & u64::from(CSTS_RDY), 0);
+        r.enable();
+        assert_eq!(r.r(REG_CSTS, 4) & u64::from(CSTS_RDY), u64::from(CSTS_RDY));
+        r.dev.inner.complete(0, 0, 1, 7, 0, 0, old);
+        let c = r.dev.inner.ctrl.lock().unwrap();
+        assert_eq!(c.cqs[0].unwrap().tail, 0, "complétion d'avant écartée");
     }
 }

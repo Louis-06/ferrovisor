@@ -194,6 +194,7 @@ fn execute(cmd: &str, args: &Value, ctl: &dyn Control, console: &dyn Console) ->
             Outcome::ret(json!({
                 "status": if running { "running" } else { "paused" },
                 "running": running,
+                "disk-full": !running && crate::diskfull::paused(),
                 "singlestep": false
             }))
         }
@@ -216,10 +217,13 @@ fn execute(cmd: &str, args: &Value, ctl: &dyn Control, console: &dyn Console) ->
             Ok(()) => Outcome::ret(json!({})),
             Err(e) => Outcome::err("GenericError", e),
         },
-        "cont" => match ctl.resume() {
-            Ok(()) => Outcome::ret(json!({})),
-            Err(e) => Outcome::err("GenericError", e),
-        },
+        "cont" => {
+            crate::diskfull::resumed();
+            match ctl.resume() {
+                Ok(()) => Outcome::ret(json!({})),
+                Err(e) => Outcome::err("GenericError", e),
+            }
+        }
         "fv-save-state" => {
             let path = |k: &str| args.get(k).and_then(Value::as_str).map(PathBuf::from);
             let (Some(state), Some(ram)) = (path("state"), path("ram")) else {
@@ -272,7 +276,10 @@ fn execute(cmd: &str, args: &Value, ctl: &dyn Control, console: &dyn Console) ->
             let Some(id) = args.get("id").and_then(Value::as_str) else {
                 return Outcome::err("GenericError", "paramètre « id » requis");
             };
-            let r = if cmd == "fv-usb-attach" {
+            let r = if ctl.paused() {
+                // Le branchement attendrait la reprise en bloquant les autres commandes USB.
+                Err("la VM est en pause : reprenez-la d'abord".into())
+            } else if cmd == "fv-usb-attach" {
                 crate::usbhub::attach(id)
             } else {
                 crate::usbhub::detach(id)
@@ -359,6 +366,20 @@ fn serve_client(stream: UnixStream, ctl: Arc<dyn Control>, console: Arc<dyn Cons
     }
 }
 
+/// Attend une connexion (ou `limit`) sans réveils à vide.
+pub(crate) fn wait_readable(fd: &impl std::os::fd::AsRawFd, limit: Duration) {
+    let mut p = libc::pollfd {
+        fd: fd.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: un seul pollfd valide, sur un descripteur emprunté pendant l'appel.
+    unsafe { libc::poll(&mut p, 1, limit.as_millis() as libc::c_int) };
+}
+
+/// Attente maximale d'une connexion ; l'arrêt du serveur la coupe en se connectant lui-même.
+pub(crate) const ACCEPT_WAIT: Duration = Duration::from_secs(2);
+
 /// Serveur de contrôle sur un socket Unix.
 pub struct CtlServer {
     path: PathBuf,
@@ -391,7 +412,7 @@ impl CtlServer {
                                 .spawn(move || serve_client(stream, ctl, console));
                         }
                         Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                            std::thread::sleep(Duration::from_millis(20));
+                            wait_readable(&listener, ACCEPT_WAIT);
                         }
                         Err(_) => std::thread::sleep(Duration::from_millis(100)),
                     }
@@ -411,6 +432,7 @@ impl CtlServer {
     pub fn shutdown(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(t) = self.thread.take() {
+            let _ = UnixStream::connect(&self.path);
             let _ = t.join();
         }
         let _ = std::fs::remove_file(&self.path);

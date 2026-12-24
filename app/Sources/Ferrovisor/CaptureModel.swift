@@ -33,6 +33,8 @@ final class CaptureModel {
     private var origin: UInt64 = 0
     private var poller: Task<Void, Never>?
     private var readGeneration = 0
+    /// La fenêtre est fermée : une capture qui finit de démarrer est aussitôt retirée.
+    private var closed = false
 
     init(target: CaptureWindowTarget, service: VmService) {
         self.target = target
@@ -52,6 +54,7 @@ final class CaptureModel {
 
     func start() async {
         guard captureFilterProblem == nil else { return }
+        closed = false
         message = nil
         if let old = status { try? await service.removeCapture(old.id) }
         reset()
@@ -67,6 +70,10 @@ final class CaptureModel {
             let st = try await service.startCapture(
                 vm: target.vm ?? "", nic: nic, network: target.network ?? "", filter: captureFilter.trimmingCharacters(in: .whitespaces),
                 file: file, snaplen: snaplen)
+            guard !closed else {
+                try? await service.removeCapture(st.id)
+                return
+            }
             status = st
             poll()
         } catch {
@@ -87,6 +94,7 @@ final class CaptureModel {
 
     /// À la fermeture de la fenêtre : arrête et libère la capture.
     func close() {
+        closed = true
         poller?.cancel()
         guard let id = status?.id else { return }
         status = nil
@@ -194,10 +202,16 @@ final class CaptureModel {
 
     func openInWireshark() async {
         guard let id = status?.id, let app = CaptureLogic.wiresharkPath() else { return }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("ferrovisor-\(id)-\(UInt32.random(in: 0...9999)).pcapng")
+        CaptureLogic.purgeTemporaryCaptures()
+        let folder = CaptureLogic.temporaryFolder
+        let url = folder.appendingPathComponent("ferrovisor-\(id)-\(UInt32.random(in: 0...9999)).pcapng")
         do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try await service.exportCapture(id, path: url.path, filter: displayFilterProblem == nil ? displayFilter : "", overwrite: true)
             _ = try await NSWorkspace.shared.open([url], withApplicationAt: URL(fileURLWithPath: app), configuration: NSWorkspace.OpenConfiguration())
-        } catch { message = FerrovisorKit.message(for: error) }
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            message = FerrovisorKit.message(for: error)
+        }
     }
 }

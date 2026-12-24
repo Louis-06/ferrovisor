@@ -64,6 +64,10 @@ pub(crate) struct Open {
     pub ident: (u64, u64),
     pub access: u32,
     pub delete_on_close: bool,
+    /// Mode de partage accordé aux autres ouvertures (FILE_SHARE_READ, WRITE, DELETE).
+    pub share_access: u32,
+    /// Verrous d'octets détenus par cette ouverture, libérés avec elle.
+    pub locks: Vec<crate::locks::Lock>,
     pub listing: Option<Listing>,
 }
 

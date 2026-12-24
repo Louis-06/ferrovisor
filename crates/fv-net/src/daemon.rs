@@ -75,6 +75,7 @@ struct Card {
     /// Trames que le socket de la carte n'a pas pu prendre (tampon plein) : renvoyées dès qu'il
     /// redevient inscriptible, plutôt que perdues.
     pending: std::collections::VecDeque<Vec<u8>>,
+    retry: Retry,
     attached: Instant,
     rx_frames: u64,
     tx_frames: u64,
@@ -109,6 +110,41 @@ fn full_buffer(e: &std::io::Error) -> bool {
 
 /// Trames en attente au plus par carte (au-delà : perte, comme un commutateur saturé).
 const MAX_PENDING: usize = 4096;
+/// Nouvel essai d'une carte dont le tampon est plein : d'abord très vite (transfert en cours),
+/// puis de plus en plus rarement (VM en pause ou sans pilote) pour ne pas brûler un cœur.
+const RETRY_MIN: Duration = Duration::from_micros(40);
+const RETRY_MAX: Duration = Duration::from_millis(20);
+/// Au-delà, la carte est tenue pour bloquée : ses trames ne freinent plus les autres.
+const STALLED: Duration = RETRY_MAX;
+/// Attente la plus longue du fil de données (expirations grossières).
+const MAX_WAIT: Duration = Duration::from_secs(1);
+/// Démon gardé au plus ce temps tant qu'une capture détient des paquets non exportés.
+const CAPTURE_LINGER: Duration = Duration::from_secs(600);
+
+/// Recul d'une carte bloquée.
+#[derive(Clone, Copy)]
+struct Retry {
+    delay: Duration,
+    at: Instant,
+}
+
+impl Retry {
+    fn new(now: Instant) -> Self {
+        Self {
+            delay: RETRY_MIN,
+            at: now + RETRY_MIN,
+        }
+    }
+    /// Après un essai : remise à zéro si des trames sont parties, sinon on double.
+    fn after(&mut self, progressed: bool, now: Instant) {
+        self.delay = if progressed {
+            RETRY_MIN
+        } else {
+            (self.delay * 2).min(RETRY_MAX)
+        };
+        self.at = now + self.delay;
+    }
+}
 
 impl Card {
     /// Remet les trames en attente ; `false` si le socket est encore plein.
@@ -119,6 +155,7 @@ impl Card {
                     self.tx_frames += 1;
                     self.tx_bytes += f.len() as u64;
                     self.pending.pop_front();
+                    self.retry = Retry::new(Instant::now());
                 }
                 Err(e) if full_buffer(&e) => return false,
                 Err(_) => {
@@ -156,6 +193,9 @@ impl Card {
             }
             Err(e) if full_buffer(&e) => {
                 if self.pending.len() < MAX_PENDING {
+                    if self.pending.is_empty() {
+                        self.retry = Retry::new(Instant::now());
+                    }
                     self.pending.push_back(frame.to_vec());
                 } else {
                     self.dropped += 1;
@@ -298,6 +338,10 @@ pub struct Netd {
     uplinks: Arc<dyn UplinkProvider>,
     /// Tunnels Cloudflare et Tailscale des VM (étape 15f), processus utilisateur.
     tunnels: Arc<TunnelHub>,
+    /// Voir [`CAPTURE_LINGER`] (raccourci par les tests).
+    linger: Mutex<Duration>,
+    /// Arrêts de tunnels en cours, attendus avant de quitter.
+    reapers: Mutex<Vec<std::thread::JoinHandle<()>>>,
 }
 
 /// La trame émise par la carte `own` usurpe-t-elle une identité ? La décision part du port
@@ -450,6 +494,41 @@ fn deliver_gateway_out(st: &mut NetState, hub: &CaptureHub, net: &str, now: u64)
     }
 }
 
+/// Trames en attente pour les invités (contre-pression du NAT). Une carte bloquée n'y compte
+/// plus : elle ne doit pas ralentir les autres.
+fn backlog_of(st: &NetState) -> usize {
+    st.cards
+        .values()
+        .map(|c| {
+            let pending = if c.retry.delay < STALLED {
+                c.pending.len()
+            } else {
+                0
+            };
+            pending + c.shaper.as_ref().map_or(0, |s| s.backlog_in())
+        })
+        .sum()
+}
+
+/// Temps à attendre jusqu'à la prochaine échéance réelle (les descripteurs réveillent avant).
+fn wait_of(st: &NetState) -> Duration {
+    let now = Instant::now();
+    let mut wait = MAX_WAIT;
+    let cards = st.cards.values().flat_map(|c| {
+        let retry = (!c.pending.is_empty()).then_some(c.retry.at);
+        retry
+            .into_iter()
+            .chain(c.shaper.as_ref().and_then(|s| s.next_due()))
+    });
+    if let Some(d) = cards.chain(st.gateway.next_deadline()).min() {
+        wait = wait.min(d.saturating_duration_since(now));
+    }
+    if st.gateway.awaits_replies() {
+        wait = wait.min(Duration::from_millis(5));
+    }
+    wait
+}
+
 fn data_loop(
     rt: Arc<NetRt>,
     wake_r: UnixStream,
@@ -462,8 +541,10 @@ fn data_loop(
     let mut last_save = Instant::now();
     loop {
         // 1. Descripteurs à surveiller.
-        let (mut fds, ids, tags, base, waiting, wait_ms, up_idx) = {
-            let st = rt.state.lock().unwrap();
+        let (mut fds, ids, tags, base, wait, up_idx) = {
+            let mut st = rt.state.lock().unwrap();
+            let backlog = backlog_of(&st);
+            st.gateway.set_backlog(backlog);
             let mut fds = vec![libc::pollfd {
                 fd: wake_r.as_raw_fd(),
                 events: libc::POLLIN,
@@ -489,32 +570,23 @@ fn data_loop(
             });
             let base = fds.len();
             let tags = st.gateway.poll_fds(&mut fds);
-            let waiting = st.cards.values().any(|c| !c.pending.is_empty());
-            // Prochaine trame retardée : le `poll` ne dort pas au-delà.
-            let wait_ms = st
-                .cards
-                .values()
-                .filter_map(|c| c.shaper.as_ref()?.next_due())
-                .min()
-                .map_or(20, |d| {
-                    (d.saturating_duration_since(Instant::now()).as_micros() as i32 / 1000 + 1)
-                        .clamp(0, 20)
-                });
-            (fds, ids, tags, base, waiting, wait_ms, up_idx)
+            (fds, ids, tags, base, wait_of(&st), up_idx)
+        };
+        // Un destinataire plein ne réveille pas `poll` (ENOBUFS) : on revient à l'heure de son
+        // prochain essai. Sous 1 ms (résolution de `poll`), on dort juste après.
+        let short = wait < Duration::from_millis(1);
+        let wait_ms = if short {
+            0
+        } else {
+            wait.as_micros().div_ceil(1000) as libc::c_int
         };
         // SAFETY: tableau valide ; les sockets restent ouverts tant que les cartes existent
         // (un retrait concurrent ferme le descripteur : poll renvoie alors POLLNVAL, sans danger).
         unsafe {
-            // Trames en attente : un destinataire plein ne réveille pas `poll` (ENOBUFS), on
-            // repasse donc très vite.
-            libc::poll(
-                fds.as_mut_ptr(),
-                fds.len() as libc::nfds_t,
-                if waiting { 0 } else { wait_ms },
-            );
-            if waiting {
-                std::thread::sleep(Duration::from_micros(40));
-            }
+            libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, wait_ms);
+        }
+        if short && !wait.is_zero() {
+            std::thread::sleep(wait);
         }
         if rt.stop.load(Ordering::Relaxed) {
             return;
@@ -525,9 +597,12 @@ fn data_loop(
         }
         let now = unix_now();
         let mut st = rt.state.lock().unwrap();
+        let t = Instant::now();
         for c in st.cards.values_mut() {
-            if !c.pending.is_empty() {
+            if !c.pending.is_empty() && t >= c.retry.at {
+                let before = c.pending.len();
                 c.flush();
+                c.retry.after(c.pending.len() < before, t);
             }
         }
         // 2. Trames des cartes.
@@ -630,11 +705,7 @@ fn data_loop(
         // 2b. Trames retardées échues (lien dégradé).
         run_shapers(&mut st, &hub, &name, now);
         // 3. NAT (sockets de l'hôte), minuteries ; contre-pression selon les files des cartes.
-        let backlog: usize = st
-            .cards
-            .values()
-            .map(|c| c.pending.len() + c.shaper.as_ref().map_or(0, |s| s.backlog_in()))
-            .sum();
+        let backlog = backlog_of(&st);
         st.gateway.set_backlog(backlog);
         st.gateway.handle_events(&fds[base..], tags);
         deliver_gateway_out(&mut st, &hub, &name, now);
@@ -665,23 +736,42 @@ fn load_leases(home: &Path) -> HashMap<String, Vec<Lease>> {
         .unwrap_or_default()
 }
 
-fn save_leases(home: &Path, name: &str, leases: &[Lease]) {
-    static LOCK: Mutex<()> = Mutex::new(());
-    let _g = LOCK.lock().unwrap();
-    let mut all = load_leases(home);
-    all.insert(name.to_string(), leases.to_vec());
+/// Un seul verrou pour toutes les réécritures du fichier des baux (même fichier temporaire).
+static LEASES_LOCK: Mutex<()> = Mutex::new(());
+
+fn write_leases(home: &Path, all: &HashMap<String, Vec<Lease>>) {
     let tmp = home.join("leases.json.tmp");
-    if let Ok(b) = serde_json::to_vec_pretty(&all) {
+    if let Ok(b) = serde_json::to_vec_pretty(all) {
         if std::fs::write(&tmp, b).is_ok() {
             let _ = std::fs::rename(&tmp, leases_file(home));
         }
     }
 }
 
+/// Enregistre les baux d'un réseau ; rien n'est écrit s'ils n'ont pas changé.
+fn save_leases(home: &Path, name: &str, leases: &[Lease]) {
+    let _g = LEASES_LOCK.lock().unwrap();
+    let mut all = load_leases(home);
+    let text = |v: &[Lease]| serde_json::to_string(v).unwrap_or_default();
+    // L'ordre d'export n'est pas garanti : comparaison triée.
+    let mut new = leases.to_vec();
+    new.sort_by(|a, b| a.mac.cmp(&b.mac));
+    if let Some(old) = all.get(name) {
+        let mut old = old.clone();
+        old.sort_by(|a, b| a.mac.cmp(&b.mac));
+        if text(&old) == text(&new) {
+            return;
+        }
+    } else if new.is_empty() {
+        return;
+    }
+    all.insert(name.to_string(), new);
+    write_leases(home, &all);
+}
+
 /// Retire ces cartes de tous les baux enregistrés sur disque ; renvoie le nombre de baux retirés.
 pub fn remove_persisted_leases(home: &Path, macs: &[Mac], network: Option<&str>) -> usize {
-    static LOCK: Mutex<()> = Mutex::new(());
-    let _g = LOCK.lock().unwrap();
+    let _g = LEASES_LOCK.lock().unwrap();
     let mut all = load_leases(home);
     let mut n = 0;
     for (name, v) in all.iter_mut() {
@@ -693,12 +783,7 @@ pub fn remove_persisted_leases(home: &Path, macs: &[Mac], network: Option<&str>)
         n += before - v.len();
     }
     if n > 0 {
-        let tmp = home.join("leases.json.tmp");
-        if let Ok(b) = serde_json::to_vec_pretty(&all) {
-            if std::fs::write(&tmp, b).is_ok() {
-                let _ = std::fs::rename(&tmp, leases_file(home));
-            }
-        }
+        write_leases(home, &all);
     }
     n
 }
@@ -741,6 +826,8 @@ impl Netd {
             seq: AtomicU64::new(1),
             last_fwd_sync: Mutex::new(Instant::now()),
             hub: Arc::new(CaptureHub::new()),
+            linger: Mutex::new(CAPTURE_LINGER),
+            reapers: Mutex::new(Vec::new()),
         });
         // Le gestionnaire de tunnels interroge le démon (carte présente, adresse de la VM) sans
         // le posséder : référence faible.
@@ -974,6 +1061,7 @@ impl Netd {
                     sock,
                     connected: false,
                     pending: std::collections::VecDeque::new(),
+                    retry: Retry::new(Instant::now()),
                     attached: Instant::now(),
                     rx_frames: 0,
                     tx_frames: 0,
@@ -1085,6 +1173,12 @@ impl Netd {
     }
 
     pub fn detach(&self, vm: &str, nic: u32) -> Result<(), String> {
+        self.detach_card(vm, nic, false)
+    }
+
+    /// `background` : l'arrêt des tunnels (jusqu'à 20 s) se fait dans un fil à part, pour ne pas
+    /// figer la boucle de contrôle.
+    fn detach_card(&self, vm: &str, nic: u32, background: bool) -> Result<(), String> {
         let nets: Vec<Arc<NetRt>> = self.nets.lock().unwrap().values().cloned().collect();
         let mut found = false;
         for rt in nets {
@@ -1118,7 +1212,19 @@ impl Netd {
         }
         // Plus aucune carte pour cette VM : ses tunnels s'arrêtent avec elle.
         if found && !self.all_cards().iter().any(|c| c.vm == vm) {
-            self.tunnels.vm_down(vm);
+            if background {
+                let (tunnels, vm) = (self.tunnels.clone(), vm.to_string());
+                if let Ok(t) = std::thread::Builder::new()
+                    .name("tunnel-down".into())
+                    .spawn(move || tunnels.vm_down(&vm))
+                {
+                    let mut r = self.reapers.lock().unwrap();
+                    r.retain(|t| !t.is_finished());
+                    r.push(t);
+                }
+            } else {
+                self.tunnels.vm_down(vm);
+            }
         }
         if found {
             Ok(())
@@ -1182,6 +1288,8 @@ impl Netd {
                 if !st.def.forwards.is_empty() {
                     let f = st.def.forwards.clone();
                     st.gateway.sync_forwards(&f);
+                    drop(st);
+                    rt.wake();
                 }
             }
         }
@@ -1198,13 +1306,17 @@ impl Netd {
             }
         }
         for (vm, nic) in dead {
-            let _ = self.detach(&vm, nic);
+            let _ = self.detach_card(&vm, nic, true);
         }
         if self.stop.load(Ordering::Relaxed) {
             return true;
         }
         let idle = *self.idle_since.lock().unwrap();
-        self.card_count() == 0 && idle.is_some_and(|t| t.elapsed() > IDLE_EXIT)
+        let linger = *self.linger.lock().unwrap();
+        self.card_count() == 0
+            && idle.is_some_and(|t| {
+                t.elapsed() > IDLE_EXIT && (t.elapsed() > linger || !self.hub.has_unexported())
+            })
     }
 
     pub fn reload(&self) -> Result<(), String> {
@@ -1257,7 +1369,11 @@ impl Netd {
                 .values_mut()
                 .find(|c| c.req.vm == vm && c.req.nic == nic)
             {
-                return f(c);
+                let r = f(c);
+                drop(st);
+                // Le fil de données dort jusqu'à sa prochaine échéance : qu'il la recalcule.
+                rt.wake();
+                return r;
             }
         }
         Err(format!("aucune carte {nic} connectée pour la VM {vm}"))
@@ -1682,6 +1798,10 @@ impl Netd {
 
     /// Arrête les fils de données.
     pub fn shutdown(&self) {
+        let reapers = std::mem::take(&mut *self.reapers.lock().unwrap());
+        for t in reapers {
+            let _ = t.join();
+        }
         self.tunnels.shutdown();
         self.hub.stop_all();
         for rt in self.nets.lock().unwrap().values() {
@@ -1754,6 +1874,19 @@ fn serve_conn(d: Arc<Netd>, s: UnixStream) {
     let _ = (&s).write_all(&out);
 }
 
+/// Période de l'entretien (débits, cartes mortes, redirections).
+const HOUSEKEEPING: Duration = Duration::from_millis(500);
+
+fn wait_readable(fd: i32, timeout: Duration) {
+    let mut p = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: un seul descripteur valide.
+    unsafe { libc::poll(&mut p, 1, timeout.as_millis() as libc::c_int) };
+}
+
 static TERM: AtomicBool = AtomicBool::new(false);
 extern "C" fn on_term(_: libc::c_int) {
     TERM.store(true, Ordering::Relaxed);
@@ -1817,14 +1950,17 @@ pub fn run(home: &Path) -> Result<bool, String> {
                     .spawn(move || serve_conn(d2, s));
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(15))
+                // Une connexion (ou un signal) réveille tout de suite ; sinon à la prochaine
+                // passe d'entretien.
+                let left = HOUSEKEEPING.saturating_sub(last_hk.elapsed());
+                wait_readable(listener.as_raw_fd(), left + Duration::from_millis(1));
             }
             Err(_) => std::thread::sleep(Duration::from_millis(50)),
         }
         if TERM.load(Ordering::Relaxed) {
             d.stop.store(true, Ordering::Relaxed);
         }
-        if last_hk.elapsed() > Duration::from_millis(500) {
+        if last_hk.elapsed() >= HOUSEKEEPING {
             last_hk = Instant::now();
             if d.housekeeping() {
                 break;
@@ -2073,5 +2209,64 @@ mod tests {
             assert!(!check(f.clone(), false));
             assert!(check(f, true));
         }
+    }
+
+    #[test]
+    fn recul_d_une_carte_bloquee() {
+        let now = Instant::now();
+        let mut r = Retry::new(now);
+        for _ in 0..20 {
+            r.after(false, now);
+        }
+        assert_eq!(r.delay, RETRY_MAX);
+        r.after(true, now);
+        assert_eq!(r.delay, RETRY_MIN);
+    }
+
+    #[test]
+    fn baux_reecrits_seulement_s_ils_changent() {
+        let dir = tempfile::tempdir().unwrap();
+        let l = |m: &str| Lease {
+            mac: m.into(),
+            ip: "10.0.2.20".parse().unwrap(),
+            hostname: None,
+            expires: 10,
+        };
+        let (a, b) = (l("52:54:00:00:00:01"), l("52:54:00:00:00:02"));
+        save_leases(dir.path(), "n", &[a.clone(), b.clone()]);
+        let f = leases_file(dir.path());
+        std::fs::remove_file(dir.path().join("leases.json.tmp")).ok();
+        let ino = || std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&f).unwrap());
+        let first = ino();
+        save_leases(dir.path(), "n", &[b, a.clone()]);
+        assert_eq!(ino(), first);
+        save_leases(dir.path(), "n", &[a]);
+        assert_ne!(ino(), first);
+    }
+
+    #[test]
+    fn le_demon_attend_l_export_des_captures() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = Netd::new(dir.path()).unwrap();
+        let id = d
+            .hub
+            .start(CaptureSpec::new(CaptureTarget::Network {
+                network: "partage".into(),
+            }))
+            .unwrap()
+            .id;
+        let ev = Ev {
+            network: "partage",
+            vm: Some("t"),
+            nic: 0,
+            dir: CapDir::FromVm,
+        };
+        d.hub.record(&ev, Verdict::Pass, &sample_frames()[0]);
+        d.hub.stop(id).unwrap();
+        *d.idle_since.lock().unwrap() = Instant::now().checked_sub(IDLE_EXIT * 2);
+        assert!(!d.housekeeping(), "des paquets restent à exporter");
+        *d.linger.lock().unwrap() = Duration::ZERO;
+        assert!(d.housekeeping(), "délai maximal écoulé");
+        d.shutdown();
     }
 }

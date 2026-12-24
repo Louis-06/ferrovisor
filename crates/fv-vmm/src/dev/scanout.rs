@@ -11,6 +11,10 @@ use super::virtio_gpu::Shared;
 
 /// Période de relecture : l'invité peut dessiner dans le blob affiché sans prévenir.
 const REFRESH: Duration = Duration::from_millis(16);
+/// Période de relecture d'un écran immobile, sans commande de l'invité.
+const REST: Duration = Duration::from_millis(100);
+/// Durée pendant laquelle une commande ou un changement garde la relecture rapide.
+const ACTIVE: Duration = Duration::from_millis(300);
 /// Écart minimal entre deux recopies, même si l'invité change de blob plus souvent.
 const MIN_GAP: Duration = Duration::from_millis(7);
 
@@ -47,6 +51,10 @@ struct Slot {
     scan: Option<Arc<BlobScanout>>,
     /// Nouveau blob, pas encore recopié.
     fresh: bool,
+    /// L'invité a envoyé une commande depuis la dernière recopie.
+    poked: bool,
+    /// Le fil attend au rythme lent.
+    resting: bool,
     quit: bool,
 }
 
@@ -80,6 +88,17 @@ impl Presenter {
         self.slot.1.notify_one();
     }
 
+    /// L'invité est actif : reprend la relecture rapide.
+    pub fn poke(&self) {
+        let mut s = self.slot.0.lock().unwrap();
+        s.poked = true;
+        let wake = s.resting;
+        drop(s);
+        if wake {
+            self.slot.1.notify_one();
+        }
+    }
+
     /// Plus de blob affiché. Une recopie en cours finit sous le verrou de l'image ; aucune ne commence après.
     pub fn clear(&self) {
         self.slot.0.lock().unwrap().scan = None;
@@ -108,6 +127,7 @@ impl Drop for Presenter {
 }
 
 fn run(slot: &Shelf, shared: &Shared) {
+    let mut active_until = Instant::now();
     loop {
         {
             let mut s = slot.0.lock().unwrap();
@@ -120,12 +140,22 @@ fn run(slot: &Shelf, shared: &Shared) {
                     s = slot.1.wait(s).unwrap();
                     continue;
                 }
-                let due = if s.fresh { MIN_GAP } else { REFRESH };
+                if s.poked || s.fresh {
+                    s.poked = false;
+                    active_until = Instant::now() + ACTIVE;
+                }
+                s.resting = !s.fresh && Instant::now() >= active_until;
+                let due = match (s.fresh, s.resting) {
+                    (true, _) => MIN_GAP,
+                    (_, false) => REFRESH,
+                    _ => REST,
+                };
                 let Some(left) = due.checked_sub(t0.elapsed()).filter(|d| !d.is_zero()) else {
                     break;
                 };
                 s = slot.1.wait_timeout(s, left).unwrap().0;
             }
+            s.resting = false;
         }
         // L'image d'abord, le blob ensuite : après `clear`, plus rien n'est écrit par-dessus l'écran 2D.
         let mut f = shared.frame.lock().unwrap();
@@ -141,6 +171,7 @@ fn run(slot: &Shelf, shared: &Shared) {
         let changed = copy(&sc, &mut f.pixels);
         drop(f);
         if changed {
+            active_until = Instant::now() + ACTIVE;
             shared.generation.fetch_add(1, Ordering::AcqRel);
         }
     }
@@ -241,6 +272,35 @@ mod tests {
         p.set(blob(3, 1));
         std::thread::sleep(REFRESH * 3);
         assert!(wait(&sh, 5));
+    }
+
+    #[test]
+    fn une_commande_reveille_l_ecran_au_repos() {
+        let sh = Shared::new(2, 2);
+        {
+            let mut f = sh.frame.lock().unwrap();
+            (f.width, f.height) = (2, 2);
+            f.pixels = vec![0; 16];
+        }
+        let p = Presenter::new(sh.clone()).unwrap();
+        p.set(blob(1, 7));
+        assert!(wait(&sh, 7));
+        let resting = |p: &Presenter| p.slot.0.lock().unwrap().resting;
+        assert!((0..300).any(|_| {
+            std::thread::sleep(Duration::from_millis(5));
+            resting(&p)
+        }));
+        p.poke();
+        assert!((0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(1));
+            !resting(&p)
+        }));
+        // Sans commande, un dessin est quand même vu.
+        std::thread::sleep(ACTIVE * 2);
+        let ptr = p.slot.0.lock().unwrap().scan.as_ref().unwrap().map.ptr;
+        // SAFETY: page inscriptible du blob, gardée par `slot`.
+        unsafe { std::ptr::write_bytes(ptr as *mut u8, 8, 64) };
+        assert!(wait(&sh, 8));
     }
 
     #[test]

@@ -58,6 +58,12 @@ public enum Gpu3dFlow {
         }
     }
 
+    /// La tentative en cours est oubliée (le prochain armement ou démarrage en refera une) :
+    /// plus rien d'armé, ou VM qui n'est plus en marche.
+    public static func forgetsAttempt(phase: Gpu3dPhase, state: VmState) -> Bool {
+        phase == .none || phase == .failed || state != .running
+    }
+
     /// Réactiver Secure Boot est proposé quand la 3D vient d'être coupée sur une VM qui l'avait.
     public static func offersSecureBootRestore(
         restoreFlag: Bool, secureBoot: Bool, gpu3d: Bool, state: VmState

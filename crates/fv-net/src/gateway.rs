@@ -359,6 +359,17 @@ impl Gateway {
         r
     }
 
+    /// Prochaine échéance des minuteries du NAT et des redirections.
+    pub fn next_deadline(&self) -> Option<std::time::Instant> {
+        let nat = self.nat.as_ref().and_then(|n| n.next_deadline());
+        nat.into_iter().chain(self.fwd.next_deadline()).min()
+    }
+
+    /// Des réponses sont attendues hors de tout descripteur (pings relayés).
+    pub fn awaits_replies(&self) -> bool {
+        self.nat.as_ref().is_some_and(|n| n.awaits_pings())
+    }
+
     pub fn tick(&mut self) {
         if let Some(n) = &mut self.nat {
             n.tick();

@@ -36,7 +36,7 @@ const QUEUE_LINES: usize = 512;
 const QUEUE_BYTES: usize = 64 * 1024 * 1024;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const READ_POLL: Duration = Duration::from_millis(250);
-const ACCEPT_POLL: Duration = Duration::from_millis(40);
+const ACCEPT_WAIT: Duration = Duration::from_millis(500);
 const WATCH_POLL: Duration = Duration::from_millis(250);
 
 /// Configuration du relais.
@@ -363,6 +363,17 @@ fn read_loop(shared: &Shared, side: Side, mut stream: UnixStream, stop: &AtomicB
     }
 }
 
+/// Attend une connexion (ou `limit`) sans réveils à vide.
+fn wait_readable(fd: &impl std::os::fd::AsRawFd, limit: Duration) {
+    let mut p = libc::pollfd {
+        fd: fd.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: un seul pollfd valide, sur un descripteur emprunté pendant l'appel.
+    unsafe { libc::poll(&mut p, 1, limit.as_millis() as libc::c_int) };
+}
+
 fn accept_loop(
     shared: Arc<Shared>,
     listener: UnixListener,
@@ -389,7 +400,7 @@ fn accept_loop(
                         shared.unregister(side, id);
                     });
             }
-            Err(e) if e.kind() == ErrorKind::WouldBlock => std::thread::sleep(ACCEPT_POLL),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => wait_readable(&listener, ACCEPT_WAIT),
             Err(e) if e.kind() == ErrorKind::Interrupted => {}
             Err(e) => warn!("accept : {e}"),
         }

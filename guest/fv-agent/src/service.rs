@@ -85,6 +85,8 @@ const ASSISTANT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const ASSISTANT_QUEUE: usize = 256;
 
 static STOP: AtomicBool = AtomicBool::new(false);
+/// Fil de `service_main`, réveillé à la demande d'arrêt.
+static MAIN_THREAD: OnceLock<std::thread::Thread> = OnceLock::new();
 static STATUS_HANDLE: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 static STATE: AtomicU32 = AtomicU32::new(SERVICE_START_PENDING);
 static LAUNCH_EVENT: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
@@ -1084,6 +1086,9 @@ unsafe extern "system" fn ctrl_handler(
         SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => {
             set_status(SERVICE_STOP_PENDING, 0, 1, 8000);
             STOP.store(true, Ordering::SeqCst);
+            if let Some(main) = MAIN_THREAD.get() {
+                main.unpark();
+            }
             request_launch();
             NO_ERROR
         }
@@ -1111,6 +1116,8 @@ fn spawn_counted(name: &str, f: fn()) {
 }
 
 unsafe extern "system" fn service_main(_argc: u32, _argv: *mut *mut u16) {
+    // Avant l'enregistrement du gestionnaire : un arrêt demandé trouve le fil à réveiller.
+    let _ = MAIN_THREAD.set(std::thread::current());
     let name = wide(SERVICE_NAME);
     let h = RegisterServiceCtrlHandlerExW(name.as_ptr(), Some(ctrl_handler), null());
     if h.is_null() {
@@ -1144,8 +1151,10 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut *mut u16) {
     request_launch();
     set_status(SERVICE_RUNNING, ACCEPTED, 0, 0);
 
+    // Un réveil intempestif repasse par le test ; une demande d'arrêt antérieure à l'attente
+    // la fait revenir aussitôt.
     while !stopping() {
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::park();
     }
     // Les fils s'arrêtent seuls (lectures par pas de 250 ms) : attente bornée.
     let t = Instant::now();

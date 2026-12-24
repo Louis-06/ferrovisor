@@ -18,8 +18,8 @@
 
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Mutex, Once, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -34,6 +34,7 @@ use windows::Win32::System::Ole::{
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, SetLayeredWindowAttributes,
@@ -42,7 +43,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_POPUP,
 };
 
-use crate::dragdrop::{button, bytes_of_hglobal, move_pointer, pump_messages, virtual_screen};
+use crate::dragdrop::{
+    button, bytes_of_hglobal, create_message_queue, move_pointer, pump_messages, virtual_screen,
+    wait_for_message, wake, IDLE_WAIT_MS,
+};
 use crate::logic::{
     parse_dropfiles, target_effect, target_tick, target_window_origin, TargetPhase, TargetTick,
     DRAG_TARGET_SIZE, DRAG_VERDICT_WAIT,
@@ -91,6 +95,8 @@ enum Cmd {
 }
 
 static QUEUE: OnceLock<Mutex<Sender<Cmd>>> = OnceLock::new();
+/// Fil de la cible, une fois sa file de messages créée.
+static THREAD: AtomicU32 = AtomicU32::new(0);
 
 /// `DragProbe` de l'hôte : pose la cible en `(x, y)`. Ne bloque jamais.
 pub fn probe(seq: u64, x: i32, y: i32) {
@@ -121,6 +127,8 @@ pub fn probe(seq: u64, x: i32, y: i32) {
         send_empty(seq);
         set_phase(TargetPhase::Done);
     }
+    // Après l'envoi : voir `wake`.
+    wake(THREAD.load(Ordering::SeqCst));
 }
 
 /// `DragFinish` de l'hôte : verdict (déposé ou non). Pris en compte par `Drop` ; sans glisser
@@ -472,9 +480,25 @@ fn worker(rx: Receiver<Cmd>) {
             &format!("OleInitialize (cible de glisser) a échoué : {e}"),
         );
     }
+    create_message_queue();
+    // SAFETY: appel sans argument.
+    THREAD.store(unsafe { GetCurrentThreadId() }, Ordering::SeqCst);
     let mut session: Option<Session> = None;
     loop {
-        match rx.recv_timeout(Duration::from_millis(15)) {
+        // Cible en place : suivi rapproché. Sinon le fil dort jusqu'à une sonde.
+        let cmd = if session.is_some() {
+            rx.recv_timeout(Duration::from_millis(15))
+        } else {
+            match rx.try_recv() {
+                Ok(cmd) => Ok(cmd),
+                Err(TryRecvError::Disconnected) => Err(RecvTimeoutError::Disconnected),
+                Err(TryRecvError::Empty) => {
+                    wait_for_message(IDLE_WAIT_MS);
+                    Err(RecvTimeoutError::Timeout)
+                }
+            }
+        };
+        match cmd {
             Ok(Cmd::Probe { seq, x, y }) => {
                 if let Some(old) = session.take() {
                     teardown(old, "remplacée par une nouvelle sonde");

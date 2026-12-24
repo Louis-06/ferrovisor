@@ -182,6 +182,27 @@ fn authopen(path: &str) -> Result<File, String> {
     fd.map(File::from).map_err(|_| refused())
 }
 
+/// Vide le cache d'écriture du disque. Un support sans cet ioctl (fichier image, certaines clés) se
+/// contente de `fsync`.
+fn flush(f: &File) -> io::Result<()> {
+    // `_IO('d', 22)` de <sys/disk.h>.
+    const DKIOCSYNCHRONIZECACHE: libc::c_ulong = 0x2000_6416;
+    // SAFETY: requête sans argument sur un descripteur ouvert.
+    if unsafe { libc::ioctl(f.as_raw_fd(), DKIOCSYNCHRONIZECACHE) } == 0 {
+        return Ok(());
+    }
+    let e = io::Error::last_os_error();
+    if !matches!(e.raw_os_error(), Some(libc::ENOTTY | libc::ENOTSUP)) {
+        return Err(e);
+    }
+    // SAFETY: descripteur ouvert.
+    if unsafe { libc::fsync(f.as_raw_fd()) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 /// Taille de bloc et nombre de blocs d'un disque ouvert.
 fn geometry(f: &File) -> io::Result<(u64, u64)> {
     const DKIOCGETBLOCKSIZE: libc::c_ulong = 0x4004_6418;
@@ -289,7 +310,13 @@ impl UsbDisk {
             s.sense = (key, code);
         };
         match c[0] {
-            0x00 | 0x1b | 0x1e | 0x35 => {} // prêt, démarrage, verrou, vidage
+            0x00 | 0x1b | 0x1e => {} // prêt, démarrage, verrou
+            // SYNCHRONIZE CACHE (10) et (16) : l'invité compte sur ces données écrites.
+            0x35 | 0x91 => {
+                if flush(&self.file).is_err() {
+                    refuse(s, 3, 0x0c);
+                }
+            }
             0x03 => {
                 let mut d = vec![0u8; 18];
                 (d[0], d[2], d[7], d[12]) = (0x70, s.sense.0, 10, s.sense.1);
@@ -505,6 +532,28 @@ mod tests {
         ];
         assert_eq!(send(&far, 512, &mut b), (0, 1));
         assert_eq!(send(&[0x12, 0, 0, 0, 36], 36, &mut b[..36]), (36, 0));
+        // SYNCHRONIZE CACHE réussit sur un fichier image ; sans données, l'état suit la commande.
+        let mut cbw = [0u8; 31];
+        cbw[..4].copy_from_slice(b"USBC");
+        cbw[15] = 0x35;
+        d.transfer(OUT, &mut cbw).unwrap();
+        let mut csw = [0u8; 13];
+        assert_eq!(d.transfer(IN, &mut csw), Ok(13));
+        assert_eq!(csw[12], 0);
+    }
+
+    #[test]
+    fn vidage_du_cache() {
+        // Fichier image : pas d'ioctl de disque, repli sur `fsync`.
+        assert!(flush(&tempfile::tempfile().unwrap()).is_ok());
+        // Un tube ne sait ni l'un ni l'autre : l'échec est remonté.
+        let mut p = [0; 2];
+        // SAFETY: tableau de deux descripteurs, chacun pris une fois.
+        let (r, _w) = unsafe {
+            assert_eq!(libc::pipe(p.as_mut_ptr()), 0);
+            (File::from_raw_fd(p[0]), File::from_raw_fd(p[1]))
+        };
+        assert!(flush(&r).is_err());
     }
 
     /// Vrai disque : `hdiutil attach -nomount image`, puis `FV_USB_TEST_DISK=/dev/rdiskN`.

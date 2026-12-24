@@ -116,17 +116,9 @@ public final class AgentClient: Sendable {
     /// Bloquant (3 s au plus) : hors du fil principal.
     public func guestDetails() throws -> GuestDetails? { try session.guestDetails() }
 
-    /// Le paquet du pilote 3D (viogpu3d) est-il embarqué dans l'app ?
-    public func gpuDriverPackageAvailable() -> Bool { session.gpuDriverPackageAvailable() }
-
-    /// Les trois opérations sont bloquantes (jusqu'à plusieurs minutes) : à appeler hors du fil
-    /// principal.
-    public func gpuDriverStatus() throws -> GpuDriverInfo { try session.gpuDriverStatus() }
+    /// Bloquant (jusqu'à plusieurs minutes) : à appeler hors du fil principal.
     public func installGpuDriver(testsigning: Bool) throws -> GpuDriverInfo {
         try session.installGpuDriver(testsigning: testsigning)
-    }
-    public func uninstallGpuDriver(testsigning: Bool) throws -> GpuDriverInfo {
-        try session.uninstallGpuDriver(testsigning: testsigning)
     }
 
     /// Mène l'opération 3D armée dans la configuration (installation puis vérification du pilote,

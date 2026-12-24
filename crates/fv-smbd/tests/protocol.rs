@@ -1466,3 +1466,133 @@ fn listages_bornes_par_session() {
     );
     e.finish();
 }
+
+/// Ouvre `name` avec un mode de partage donné.
+fn create_shared(
+    c: &mut Client<UnixStream>,
+    name: &str,
+    access: u32,
+    share: u32,
+    disp: u32,
+) -> (Status, [u8; 16]) {
+    let mut b = Client::<UnixStream>::create_body(name, access, disp, 0x40, &[]);
+    b[32..36].copy_from_slice(&share.to_le_bytes());
+    let r = c.request(cmd::CREATE, &b);
+    let mut fid = [0u8; 16];
+    if r.status == status::SUCCESS {
+        fid.copy_from_slice(&r.body[64..80]);
+    }
+    (r.status, fid)
+}
+
+fn lock_body(fid: [u8; 16], ranges: &[(u64, u64, u32)]) -> Vec<u8> {
+    let mut w = Wr::new();
+    w.u16(48).u16(ranges.len() as u16).u32(0).bytes(&fid);
+    for (start, len, flags) in ranges {
+        w.u64(*start).u64(*len).u32(*flags).u32(0);
+    }
+    w.0
+}
+
+#[test]
+fn modes_de_partage() {
+    let mut e = Env::new();
+    e.login();
+    assert_eq!(put(&mut e.c, "p.txt", b"contenu"), 0);
+    // Écriture exclusive (comme un document ouvert dans Office : lecture partagée seulement).
+    let (st, a) = create_shared(&mut e.c, "p.txt", 0x0012_019F, 1, 1);
+    assert_eq!(st, 0);
+    assert_eq!(
+        create_shared(&mut e.c, "p.txt", RW, 7, 1).0,
+        status::SHARING_VIOLATION
+    );
+    // Lire sans partager l'écriture, ou supprimer : refusés aussi.
+    assert_eq!(
+        create_shared(&mut e.c, "p.txt", READ, 1, 1).0,
+        status::SHARING_VIOLATION
+    );
+    assert_eq!(
+        create_shared(&mut e.c, "p.txt", 0x0001_0000, 7, 1).0,
+        status::SHARING_VIOLATION
+    );
+    // Écrasement refusé avant toute troncature.
+    assert_eq!(
+        create_shared(&mut e.c, "p.txt", 0x80, 7, 5).0,
+        status::SHARING_VIOLATION
+    );
+    assert_eq!(fs::read(e.share.join("p.txt")).unwrap(), b"contenu");
+    // Attributs seuls : toujours possible.
+    let (st, meta) = create_shared(&mut e.c, "p.txt", 0x0010_0080, 0, 1);
+    assert_eq!(st, 0);
+    e.c.close(meta);
+    let (st, b) = create_shared(&mut e.c, "p.txt", READ, 7, 1);
+    assert_eq!(st, 0);
+    e.c.close(b);
+    e.c.close(a);
+    let (st, c) = create_shared(&mut e.c, "p.txt", RW, 0, 1);
+    assert_eq!(st, 0);
+    e.c.close(c);
+    e.finish();
+}
+
+#[test]
+fn verrous_d_octets() {
+    const SHARED: u32 = 0x1;
+    const EXCL: u32 = 0x2;
+    const UNLOCK: u32 = 0x4;
+    const NOW: u32 = 0x10;
+    let mut e = Env::new();
+    e.login();
+    assert_eq!(put(&mut e.c, "v.bin", &[1u8; 100]), 0);
+    let (_, a) = create_shared(&mut e.c, "v.bin", RW, 7, 1);
+    let (_, b) = create_shared(&mut e.c, "v.bin", RW, 7, 1);
+    let lock =
+        |e: &mut Env, fid, r: &[(u64, u64, u32)]| e.c.request(cmd::LOCK, &lock_body(fid, r)).status;
+    assert_eq!(lock(&mut e, a, &[(0, 10, EXCL | NOW)]), 0);
+    assert_eq!(
+        lock(&mut e, b, &[(5, 10, SHARED | NOW)]),
+        status::LOCK_NOT_GRANTED
+    );
+    // Tout ou rien : la première plage est rendue.
+    assert_eq!(
+        lock(&mut e, b, &[(50, 5, EXCL | NOW), (0, 1, EXCL)]),
+        status::LOCK_NOT_GRANTED
+    );
+    assert_eq!(e.c.write(a, 50, b"x").status, 0);
+    assert_eq!(e.c.read(b, 0, 10).status, status::FILE_LOCK_CONFLICT);
+    assert_eq!(e.c.write(b, 9, b"zz").status, status::FILE_LOCK_CONFLICT);
+    assert_eq!(e.c.write(b, 10, b"zz").status, 0);
+    assert_eq!(e.c.read(a, 0, 10).status, 0);
+    assert_eq!(
+        lock(&mut e, b, &[(0, 10, UNLOCK)]),
+        status::RANGE_NOT_LOCKED
+    );
+    assert_eq!(lock(&mut e, a, &[(0, 10, UNLOCK)]), 0);
+    // Verrou partagé : lecture permise, écriture refusée à tous.
+    assert_eq!(lock(&mut e, a, &[(0, 10, SHARED)]), 0);
+    assert_eq!(e.c.read(b, 0, 10).status, 0);
+    assert_eq!(e.c.write(a, 0, b"y").status, status::FILE_LOCK_CONFLICT);
+    // La fermeture libère.
+    e.c.close(a);
+    assert_eq!(e.c.write(b, 0, b"y").status, 0);
+    assert_eq!(lock(&mut e, b, &[(0, 10, EXCL | NOW)]), 0);
+    assert_eq!(
+        lock(&mut e, b, &[(u64::MAX, 2, EXCL | NOW)]),
+        status::INVALID_LOCK_RANGE
+    );
+    e.c.close(b);
+    e.finish();
+}
+
+#[test]
+fn dossier_avec_entree_cachee_au_listage_non_supprimable() {
+    let mut e = Env::new();
+    e.login();
+    fs::create_dir(e.share.join("d")).unwrap();
+    symlink("nulle-part", e.share.join("d/lien")).unwrap();
+    let r = e.c.create("d", 0x0013_01FF, 1, 0x1);
+    let d = fid_of(&r.body, 64);
+    assert_eq!(e.c.set_delete(d).status, status::DIRECTORY_NOT_EMPTY);
+    e.c.close(d);
+    e.finish();
+}

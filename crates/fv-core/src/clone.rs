@@ -70,6 +70,63 @@ fn fresh_clone_cidata(config: &VmConfig, new_name: &str) -> Result<Option<Vec<u8
     })
 }
 
+/// VM en construction dans un dossier à part, invisible de la liste, puis publiée par renommage.
+/// Le dossier est verrouillé tant qu'il sert : les restes d'une construction coupée net (sans
+/// verrou) sont retirés à la suivante. Supprimé à la sortie s'il n'a pas été publié.
+pub(crate) struct Building {
+    dir: std::path::PathBuf,
+    _lock: fs::File,
+}
+
+const BUILDING_SUFFIX: &str = ".fvm.partial";
+
+fn try_flock(dir: &std::path::Path) -> Option<fs::File> {
+    use std::os::fd::AsRawFd;
+    let f = fs::File::open(dir).ok()?;
+    // SAFETY: descripteur valide pendant l'appel.
+    (unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0).then_some(f)
+}
+
+impl Building {
+    pub(crate) fn begin(root: &std::path::Path, name: &str) -> Result<Self, CoreError> {
+        for e in fs::read_dir(root).into_iter().flatten().flatten() {
+            // Âge minimal : un autre processus vient peut-être de créer le sien, pas encore verrouillé.
+            let old = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t.elapsed().is_ok_and(|a| a.as_secs() > 60));
+            let stale = e.file_name().to_string_lossy().ends_with(BUILDING_SUFFIX);
+            if stale && old && try_flock(&e.path()).is_some() {
+                let _ = remove_any(&e.path());
+            }
+        }
+        let id = &Uuid::new_v4().simple().to_string()[..8];
+        let dir = root.join(format!("{name}.{id}{BUILDING_SUFFIX}"));
+        fs::create_dir(&dir).map_err(|e| io_err(format!("création de {}", dir.display()), e))?;
+        let Some(lock) = try_flock(&dir) else {
+            let _ = remove_any(&dir);
+            return Err(CoreError::Busy(name.to_string()));
+        };
+        Ok(Self { dir, _lock: lock })
+    }
+
+    pub(crate) fn bundle(&self) -> VmBundle {
+        VmBundle::at(self.dir.join("vm"))
+    }
+
+    pub(crate) fn publish(self, dest: &VmBundle) -> Result<(), CoreError> {
+        // Le renommage échoue de lui-même si une VM de ce nom a été créée entre-temps.
+        fs::rename(self.dir.join("vm"), dest.root())
+            .map_err(|e| io_err(format!("création de {}", dest.root().display()), e))
+    }
+}
+
+impl Drop for Building {
+    fn drop(&mut self) {
+        let _ = remove_any(&self.dir);
+    }
+}
+
 impl Manager {
     /// Clone une VM arrêtée sous un nouveau nom : nouvel identifiant, `run/`, `logs/` et
     /// `shares/` (donc nouveau mot de passe Samba, régénéré au démarrage) vides.
@@ -92,15 +149,15 @@ impl Manager {
         if self.backend.status(&src) != VmState::Stopped {
             return Err(CoreError::Running(name.to_string()));
         }
+        crate::snapshot::recover_interrupted(&src)?;
         let mut config = src.load()?;
-        let partial = self.root.join(format!("{new_name}.fvm.partial"));
-        remove_any(&partial).map_err(|e| io_err("nettoyage d'un clone interrompu", e))?;
+        let building = Building::begin(&self.root, new_name)?;
+        let b = building.bundle();
 
         progress(Progress::new("Clonage du bundle", None));
-        let built = (|| -> Result<(), CoreError> {
-            clone_tree(src.root(), &partial)
+        (|| -> Result<(), CoreError> {
+            clone_tree(src.root(), b.root())
                 .map_err(|e| io_err(format!("clonage de {}", src.root().display()), e))?;
-            let b = VmBundle::at(&partial);
             progress(Progress::new("Nouvelle identité du clone", None));
             // `conversion-backup/` : ancien disque laissé par la conversion de moteur de la
             // version 1.0.0-alpha.1 ; il appartient à la VM d'origine.
@@ -209,15 +266,8 @@ impl Manager {
             let config: VmConfig = config.clone();
             b.save(&config)?;
             Ok(())
-        })();
-        if let Err(e) = built {
-            let _ = remove_any(&partial);
-            return Err(e);
-        }
-        if let Err(e) = fs::rename(&partial, dest.root()) {
-            let _ = remove_any(&partial);
-            return Err(io_err("publication du clone", e));
-        }
+        })()?;
+        building.publish(&dest)?;
         info!(source = name, clone = new_name, "VM clonée");
         if opts.fresh_tpm {
             warn!("TPM réinitialisé : BitLocker demandera la clé de récupération");

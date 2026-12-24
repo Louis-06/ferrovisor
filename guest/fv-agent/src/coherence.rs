@@ -16,7 +16,7 @@ use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -49,13 +49,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, EnumWindows, FindWindowW, GetAncestor, GetClassLongPtrW, GetClassNameW,
     GetForegroundWindow, GetIconInfo, GetLayeredWindowAttributes, GetMessageW, GetSystemMetrics,
     GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
-    IsIconic, IsWindow, IsWindowVisible, LoadCursorW, PostMessageW, PrivateExtractIconsW,
-    SendMessageTimeoutW, SetForegroundWindow, SetSystemCursor, SetTimer, SetWindowPos, ShowWindow,
-    ShowWindowAsync, SystemParametersInfoW, TranslateMessage, WindowFromPoint, GA_ROOT, GCLP_HICON,
-    GWL_EXSTYLE, GWL_STYLE, GW_OWNER, HICON, ICONINFO, ICON_BIG, LWA_ALPHA, MSG, SMTO_ABORTIFHUNG,
-    SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SPI_SETCURSORS, SPI_SETWORKAREA, SWP_ASYNCWINDOWPOS,
+    IsIconic, IsWindow, IsWindowVisible, KillTimer, LoadCursorW, PeekMessageW, PostMessageW,
+    PostThreadMessageW, PrivateExtractIconsW, SendMessageTimeoutW, SetForegroundWindow,
+    SetSystemCursor, SetTimer, SetWindowPos, ShowWindow, ShowWindowAsync, SystemParametersInfoW,
+    TranslateMessage, WindowFromPoint, GA_ROOT, GCLP_HICON, GWL_EXSTYLE, GWL_STYLE, GW_OWNER,
+    HICON, ICONINFO, ICON_BIG, LWA_ALPHA, MSG, PM_NOREMOVE, SMTO_ABORTIFHUNG, SM_CXSCREEN,
+    SM_CYSCREEN, SPI_GETWORKAREA, SPI_SETCURSORS, SPI_SETWORKAREA, SWP_ASYNCWINDOWPOS,
     SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNA,
-    SW_SHOWNORMAL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WM_GETICON, WM_TIMER,
+    SW_SHOWNORMAL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CLOSE, WM_GETICON,
+    WM_TIMER,
 };
 
 use crate::logic::{
@@ -120,10 +122,20 @@ enum Cmd {
 }
 
 static TX: OnceLock<Mutex<Sender<Cmd>>> = OnceLock::new();
+/// Fil de la Cohérence, une fois sa file de messages créée : au repos, il n'a pas de minuterie et
+/// attend qu'on le réveille.
+static THREAD: AtomicU32 = AtomicU32::new(0);
 
 fn push(cmd: Cmd) {
     if let Some(tx) = TX.get() {
         let _ = tx.lock().unwrap_or_else(|e| e.into_inner()).send(cmd);
+    }
+    // Après l'envoi : un identifiant encore nul veut dire que le fil n'a pas vidé le canal une
+    // première fois, il verra la demande.
+    let thread = THREAD.load(Ordering::SeqCst);
+    if thread != 0 {
+        // SAFETY: simple envoi d'un message sans données à un fil.
+        unsafe { PostThreadMessageW(thread, WM_APP, 0, 0) };
     }
 }
 
@@ -1708,22 +1720,38 @@ fn run(rx: Receiver<Cmd>) {
         rect_log_lines: 0,
         work_warn: WarnOnce::default(),
     };
-    // SAFETY: minuterie de fil (sans fenêtre) ; boucle de messages classique, qui sert aussi
-    // aux rappels des crochets d'événements.
+    // SAFETY: boucle de messages classique, qui sert aussi aux rappels des crochets
+    // d'événements ; minuterie de fil (sans fenêtre), armée seulement en Cohérence.
     unsafe {
-        SetTimer(null_mut(), 0, TICK_MS, None);
         let mut msg: MSG = zeroed();
-        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-            if msg.message == WM_TIMER && msg.hwnd.is_null() {
-                loop {
-                    match rx.try_recv() {
-                        Ok(cmd) => co.command(cmd),
-                        Err(TryRecvError::Empty) => break,
-                        Err(TryRecvError::Disconnected) => return,
-                    }
+        // Crée la file de messages avant d'annoncer le fil.
+        PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE);
+        THREAD.store(GetCurrentThreadId(), Ordering::SeqCst);
+        let mut timer = 0usize;
+        loop {
+            // Le canal est vidé à chaque message : un réveil perdu est rattrapé par le suivant.
+            loop {
+                match rx.try_recv() {
+                    Ok(cmd) => co.command(cmd),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => return,
                 }
-                co.tick();
-            } else {
+            }
+            co.tick();
+            if co.enabled && timer == 0 {
+                timer = SetTimer(null_mut(), 0, TICK_MS, None);
+            } else if !co.enabled && timer != 0 {
+                KillTimer(null_mut(), timer);
+                timer = 0;
+            }
+            // Jusqu'à la prochaine échéance ou demande ; les autres messages sont distribués.
+            loop {
+                if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
+                    return;
+                }
+                if msg.hwnd.is_null() && matches!(msg.message, WM_TIMER | WM_APP) {
+                    break;
+                }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }

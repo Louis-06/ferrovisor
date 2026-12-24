@@ -6,6 +6,8 @@ import SwiftUI
 /// État de la connexion à l'écran d'une VM (thread principal).
 @MainActor @Observable
 final class DisplayModel {
+    /// Fenêtre Écran non visible : le suivi de la VM est suspendu.
+    @ObservationIgnored let visibility = VisibilityGate()
     enum Waiting {
         /// VM arrêtée (`afterStop` : elle vient de s'arrêter pendant l'affichage).
         case stopped(afterStop: Bool)
@@ -258,19 +260,15 @@ struct DisplayWindow: View {
         }
         .focusedSceneValue(\.vmName, name)
         // Suivi de la fenêtre clé pour les menus (la valeur focalisée disparaît quand le clavier est
-        // rendu au Mac) et alerte d'erreur posée sur cette fenêtre quand c'est elle qui est devant.
+        // rendu au Mac) et suivi de la visibilité, qui suspend le sondage de la VM.
         .background(DisplayKeyObserver(name: name, model: model))
-        .alert(
-            "Erreur",
-            isPresented: Binding(
-                get: { model.shouldShowError(inDisplay: name) },
-                set: { if !$0 { model.errorMessage = nil } }),
-            actions: { Button("OK", role: .cancel) {} },
-            message: { Text(model.errorMessage ?? "") }
-        )
+        .windowVisibility(dm.visibility)
         .task {
             let service = model.service
+            let coherence = model.coherence
             await dm.run {
+                // En Cohérence, la fenêtre Écran est masquée mais son suivi doit continuer.
+                if await coherence.activeVM != name { await dm.visibility.waitUntilVisible() }
                 guard let list = try? await service.list() else { return .unavailable }
                 return list.first { $0.name == name }.map { .found($0) } ?? .missing
             }

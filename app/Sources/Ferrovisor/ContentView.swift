@@ -43,16 +43,6 @@ struct ContentView: View {
                 set: { if !$0 && !model.cloneUI.working { model.cloneUI.source = nil } })
         ) { CloneSheet() }
         .alert(
-            "Erreur",
-            isPresented: Binding(
-                // Une fenêtre Écran clé porte sa propre alerte (voir DisplayWindow).
-                get: { model.errorMessage != nil && model.keyDisplayVM == nil },
-                set: { if !$0 { model.errorMessage = nil } }
-            ),
-            actions: { Button("OK", role: .cancel) {} },
-            message: { Text(model.errorMessage ?? "") }
-        )
-        .alert(
             "Abandonner l'état suspendu ?",
             isPresented: Binding(
                 get: { model.discarding != nil }, set: { if !$0 { model.discarding = nil } }),

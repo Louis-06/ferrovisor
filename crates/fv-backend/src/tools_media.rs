@@ -384,6 +384,12 @@ pub fn fetch_iso_with(
         Some(src) => {
             let _ = fs::remove_file(&part);
             verify_sha256(src, source.sha256)?;
+            // Le fichier du cache donné comme source : ne pas l'effacer avant de le « copier ».
+            if let (Ok(a), Ok(b)) = (fs::canonicalize(src), fs::canonicalize(dest)) {
+                if a == b {
+                    return Ok(dest.to_path_buf());
+                }
+            }
             // Écriture atomique : lien dur si possible (même volume), sinon copie vers .part.
             let _ = fs::remove_file(dest);
             if fs::hard_link(src, dest).is_err() {

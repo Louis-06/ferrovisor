@@ -77,3 +77,11 @@ final class Gpu3dFlowTests: XCTestCase {
         XCTAssertFalse(Gpu3dFlow.uninstallDialogMessage(running: true).contains("va démarrer"))
     }
 }
+
+final class Gpu3dAttemptTests: XCTestCase {
+    func testAttemptForgottenWhenVmStops() {
+        XCTAssertFalse(Gpu3dFlow.forgetsAttempt(phase: .installing, state: .running))
+        XCTAssertTrue(Gpu3dFlow.forgetsAttempt(phase: .installing, state: .stopped))
+        XCTAssertTrue(Gpu3dFlow.forgetsAttempt(phase: .failed, state: .running))
+    }
+}

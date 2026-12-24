@@ -407,6 +407,16 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
                 return ExitCode::from(1);
             }
         }
+        // Un processeur virtuel ou le fil du disque qui panique laisse une VM figée, sans fin ni message
+        // pour l'app : mieux vaut un arrêt net, que l'app sait signaler.
+        let report = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            report(info);
+            let name = std::thread::current().name().unwrap_or("").to_string();
+            if name.starts_with("vcpu") || name == "nvme-io" {
+                std::process::exit(101);
+            }
+        }));
         fv_vmm::logguard::spawn_stderr_guard(fv_vmm::logguard::MAX_LOG_BYTES);
         // SAFETY: le gestionnaire ne fait qu'écrire un booléen atomique.
         unsafe {
@@ -481,6 +491,11 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             let trace = args.trace;
             let shot = args.screenshot.clone();
             let every = args.screenshot_every;
+            let run_dir = args
+                .pid_file
+                .as_ref()
+                .and_then(|p| p.parent())
+                .map(std::path::Path::to_path_buf);
             let watcher = std::thread::spawn(move || {
                 let start = std::time::Instant::now();
                 let mut last_shot = start;
@@ -508,7 +523,11 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
                         last_shot = std::time::Instant::now();
                         take("périodique");
                     }
-                    std::thread::sleep(Duration::from_millis(50));
+                    fv_vmm::diskfull::check(run_dir.as_deref(), || {
+                        fv_vmm::ctl::Control::pause(&stop)
+                    });
+                    // Le tracé échantillonne à cette cadence ; sinon, quelques réveils suffisent.
+                    std::thread::park_timeout(Duration::from_millis(if trace { 50 } else { 200 }));
                     if trace && start.elapsed().as_millis() % 2000 < 60 {
                         stop.sample_pc();
                     }
@@ -536,6 +555,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             hub.detach();
             chub.detach();
             done.store(true, Ordering::SeqCst);
+            watcher.thread().unpark();
             let _ = watcher.join();
             // Dernière capture et tables ACPI : la RAM invité reste lisible après l'arrêt.
             if let Some(p) = &args.screenshot {

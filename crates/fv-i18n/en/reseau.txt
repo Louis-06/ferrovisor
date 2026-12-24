@@ -984,3 +984,5 @@ en: program signed without the hardened runtime
 
 fr: signature sans empreinte de code
 en: signature without a code fingerprint
+fr: capture arrêtée : moins de {} Mio libres sur le volume du fichier
+en: Capture stopped: less than {1} MiB free on the file's volume

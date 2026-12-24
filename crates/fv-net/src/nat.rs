@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 
 use crate::egress::Egress;
 use crate::pkt::*;
+use crate::tcpsend::{set_keepalive, Resend, SendState, IDLE_ESTABLISHED, IDLE_HALF};
 
 enum Tag {
     Tcp(TcpKey),
@@ -111,16 +112,9 @@ const BIG_WINDOW: usize = 1 << 20;
 const WS_SHIFT: u8 = 4;
 /// Segments lus de l'hôte par événement en mode débit.
 const READ_BURST: usize = 32;
-/// Octets non acquittés au plus vers l'invité : au-delà d'un flux de ce volume en vol, une rafale
-/// perdue coûte trop cher à rattraper (la fenêtre de l'invité peut atteindre 16 Mio).
-const SND_CAP: u32 = 1024 * 1024;
-/// Segments renvoyés d'un coup au délai de retransmission.
-const RECOVERY_SEGS: usize = 8;
 /// Trames en attente pour l'invité avant d'arrêter de lire les sockets de l'hôte.
 const MAX_OUT_FRAMES: usize = 512;
-const RTO: Duration = Duration::from_millis(300);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
-const IDLE_TCP: Duration = Duration::from_secs(600);
 const IDLE_UDP: Duration = Duration::from_secs(60);
 
 // Plafonds par carte : une VM ne doit pas épuiser les descripteurs, fils et processus du démon au
@@ -133,6 +127,28 @@ const MAX_UDP_PER_CARD: usize = 2048;
 const MAX_PINGS_PER_CARD: usize = 64;
 /// Processus de redirection (`smbd`) vivants.
 const MAX_SMBD_PER_CARD: usize = 32;
+/// Flux TCP simultanés, toutes cartes confondues (descripteurs du démon).
+const MAX_TCP_TOTAL: usize = 8192;
+/// Intervalle minimal entre deux lectures du résolveur de l'hôte.
+const RESOLVER_CHECK: Duration = Duration::from_secs(2);
+
+/// Durées d'inactivité TCP et plafond global (modifiables par les tests).
+#[derive(Clone, Copy)]
+struct Idle {
+    established: Duration,
+    half: Duration,
+    total: usize,
+}
+
+impl Default for Idle {
+    fn default() -> Self {
+        Self {
+            established: IDLE_ESTABLISHED,
+            half: IDLE_HALF,
+            total: MAX_TCP_TOTAL,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Limits {
@@ -191,28 +207,19 @@ struct Tcp {
     state: TcpState,
     /// Prochain octet attendu de l'invité.
     rcv_nxt: u32,
-    snd_una: u32,
-    snd_nxt: u32,
     iss: u32,
-    guest_wnd: u32,
-    /// Échelle de fenêtre annoncée par l'invité (0 sans option) et la nôtre (`None` : pas de
-    /// mise à l'échelle négociée).
-    snd_shift: u8,
+    /// Émission vers l'invité (séquences, fenêtres, retransmissions), accessible directement.
+    snd: SendState,
+    /// Notre échelle de fenêtre (`None` : pas de mise à l'échelle négociée).
     ws_offer: Option<u8>,
     /// Capacité de la file vers l'hôte (la fenêtre que nous annonçons au maximum).
     cap: usize,
-    mss: usize,
     /// Octets de l'invité à écrire vers l'hôte.
     host_wbuf: VecDeque<u8>,
-    /// Octets envoyés à l'invité et pas encore acquittés (à partir de `snd_una`).
-    unacked: VecDeque<u8>,
-    last_tx: Instant,
     created: Instant,
     last_active: Instant,
     guest_fin: bool,
     host_eof: bool,
-    fin_sent: bool,
-    fin_acked: bool,
     host_shut_wr: bool,
     /// Octets de l'invité écrits vers l'hôte, et de l'hôte remis à l'invité (statistiques).
     up: u64,
@@ -224,52 +231,25 @@ struct Tcp {
     /// Établissement par un proxy (étape 15d) : le fil auxiliaire écrit `K` (réussi) ou `F` dans le
     /// socket, au lieu du `POLLOUT` d'une connexion directe.
     proxied: bool,
-    /// ACK en double consécutifs (retransmission rapide, RFC 5681).
-    dup_acks: u32,
-    /// Segments retransmis (statistiques et diagnostic).
-    retx: u64,
-    /// Récupération de perte : jusqu'à ce numéro de séquence (inclus), chaque ACK partiel renvoie
-    /// la suite sans attendre le délai (NewReno).
-    recover: Option<u32>,
-    /// Prochain numéro de séquence à renvoyer pendant la récupération.
-    rexmit_nxt: u32,
-    /// Délais de retransmission consécutifs sans progrès (le délai double, au plus 8 fois).
-    backoff: u32,
-    /// Fenêtre de congestion et seuil de démarrage lent (étape 21a) : la fenêtre annoncée par
-    /// Windows dépasse ce que sa pile absorbe vraiment (elle annonce 16 Mio puis ne peut plus
-    /// rien accepter) ; sans limite apprise des pertes, chaque rafale était perdue et seul le
-    /// délai de retransmission débloquait le flux.
-    cwnd: u32,
-    ssthresh: u32,
+}
+
+impl std::ops::Deref for Tcp {
+    type Target = SendState;
+    fn deref(&self) -> &SendState {
+        &self.snd
+    }
+}
+
+impl std::ops::DerefMut for Tcp {
+    fn deref_mut(&mut self) -> &mut SendState {
+        &mut self.snd
+    }
 }
 
 impl Tcp {
     /// Octets encore acceptés de l'invité.
     fn free(&self) -> usize {
         self.cap.saturating_sub(self.host_wbuf.len())
-    }
-    /// Octets au plus en vol vers l'invité : fenêtre de l'invité, plafond et fenêtre de congestion.
-    fn send_limit(&self) -> u32 {
-        self.guest_wnd.min(SND_CAP).min(self.cwnd)
-    }
-    /// Perte constatée : le seuil passe à la moitié de ce qui est en vol (au moins 2 segments).
-    fn on_loss(&mut self, timeout: bool) {
-        let flight = seq_diff(self.snd_nxt, self.snd_una).max(0) as u32;
-        let mss = self.mss as u32;
-        self.ssthresh = (flight / 2).max(2 * mss);
-        self.cwnd = if timeout { 2 * mss } else { self.ssthresh };
-    }
-    /// Octets acquittés hors récupération : démarrage lent puis croissance linéaire.
-    fn on_ack_progress(&mut self, acked: u32) {
-        let mss = self.mss as u32;
-        if self.cwnd < self.ssthresh {
-            self.cwnd = self.cwnd.saturating_add(acked.min(mss));
-        } else {
-            self.cwnd = self
-                .cwnd
-                .saturating_add((mss * mss / self.cwnd.max(1)).max(1));
-        }
-        self.cwnd = self.cwnd.min(SND_CAP);
     }
     /// Fenêtre à annoncer (déjà décalée de notre échelle).
     fn adv_window(&self) -> u16 {
@@ -603,12 +583,30 @@ pub struct Nat {
     /// Sorties imposées par carte (MAC), étape 15d. Vide : comportement inchangé.
     egress: HashMap<Mac, Arc<Egress>>,
     last_egress_check: Instant,
+    idle: Idle,
+    /// Le résolveur donné à la création était celui de l'hôte : on suit ses changements (réseau
+    /// Wi-Fi changé, démarrage hors ligne).
+    resolver: Option<Resolver>,
+}
+
+/// Suivi du résolveur de l'hôte (source remplaçable par les tests).
+struct Resolver {
+    read: fn() -> Ipv4Addr,
+    every: Duration,
+    checked: Instant,
 }
 
 impl Nat {
     pub fn new(cfg: NatConfig, out: FrameQueue, notify: Box<dyn Fn() + Send>) -> Self {
         let (ping_tx, ping_rx) = std::sync::mpsc::channel();
+        let resolver = (cfg.dns_upstream == host_resolver()).then(|| Resolver {
+            read: host_resolver,
+            every: RESOLVER_CHECK,
+            checked: Instant::now(),
+        });
         Self {
+            idle: Idle::default(),
+            resolver,
             cfg,
             dhcp: None,
             hosts: HashMap::new(),
@@ -632,6 +630,26 @@ impl Nat {
             egress: HashMap::new(),
             last_egress_check: Instant::now(),
         }
+    }
+
+    /// Avant de relayer du DNS : relit (au plus toutes les 2 s) le résolveur de l'hôte ; s'il a
+    /// changé, les flux DNS vers l'ancien serveur sont abandonnés.
+    fn refresh_resolver(&mut self) {
+        let Some(r) = self.resolver.as_mut() else {
+            return;
+        };
+        if r.checked.elapsed() < r.every {
+            return;
+        }
+        r.checked = Instant::now();
+        let now = (r.read)();
+        if now == self.cfg.dns_upstream {
+            return;
+        }
+        self.cfg.dns_upstream = now;
+        let dns_ip = self.cfg.dns_ip;
+        self.udp
+            .retain(|k, u| u.via_egress || k.2 != dns_ip || k.3 != 53);
     }
 
     /// Impose (ou retire) la sortie d'une carte. Les flux en cours de la carte sont coupés : aucun
@@ -990,6 +1008,9 @@ impl Nat {
         if self.cfg.in_subnet(ip.dst) && !self.cfg.is_gateway_addr(ip.dst) {
             return; // adresse locale sans propriétaire ici
         }
+        if dport == 53 && ip.dst == self.cfg.dns_ip {
+            self.refresh_resolver();
+        }
         let key = (ip.src, sport, ip.dst, dport);
         if self.udp.get(&key).is_some_and(|f| f.owner != self.cur_card) {
             return; // flux d'une autre carte (adresse IP usurpée)
@@ -1120,6 +1141,38 @@ impl Nat {
         }
     }
 
+    fn send_resend(&mut self, key: &TcpKey, r: &Resend, seg: usize, rcv: u32, wnd: u16) {
+        for (i, c) in r.data.chunks(seg).enumerate() {
+            let seq = r.start.wrapping_add((i * seg) as u32);
+            self.send_tcp(key, F_ACK | F_PSH, seq, rcv, wnd, c, false);
+        }
+    }
+
+    /// Place pour un nouveau flux ? Aux plafonds, le flux inactif depuis le plus longtemps (plus
+    /// de `idle.half`) cède la sienne.
+    fn make_room(&mut self, card: Mac) -> bool {
+        let mine = self.tcp.values().filter(|f| f.owner == card).count();
+        let per_card = mine >= self.limits.tcp;
+        if !per_card && self.tcp.len() < self.idle.total {
+            return true;
+        }
+        let now = Instant::now();
+        let victim = self
+            .tcp
+            .iter()
+            .filter(|(_, f)| !per_card || f.owner == card)
+            .filter(|(_, f)| now.duration_since(f.last_active) > self.idle.half)
+            .min_by_key(|(_, f)| f.last_active)
+            .map(|(k, _)| *k);
+        match victim {
+            Some(k) => {
+                self.reset_flow(&k);
+                true
+            }
+            None => false,
+        }
+    }
+
     fn handle_tcp(&mut self, ip: &Ip) {
         let t = ip.payload;
         if t.len() < 20 {
@@ -1186,9 +1239,7 @@ impl Nat {
             let guestfwd_hit = self.guestfwd.iter().any(|g| {
                 g.ip == ip.dst && g.port == key.dport && g.owner.map_or(true, |o| o == src_mac)
             });
-            if (!guestfwd_hit && forbidden_dst(ip.dst))
-                || self.tcp.values().filter(|f| f.owner == src_mac).count() >= self.limits.tcp
-            {
+            if (!guestfwd_hit && forbidden_dst(ip.dst)) || !self.make_room(src_mac) {
                 self.send_rst_for(&key, seq, ack, flags, payload.len());
                 return;
             }
@@ -1232,6 +1283,7 @@ impl Nat {
             };
             match conn {
                 Ok((sock, proxied)) => {
+                    set_keepalive(sock.as_raw_fd());
                     self.isn = self.isn.wrapping_add(0x0001_0007);
                     let now = Instant::now();
                     self.tcp.insert(
@@ -1240,11 +1292,11 @@ impl Nat {
                             sock,
                             state: TcpState::Connecting,
                             rcv_nxt: seq.wrapping_add(1),
-                            snd_una: self.isn,
-                            snd_nxt: self.isn,
                             iss: self.isn,
-                            guest_wnd: 0,
-                            snd_shift: guest_ws.unwrap_or(0),
+                            snd: SendState {
+                                snd_shift: guest_ws.unwrap_or(0),
+                                ..SendState::new(self.isn, self.isn, mss.clamp(100, MSS), now)
+                            },
                             // Échelle négociée seulement si l'invité l'a proposée (RFC 7323).
                             ws_offer: (self.cfg.fast && guest_ws.is_some()).then_some(WS_SHIFT),
                             cap: if self.cfg.fast && guest_ws.is_some() {
@@ -1252,30 +1304,17 @@ impl Nat {
                             } else {
                                 RECV_WINDOW
                             },
-                            mss: mss.clamp(100, MSS),
                             host_wbuf: VecDeque::new(),
-                            unacked: VecDeque::new(),
-                            last_tx: now,
                             created: now,
                             last_active: now,
                             guest_fin: false,
                             host_eof: false,
-                            fin_sent: false,
-                            fin_acked: false,
                             host_shut_wr: false,
                             up: 0,
                             down: 0,
                             owner: src_mac,
                             mac: self.cur_mac,
                             proxied,
-                            dup_acks: 0,
-                            retx: 0,
-                            recover: None,
-                            rexmit_nxt: 0,
-                            backoff: 0,
-                            // Fenêtre initiale généreuse : le lien virtuel n'a ni délai ni file.
-                            cwnd: (10 * mss.clamp(100, MSS) as u32).max(32 * 1024),
-                            ssthresh: SND_CAP,
                         },
                     );
                 }
@@ -1294,87 +1333,11 @@ impl Nat {
         f.last_active = Instant::now();
         let mut reply_ack = false;
         if flags & F_ACK != 0 {
-            // Octets acquittés (le SYN a déjà été compté dans snd_una).
-            let acked = seq_diff(ack, f.snd_una);
-            let outstanding = seq_diff(f.snd_nxt, f.snd_una);
-            if acked > 0 && acked <= outstanding {
-                let mut n = acked as usize;
-                if f.fin_sent && ack == f.snd_nxt {
-                    f.fin_acked = true;
-                    n -= 1;
-                }
-                let n = n.min(f.unacked.len());
-                f.unacked.drain(..n);
-                f.snd_una = ack;
-                f.last_tx = Instant::now();
-                f.dup_acks = 0;
-                f.backoff = 0;
-                if f.recover.is_none() {
-                    f.on_ack_progress(acked as u32);
-                }
-                match f.recover {
-                    Some(r) if seq_diff(r, ack) > 0 && !f.unacked.is_empty() => {
-                        // ACK partiel en récupération : la perte continue. On renvoie la suite au
-                        // rythme des ACK (autant d'octets que d'acquittés, au moins 2 segments), jamais
-                        // plus que ce qui était en vol au moment du délai : pas d'effet boule de neige.
-                        if seq_diff(ack, f.rexmit_nxt) > 0 {
-                            f.rexmit_nxt = ack;
-                        }
-                        let seg = f.mss;
-                        let budget = (acked as usize).max(2 * seg);
-                        let until = seq_diff(r, f.rexmit_nxt).max(0) as usize;
-                        let off = seq_diff(f.rexmit_nxt, ack).max(0) as usize;
-                        let n = budget.min(until).min(f.unacked.len().saturating_sub(off));
-                        if n > 0 {
-                            let data: Vec<u8> =
-                                f.unacked.iter().skip(off).take(n).copied().collect();
-                            let (rcv, w, k, start) = (f.rcv_nxt, f.adv_window(), key, f.rexmit_nxt);
-                            f.rexmit_nxt = f.rexmit_nxt.wrapping_add(n as u32);
-                            f.retx += data.chunks(seg).count() as u64;
-                            f.guest_wnd = wnd << f.snd_shift;
-                            for (i, c) in data.chunks(seg).enumerate() {
-                                let sq = start.wrapping_add((i * seg) as u32);
-                                self.send_tcp(&k, F_ACK | F_PSH, sq, rcv, w, c, false);
-                            }
-                            return;
-                        }
-                    }
-                    Some(r) if seq_diff(r, ack) <= 0 => f.recover = None,
-                    _ => {}
-                }
-            } else if acked == 0
-                && payload.is_empty()
-                && flags & (F_SYN | F_FIN | F_RST) == 0
-                && !f.unacked.is_empty()
-            {
-                // ACK en double : un segment manque côté invité. Dès le troisième, on retransmet les
-                // premiers segments non acquittés sans attendre le délai (RFC 5681 §3.2).
-                // Ne comptent pas (RFC 5681 §2) : un ACK qui change la fenêtre (mise à jour de
-                // fenêtre), ni ceux reçus pendant une récupération déjà en cours (NewReno) : les
-                // doublons renvoyés font répondre l'invité par d'autres ACK en double.
-                let window_same = wnd << f.snd_shift == f.guest_wnd;
-                if window_same && f.recover.is_none() {
-                    f.dup_acks += 1;
-                }
-                if window_same && f.recover.is_none() && f.dup_acks == 3 {
-                    let seg = f.mss;
-                    let n = f.unacked.len().min(seg * 4);
-                    let data: Vec<u8> = f.unacked.iter().take(n).copied().collect();
-                    let (rcv, w, snd_una, k) = (f.rcv_nxt, f.adv_window(), f.snd_una, key);
-                    f.last_tx = Instant::now();
-                    f.on_loss(false);
-                    f.recover = Some(f.snd_nxt);
-                    f.rexmit_nxt = f.snd_una.wrapping_add(n as u32);
-                    f.retx += data.chunks(seg).count() as u64;
-                    f.guest_wnd = wnd << f.snd_shift;
-                    for (i, c) in data.chunks(seg).enumerate() {
-                        let seq = snd_una.wrapping_add((i * seg) as u32);
-                        self.send_tcp(&k, F_ACK | F_PSH, seq, rcv, w, c, false);
-                    }
-                    return;
-                }
+            if let Some(r) = f.snd.on_ack(ack, wnd, payload.is_empty(), flags) {
+                let (rcv, w, seg) = (f.rcv_nxt, f.adv_window(), f.mss);
+                self.send_resend(&key, &r, seg, rcv, w);
+                return;
             }
-            f.guest_wnd = wnd << f.snd_shift;
         }
         // Données dans l'ordre ; recouvrements rognés, trous ignorés (ACK en double).
         let mut data = payload;
@@ -1620,10 +1583,7 @@ impl Nat {
                 let Some(f) = self.tcp.get_mut(key) else {
                     return;
                 };
-                let in_flight = seq_diff(f.snd_nxt, f.snd_una).max(0) as usize;
-                let room = (f.send_limit() as usize)
-                    .saturating_sub(in_flight)
-                    .min(f.mss);
+                let room = f.room();
                 if room == 0 {
                     break;
                 }
@@ -1636,10 +1596,7 @@ impl Nat {
                     Ok(n) => {
                         f.last_active = Instant::now();
                         f.down += n as u64;
-                        let seq = f.snd_nxt;
-                        f.snd_nxt = f.snd_nxt.wrapping_add(n as u32);
-                        f.unacked.extend(&buf[..n]);
-                        f.last_tx = Instant::now();
+                        let seq = f.record_sent(&buf[..n]);
                         let (rcv, w, k) = (f.rcv_nxt, f.adv_window(), *key);
                         self.send_tcp(&k, F_ACK | F_PSH, seq, rcv, w, &buf[..n], false);
                         if self.out_len() >= MAX_OUT_FRAMES {
@@ -1734,39 +1691,61 @@ impl Nat {
                 continue;
             }
             // Retransmission (lien sans perte, mais l'invité peut avoir manqué de tampons).
-            if now.duration_since(f.last_tx) >= RTO * (1 << f.backoff.min(3)) {
-                if !f.unacked.is_empty() {
-                    // Délai écoulé sans progrès : on renvoie une petite fenêtre (jusqu'à 16
-                    // segments) plutôt qu'un seul, sinon chaque perte d'une rafale coûte un délai.
-                    let seg = f.mss;
-                    let n = f.unacked.len().min(seg * RECOVERY_SEGS);
-                    f.on_loss(true);
-                    f.recover = Some(f.snd_nxt);
-                    f.backoff += 1;
-                    f.rexmit_nxt = f.snd_una.wrapping_add(n as u32);
-                    let data: Vec<u8> = f.unacked.iter().take(n).copied().collect();
-                    let (rcv, w, snd_una) = (f.rcv_nxt, f.adv_window(), f.snd_una);
-                    f.last_tx = now;
-                    f.retx += data.chunks(seg).count() as u64;
-                    for (i, c) in data.chunks(seg).enumerate() {
-                        let seq = snd_una.wrapping_add((i * seg) as u32);
-                        self.send_tcp(&k, F_ACK | F_PSH, seq, rcv, w, c, false);
-                    }
+            if f.rto_due(now) {
+                if let Some(r) = f.on_timeout(now) {
+                    let (rcv, w, seg) = (f.rcv_nxt, f.adv_window(), f.mss);
+                    self.send_resend(&k, &r, seg, rcv, w);
                 } else if f.fin_sent && !f.fin_acked {
                     let (seq, rcv, w) = (f.snd_nxt.wrapping_sub(1), f.rcv_nxt, f.adv_window());
                     f.last_tx = now;
                     self.send_tcp(&k, F_FIN | F_ACK, seq, rcv, w, &[], false);
                 }
             }
-            // Fin de vie : tout est fermé et acquitté, ou inactivité prolongée.
+            // Fin de vie : tout est fermé et acquitté, ou inactivité prolongée (avec un RST, pour
+            // que l'invité le sache).
             let f = &self.tcp[&k];
-            let done = f.guest_fin && f.fin_acked;
-            if done || now.duration_since(f.last_active) > IDLE_TCP {
+            let limit = if f.guest_fin || f.host_eof {
+                self.idle.half
+            } else {
+                self.idle.established
+            };
+            if f.guest_fin && f.fin_acked {
                 self.tcp.remove(&k);
+            } else if now.duration_since(f.last_active) > limit {
+                self.reset_flow(&k);
             }
         }
         self.udp
             .retain(|_, u| now.duration_since(u.last_active) < IDLE_UDP);
+    }
+
+    /// Prochaine échéance des minuteries (pour ne pas réveiller la boucle pour rien).
+    pub fn next_deadline(&self) -> Option<Instant> {
+        let tcp = self.tcp.values().filter_map(|f| match f.state {
+            TcpState::Connecting => Some(f.created + CONNECT_TIMEOUT),
+            TcpState::Established if f.host_eof && !f.fin_sent => Some(Instant::now()),
+            TcpState::Established => f.rto_deadline(),
+        });
+        let egress = (!self.egress.is_empty() && !(self.tcp.is_empty() && self.udp.is_empty()))
+            .then(|| self.last_egress_check + Duration::from_millis(250));
+        tcp.chain(egress).min()
+    }
+
+    /// Des réponses de ping arrivent par un canal, pas par un descripteur.
+    pub fn awaits_pings(&self) -> bool {
+        self.pings.values().any(|s| Arc::strong_count(s) > 1)
+    }
+
+    /// Attente (ms) de [`Nat::run`] : jusqu'à la prochaine échéance, 20 ms tant que l'invité n'a pas
+    /// vidé sa file (rien ne le signale) ou qu'un ping est en cours.
+    fn idle_wait(&self) -> i32 {
+        if !self.out.lock().unwrap().is_empty() || self.awaits_pings() {
+            return 20;
+        }
+        self.next_deadline().map_or(500, |t| {
+            let left = t.saturating_duration_since(Instant::now()).as_millis();
+            left.saturating_add(1).min(500) as i32
+        })
     }
 
     /// Fil principal : traite les trames de l'invité et les sockets de l'hôte jusqu'à la
@@ -1776,7 +1755,8 @@ impl Nat {
         let fd = wake.as_raw_fd();
         let mut wake = wake;
         loop {
-            let woken = self.poll_once(Some(fd), 20);
+            let wait = self.idle_wait();
+            let woken = self.poll_once(Some(fd), wait);
             if woken {
                 let mut b = [0u8; 256];
                 while let Ok(n) = wake.read(&mut b) {
@@ -2611,5 +2591,57 @@ mod tests {
         let ours = TcpStream::connect(addr).unwrap();
         let got = accept_from(&listener, ours.local_addr().unwrap()).unwrap();
         assert_eq!(got.peer_addr().unwrap(), ours.local_addr().unwrap());
+    }
+
+    #[test]
+    fn resolveur_de_l_hote_suivi() {
+        let (mut s, _q) = new_nat();
+        fn nouveau() -> Ipv4Addr {
+            Ipv4Addr::new(192, 0, 2, 53)
+        }
+        let dns = |s: &mut Nat, sport: u16| {
+            let udp = build_udp(A_IP, DNS, sport, 53, b"q");
+            s.handle_guest_frame(&from_guest(A_MAC, A_IP, DNS, PROTO_UDP, &udp));
+        };
+        s.resolver = None;
+        dns(&mut s, 40000);
+        assert_eq!(s.udp.len(), 1);
+        let old = s.cfg.dns_upstream;
+        s.resolver = Some(Resolver {
+            read: nouveau,
+            every: Duration::ZERO,
+            checked: Instant::now(),
+        });
+        dns(&mut s, 40001);
+        assert_ne!(s.cfg.dns_upstream, old);
+        assert_eq!(s.cfg.dns_upstream, nouveau());
+        // Le flux vers l'ancien serveur a disparu.
+        assert!(!s.udp.keys().any(|k| k.1 == 40000));
+    }
+
+    #[test]
+    fn flux_inactif_coupe_avec_rst() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (mut s, q) = new_nat();
+        s.handle_guest_frame(&syn(A_MAC, A_IP, GW, 50000, port));
+        let t = Instant::now();
+        while !s.tcp.values().any(|f| f.state == TcpState::Established) {
+            assert!(t.elapsed() < Duration::from_secs(5));
+            s.poll_once(None, 20);
+        }
+        take(&q);
+        s.poll_once(None, 0);
+        assert_eq!(
+            s.tcp.len(),
+            1,
+            "600 s ne suffisent plus à expirer un flux établi"
+        );
+        assert!(s.idle.established >= Duration::from_secs(7440));
+        s.idle.established = Duration::ZERO;
+        std::thread::sleep(Duration::from_millis(2));
+        s.tick();
+        assert!(s.tcp.is_empty());
+        assert!(take(&q).iter().any(|f| tcp_of(f).2 & F_RST != 0));
     }
 }

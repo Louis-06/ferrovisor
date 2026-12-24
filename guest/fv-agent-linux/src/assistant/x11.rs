@@ -11,7 +11,7 @@
 //! - **échelle** : Xfce, par `xfconf` (D-Bus, `xsettings`) : `Gdk/WindowScalingFactor` et `Xft/DPI`.
 
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use x11rb::connection::{Connection, RequestConnection};
@@ -90,6 +90,10 @@ pub struct X11 {
     desktop: String,
     /// Dernier mode préféré vu (largeur, hauteur) : on ne bascule que quand il change.
     last_preferred: Option<(u16, u16)>,
+    /// Bus de session, gardé d'un appel à l'autre.
+    bus: OnceLock<zbus::blocking::Connection>,
+    /// Dernière réponse sur la présence d'xfconf, et sa date.
+    xfconf: Mutex<Option<(bool, Instant)>>,
 }
 
 impl X11 {
@@ -162,6 +166,8 @@ impl X11 {
             shared,
             desktop,
             last_preferred: None,
+            bus: OnceLock::new(),
+            xfconf: Mutex::new(None),
         };
         // À la connexion : l'écran doit déjà suivre le mode préféré (l'EDID de l'hôte).
         me.follow_preferred();
@@ -197,10 +203,18 @@ impl X11 {
         }
     }
 
+    fn session_bus(&self) -> Result<&zbus::blocking::Connection, String> {
+        if let Some(c) = self.bus.get() {
+            return Ok(c);
+        }
+        let c = zbus::blocking::Connection::session().map_err(|e| e.to_string())?;
+        Ok(self.bus.get_or_init(|| c))
+    }
+
     fn xfconf_set(&self, property: &str, value: i32) -> Result<(), String> {
-        let conn = zbus::blocking::Connection::session().map_err(|e| e.to_string())?;
+        let conn = self.session_bus()?;
         let p = zbus::blocking::Proxy::new(
-            &conn,
+            conn,
             "org.xfce.Xfconf",
             "/org/xfce/Xfconf",
             "org.xfce.Xfconf",
@@ -213,15 +227,26 @@ impl X11 {
         .map_err(|e| format!("xfconf : {e}"))
     }
 
+    /// Présence d'xfconf : une réponse positive est gardée, une négative revérifiée après
+    /// 30 s (le service peut démarrer après la session).
     fn xfconf_available(&self) -> bool {
-        zbus::blocking::Connection::session()
+        let mut known = self.xfconf.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((found, at)) = *known {
+            if found || at.elapsed() < Duration::from_secs(30) {
+                return found;
+            }
+        }
+        let found = self
+            .session_bus()
             .ok()
             .and_then(|c| {
-                let d = zbus::blocking::fdo::DBusProxy::new(&c).ok()?;
+                let d = zbus::blocking::fdo::DBusProxy::new(c).ok()?;
                 let n = zbus::names::BusName::try_from("org.xfce.Xfconf").ok()?;
                 d.name_has_owner(n).ok()
             })
-            .unwrap_or(false)
+            .unwrap_or(false);
+        *known = Some((found, Instant::now()));
+        found
     }
 }
 
@@ -362,9 +387,9 @@ impl Backend for X11 {
 impl X11 {
     /// Échelle en vigueur d'après xfconf (facteur GDK x 100), si xfconf répond.
     fn xfconf_scale(&self) -> Option<u32> {
-        let conn = zbus::blocking::Connection::session().ok()?;
+        let conn = self.session_bus().ok()?;
         let p = zbus::blocking::Proxy::new(
-            &conn,
+            conn,
             "org.xfce.Xfconf",
             "/org/xfce/Xfconf",
             "org.xfce.Xfconf",
@@ -387,7 +412,6 @@ struct OutputState {
     preferred: Option<Mode>,
     config_timestamp: u32,
     timestamp: u32,
-    mm: (u32, u32),
 }
 
 #[derive(Clone, Copy)]
@@ -439,7 +463,6 @@ fn primary_output(conn: &RustConnection, root: Window) -> Result<OutputState, St
             preferred,
             config_timestamp: res.config_timestamp,
             timestamp: res.timestamp,
-            mm: (info.mm_width, info.mm_height),
         });
     }
     Err("aucun écran connecté".into())
@@ -456,7 +479,6 @@ fn set_mode(
     h: u16,
 ) -> Result<(), String> {
     let mm = |px: u16| (px as u32 * 254 / 960).max(1);
-    let _ = out.mm;
     let grow = w > out.current_w || h > out.current_h;
     let set_screen = || -> Result<(), String> {
         conn.randr_set_screen_size(root, w, h, mm(w), mm(h))

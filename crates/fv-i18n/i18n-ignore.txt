@@ -398,3 +398,5 @@ empreinte de signature : {}
 # Agents invités : journaux.
 exec {} ({} caractères)
 changement d'utilisateur : ancien assistant déconnecté
+montage remplacé de « {} » : {}
+nom non UTF-8 {} copié sous « {} »

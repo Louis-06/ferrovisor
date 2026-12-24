@@ -19,7 +19,7 @@ pub mod x11;
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use fv_agent_proto::{
@@ -90,6 +90,9 @@ pub enum Event {
     Display,
     /// La voie du presse-papiers (dés)apparaît : l'état annoncé à l'hôte est à rafraîchir.
     Capabilities,
+    /// Lien avec le service (numéro du lien) : message de l'hôte, ou `None` à la perte. Un seul
+    /// canal pour tout : la boucle principale dort tant que rien n'arrive.
+    Host(u64, Option<HostMessage>),
 }
 
 /// Accès à un bureau (une famille : X11, GNOME). Les méthodes sont appelées depuis le fil
@@ -191,13 +194,22 @@ pub fn run(args: &[String]) -> i32 {
         ),
     );
     let (tx, rx) = channel::<Event>();
-    let mut backend = open_backend(&env, &tx);
+    let mut backend = match open_backend(&env, &tx) {
+        Ok(b) => Some(b),
+        Err(e) => {
+            log("WARN", &e);
+            None
+        }
+    };
+    // Bureau pas encore prêt : essais en arrière-plan, sans retarder le lien.
+    let retry = (backend.is_none() && env.choose() != Choice::None)
+        .then(|| spawn_backend_retry(env.clone(), tx.clone()));
     let mut app = App::new();
     loop {
         match UnixStream::connect(SOCKET) {
             Ok(stream) => {
                 log("INFO", "relié au service");
-                app.serve(stream, &mut backend, &env, &rx);
+                app.serve(stream, &mut backend, retry.as_ref(), &env, &tx, &rx);
                 log("WARN", "lien avec le service perdu : reconnexion");
             }
             Err(_) => {
@@ -205,32 +217,60 @@ pub fn run(args: &[String]) -> i32 {
             }
         }
         std::thread::sleep(Duration::from_secs(2));
-        if backend.is_none() {
-            backend = open_backend(&env, &tx);
-        }
     }
 }
 
-fn open_backend(env: &Env, tx: &Sender<Event>) -> Option<Box<dyn Backend>> {
+/// Essaie jusqu'au succès, à intervalle doublé (5 s à 1 min). `failed` ne reçoit que les erreurs
+/// nouvelles.
+fn retry_until<T>(
+    mut open: impl FnMut() -> Result<T, String>,
+    mut wait: impl FnMut(Duration),
+    mut failed: impl FnMut(&str),
+) -> T {
+    let mut delay = Duration::from_secs(5);
+    let mut last = String::new();
+    loop {
+        wait(delay);
+        match open() {
+            Ok(v) => return v,
+            Err(e) if e != last => {
+                failed(&e);
+                last = e;
+            }
+            Err(_) => {}
+        }
+        delay = (delay * 2).min(Duration::from_secs(60));
+    }
+}
+
+fn spawn_backend_retry(env: Env, tx: Sender<Event>) -> Receiver<Box<dyn Backend>> {
+    let (btx, brx) = channel();
+    let _ = std::thread::Builder::new()
+        .name("fv-session-open".into())
+        .spawn(move || {
+            let b = retry_until(
+                || open_backend(&env, &tx),
+                std::thread::sleep,
+                |e| log("WARN", e),
+            );
+            if btx.send(b).is_ok() {
+                let _ = tx.send(Event::Capabilities);
+            }
+        });
+    brx
+}
+
+fn open_backend(env: &Env, tx: &Sender<Event>) -> Result<Box<dyn Backend>, String> {
     match env.choose() {
         Choice::Gnome => match gnome::Gnome::open(env, tx.clone()) {
-            Ok(b) => Some(Box::new(b)),
-            Err(e) => {
-                log("WARN", &format!("bureau GNOME indisponible : {e}"));
-                None
-            }
+            Ok(b) => Ok(Box::new(b)),
+            Err(e) => Err(format!("bureau GNOME indisponible : {e}")),
         },
         Choice::X11 => match x11::X11::open(env, tx.clone()) {
-            Ok(b) => Some(Box::new(b)),
-            Err(e) => {
-                log("WARN", &format!("serveur X11 indisponible : {e}"));
-                None
-            }
+            Ok(b) => Ok(Box::new(b)),
+            Err(e) => Err(format!("serveur X11 indisponible : {e}")),
         },
-        Choice::None => {
-            log("WARN", "aucun affichage reconnu (ni GNOME, ni X11)");
-            None
-        }
+        Choice::None => Err("aucun affichage reconnu (ni GNOME, ni X11)".into()),
     }
 }
 
@@ -240,7 +280,7 @@ fn probe() -> i32 {
     println!("environnement : {env:?} -> {:?}", env.choose());
     let (tx, _rx) = channel();
     match open_backend(&env, &tx) {
-        Some(mut b) => {
+        Ok(mut b) => {
             let (d, s) = b.desktop();
             println!("backend {} : bureau {d}, serveur {s}", b.name());
             println!("presse-papiers : {:?}", b.clipboard_ready());
@@ -252,8 +292,8 @@ fn probe() -> i32 {
             );
             0
         }
-        None => {
-            println!("aucun backend");
+        Err(e) => {
+            println!("aucun backend : {e}");
             1
         }
     }
@@ -263,6 +303,8 @@ struct App {
     clip: ClipSync,
     desired_scale: Option<u32>,
     last_info: Option<SessionInfo>,
+    /// Numéro du lien en cours.
+    link: u64,
 }
 
 impl App {
@@ -271,6 +313,7 @@ impl App {
             clip: ClipSync::new(),
             desired_scale: None,
             last_info: None,
+            link: 0,
         }
     }
 
@@ -328,43 +371,66 @@ impl App {
         &mut self,
         stream: UnixStream,
         backend: &mut Option<Box<dyn Backend>>,
+        retry: Option<&Receiver<Box<dyn Backend>>>,
         env: &Env,
+        tx: &Sender<Event>,
         events: &Receiver<Event>,
     ) {
+        /// Publication périodique : le seul réveil au repos.
+        const REFRESH: Duration = Duration::from_secs(5);
         let Ok(mut writer) = stream.try_clone() else {
             return;
         };
-        let (htx, hrx) = channel::<Option<HostMessage>>();
+        // Événements du bureau accumulés pendant l'absence du lien : sans objet.
+        while events.try_recv().is_ok() {}
+        self.link += 1;
+        let (link, htx) = (self.link, tx.clone());
         let reader = std::thread::Builder::new()
             .name("fv-session-read".into())
-            .spawn(move || read_host(stream, htx));
+            .spawn(move || read_host(stream, link, htx));
         if reader.is_err() {
             return;
         }
-        // Événements du bureau accumulés pendant l'absence du lien : sans objet.
-        while events.try_recv().is_ok() {}
         let mut published = false;
         let mut last_publish = Instant::now();
         loop {
-            // Messages de l'hôte.
-            match hrx.recv_timeout(Duration::from_millis(100)) {
-                Ok(Some(msg)) => {
-                    let replies = self.handle_host(&msg, backend, env);
-                    for r in replies {
-                        if send(&mut writer, &r).is_err() {
-                            return;
-                        }
-                    }
+            let wait = if published {
+                REFRESH.saturating_sub(last_publish.elapsed())
+            } else {
+                Duration::ZERO
+            };
+            let mut batch = Vec::new();
+            match events.recv_timeout(wait) {
+                Ok(ev) => batch.push(ev),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            // Les changements d'écran arrivent en rafale : un seul traitement.
+            if matches!(batch.first(), Some(Event::Display)) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            batch.extend(events.try_iter());
+            if backend.is_none() {
+                if let Some(b) = retry.and_then(|r| r.try_recv().ok()) {
+                    *backend = Some(b);
                     published = false;
                 }
-                Ok(None) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             }
-            // Événements du bureau.
             let mut display = false;
             let mut caps = false;
-            while let Ok(ev) = events.try_recv() {
+            for ev in batch {
                 match ev {
+                    // Reste d'un ancien lien.
+                    Event::Host(n, _) if n != link => {}
+                    Event::Host(_, None) => return,
+                    Event::Host(_, Some(msg)) => {
+                        for r in self.handle_host(&msg, backend, env) {
+                            if send(&mut writer, &r).is_err() {
+                                return;
+                            }
+                        }
+                        published = false;
+                    }
                     Event::Clipboard(text) => {
                         if let Some(out) = self.clip.on_guest_text(&text, Instant::now()) {
                             log(
@@ -389,7 +455,7 @@ impl App {
             }
             // Publication de l'état : à la connexion, après un changement, et au plus toutes
             // les 5 s (l'échelle ou la voie du presse-papiers peut changer sans événement).
-            if !published || display || caps || last_publish.elapsed() > Duration::from_secs(5) {
+            if !published || display || caps || last_publish.elapsed() >= REFRESH {
                 let info = self.info(env, backend);
                 if Some(&info) != self.last_info.as_ref() || !published {
                     if send(&mut writer, &GuestMessage::Session(Box::new(info.clone()))).is_err() {
@@ -530,19 +596,19 @@ fn send(w: &mut UnixStream, msg: &GuestMessage) -> std::io::Result<()> {
 }
 
 /// Lit les lignes du service ; `None` signale la fin du lien.
-fn read_host(mut s: UnixStream, tx: Sender<Option<HostMessage>>) {
+fn read_host(mut s: UnixStream, link: u64, tx: Sender<Event>) {
     let mut splitter = LineSplitter::new();
     let mut buf = vec![0u8; 64 * 1024];
     loop {
         match s.read(&mut buf) {
             Ok(0) | Err(_) => {
-                let _ = tx.send(None);
+                let _ = tx.send(Event::Host(link, None));
                 return;
             }
             Ok(n) => {
                 for line in splitter.push(&buf[..n]).into_iter().flatten() {
                     if let Ok(m) = decode::<HostMessage>(&line) {
-                        if tx.send(Some(m)).is_err() {
+                        if tx.send(Event::Host(link, Some(m))).is_err() {
                             return;
                         }
                     }
@@ -555,6 +621,35 @@ fn read_host(mut s: UnixStream, tx: Sender<Option<HostMessage>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reessai_du_bureau_jusqu_au_succes() {
+        let (mut n, mut waits, mut seen) = (0, Vec::new(), Vec::new());
+        let v = retry_until(
+            || {
+                n += 1;
+                (n == 7).then_some(n).ok_or_else(|| "pas prêt".to_string())
+            },
+            |d| waits.push(d.as_secs()),
+            |e| seen.push(e.to_string()),
+        );
+        assert_eq!((v, waits), (7, vec![5, 10, 20, 40, 60, 60, 60]));
+        assert_eq!(seen, ["pas prêt"]);
+    }
+
+    #[test]
+    fn lien_servi_par_un_seul_canal() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let (tx, rx) = channel();
+        let t = std::thread::spawn(move || {
+            App::new().serve(ours, &mut None, None, &Env::default(), &tx, &rx);
+        });
+        let mut lines = std::io::BufRead::lines(std::io::BufReader::new(&theirs));
+        // État publié à la connexion, sans attendre.
+        assert!(lines.next().unwrap().unwrap().contains("assistant"));
+        theirs.shutdown(std::net::Shutdown::Both).unwrap();
+        t.join().unwrap();
+    }
 
     fn env(vars: &[(&str, &str)]) -> Env {
         Env::from_vars(|k| {

@@ -392,20 +392,12 @@ fn sys_umount(_: &Path) -> std::io::Result<()> {
 }
 
 /// Options CIFS (le mot de passe est le dernier, jamais journalisé).
-pub fn cifs_data(
-    ip: &str,
-    user: &str,
-    password: &str,
-    acc: &Account,
-    ro: bool,
-    strict: bool,
-) -> String {
+pub fn cifs_data(ip: &str, user: &str, password: &str, acc: &Account, ro: bool) -> String {
     let (fm, dm) = if ro {
         ("0400", "0500")
     } else {
         ("0600", "0700")
     };
-    let _ = strict;
     format!(
         "ip={ip},username={user},uid={},gid={},file_mode={fm},dir_mode={dm},nounix,serverino,\
          password={}",
@@ -575,8 +567,52 @@ fn current() -> &'static Mutex<Option<ShareCfg>> {
     C.get_or_init(|| Mutex::new(None))
 }
 
-/// Un compteur de génération : une nouvelle demande arrête les essais en cours de l'ancienne.
-static GENERATION: AtomicU64 = AtomicU64::new(0);
+/// Une génération par nom de partage : une nouvelle demande (montage ou démontage) arrête les
+/// essais en cours pour ce nom, sans toucher à ceux des autres.
+#[derive(Default)]
+struct Generations(HashMap<String, u64>);
+
+impl Generations {
+    fn bump(&mut self, name: &str) -> u64 {
+        let g = self.0.entry(name.to_string()).or_insert(0);
+        *g += 1;
+        *g
+    }
+
+    fn bump_all(&mut self) {
+        self.0.values_mut().for_each(|g| *g += 1);
+    }
+
+    fn is_current(&self, name: &str, g: u64) -> bool {
+        self.0.get(name) == Some(&g)
+    }
+}
+
+fn generations() -> std::sync::MutexGuard<'static, Generations> {
+    static G: OnceLock<Mutex<Generations>> = OnceLock::new();
+    G.get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+}
+
+/// Que faire d'un montage qui aboutit après avoir été remplacé par une autre demande.
+#[derive(Debug, PartialEq, Eq)]
+enum Late {
+    /// Ce qui est monté est ce qui est voulu.
+    Keep,
+    /// Démonté ou remplacé entre-temps.
+    Remove,
+    /// Même nom, autres réglages : les reposer.
+    Restore,
+}
+
+fn late_mount(mounted: &ShareCfg, wanted: Option<&ShareCfg>) -> Late {
+    match wanted {
+        Some(w) if w == mounted => Late::Keep,
+        Some(w) if w.name == mounted.name => Late::Restore,
+        _ => Late::Remove,
+    }
+}
 
 /// Monte (ou remonte) `c` pour `acc`. Idempotent : déjà monté avec le même mode, rien à faire.
 pub fn mount_folder(c: &ShareCfg, acc: &Account) -> Result<PathBuf, String> {
@@ -599,7 +635,7 @@ pub fn mount_folder(c: &ShareCfg, acc: &Account) -> Result<PathBuf, String> {
         return Ok(target);
     }
     let (ip, share) = parse_unc(&c.unc).ok_or("chemin SMB invalide")?;
-    let data = cifs_data(&ip, &c.user, &c.password, acc, c.read_only, false);
+    let data = cifs_data(&ip, &c.user, &c.password, acc, c.read_only);
     mount_with_modprobe(&ip, &share, &target, c.read_only, &data)?;
     Ok(target)
 }
@@ -648,7 +684,7 @@ fn result(name: &str, r: Result<String, String>) -> GuestMessage {
 /// Essais successifs en tâche de fond (réseau pas encore prêt au démarrage, hôte absent) : le
 /// démarrage et l'arrêt de l'invité n'attendent jamais.
 fn mount_in_background(c: ShareCfg, tx: Option<SyncSender<GuestMessage>>) {
-    let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    let generation = generations().bump(&c.name);
     let _ = std::thread::Builder::new()
         .name("fv-mount".into())
         .spawn(move || {
@@ -656,14 +692,30 @@ fn mount_in_background(c: ShareCfg, tx: Option<SyncSender<GuestMessage>>) {
             let mut last = String::new();
             for d in delays {
                 std::thread::sleep(Duration::from_secs(d));
-                if GENERATION.load(Ordering::SeqCst) != generation {
+                if !generations().is_current(&c.name, generation) {
                     return;
                 }
                 let Some(acc) = main_user() else {
                     last = "aucun utilisateur ordinaire dans l'invité".into();
                     continue;
                 };
-                match mount_folder(&c, &acc) {
+                let mounted = mount_folder(&c, &acc);
+                // Démontage ou nouvelle demande pendant le montage.
+                if !generations().is_current(&c.name, generation) {
+                    if mounted.is_ok() {
+                        let wanted = current().lock().unwrap_or_else(|p| p.into_inner()).clone();
+                        let r = match (late_mount(&c, wanted.as_ref()), &wanted) {
+                            (Late::Remove, _) => unmount_folder(&c.name),
+                            (Late::Restore, Some(w)) => mount_folder(w, &acc).map(drop),
+                            _ => Ok(()),
+                        };
+                        if let Err(e) = r {
+                            log("WARN", &format!("montage remplacé de « {} » : {e}", c.name));
+                        }
+                    }
+                    return;
+                }
+                match mounted {
                     Ok(p) => {
                         log("INFO", &format!("dossier partagé monté : {}", p.display()));
                         if let Some(tx) = &tx {
@@ -750,6 +802,7 @@ fn install_cfg(c: ShareCfg, tx: &SyncSender<GuestMessage>) {
         .replace(c.clone());
     if let Some(p) = previous {
         if p.name != c.name {
+            generations().bump(&p.name);
             let _ = unmount_folder(&p.name);
         }
     }
@@ -760,7 +813,11 @@ fn install_cfg(c: ShareCfg, tx: &SyncSender<GuestMessage>) {
 
 /// `UnmountFolder`.
 pub fn handle_unmount(name: &str, tx: &SyncSender<GuestMessage>) {
-    GENERATION.fetch_add(1, Ordering::SeqCst);
+    if name.is_empty() {
+        generations().bump_all();
+    } else {
+        generations().bump(name);
+    }
     let tx = tx.clone();
     let name = name.to_string();
     let _ = std::thread::Builder::new()
@@ -1017,6 +1074,22 @@ fn copy_file(src: &Path, dst: &Path, ctl: &mut Ctl<'_>) -> Result<(), CopyError>
     Ok(())
 }
 
+/// Nom sous lequel copier `real`, et s'il a fallu le changer : le Mac n'accepte que de l'UTF-8,
+/// les octets qui n'en sont pas deviennent « \u{fffd} » plutôt que de perdre le fichier.
+fn copy_name(real: &std::ffi::OsStr) -> (String, bool) {
+    match real.to_str() {
+        Some(n) => (n.to_string(), false),
+        None => {
+            let mut n = real.to_string_lossy().into_owned();
+            // Marge sous les 255 octets pour le suffixe d'un doublon.
+            while n.len() > 240 {
+                n.pop();
+            }
+            (n, true)
+        }
+    }
+}
+
 fn copy_node(src: &Path, dst: &Path, ctl: &mut Ctl<'_>, depth: usize) -> Result<(), CopyError> {
     ctl.tick(false)?;
     let m = fs::symlink_metadata(src).map_err(|e| io_err(&format!("{}", src.display()), e))?;
@@ -1031,18 +1104,30 @@ fn copy_node(src: &Path, dst: &Path, ctl: &mut Ctl<'_>, depth: usize) -> Result<
             .create(dst)
             .map_err(|e| io_err(&format!("création de {}", dst.display()), e))?;
         ctl.created.push(dst.to_path_buf());
-        let mut names: Vec<String> = fs::read_dir(src)
+        let mut names: Vec<(bool, String, std::ffi::OsString)> = fs::read_dir(src)
             .map_err(|e| io_err(&format!("lecture de {}", src.display()), e))?
             .flatten()
-            .filter_map(|e| e.file_name().into_string().ok())
+            .map(|e| {
+                let real = e.file_name();
+                let (name, renamed) = copy_name(&real);
+                (renamed, name, real)
+            })
             .collect();
+        // Les noms intacts d'abord : un nom remplacé ne doit pas prendre leur place.
         names.sort();
-        for n in names {
+        for (renamed, mut n, real) in names {
             if !valid_component(&n) {
                 log("WARN", &format!("nom ignoré : {n:?}"));
                 continue;
             }
-            copy_node(&src.join(&n), &dst.join(&n), ctl, depth + 1)?;
+            if renamed {
+                n = unique_name(dst, &n);
+                log(
+                    "WARN",
+                    &format!("nom non UTF-8 {real:?} copié sous « {n} »"),
+                );
+            }
+            copy_node(&src.join(&real), &dst.join(&n), ctl, depth + 1)?;
         }
         Ok(())
     } else {
@@ -1146,7 +1231,7 @@ fn temp_mount(share: &str, ro: bool, acc: &Account) -> Result<TempMount, String>
     };
     match &c {
         TransferCreds::Cifs { ip, user, password } => {
-            let data = cifs_data(ip, user, password, acc, ro, true);
+            let data = cifs_data(ip, user, password, acc, ro);
             mount_with_modprobe(ip, share, &target, ro, &data)?;
         }
         TransferCreds::Virtiofs {
@@ -1530,24 +1615,58 @@ pub fn handle(msg: &HostMessage, tx: &SyncSender<GuestMessage>) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn nom_non_utf8_conserve() {
+        use std::os::unix::ffi::OsStrExt;
+        let odd = std::ffi::OsStr::from_bytes(b"caf\xe9.txt");
+        assert_eq!(copy_name(odd), ("caf\u{fffd}.txt".to_string(), true));
+        assert_eq!(copy_name("a.txt".as_ref()), ("a.txt".to_string(), false));
+        let long = copy_name(std::ffi::OsStr::from_bytes(&[0xff; 250])).0;
+        assert!(valid_component(&long));
+    }
+
+    #[test]
+    fn generation_par_partage() {
+        let mut g = Generations::default();
+        let (a, b) = (g.bump("a"), g.bump("b"));
+        g.bump("b");
+        assert!(g.is_current("a", a) && !g.is_current("b", b));
+        g.bump_all();
+        assert!(!g.is_current("a", a));
+
+        let cfg = |name: &str, read_only| ShareCfg {
+            unc: String::new(),
+            user: String::new(),
+            password: String::new(),
+            name: name.into(),
+            read_only,
+            virtiofs_tag: Some("t".into()),
+        };
+        let mounted = cfg("a", false);
+        assert!(late_mount(&mounted, None) == Late::Remove);
+        assert!(late_mount(&mounted, Some(&cfg("b", false))) == Late::Remove);
+        assert!(late_mount(&mounted, Some(&cfg("a", true))) == Late::Restore);
+        assert!(late_mount(&mounted, Some(&mounted.clone())) == Late::Keep);
+    }
+
     const PASSWD: &str = "root:x:0:0:root:/root:/bin/bash\n\
         daemon:x:1:1::/usr/sbin:/usr/sbin/nologin\n\
-        louis:x:1000:1000:Louis,,,:/home/louis:/bin/bash\n\
+        camille:x:1000:1000:Camille,,,:/home/camille:/bin/bash\n\
         bob:x:1001:1001::/home/bob:/bin/bash\n\
         svc:x:1002:1002::/var/svc:/usr/sbin/nologin\n\
         nobody:x:65534:65534::/nonexistent:/usr/sbin/nologin\n";
 
     #[test]
     fn utilisateur_principal() {
-        assert_eq!(pick_user(PASSWD, None).unwrap().name, "louis");
+        assert_eq!(pick_user(PASSWD, None).unwrap().name, "camille");
         assert_eq!(pick_user(PASSWD, Some(1001)).unwrap().name, "bob");
         // Root n'est jamais « l'utilisateur » d'une session, même active.
-        assert_eq!(pick_user(PASSWD, Some(0)).unwrap().name, "louis");
+        assert_eq!(pick_user(PASSWD, Some(0)).unwrap().name, "camille");
         assert_eq!(pick_user("root:x:0:0::/root:/bin/sh\n", None), None);
         let a = pick_user(PASSWD, None).unwrap();
         assert_eq!(
             (a.uid, a.gid, a.home),
-            (1000, 1000, PathBuf::from("/home/louis"))
+            (1000, 1000, PathBuf::from("/home/camille"))
         );
     }
 
@@ -1623,10 +1742,10 @@ mod tests {
             gid: 1000,
             home: "/home/l".into(),
         };
-        let d = cifs_data("10.0.2.4", "louis", "pa,ss", &acc, true, false);
+        let d = cifs_data("10.0.2.4", "camille", "pa,ss", &acc, true);
         assert!(d.contains("uid=1000,gid=1000") && d.contains("dir_mode=0500"));
         assert!(d.ends_with("password=pa,,ss"));
-        let rw = cifs_data("10.0.2.4", "louis", "x", &acc, false, false);
+        let rw = cifs_data("10.0.2.4", "camille", "x", &acc, false);
         assert!(rw.contains("dir_mode=0700") && rw.contains("file_mode=0600"));
     }
 
@@ -1634,7 +1753,7 @@ mod tests {
     fn configuration_memorisee() {
         let c = ShareCfg {
             unc: r"\\10.0.2.4\Mac".into(),
-            user: "louis".into(),
+            user: "camille".into(),
             password: "Abc123".into(),
             name: "Mac".into(),
             read_only: true,
@@ -1660,7 +1779,7 @@ mod tests {
         assert!(c.check().is_ok());
         assert_eq!(ShareCfg::from_text(&c.to_text()), Some(c.clone()));
         // Une configuration CIFS d'avant 19e (sans étiquette) se relit comme avant.
-        let old = "unc=\\\\10.0.2.4\\Mac\nuser=louis\npassword=x\nname=Mac\nread_only=false\n";
+        let old = "unc=\\\\10.0.2.4\\Mac\nuser=camille\npassword=x\nname=Mac\nread_only=false\n";
         let o = ShareCfg::from_text(old).unwrap();
         assert_eq!(o.virtiofs_tag, None);
         // Étiquette hostile refusée.
@@ -1726,7 +1845,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let m = fs::metadata(home.path()).unwrap();
         let mut acc = Account {
-            name: "louis".into(),
+            name: "camille".into(),
             uid: m.uid(),
             gid: m.gid(),
             home: home.path().into(),

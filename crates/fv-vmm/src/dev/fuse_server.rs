@@ -912,8 +912,55 @@ impl FuseServer {
                 }
             }
         }
-        let loc = self.locate(id)?;
-        Ok(self.attr_out(&loc.st))
+        match self.locate(id) {
+            Ok(loc) => Ok(self.attr_out(&loc.st)),
+            Err(e) => {
+                // Fichier supprimé mais encore ouvert : il existe par ses poignées.
+                let h = self.open_file(id, None).ok_or(e)?;
+                let st = sys_fstat(h)?;
+                Ok(self.attr_out(&st))
+            }
+        }
+    }
+
+    /// Descripteur d'un fichier ordinaire ouvert du nœud `id` : la poignée `fh` si elle est donnée,
+    /// sinon n'importe laquelle.
+    fn open_file(&self, id: u64, fh: Option<u64>) -> Option<RawFd> {
+        self.handles
+            .iter()
+            .find(|(k, h)| h.node == id && h.dir.is_none() && fh.map_or(true, |f| f == **k))
+            .map(|(_, h)| h.fd.as_raw_fd())
+    }
+
+    /// `SETATTR` d'un fichier supprimé mais encore ouvert (fichier temporaire d'un programme) : par son
+    /// descripteur, il n'a plus de nom.
+    fn setattr_by_fd(
+        &self,
+        fd: RawFd,
+        valid: u32,
+        size: u64,
+        mode: u32,
+        times: &[libc::timespec; 2],
+    ) -> R<Vec<u8>> {
+        if valid & FATTR_SIZE != 0 {
+            let size = libc::off_t::try_from(size).map_err(|_| lx::EFBIG)?;
+            // SAFETY: descripteur ouvert que nous possédons.
+            if unsafe { libc::ftruncate(fd, size) } != 0 {
+                return Err(last_errno());
+            }
+        }
+        // SAFETY: idem.
+        if valid & FATTR_MODE != 0
+            && unsafe { libc::fchmod(fd, (mode & 0o1777) as libc::mode_t) } != 0
+        {
+            return Err(last_errno());
+        }
+        // SAFETY: idem ; deux `timespec` valides.
+        if unsafe { libc::futimens(fd, times.as_ptr()) } != 0 {
+            return Err(last_errno());
+        }
+        let st = sys_fstat(fd)?;
+        Ok(self.attr_out(&st))
     }
 
     fn op_setattr(&mut self, id: u64, body: &mut Rd) -> R<Vec<u8>> {
@@ -932,7 +979,40 @@ impl FuseServer {
         // uid et gid (FATTR_UID/GID) sont ignorés sans erreur : voir le module.
         let _ = (FATTR_UID, FATTR_GID);
         self.check_writable()?;
-        let loc = self.locate(id)?;
+        let ts = |set: bool, now: bool, sec: u64, nsec: u32| -> R<libc::timespec> {
+            let (tv_sec, tv_nsec) = if now {
+                (0, libc::UTIME_NOW)
+            } else if !set {
+                (0, libc::UTIME_OMIT)
+            } else if nsec >= 1_000_000_000 {
+                return Err(lx::EINVAL);
+            } else {
+                (sec as i64, i64::from(nsec))
+            };
+            Ok(libc::timespec { tv_sec, tv_nsec })
+        };
+        let times = [
+            ts(
+                valid & FATTR_ATIME != 0,
+                valid & FATTR_ATIME_NOW != 0,
+                atime,
+                atimensec,
+            )?,
+            ts(
+                valid & FATTR_MTIME != 0,
+                valid & FATTR_MTIME_NOW != 0,
+                mtime,
+                mtimensec,
+            )?,
+        ];
+        let loc = match self.locate(id) {
+            Ok(l) => l,
+            Err(e) => {
+                let fh = (valid & FATTR_FH != 0).then_some(fh);
+                let fd = self.open_file(id, fh).ok_or(e)?;
+                return self.setattr_by_fd(fd, valid, size, mode, &times);
+            }
+        };
         let node_key = self.nodes.get(&id).map(|n| n.dev_ino).ok_or(lx::ESTALE)?;
 
         // Le mode de la racine partagée est celui du dossier choisi sur le Mac : l'invité ne le
@@ -1000,41 +1080,6 @@ impl FuseServer {
             }
         }
         if valid & (FATTR_ATIME | FATTR_MTIME | FATTR_ATIME_NOW | FATTR_MTIME_NOW) != 0 {
-            let ts = |set: bool, now: bool, sec: u64, nsec: u32| -> R<libc::timespec> {
-                if now {
-                    Ok(libc::timespec {
-                        tv_sec: 0,
-                        tv_nsec: libc::UTIME_NOW,
-                    })
-                } else if set {
-                    if nsec >= 1_000_000_000 {
-                        return Err(lx::EINVAL);
-                    }
-                    Ok(libc::timespec {
-                        tv_sec: sec as i64,
-                        tv_nsec: i64::from(nsec),
-                    })
-                } else {
-                    Ok(libc::timespec {
-                        tv_sec: 0,
-                        tv_nsec: libc::UTIME_OMIT,
-                    })
-                }
-            };
-            let times = [
-                ts(
-                    valid & FATTR_ATIME != 0,
-                    valid & FATTR_ATIME_NOW != 0,
-                    atime,
-                    atimensec,
-                )?,
-                ts(
-                    valid & FATTR_MTIME != 0,
-                    valid & FATTR_MTIME_NOW != 0,
-                    mtime,
-                    mtimensec,
-                )?,
-            ];
             // SAFETY: `times` contient deux `timespec` valides ; nom terminé par NUL.
             let r = unsafe {
                 libc::utimensat(
@@ -1486,8 +1531,10 @@ impl FuseServer {
     fn op_fsync(&mut self, body: &mut Rd) -> R<Vec<u8>> {
         let fh = body.u64()?;
         let h = self.handles.get(&fh).ok_or(lx::EBADF)?;
+        // `fsync` de macOS s'arrête au cache du disque ; un repli reste utile sur un volume réseau.
+        let fd = h.fd.as_raw_fd();
         // SAFETY: descripteur ouvert que nous possédons.
-        if unsafe { libc::fsync(h.fd.as_raw_fd()) } != 0 {
+        if unsafe { libc::fcntl(fd, libc::F_FULLFSYNC) } == -1 && unsafe { libc::fsync(fd) } != 0 {
             return Err(last_errno());
         }
         Ok(Vec::new())

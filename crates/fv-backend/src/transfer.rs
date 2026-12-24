@@ -21,11 +21,12 @@ use fv_config::VmBundle;
 use crate::sharing::{self, ShareLayout, TRANSFER_SHARE};
 use crate::BackendError;
 
-/// Âge au-delà duquel un dépôt oublié est supprimé (au démarrage et à l'arrêt de la VM).
+/// Âge au-delà duquel un dépôt oublié est supprimé (au démarrage de la VM et à chaque dépôt).
 pub const MAX_AGE: Duration = Duration::from_secs(24 * 3600);
-/// Marge après l'accusé de l'agent avant de supprimer un dépôt : l'Explorateur peut encore être
-/// en train de copier.
-pub const DROP_MARGIN: Duration = Duration::from_secs(10 * 60);
+/// Marge après l'accusé de l'agent avant de supprimer un dépôt : l'agent répond quand l'Explorateur
+/// commence à copier, et un gros dossier peut lui prendre longtemps. Le dépôt est un clone (APFS) : le
+/// garder ne coûte presque rien.
+pub const DROP_MARGIN: Duration = Duration::from_secs(2 * 3600);
 /// Longueur d'un identifiant de dépôt (caractères hexadécimaux).
 pub const ID_LEN: usize = 16;
 
@@ -709,7 +710,7 @@ pub fn cleanup_old(transfer_root: &Path, now: SystemTime, max_age: Duration) -> 
     removed
 }
 
-/// Nettoyage d'une VM (démarrage et arrêt) : dépôts de plus de [`MAX_AGE`].
+/// Nettoyage d'une VM (démarrage, et chaque nouveau dépôt) : dépôts de plus de [`MAX_AGE`].
 pub fn cleanup_bundle(bundle: &VmBundle) -> usize {
     let layout = ShareLayout::new(bundle);
     let now = SystemTime::now();

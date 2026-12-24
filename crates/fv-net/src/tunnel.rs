@@ -835,21 +835,27 @@ pub fn tail_log(path: &Path, n: usize) -> Vec<String> {
 struct LogFile {
     f: Mutex<std::fs::File>,
     secret: Option<String>,
+    /// Taille au-delà de laquelle seule la seconde moitié est gardée.
+    max: u64,
 }
+
+const MAX_LOG: u64 = 1 << 20;
 
 impl LogFile {
     fn open(path: &Path, secret: Option<&str>) -> Option<Arc<Self>> {
         let _ = std::fs::create_dir_all(path.parent()?);
         // Journal borné : tronqué au-delà de 1 Mio au lancement.
-        if std::fs::metadata(path).is_ok_and(|m| m.len() > (1 << 20)) {
+        if std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_LOG) {
             let _ = std::fs::remove_file(path);
         }
         let f = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
+            .read(true)
             .open(path)
             .ok()?;
         Some(Arc::new(Self {
+            max: MAX_LOG,
             f: Mutex::new(f),
             secret: secret.filter(|s| s.len() >= 6).map(String::from),
         }))
@@ -864,8 +870,27 @@ impl LogFile {
         if let Some(s) = &self.secret {
             t = t.replace(s.as_str(), "***");
         }
-        let _ = writeln!(self.f.lock().unwrap(), "{} [{tag}] {t}", unix_now());
+        let mut f = self.f.lock().unwrap();
+        let _ = writeln!(f, "{} [{tag}] {t}", unix_now());
+        // Un processus bavard tourne des semaines : la borne vaut aussi en cours d'exécution.
+        let _ = trim_log(&mut f, self.max);
     }
+}
+
+/// Au-delà de `max` octets, ne garde que les dernières lignes (la moitié de `max`).
+fn trim_log(f: &mut std::fs::File, max: u64) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let len = f.metadata()?.len();
+    if len <= max {
+        return Ok(());
+    }
+    f.seek(SeekFrom::Start(len - max / 2))?;
+    let mut tail = Vec::new();
+    f.read_to_end(&mut tail)?;
+    let start = tail.iter().position(|b| *b == b'\n').map_or(0, |i| i + 1);
+    f.set_len(0)?;
+    // Mode ajout : l'écriture repart du début du fichier vidé.
+    f.write_all(&tail[start..])
 }
 
 struct Rt {
@@ -2414,5 +2439,20 @@ esac"#;
         let _ = other.kill();
         let _ = other.wait();
         assert!(!pid_file(d.path(), "aaaaaa").exists() && !pid_file(d.path(), "bbbbbb").exists());
+    }
+
+    #[test]
+    fn journal_borne_pendant_l_execution() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.log");
+        let mut log = LogFile::open(&path, None).unwrap();
+        Arc::get_mut(&mut log).unwrap().max = 2000;
+        for i in 0..200 {
+            log.line("x", &format!("ligne {i}"));
+        }
+        assert!(std::fs::metadata(&path).unwrap().len() <= 2000);
+        let tail = tail_log(&path, 1000);
+        assert!(tail.last().unwrap().ends_with("ligne 199"));
+        assert!(tail[0].contains("[x] ligne"), "ligne entière : {}", tail[0]);
     }
 }

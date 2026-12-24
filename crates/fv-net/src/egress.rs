@@ -36,6 +36,19 @@ const CONNECT_TIMEOUT: Duration = Duration::from_millis(3000);
 const IO_TIMEOUT: Duration = Duration::from_millis(5000);
 /// Période de surveillance de la sortie.
 const WATCH_PERIOD: Duration = Duration::from_millis(1000);
+/// Une sonde de proxy réussie espace la suivante (doublement) jusqu'à ces bornes, avec ou sans
+/// nouveaux flux : inutile de le solliciter chaque seconde.
+const PROBE_MAX_ACTIVE: Duration = Duration::from_secs(5);
+const PROBE_MAX_IDLE: Duration = Duration::from_secs(30);
+
+/// Délai avant la prochaine sonde après un résultat (`ok`).
+fn next_probe(prev: Duration, ok: bool) -> Duration {
+    if ok {
+        (prev * 2).min(PROBE_MAX_IDLE)
+    } else {
+        WATCH_PERIOD
+    }
+}
 
 /// Un secret (mot de passe) : jamais affiché ni journalisé.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -846,13 +859,31 @@ impl Egress {
         let weak: Weak<Shared> = Arc::downgrade(&sh);
         std::thread::Builder::new()
             .name("egress-watch".into())
-            .spawn(move || loop {
-                std::thread::sleep(WATCH_PERIOD);
-                let Some(s) = weak.upgrade() else { return };
-                if s.stop.load(Ordering::Relaxed) {
-                    return;
+            .spawn(move || {
+                let (mut period, mut last, mut seen) = (WATCH_PERIOD, Instant::now(), 0);
+                loop {
+                    std::thread::sleep(WATCH_PERIOD);
+                    let Some(s) = weak.upgrade() else { return };
+                    if s.stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let opened = s.opened.load(Ordering::Relaxed);
+                    // Une interface se vérifie sur place (aucun trafic) : chaque seconde. Un proxy
+                    // coupé aussi, pour se rétablir vite.
+                    if s.iface.is_none() && s.ok.load(Ordering::Relaxed) {
+                        let due = if opened != seen {
+                            period.min(PROBE_MAX_ACTIVE)
+                        } else {
+                            period
+                        };
+                        if last.elapsed() + Duration::from_millis(100) < due {
+                            continue;
+                        }
+                    }
+                    s.check();
+                    (last, seen) = (Instant::now(), opened);
+                    period = next_probe(period, s.ok.load(Ordering::Relaxed));
                 }
-                s.check();
             })
             .map_err(|e| e.to_string())?;
         Ok(Arc::new(Egress { sh }))
@@ -1047,6 +1078,47 @@ fn copy_stream(from: &mut impl Read, to: &mut impl Write) {
     }
 }
 
+/// Le NAT a-t-il fermé sa moitié de la paire ? (`POLLHUP` : fermeture complète ; une simple fin
+/// d'écriture de l'invité ne le lève pas.)
+fn peer_gone(s: &UnixStream) -> bool {
+    let mut p = libc::pollfd {
+        fd: s.as_raw_fd(),
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    // SAFETY: un seul descripteur valide, sans attente.
+    unsafe { libc::poll(&mut p, 1, 0) > 0 && p.revents & libc::POLLHUP != 0 }
+}
+
+/// Relaie entre le NAT et la connexion ouverte par le proxy, jusqu'à la fin des deux sens ou
+/// l'abandon du flux par le NAT.
+fn relay(mut nat: UnixStream, mut up: TcpStream) {
+    let (Ok(mut nat2), Ok(mut up2)) = (nat.try_clone(), up.try_clone()) else {
+        return;
+    };
+    let down = std::thread::Builder::new()
+        .name("egress-tcp-down".into())
+        .stack_size(256 * 1024)
+        .spawn(move || {
+            copy_stream(&mut up2, &mut nat2);
+            let _ = nat2.shutdown(std::net::Shutdown::Write);
+            // Le NAT a fermé (ou le proxy) : plus rien à relayer dans ce sens.
+            let _ = up2.shutdown(std::net::Shutdown::Read);
+        });
+    copy_stream(&mut nat, &mut up);
+    let _ = up.shutdown(std::net::Shutdown::Write);
+    let Ok(down) = down else { return };
+    // Un serveur muet bloquerait la lecture descendante à jamais : on surveille le NAT.
+    while !down.is_finished() {
+        if peer_gone(&nat) {
+            let _ = up.shutdown(std::net::Shutdown::Both);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let _ = down.join();
+}
+
 /// Fil d'une connexion TCP par proxy : négocie, signale `K`/`F` au NAT, puis relaie.
 fn tcp_via_proxy(sh: &Shared, spec: &ProxySpec, dst: SocketAddrV4, mut nat: UnixStream) {
     match spec.connect(dst) {
@@ -1058,24 +1130,8 @@ fn tcp_via_proxy(sh: &Shared, spec: &ProxySpec, dst: SocketAddrV4, mut nat: Unix
             if nat.write_all(b"K").is_err() {
                 return;
             }
-            let (Ok(mut nat2), Ok(mut up2)) = (nat.try_clone(), up.try_clone()) else {
-                return;
-            };
-            let mut up = up;
-            let t = std::thread::Builder::new()
-                .name("egress-tcp-down".into())
-                .stack_size(256 * 1024)
-                .spawn(move || {
-                    copy_stream(&mut up2, &mut nat2);
-                    let _ = nat2.shutdown(std::net::Shutdown::Write);
-                    // Le NAT a fermé (ou le proxy) : plus rien à relayer dans ce sens.
-                    let _ = up2.shutdown(std::net::Shutdown::Read);
-                });
-            copy_stream(&mut nat, &mut up);
-            let _ = up.shutdown(std::net::Shutdown::Write);
-            if let Ok(t) = t {
-                let _ = t.join();
-            }
+            crate::tcpsend::set_keepalive(up.as_raw_fd());
+            relay(nat, up);
         }
         Err(e) => {
             if !e.proxy_ok {
@@ -1591,6 +1647,36 @@ mod tests {
         let e2 = Egress::new(cfg, Some(Secret("p".into()))).unwrap();
         let (mut s3, _) = e2.tcp_connect(srv).unwrap();
         assert!(established(&mut s3));
+    }
+
+    #[test]
+    fn le_relais_finit_quand_le_nat_abandonne() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let up = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let (server, _) = l.accept().unwrap(); // muet, jamais fermé
+        let (nat_side, ours) = UnixStream::pair().unwrap();
+        let t = std::thread::spawn(move || relay(ours, up));
+        // Fin d'écriture seule (FIN de l'invité) : le sens descendant reste ouvert.
+        nat_side.shutdown(std::net::Shutdown::Write).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!t.is_finished());
+        drop(nat_side);
+        let t0 = Instant::now();
+        while !t.is_finished() && t0.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(t.is_finished());
+        drop(server);
+    }
+
+    #[test]
+    fn sonde_du_proxy_espacee_quand_tout_va_bien() {
+        let mut p = WATCH_PERIOD;
+        for _ in 0..10 {
+            p = next_probe(p, true);
+        }
+        assert_eq!(p, PROBE_MAX_IDLE);
+        assert_eq!(next_probe(p, false), WATCH_PERIOD);
     }
 
     #[test]

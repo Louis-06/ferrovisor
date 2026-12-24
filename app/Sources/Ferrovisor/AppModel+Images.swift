@@ -26,6 +26,8 @@ extension AppModel {
         _ = try await service.fetchImage(id, cancel: token) { p in
             Task { @MainActor in draft.download = p }
         }
+        // Plus rien à annuler : la création suit.
+        draft.downloadToken = nil
         await loadImageCatalog()
     }
 

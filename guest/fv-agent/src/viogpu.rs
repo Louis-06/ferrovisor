@@ -311,18 +311,28 @@ pub fn set_resolution(width: u32, height: u32) -> Result<(), String> {
 pub fn follow_driver_size() {
     use std::time::{Duration, Instant};
     let mut last_try: Option<((u16, u16), Instant)> = None;
+    // Adaptateur gardé d'un tour à l'autre (énumérer les écrans chaque seconde est le plus
+    // coûteux) ; revu au premier échec, et périodiquement au cas où l'affichage a changé.
+    let mut kept = None;
+    let mut since = Instant::now();
     loop {
         std::thread::sleep(Duration::from_secs(1));
-        let cands = candidates();
-        let Some(c) = cands
-            .iter()
-            .find(|c| c.device_string.contains("3D") && c.adapter.is_ok())
-        else {
-            std::thread::sleep(Duration::from_secs(4));
+        if since.elapsed() >= Duration::from_secs(30) {
+            kept = None;
+        }
+        if kept.is_none() {
+            since = Instant::now();
+            kept = candidates()
+                .into_iter()
+                .find(|c| c.device_string.contains("3D") && c.adapter.is_ok());
+        }
+        let Some(c) = &kept else {
+            std::thread::sleep(Duration::from_secs(9));
             continue;
         };
         let Ok(adapter) = &c.adapter else { continue };
         let Ok(want) = adapter.custom_resolution() else {
+            kept = None;
             continue;
         };
         let Some(cur) = crate::win::current_mode() else {
@@ -350,9 +360,13 @@ pub fn follow_driver_size() {
                 want.1,
                 cur.dmPelsWidth,
                 cur.dmPelsHeight,
-                r.map_or_else(|e| format!("échec : {e}"), |()| "appliquée".into())
+                r.as_ref()
+                    .map_or_else(|e| format!("échec : {e}"), |()| "appliquée".into())
             ),
         );
+        if r.is_err() {
+            kept = None;
+        }
     }
 }
 

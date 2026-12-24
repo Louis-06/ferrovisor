@@ -7,6 +7,7 @@ pub mod client;
 pub mod config;
 pub mod crypto;
 pub mod fsops;
+mod locks;
 pub mod log;
 pub mod names;
 pub mod ntlm;

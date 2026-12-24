@@ -2,7 +2,7 @@
 //! chemin est re-parcouru depuis la racine ouverte une fois.
 
 use std::ffi::{CStr, CString};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::path::Path;
 
 use fv_fspass as fsp;
@@ -56,16 +56,6 @@ impl ShareRoot {
                 fsp::WalkError::Errno(_) => status::OBJECT_PATH_NOT_FOUND,
             }
         })
-    }
-
-    /// Dossier complet d'un chemin (pour les listings), sans lien suivi.
-    pub fn open_dir(&self, comps: &[Vec<u8>]) -> Result<OwnedFd, Status> {
-        fsp::walk_dirs(self.root.as_raw_fd(), comps.iter().map(Vec::as_slice)).map_err(
-            |e| match e {
-                fsp::WalkError::Errno(libc::EACCES) => status::ACCESS_DENIED,
-                _ => status::OBJECT_PATH_NOT_FOUND,
-            },
-        )
     }
 }
 
@@ -201,41 +191,62 @@ pub struct DirEntry {
     pub index: u32,
 }
 
-/// Liste un dossier (fd déjà ouvert) : `.` et `..` d'abord (sauf à la racine), puis les entrées
-/// triées. Liens symboliques et fichiers spéciaux omis, noms inutilisables par Windows omis.
-pub fn read_dir(
-    dirfd: RawFd,
-    is_root: bool,
-    pattern: &crate::names::Pattern,
-) -> Result<Vec<DirEntry>, Status> {
-    // SAFETY: `dup` d'un descripteur valide ; `fdopendir` en prend possession (fermé par closedir).
-    let dirp = unsafe {
-        let d = libc::dup(dirfd);
-        if d < 0 {
-            return Err(status::from_errno(fsp::last_errno()));
+/// Flux `readdir` d'un dossier, depuis le début, fermé à la destruction.
+struct DirStream(*mut libc::DIR);
+
+impl DirStream {
+    fn open(dirfd: RawFd) -> Result<Self, Status> {
+        // SAFETY: `dup` d'un descripteur valide ; `fdopendir` en prend possession (fermé par
+        // closedir).
+        unsafe {
+            let d = libc::dup(dirfd);
+            if d < 0 {
+                return Err(status::from_errno(fsp::last_errno()));
+            }
+            libc::lseek(d, 0, libc::SEEK_SET);
+            let p = libc::fdopendir(d);
+            if p.is_null() {
+                libc::close(d);
+                return Err(status::from_errno(fsp::last_errno()));
+            }
+            Ok(Self(p))
         }
-        libc::lseek(d, 0, libc::SEEK_SET);
-        let p = libc::fdopendir(d);
-        if p.is_null() {
-            libc::close(d);
-            return Err(status::from_errno(fsp::last_errno()));
-        }
-        p
-    };
-    struct Closer(*mut libc::DIR);
-    impl Drop for Closer {
-        fn drop(&mut self) {
-            // SAFETY: flux ouvert par `fdopendir`, fermé une seule fois ici.
-            unsafe {
-                libc::closedir(self.0);
+    }
+
+    /// Nom brut de l'entrée suivante, hors `.` et `..`.
+    fn next(&mut self) -> Option<&[u8]> {
+        loop {
+            // SAFETY: flux valide ; `readdir` renvoie null à la fin.
+            let ent = unsafe { libc::readdir(self.0) };
+            if ent.is_null() {
+                return None;
+            }
+            // SAFETY: `d_name` est terminé par NUL ; valable jusqu'au prochain `readdir`, ce que
+            // l'emprunt exclusif de `self` garantit.
+            let raw = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) }.to_bytes();
+            if raw != b"." && raw != b".." {
+                return Some(raw);
             }
         }
     }
-    let _guard = Closer(dirp);
+}
+
+impl Drop for DirStream {
+    fn drop(&mut self) {
+        // SAFETY: flux ouvert par `fdopendir`, fermé une seule fois ici.
+        unsafe {
+            libc::closedir(self.0);
+        }
+    }
+}
+
+/// Liste un dossier (fd déjà ouvert) : `.` et `..` d'abord, puis les entrées triées. Liens
+/// symboliques et fichiers spéciaux omis, noms inutilisables par Windows omis.
+pub fn read_dir(dirfd: RawFd, pattern: &crate::names::Pattern) -> Result<Vec<DirEntry>, Status> {
+    let mut stream = DirStream::open(dirfd)?;
     let mut out: Vec<DirEntry> = Vec::new();
     let self_st = fsp::fstat(dirfd).map_err(status::from_errno)?;
     // Comme Samba : « . » et « .. » dans tous les dossiers, racine comprise (Windows les masque).
-    let _ = is_root;
     for dot in [".", ".."] {
         if pattern.is_match(dot) {
             out.push(DirEntry {
@@ -246,17 +257,7 @@ pub fn read_dir(
         }
     }
     let mut named: Vec<DirEntry> = Vec::new();
-    loop {
-        // SAFETY: `dirp` est valide ; `readdir` renvoie null à la fin.
-        let ent = unsafe { libc::readdir(dirp) };
-        if ent.is_null() {
-            break;
-        }
-        // SAFETY: `d_name` est terminé par NUL dans la structure rendue par readdir.
-        let raw = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) }.to_bytes();
-        if raw == b"." || raw == b".." {
-            continue;
-        }
+    while let Some(raw) = stream.next() {
         let Some(name) = listing_name(raw) else {
             continue;
         };
@@ -283,12 +284,10 @@ pub fn read_dir(
     Ok(out)
 }
 
-/// Le dossier est-il vide (aux liens et fichiers spéciaux près) ?
+/// Le dossier est-il vide ? Toutes les entrées comptent, même celles que les listages omettent
+/// (liens, tubes, noms inutilisables) : sinon la suppression est acceptée puis échoue en silence.
 pub fn dir_is_empty(dirfd: RawFd) -> Result<bool, Status> {
-    let all = crate::names::Pattern::new("*");
-    Ok(read_dir(dirfd, true, &all)?
-        .iter()
-        .all(|e| e.name == "." || e.name == ".."))
+    Ok(DirStream::open(dirfd)?.next().is_none())
 }
 
 /// `fstatfs` : (taille totale, octets disponibles, octets libres, taille de bloc).
@@ -312,17 +311,6 @@ pub fn statfs(fd: RawFd) -> Result<(u64, u64, u64, u64), Status> {
 /// Ouvre un nouveau descripteur du même dossier (indépendant : position propre).
 pub fn reopen_dir(fd: RawFd) -> Result<OwnedFd, Status> {
     fsp::openat(fd, c".", fsp::DIR_FLAGS, 0).map_err(status::from_errno)
-}
-
-/// `dup` d'un descripteur.
-pub fn dup(fd: RawFd) -> Result<OwnedFd, Status> {
-    // SAFETY: `dup` d'un descripteur valide ; le nouveau est pris en charge par OwnedFd.
-    let n = unsafe { libc::dup(fd) };
-    if n < 0 {
-        return Err(status::from_errno(fsp::last_errno()));
-    }
-    // SAFETY: `n` vient d'être créé.
-    Ok(unsafe { OwnedFd::from_raw_fd(n) })
 }
 
 #[cfg(test)]

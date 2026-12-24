@@ -1299,8 +1299,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Self.model?.menuBar.visible != true
     }
 
+    /// Quitter pendant une opération l'interromprait : demander d'abord.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard Self.model?.hasCriticalOperation == true else { return .terminateNow }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = String(localized: "Quitter pendant une opération en cours ?")
+        alert.informativeText = String(
+            localized: "Quitter maintenant l'interrompt. Les machines virtuelles en marche, elles, continuent sans l'application.")
+        alert.addButton(withTitle: String(localized: "Annuler"))
+        alert.addButton(withTitle: String(localized: "Quitter quand même"))
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+    }
+
+    /// Retour sur l'app, ou menu ouvert (barre des menus) : la liste est relue tout de suite.
+    func applicationDidBecomeActive(_ notification: Notification) { refreshNow() }
+    func applicationDidUnhide(_ notification: Notification) { refreshNow() }
+
+    private func refreshNow() {
+        guard let model = Self.model else { return }
+        Task { await model.refresh() }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard let model = Self.model else { return }
+        CaptureLogic.purgeTemporaryCaptures()
+        NotificationCenter.default.addObserver(
+            forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshNow() }
+        }
         // À lire maintenant : l'évènement de lancement n'existe que pendant cet appel.
         let atLogin = model.menuBar.isLoginLaunch()
         Task { await model.run(atLogin: atLogin) }
