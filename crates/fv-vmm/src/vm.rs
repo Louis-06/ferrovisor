@@ -1250,8 +1250,8 @@ fn vcpu_main(sh: &Arc<Shared>, idx: usize, ready: &Barrier) {
                 match *p {
                     // Chargement à chaud : le fil propriétaire applique l'état sauvegardé.
                     Power::Resume => {
-                        if let Some((st, cntvct)) = sh.pause.take_load(idx) {
-                            let r = vcpu.restore_state(&st, cntvct).map_err(|e| e.to_string());
+                        if let Some((st, offset)) = sh.pause.take_load(idx) {
+                            let r = vcpu.restore_state(&st, offset).map_err(|e| e.to_string());
                             sh.pause.mark_applied(idx, r);
                         }
                         *p = Power::Running;
@@ -1268,6 +1268,9 @@ fn vcpu_main(sh: &Arc<Shared>, idx: usize, ready: &Barrier) {
             }
         };
         if let Some((entry, context)) = start {
+            if let Some(Err(e)) = sh.pause.vtimer_offset().map(|o| vcpu.set_vtimer_offset(o)) {
+                eprintln!("fv-vmm : vCPU {idx} : {e}");
+            }
             for r in 0..31 {
                 vcpu.set_reg(hvf::REG_X0 + r, 0);
             }

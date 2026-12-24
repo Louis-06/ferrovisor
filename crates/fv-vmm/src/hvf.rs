@@ -518,10 +518,18 @@ impl Vcpu {
         Ok(st)
     }
 
+    pub fn set_vtimer_offset(&self, offset: u64) -> Result<(), HvError> {
+        check(
+            // SAFETY: valeurs seulement.
+            unsafe { hv_vcpu_set_vtimer_offset(self.id, offset) },
+            "hv_vcpu_set_vtimer_offset",
+        )
+    }
+
     /// Restaure l'état d'un vCPU neuf (identification et MPIDR déjà positionnés par la création).
-    /// `cntvct_target` : valeur du compteur virtuel à reprendre (le décalage est recalculé : le
-    /// temps invité repart de là, sans saut parasite).
-    pub fn restore_state(&self, st: &VcpuState, cntvct_target: u64) -> Result<(), HvError> {
+    /// `vtimer_offset` : décalage du compteur virtuel, le même pour tous les vCPU
+    /// ([`common_vtimer_offset`]).
+    pub fn restore_state(&self, st: &VcpuState, vtimer_offset: u64) -> Result<(), HvError> {
         for &(r, v) in &st.sys {
             // Les registres d'identification ne sont pas dans la liste ; une erreur ici
             // (registre en lecture seule sur ce matériel) n'est pas fatale pour le reste.
@@ -540,12 +548,7 @@ impl Vcpu {
                 "hv_vcpu_set_simd_fp_reg",
             )?;
         }
-        // SAFETY: valeurs seulement.
-        let now = unsafe { mach_absolute_time() };
-        check(
-            unsafe { hv_vcpu_set_vtimer_offset(self.id, now.wrapping_sub(cntvct_target)) },
-            "hv_vcpu_set_vtimer_offset",
-        )?;
+        self.set_vtimer_offset(vtimer_offset)?;
         // CNTV_CVAL avant CNTV_CTL : l'activation ne doit pas voir une échéance périmée. Ils
         // sont aussi dans `sys` (réécrits ici dans le bon ordre).
         for id in [SYS_CNTV_CVAL_EL0, SYS_CNTV_CTL_EL0] {
@@ -753,6 +756,17 @@ pub fn gic_restore_state(data: &[u8]) -> Result<(), HvError> {
 pub fn host_ticks() -> u64 {
     // SAFETY: appel sans argument.
     unsafe { mach_absolute_time() }
+}
+
+/// Décalage qui fait repartir le compteur virtuel des vCPU `saved` de la valeur enregistrée, plus
+/// `advance`. Unique : les compteurs des vCPU doivent rester égaux au tic près. Un vCPU en retard
+/// sur les autres donne à Linux (vDSO) une durée négative, lue comme un bond de plusieurs siècles :
+/// `systemd` tue alors ses services.
+pub fn common_vtimer_offset<'a>(saved: impl Iterator<Item = &'a VcpuState>, advance: u64) -> u64 {
+    // Lus l'un après l'autre à l'enregistrement : le dernier lu fait foi.
+    let target = saved.map(|s| s.cntvct).max().unwrap_or(0);
+    // SAFETY: appel sans argument.
+    unsafe { mach_absolute_time() }.wrapping_sub(target.wrapping_add(advance))
 }
 
 /// Convertit des nanosecondes en ticks du compteur hôte (= du compteur virtuel de l'invité).

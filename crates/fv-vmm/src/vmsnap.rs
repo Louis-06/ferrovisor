@@ -40,8 +40,11 @@ pub struct PauseSt {
     pub parked: Vec<bool>,
     /// État copié par chaque vCPU en se garant.
     pub saved: Vec<Option<VcpuState>>,
-    /// État à appliquer par le fil propriétaire : `(état, compteur virtuel cible)`.
-    pub load: Vec<Option<(VcpuState, u64)>>,
+    /// État à appliquer par le fil propriétaire.
+    pub load: Vec<Option<VcpuState>>,
+    /// Décalage du compteur virtuel depuis une restauration, pour tous les vCPU : ceux qui
+    /// étaient éteints le prennent à leur démarrage.
+    pub vtimer_offset: Option<u64>,
     pub applied: Vec<bool>,
     pub errors: Vec<String>,
     /// La machine a déjà exécuté du code invité (le chargement d'un état n'est plus permis).
@@ -61,6 +64,7 @@ impl Pause {
                 parked: vec![false; cpus],
                 saved: vec![None; cpus],
                 load: vec![None; cpus],
+                vtimer_offset: None,
                 applied: vec![false; cpus],
                 errors: Vec::new(),
                 ran: false,
@@ -103,7 +107,12 @@ impl Pause {
 
     /// État à restaurer pour ce vCPU, s'il y en a un (fil inactif en attente).
     pub fn take_load(&self, idx: usize) -> Option<(VcpuState, u64)> {
-        self.m.lock().unwrap().load[idx].take()
+        let mut st = self.m.lock().unwrap();
+        Some((st.load[idx].take()?, st.vtimer_offset?))
+    }
+
+    pub fn vtimer_offset(&self) -> Option<u64> {
+        self.m.lock().unwrap().vtimer_offset
     }
 
     pub fn mark_applied(&self, idx: usize, r: Result<(), String>) {
@@ -461,18 +470,16 @@ pub(crate) fn load(sh: &Shared, req: &LoadRequest) -> Result<(), String> {
     } else {
         hvf::ns_to_ticks(elapsed_ns)
     };
+    let offset = hvf::common_vtimer_offset(vstates.iter().flatten(), advance);
     {
         let mut st = sh.pause.m.lock().unwrap();
         st.errors.clear();
+        st.vtimer_offset = Some(offset);
         for i in 0..n {
             st.applied[i] = false;
             st.load[i] = vstates[i]
                 .clone()
-                .filter(|_| matches!(powers[i], Power::Resume))
-                .map(|s| {
-                    let target = s.cntvct.wrapping_add(advance);
-                    (s, target)
-                });
+                .filter(|_| matches!(powers[i], Power::Resume));
             if st.load[i].is_none() {
                 st.applied[i] = true;
             }
