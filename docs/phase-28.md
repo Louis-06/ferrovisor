@@ -468,8 +468,7 @@ Relecture du moteur, du cœur, du réseau, des partages, de l'application et des
 **Débits** (VM Windows, NAT) : redirection de port 830 à 1020 Mo/s vers la VM, 325 à 360 Mo/s au retour ; dossier partagé 300 Mo écrits
 en 1 à 1,4 s et relus en 1 à 1,3 s ; 300 petits fichiers en 0,3 s. Ubuntu, virtio-fs : 1 000 petits fichiers en 0,17 s.
 
-**Limites connues :** un programme Windows qui attend la libération d'un verrou de fichier reçoit un refus immédiat, à lui de
-réessayer.
+**Limites connues :** aucune sur les verrous depuis le § 28y.
 
 **Durcissement issu de la relecture :** le bac à sable du moteur protège aussi les dossiers qui contiennent des secrets contre un
 renommage, et la cible des secrets qui sont des liens ; filtres de capture, requêtes au démon réseau et réponses SMB composées bornés ;
@@ -610,3 +609,11 @@ dossiers cachés de Ferrovisor et les liens symboliques ne sont jamais annoncés
 
 **Limites** : un renommage est annoncé comme une suppression puis une création. Une liste que Windows garde en mémoire (une dizaine de
 secondes) peut dater d'avant l'ouverture de la fenêtre, jusqu'au changement suivant.
+
+## 28y. Petites corrections restantes
+
+- **Verrous du dossier partagé Windows** : un programme qui attend une plage tenue par un autre la reçoit dès qu'elle est rendue, comme
+  sur un serveur Windows. Une demande de plusieurs plages à la fois échoue toujours tout de suite.
+- **Assistant réseau** : chaque demande est contrôlée par son propre fil (16 au plus) ; un client lent ne retarde plus les autres.
+- **Capture d'une carte en pont** : les tampons des trames sont réutilisés.
+- **Liste des VM de l'app** : la sélection ne change plus pendant que la liste applique ses lignes (avertissement d'AppKit).

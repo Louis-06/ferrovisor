@@ -205,21 +205,29 @@ final class AppModel {
             guard request > listApplied else { return }
             listApplied = request
             // Une affectation redessine tout ce qui lit la liste, même identique.
-            if vms != list { vms = list }
+            let changed = vms != list
+            if changed { vms = list }
             if !loaded { loaded = true }
             syncAgents()
             finishInstallations(list)
             driveGpu3d(list)
             warnDiskFull(list)
-            if let sel = selection, !list.contains(where: { $0.name == sel }) {
-                selection = nil
-            }
-            if selection == nil {
-                selection = (list.first { $0.state == .running } ?? list.first)?.name
+            if changed {
+                // Au tour suivant : changer la sélection pendant que la liste applique ses nouvelles
+                // lignes la rappelle au milieu de son travail (avertissement d'AppKit).
+                DispatchQueue.main.async { self.repairSelection() }
+            } else {
+                repairSelection()
             }
         } catch {
             errorMessage = message(for: error)
         }
+    }
+
+    /// Une VM existante reste toujours sélectionnée.
+    private func repairSelection() {
+        if let sel = selection, vms.contains(where: { $0.name == sel }) { return }
+        selection = (vms.first { $0.state == .running } ?? vms.first)?.name
     }
 
     /// Le disque du Mac s'est rempli : le moteur a figé la VM avant que son système n'en souffre.

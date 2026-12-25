@@ -3,7 +3,8 @@
 //!
 //! La demande reste en attente (réponse provisoire `STATUS_PENDING`), puis se termine au premier
 //! changement, à l'annulation, ou à la fermeture du dossier. Entre deux demandes, les changements sont
-//! gardés : le client en renvoie une après chaque réponse.
+//! gardés : le client en renvoie une après chaque réponse. Les verrous d'octets tenus par un autre
+//! attendent de la même façon.
 
 use std::collections::VecDeque;
 use std::ffi::OsStr;
@@ -14,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use crate::fsevents::{self, Change, FsWatcher};
 use crate::fsops;
+use crate::locks::Lock;
 use crate::proto::*;
 use crate::server::{Cc, Cx, Kind, Out, Post, Server};
 use crate::status;
@@ -30,12 +32,37 @@ const MAX_KEPT: usize = 512;
 /// Demandes en attente, au plus, par connexion (chacune retient un crédit du client).
 const MAX_WAITING: usize = 256;
 
-struct Waiting {
+/// Requête laissée en attente : de quoi lui répondre plus tard.
+struct Deferred {
+    command: u16,
     async_id: u64,
     message_id: u64,
     credit_charge: u16,
     session: u64,
+}
+
+impl Deferred {
+    /// Est-ce la requête que `hdr` (un `CANCEL`) désigne ?
+    fn is(&self, hdr: &Hdr) -> bool {
+        self.session == hdr.session_id
+            && if hdr.flags & FLAG_ASYNC != 0 {
+                self.async_id == hdr.async_id
+            } else {
+                self.message_id == hdr.message_id
+            }
+    }
+}
+
+struct Waiting {
+    request: Deferred,
     max: usize,
+}
+
+/// Verrou d'octets demandé sans `FAIL_IMMEDIATELY` et tenu par un autre.
+struct LockWait {
+    request: Deferred,
+    open: u64,
+    lock: Lock,
 }
 
 /// État d'un dossier ouvert et surveillé.
@@ -51,11 +78,27 @@ struct DirWatch {
 pub(crate) struct Notify {
     watcher: Option<FsWatcher>,
     dirs: std::collections::HashMap<u64, DirWatch>,
+    /// Dans l'ordre d'arrivée.
+    locks: Vec<LockWait>,
     next_async: u64,
     /// La demande en cours de traitement vient d'être mise en attente sous ce numéro.
     pub started: Option<u64>,
     /// Trames à envoyer après la réponse en cours.
     pub frames: Vec<Vec<u8>>,
+}
+
+impl Notify {
+    fn defer(&mut self, cx: &Cx, hdr: &Hdr) -> Deferred {
+        self.next_async += 1;
+        self.started = Some(self.next_async);
+        Deferred {
+            command: hdr.command,
+            async_id: self.next_async,
+            message_id: hdr.message_id,
+            credit_charge: hdr.credit_charge,
+            session: cx.sid,
+        }
+    }
 }
 
 /// Chemin réel d'un descripteur (casse et renommages compris).
@@ -207,17 +250,42 @@ impl Server {
         if waiting >= MAX_WAITING {
             return Err(status::INSUFFICIENT_RESOURCES);
         }
-        self.notify.next_async += 1;
-        let async_id = self.notify.next_async;
-        d.waiting.push_back(Waiting {
-            async_id,
-            message_id: hdr.message_id,
-            credit_charge: hdr.credit_charge,
-            session: cx.sid,
-            max,
-        });
-        self.notify.started = Some(async_id);
+        let request = self.notify.defer(cx, hdr);
+        if let Some(d) = self.notify.dirs.get_mut(&id) {
+            d.waiting.push_back(Waiting { request, max });
+        }
         Ok(Reply::err(status::PENDING))
+    }
+
+    /// Met en attente un verrou tenu par un autre.
+    pub(crate) fn lock_wait(&mut self, cx: &Cx, hdr: &Hdr, open: u64, lock: Lock) -> Res {
+        if self.notify.locks.len() >= MAX_WAITING {
+            return Err(status::INSUFFICIENT_RESOURCES);
+        }
+        let request = self.notify.defer(cx, hdr);
+        self.notify.locks.push(LockWait {
+            request,
+            open,
+            lock,
+        });
+        Ok(Reply::err(status::PENDING))
+    }
+
+    /// Des verrous viennent d'être rendus : accorde ceux qui attendaient et le peuvent.
+    pub(crate) fn locks_retry(&mut self) {
+        let mut i = 0;
+        while i < self.notify.locks.len() {
+            let (open, lock) = (self.notify.locks[i].open, self.notify.locks[i].lock);
+            if self.lock_clash(open, &lock) {
+                i += 1;
+                continue;
+            }
+            let w = self.notify.locks.remove(i);
+            if let Some(o) = self.opens.get_mut(&open) {
+                o.locks.push(lock);
+                self.notify_finish(&w.request, Reply::ok(vec![4, 0, 0, 0]));
+            }
+        }
     }
 
     fn watch_root(&mut self, root: &Path) -> io::Result<()> {
@@ -272,17 +340,17 @@ impl Server {
             }
         }
         for (w, reply) in done {
-            self.notify_finish(&w, reply);
+            self.notify_finish(&w.request, reply);
         }
     }
 
     /// Réponse définitive d'une demande mise en attente.
-    fn notify_finish(&mut self, w: &Waiting, reply: Reply) {
+    fn notify_finish(&mut self, w: &Deferred, reply: Reply) {
         let Some(key) = self.session_key(w.session) else {
             return;
         };
         let out = Out {
-            command: cmd::CHANGE_NOTIFY,
+            command: w.command,
             status: reply.status,
             credit_charge: w.credit_charge,
             // Déjà accordés par la réponse provisoire.
@@ -300,28 +368,31 @@ impl Server {
         }
     }
 
-    /// Le dossier se ferme : ses demandes se terminent.
+    /// L'ouverture se ferme : ce qu'elle attendait se termine.
     pub(crate) fn notify_closed(&mut self, id: u64) {
         if let Some(d) = self.notify.dirs.remove(&id) {
             for w in d.waiting {
-                self.notify_finish(&w, Reply::err(status::NOTIFY_CLEANUP));
+                self.notify_finish(&w.request, Reply::err(status::NOTIFY_CLEANUP));
             }
+        }
+        let locks = std::mem::take(&mut self.notify.locks);
+        let (gone, kept): (Vec<_>, Vec<_>) = locks.into_iter().partition(|w| w.open == id);
+        self.notify.locks = kept;
+        for w in gone {
+            self.notify_finish(&w.request, Reply::err(status::RANGE_NOT_LOCKED));
         }
     }
 
     /// `CANCEL` d'une demande en attente, désignée par son numéro asynchrone ou son message.
     pub(crate) fn notify_cancel(&mut self, hdr: &Hdr) {
-        let is = |w: &Waiting| {
-            w.session == hdr.session_id
-                && if hdr.flags & FLAG_ASYNC != 0 {
-                    w.async_id == hdr.async_id
-                } else {
-                    w.message_id == hdr.message_id
-                }
-        };
-        let found = self.notify.dirs.values_mut().find_map(|d| {
-            let i = d.waiting.iter().position(is)?;
-            d.waiting.remove(i)
+        let n = &mut self.notify;
+        let watch = n.dirs.values_mut().find_map(|d| {
+            let i = d.waiting.iter().position(|w| w.request.is(hdr))?;
+            d.waiting.remove(i).map(|w| w.request)
+        });
+        let found = watch.or_else(|| {
+            let i = n.locks.iter().position(|w| w.request.is(hdr))?;
+            Some(n.locks.remove(i).request)
         });
         if let Some(w) = found {
             self.notify_finish(&w, Reply::err(status::CANCELLED));

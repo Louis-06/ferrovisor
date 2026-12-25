@@ -2,8 +2,7 @@
 //!
 //! La table est celle des ouvertures du processus (une connexion SMB par processus) : fermer un
 //! descripteur ou la session libère donc ses verrous. Un verrou demandé sans
-//! `FAIL_IMMEDIATELY` n'est pas mis en attente (le serveur n'a pas de réponse différée) : il
-//! échoue tout de suite, comme s'il l'avait été. Les accès du Mac lui-même ne sont pas concernés.
+//! `FAIL_IMMEDIATELY` attend que l'autre soit rendu (`notify.rs`). Les accès du Mac lui-même ne sont pas concernés.
 
 /// Plage verrouillée par une ouverture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

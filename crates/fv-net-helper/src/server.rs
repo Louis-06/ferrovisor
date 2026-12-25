@@ -2,10 +2,11 @@
 //! registre des interfaces ouvertes et relais. L'accès au système est derrière [`LinkBackend`]
 //! (vmnet et BPF en production, un faux dans les tests).
 
+use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,7 +25,10 @@ use crate::relay::{self, Counters, End};
 
 /// Délai pour recevoir la requête d'un client (au-delà : connexion fermée).
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
+/// Connexions contrôlées en même temps.
+const MAX_PENDING: usize = 16;
 
+#[derive(Clone)]
 pub struct ServerConfig {
     pub socket_dir: PathBuf,
     pub socket_name: String,
@@ -65,6 +69,22 @@ impl Active {
     }
 }
 
+/// Demande contrôlée, prête à être exécutée.
+struct Admitted {
+    stream: UnixStream,
+    req: Request,
+    fds: Vec<OwnedFd>,
+    who: String,
+}
+
+/// Contrôle du demandeur et lecture de sa demande. Chaque connexion a son fil : un client lent
+/// n'attend que lui-même. L'exécution, elle, reste l'affaire d'un seul fil.
+#[derive(Clone)]
+struct Gate {
+    cfg: ServerConfig,
+    log: Arc<Logger>,
+}
+
 pub struct Server {
     cfg: ServerConfig,
     backend: Arc<dyn LinkBackend>,
@@ -74,81 +94,7 @@ pub struct Server {
     next_id: u64,
 }
 
-impl Server {
-    /// Crée le dossier et le socket (voir `fv_helper_common::sock::bind_private_socket`).
-    pub fn bind(
-        cfg: ServerConfig,
-        backend: Arc<dyn LinkBackend>,
-        log: Arc<Logger>,
-    ) -> Result<Self, String> {
-        let listener = bind_private_socket(&cfg.socket_dir, &cfg.socket_name, cfg.allowed_uid)?;
-        Ok(Self {
-            cfg,
-            backend,
-            log,
-            listener,
-            links: Vec::new(),
-            next_id: 1,
-        })
-    }
-
-    pub fn socket_path(&self) -> PathBuf {
-        self.cfg.socket_dir.join(&self.cfg.socket_name)
-    }
-
-    /// Boucle d'acceptation, jusqu'à `stop`. À la sortie, toutes les interfaces sont refermées et
-    /// le socket supprimé.
-    pub fn run(&mut self, stop: &AtomicBool) {
-        while !stop.load(Ordering::Relaxed) {
-            let mut p = libc::pollfd {
-                fd: self.listener.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            // SAFETY: un seul pollfd valide.
-            let r = unsafe { libc::poll(&mut p, 1, 500) };
-            self.reap();
-            if r <= 0 {
-                continue;
-            }
-            match self.listener.accept() {
-                Ok((s, _)) => self.handle(s),
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-                Err(e) => {
-                    self.log.warn(&format!("accept : {e}"));
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-            }
-        }
-        self.shutdown();
-    }
-
-    /// Referme tout et supprime le socket.
-    pub fn shutdown(&mut self) {
-        for a in self.links.drain(..) {
-            self.log.info(&format!("arrêt : referme {}", a.info.id));
-            a.stop_and_join();
-        }
-        let _ = std::fs::remove_file(self.socket_path());
-    }
-
-    /// Retire les interfaces dont le relais est terminé (client parti, erreur).
-    fn reap(&mut self) {
-        let mut i = 0;
-        while i < self.links.len() {
-            if self.links[i].done.load(Ordering::SeqCst) {
-                let a = self.links.remove(i);
-                self.log.info(&format!(
-                    "interface {} ({}) refermée",
-                    a.info.id, a.info.label
-                ));
-                a.stop_and_join();
-            } else {
-                i += 1;
-            }
-        }
-    }
-
+impl Gate {
     fn authorize(&self, s: &UnixStream) -> Result<Caller, String> {
         // Premier contrôle : uid, et exécutable parmi tous les clients connus ; le contrôle par
         // opération vient après la lecture de la requête.
@@ -193,8 +139,8 @@ impl Server {
         check_peer(&after, want)
     }
 
-    /// Traite une connexion : une requête, une réponse.
-    pub fn handle(&mut self, s: UnixStream) {
+    /// Contrôle une connexion ; un refus est répondu ici.
+    fn admit(&self, s: UnixStream) -> Option<Admitted> {
         let _ = s.set_nonblocking(false);
         let who = match self.authorize(&s) {
             Ok(w) => w,
@@ -205,15 +151,15 @@ impl Server {
                     &resp_json(&Response::err("non autorisé")),
                     None,
                 );
-                return;
+                return None;
             }
         };
-        let (line, mut fds) = match recv_line(s.as_raw_fd(), READ_TIMEOUT) {
+        let (line, fds) = match recv_line(s.as_raw_fd(), READ_TIMEOUT) {
             Ok(x) => x,
             Err(e) => {
                 self.log
                     .warn(&format!("requête illisible ({}) : {e}", who.describe()));
-                return;
+                return None;
             }
         };
         let req: Request = match serde_json::from_slice(&line) {
@@ -226,7 +172,7 @@ impl Server {
                     &resp_json(&Response::err("requête invalide")),
                     None,
                 );
-                return;
+                return None;
             }
         };
         // Contrôle par opération : seul fv-netd ouvre ou ferme une interface.
@@ -245,7 +191,7 @@ impl Server {
                     &resp_json(&Response::err("non autorisé pour cette opération")),
                     None,
                 );
-                return;
+                return None;
             }
             if policy::needs_identity(&req) {
                 if let Err(why) = self.verify_client(&s) {
@@ -259,15 +205,141 @@ impl Server {
                         )),
                         None,
                     );
-                    return;
+                    return None;
                 }
             }
         }
+        Some(Admitted {
+            stream: s,
+            req,
+            fds,
+            who: who.describe(),
+        })
+    }
+}
+
+impl Server {
+    /// Crée le dossier et le socket (voir `fv_helper_common::sock::bind_private_socket`).
+    pub fn bind(
+        cfg: ServerConfig,
+        backend: Arc<dyn LinkBackend>,
+        log: Arc<Logger>,
+    ) -> Result<Self, String> {
+        let listener = bind_private_socket(&cfg.socket_dir, &cfg.socket_name, cfg.allowed_uid)?;
+        Ok(Self {
+            cfg,
+            backend,
+            log,
+            listener,
+            links: Vec::new(),
+            next_id: 1,
+        })
+    }
+
+    pub fn socket_path(&self) -> PathBuf {
+        self.cfg.socket_dir.join(&self.cfg.socket_name)
+    }
+
+    /// Boucle d'acceptation, jusqu'à `stop`. À la sortie, toutes les interfaces sont refermées et
+    /// le socket supprimé.
+    pub fn run(&mut self, stop: &AtomicBool) {
+        let gate = Gate {
+            cfg: self.cfg.clone(),
+            log: self.log.clone(),
+        };
+        let (tx, rx) = std::sync::mpsc::channel::<Admitted>();
+        // Réveille la boucle quand une demande est prête.
+        let (wake, ring) = match UnixStream::pair() {
+            Ok(p) => p,
+            Err(e) => {
+                self.log.warn(&format!("réveil : {e}"));
+                return self.shutdown();
+            }
+        };
+        let _ = wake.set_nonblocking(true);
+        let ring = Arc::new(ring);
+        let pending = Arc::new(AtomicUsize::new(0));
+        while !stop.load(Ordering::Relaxed) {
+            let mut p = [self.listener.as_raw_fd(), wake.as_raw_fd()].map(|fd| libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            });
+            // SAFETY: deux pollfd valides.
+            let r = unsafe { libc::poll(p.as_mut_ptr(), 2, 500) };
+            self.reap();
+            while (&wake).read(&mut [0u8; 64]).is_ok_and(|n| n > 0) {}
+            while let Ok(a) = rx.try_recv() {
+                self.answer(a);
+            }
+            if r <= 0 || p[0].revents == 0 {
+                continue;
+            }
+            match self.listener.accept() {
+                Ok((s, _)) => {
+                    if pending.load(Ordering::SeqCst) >= MAX_PENDING {
+                        self.log
+                            .warn("trop de demandes à la fois : connexion fermée");
+                        continue;
+                    }
+                    pending.fetch_add(1, Ordering::SeqCst);
+                    let (gate, tx, ring, left) =
+                        (gate.clone(), tx.clone(), ring.clone(), pending.clone());
+                    let spawned = std::thread::Builder::new().spawn(move || {
+                        if let Some(a) = gate.admit(s) {
+                            let _ = tx.send(a);
+                            let _ = (&*ring).write(&[1]);
+                        }
+                        left.fetch_sub(1, Ordering::SeqCst);
+                    });
+                    if let Err(e) = spawned {
+                        pending.fetch_sub(1, Ordering::SeqCst);
+                        self.log.warn(&format!("fil d'une demande : {e}"));
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) => {
+                    self.log.warn(&format!("accept : {e}"));
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        }
+        self.shutdown();
+    }
+
+    /// Exécute une demande contrôlée et y répond.
+    fn answer(&mut self, mut a: Admitted) {
         self.reap();
         // Les descripteurs joints à autre chose qu'une ouverture sont fermés (drop), jamais utilisés.
-        let resp = self.dispatch(req, &mut fds, &who.describe());
-        drop(fds);
-        let _ = send_line(s.as_raw_fd(), &resp_json(&resp), None);
+        let resp = self.dispatch(a.req, &mut a.fds, &a.who);
+        drop(a.fds);
+        let _ = send_line(a.stream.as_raw_fd(), &resp_json(&resp), None);
+    }
+
+    /// Referme tout et supprime le socket.
+    pub fn shutdown(&mut self) {
+        for a in self.links.drain(..) {
+            self.log.info(&format!("arrêt : referme {}", a.info.id));
+            a.stop_and_join();
+        }
+        let _ = std::fs::remove_file(self.socket_path());
+    }
+
+    /// Retire les interfaces dont le relais est terminé (client parti, erreur).
+    fn reap(&mut self) {
+        let mut i = 0;
+        while i < self.links.len() {
+            if self.links[i].done.load(Ordering::SeqCst) {
+                let a = self.links.remove(i);
+                self.log.info(&format!(
+                    "interface {} ({}) refermée",
+                    a.info.id, a.info.label
+                ));
+                a.stop_and_join();
+            } else {
+                i += 1;
+            }
+        }
     }
 
     fn dispatch(&mut self, req: Request, fds: &mut Vec<OwnedFd>, who: &str) -> Response {
@@ -799,6 +871,20 @@ mod tests {
             .unwrap()
             .refused
             .is_some());
+    }
+
+    /// Des clients muets ne retardent pas les autres.
+    #[test]
+    fn client_lent_sans_effet_sur_les_autres() {
+        let r = rig();
+        let path = r.dir.path().join("run/s.sock");
+        let _mute: Vec<_> = (0..4)
+            .map(|_| UnixStream::connect(&path).unwrap())
+            .collect();
+        std::thread::sleep(Duration::from_millis(100));
+        let t = std::time::Instant::now();
+        r.client.hello().unwrap();
+        assert!(t.elapsed() < READ_TIMEOUT / 2, "{:?}", t.elapsed());
     }
 
     #[test]

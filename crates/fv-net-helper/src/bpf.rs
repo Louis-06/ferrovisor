@@ -21,12 +21,15 @@ const BIOCSSEESENT: libc::c_ulong = 0x8004_4277;
 
 /// Adresses MAC de VM mémorisées au plus (au-delà : les plus anciennes ne sont pas oubliées, les
 /// nouvelles sont ignorées : un invité qui fabrique des adresses n'élargit pas le filtre).
+const MAX_SPARE: usize = 256;
 const MAX_KNOWN_MACS: usize = 64;
 
 pub struct BpfLink {
     fd: OwnedFd,
     buf: Vec<u8>,
     queue: VecDeque<Vec<u8>>,
+    /// Tampons des trames déjà remises, à réutiliser.
+    spare: Vec<Vec<u8>>,
     known: HashSet<[u8; 6]>,
     /// Adresse MAC du Mac sur cette interface : jamais apprise d'une VM.
     host: Option<[u8; 6]>,
@@ -94,6 +97,7 @@ impl BpfLink {
             fd,
             buf: vec![0u8; (blen as usize).clamp(4096, 1 << 20)],
             queue: VecDeque::new(),
+            spare: Vec::new(),
             known: HashSet::new(),
             host,
             max_packet,
@@ -132,7 +136,10 @@ impl BpfLink {
             }
             let frame = &self.buf[off + hdrlen..off + hdrlen + caplen];
             if self.wanted(frame) {
-                self.queue.push_back(frame.to_vec());
+                let mut f = self.spare.pop().unwrap_or_default();
+                f.clear();
+                f.extend_from_slice(&self.buf[off + hdrlen..off + hdrlen + caplen]);
+                self.queue.push_back(f);
             }
             off += (hdrlen + caplen + 3) & !3;
         }
@@ -168,14 +175,18 @@ impl Link for BpfLink {
             }
             self.parse(n as usize);
         }
-        match self.queue.pop_front() {
-            Some(f) if f.len() <= out.len() => {
-                out[..f.len()].copy_from_slice(&f);
-                Ok(Some(f.len()))
-            }
-            Some(_) => Ok(None),
-            None => Ok(None),
+        let Some(f) = self.queue.pop_front() else {
+            return Ok(None);
+        };
+        let n = f.len();
+        let fits = n <= out.len();
+        if fits {
+            out[..n].copy_from_slice(&f);
         }
+        if self.spare.len() < MAX_SPARE {
+            self.spare.push(f);
+        }
+        Ok(fits.then_some(n))
     }
 
     fn write_frame(&mut self, frame: &[u8]) -> io::Result<bool> {
@@ -210,6 +221,7 @@ mod tests {
             fd: f.into(),
             buf: vec![0; 4096],
             queue: VecDeque::new(),
+            spare: Vec::new(),
             known: HashSet::new(),
             host: None,
             max_packet: 1518,

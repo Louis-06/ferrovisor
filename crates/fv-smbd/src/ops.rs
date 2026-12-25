@@ -130,6 +130,9 @@ impl Server {
         if o.delete_on_close {
             let _ = self.delete_open(&o);
         }
+        if !o.locks.is_empty() {
+            self.locks_retry();
+        }
     }
 
     fn delete_open(&self, o: &Open) -> R<()> {
@@ -706,7 +709,20 @@ impl Server {
         Ok(Reply::ok(w.0))
     }
 
-    pub(crate) fn op_lock(&mut self, cx: &Cx, cc: &mut Cc, body: &[u8]) -> R<Reply> {
+    /// Le verrou demandé par `id` en heurte-t-il un autre du même fichier ? Un exclusif heurte tout
+    /// recouvrement, le sien compris ; un partagé seulement l'exclusif d'un autre.
+    pub(crate) fn lock_clash(&self, id: u64, want: &Lock) -> bool {
+        let Some(ident) = self.opens.get(&id).map(|o| o.ident) else {
+            return false;
+        };
+        let same = self.opens.iter().filter(|(_, o)| o.ident == ident);
+        same.flat_map(|(owner, o)| o.locks.iter().map(move |l| (*owner, l)))
+            .any(|(owner, l)| {
+                (want.exclusive || (l.exclusive && owner != id)) && l.overlaps(want.start, want.len)
+            })
+    }
+
+    pub(crate) fn op_lock(&mut self, cx: &Cx, cc: &mut Cc, hdr: &Hdr, body: &[u8]) -> R<Reply> {
         let mut r = Rd::new(body);
         if r.u16()? != 48 {
             return Err(status::INVALID_PARAMETER);
@@ -755,37 +771,30 @@ impl Server {
                     .ok_or(status::RANGE_NOT_LOCKED)?;
                 o.locks.swap_remove(i);
             }
+            self.locks_retry();
         } else {
             // Tout ou rien : un refus rend les plages déjà prises par cette requête.
             let held = self.opens[&id].locks.len();
             if held + ranges.len() > MAX_LOCKS {
                 return Err(status::INSUFFICIENT_RESOURCES);
             }
-            let ident = self.opens[&id].ident;
             for (start, len, flags) in ranges {
-                let exclusive = flags & EXCLUSIVE != 0;
-                // Un exclusif heurte tout recouvrement, le sien compris ; un partagé seulement
-                // l'exclusif d'un autre.
-                let clash =
-                    self.opens
-                        .iter()
-                        .filter(|(_, o)| o.ident == ident)
-                        .any(|(owner, o)| {
-                            o.locks.iter().any(|l| {
-                                (exclusive || (l.exclusive && *owner != id))
-                                    && l.overlaps(start, len)
-                            })
-                        });
+                let lock = Lock {
+                    start,
+                    len,
+                    exclusive: flags & EXCLUSIVE != 0,
+                };
+                let clash = self.lock_clash(id, &lock);
+                // Une plage seule peut attendre son tour ; plusieurs, ou une trame composée, non.
+                if clash && n == 1 && flags & FAIL_IMMEDIATELY == 0 && hdr.next == 0 {
+                    return self.lock_wait(cx, hdr, id, lock);
+                }
                 let o = self.opens.get_mut(&id).ok_or(status::FILE_CLOSED)?;
                 if clash {
                     o.locks.truncate(held);
                     return Err(status::LOCK_NOT_GRANTED);
                 }
-                o.locks.push(Lock {
-                    start,
-                    len,
-                    exclusive,
-                });
+                o.locks.push(lock);
             }
         }
         Ok(Reply::ok(vec![4, 0, 0, 0]))

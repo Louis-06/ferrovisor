@@ -988,3 +988,9 @@ fr: capture arrêtée : moins de {} Mio libres sur le volume du fichier
 en: Capture stopped: less than {1} MiB free on the file's volume
 fr: trop de niveaux imbriqués
 en: Too many nested levels
+fr: réveil : {}
+en: Wake-up: {1}
+fr: trop de demandes à la fois : connexion fermée
+en: Too many requests at once: connection closed
+fr: fil d'une demande : {}
+en: Request thread: {1}

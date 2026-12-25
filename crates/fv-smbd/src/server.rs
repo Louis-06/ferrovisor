@@ -670,7 +670,7 @@ impl Server {
             cmd::FLUSH => self.op_flush(&cx, cc, body),
             cmd::READ => self.op_read(&cx, cc, body),
             cmd::WRITE => self.op_write(&cx, cc, msg, body),
-            cmd::LOCK => self.op_lock(&cx, cc, body),
+            cmd::LOCK => self.op_lock(&cx, cc, hdr, body),
             cmd::IOCTL => self.op_ioctl(&cx, cc, msg, body),
             cmd::QUERY_DIRECTORY => self.op_query_directory(&cx, cc, msg, body),
             cmd::CHANGE_NOTIFY => self.op_change_notify(&cx, cc, hdr, body),

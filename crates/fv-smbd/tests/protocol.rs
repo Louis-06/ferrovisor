@@ -1770,3 +1770,46 @@ fn surveillance_ne_revele_pas_les_dossiers_proteges() {
     let seen = changes(&r.body);
     assert!(seen.iter().all(|(_, n)| !n.contains("secret")), "{seen:?}");
 }
+
+/// Un verrou tenu par un autre attend son tour (déverrouillage, fermeture), s'annule, et finit avec
+/// l'ouverture qui l'a demandé.
+#[test]
+fn verrou_en_attente() {
+    const EXCL: u32 = 0x2;
+    const UNLOCK: u32 = 0x4;
+    let mut e = Env::ready();
+    assert_eq!(put(&mut e.c, "v.bin", &[1u8; 100]), 0);
+    let (_, a) = create_shared(&mut e.c, "v.bin", RW, 7, 1);
+    let (_, b) = create_shared(&mut e.c, "v.bin", RW, 7, 1);
+    let lock = |e: &mut Env, fid, flags| e.c.request(cmd::LOCK, &lock_body(fid, &[(0, 10, flags)]));
+    assert_eq!(lock(&mut e, a, EXCL).status, 0);
+    // b attend ; les autres requêtes passent ; le déverrouillage de a lui donne la plage.
+    let r = lock(&mut e, b, EXCL);
+    assert_eq!((r.status, r.flags & 2), (status::PENDING, 2));
+    assert_eq!(e.c.read(a, 0, 10).status, 0);
+    assert_eq!(lock(&mut e, a, UNLOCK).status, 0);
+    let r = e.next();
+    assert_eq!((r.status, r.body), (0, vec![4, 0, 0, 0]));
+    assert_eq!(e.c.read(a, 0, 10).status, status::FILE_LOCK_CONFLICT);
+    // Annulation : a ne prend rien ensuite.
+    let r = lock(&mut e, a, EXCL);
+    assert_eq!(r.status, status::PENDING);
+    let mut m = e.c.build(cmd::CANCEL, &[4, 0, 0, 0], 0);
+    m[16] |= 2;
+    m[32..40].copy_from_slice(&r.msg[32..40]);
+    e.c.sign_in_place(&mut m);
+    e.c.send_frame(&m).unwrap();
+    assert_eq!(e.next().status, status::CANCELLED);
+    // L'ouverture qui attend se ferme.
+    assert_eq!(lock(&mut e, a, EXCL).status, status::PENDING);
+    assert_eq!(e.c.close(a).status, 0);
+    assert_eq!(e.next().status, status::RANGE_NOT_LOCKED);
+    // La fermeture du détenteur donne la plage.
+    let (_, c) = create_shared(&mut e.c, "v.bin", RW, 7, 1);
+    assert_eq!(lock(&mut e, c, EXCL).status, status::PENDING);
+    assert_eq!(e.c.close(b).status, 0);
+    assert_eq!(e.next().status, 0);
+    assert_eq!(e.c.write(c, 0, b"z").status, 0);
+    e.c.close(c);
+    e.finish();
+}
