@@ -546,5 +546,6 @@ maintenant par l'arrêt suivi, comme la fiche. Le message d'échec ne conseille 
 activé, et prévient une fois en cas de refus.
 
 **Aussi essayé** : Cohérence (entrée, sortie, app quittée pendant le mode : Windows retrouve son bureau), manette DualSense reconnue par
-Windows, sondes Direct3D 11 et 12. Non essayé : glisser à la vraie souris d'un gros fichier de Windows vers le Finder (la souris simulée
-échoue aussi entre deux fenêtres du Finder), enregistrement réel du micro.
+Windows, sondes Direct3D 11 et 12. Glisser à la
+souris d'un fichier de 2,2 Go de Windows vers le Finder, contenu identique. Micro autorisé : Windows reçoit un son, mais très faible, le
+volume d'entrée du Mac étant à 0 ; voix intelligible non vérifiée.
