@@ -1297,7 +1297,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Quitter pendant une opération l'interromprait : demander d'abord.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard Self.model?.hasCriticalOperation == true else { return .terminateNow }
+        let macOff = MacShutdown.requested(by: NSAppleEventManager.shared().currentAppleEvent)
+        guard Self.model?.hasCriticalOperation != true || confirmInterrupt() else { return .terminateCancel }
+        guard macOff, let model = Self.model else { return .terminateNow }
+        return macShutdown.hold(model)
+    }
+
+    private let macShutdown = MacShutdownGuard()
+
+    private func confirmInterrupt() -> Bool {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = String(localized: "Quitter pendant une opération en cours ?")
@@ -1306,7 +1314,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.addButton(withTitle: String(localized: "Annuler"))
         alert.addButton(withTitle: String(localized: "Quitter quand même"))
         NSApp.activate(ignoringOtherApps: true)
-        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     /// Retour sur l'app, ou menu ouvert (barre des menus) : la liste est relue tout de suite.

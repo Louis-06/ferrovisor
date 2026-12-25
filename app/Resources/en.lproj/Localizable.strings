@@ -664,3 +664,10 @@
 "Démarrer, afficher et arrêter les machines sans ouvrir de fenêtre. Avec l'icône, Ferrovisor reste ouvert quand vous fermez ses fenêtres." = "Start, show and stop machines without opening a window. With the icon, Ferrovisor stays open when you close its windows.";
 "Rechercher les nouvelles versions chaque jour" = "Check for new versions daily";
 "Une question par jour à GitHub, sans donnée de votre Mac. Rien n'est installé sans vous." = "One request per day to GitHub, with no data from your Mac. Nothing is installed without you.";
+"Des machines virtuelles sont encore en marche" = "Virtual machines are still running";
+"Éteindre le Mac maintenant revient pour elles à une coupure de courant : le travail non enregistré serait perdu." = "Turning off the Mac now is like a power cut for them: unsaved work would be lost.";
+"Ne pas éteindre le Mac" = "Keep the Mac On";
+"Éteindre quand même" = "Turn Off Anyway";
+"Extinction des machines virtuelles avant celle du Mac…" = "Shutting down the virtual machines before the Mac…";
+"Le Mac s'éteindra ensuite tout seul. Cela peut prendre une minute." = "The Mac will then turn off by itself. This can take a minute.";
+"« %@ » : %@" = "“%@”: %@";

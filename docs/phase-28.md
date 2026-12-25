@@ -564,3 +564,16 @@ un démarrage et 163 Mo/s à la seconde copie. Les 33 Mo/s relevés pendant les 
 
 **Fermeture de session pendant la Cohérence** (bêta 2, essai réel) : la session se ferme normalement, Windows retrouve aussitôt sa barre
 des tâches et ses pointeurs, la VM continue de tourner et l'app la retrouve à la session suivante, en affichage normal.
+
+## 28v. Éteindre le Mac avec des VM en marche
+
+Jusqu'ici, éteindre ou redémarrer le Mac coupait les VM comme une panne de courant. L'app retient maintenant l'extinction, éteint toutes
+les VM en même temps (une VM en pause reprend d'abord), puis laisse le Mac continuer. macOS donne la raison de la demande de quitter
+(`kAEQuitReason`) : une simple fermeture de session laisse toujours les VM en marche. « Ne pas éteindre le Mac » annule ; les VM à qui
+l'arrêt a déjà été demandé s'éteignent quand même. Si une VM ne s'éteint pas en 70 s environ, l'app demande quoi faire.
+
+**Limites** : l'app doit être ouverte (l'icône de la barre des menus suffit). macOS peut abandonner de lui-même une extinction qui attend
+trop longtemps : le Mac reste alors allumé.
+
+**Essayé** en envoyant à l'app la demande que macOS envoie : Windows et Ubuntu en pause éteints en 10 s ; annulation ; VM sans système,
+alerte après 75 s ; fermeture de session et ⌘Q, VM toujours en marche. Vraie extinction du Mac non essayée.

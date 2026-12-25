@@ -627,6 +627,18 @@ final class AppModel {
         }
     }
 
+    /// Éteint `machines` avant le Mac ; renvoie un message par machine qui n'a pas pu l'être.
+    func stopForMacShutdown(_ machines: [MacShutdown.Machine]) async -> [String] {
+        for m in machines { pending[m.name] = String(localized: "Arrêt en cours…") }
+        let service = service
+        let failed = await MacShutdown.stopAll(
+            machines, resume: { try await service.unpause($0) },
+            stop: { try await service.stop($0, force: false) })
+        for m in machines { pending[m.name] = nil }
+        await refresh()
+        return failed.map { String(localized: "« \($0.name) » : \(message(for: $0.error))") }
+    }
+
     func eject(_ name: String) async {
         await run(name, String(localized: "Éjection de l'ISO…")) { try await service.eject(name) }
     }
