@@ -43,6 +43,8 @@ pub struct Hdr {
     pub next: u32,
     pub message_id: u64,
     pub tree_id: u32,
+    /// Numéro d'une requête en attente (seulement avec `FLAG_ASYNC`).
+    pub async_id: u64,
     pub session_id: u64,
 }
 
@@ -63,7 +65,7 @@ pub fn parse_hdr(b: &[u8]) -> Option<Hdr> {
     let flags = r.u32().ok()?;
     let next = r.u32().ok()?;
     let message_id = r.u64().ok()?;
-    let (tree_id, _async) = if flags & FLAG_ASYNC != 0 {
+    let (tree_id, async_id) = if flags & FLAG_ASYNC != 0 {
         let a = r.u64().ok()?;
         (0, a)
     } else {
@@ -79,6 +81,7 @@ pub fn parse_hdr(b: &[u8]) -> Option<Hdr> {
         next,
         message_id,
         tree_id,
+        async_id,
         session_id,
     })
 }

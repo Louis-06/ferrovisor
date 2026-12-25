@@ -99,7 +99,7 @@ fn put_times(w: &mut Wr, i: &Info) {
 impl Server {
     // ---- table des ouvertures ------------------------------------------------------------------
 
-    fn fid(&self, cx: &Cx, cc: &Cc, f: &[u8; 16]) -> R<u64> {
+    pub(crate) fn fid(&self, cx: &Cx, cc: &Cc, f: &[u8; 16]) -> R<u64> {
         let id = if *f == FID_ANY {
             match cc.file_id {
                 Some(i) => i,
@@ -123,6 +123,7 @@ impl Server {
 
     /// Ferme une ouverture ; exécute la suppression à la fermeture si elle était demandée.
     pub(crate) fn close_open(&mut self, id: u64) {
+        self.notify_closed(id);
         let Some(o) = self.opens.remove(&id) else {
             return;
         };

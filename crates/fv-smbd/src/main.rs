@@ -74,8 +74,9 @@ fn main() -> ExitCode {
     let mut input = ManuallyDrop::new(unsafe { File::from_raw_fd(0) });
     let mut output = ManuallyDrop::new(unsafe { File::from_raw_fd(1) });
     let mut buffered = std::io::BufReader::with_capacity(256 * 1024, &mut *input);
-    let r = server.serve(&mut buffered, &mut *output, |auth| {
-        set_recv_timeout(if auth { 0 } else { PREAUTH_TIMEOUT });
+    let on_auth = |auth| set_recv_timeout(if auth { 0 } else { PREAUTH_TIMEOUT });
+    let r = server.serve_watching(&mut buffered, &mut *output, on_auth, |b| {
+        b.buffer().is_empty().then_some(0)
     });
     match r {
         Ok(()) => {

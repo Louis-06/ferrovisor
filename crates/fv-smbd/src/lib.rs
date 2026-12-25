@@ -6,10 +6,12 @@
 pub mod client;
 pub mod config;
 pub mod crypto;
+mod fsevents;
 pub mod fsops;
 mod locks;
 pub mod log;
 pub mod names;
+mod notify;
 pub mod ntlm;
 mod ops;
 pub mod proto;

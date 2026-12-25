@@ -595,6 +595,18 @@ démarrage/arrêt et une minute de charge mêlée, sans fuite.
 - Messages : numéro de carte réseau décalé d'un cran, JSON brut pour une touche inconnue, « 0×0 » pour une résolution refusée,
   confirmation demandée pour un instantané inexistant, « opération d'instantané » pour un simple démarrage.
 
-**Limites** : `CON`, `NUL`… restent refusés par Windows lui-même. Un fichier ajouté depuis le Mac n'apparaît pas tout seul dans
-l'Explorateur (actualiser avec F5) : notre serveur ne gère pas encore la surveillance des dossiers. Fenêtres de l'app non essayées ce
+**Limites** : `CON`, `NUL`… restent refusés par Windows lui-même. Fenêtres de l'app non essayées ce
 jour-là (Mac verrouillé).
+
+## 28x. Dossier partagé de Windows : actualisation automatique
+
+`fv-smbd` gère `CHANGE_NOTIFY` (`notify.rs`) : un fichier ajouté, modifié, renommé ou supprimé sur le Mac apparaît seul dans
+l'Explorateur. Les changements viennent de FSEvents (`fsevents.rs`), sous-dossiers compris ; la demande de Windows reste en attente
+sans bloquer les autres, et les changements arrivés entre deux demandes sont gardés (512 par dossier, puis relecture demandée). Les
+dossiers cachés de Ferrovisor et les liens symboliques ne sont jamais annoncés.
+
+**Essayé** dans Windows 11 : `FileSystemWatcher` reçoit création, modification, suppression, renommage et sous-dossiers en moins de
+0,5 s ; 200 fichiers d'un coup, 200 annoncés ; l'Explorateur ouvert se met à jour sans F5.
+
+**Limites** : un renommage est annoncé comme une suppression puis une création. Une liste que Windows garde en mémoire (une dizaine de
+secondes) peut dater d'avant l'ouverture de la fenêtre, jusqu'au changement suivant.

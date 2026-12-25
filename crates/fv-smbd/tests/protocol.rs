@@ -65,7 +65,7 @@ impl Env {
                     hidden: true,
                 },
             ],
-            protected: Vec::new(),
+            protected: vec![share.join("secret")],
             log_dir: None,
         };
         let (a, b) = UnixStream::pair().unwrap();
@@ -76,7 +76,8 @@ impl Env {
         let srv = std::thread::spawn(move || {
             let mut rd = &b;
             let mut wr = &b;
-            let _ = server.serve(&mut rd, &mut wr, |_| {});
+            let fd = std::os::fd::AsRawFd::as_raw_fd(&b);
+            let _ = server.serve_watching(&mut rd, &mut wr, |_| {}, |_| Some(fd));
         });
         let mut c = Client::new(a);
         let r = c.negotiate(dialects, algs);
@@ -877,12 +878,12 @@ fn limites_et_requetes_hostiles() {
         .u32(0)
         .u8(0);
     assert_eq!(e.c.request(cmd::IOCTL, &io.0).status, status::NOT_SUPPORTED);
-    // CHANGE_NOTIFY : proprement non pris en charge.
+    // CHANGE_NOTIFY : seul un dossier se surveille.
     let mut cn = Wr::new();
     cn.u16(32).u16(0).u32(4096).bytes(&f).u32(0xff).u32(0);
     assert_eq!(
         e.c.request(cmd::CHANGE_NOTIFY, &cn.0).status,
-        status::NOT_SUPPORTED
+        status::INVALID_PARAMETER
     );
     // Contexte de création MxAc, QFid, DHnQ (ignoré).
     let mut ctxs = Wr::new();
@@ -1595,4 +1596,177 @@ fn dossier_avec_entree_cachee_au_listage_non_supprimable() {
     assert_eq!(e.c.set_delete(d).status, status::DIRECTORY_NOT_EMPTY);
     e.c.close(d);
     e.finish();
+}
+
+// ---- surveillance des dossiers (CHANGE_NOTIFY) ---------------------------------------------------
+
+const TREE: u16 = 1;
+
+fn notify_body(fid: [u8; 16], flags: u16, max: u32) -> Vec<u8> {
+    let mut w = Wr::new();
+    w.u16(32).u16(flags).u32(max).bytes(&fid).u32(0x17f).u32(0);
+    w.0
+}
+
+/// Changements `(action, nom)` d'une réponse.
+fn changes(body: &[u8]) -> Vec<(u32, String)> {
+    let mut r = Rd::new(body);
+    assert_eq!((r.u16().unwrap(), r.u16().unwrap()), (9, 72));
+    let len = r.u32().unwrap() as usize;
+    let data = &body[8..8 + len];
+    let (mut off, mut out) = (0, Vec::new());
+    loop {
+        let mut r = Rd::new(&data[off..]);
+        let (next, action, n) = (r.u32().unwrap(), r.u32().unwrap(), r.u32().unwrap());
+        let name = &data[off + 12..off + 12 + n as usize];
+        out.push((action, fv_smbd::wire::utf16le_to_string(name).unwrap()));
+        if next == 0 {
+            return out;
+        }
+        off += next as usize;
+    }
+}
+
+impl Env {
+    fn ready() -> Self {
+        let mut e = Self::new();
+        e.login();
+        e
+    }
+
+    fn open_dir(&mut self, name: &str) -> [u8; 16] {
+        let r = self.c.create(name, READ, 1, 1);
+        assert_eq!(r.status, status::SUCCESS);
+        fid_of(&r.body, 64)
+    }
+
+    /// Lance une surveillance ; rend son numéro asynchrone.
+    fn watch(&mut self, fid: [u8; 16], flags: u16) -> [u8; 8] {
+        let r = self
+            .c
+            .request(cmd::CHANGE_NOTIFY, &notify_body(fid, flags, 4096));
+        assert_eq!((r.status, r.flags & 2), (status::PENDING, 2));
+        r.msg[32..40].try_into().unwrap()
+    }
+
+    fn next(&mut self) -> fv_smbd::client::Resp {
+        let f = self.c.recv_frame().expect("réponse différée");
+        let r = self.c.parse_resp(&f, true);
+        assert_ne!(r.flags & 8, 0, "réponse définitive non signée");
+        r
+    }
+
+    /// Relance la surveillance jusqu'à voir `want`.
+    fn wait_change(&mut self, fid: [u8; 16], flags: u16, want: (u32, &str)) {
+        let mut seen = Vec::new();
+        for _ in 0..40 {
+            let mut r = self
+                .c
+                .request(cmd::CHANGE_NOTIFY, &notify_body(fid, flags, 4096));
+            if r.status == status::PENDING {
+                r = self.next();
+            }
+            assert_eq!(r.status, status::SUCCESS);
+            seen.extend(changes(&r.body));
+            if seen.iter().any(|(a, n)| (*a, n.as_str()) == want) {
+                return;
+            }
+        }
+        panic!("{want:?} jamais vu : {seen:?}");
+    }
+}
+
+#[test]
+fn surveillance_ajout_modification_suppression() {
+    let mut e = Env::ready();
+    let d = e.open_dir("");
+    e.watch(d, 0);
+    fs::write(e.share.join("nouveau:é.txt"), b"x").unwrap();
+    let r = e.next();
+    assert_eq!(r.command, cmd::CHANGE_NOTIFY);
+    assert!(changes(&r.body)
+        .iter()
+        .any(|(_, n)| n == "nouveau\u{F022}é.txt"));
+    fs::rename(e.share.join("nouveau:é.txt"), e.share.join("b")).unwrap();
+    e.wait_change(d, 0, (1, "b"));
+    fs::remove_file(e.share.join("b")).unwrap();
+    e.wait_change(d, 0, (2, "b"));
+}
+
+#[test]
+fn surveillance_des_sous_dossiers() {
+    let mut e = Env::ready();
+    fs::create_dir_all(e.share.join("a/b")).unwrap();
+    let d = e.open_dir("");
+    e.watch(d, TREE);
+    fs::write(e.share.join("a/b/f"), b"x").unwrap();
+    e.next();
+    fs::write(e.share.join("a/b/g"), b"x").unwrap();
+    e.wait_change(d, TREE, (1, "a\\b\\g"));
+}
+
+#[test]
+fn surveillance_annulee_ou_fermee_sans_bloquer_le_reste() {
+    let mut e = Env::ready();
+    fs::write(e.share.join("f"), b"contenu").unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    let d = e.open_dir("");
+    let id = e.watch(d, 0);
+    // Le serveur répond aux autres requêtes pendant l'attente.
+    let f = e.c.open_ro("f").unwrap();
+    assert_eq!(e.c.read(f, 0, 7).status, status::SUCCESS);
+    let mut m = e.c.build(cmd::CANCEL, &[4, 0, 0, 0], 0);
+    m[16] |= 2;
+    m[32..40].copy_from_slice(&id);
+    e.c.sign_in_place(&mut m);
+    // La signature d'une annulation a son propre nonce en GMAC ; ici CMAC : la même.
+    e.c.send_frame(&m).unwrap();
+    assert_eq!(e.next().status, status::CANCELLED);
+    e.watch(d, 0);
+    assert_eq!(e.c.close(d).status, status::SUCCESS);
+    assert_eq!(e.next().status, status::NOTIFY_CLEANUP);
+    // Un fichier ne se surveille pas.
+    let r = e.c.request(cmd::CHANGE_NOTIFY, &notify_body(f, 0, 4096));
+    assert_eq!(r.status, status::INVALID_PARAMETER);
+}
+
+/// Cent fichiers d'un coup, puis plus rien : tous annoncés, ou une relecture demandée.
+#[test]
+fn surveillance_rafale() {
+    let mut e = Env::ready();
+    let d = e.open_dir("");
+    e.watch(d, 0);
+    for i in 0..100 {
+        fs::write(e.share.join(format!("r{i}")), b"x").unwrap();
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut r = e.next();
+    while seen.len() < 100 {
+        if r.status == status::NOTIFY_ENUM_DIR {
+            return;
+        }
+        seen.extend(changes(&r.body).into_iter().map(|(_, n)| n));
+        if seen.len() < 100 {
+            r = e.c.request(cmd::CHANGE_NOTIFY, &notify_body(d, 0, 65536));
+            if r.status == status::PENDING {
+                r = e.next();
+            }
+        }
+    }
+}
+
+/// Les données de Ferrovisor cachées par le partage n'apparaissent pas non plus ici.
+#[test]
+fn surveillance_ne_revele_pas_les_dossiers_proteges() {
+    let mut e = Env::ready();
+    fs::create_dir(e.share.join("secret")).unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    let d = e.open_dir("");
+    e.watch(d, TREE);
+    fs::write(e.share.join("secret/cle"), b"x").unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    fs::write(e.share.join("public"), b"x").unwrap();
+    let r = e.next();
+    let seen = changes(&r.body);
+    assert!(seen.iter().all(|(_, n)| !n.contains("secret")), "{seen:?}");
 }

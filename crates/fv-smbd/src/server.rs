@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
+use std::os::fd::RawFd;
 
 use crate::config::Config;
 use crate::crypto::{self, SignAlg};
@@ -116,23 +117,25 @@ pub(crate) struct Cx {
     pub share: Option<usize>,
 }
 
-enum Post {
+pub(crate) enum Post {
     None,
     Negotiate(Vec<u8>),
     SessionMore(u64),
 }
 
-struct Out {
-    command: u16,
-    status: Status,
-    credit_charge: u16,
-    credit: u16,
-    message_id: u64,
-    tree_id: u32,
-    session_id: u64,
-    body: Vec<u8>,
-    sign: Option<(SignAlg, [u8; 16])>,
-    post: Post,
+pub(crate) struct Out {
+    pub command: u16,
+    pub status: Status,
+    pub credit_charge: u16,
+    pub credit: u16,
+    pub message_id: u64,
+    pub tree_id: u32,
+    pub session_id: u64,
+    /// Réponse à une requête mise en attente : ce numéro remplace l'arbre dans l'en-tête.
+    pub async_id: Option<u64>,
+    pub body: Vec<u8>,
+    pub sign: Option<(SignAlg, [u8; 16])>,
+    pub post: Post,
 }
 
 pub struct Server {
@@ -161,6 +164,17 @@ pub struct Server {
     logon_failures: u32,
     pub terminate: bool,
     pub(crate) log: Log,
+    pub(crate) notify: crate::notify::Notify,
+}
+
+/// Écrit une trame précédée de sa longueur.
+pub(crate) fn write_frame<W: Write>(w: &mut W, frame: &[u8]) -> std::io::Result<()> {
+    let n = frame.len();
+    let mut out = Vec::with_capacity(4 + n);
+    out.extend_from_slice(&[0, (n >> 16) as u8, (n >> 8) as u8, n as u8]);
+    out.extend_from_slice(frame);
+    w.write_all(&out)?;
+    w.flush()
 }
 
 impl Server {
@@ -202,6 +216,7 @@ impl Server {
             next_open: 1,
             max_listed: MAX_LISTED,
             logon_failures: 0,
+            notify: Default::default(),
             terminate: false,
             log,
         }
@@ -220,6 +235,10 @@ impl Server {
     }
 
     /// Algorithme de signature négocié (tests).
+    pub(crate) fn session_key(&self, sid: u64) -> Option<[u8; 16]> {
+        self.sessions.get(&sid).map(|s| s.signing_key)
+    }
+
     pub fn sign_alg(&self) -> SignAlg {
         self.sign_alg
     }
@@ -246,11 +265,26 @@ impl Server {
         &mut self,
         r: &mut R,
         w: &mut W,
+        on_auth: impl FnMut(bool),
+    ) -> std::io::Result<()> {
+        self.serve_watching(r, w, on_auth, |_| None)
+    }
+
+    /// Comme [`Self::serve`], en envoyant aussi les changements des dossiers surveillés pendant
+    /// l'attente. `idle` rend le descripteur à attendre, ou `None` si des octets sont déjà lus.
+    pub fn serve_watching<R: Read, W: Write>(
+        &mut self,
+        r: &mut R,
+        w: &mut W,
         mut on_auth: impl FnMut(bool),
+        idle: impl Fn(&R) -> Option<RawFd>,
     ) -> std::io::Result<()> {
         let mut buf: Vec<u8> = Vec::new();
         let mut was_auth = false;
         loop {
+            if let Some(fd) = idle(r) {
+                self.notify_wait(fd, w)?;
+            }
             let mut h = [0u8; 4];
             match r.read_exact(&mut h) {
                 Ok(()) => {}
@@ -282,13 +316,11 @@ impl Server {
             buf.resize(len, 0);
             r.read_exact(&mut buf)?;
             if let Some(resp) = self.handle_frame(&buf) {
-                let n = resp.len();
-                let mut out = Vec::with_capacity(4 + n);
-                out.extend_from_slice(&[0, (n >> 16) as u8, (n >> 8) as u8, n as u8]);
-                out.extend_from_slice(&resp);
-                w.write_all(&out)?;
-                w.flush()?;
+                write_frame(w, &resp)?;
             }
+            // Jamais avant la réponse provisoire de la demande concernée.
+            self.notify_collect();
+            self.notify_flush(w)?;
             let a = self.authenticated();
             if a != was_auth {
                 was_auth = a;
@@ -399,7 +431,7 @@ impl Server {
         self.assemble(outs)
     }
 
-    fn assemble(&mut self, outs: Vec<Out>) -> Option<Vec<u8>> {
+    pub(crate) fn assemble(&mut self, outs: Vec<Out>) -> Option<Vec<u8>> {
         if outs.is_empty() {
             return None;
         }
@@ -419,6 +451,10 @@ impl Server {
                 o.tree_id,
                 o.session_id,
             );
+            if let Some(a) = o.async_id {
+                m[16] |= FLAG_ASYNC as u8;
+                m[32..40].copy_from_slice(&a.to_le_bytes());
+            }
             m.extend_from_slice(&o.body);
             if i + 1 < n {
                 while m.len() % 8 != 0 {
@@ -497,6 +533,9 @@ impl Server {
             cmd::ECHO => Reply::ok(vec![4, 0, 0, 0]),
             cmd::CANCEL => {
                 self.log.trace(|| "annulation".into());
+                if self.authorize(hdr, msg, sid).is_ok() {
+                    self.notify_cancel(hdr);
+                }
                 return None;
             }
             _ => match self.authorize(hdr, msg, sid) {
@@ -535,6 +574,11 @@ impl Server {
                 }
             }
         }
+        // Une réponse provisoire n'est pas signée (le client ne la vérifie pas, MS-SMB2 3.2.5.1.3).
+        let async_id = self.notify.started.take();
+        if async_id.is_some() {
+            sign = None;
+        }
         // Comptabilité des crédits : la requête en consomme `max(1, CreditCharge)`. On en accorde au
         // moins autant (sinon la fenêtre d'un client qui lit par 1 Mio se vide et il bloque), au
         // moins ce qu'il demande, dans la limite de la fenêtre.
@@ -555,6 +599,7 @@ impl Server {
             message_id: hdr.message_id,
             tree_id: out_tid,
             session_id: out_sid,
+            async_id,
             body: reply.body,
             sign,
             post: match post {
@@ -628,7 +673,7 @@ impl Server {
             cmd::LOCK => self.op_lock(&cx, cc, body),
             cmd::IOCTL => self.op_ioctl(&cx, cc, msg, body),
             cmd::QUERY_DIRECTORY => self.op_query_directory(&cx, cc, msg, body),
-            cmd::CHANGE_NOTIFY => Err(status::NOT_SUPPORTED),
+            cmd::CHANGE_NOTIFY => self.op_change_notify(&cx, cc, hdr, body),
             cmd::QUERY_INFO => self.op_query_info(&cx, cc, msg, body),
             cmd::SET_INFO => self.op_set_info(&cx, cc, msg, body),
             cmd::OPLOCK_BREAK => Err(status::INVALID_DEVICE_REQUEST),
