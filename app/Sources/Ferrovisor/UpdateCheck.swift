@@ -162,15 +162,3 @@ struct UpdateSheet: View {
         .interactiveDismissDisabled(updates.progress != nil)
     }
 }
-
-struct UpdateCommands: Commands {
-    @Bindable var updates: UpdateCheck
-
-    var body: some Commands {
-        CommandGroup(after: .appInfo) {
-            Button("Rechercher une nouvelle version…") { Task { await updates.check(asked: true) } }
-                .disabled(updates.checking)
-            Toggle("Vérifier chaque jour", isOn: $updates.automatic)
-        }
-    }
-}

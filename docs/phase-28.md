@@ -512,3 +512,31 @@ retirées (exports UniFFI et restes de l'ancien moteur).
 
 **Réseau** : envoi depuis la VM 460 à 535 Mo/s, réception 760 à 1 120 Mo/s (Ubuntu, NAT). L'envoi se fait paquet par paquet ; le grouper
 (TSO) demanderait de revoir le démon, laissé pour après la bêta.
+
+## 28t. Menus de l'app et essais de la bêta
+
+**Menus** (`app/Sources/Ferrovisor/Menus.swift`), un sujet par menu :
+
+| Menu | Contenu |
+|---|---|
+| Ferrovisor | recherche de version, Réglages… (⌘,) : icône de la barre des menus, recherche quotidienne |
+| Fichier | nouvelle machine |
+| Présentation | Cohérence, plein écran |
+| Machine | nom de la VM visée, puis marche et arrêt, instantanés et clone, matériel, suppression |
+| Fenêtre | machines virtuelles, réseaux, topologie |
+| Aide | documentation, nouveautés, signalement, diagnostic, licences |
+
+Avant, « Machine » était presque vide sans écran ouvert et ne disait pas quelle VM il visait. Les confirmations (suppression, arrêt
+forcé, matériel) sont maintenant liées à un nom de VM, pas à la fiche affichée. Réseaux et Topologie sont des fenêtres uniques : chaque
+clic en ouvrait une nouvelle.
+
+**Instantané « disque seul » de Windows** : l'écriture des données en attente passait par PowerShell, qui met 40 à 45 s juste après le
+démarrage ; au-delà de 30 s elle était abandonnée avec une simple ligne de journal. `fsutil volume flush` met 3,5 s au même moment
+(deux démarrages). Une fois Windows au repos, l'instantané entier prenait déjà 1 s.
+
+**Arrêt refusé** : Ubuntu bloque l'extinction pendant ses mises à jour automatiques. Le menu « Machine » n'en disait rien ; il passe
+maintenant par l'arrêt suivi, comme la fiche. Le message d'échec ne conseille plus `--force`.
+
+**Essais faits sur la bêta 1** : mise à jour depuis l'alpha 1 (agent compris), fichier de 2,3 Go dans les deux sens par glisser simulé
+(contenu identique ; Windows vers Mac en 70 s), instantané « disque seul » avec la 3D et retour, réseaux, pare-feu, capture, abandon d'un
+état suspendu fenêtre principale fermée. Tunnel non essayé (`cloudflared` absent).

@@ -949,7 +949,9 @@ impl Manager {
         let command = if config.is_linux() {
             "sync"
         } else {
-            "powershell -NoProfile -NonInteractive -Command \"Write-VolumeCache -DriveLetter $env:SystemDrive[0]\""
+            // Pas PowerShell (`Write-VolumeCache`) : 40 à 45 s juste après le démarrage de Windows, donc
+            // au-delà du délai ; `fsutil` fait la même écriture en 3,5 s au même moment.
+            "fsutil volume flush %SystemDrive%"
         };
         match link.exec_sync(command, std::time::Duration::from_secs(30)) {
             Ok(out) if out.trim().is_empty() => {}

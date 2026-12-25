@@ -33,8 +33,11 @@ final class AppModel {
     @ObservationIgnored private var diskFullShown: Set<String> = []
     var toolChecks: [ToolCheck] = []
     var showNewVM = false
-    /// Confirmation de suppression (état porté par le modèle faute de @State, voir FerrovisorApp).
-    var confirmingDelete = false
+    /// VM dont on demande la confirmation, par son nom : la fiche affichée peut changer entre-temps.
+    var deleting: String?
+    var forcingStop: String?
+    /// VM dont la feuille « Matériel » est ouverte.
+    var editingHardware: String?
     let draft = NewVMDraft()
     /// État de la fenêtre « Instantanés » et de la feuille « Cloner… ».
     let snapshotUI = SnapshotUI()
@@ -354,12 +357,6 @@ final class AppModel {
             return String(localized: "Redémarrez la VM pour activer le partage (le moteur ne l'ajoute pas à chaud).")
         }
         return nil
-    }
-
-    /// Arrête Windows par l'agent s'il est connecté, sinon par ACPI.
-    func shutdownWindows(_ name: String) async {
-        if agents[name]?.shutdown(reboot: false) == true { return }
-        await stop(name, force: false)
     }
 
     /// Redémarre Windows (nécessite l'agent).

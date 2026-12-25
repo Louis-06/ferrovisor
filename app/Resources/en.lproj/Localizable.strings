@@ -64,7 +64,6 @@
 "Arrêt en cours…" = "Shutting down…";
 "Arrêt forcé…" = "Force stopping…";
 "Arrêter" = "Shut down";
-"Arrêter la VM" = "Shut down VM";
 "Arrêtez la VM pour pouvoir restaurer le disque seul." = "Shut down the VM to restore the disk only.";
 "Arrêtée" = "Stopped";
 "Assistant de session" = "Session helper";
@@ -115,8 +114,6 @@
 "Cloner" = "Clone";
 "Cloner « %@ »" = "Clone “%@”";
 "Cloner…" = "Clone…";
-"Cohérence" = "Coherence";
-"Cohérence (indisponible : %@)" = "Coherence (unavailable: %@)";
 "Cohérence impossible : %@." = "Can’t use Coherence: %@.";
 "Cohérence impossible : quittez d'abord le plein écran." = "Can’t use Coherence: leave full screen first.";
 "Compte" = "Account";
@@ -289,7 +286,6 @@
 "Les réseaux en pont et hôte seul cesseront de fonctionner jusqu'à la réinstallation. macOS demandera votre mot de passe administrateur." = "Bridged and host-only networks will stop working until you reinstall. macOS will ask for your administrator password.";
 "Les statistiques en direct s'affichent quand la VM tourne." = "Live statistics appear while the VM is running.";
 "Les tunnels exigent le réseau de Ferrovisor : ajoutez d'abord une carte à cette VM, ci-dessus." = "Tunnels require Ferrovisor networking: first add an adapter to this VM, above.";
-"Licences des composants…" = "Component licenses…";
 "Liens : trait plein = câble branché ; pointillé orange = câble coupé ; pointillé gris = lien conceptuel (pont sans assistant, redirections, sortie imposée)." = "Links: solid line = cable plugged in; dashed orange = cable unplugged; dashed gray = conceptual link (bridge without helper, forwarding, forced egress).";
 "Long." = "Len.";
 "Machine virtuelle arrêtée" = "Virtual machine stopped";
@@ -318,6 +314,7 @@
 "Nom d'hôte public (app.exemple.fr)" = "Public hostname (app.example.com)";
 "Nom du clone" = "Clone name";
 "Nouveau réseau" = "New network";
+"Nouveau…" = "New…";
 "Nouveau réseau…" = "New network…";
 "Nouvel essai…" = "Retrying…";
 "Nouvelle machine virtuelle" = "New virtual machine";
@@ -379,7 +376,6 @@
 "Recherche impossible" = "Can’t check for updates";
 "Rechercher une nouvelle version…" = "Check for updates…";
 "Redirections de ports" = "Port forwarding";
-"Redémarrer la VM" = "Restart VM";
 "Redémarrez la VM pour activer le partage (le moteur ne l'ajoute pas à chaud)." = "Restart the VM to turn on sharing (the engine can’t add it live).";
 "Remarque" = "Note";
 "Rend un service de la VM joignable de l'extérieur, avec des outils que vous installez vous-même (Ferrovisor ne télécharge ni n'installe rien)." = "Makes a VM service reachable from outside, using tools you install yourself (Ferrovisor doesn’t download or install anything).";
@@ -474,7 +470,6 @@
 "Tirez le rond au bout d'un lien jusqu'à un autre réseau pour déplacer la carte (VM arrêtée)." = "Drag the dot at the end of a link to another network to move the adapter (VM stopped).";
 "Tirez le « + » sous une VM jusqu'à un réseau pour ajouter une carte." = "Drag the “+” under a VM to a network to add an adapter.";
 "Topologie du réseau" = "Network topology";
-"Topologie du réseau…" = "Network topology…";
 "Topologie…" = "Topology…";
 "Tous" = "All";
 "Toutes les cartes" = "All adapters";
@@ -504,7 +499,6 @@
 "Votre Mac héberge les machines virtuelles. Les réseaux « Hôte seul » ont une interface côté Mac ; les redirections de ports (pointillés) exposent des services de VM sur 127.0.0.1." = "Your Mac hosts the virtual machines. Host-only networks have an interface on the Mac side; port forwarding (dashed lines) exposes VM services on 127.0.0.1.";
 "Vous répondez vous-même aux questions de l'installation de Windows." = "You answer the Windows installation questions yourself.";
 "Vulkan et Direct3D 11 accélérés par le GPU du Mac. Le pilote 3D n'est pas signé par Microsoft : Windows passe en mode test (filigrane « Mode test ») et Secure Boot est coupé. L'installation est automatique. Fonctionnalité expérimentale." = "Vulkan and Direct3D 11 accelerated by the Mac’s GPU. The 3D driver isn’t signed by Microsoft: Windows switches to test mode (“Test Mode” watermark) and Secure Boot is turned off. Installation is automatic. Experimental feature.";
-"Vérifier chaque jour" = "Check daily";
 "Windows 11 Pro dans la langue de l'ISO, compte local « ferrovisor » sans mot de passe, outils Ferrovisor installés : rien à faire, la VM redémarre seule sur le bureau (une dizaine de minutes). Activez Windows ensuite avec votre propre clé." = "Windows 11 Pro in the language of the ISO, local account “ferrovisor” with no password, Ferrovisor tools installed: nothing to do, the VM restarts on its own to the desktop (about ten minutes). Activate Windows afterward with your own key.";
 "Windows redémarrera. Le certificat de test est ajouté aux autorités de confiance de Windows et le mode test (filigrane « Mode test ») reste actif." = "Windows will restart. The test certificate is added to Windows’ trusted authorities and test mode (“Test Mode” watermark) stays on.";
 "Zoom %lld pour cent" = "Zoom %lld percent";
@@ -657,3 +651,15 @@
 "Installer « %@ » à la main ?" = "Install “%@” manually?";
 "Effacer le disque et installer à la main" = "Erase the disk and install manually";
 "Copie de fichiers impossible : %@" = "Cannot copy files: %@";
+"Machines virtuelles" = "Virtual Machines";
+"Documentation de Ferrovisor" = "Ferrovisor Documentation";
+"Nouveautés des versions" = "Release Notes";
+"Licences des composants" = "Component Licenses";
+"Passer en Cohérence" = "Enter Coherence";
+"Gérer les instantanés…" = "Manage Snapshots…";
+"Modifier le matériel…" = "Edit Hardware…";
+"Redémarrer" = "Restart";
+"Aucune machine virtuelle choisie" = "No Virtual Machine Selected";
+"Démarrer, afficher et arrêter les machines sans ouvrir de fenêtre. Avec l'icône, Ferrovisor reste ouvert quand vous fermez ses fenêtres." = "Start, show and stop machines without opening a window. With the icon, Ferrovisor stays open when you close its windows.";
+"Rechercher les nouvelles versions chaque jour" = "Check for new versions daily";
+"Une question par jour à GitHub, sans donnée de votre Mac. Rien n'est installé sans vous." = "One request per day to GitHub, with no data from your Mac. Nothing is installed without you.";

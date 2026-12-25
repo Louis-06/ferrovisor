@@ -128,8 +128,9 @@ pub fn wait_gone_with_grace(pid: u32, start: Instant, timeout: Duration) -> bool
 /// Message d'un arrêt ACPI sans effet : durée réellement attendue (délai et marge).
 pub fn stop_timeout_message(waited: Duration) -> String {
     format!(
-        "l'invité n'a pas éteint la VM après {} s (Windows attend peut-être une application \
-         ouverte : réessayez dans un instant ou avec --force)",
+        "la VM ne s'est pas éteinte après {} s : une application ouverte attend peut-être une \
+         réponse, ou des mises à jour s'installent. Regardez son écran puis réessayez ; forcer \
+         l'arrêt pendant une mise à jour peut abîmer le système",
         waited.as_secs()
     )
 }
@@ -178,7 +179,8 @@ mod tests {
     fn message_d_arret_donne_la_duree_reellement_attendue() {
         let m = stop_timeout_message(Duration::from_secs(70));
         assert!(m.contains("après 70 s"), "{m}");
-        assert!(m.contains("--force"));
+        // Forcer pendant une mise à jour du système l'abîme : le message prévient, il n'y pousse pas.
+        assert!(m.contains("mises à jour") && !m.contains("--force"), "{m}");
     }
 
     #[test]

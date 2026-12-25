@@ -27,8 +27,9 @@ struct NetworksWindow: View {
                         ui.startCreate(existing: ui.networks.map(\.name))
                         Task { await model.loadNetHelper() }
                     } label: {
-                        Label("Nouveau réseau…", systemImage: "plus")
+                        Label("Nouveau…", systemImage: "plus")
                     }
+                    .help("Nouveau réseau")
                     Button {
                         openWindow(id: "topology")
                     } label: {

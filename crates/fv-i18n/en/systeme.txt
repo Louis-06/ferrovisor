@@ -133,8 +133,8 @@ fr: socket de la carte {=} : {}
 en: socket of network adapter {1}: {2}
 fr: connexion de la carte {=} : {}
 en: connecting network adapter {1}: {2}
-fr: l'invité n'a pas éteint la VM après {=} s (Windows attend peut-être une application ouverte : réessayez dans un instant ou avec --force)
-en: the guest did not power off the VM after {1} s (Windows may be waiting for an open app: try again in a moment or with --force)
+fr: la VM ne s'est pas éteinte après {=} s : une application ouverte attend peut-être une réponse, ou des mises à jour s'installent. Regardez son écran puis réessayez ; forcer l'arrêt pendant une mise à jour peut abîmer le système
+en: the VM did not shut down after {1} s: an open app may be waiting for an answer, or updates may be installing. Look at its screen, then try again; forcing it off during an update can damage the system
 fr: duplication du journal
 en: duplicating the log
 fr: connexion fermée par le moteur

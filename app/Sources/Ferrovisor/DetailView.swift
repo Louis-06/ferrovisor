@@ -40,8 +40,6 @@ struct DetailView: View {
     @State private var confirmingDriverInstall = false
     @State private var confirmingGpuDisable = false
     @State private var confirmingSecureBootCut = false
-    @State private var confirmingForceStop = false
-    @State private var editingHardware = false
     @State private var confirmingReinstall = false
     @State private var confirmingManualInstall = false
 
@@ -81,7 +79,6 @@ struct DetailView: View {
             await model.loadNetworks()
             await model.loadNics(vm.name)
         }
-        .modifier(MachineDialogs(vm: vm, confirmingForceStop: $confirmingForceStop))
         .modifier(Gpu3dDialogs(
             vm: vm, confirmingSecureBootCut: $confirmingSecureBootCut,
             confirmingDriverInstall: $confirmingDriverInstall, confirmingGpuDisable: $confirmingGpuDisable))
@@ -111,7 +108,7 @@ struct DetailView: View {
                 Menu {
                     PowerMenu(vm: vm, model: model)
                     Divider()
-                    Button("Forcer l'arrêt…", role: .destructive) { confirmingForceStop = true }
+                    Button("Forcer l'arrêt…", role: .destructive) { model.forcingStop = vm.name }
                 } label: {
                     Label("Arrêter", systemImage: "stop.fill")
                 } primaryAction: {
@@ -303,11 +300,10 @@ struct DetailView: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
             LabeledContent("Matériel") {
-                Button("Modifier…") { editingHardware = true }
+                Button("Modifier…") { model.editingHardware = vm.name }
                     .help("Processeurs, mémoire et disque (VM arrêtée)")
                     .disabled(!idle || !isStopped || !vm.engineNative)
             }
-            .sheet(isPresented: $editingHardware) { HardwareSheet(vm: vm) }
             Toggle(
                 "Démarrer à l'ouverture de session",
                 isOn: Binding(
@@ -353,7 +349,7 @@ struct DetailView: View {
             HStack {
                 Button("Afficher dans le Finder") { model.revealInFinder(vm.name) }
                 Spacer()
-                Button("Supprimer…", role: .destructive) { model.confirmingDelete = true }
+                Button("Supprimer…", role: .destructive) { model.deleting = vm.name }
                     .help("VM arrêtée seulement")
                     .disabled(!idle || vm.state != .stopped)
             }
@@ -855,36 +851,6 @@ struct DetailView: View {
                 .textSelection(.enabled)
                 .fullText()
                 .multilineTextAlignment(.trailing)
-        }
-    }
-}
-
-/// Suppression et arrêt forcé.
-private struct MachineDialogs: ViewModifier {
-    @Environment(AppModel.self) private var model
-    let vm: VmInfo
-    @Binding var confirmingForceStop: Bool
-
-    func body(content: Content) -> some View {
-        @Bindable var model = model
-        return content
-        .confirmationDialog(
-            "Supprimer « \(vm.name) » ?", isPresented: $model.confirmingDelete, titleVisibility: .visible
-        ) {
-            Button("Supprimer définitivement", role: .destructive) {
-                Task { await model.delete(vm.name) }
-            }
-        } message: {
-            Text("La VM et son disque seront supprimés. Cette action est irréversible.")
-        }
-        .confirmationDialog(
-            "Forcer l'arrêt de « \(vm.name) » ?", isPresented: $confirmingForceStop, titleVisibility: .visible
-        ) {
-            Button("Forcer l'arrêt", role: .destructive) {
-                Task { await model.stop(vm.name, force: true) }
-            }
-        } message: {
-            Text("La VM est coupée comme si on débranchait l'ordinateur : le travail non enregistré est perdu.")
         }
     }
 }

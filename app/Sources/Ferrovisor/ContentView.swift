@@ -42,6 +42,7 @@ struct ContentView: View {
                 get: { model.cloneUI.source != nil },
                 set: { if !$0 && !model.cloneUI.working { model.cloneUI.source = nil } })
         ) { CloneSheet() }
+        .modifier(MachineDialogs())
         .alert(
             "Abandonner l'état suspendu ?",
             isPresented: Binding(
