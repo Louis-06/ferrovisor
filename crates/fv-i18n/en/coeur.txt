@@ -932,6 +932,8 @@ fr: pile « {=} » inconnue : auto, virtiofs ou cifs attendu
 en: unknown stack “{1}”: auto, virtiofs, or cifs expected
 fr: serveur « {=} » inconnu : rust ou samba attendu
 en: unknown server “{1}”: rust or samba expected
+fr: nom de VM invalide « {=} » : pas d'espace au début ni à la fin
+en: invalid VM name “{1}”: no space at the start or the end
 fr: nom de VM invalide « {=} » : 1 à 64 caractères parmi A-Z a-z 0-9 espace _ -
 en: invalid VM name “{1}”: 1 to 64 characters among A-Z a-z 0-9 space _ -
 fr: nombre de vCPU invalide : {=} (attendu entre 1 et {=})
@@ -1018,8 +1020,8 @@ fr: un instantané nommé « {=} » existe déjà
 en: A snapshot named “{1}” already exists
 fr: nom d'instantané invalide : {}
 en: Invalid snapshot name: {1}
-fr: une opération d'instantané est déjà en cours sur la VM « {=} »
-en: A snapshot operation is already in progress on VM “{1}”
+fr: une autre opération est déjà en cours sur la VM « {=} »
+en: Another operation is already in progress on VM “{1}”
 fr: image ISO invalide ({=}) : {}
 en: Invalid ISO image ({1}): {2}
 fr: installation depuis l'ISO : le firmware du moteur natif n'a pas encore le lecteur de CD-ROM (reconstruisez-le avec scripts/build-firmware.sh)

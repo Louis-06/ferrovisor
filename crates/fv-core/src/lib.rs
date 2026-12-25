@@ -153,7 +153,7 @@ pub enum CoreError {
     /// explicite « disque seul » (Windows redémarre comme après une coupure de courant) reste.
     #[error("{0}")]
     MemoryNotRestorable(String),
-    #[error("une opération d'instantané est déjà en cours sur la VM « {0} »")]
+    #[error("une autre opération est déjà en cours sur la VM « {0} »")]
     Busy(String),
     #[error("image ISO invalide ({path}) : {reason}")]
     InvalidIso { path: PathBuf, reason: String },
@@ -915,6 +915,10 @@ impl Manager {
 
     /// Crée une VM (bundle, configuration, disque, variables UEFI).
     pub fn create(&self, mut req: CreateRequest) -> Result<VmInfo, CoreError> {
+        fv_config::validate_new_name(&req.name)?;
+        if let Some(m) = req.memory_mib {
+            crate::hardware::check_min_memory(m)?;
+        }
         // Image du catalogue : retrouvée dans le cache et vérifiée avant tout effet de bord.
         let catalog_entry = self.resolve_catalog_image(&mut req)?;
         // Refus d'une combinaison impossible, avant tout effet de bord. Les tests du crate ne

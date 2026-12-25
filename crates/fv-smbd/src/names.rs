@@ -24,10 +24,58 @@ fn forbidden(c: char) -> bool {
     (c as u32) < 0x20 || matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*' | '/' | '\\')
 }
 
-/// Un nom du Mac utilisable depuis Windows (sinon il est caché des listes).
+/// Correspondance standard de macOS (« Services for Macintosh ») entre les caractères qu'un nom
+/// Windows ne peut pas porter et la zone privée d'Unicode : U+F001 à U+F01F pour les caractères de
+/// contrôle, puis cette table.
+const PRIVATE: [(char, char); 8] = [
+    ('"', '\u{F020}'),
+    ('*', '\u{F021}'),
+    (':', '\u{F022}'),
+    ('<', '\u{F023}'),
+    ('>', '\u{F024}'),
+    ('?', '\u{F025}'),
+    ('\\', '\u{F026}'),
+    ('|', '\u{F027}'),
+];
+/// Espace et point, seulement en fin de nom.
+const PRIVATE_END: [(char, char); 2] = [(' ', '\u{F028}'), ('.', '\u{F029}')];
+
+/// Nom du Mac tel que Windows le voit : les caractères qu'il interdit passent en zone privée.
+pub fn to_windows(name: &str) -> String {
+    let last = name.chars().count().saturating_sub(1);
+    name.chars()
+        .enumerate()
+        .map(|(i, c)| {
+            if (1..0x20).contains(&(c as u32)) {
+                return char::from_u32(0xF000 + c as u32).unwrap_or(c);
+            }
+            let end = PRIVATE_END.iter().filter(|_| i == last);
+            let found = PRIVATE.iter().chain(end).find(|(mac, _)| *mac == c);
+            found.map_or(c, |(_, win)| *win)
+        })
+        .collect()
+}
+
+/// Inverse de [`to_windows`]. Le résultat peut valoir `.` ou `..` : à l'appelant de le refuser.
+fn from_windows(name: &str) -> String {
+    let last = name.chars().count().saturating_sub(1);
+    name.chars()
+        .enumerate()
+        .map(|(i, c)| {
+            if (0xF001..0xF020).contains(&(c as u32)) {
+                return char::from_u32(c as u32 - 0xF000).unwrap_or(c);
+            }
+            let end = PRIVATE_END.iter().filter(|_| i == last);
+            let found = PRIVATE.iter().chain(end).find(|(_, win)| *win == c);
+            found.map_or(c, |(mac, _)| *mac)
+        })
+        .collect()
+}
+
+/// Un nom utilisable depuis Windows, après [`to_windows`] (sinon il est caché des listes).
 pub fn windows_safe_name(name: &str) -> bool {
     !name.is_empty()
-        && name.len() <= 255
+        && name.encode_utf16().count() <= 255
         && !name.chars().any(forbidden)
         && !name.ends_with(' ')
         && !name.ends_with('.')
@@ -83,7 +131,10 @@ pub fn parse_path(utf16: &[u8]) -> Result<SmbPath, Status> {
         if c.chars().any(forbidden) || c.ends_with(' ') || c.ends_with('.') {
             return Err(status::OBJECT_NAME_INVALID);
         }
-        let n = nfc(c);
+        let n = from_windows(&nfc(c));
+        if n == "." || n == ".." {
+            return Err(status::OBJECT_NAME_INVALID);
+        }
         if n.len() > fv_fspass::NAME_MAX {
             return Err(status::NAME_TOO_LONG);
         }
@@ -275,6 +326,38 @@ mod tests {
         assert!(!m("a>", "abc"));
         assert!(m("é*", "ÉCOLE"));
         assert!(!m("", "x") || Pattern::new("").matches_all());
+    }
+
+    #[test]
+    fn noms_du_mac_interdits_sous_windows() {
+        for mac in [
+            "deux:points",
+            "question?",
+            "étoile*",
+            "chevron<>",
+            "guillemet\"",
+            "barre|",
+            "anti\\slash",
+            "point.",
+            "espace ",
+            "a. ",
+            "...",
+            "a\u{7}b",
+            "normal.txt",
+        ] {
+            let win = to_windows(mac);
+            assert!(windows_safe_name(&win), "{mac:?} -> {win:?}");
+            assert_eq!(
+                p(&win).unwrap().comps,
+                vec![mac.as_bytes().to_vec()],
+                "{mac:?}"
+            );
+        }
+        assert_eq!(to_windows("normal.txt"), "normal.txt");
+        // La correspondance ne doit pas permettre de fabriquer « . » ni « .. ».
+        assert!(p("\u{F029}").is_err());
+        assert!(p(".\u{F029}").is_err());
+        assert!(p("a\\.\u{F029}\\b").is_err());
     }
 
     #[test]

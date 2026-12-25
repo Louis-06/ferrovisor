@@ -88,7 +88,14 @@ pub fn lookup(dirfd: RawFd, name: &[u8]) -> Result<Option<Found>, Status> {
     if let Ok(s) = std::str::from_utf8(name) {
         let d = crate::names::nfd(s);
         if d != s {
-            return try_one(d.as_bytes());
+            if let Some(f) = try_one(d.as_bytes())? {
+                return Ok(Some(f));
+            }
+        }
+        // Fichier dont le nom sur le Mac porte lui-même un caractère de la zone privée.
+        let w = crate::names::to_windows(s);
+        if w != s && w.len() <= fsp::NAME_MAX {
+            return try_one(w.as_bytes());
         }
     }
     Ok(None)
@@ -181,6 +188,10 @@ pub fn info(st: &libc::stat, name: &[u8]) -> Info {
 pub fn listing_name(raw: &[u8]) -> Option<String> {
     let s = std::str::from_utf8(raw).ok()?;
     let n = crate::names::nfc(s);
+    if n.len() > fsp::NAME_MAX {
+        return None; // impossible à rouvrir par son nom
+    }
+    let n = crate::names::to_windows(&n);
     crate::names::windows_safe_name(&n).then_some(n)
 }
 

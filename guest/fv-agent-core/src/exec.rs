@@ -34,17 +34,49 @@ pub fn failure(id: u64, why: String) -> GuestMessage {
 pub fn tail(mut buf: Vec<u8>) -> Vec<u8> {
     if buf.len() > MAX_OUTPUT {
         buf.drain(..buf.len() - MAX_OUTPUT);
+        // Pas de caractère UTF-8 coupé en tête : toute la sortie serait lue dans une autre page de code.
+        let cut = buf.iter().take(3).take_while(|&&b| b & 0xC0 == 0x80);
+        let cut = cut.count();
+        buf.drain(..cut);
     }
     buf
 }
 
-/// UTF-8 si valide ; sinon chaque octet est lu comme Latin-1 (page de code OEM des outils console :
-/// les accents s'affichent de travers mais rien n'est perdu).
+/// UTF-8 si valide ; sinon la page de code des outils console de Windows (850 en français), et à
+/// défaut Latin-1 : rien n'est perdu.
 pub fn decode_console(raw: &[u8]) -> String {
     match std::str::from_utf8(raw) {
         Ok(s) => s.to_string(),
-        Err(_) => raw.iter().map(|&b| char::from(b)).collect(),
+        Err(_) => decode_oem(raw).unwrap_or_else(|| raw.iter().map(|&b| char::from(b)).collect()),
     }
+}
+
+#[cfg(windows)]
+fn decode_oem(raw: &[u8]) -> Option<String> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MultiByteToWideChar(
+            code_page: u32,
+            flags: u32,
+            src: *const u8,
+            src_len: i32,
+            dst: *mut u16,
+            dst_len: i32,
+        ) -> i32;
+    }
+    const CP_OEMCP: u32 = 1;
+    let len = i32::try_from(raw.len()).ok()?;
+    // Une unité UTF-16 au plus par octet dans une page de code OEM.
+    let mut wide = vec![0u16; raw.len()];
+    // SAFETY: les deux tampons ont exactement les longueurs annoncées.
+    let n = unsafe { MultiByteToWideChar(CP_OEMCP, 0, raw.as_ptr(), len, wide.as_mut_ptr(), len) };
+    let n = usize::try_from(n).ok().filter(|&n| n > 0)?;
+    Some(String::from_utf16_lossy(&wide[..n]))
+}
+
+#[cfg(not(windows))]
+fn decode_oem(_raw: &[u8]) -> Option<String> {
+    None
 }
 
 /// Attend la fin de `child` (dont la sortie standard est un tube et l'erreur standard déjà
@@ -173,5 +205,8 @@ mod tests {
         assert_eq!(decode_console(b"ok"), "ok");
         assert_eq!(decode_console(&[0x63, 0x61, 0x66, 0x82]), "caf\u{82}");
         assert_eq!(tail(vec![1; MAX_OUTPUT + 5]).len(), MAX_OUTPUT);
+        // Coupure au milieu d'un « é » : le reste demeure de l'UTF-8.
+        let long = "é".repeat(MAX_OUTPUT / 2) + "a";
+        assert!(std::str::from_utf8(&tail(long.into_bytes())).is_ok());
     }
 }

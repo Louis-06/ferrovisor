@@ -4775,6 +4775,8 @@ fn run_agent(
                     json!({ "ok": ok, "width": w, "height": h, "message": message }),
                     if ok {
                         t!("Résolution appliquée : {w}×{h}")
+                    } else if w == 0 || h == 0 {
+                        t!("Résolution non appliquée : {message}")
                     } else {
                         t!(
                             "Résolution non appliquée (en vigueur : {w}×{h}) : {}",
@@ -6358,6 +6360,7 @@ fn run_snapshot(
             disk_only,
             yes,
         } => {
+            manager.find_snapshot(vm, &snapshot)?;
             if !yes {
                 let extra = if disk_only {
                     " Seul le disque est restauré : l'invité redémarrera comme après une coupure de courant."
@@ -6409,6 +6412,7 @@ fn run_snapshot(
             }
         }
         SnapshotCommand::Delete { snapshot, yes } => {
+            manager.find_snapshot(vm, &snapshot)?;
             if !yes {
                 match confirm_text(&format!("Supprimer l'instantané « {snapshot} » ?")) {
                     Ok(true) => {}

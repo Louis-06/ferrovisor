@@ -3,6 +3,8 @@ use std::path::PathBuf;
 /// Erreurs liées à la configuration et au bundle.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
+    #[error("nom de VM invalide « {0} » : pas d'espace au début ni à la fin")]
+    NameSpaces(String),
     #[error("nom de VM invalide « {0} » : 1 à 64 caractères parmi A-Z a-z 0-9 espace _ -")]
     InvalidName(String),
     #[error("nombre de vCPU invalide : {cpus} (attendu entre 1 et {max})")]

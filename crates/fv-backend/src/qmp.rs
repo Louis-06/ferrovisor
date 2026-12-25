@@ -72,7 +72,10 @@ impl<S: Read + Write> QmpClient<S> {
         loop {
             let v = read_json_line(&mut self.reader)?;
             if let Some(err) = v.get("error") {
-                return Err(BackendError::Qmp(err.to_string()));
+                let desc = err.get("desc").and_then(|d| d.as_str());
+                return Err(BackendError::Qmp(
+                    desc.map_or_else(|| err.to_string(), String::from),
+                ));
             }
             if let Some(ret) = v.get("return") {
                 return Ok(ret.clone());

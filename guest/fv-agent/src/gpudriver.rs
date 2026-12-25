@@ -243,10 +243,7 @@ fn list_cip_files() -> Vec<String> {
 }
 
 fn decode(raw: &[u8]) -> String {
-    match std::str::from_utf8(raw) {
-        Ok(s) => s.to_string(),
-        Err(_) => raw.iter().map(|&b| char::from(b)).collect(),
-    }
+    fv_agent_core::exec::decode_console(raw)
 }
 
 fn sha256_file(p: &Path) -> Result<(u64, String), String> {

@@ -577,3 +577,24 @@ trop longtemps : le Mac reste alors allumé.
 
 **Essayé** en envoyant à l'app la demande que macOS envoie : Windows et Ubuntu en pause éteints en 10 s ; annulation ; VM sans système,
 alerte après 75 s ; fermeture de session et ⌘Q, VM toujours en marche. Vraie extinction du Mac non essayée.
+
+## 28w. Grande batterie de tests
+
+Clones jetables de Windows 11 et d'Ubuntu. **Sans défaut** : tests automatiques répétés trois fois (5 208 réussites, aucun échec
+intermittent) ; 8 démarrages, 4 arrêts et 12 réglages simultanés ; moteur tué en pleine écriture (Windows et Ubuntu, disques sains) ;
+moteur 3D tué en plein rendu (seul le programme concerné tombe) ; pause, suspension, instantanés à chaud ; 800 Mo aller-retour par le
+dossier partagé et par le réseau, empreintes identiques ; pare-feu, câble, latence, pertes et débit changés à chaud ; 25 cycles
+démarrage/arrêt et une minute de charge mêlée, sans fuite.
+
+**Corrigé** :
+
+- Dossier partagé de Windows : les fichiers du Mac dont le nom contient `: ? * < > " | \`, ou finit par un point ou un espace, étaient
+  invisibles. Ils passent par la correspondance standard de macOS (zone privée d'Unicode, U+F001 à U+F029).
+- Accents perdus dans la sortie des commandes lancées dans Windows (page de code de la console).
+- Une VM pouvait s'appeler « espace », ou avoir 1 Mio de mémoire.
+- Messages : numéro de carte réseau décalé d'un cran, JSON brut pour une touche inconnue, « 0×0 » pour une résolution refusée,
+  confirmation demandée pour un instantané inexistant, « opération d'instantané » pour un simple démarrage.
+
+**Limites** : `CON`, `NUL`… restent refusés par Windows lui-même. Un fichier ajouté depuis le Mac n'apparaît pas tout seul dans
+l'Explorateur (actualiser avec F5) : notre serveur ne gère pas encore la surveillance des dossiers. Fenêtres de l'app non essayées ce
+jour-là (Mac verrouillé).

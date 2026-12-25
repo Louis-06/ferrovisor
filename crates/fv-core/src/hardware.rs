@@ -19,6 +19,16 @@ const GIB: u64 = 1024 * 1024 * 1024;
 pub const MAX_DISK_GIB: u64 = 8192;
 /// Mémoire minimale proposée après la création.
 pub const MIN_MEMORY_MIB: u64 = 512;
+
+/// Refuse une mémoire avec laquelle aucun système ne démarre.
+pub(crate) fn check_min_memory(memory_mib: u64) -> Result<(), CoreError> {
+    if memory_mib < MIN_MEMORY_MIB {
+        return Err(CoreError::Hardware(format!(
+            "mémoire trop petite : {memory_mib} Mio (au moins {MIN_MEMORY_MIB})"
+        )));
+    }
+    Ok(())
+}
 /// `HostMessage::Exec` de l'extension : hors des plages de `exec_sync` et de `fvctl`.
 pub(crate) const GROW_EXEC_ID: u64 = 1 << 50;
 /// L'agent tue la commande au bout de ce délai : jamais en plein déplacement de partition. Mesuré
@@ -220,11 +230,8 @@ impl Manager {
         }
         // Une seule opération à la fois avec les instantanés (ils clonent le même disque).
         let _lock = crate::snapshot::OpLock::acquire(&bundle, name)?;
-        if next.memory_mib < MIN_MEMORY_MIB && next.memory_mib != config.memory_mib {
-            return Err(CoreError::Hardware(format!(
-                "mémoire trop petite : {} Mio (au moins {MIN_MEMORY_MIB})",
-                next.memory_mib
-            )));
+        if next.memory_mib != config.memory_mib {
+            check_min_memory(next.memory_mib)?;
         }
         next.validate()?;
         if next.disk_gib != config.disk_gib {
@@ -275,6 +282,28 @@ mod tests {
 
     fn len(b: &VmBundle) -> u64 {
         fs::metadata(b.raw_disk_path()).unwrap().len()
+    }
+
+    #[test]
+    fn creation_refuse_memoire_infime_et_nom_a_espaces() {
+        let d = tempfile::tempdir().unwrap();
+        let m = manager(d.path());
+        let mut r = req("petite");
+        r.memory_mib = Some(1);
+        assert!(m
+            .create(r)
+            .unwrap_err()
+            .to_string()
+            .contains("au moins 512"));
+        for bad in [" ", "a ", " a"] {
+            assert!(m.create(req(bad)).is_err(), "{bad:?}");
+        }
+        m.create(req("a b")).unwrap();
+        assert!(m
+            .clone_vm("a b", "  ", Default::default(), &|_| {})
+            .is_err());
+        assert!(m.find_snapshot("a b", "absent").is_err());
+        assert_eq!(m.list().unwrap().len(), 1);
     }
 
     #[test]

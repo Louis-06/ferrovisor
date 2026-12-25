@@ -141,6 +141,7 @@ impl Manager {
         progress: ProgressFn<'_>,
     ) -> Result<VmInfo, CoreError> {
         let src = self.existing_bundle(name)?;
+        fv_config::validate_new_name(new_name)?;
         let dest = self.bundle(new_name)?;
         if dest.root().exists() {
             return Err(CoreError::AlreadyExists(new_name.to_string()));

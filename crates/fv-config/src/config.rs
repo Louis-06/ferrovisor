@@ -935,6 +935,16 @@ pub fn validate_name(name: &str) -> Result<(), ConfigError> {
     }
 }
 
+/// Règle des noms donnés à une nouvelle VM : celle de [`validate_name`], sans espace au début ni à la
+/// fin (invisible dans une liste). Les VM déjà nommées ainsi restent utilisables.
+pub fn validate_new_name(name: &str) -> Result<(), ConfigError> {
+    validate_name(name)?;
+    if name.trim() != name {
+        return Err(ConfigError::NameSpaces(name.to_string()));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

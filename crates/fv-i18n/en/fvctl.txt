@@ -1712,6 +1712,8 @@ en: No report from the agent (agent too old for “Diagnose”? Reinstall it fro
 fr: Résolution appliquée : {}×{}
 en: Resolution applied: {1}×{2}
 
+fr: Résolution non appliquée : {}
+en: Resolution not applied: {1}
 fr: Résolution non appliquée (en vigueur : {}×{}) : {}
 en: Resolution not applied (in effect: {1}×{2}): {3}
 

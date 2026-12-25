@@ -99,7 +99,7 @@ pub const RUNNING_DISK_EXPLANATION: &str =
 /// Un nom de VM valide : 1 à 64 caractères parmi A-Z a-z 0-9 espace _ - (règle de `fv-config`,
 /// la même que celle de `fvctl`).
 pub fn is_valid_vm_name(name: &str) -> bool {
-    fv_config::validate_name(name).is_ok()
+    fv_config::validate_new_name(name).is_ok()
 }
 
 /// Nom proposé pour le clone : « <nom> copie », puis « <nom> copie 2 »…

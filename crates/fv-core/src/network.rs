@@ -458,7 +458,7 @@ impl Manager {
     pub fn vm_nic_remove(&self, vm: &str, n: usize) -> Result<(), CoreError> {
         self.edit_nics(vm, |ad, _| {
             if n >= ad.len() {
-                return Err(e(format!("la carte {n} n'existe pas")));
+                return Err(e(format!("la carte {} n'existe pas", n + 1)));
             }
             if ad.len() == 1 {
                 return Err(e("une VM garde au moins une carte"));
@@ -474,7 +474,7 @@ impl Manager {
             Self::check_network(s, network)?;
             let a = ad
                 .get_mut(n)
-                .ok_or_else(|| e(format!("la carte {n} n'existe pas")))?;
+                .ok_or_else(|| e(format!("la carte {} n'existe pas", n + 1)))?;
             a.network = network.to_string();
             // La sortie imposée n'existe que sur les réseaux Partagés (avec NAT).
             if !s.get(network).is_some_and(|d| d.has_nat()) {
@@ -698,7 +698,7 @@ impl Manager {
             .network
             .adapters
             .get_mut(n)
-            .ok_or_else(|| e(format!("la carte {n} n'existe pas")))?;
+            .ok_or_else(|| e(format!("la carte {} n'existe pas", n + 1)))?;
         f(a, &store)?;
         let a = a.clone();
         b.save(&config)?;
@@ -716,7 +716,8 @@ impl Manager {
             .map(|a| a.firewall.clone())
             .ok_or_else(|| {
                 e(format!(
-                    "la carte {n} n'existe pas (ou VM en mode `user` historique)"
+                    "la carte {} n'existe pas (ou VM en mode `user` historique)",
+                    n + 1
                 ))
             })
     }
@@ -897,7 +898,8 @@ impl Manager {
             .map(|a| a.shaping.clone())
             .ok_or_else(|| {
                 e(format!(
-                    "la carte {n} n'existe pas (ou VM en mode `user` historique)"
+                    "la carte {} n'existe pas (ou VM en mode `user` historique)",
+                    n + 1
                 ))
             })
     }
@@ -967,7 +969,8 @@ impl Manager {
             .map(|a| a.egress.clone())
             .ok_or_else(|| {
                 e(format!(
-                    "la carte {n} n'existe pas (ou VM en mode `user` historique)"
+                    "la carte {} n'existe pas (ou VM en mode `user` historique)",
+                    n + 1
                 ))
             })
     }
@@ -1036,7 +1039,7 @@ impl Manager {
             .network
             .adapters
             .get(n)
-            .ok_or_else(|| e(format!("la carte {n} n'existe pas")))?;
+            .ok_or_else(|| e(format!("la carte {} n'existe pas", n + 1)))?;
         Ok(fv_net::secret::get(&fv_net::secret::proxy_account(&a.mac))
             .map_err(|x| e(format!("Trousseau : {x}")))?
             .is_some())

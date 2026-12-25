@@ -1383,6 +1383,16 @@ impl Manager {
 
     /// Supprime un instantané (à froid ou à chaud). Place disque : qcow2 ne la rend pas
     /// forcément tout de suite (elle est réutilisée par le disque).
+    /// Vérifie que l'instantané existe, avant de demander une confirmation. Sans effet.
+    pub fn find_snapshot(&self, name: &str, key: &str) -> Result<(), CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        let mut metas = read_metas(&bundle);
+        if let Some(id) = crate::suspend::suspended_id(&bundle) {
+            metas.retain(|m| m.id != id);
+        }
+        find(&metas, key).map(|_| ())
+    }
+
     pub fn delete_snapshot(&self, name: &str, key: &str) -> Result<(), CoreError> {
         let bundle = self.existing_bundle(name)?;
         self.refuse_legacy(&bundle)?;
