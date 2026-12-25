@@ -540,3 +540,11 @@ maintenant par l'arrêt suivi, comme la fiche. Le message d'échec ne conseille 
 **Essais faits sur la bêta 1** : mise à jour depuis l'alpha 1 (agent compris), fichier de 2,3 Go dans les deux sens par glisser simulé
 (contenu identique ; Windows vers Mac en 70 s), instantané « disque seul » avec la 3D et retour, réseaux, pare-feu, capture, abandon d'un
 état suspendu fenêtre principale fermée. Tunnel non essayé (`cloudflared` absent).
+
+**Micro muet** : l'accord de macOS n'était demandé qu'en cochant « Micro ». S'il manquait ensuite (app mise à jour, réglage fait par
+`fvctl`), la VM enregistrait du silence sans rien dire. L'app le vérifie maintenant après chaque démarrage d'une VM dont le micro est
+activé, et prévient une fois en cas de refus.
+
+**Aussi essayé** : Cohérence (entrée, sortie, app quittée pendant le mode : Windows retrouve son bureau), manette DualSense reconnue par
+Windows, sondes Direct3D 11 et 12. Non essayé : glisser à la vraie souris d'un gros fichier de Windows vers le Finder (la souris simulée
+échoue aussi entre deux fenêtres du Finder), enregistrement réel du micro.

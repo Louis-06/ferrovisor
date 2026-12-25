@@ -623,6 +623,7 @@
 "Le rapport contient les versions, les réglages techniques et la fin des journaux. Les noms, adresses et chemins personnels en sont retirés ; relisez-le avant de le publier." = "The report contains versions, technical settings and the end of the logs. Names, addresses and personal paths are removed; read it before posting it.";
 "Micro du Mac" = "Mac microphone";
 "La VM entend le micro du Mac seulement quand un de ses programmes enregistre." = "The VM hears the Mac microphone only while one of its programs is recording.";
+"« %@ » n'entendra pas le micro : macOS le refuse à Ferrovisor. Autorisez-le dans Réglages Système › Confidentialité et sécurité › Microphone, ou désactivez le micro de cette machine." = "“%@” will not hear the microphone: macOS denies it to Ferrovisor. Allow it in System Settings › Privacy & Security › Microphone, or turn off this machine's microphone.";
 "macOS refuse le micro à Ferrovisor. Autorisez-le dans Réglages Système › Confidentialité et sécurité › Microphone, puis réessayez." = "macOS denies Ferrovisor the microphone. Allow it in System Settings › Privacy & Security › Microphone, then try again.";
 "Virtualisation" = "Virtualization";
 "Permettre des VM dans cette VM (expérimental)" = "Allow VMs inside this VM (experimental)";

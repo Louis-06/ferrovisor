@@ -531,6 +531,9 @@ final class AppModel {
         return ok
     }
 
+    /// Refus du micro déjà signalé depuis l'ouverture de l'app.
+    @ObservationIgnored private var micRefusalShown = false
+
     /// Démarre la VM ; renvoie `true` si le démarrage a réussi.
     @discardableResult
     func start(_ name: String) async -> Bool {
@@ -546,7 +549,21 @@ final class AppModel {
             try await service.start(name)
             ok = true
         }
+        if ok, let vm = vms.first(where: { $0.name == name }), vm.audio, vm.mic {
+            Task { await checkMicAccess(name) }
+        }
         return ok
+    }
+
+    /// macOS peut oublier l'accord du micro (app mise à jour) ou ne l'avoir jamais demandé (micro
+    /// activé par `fvctl`) : la VM n'enregistrerait que du silence, sans explication. Appelé après
+    /// le démarrage, que la question de macOS ne doit pas retenir.
+    private func checkMicAccess(_ name: String) async {
+        if await AVCaptureDevice.requestAccess(for: .audio) { return }
+        guard !micRefusalShown else { return }
+        micRefusalShown = true
+        errorMessage = String(
+            localized: "« \(name) » n'entendra pas le micro : macOS le refuse à Ferrovisor. Autorisez-le dans Réglages Système › Confidentialité et sécurité › Microphone, ou désactivez le micro de cette machine.")
     }
 
     private func confirmEraseOnStart(_ name: String) -> Bool {
@@ -686,7 +703,7 @@ final class AppModel {
         return failure
     }
 
-    /// Active le micro dans la VM après l'accord de macOS, demandé ici et seulement ici.
+    /// Active le micro dans la VM après l'accord de macOS (revérifié à chaque démarrage : `checkMicAccess`).
     func setMic(_ name: String, _ on: Bool) async {
         if on, await !AVCaptureDevice.requestAccess(for: .audio) {
             errorMessage = String(
