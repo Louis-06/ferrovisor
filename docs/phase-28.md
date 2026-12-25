@@ -561,3 +561,6 @@ volume d'entrée du Mac étant à 0 ; voix intelligible non vérifiée.
 
 **Débit de Windows vers le Mac**, données aléatoires, contenu vérifié : 1 Go à 150-163 Mo/s ; 2,3 Go à 109 Mo/s, puis 119 Mo/s juste après
 un démarrage et 163 Mo/s à la seconde copie. Les 33 Mo/s relevés pendant les essais de la bêta 1 n'ont pas été reproduits : rien de changé.
+
+**Fermeture de session pendant la Cohérence** (bêta 2, essai réel) : la session se ferme normalement, Windows retrouve aussitôt sa barre
+des tâches et ses pointeurs, la VM continue de tourner et l'app la retrouve à la session suivante, en affichage normal.
