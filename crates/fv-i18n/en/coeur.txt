@@ -1259,6 +1259,8 @@ fr: natif
 en: native
 fr: natif (fv-vmm)
 en: native (fv-vmm)
+fr: les réglages sont en cours de modification ailleurs (l'app ou fvctl) : réessayez dans un instant
+en: the settings are being changed elsewhere (the app or fvctl): try again in a moment
 fr: bundle introuvable : {=}
 en: bundle not found: {1}
 fr: mode inconnu : {=}

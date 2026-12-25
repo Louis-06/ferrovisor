@@ -230,6 +230,7 @@ impl Manager {
         windows_installed: bool,
     ) -> Result<VmInfo, CoreError> {
         let bundle = self.existing_bundle(name)?;
+        let _edit = bundle.edit_lock()?;
         let mut config = bundle.load()?;
         let phase = phase_of(&config, &bundle, &self.backend.status(&bundle));
         let accepted = phase == InstallPhase::Finalizing
@@ -379,6 +380,7 @@ impl Manager {
     /// de l'installateur. Sert à l'annulation et à la reprise en manuel.
     pub fn revert_to_manual(&self, name: &str) -> Result<VmInfo, CoreError> {
         let bundle = self.existing_bundle(name)?;
+        let _edit = bundle.edit_lock()?;
         let mut config = bundle.load()?;
         if !crate::linux_install::applies(&config) {
             return Err(CoreError::Install(format!(

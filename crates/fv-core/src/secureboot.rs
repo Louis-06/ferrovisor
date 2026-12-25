@@ -158,6 +158,7 @@ impl Manager {
         let bundle = self.existing_bundle(name)?;
         // Refusé aussi sur une VM suspendue : sa mémoire va avec les variables UEFI actuelles.
         let _lock = crate::snapshot::OpLock::acquire(&bundle, name)?;
+        let _edit = bundle.edit_lock()?;
         let mut config = bundle.load()?;
         if !matches!(self.backend.status(&bundle), VmState::Stopped) {
             return Err(CoreError::Running(name.to_string()));

@@ -329,10 +329,19 @@ impl Session {
             return Err(ERR_REFUSED);
         }
         if !state.sem.wait(timeout_s) {
-            // Le démarrage n'a jamais répondu : on abandonne les objets que vmnet peut encore
-            // utiliser (fuite bornée à un essai, comme avant).
-            std::mem::forget(queue);
-            std::mem::forget(desc);
+            // vmnet peut encore répondre et utilise ces objets : un fil les garde et referme
+            // l'interface si elle finit par s'ouvrir.
+            // Sans fil disponible, rien n'est libéré : vmnet s'en sert peut-être encore.
+            let late = std::mem::ManuallyDrop::new(Late {
+                api,
+                ifc,
+                queue,
+                _desc: desc,
+                state,
+            });
+            let _ = std::thread::Builder::new()
+                .name("vmnet-tardif".into())
+                .spawn(move || std::mem::ManuallyDrop::into_inner(late).close_when_started());
             return Err(ERR_TIMEOUT);
         }
         let (status, info) = {
@@ -419,19 +428,49 @@ impl Session {
     }
 }
 
+/// Démarrage abandonné après le délai.
+struct Late<D> {
+    api: Arc<dyn Api>,
+    ifc: *mut c_void,
+    queue: Queue,
+    _desc: D,
+    state: Arc<StartState>,
+}
+
+// SAFETY: déplacé une fois vers le fil qui l'attend, seul à s'en servir ensuite ; vmnet accepte les
+// appels depuis n'importe quel fil.
+unsafe impl<D> Send for Late<D> {}
+
+impl<D> Late<D> {
+    fn close_when_started(self) {
+        while !self.state.sem.wait(3600) {}
+        let status = self
+            .state
+            .result
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
+        if status == VMNET_SUCCESS {
+            stop(&*self.api, self.ifc, &self.queue);
+        }
+    }
+}
+
+/// Arrêt de l'interface, avec 5 s d'attente au plus. Les événements en attente sont sur la même file
+/// série : ils sont passés avant que le bloc d'arrêt ne s'exécute.
+fn stop(api: &dyn Api, ifc: *mut c_void, queue: &Queue) {
+    let sem = Arc::new(Semaphore::new());
+    let block = Block::new(sem.clone(), stop_invoke as *const c_void);
+    let r = api.stop_interface(ifc, queue.as_ptr(), block.as_ptr()) as i32;
+    drop(block);
+    if r == VMNET_SUCCESS {
+        sem.wait(STOP_WAIT_SECS);
+    }
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
-        // Arrêt de l'interface, avec 5 s d'attente au plus. Les événements en attente sont sur la
-        // même file série : ils sont passés avant que le bloc d'arrêt ne s'exécute.
-        let sem = Arc::new(Semaphore::new());
-        let block = Block::new(sem.clone(), stop_invoke as *const c_void);
-        let r = self
-            .api
-            .stop_interface(self.ifc, self.queue.as_ptr(), block.as_ptr()) as i32;
-        drop(block);
-        if r == VMNET_SUCCESS {
-            sem.wait(STOP_WAIT_SECS);
-        }
+        stop(&*self.api, self.ifc, &self.queue);
         // Plus aucun callback n'écrira dans le tube : on ferme le côté écriture ; `wake_r` et la
         // file sont fermés par leurs propres Drop.
         self.wake.w.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -821,8 +860,10 @@ mod tests {
         let mut f = Fake::new(1000);
         Arc::get_mut(&mut f).unwrap().start_delay_ms = 1500;
         assert_eq!(open_fake(&f, &bridged(), 1).err(), Some(ERR_TIMEOUT));
-        // La réponse tardive tombe dans un état toujours vivant (porté par le bloc copié).
+        assert_eq!(f.stop_calls.load(Ordering::SeqCst), 0);
+        // La réponse tardive tombe dans un état toujours vivant, et l'interface est refermée.
         std::thread::sleep(std::time::Duration::from_millis(2000));
+        assert_eq!(f.stop_calls.load(Ordering::SeqCst), 1);
     }
 
     #[test]

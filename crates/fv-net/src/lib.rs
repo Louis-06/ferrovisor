@@ -7,6 +7,7 @@ pub mod daemon;
 pub mod def;
 pub mod dhcp;
 pub mod dns;
+pub mod editlock;
 pub mod egress;
 pub mod firewall;
 pub mod gateway;

@@ -15,6 +15,8 @@ pub enum ConfigError {
     BundleExists(PathBuf),
     #[error("bundle introuvable : {0}")]
     BundleNotFound(PathBuf),
+    #[error("les réglages sont en cours de modification ailleurs (l'app ou fvctl) : réessayez dans un instant")]
+    Locked,
     #[error("{context} : {source}")]
     Io {
         context: String,

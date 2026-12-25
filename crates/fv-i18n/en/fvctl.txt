@@ -1595,8 +1595,8 @@ en: Tools    : “Ferrovisor tools” medium attached (FV_TOOLS drive)
 fr: Supprimer définitivement la VM « {=} » et son disque ?
 en: Permanently delete the VM “{1}” and its disk?
 
-fr: confirmation impossible hors terminal : utilisez --yes
-en: confirmation impossible outside a terminal: use --yes
+fr: confirmation impossible hors terminal. Question : {} Pour accepter, relancez avec --yes
+en: confirmation impossible outside a terminal. Question: {} To accept, run again with --yes
 
 fr: L'agent ne répond pas. Le relais de la VM est joignable (plusieurs clients peuvent s'y connecter, l'app Ferrovisor n'est pas en cause) : l'agent n'est pas installé ou pas démarré dans Windows (service « FerrovisorAgent » : voir Installer.cmd du média des outils ; « fvctl agent <vm> diag » après démarrage), ou la VM a été lancée avant la mise à jour du canal (arrêtez puis redémarrez-la).
 en: The agent does not answer. The VM relay is reachable (several clients can connect to it, the Ferrovisor app is not the cause): the agent is not installed or not started in Windows (service “FerrovisorAgent”: see Installer.cmd on the tools medium; “fvctl agent <vm> diag” after startup), or the VM was started before the channel update (stop it, then start it again).

@@ -9,6 +9,7 @@ use fv_config::NetAdapter;
 use fv_net::def::NetworkStore;
 pub use fv_net::def::{FwdProto, PortForward};
 pub use fv_net::def::{NetKind, NetworkDef};
+use fv_net::editlock::EditLock;
 pub use fv_net::egress::{EgressConfig, EgressStatus, IfaceInfo};
 pub use fv_net::firewall::{
     parse_template, template_label, Action as FwAction, Direction as FwDirection, FirewallConfig,
@@ -88,6 +89,21 @@ impl Manager {
 
     fn store(&self) -> Result<NetworkStore, CoreError> {
         NetworkStore::load(&self.data_home()).map_err(e)
+    }
+
+    /// À tenir de la lecture à l'écriture de `networks.json` (l'app et `fvctl` le modifient).
+    fn edit_networks(&self) -> Result<EditLock, CoreError> {
+        self.edit_file("networks.lock")
+    }
+
+    pub(crate) fn edit_file(&self, name: &str) -> Result<EditLock, CoreError> {
+        let home = self.data_home();
+        std::fs::create_dir_all(&home)
+            .and_then(|()| EditLock::acquire(&home.join(name)))
+            .map_err(|x| match x.kind() {
+                std::io::ErrorKind::WouldBlock => fv_config::ConfigError::Locked.into(),
+                _ => e(format!("verrou {name} : {x}")),
+            })
     }
 
     fn save_store(&self, s: &NetworkStore) -> Result<(), CoreError> {
@@ -276,6 +292,7 @@ impl Manager {
         interface: Option<&str>,
         bpf_fallback: bool,
     ) -> Result<NetworkDef, CoreError> {
+        let _edit = self.edit_networks()?;
         let mut s = self.store()?;
         if kind == NetKind::Bridge {
             if subnet.is_some() || dhcp == Some(true) {
@@ -320,6 +337,7 @@ impl Manager {
                 )));
             }
         }
+        let _edit = self.edit_networks()?;
         let mut s = self.store()?;
         s.delete(name).map_err(e)?;
         self.save_store(&s)
@@ -333,6 +351,7 @@ impl Manager {
         ip: Option<Ipv4Addr>,
     ) -> Result<(), CoreError> {
         let m = parse_mac(mac).ok_or_else(|| e(format!("adresse MAC invalide : {mac}")))?;
+        let _edit = self.edit_networks()?;
         let mut s = self.store()?;
         match ip {
             Some(ip) => s.reserve(name, &m, ip).map_err(e)?,
@@ -372,6 +391,7 @@ impl Manager {
         if self.backend.status(&b) != fv_backend::VmState::Stopped {
             return Err(CoreError::Running(vm.to_string()));
         }
+        let _edit = b.edit_lock()?;
         let mut config = b.load()?;
         let store = self.store()?;
         let before: Vec<(String, String)> = config
@@ -556,6 +576,7 @@ impl Manager {
                  (fvctl : --confirm-exposure) ; sinon utilisez 127.0.0.1 (défaut)."
             )));
         }
+        let _edit = self.edit_networks()?;
         let mut s = self.store()?;
         let def = s
             .get(network)
@@ -628,6 +649,7 @@ impl Manager {
         proto: FwdProto,
         port: u16,
     ) -> Result<PortForward, CoreError> {
+        let _edit = self.edit_networks()?;
         let mut s = self.store()?;
         let f = s.remove_forward(proto, port).map_err(e)?;
         self.save_store(&s)?;
@@ -663,6 +685,7 @@ impl Manager {
     ) -> Result<(NetAdapter, bool), CoreError> {
         let b = self.existing_bundle(vm)?;
         let _lock = crate::snapshot::OpLock::acquire(&b, vm)?;
+        let _edit = b.edit_lock()?;
         let mut config = b.load()?;
         if config.network.adapters.is_empty() {
             return Err(e(format!(

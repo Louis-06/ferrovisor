@@ -91,6 +91,11 @@ impl Manager {
         TunnelStore::load(&self.data_home()).map_err(e)
     }
 
+    /// À tenir de la lecture à l'écriture de `tunnels.json`.
+    fn edit_tunnels(&self) -> Result<fv_net::editlock::EditLock, CoreError> {
+        self.edit_file("tunnels.lock")
+    }
+
     fn save_tunnel_store(&self, s: &TunnelStore) -> Result<(), CoreError> {
         s.save(&self.data_home()).map_err(e)
     }
@@ -151,6 +156,7 @@ impl Manager {
 
     /// Chemin de l'outil choisi par l'utilisateur (`None` : détection automatique).
     pub fn tunnel_set_tool_path(&self, tool: &str, path: Option<&str>) -> Result<(), CoreError> {
+        let _edit = self.edit_tunnels()?;
         let mut s = self.tunnel_store()?;
         if let Some(p) = path {
             fv_net::tunnel::find_tool(tool, Some(p)).map_err(e)?;
@@ -275,6 +281,7 @@ impl Manager {
             .adapters
             .get(spec.nic as usize)
             .ok_or_else(|| e(format!("la carte {} n'existe pas", spec.nic + 1)))?;
+        let _edit = self.edit_tunnels()?;
         let mut store = self.tunnel_store()?;
         let mut def = TunnelDef {
             id: store.new_id(),
@@ -361,6 +368,7 @@ impl Manager {
 
     /// Supprime un tunnel : arrêt, redirection créée pour lui, jeton du Trousseau, journal.
     pub fn tunnel_remove(&self, id: &str) -> Result<(), CoreError> {
+        let _edit = self.edit_tunnels()?;
         let mut store = self.tunnel_store()?;
         let def = store.remove(id).map_err(e)?;
         self.save_tunnel_store(&store)?;
@@ -379,6 +387,8 @@ impl Manager {
 
     /// Supprime tous les tunnels d'une VM (VM supprimée).
     pub(crate) fn tunnels_purge_vm(&self, vm: &str) {
+        // VM supprimée quoi qu'il arrive : on nettoie même si le verrou reste pris.
+        let _edit = self.edit_tunnels().ok();
         let Ok(mut store) = self.tunnel_store() else {
             return;
         };
@@ -475,6 +485,7 @@ impl Manager {
 
     /// Passe un tunnel de « toujours » à « à la demande » (ou l'inverse).
     pub fn tunnel_set_autostart(&self, id: &str, autostart: bool) -> Result<(), CoreError> {
+        let _edit = self.edit_tunnels()?;
         let mut s = self.tunnel_store()?;
         s.tunnels
             .iter_mut()

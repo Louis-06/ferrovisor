@@ -198,6 +198,7 @@ impl Manager {
             .ok_or_else(|| failed("la mémoire enregistrée est introuvable".into()))?;
         // Le matériel doit être celui de la séance suspendue ; les réglages modifiés depuis
         // reviennent aussitôt après et compteront au prochain vrai démarrage.
+        let _edit = bundle.edit_lock()?;
         let current = bundle.load()?;
         // Un micro coupé pendant la suspension ne se rallume pas tout seul.
         if meta.hardware.as_ref().is_some_and(|h| h.mic) && !(current.audio && current.mic) {

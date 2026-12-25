@@ -182,9 +182,14 @@ pub(crate) fn fetch_target(
     fs::create_dir_all(cache.dir())
         .map_err(|er| CatalogError::path_io("création de", cache.dir(), er))?;
     let dest = cache.dir().join(e.file_name);
-    if dest.is_file() {
-        // En cache : jamais de réseau, mais la somme est toujours relue.
-        cache.verify_target(e, opts.cancel, opts.progress)?;
+    // En cache et intact : jamais de réseau, mais la somme est toujours relue. Abîmé (ou republié) : on
+    // le retélécharge ; il n'est remplacé qu'à la fin, par un fichier vérifié.
+    let intact = || match cache.verify_target(e, opts.cancel, opts.progress) {
+        Ok(_) => Ok(true),
+        Err(CatalogError::Checksum { .. } | CatalogError::Size { .. }) => Ok(false),
+        Err(er) => Err(er),
+    };
+    if dest.is_file() && intact()? {
         return Ok(dest);
     }
     let part = cache.dir().join(format!("{}.part", e.file_name));
@@ -198,9 +203,8 @@ pub(crate) fn fetch_target(
                 e.file_name
             ))
         })?;
-    if dest.is_file() {
+    if dest.is_file() && intact()? {
         // Fini par l'autre entre-temps.
-        cache.verify_target(e, opts.cancel, opts.progress)?;
         return Ok(dest);
     }
     let ag = agent(allow_http);
@@ -635,22 +639,25 @@ mod tests {
     }
 
     #[test]
-    fn fichier_du_cache_a_somme_fausse_refuse_mais_conserve() {
+    fn fichier_abime_du_cache_retelecharge_et_garde_si_le_reseau_manque() {
         let env = env();
         let mut bad = env.data.clone();
         bad[7] ^= 1;
         let path = env.cache_dir.path().join("img.qcow2");
-        std::fs::write(&path, &bad).unwrap();
-        let e = run(&env, &AtomicBool::new(false)).unwrap_err();
-        assert!(matches!(e, CatalogError::Checksum { .. }), "{e}");
-        assert!(path.exists(), "jamais supprimé automatiquement");
-        assert!(env.server.requests().is_empty(), "aucun réseau");
-        // Taille différente : erreur de taille.
-        std::fs::write(&path, b"court").unwrap();
-        assert!(matches!(
-            run(&env, &AtomicBool::new(false)),
-            Err(CatalogError::Size { .. })
-        ));
+        for abime in [bad.as_slice(), b"court"] {
+            std::fs::write(&path, abime).unwrap();
+            // Serveur en panne : erreur, et le fichier n'est pas touché.
+            env.server.set_fault("img.qcow2", Fault::Status(500));
+            assert!(run(&env, &AtomicBool::new(false)).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), abime);
+            env.server.clear_faults();
+            assert_eq!(run(&env, &AtomicBool::new(false)).unwrap(), path);
+            assert_eq!(std::fs::read(&path).unwrap(), env.data);
+        }
+        // Intact : plus aucune requête.
+        let n = env.server.requests().len();
+        run(&env, &AtomicBool::new(false)).unwrap();
+        assert_eq!(env.server.requests().len(), n);
     }
 
     #[test]

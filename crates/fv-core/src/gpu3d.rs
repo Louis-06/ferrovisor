@@ -466,6 +466,7 @@ impl Manager {
         bundle: &VmBundle,
         f: impl FnOnce(&mut VmConfig),
     ) -> Result<(), CoreError> {
+        let _edit = bundle.edit_lock()?;
         let mut config = bundle.load()?;
         f(&mut config);
         bundle.save(&config)?;

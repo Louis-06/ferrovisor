@@ -1433,6 +1433,7 @@ impl Manager {
         if self.backend.status(&bundle) != VmState::Stopped {
             return Err(CoreError::Running(name.to_string()));
         }
+        let _edit = bundle.edit_lock()?;
         let mut config = bundle.load()?;
         config.install_iso = None;
         bundle.save(&config)?;
@@ -1475,6 +1476,7 @@ impl Manager {
         virtio_from: Option<PathBuf>,
     ) -> Result<VmInfo, CoreError> {
         let bundle = self.existing_bundle(name)?;
+        let _edit = bundle.edit_lock()?;
         let mut config = bundle.load()?;
         if config.is_linux() {
             // Média FVTOOLS-LINUX (agent, unité systemd, mode d'emploi), écrit en Rust. Pas de
@@ -1514,6 +1516,7 @@ impl Manager {
     /// Retire le média des outils (à chaud si la VM tourne) et l'oublie dans la configuration.
     pub fn detach_tools(&self, name: &str) -> Result<VmInfo, CoreError> {
         let bundle = self.existing_bundle(name)?;
+        let _edit = bundle.edit_lock()?;
         let mut config = bundle.load()?;
         // Linux : le lecteur est ajouté au démarrage seulement (rien à débrancher à chaud).
         if self.backend.status(&bundle) == VmState::Running && !config.is_linux() {
@@ -1540,6 +1543,7 @@ impl Manager {
     /// Ajoute ou retire les prises USB (persisté ; VM arrêtée).
     pub fn set_usb_ports(&self, name: &str, on: bool) -> Result<VmInfo, CoreError> {
         let bundle = self.existing_bundle(name)?;
+        let _edit = bundle.edit_lock()?;
         let mut config = bundle.load()?;
         if config.usb_ports != on {
             if !matches!(self.info(bundle.clone())?.state, VmState::Stopped) {
@@ -1603,6 +1607,7 @@ impl Manager {
     /// Active ou coupe la virtualisation imbriquée (persisté ; VM arrêtée).
     pub fn set_nested(&self, name: &str, on: bool) -> Result<VmInfo, CoreError> {
         let bundle = self.existing_bundle(name)?;
+        let _edit = bundle.edit_lock()?;
         let mut config = bundle.load()?;
         if on && config.is_windows() {
             return Err(BackendError::Unsupported(
@@ -1626,6 +1631,7 @@ impl Manager {
         choice: impl FnOnce(&fv_config::VmConfig) -> (bool, bool),
     ) -> Result<VmInfo, CoreError> {
         let bundle = self.existing_bundle(name)?;
+        let _edit = bundle.edit_lock()?;
         let mut config = bundle.load()?;
         let want = choice(&config);
         if (config.audio, config.mic) != want {
@@ -1642,6 +1648,7 @@ impl Manager {
     /// Démarrage de la VM par l'app à l'ouverture de session du Mac.
     pub fn set_start_at_login(&self, name: &str, on: bool) -> Result<VmInfo, CoreError> {
         let bundle = self.existing_bundle(name)?;
+        let _edit = bundle.edit_lock()?;
         let mut config = bundle.load()?;
         if config.start_at_login != on {
             config.start_at_login = on;
@@ -1653,6 +1660,7 @@ impl Manager {
     /// Change le mode clavier (pris en compte immédiatement par l'écran, VM en cours ou non).
     pub fn set_keyboard_mode(&self, name: &str, mode: KeyboardMode) -> Result<VmInfo, CoreError> {
         let bundle = self.existing_bundle(name)?;
+        let _edit = bundle.edit_lock()?;
         let mut config = bundle.load()?;
         if config.keyboard.mode != mode {
             config.keyboard.mode = mode;
@@ -1675,6 +1683,7 @@ impl Manager {
     /// Active ou coupe le partage du presse-papiers (persisté).
     pub fn set_clipboard_sharing(&self, name: &str, enabled: bool) -> Result<VmInfo, CoreError> {
         let bundle = self.existing_bundle(name)?;
+        let _edit = bundle.edit_lock()?;
         let mut config = bundle.load()?;
         if config.sharing.clipboard != enabled {
             config.sharing.clipboard = enabled;
@@ -1686,6 +1695,7 @@ impl Manager {
     /// Règle le suivi de la taille de la fenêtre (persisté, VM en marche ou non).
     pub fn set_display_resize(&self, name: &str, mode: ResizeMode) -> Result<VmInfo, CoreError> {
         let bundle = self.existing_bundle(name)?;
+        let _edit = bundle.edit_lock()?;
         let mut config = bundle.load()?;
         if config.display.resize != mode {
             config.display.resize = mode;
@@ -1699,6 +1709,7 @@ impl Manager {
     /// bornes du GPU virtio) ; l'échelle `Some(None)` revient à « automatique ».
     pub fn update_display(&self, name: &str, update: &DisplayUpdate) -> Result<VmInfo, CoreError> {
         let bundle = self.existing_bundle(name)?;
+        let _edit = bundle.edit_lock()?;
         let mut config = bundle.load()?;
         let d = &mut config.display;
         let mut next = d.clone();
@@ -1766,6 +1777,7 @@ impl Manager {
         gpu: fv_config::GpuMode,
     ) -> Result<VmInfo, CoreError> {
         let bundle = self.existing_bundle(name)?;
+        let _edit = bundle.edit_lock()?;
         let mut config = bundle.load()?;
         if config.display.gpu != gpu {
             if !matches!(self.info(bundle.clone())?.state, VmState::Stopped) {
@@ -1802,6 +1814,7 @@ impl Manager {
         installed: bool,
     ) -> Result<VmInfo, CoreError> {
         let bundle = self.existing_bundle(name)?;
+        let _edit = bundle.edit_lock()?;
         let mut config = bundle.load()?;
         if config.display.gpu_driver_installed != installed {
             config.display.gpu_driver_installed = installed;
@@ -1818,6 +1831,7 @@ impl Manager {
     /// d'être affiché. Sans effet pendant une désinstallation armée.
     pub fn confirm_gpu_driver_loaded(&self, name: &str) -> Result<VmInfo, CoreError> {
         let bundle = self.existing_bundle(name)?;
+        let _edit = bundle.edit_lock()?;
         let mut config = bundle.load()?;
         if config.display.gpu_driver_task != fv_config::GpuDriverTask::Uninstall
             && (!config.display.gpu_driver_installed
@@ -1835,6 +1849,7 @@ impl Manager {
     /// Active ou coupe la haute résolution Retina (persisté).
     pub fn set_display_retina(&self, name: &str, retina: bool) -> Result<VmInfo, CoreError> {
         let bundle = self.existing_bundle(name)?;
+        let _edit = bundle.edit_lock()?;
         let mut config = bundle.load()?;
         if config.display.retina != retina {
             config.display.retina = retina;
@@ -1854,6 +1869,7 @@ impl Manager {
     ) -> Result<ShareChange, CoreError> {
         let bundle = self.existing_bundle(name)?;
         fv_backend::sharing::validate_folder(path)?;
+        let _edit = bundle.edit_lock()?;
         let mut config = bundle.load()?;
         let folder = fv_config::SharedFolder {
             name: fv_config::DEFAULT_SHARE_NAME.to_string(),
@@ -1895,6 +1911,7 @@ impl Manager {
         backend: fv_config::WindowsShareBackend,
     ) -> Result<ShareChange, CoreError> {
         let bundle = self.existing_bundle(name)?;
+        let _edit = bundle.edit_lock()?;
         let mut config = bundle.load()?;
         if config.is_linux() {
             return Err(CoreError::BackendChoice(
@@ -1941,6 +1958,7 @@ impl Manager {
         guest_gid: Option<u32>,
     ) -> Result<ShareChange, CoreError> {
         let bundle = self.existing_bundle(name)?;
+        let _edit = bundle.edit_lock()?;
         let mut config = bundle.load()?;
         if !config.is_linux() {
             return Err(CoreError::BackendChoice(
@@ -1974,6 +1992,7 @@ impl Manager {
     /// Retire le dossier partagé (persisté).
     pub fn clear_share(&self, name: &str) -> Result<ShareChange, CoreError> {
         let bundle = self.existing_bundle(name)?;
+        let _edit = bundle.edit_lock()?;
         let mut config = bundle.load()?;
         if !config.sharing.folders.is_empty() {
             config.sharing.folders.clear();
@@ -2172,6 +2191,40 @@ mod tests {
             disk_gib: Some(1),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn deux_reglages_changes_en_meme_temps_sont_gardes() {
+        let d = tempfile::tempdir().unwrap();
+        manager(d.path()).create(req("vm")).unwrap();
+        // Deux gestionnaires, comme l'app et `fvctl` : à chaque tour, le changement du tour d'avant doit
+        // avoir survécu à ceux de l'autre.
+        let config =
+            || VmBundle::at(manager(d.path()).existing_bundle("vm").unwrap().root()).load();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let m = manager(d.path());
+                for i in 0..60 {
+                    let on = i % 2 == 0;
+                    m.set_start_at_login("vm", on).unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(i % 7));
+                    assert_eq!(config().unwrap().start_at_login, on, "réglage perdu ({i})");
+                }
+            });
+            s.spawn(|| {
+                let m = manager(d.path());
+                for i in 0..60 {
+                    let mode = if i % 2 == 0 {
+                        KeyboardMode::Physical
+                    } else {
+                        KeyboardMode::Translate
+                    };
+                    m.set_keyboard_mode("vm", mode).unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(i % 5));
+                    assert_eq!(config().unwrap().keyboard.mode, mode, "réglage perdu ({i})");
+                }
+            });
+        });
     }
 
     #[test]

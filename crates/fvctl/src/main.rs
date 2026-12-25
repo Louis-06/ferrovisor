@@ -4083,7 +4083,10 @@ fn confirm(name: &str) -> Result<bool, String> {
 
 fn confirm_text(question: &str) -> Result<bool, String> {
     if !std::io::stdin().is_terminal() {
-        return Err("confirmation impossible hors terminal : utilisez --yes".into());
+        return Err(t!(
+            "confirmation impossible hors terminal. Question : {} Pour accepter, relancez avec --yes",
+            fv_i18n::tr(question)
+        ));
     }
     print!("{} {} ", fv_i18n::tr(question), t!("[o/N]"));
     std::io::stdout().flush().map_err(|e| e.to_string())?;

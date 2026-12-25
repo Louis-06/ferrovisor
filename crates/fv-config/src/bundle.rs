@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use fv_net::editlock::EditLock;
 use serde::{Deserialize, Serialize};
 
 use crate::{validate_name, ConfigError, VmConfig};
@@ -295,6 +296,17 @@ impl VmBundle {
             }
         })?;
         serde_json::from_slice(&data).map_err(|source| ConfigError::Json { path, source })
+    }
+
+    /// À tenir de [`Self::load`] à [`Self::save`] pour changer un réglage : sans lui, l'app et `fvctl`
+    /// peuvent partir de la même version et l'un effacer le changement de l'autre.
+    pub fn edit_lock(&self) -> Result<EditLock, ConfigError> {
+        let path = self.root.join(".config.lock");
+        EditLock::acquire(&path).map_err(|e| match e.kind() {
+            std::io::ErrorKind::WouldBlock => ConfigError::Locked,
+            std::io::ErrorKind::NotFound => ConfigError::BundleNotFound(self.root.clone()),
+            _ => ConfigError::io(format!("verrou de {}", path.display()), e),
+        })
     }
 
     /// Enregistre la configuration de façon atomique (fichier temporaire + rename).

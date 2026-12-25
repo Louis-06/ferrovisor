@@ -585,6 +585,7 @@ fn restore_cold_inner(
             )));
         }
     }
+    let _edit = bundle.edit_lock()?;
     let new_config = if restore_config {
         let mut c = VmBundle::at(&dir).load()?;
         let cur = bundle.load()?;

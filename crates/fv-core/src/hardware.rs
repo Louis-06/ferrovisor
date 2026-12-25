@@ -206,6 +206,7 @@ impl Manager {
     pub fn update_hardware(&self, name: &str, up: &HardwareUpdate) -> Result<VmInfo, CoreError> {
         let bundle = self.existing_bundle(name)?;
         self.refuse_legacy(&bundle)?;
+        let _edit = bundle.edit_lock()?;
         let config = bundle.load()?;
         let mut next = config.clone();
         next.cpus = up.cpus.unwrap_or(next.cpus);

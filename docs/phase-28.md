@@ -549,3 +549,15 @@ activé, et prévient une fois en cas de refus.
 Windows, sondes Direct3D 11 et 12. Glisser à la
 souris d'un fichier de 2,2 Go de Windows vers le Finder, contenu identique. Micro autorisé : Windows reçoit un son, mais très faible, le
 volume d'entrée du Mac étant à 0 ; voix intelligible non vérifiée.
+
+## 28u. Petits défauts restants
+
+| Défaut | Correction |
+|---|---|
+| L'app et `fvctl` changeant deux réglages d'une même VM au même instant : l'un des deux était perdu (pareil pour les réseaux et les tunnels) | verrou tenu de la lecture à l'écriture (`fv-net/src/editlock.rs`), 10 s d'attente au plus |
+| Image système ou mise à jour abîmée dans le cache : refusée à chaque fois, jusqu'à une suppression à la main | retéléchargée ; l'ancien fichier n'est remplacé qu'une fois le nouveau vérifié |
+| Réseau que macOS met trop longtemps à ouvrir : l'interface ouverte après l'abandon restait ouverte jusqu'à l'arrêt de l'assistant | refermée dès qu'elle répond |
+| `fvctl` hors terminal : « utilisez --yes » sans dire ce qui serait effacé | la question est affichée |
+
+**Débit de Windows vers le Mac**, données aléatoires, contenu vérifié : 1 Go à 150-163 Mo/s ; 2,3 Go à 109 Mo/s, puis 119 Mo/s juste après
+un démarrage et 163 Mo/s à la seconde copie. Les 33 Mo/s relevés pendant les essais de la bêta 1 n'ont pas été reproduits : rien de changé.
