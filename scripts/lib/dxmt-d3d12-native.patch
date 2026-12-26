@@ -1397,7 +1397,7 @@ index 5043375..3ce96d5 100644
  
      if (RestoreDeferredContextState)
 diff --git a/src/d3d11/d3d11_context_imm.cpp b/src/d3d11/d3d11_context_imm.cpp
-index 9b4105b..12196ea 100644
+index 9b4105b..fecf23e 100644
 --- a/src/d3d11/d3d11_context_imm.cpp
 +++ b/src/d3d11/d3d11_context_imm.cpp
 @@ -293,9 +293,6 @@ public:
@@ -1467,6 +1467,25 @@ index 9b4105b..12196ea 100644
      auto fence = static_cast<MTLD3D11Fence *>(pFence);
  
      /* One hold of the (recursive) device lock over the signal, its flush and
+@@ -627,6 +627,18 @@ public:
+      * may ever commit, and the fence's release would wait for it. */
+     std::lock_guard<d3d11_device_mutex> lock(mutex);
+     InvalidateCurrentPass();
++#ifdef DXMT_NATIVE
++    if (fence->gpu_event) {
++      EmitOP([fence = Com<MTLD3D11Fence>(fence), Value](ArgumentEncodingContext &enc) mutable {
++        const bool early = enc.wrote_composited_surface && !enc.wrote_unordered_surface;
++        enc.wrote_composited_surface = enc.wrote_unordered_surface = false;
++        const uint64_t previous = std::exchange(fence->previous_signal, Value);
++        auto gpu_event = fence->gpu_event;
++        enc.signalEvent(std::move(gpu_event), Value);
++        dxmt_shared_event_follow(fence->gpu_event.handle, early ? previous : Value, fence->event.handle, Value);
++      });
++    } else
++#endif
+     EmitOP([event = fence->event, Value](ArgumentEncodingContext &enc) mutable {
+       enc.signalEvent(std::move(event), Value);
+     });
 diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
 index 0dde018..48bafe6 100644
 --- a/src/d3d11/d3d11_context_impl.cpp
@@ -1856,6 +1875,71 @@ index bc9f802..63193e7 100644
    }
  
    HRESULT STDMETHODCALLTYPE
+diff --git a/src/d3d11/d3d11_fence.cpp b/src/d3d11/d3d11_fence.cpp
+index e175cab..f16263b 100644
+--- a/src/d3d11/d3d11_fence.cpp
++++ b/src/d3d11/d3d11_fence.cpp
+@@ -19,8 +19,16 @@ public:
+      * work its Signals queued, so a SetEventOnCompletion value that work
+      * does not reach is never reached; end those registrations then, or
+      * each keeps its event (and the event's fds) for good. */
+-    uint64_t after = queue_value_after_signals.load(std::memory_order_acquire);
+-    MTLSharedEvent_cancelWin32Events(event.handle, after ? queue_event.handle : NULL_OBJECT_HANDLE, after);
++    if (gpu_event) {
++      /* The CPU raises this one, a moment after the GPU work ends; its own
++       * last value is what tells that all of it has landed. */
++      MTLSharedEvent_cancelWin32Events(
++          event.handle, previous_signal ? event.handle : NULL_OBJECT_HANDLE, previous_signal
++      );
++    } else {
++      uint64_t after = queue_value_after_signals.load(std::memory_order_acquire);
++      MTLSharedEvent_cancelWin32Events(event.handle, after ? queue_event.handle : NULL_OBJECT_HANDLE, after);
++    }
+     if (local_kmt) {
+       D3DKMT_DESTROYSYNCHRONIZATIONOBJECT destroy = {};
+       destroy.hSyncObject = local_kmt;
+@@ -139,6 +147,13 @@ CreateFence(MTLD3D11Device *pDevice, UINT64 InitialValue, D3D11_FENCE_FLAG Flags
+   }
+   event.signalValue(InitialValue);
+   auto fence = Com(new MTLD3D11FenceImpl(pDevice, std::move(event), local_kmt));
++#ifdef DXMT_NATIVE
++  if (!shared && present_overlap_enabled()) {
++    fence->gpu_event = pDevice->GetMTLDevice().newSharedEvent();
++    fence->gpu_event.signalValue(InitialValue);
++    fence->previous_signal = InitialValue;
++  }
++#endif
+   return fence->QueryInterface(riid, ppFence);
+ }
+ 
+diff --git a/src/d3d11/d3d11_fence.hpp b/src/d3d11/d3d11_fence.hpp
+index 10e81eb..7913236 100644
+--- a/src/d3d11/d3d11_fence.hpp
++++ b/src/d3d11/d3d11_fence.hpp
+@@ -3,6 +3,10 @@
+ #include "util_d3dkmt.h"
+ #include <atomic>
+ 
++#ifdef DXMT_NATIVE
++extern "C" void dxmt_shared_event_follow(obj_handle_t gate, uint64_t gate_value, obj_handle_t event, uint64_t value);
++#endif
++
+ namespace dxmt {
+ 
+ struct MTLD3D11Fence : public ID3D11Fence {
+@@ -13,6 +17,12 @@ struct MTLD3D11Fence : public ID3D11Fence {
+    * `event` is queued past it. */
+   WMT::Reference<WMT::SharedEvent> queue_event;
+   std::atomic<uint64_t> queue_value_after_signals = 0;
++  /* Fences of the guest's present path: the GPU raises this one, and `event`
++   * follows one Signal early when the frame only rendered to composited
++   * surfaces.  Null for every other fence. */
++  WMT::Reference<WMT::SharedEvent> gpu_event;
++  /* Encode thread only: value of the previous Signal. */
++  uint64_t previous_signal = 0;
+   /* Serializes the CPU raises of the event (dxmt_d3d11_fence_signal). */
+   dxmt::mutex signal_mutex;
+ };
 diff --git a/src/d3d11/d3d11_input_layout.cpp b/src/d3d11/d3d11_input_layout.cpp
 index 8c03b2b..31a64cd 100644
 --- a/src/d3d11/d3d11_input_layout.cpp
@@ -2235,6 +2319,61 @@ index 12479e8..2f24fdc 100644
        ERR("DynamicTexture: Failed to create texture SRV");
        return E_FAIL;
      }
+diff --git a/src/d3d11/d3d11_texture_shared_native.cpp b/src/d3d11/d3d11_texture_shared_native.cpp
+index e083df4..30ba733 100644
+--- a/src/d3d11/d3d11_texture_shared_native.cpp
++++ b/src/d3d11/d3d11_texture_shared_native.cpp
+@@ -85,9 +85,15 @@ AllocateShmLinearTexture2D(
+     ERR("shm texture: import offset out of range");
+     return E_INVALIDARG;
+   }
+-  const uint64_t mapped_size = dxn_shm_page_align(delta + logical_size);
++  uint64_t mapped_size = dxn_shm_page_align(delta + logical_size);
+ 
+-  int fd = import_fd >= 0 ? import_fd : dxn_shm_create(mapped_size);
++  /* One page past the surface orders renders across processes
++   * (dxmt_shared_sync.hpp).  Neither the descriptor nor the guest-visible
++   * size mentions it; an importer finds it by the object's size and magic. */
++  const uint64_t sync_size = dxn_shm_page_align(1);
++  bool has_sync = import_fd < 0;
++
++  int fd = import_fd >= 0 ? import_fd : dxn_shm_create(mapped_size + sync_size);
+   if (fd < 0) {
+     ERR("shm texture: shm_open failed: ", errno);
+     return E_FAIL;
+@@ -101,7 +107,10 @@ AllocateShmLinearTexture2D(
+       ERR("shm texture: shm object smaller than descriptor size");
+       return E_INVALIDARG;
+     }
++    has_sync = (uint64_t)st.st_size == map_floor + mapped_size + sync_size;
+   }
++  const uint64_t pixels_size = mapped_size;
++  mapped_size += has_sync ? sync_size : 0;
+ 
+   void *mapped = mmap(nullptr, mapped_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)map_floor);
+   if (mapped == MAP_FAILED) {
+@@ -150,6 +159,21 @@ AllocateShmLinearTexture2D(
+     return E_FAIL;
+   }
+ 
++  if (has_sync) {
++    auto page = reinterpret_cast<SharedSyncPage *>((uint8_t *)mapped + pixels_size);
++    if (import_fd < 0) {
++      page->creator.store(getpid(), std::memory_order_relaxed);
++      page->magic.store(SharedSyncPage::kMagic, std::memory_order_release);
++    }
++    if (page->magic.load(std::memory_order_acquire) == SharedSyncPage::kMagic) {
++      allocation->shared_sync = page;
++      if (page->creator.load(std::memory_order_relaxed) != getpid())
++        page->composited.store(1, std::memory_order_release);
++    }
++    /* Vendor bit the guest driver sets on what the display scans out. */
++    allocation->display_primary = finalDesc.MiscFlags & 0x40000000u;
++  }
++
+   /* The POD owns a fresh fd in both directions so an opened texture can be
+    * re-exported and outlive the descriptor it was opened from. */
+   int pod_fd = import_fd >= 0 ? fcntl(fd, F_DUPFD_CLOEXEC, 0) : fd;
 diff --git a/src/d3d12/d3d12.cpp b/src/d3d12/d3d12.cpp
 index 7a658d8..2170900 100644
 --- a/src/d3d12/d3d12.cpp
@@ -4668,10 +4807,16 @@ index 55a876c..db32786 100644
        output.y = 0;
        output.z = 0;
 diff --git a/src/dxmt/dxmt_command_queue.cpp b/src/dxmt/dxmt_command_queue.cpp
-index 89ffc37..355dda5 100644
+index 89ffc37..0633a4c 100644
 --- a/src/dxmt/dxmt_command_queue.cpp
 +++ b/src/dxmt/dxmt_command_queue.cpp
-@@ -161,7 +161,15 @@ CommandQueue::CommitChunkInternal(CommandChunk &chunk, uint64_t seq) {
+@@ -158,10 +158,21 @@ CommandQueue::CommitChunkInternal(CommandChunk &chunk, uint64_t seq) {
+     cmdbuf.encodeWaitForEvent(initializer.event(), chunk.resource_initializer_event_id);
+   }
+   chunk.encode(chunk.attached_cmdbuf, this->argument_encoding_ctx);
++  for (auto &read : chunk.shared_reads)
++    shared_sync_wait(read.page, read.value);
++  chunk.shared_reads.clear();
    cmdbuf.commit();
  
    ready_for_commit.fetch_add(1, std::memory_order_release);
@@ -4688,11 +4833,50 @@ index 89ffc37..355dda5 100644
  }
  
  uint32_t
+@@ -206,6 +217,12 @@ CommandQueue::WaitForFinishThread() {
+       }
+     }
+ 
++    for (auto &write : chunk.shared_writes) {
++      /* Chunks finish in order, so this only ever moves forward. */
++      write.page->done.store(write.value, std::memory_order_release);
++    }
++    chunk.shared_writes.clear();
++
+     if (chunk.signal_frame_latency_fence_ != ~0ull)
+       frame_latency_fence_.signal(chunk.signal_frame_latency_fence_);
+ 
 diff --git a/src/dxmt/dxmt_command_queue.hpp b/src/dxmt/dxmt_command_queue.hpp
-index e109af7..007951a 100644
+index e109af7..95a4636 100644
 --- a/src/dxmt/dxmt_command_queue.hpp
 +++ b/src/dxmt/dxmt_command_queue.hpp
-@@ -276,6 +276,12 @@ public:
+@@ -19,6 +19,8 @@
+ 
+ #pragma once
+ 
++#include "dxmt_shared_sync.hpp"
++#include <vector>
+ #include "Metal.hpp"
+ #include "dxmt_allocation.hpp"
+ #include "dxmt_capture.hpp"
+@@ -94,6 +96,16 @@ class CommandQueue;
+ 
+ class CommandChunk {
+ public:
++  struct SharedSync {
++    SharedSyncPage *page;
++    uint64_t value;
++  };
++  /* Renders of shared textures this chunk finishes, and those of other
++   * processes it waits for.  The chunk's reference tracker keeps the
++   * textures, hence the pages, alive. */
++  std::vector<SharedSync> shared_writes;
++  std::vector<SharedSync> shared_reads;
++
+   CommandChunk(const CommandChunk &) = delete; // delete copy constructor
+ 
+   void *
+@@ -276,6 +288,12 @@ public:
  
    void SetMaxLatency(uint32_t value) { max_latency_ = value; };
  
@@ -4705,11 +4889,28 @@ index e109af7..007951a 100644
    void
    WaitCPUFence(uint64_t seq) {
      cpu_coherent.wait(seq);
+@@ -312,6 +330,8 @@ public:
+     return ptr_add(block.ptr, offset);
+   }
+ 
++  CommandChunk &ChunkAt(uint64_t seq) { return chunks[seq % kCommandChunkCount]; }
++
+   void Retain(uint64_t seq, Allocation *allocation);
+ };
+ 
 diff --git a/src/dxmt/dxmt_context.cpp b/src/dxmt/dxmt_context.cpp
-index 274710a..e4f5c84 100644
+index 274710a..2647d9c 100644
 --- a/src/dxmt/dxmt_context.cpp
 +++ b/src/dxmt/dxmt_context.cpp
-@@ -36,7 +36,7 @@ ArgumentEncodingContext::ArgumentEncodingContext(CommandQueue &queue, WMT::Devic
+@@ -16,6 +16,7 @@
+  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+  */
+ 
++#include <unistd.h>
+ #include "dxmt_context.hpp"
+ #include "Metal.hpp"
+ #include "dxmt_command_queue.hpp"
+@@ -36,7 +37,7 @@ ArgumentEncodingContext::ArgumentEncodingContext(CommandQueue &queue, WMT::Devic
      clear_rt_cmd(device, *this),
      blit_depth_stencil_cmd(device, lib, *this),
      stretch_blit_cmd(device, lib, *this),
@@ -4718,11 +4919,74 @@ index 274710a..e4f5c84 100644
      mv_scale_cmd(device, lib, *this),
      tile_barrier_cmd(device, lib, *this),
      timestamp_state_(device),
+@@ -588,6 +589,28 @@ ArgumentEncodingContext::upscaleTemporal(
+   endPass();
+ }
+ 
++void
++ArgumentEncodingContext::syncShared(TextureAllocation *allocation, int flags) {
++  const bool write = flags & ResourceAccess::Write;
++  if (allocation->sync_seen_seq != seq_id_) {
++    allocation->sync_seen_seq = seq_id_;
++    allocation->sync_seen_write = false;
++  } else if (allocation->sync_seen_write || !write) {
++    return;
++  }
++  auto page = allocation->shared_sync;
++  auto &chunk = queue_.ChunkAt(seq_id_);
++  if (write) {
++    allocation->sync_seen_write = true;
++    page->writer.store(getpid(), std::memory_order_relaxed);
++    chunk.shared_writes.push_back({page, page->begun.fetch_add(1, std::memory_order_acq_rel) + 1});
++    const bool composited = !allocation->display_primary && page->composited.load(std::memory_order_acquire);
++    (composited ? wrote_composited_surface : wrote_unordered_surface) = true;
++  } else if (page->writer.load(std::memory_order_relaxed) != getpid()) {
++    chunk.shared_reads.push_back({page, page->begun.load(std::memory_order_acquire)});
++  }
++}
++
+ void
+ ArgumentEncodingContext::signalEvent(uint64_t value) {
+   assert(!encoder_current);
 diff --git a/src/dxmt/dxmt_context.hpp b/src/dxmt/dxmt_context.hpp
-index 6107d17..135e325 100644
+index 6107d17..4cc081b 100644
 --- a/src/dxmt/dxmt_context.hpp
 +++ b/src/dxmt/dxmt_context.hpp
-@@ -877,7 +877,7 @@ public:
+@@ -378,6 +378,8 @@ public:
+   access(Rc<Texture> const &texture, unsigned level, unsigned slice, int flags) {
+     auto allocation = texture->current();
+     retainAllocation(allocation);
++    if (unlikely(allocation->shared_sync != nullptr))
++      syncShared(allocation, flags);
+     if (!allocation->flags().test(TextureAllocationFlag::GpuReadonly)) {
+       if (likely(allocation->flags().test(TextureAllocationFlag::ShaderReadonly))) {
+         track<stage>(allocation->fenceTrackers[0], flags);
+@@ -395,6 +397,8 @@ public:
+     assert(viewId);
+     auto allocation = texture->current();
+     retainAllocation(allocation);
++    if (unlikely(allocation->shared_sync != nullptr))
++      syncShared(allocation, flags);
+     auto &view = texture->view(viewId, allocation);
+     if (!allocation->flags().test(TextureAllocationFlag::GpuReadonly)) {
+       if (likely(allocation->flags().test(TextureAllocationFlag::ShaderReadonly))) {
+@@ -412,6 +416,15 @@ public:
+     return view;
+   }
+ 
++  /* Begins a render of a shared texture, or notes the renders this chunk must
++   * wait for before it samples one. */
++  void syncShared(TextureAllocation *allocation, int flags);
++
++  /* What the chunks since the last present fence rendered to. */
++  bool wrote_composited_surface = false;
++  /* A display primary, or a surface nothing but its present fence orders. */
++  bool wrote_unordered_surface = false;
++
+   CounterAllocation *getCounterAllocation(Rc<Counter> const &counter);
+ 
+   template <PipelineStage stage = PipelineStage::Compute>
+@@ -877,7 +890,7 @@ public:
    ClearRTV<ArgumentEncodingContext> clear_rt_cmd;
    DepthStencilBlitContext blit_depth_stencil_cmd;
    StretchBlitContext stretch_blit_cmd;
@@ -4745,6 +5009,103 @@ index e1ae628..5311085 100644
    /* the BC format PixelFormat stands in for, when MTL_DXGI_FORMAT_EMULATED_BC */
    WMTPixelFormat EmulatedBC;
  };
+diff --git a/src/dxmt/dxmt_shared_sync.cpp b/src/dxmt/dxmt_shared_sync.cpp
+new file mode 100644
+index 0000000..a052fb8
+--- /dev/null
++++ b/src/dxmt/dxmt_shared_sync.cpp
+@@ -0,0 +1,38 @@
++#include "dxmt_shared_sync.hpp"
++#include <cstdlib>
++#include <time.h>
++#include <unistd.h>
++
++namespace dxmt {
++
++bool
++present_overlap_enabled() {
++  static const bool enabled = [] {
++    const char *e = getenv("DXMT_PRESENT_OVERLAP");
++    return !(e && e[0] == '0');
++  }();
++  return enabled;
++}
++
++bool
++shared_sync_wait(SharedSyncPage *page, uint64_t target) {
++#ifndef DXMT_NATIVE
++  return true;
++#else
++  if (page->done.load(std::memory_order_acquire) >= target)
++    return true;
++  /* Past this the producer is stuck or gone: show what there is. */
++  constexpr uint64_t kLimitNs = 100'000'000;
++  const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++  while (page->done.load(std::memory_order_acquire) < target) {
++    if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0 > kLimitNs) {
++      page->done.store(target, std::memory_order_release);
++      return false;
++    }
++    usleep(50);
++  }
++  return true;
++#endif
++}
++
++} // namespace dxmt
+diff --git a/src/dxmt/dxmt_shared_sync.hpp b/src/dxmt/dxmt_shared_sync.hpp
+new file mode 100644
+index 0000000..c553600
+--- /dev/null
++++ b/src/dxmt/dxmt_shared_sync.hpp
+@@ -0,0 +1,47 @@
++/*
++ * Cross-process render ordering for shared textures (native macOS build).
++ *
++ * The guest's Direct3D 11 driver blocks every windowed present until the GPU
++ * has finished the frame, because nothing else orders the producer's rendering
++ * against the compositor sampling the surface from another process.  CPU and
++ * GPU therefore never overlap.  Here the ordering lives in the surface itself:
++ * one extra page after the pixels counts the renders begun and finished.  A
++ * process about to submit work that samples the surface first waits for the
++ * renders it saw begun, so the producer's present fence may be raised one
++ * frame early (see MTLD3D11Fence).
++ *
++ * The page is shared with other render processes and may be mapped by the
++ * guest: nothing in it is trusted, and every wait is bounded.
++ */
++#pragma once
++
++#include <atomic>
++#include <cstdint>
++
++namespace dxmt {
++
++struct SharedSyncPage {
++  static constexpr uint32_t kMagic = 0x53594e31; /* "SYN1" */
++  std::atomic<uint32_t> magic;
++  /* Process of the last render: its own queue already orders its own reads. */
++  std::atomic<int32_t> writer;
++  std::atomic<int32_t> creator;
++  /* Set once another render process opened the surface, i.e. the compositor
++   * samples it through this library.  Until then its reader may be the guest
++   * kernel, which copies the pixels of a blt-model present by itself and knows
++   * nothing of this page. */
++  std::atomic<uint32_t> composited;
++  std::atomic<uint64_t> begun;
++  std::atomic<uint64_t> done;
++};
++static_assert(std::atomic<uint64_t>::is_always_lock_free);
++
++/* True unless disabled with DXMT_PRESENT_OVERLAP=0. */
++bool present_overlap_enabled();
++
++/* Waits until `page` reports render `target` finished.  On timeout the render
++ * is written off (its process died, or the GPU is stuck), so that it delays
++ * the compositor once and not at every frame; returns false then. */
++bool shared_sync_wait(SharedSyncPage *page, uint64_t target);
++
++} // namespace dxmt
 diff --git a/src/dxmt/dxmt_texture.cpp b/src/dxmt/dxmt_texture.cpp
 index c83b01f..387233b 100644
 --- a/src/dxmt/dxmt_texture.cpp
@@ -4776,10 +5137,36 @@ index c83b01f..387233b 100644
  Texture::import(mach_port_t mach_port) {
    Flags<TextureAllocationFlag> flags;
 diff --git a/src/dxmt/dxmt_texture.hpp b/src/dxmt/dxmt_texture.hpp
-index ddb2f79..9672331 100644
+index ddb2f79..afa6896 100644
 --- a/src/dxmt/dxmt_texture.hpp
 +++ b/src/dxmt/dxmt_texture.hpp
-@@ -248,6 +248,14 @@ public:
+@@ -17,6 +17,7 @@
+  */
+ 
+ #pragma once
++#include "dxmt_shared_sync.hpp"
+ #include "Metal.hpp"
+ #include "dxmt_deptrack.hpp"
+ #include "dxmt_residency.hpp"
+@@ -170,6 +171,17 @@ private:
+   WMT::Reference<WMT::Buffer> buffer_;
+   uint32_t version_ = 0;
+   Flags<TextureAllocationFlag> flags_;
++
++public:
++  /* Shared textures only (dxmt_shared_sync.hpp).  The page belongs to the
++   * mapping of buffer_. */
++  SharedSyncPage *shared_sync = nullptr;
++  /* Scanned out by the VMM: its present fence stays exact. */
++  bool display_primary = false;
++  uint64_t sync_seen_seq = 0;
++  bool sync_seen_write = false;
++
++private:
+   small_vector<TextureViewRef, 4> cached_view_;
+ };
+ 
+@@ -248,6 +260,14 @@ public:
      return std::max(info_.depth >> view.mip_start, 1u);
    }
  
@@ -4794,6 +5181,18 @@ index ddb2f79..9672331 100644
    /**
    \warning for cube texture, this would be multiple of 6.
    */
+diff --git a/src/dxmt/meson.build b/src/dxmt/meson.build
+index fc65ad3..421815a 100644
+--- a/src/dxmt/meson.build
++++ b/src/dxmt/meson.build
+@@ -10,6 +10,7 @@ dxmt_src = [
+   'dxmt_buffer.cpp',
+   'dxmt_texture.cpp',
+   'dxmt_context.cpp',
++  'dxmt_shared_sync.cpp',
+   'dxmt_dynamic.cpp',
+   'dxmt_staging.cpp',
+   'dxmt_hud_state.cpp',
 diff --git a/src/winemetal/Metal.hpp b/src/winemetal/Metal.hpp
 index 1779a81..8633c48 100644
 --- a/src/winemetal/Metal.hpp
@@ -4815,7 +5214,7 @@ index 1779a81..8633c48 100644
    }
  
 diff --git a/src/winemetal/unix/winemetal_unix.c b/src/winemetal/unix/winemetal_unix.c
-index d0a76fe..c6634b0 100644
+index d0a76fe..d355600 100644
 --- a/src/winemetal/unix/winemetal_unix.c
 +++ b/src/winemetal/unix/winemetal_unix.c
 @@ -425,7 +425,7 @@ _MTLDevice_newLibrary(void *obj) {
@@ -4875,7 +5274,36 @@ index d0a76fe..c6634b0 100644
    [name release];
    [values release];
    return STATUS_SUCCESS;
-@@ -3001,7 +3006,7 @@ _MTLDevice_newBinaryArchive(void *obj) {
+@@ -2930,6 +2935,28 @@ _MTLSharedEvent_cancelWin32Events(void *obj) {
+   return STATUS_SUCCESS;
+ }
+ 
++/* Raises `event` to `value` once `gate` has reached `gate_value`. */
++void
++dxmt_shared_event_follow(obj_handle_t gate, uint64_t gate_value, obj_handle_t event, uint64_t value) {
++  static MTLSharedEventListener *listener;
++  static dispatch_once_t once;
++  dispatch_once(&once, ^{
++    dispatch_queue_attr_t attr =
++        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
++    listener = [[MTLSharedEventListener alloc] initWithDispatchQueue:dispatch_queue_create("dxmt-present-fence", attr)];
++  });
++  id<MTLSharedEvent> target = (id<MTLSharedEvent>)event;
++  [target retain];
++  [(id<MTLSharedEvent>)gate notifyListener:listener
++                                   atValue:gate_value
++                                     block:^(id<MTLSharedEvent> _e, uint64_t _v) {
++                                       /* The one serial queue makes this the only raiser. */
++                                       if (target.signaledValue < value)
++                                         target.signaledValue = value;
++                                       [target release];
++                                     }];
++}
++
+ static NTSTATUS
+ _SharedEventListener_start(void *obj) {
+   /* No runloop needed: event signaling is thread-safe, so the block runs
+@@ -3001,7 +3028,7 @@ _MTLDevice_newBinaryArchive(void *obj) {
    }
    NSError *err = NULL;
    params->ret_archive = (obj_handle_t)[(id<MTLDevice>)params->device newBinaryArchiveWithDescriptor:desc error:&err];
@@ -4884,7 +5312,7 @@ index d0a76fe..c6634b0 100644
    [desc release];
    if (url)
      [url release];
-@@ -3017,7 +3022,7 @@ _MTLBinaryArchive_serialize(void *obj) {
+@@ -3017,7 +3044,7 @@ _MTLBinaryArchive_serialize(void *obj) {
    NSURL *url = [[NSURL alloc] initFileURLWithPath:path_str];
    NSError *err = NULL;
    [(id<MTLBinaryArchive>)params->archive serializeToURL:url error:&err];
@@ -4893,7 +5321,7 @@ index d0a76fe..c6634b0 100644
    [url release];
    [path_str release];
    return STATUS_SUCCESS;
-@@ -3295,7 +3300,7 @@ _MTLDevice_newTileRenderPipelineState(void *obj) {
+@@ -3295,7 +3322,7 @@ _MTLDevice_newTileRenderPipelineState(void *obj) {
                                                                                                    options:options
                                                                                                 reflection:nil
                                                                                                      error:&err];
@@ -4902,7 +5330,7 @@ index d0a76fe..c6634b0 100644
  #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
    if (@available(macOS 15, *)) {
      if (!err && info->binary_archive_for_serialization) {
-@@ -3679,6 +3684,14 @@ const void *__wine_unix_call_funcs[] = {
+@@ -3679,6 +3706,14 @@ const void *__wine_unix_call_funcs[] = {
      &_MTLResidencySet_removeAllAllocations,
      &_MTLResidencySet_commit,
      &_MTLCommandQueue_addResidencySet,
@@ -4917,7 +5345,7 @@ index d0a76fe..c6634b0 100644
      &_MTLDevice_newBufferMapped,
      &_MTLSharedEvent_cancelWin32Events,
  };
-@@ -3823,6 +3836,14 @@ const void *__wine_unix_call_wow64_funcs[] = {
+@@ -3823,6 +3858,14 @@ const void *__wine_unix_call_wow64_funcs[] = {
      &_MTLResidencySet_removeAllAllocations,
      &_MTLResidencySet_commit,
      &_MTLCommandQueue_addResidencySet,

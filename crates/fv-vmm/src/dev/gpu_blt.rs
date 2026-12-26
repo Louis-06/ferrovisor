@@ -8,7 +8,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::virtio_gpu::{format_layout, VirtioGpu, MAX_SIZE};
+use super::pixels::Pixels;
+use super::virtio_gpu::{VirtioGpu, MAX_SIZE};
 
 const CCMD_RESOURCE_COPY_REGION: u32 = 17;
 const COPY_REGION_WORDS: usize = 13;
@@ -92,8 +93,8 @@ pub(super) struct Shape {
 
 impl Shape {
     /// Octets nécessaires ; `None` si la géométrie est incohérente ou trop grande.
-    fn bytes(&self) -> Option<u64> {
-        let row = u64::from(self.width) * 4;
+    fn bytes(&self, pixel: usize) -> Option<u64> {
+        let row = u64::from(self.width) * pixel as u64;
         if self.width == 0
             || self.height == 0
             || self.width > MAX_SIZE.0
@@ -109,12 +110,14 @@ impl Shape {
 struct Surface {
     map: SharedMap,
     shape: Shape,
-    layout: [usize; 3],
+    pixels: Pixels,
 }
 
 impl Surface {
     fn at(&self, x: u32, y: u32) -> usize {
-        self.shape.offset as usize + y as usize * self.shape.stride as usize + x as usize * 4
+        self.shape.offset as usize
+            + y as usize * self.shape.stride as usize
+            + x as usize * self.pixels.size()
     }
 }
 
@@ -257,13 +260,16 @@ impl Blt {
             return true;
         }
         self.surfaces.remove(&res);
-        let (Some(layout), Some(need)) = (format_layout(shape.format), shape.bytes()) else {
+        let Some(pixels) = Pixels::from_virgl(shape.format) else {
+            return false;
+        };
+        let Some(need) = shape.bytes(pixels.size()) else {
             return false;
         };
         let Some(map) = map().filter(|m| need <= m.len as u64) else {
             return false;
         };
-        self.surfaces.insert(res, Surface { map, shape, layout });
+        self.surfaces.insert(res, Surface { map, shape, pixels });
         true
     }
 
@@ -282,6 +288,13 @@ impl Blt {
         let (src, dst) = (self.surfaces.get(&c.src), self.surfaces.get(&c.dst));
         // Lignes intermédiaires en BGRX, le format des ressources 2D.
         let mut row = vec![0u8; c.w as usize * 4];
+        // Le bureau n'est jamais dans un format large : seule la source peut l'être.
+        let back = match dst.map(|d| d.pixels) {
+            None => [0, 1, 2],
+            Some(Pixels::Bytes(l)) => l,
+            Some(_) => return false,
+        };
+        let mut wide = vec![0u8; src.map_or(0, |s| c.w as usize * s.pixels.size())];
         for i in 0..c.h {
             // Même image, copiée vers le bas : on commence par la fin.
             let i = if c.src == c.dst && c.dy > c.sy {
@@ -291,14 +304,14 @@ impl Blt {
             };
             let ok = match src {
                 Some(s) => {
-                    let ok = s.map.read(s.at(c.sx, c.sy + i), &mut row);
-                    swizzle(&mut row, s.layout, false);
+                    let ok = s.map.read(s.at(c.sx, c.sy + i), &mut wide);
+                    s.pixels.to_bgrx(&wide, &mut row);
                     ok
                 }
                 None => gpu.read_row(c.src, c.sx, c.sy + i, &mut row),
             } && match dst {
                 Some(d) => {
-                    swizzle(&mut row, d.layout, true);
+                    swizzle(&mut row, back, true);
                     d.map.write(d.at(c.dx, c.dy + i), &row)
                 }
                 None => gpu.write_row(c.dst, c.dx, c.dy + i, &row),

@@ -27,6 +27,7 @@ mod imp {
     use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
     use windows::Win32::Graphics::Direct3D11::*;
     use windows::Win32::Graphics::Dxgi::Common::{
+        DXGI_FORMAT, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT,
         DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_MODE_DESC, DXGI_SAMPLE_DESC,
     };
     use windows::Win32::Graphics::Dxgi::*;
@@ -56,29 +57,67 @@ mod imp {
             i
         };
         let mut faux = 0;
-        for (nom, effet, tampons, couleur) in [
-            ("blt discard", DXGI_SWAP_EFFECT_DISCARD, 1, [255u8, 0, 0]),
+        let huit = DXGI_FORMAT_R8G8B8A8_UNORM;
+        for (nom, effet, tampons, couleur, format) in [
+            (
+                "blt 10 bits",
+                DXGI_SWAP_EFFECT_SEQUENTIAL,
+                1,
+                [255, 0, 255],
+                DXGI_FORMAT_R10G10B10A2_UNORM,
+            ),
+            (
+                "flip 10 bits",
+                DXGI_SWAP_EFFECT_FLIP_DISCARD,
+                2,
+                [0, 255, 255],
+                DXGI_FORMAT_R10G10B10A2_UNORM,
+            ),
+            (
+                "blt HDR",
+                DXGI_SWAP_EFFECT_DISCARD,
+                1,
+                [0, 255, 0],
+                DXGI_FORMAT_R16G16B16A16_FLOAT,
+            ),
+            (
+                "flip HDR",
+                DXGI_SWAP_EFFECT_FLIP_DISCARD,
+                2,
+                [255, 0, 0],
+                DXGI_FORMAT_R16G16B16A16_FLOAT,
+            ),
+            (
+                "blt discard",
+                DXGI_SWAP_EFFECT_DISCARD,
+                1,
+                [255u8, 0, 0],
+                huit,
+            ),
             (
                 "blt sequential",
                 DXGI_SWAP_EFFECT_SEQUENTIAL,
                 1,
                 [0, 255, 0],
+                huit,
             ),
             (
                 "flip sequential",
                 DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
                 2,
                 [0, 0, 255],
+                huit,
             ),
             (
                 "flip discard",
                 DXGI_SWAP_EFFECT_FLIP_DISCARD,
                 2,
                 [255, 255, 0],
+                huit,
             ),
         ] {
-            let lu =
-                essai(instance, effet, tampons, couleur).map_err(|e| format!("{nom} : {e}"))?;
+            let lu = essai(instance, effet, tampons, couleur, format)
+                .map_err(|e| format!("{nom} : {e}"))?;
             let ok = lu == couleur;
             faux += usize::from(!ok);
             println!(
@@ -93,7 +132,13 @@ mod imp {
         }
     }
 
-    fn essai(instance: HMODULE, effet: DXGI_SWAP_EFFECT, tampons: u32, c: [u8; 3]) -> Res<[u8; 3]> {
+    fn essai(
+        instance: HMODULE,
+        effet: DXGI_SWAP_EFFECT,
+        tampons: u32,
+        c: [u8; 3],
+        format: DXGI_FORMAT,
+    ) -> Res<[u8; 3]> {
         let e = |e: windows::core::Error| e.to_string();
         // SAFETY : descripteurs et sorties valides ; la fenêtre est détruite après la chaîne d'images.
         unsafe {
@@ -116,7 +161,7 @@ mod imp {
                 BufferDesc: DXGI_MODE_DESC {
                     Width: COTE as u32,
                     Height: COTE as u32,
-                    Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                    Format: format,
                     ..Default::default()
                 },
                 SampleDesc: DXGI_SAMPLE_DESC {

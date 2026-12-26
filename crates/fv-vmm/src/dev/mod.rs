@@ -8,6 +8,7 @@ mod gpu_blt;
 pub mod hda;
 pub mod nvme;
 pub mod pflash;
+mod pixels;
 pub mod pl011;
 pub mod pl031;
 pub mod ramfb;

@@ -23,7 +23,8 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use super::gpu_blt::{self, Blt, SharedMap};
-use super::scanout::{BlobScanout, Presenter, ScanMap};
+use super::pixels::Pixels;
+use super::scanout::{BlobScanout, Presenter, ScanMap, SyncPage};
 use super::virtio::{BarHook, Chain, Io, VirtioBackend, VirtioCore, VirtioPci};
 use super::virtio_gpu::{
     format_layout, GpuHandle, Hdr, Shared, VirtioGpu, FLAG_FENCE, FLAG_INFO_RING_IDX, HDR_LEN,
@@ -1343,16 +1344,17 @@ impl Worker {
         let Some(blob) = self.res.get(&id) else {
             return RESP_ERR_INVALID_RESOURCE_ID;
         };
-        let Some(layout) = format_layout(format) else {
+        let Some(pixels) = Pixels::from_virgl(format) else {
             return RESP_ERR_INVALID_PARAMETER;
         };
+        let px = pixels.size() as u64;
         let rect_ok = scanout_size_ok(w, hh)
             && u64::from(x) + u64::from(w) <= u64::from(fw)
             && u64::from(y) + u64::from(hh) <= u64::from(fh);
         let need = u64::from(offset)
             + u64::from(stride) * (u64::from(y) + u64::from(hh) - 1)
-            + (u64::from(x) + u64::from(w)) * 4;
-        if !rect_ok || u64::from(stride) < u64::from(fw) * 4 || need > blob.size {
+            + (u64::from(x) + u64::from(w)) * px;
+        if !rect_ok || u64::from(stride) < u64::from(fw) * px || need > blob.size {
             return RESP_ERR_INVALID_PARAMETER;
         }
         let Some(fd) = self.api.share(id) else {
@@ -1364,8 +1366,9 @@ impl Worker {
         if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } < 0 || st.st_size <= 0 {
             return RESP_ERR_UNSPEC;
         }
-        let len = (st.st_size as u64).min(blob.size) as usize;
-        if (need as usize) > len {
+        // Le segment entier : la page d'ordre de rendu suit les pixels, au-delà de la taille annoncée.
+        let len = st.st_size as usize;
+        if need > len as u64 {
             return RESP_ERR_INVALID_PARAMETER;
         }
         // SAFETY: projection en lecture d'un segment partagé de `len` octets.
@@ -1388,13 +1391,16 @@ impl Worker {
         if resized {
             self.gpu.resize_frame_pub(w, hh);
         }
+        let map = ScanMap { ptr: p, len };
+        let sync = SyncPage::find(&map, need as usize);
         self.scan.set(BlobScanout {
             res: id,
-            map: ScanMap { ptr: p, len },
+            map,
             rect: (x, y, w, hh),
             stride: stride as usize,
             offset: offset as usize,
-            layout,
+            pixels,
+            sync,
         });
         if resized {
             // La taille a pu changer sans qu'aucun pixel n'ait varié.
@@ -1862,7 +1868,9 @@ pub fn new_gpu3d(
     };
     let th = std::thread::Builder::new()
         .name("virtio-gpu3d".into())
-        .spawn(move || worker.run(rx))
+        .spawn(move || {
+            worker.run(rx)
+        })
         .map_err(|e| format!("fil du GPU 3D : {e}"))?;
     *ACTIVE.lock().unwrap() = Some((tx, th));
     Ok((pci, handle))
