@@ -123,6 +123,10 @@ fn sondes_3d(clang: &Path) -> Res<()> {
                 "user32.dll",
             ][..],
         ),
+        (
+            "cadence_3d",
+            &["d3d11.dll", "dwmapi.dll", "dxgi.dll", "user32.dll"][..],
+        ),
         ("fv_frames", &["advapi32.dll"][..]),
         ("fv_build_viogpu3d", &[][..]),
     ] {

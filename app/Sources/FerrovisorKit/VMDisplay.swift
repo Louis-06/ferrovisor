@@ -78,6 +78,8 @@ public final class VMDisplay: @unchecked Sendable {
     public var directState: DirectState? { session.directState() }
     /// Image de la carte 3D affichée en ce moment.
     public var directFrame: DirectFrame? { session.directFrame() }
+    /// Attente avant de lire cette image, à un rafraîchissement de l'écran de période `period` (secondes).
+    public func directWait(period: Double) -> Double { session.directWait(period: period) }
     /// Suspend ou reprend l'envoi des images de la carte 3D par le chemin ordinaire.
     public func setDirect(_ on: Bool) { session.setDirect(on: on) }
 

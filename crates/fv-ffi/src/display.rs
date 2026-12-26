@@ -267,6 +267,16 @@ impl DisplaySession {
         Some(Arc::new(DirectFrame(i)))
     }
 
+    /// Attente, en secondes, avant de lire l'image à un rafraîchissement de l'écran de période `period` : évite de la
+    /// lire juste au moment où l'invité en change.
+    pub fn direct_wait(&self, period: f64) -> f64 {
+        let Some(d) = self.direct.as_ref().filter(|d| d.alive()) else {
+            return 0.0;
+        };
+        // Conversion bornée : une période absurde donne 0 ou le maximum, tous deux sans attente.
+        d.attente((period * 1e9) as u64) as f64 / 1e9
+    }
+
     /// Suspend (`true`) ou reprend l'envoi des images de la carte 3D par le chemin ordinaire.
     pub fn set_direct(&self, on: bool) {
         let _ = self.source.set_direct(on);

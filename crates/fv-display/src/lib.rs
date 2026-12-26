@@ -3,6 +3,7 @@
 //! Le trait [`DisplaySource`] isole l'app de la provenance de l'image : [`VncSource`] lit le
 //! VNC de `fv-vmm` sur un socket Unix.
 
+pub mod cadence;
 pub mod charmap;
 pub mod direct;
 mod framebuffer;

@@ -10,6 +10,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::cadence::{horloge, Cadence};
+
 const MAGIC: u32 = 0x4d49_5646;
 const MESSAGE: usize = 64;
 const PAGE: usize = 16384;
@@ -149,6 +151,7 @@ pub struct DirectView {
     images: Mutex<Vec<Arc<DirectImage>>>,
     alive: AtomicBool,
     stream: UnixStream,
+    cadence: Mutex<Cadence>,
 }
 
 impl DirectView {
@@ -167,6 +170,7 @@ impl DirectView {
             images: Mutex::default(),
             alive: AtomicBool::new(true),
             stream: stream.try_clone()?,
+            cadence: Mutex::default(),
         });
         let weak = Arc::downgrade(&v);
         std::thread::Builder::new()
@@ -223,6 +227,14 @@ impl DirectView {
     /// Change dès que l'image a pu changer.
     pub fn ticks(&self) -> u64 {
         self.page.word(16).load(Ordering::Acquire)
+    }
+
+    /// À appeler à chaque rafraîchissement de l'écran, de période `periode_ns` : attente avant de lire l'image.
+    pub fn attente(&self, periode_ns: u64) -> u64 {
+        // 0 avec un moteur plus ancien.
+        let arrivee = self.page.word(24).load(Ordering::Acquire);
+        let mut c = self.cadence.lock().unwrap_or_else(|e| e.into_inner());
+        c.attente(horloge(), arrivee, periode_ns)
     }
 
     pub fn close(&self) {

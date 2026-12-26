@@ -63,3 +63,29 @@ shaders n'a été essayé.
 
 **Lancer de rayons :** impossible pour l'instant. Le pilote Windows signé répond toujours qu'il n'existe pas, et nous ne pouvons pas le modifier
 sans perdre la signature de Microsoft.
+
+## 31e. Des images qui arrivent au bon moment
+
+Le banc donnait 120 images/s, mais 84 pour les 1 % les plus lentes. Deux outils pour comprendre : `cadence_3d.exe` (dans Windows : minuteries,
+écart entre images, par nombre d'images en file) et `cargo run --release -p fv-display --example direct_rate -- <VM>/run` (sur le Mac : images
+sautées et répétées, pour huit décalages d'horloge).
+
+**Cause.** L'invité tient ses 120 images/s. Mais son horloge et celle de l'écran du Mac ne sont pas accordées, et l'app lisait l'image au moment
+même du rafraîchissement. Quand les images arrivent à cet instant, une variation de 1 à 2 ms en fait sauter une puis répéter une autre.
+
+**Correction** (`fv-display/src/cadence.rs`). Le moteur note l'instant d'arrivée de chaque image dans la page partagée. Si les arrivées tombent près
+de la lecture, l'app lit un demi-rafraîchissement plus tard, avant l'affichage suivant.
+
+| Mesure à 120 Hz (M5) | Avant | Après |
+|---|---|---|
+| Images sautées, pire décalage (mêmes 397 images rejouées) | 96 | 15 |
+| App réelle, rafraîchissements sans image nouvelle | 14 % environ | 1 % environ |
+
+**Écarté après mesure :**
+
+- priorité haute des fils des processeurs et de la carte 3D, lecture des clôtures toutes les 50 µs : aucun effet mesurable ;
+- objet d'attente de DXGI réglé sur une seule image : un programme presque vide manque une image sur six, mais plus aucune dès qu'il travaille
+  3 ms par image. Un vrai jeu n'est pas concerné.
+
+Non traité : la Cohérence, qui passe par un autre chemin, et le blocage à la première compilation d'un shader (6 à 7 ms dans le banc). Aucune
+vraie partie de jeu n'a été mesurée.

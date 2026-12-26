@@ -17,7 +17,7 @@ autorisation qu'Apple réserve aux développeurs inscrits) ; manettes et disques
 | Accélération 3D Windows | **expérimentale** : pilote viogpu3d signé par Microsoft, livré dans l'app, compatible avec Secure Boot ; pile 3D autonome (17c) ; Direct3D 11, Vulkan hors écran seulement (le pilote n'a pas `VK_KHR_swapchain`), et Direct3D 12 en première version (shaders jusqu’au modèle 6.6, essayé avec Godot) | `docs/phase-7a.md`, `docs/phase-26.md`, `docs/phase-27.md`, `docs/phase-28.md` |
 | Accélération 3D Linux | **expérimentale, désactivée par défaut** (étape 20c) : OpenGL 4.1 par virgl (CGL, `vrend` dans `fv-vmm`) accélère le bureau Kali et Ubuntu (glmark2 6,6 fois plus vite que llvmpipe), Vulkan par Venus (noyau invité 7.2+) ; `fvctl gpu VM virgl` | `docs/phase-20c.md`, `docs/phase-16g.md` |
 | Modèles, clonage, instantanés automatiques, dossiers partagés multiples, export et import, place rendue au Mac, plusieurs écrans, Cohérence Linux | **fait** (étapes 30a à 30h) ; reste à valider par l'utilisateur dans de vraies fenêtres | `docs/phase-30.md` |
-| 3D de Windows : banc de mesure, jeux libres, atomiques de 64 bits, shaders de maillage | **fait** (étapes 31a à 31d) ; restent une vraie partie de jeu, un jeu à shaders de maillage, les puces M1 à M4 ; pas de lancer de rayons avec le pilote signé actuel | `docs/phase-31.md` |
+| 3D de Windows : banc de mesure, jeux libres, atomiques de 64 bits, shaders de maillage, cadence d'affichage | **fait** (étapes 31a à 31e) ; restent une vraie partie de jeu, un jeu à shaders de maillage, les puces M1 à M4 ; pas de lancer de rayons avec le pilote signé actuel | `docs/phase-31.md` |
 
 ## Étape 24 : préparation de la publication
 

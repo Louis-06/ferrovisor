@@ -47,6 +47,8 @@ final class DisplayNSView: NSView {
     private var directUntil: CFTimeInterval = 0
     /// Rafraîchissements passés à attendre la fin d'un rendu.
     private var directWaits = 0
+    /// Lecture reportée d'un demi-rafraîchissement (voir `fv_display::cadence`).
+    private var directTimer: (any DispatchSourceTimer)?
     private let keys: KeyboardForwarder
     private var buttons: UInt8 = 0
     /// Glisser Windows → Mac (phase 4b).
@@ -201,6 +203,8 @@ final class DisplayNSView: NSView {
     func shutdown() {
         displayLink?.invalidate()
         displayLink = nil
+        directTimer?.cancel()
+        directTimer = nil
         releaseAllKeys()
     }
 
@@ -225,7 +229,7 @@ final class DisplayNSView: NSView {
             surfaces = []
         }
         updateGuestCursor()
-        if drawDirect() { return }
+        if drawDirect(period: link.targetTimestamp - link.timestamp) { return }
         _ = display.withFrame { f -> Void in
             guard f.width > 0, f.height > 0 else { return }
             let resized = surfaces.count != 2 || frameSize != (f.width, f.height)
@@ -282,7 +286,7 @@ final class DisplayNSView: NSView {
 
     /// Affiche l'image de la carte 3D sans passer par le processeur ; `false` : à faire par le chemin
     /// ordinaire.
-    private func drawDirect() -> Bool {
+    private func drawDirect(period: CFTimeInterval) -> Bool {
         guard let state = display.directState, let direct else {
             leaveDirect()
             return false
@@ -301,6 +305,28 @@ final class DisplayNSView: NSView {
         }
         setFast(now < directUntil)
         guard now < directUntil else { return true }
+        let wait = display.directWait(period: period)
+        directTimer?.cancel()
+        directTimer = nil
+        guard wait > 0 else { return readDirect() }
+        // Minuterie stricte : en retard, l'image manquerait le rafraîchissement suivant.
+        let timer = DispatchSource.makeTimerSource(flags: .strict, queue: .main)
+        timer.schedule(deadline: .now() + wait, leeway: .nanoseconds(0))
+        timer.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.directOn else { return }
+                self.directTimer = nil
+                _ = self.readDirect()
+            }
+        }
+        timer.resume()
+        directTimer = timer
+        return true
+    }
+
+    /// Lit et affiche l'image courante ; `false` : à faire par le chemin ordinaire.
+    private func readDirect() -> Bool {
+        guard let direct else { return false }
         // Pas encore reçue : la précédente reste à l'écran.
         guard let frame = display.directFrame else { return true }
         if !frame.settled(), directWaits < 3 {
@@ -333,6 +359,8 @@ final class DisplayNSView: NSView {
     private func leaveDirect() {
         guard directOn else { return }
         directOn = false
+        directTimer?.cancel()
+        directTimer = nil
         setFast(false)
         direct?.reset()
         display.setDirect(false)

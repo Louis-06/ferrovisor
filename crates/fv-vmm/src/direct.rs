@@ -93,6 +93,17 @@ pub fn direct() -> Option<&'static Direct> {
     .as_ref()
 }
 
+/// La même horloge que `fv_display::cadence::horloge`, en nanosecondes.
+fn horloge() -> u64 {
+    let mut t = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: structure locale.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
+    t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+}
+
 /// Image annoncée aux apps ; oubliée quand elle disparaît.
 pub struct Announced(u64);
 
@@ -134,8 +145,11 @@ impl Direct {
 
     /// Image affichée ; `None` : l'écran n'est plus une image de la carte 3D.
     pub fn show(&self, image: Option<&Announced>) {
-        self.word64(8)
-            .store(image.map_or(0, |a| a.0), Ordering::Release);
+        let id = image.map_or(0, |a| a.0);
+        if self.word64(8).swap(id, Ordering::AcqRel) != id {
+            // Instant d'arrivée : l'app s'en sert pour lire l'image au bon moment (`fv_display::cadence`).
+            self.word64(24).store(horloge(), Ordering::Release);
+        }
         self.poke();
     }
 
@@ -327,6 +341,11 @@ mod tests {
         assert_eq!(recv(&c).unwrap().0[8], 2);
         d.show(Some(&b));
         assert!(d.showing());
+        // Instant d'arrivée : change avec l'image, pas à chaque annonce de la même.
+        let arrivee = d.word64(24).load(Ordering::Acquire);
+        assert!(arrivee != 0 && arrivee <= horloge());
+        d.show(Some(&b));
+        assert_eq!(d.word64(24).load(Ordering::Acquire), arrivee);
         assert_eq!(page.as_slice()[8], 2);
         let before = page.as_slice()[16];
         d.poke();
