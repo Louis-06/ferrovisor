@@ -31,6 +31,9 @@ pub const ENC_QEMU_EXT_KEY: i32 = -258;
 pub const ENC_QEMU_LED_STATE: i32 = -261;
 /// « Cursor With Alpha » : encodage (Raw) puis pixels R, G, B, A prémultipliés.
 pub const ENC_CURSOR_ALPHA: i32 = -314;
+/// Propre à Ferrovisor : le client lit les images de la carte 3D par `image.sock` (voir `direct.rs`) et ne veut
+/// pas de leurs pixels ici.
+pub const ENC_FV_DIRECT: i32 = 0x4656_0001;
 
 /// Taille annoncée tant que la machine n'a pas d'écran.
 const DEFAULT_SIZE: (u32, u32) = (640, 480);
@@ -239,6 +242,9 @@ struct Client {
     enc_ext_key: bool,
     enc_led: bool,
     enc_cursor: bool,
+    enc_direct: bool,
+    /// Pixels non envoyés en ce moment : l'app lit l'image elle-même.
+    quiet: bool,
     /// Dernière forme de curseur envoyée.
     last_cursor: Option<Arc<CursorShape>>,
     ext_announced: bool,
@@ -404,7 +410,7 @@ impl Client {
                 self.skip(1)?;
                 let n = self.u16()?;
                 let (mut ext, mut dsk, mut key, mut led) = (false, false, false, false);
-                let mut cursor = false;
+                let (mut cursor, mut direct) = (false, false);
                 for _ in 0..n {
                     match self.u32()? as i32 {
                         ENC_EXT_DESKTOP_SIZE => ext = true,
@@ -412,6 +418,7 @@ impl Client {
                         ENC_QEMU_EXT_KEY => key = true,
                         ENC_QEMU_LED_STATE => led = true,
                         ENC_CURSOR_ALPHA => cursor = true,
+                        ENC_FV_DIRECT => direct = true,
                         _ => {}
                     }
                 }
@@ -420,6 +427,12 @@ impl Client {
                 self.enc_ext_key = key;
                 self.enc_led = led;
                 self.enc_cursor = cursor;
+                if direct != self.enc_direct {
+                    self.enc_direct = direct;
+                    if let Some(d) = crate::direct::direct() {
+                        d.watch(!direct);
+                    }
+                }
             }
             3 => {
                 let incremental = self.u8()? != 0;
@@ -523,6 +536,12 @@ impl Client {
         let Some(_) = self.pending else {
             return Ok(());
         };
+        let quiet = self.enc_direct && crate::direct::direct().is_some_and(|d| d.showing());
+        if self.quiet && !quiet {
+            // L'écran repasse par ici : ce client n'a pas vu les dernières images.
+            self.force_full = true;
+        }
+        self.quiet = quiet;
         let gen = self.console.generation();
         let leds = self.console.leds();
         let led_change = self.enc_led && leds.is_some() && leds != self.last_leds;
@@ -564,7 +583,9 @@ impl Client {
                     size_changed = true;
                 }
                 let full = resized || force_full;
-                let regions: Vec<(usize, usize, usize, usize)> = if full {
+                let regions: Vec<(usize, usize, usize, usize)> = if quiet {
+                    Vec::new()
+                } else if full {
                     vec![(0, 0, w as usize, h as usize)]
                 } else if unchanged {
                     Vec::new()
@@ -745,6 +766,8 @@ fn serve_client(stream: UnixStream, console: Arc<dyn Console>, stop: Arc<AtomicB
         enc_ext_key: false,
         enc_led: false,
         enc_cursor: false,
+        enc_direct: false,
+        quiet: false,
         last_cursor: None,
         ext_announced: false,
         ext_key_sent: false,
@@ -760,7 +783,16 @@ fn serve_client(stream: UnixStream, console: Arc<dyn Console>, stop: Arc<AtomicB
         last_pos: (0, 0),
     };
     if c.handshake(name).is_ok() {
+        let watch = |on| {
+            if let Some(d) = crate::direct::direct() {
+                d.watch(on);
+            }
+        };
+        watch(true);
         let _ = c.run();
+        if !c.enc_direct {
+            watch(false);
+        }
     }
     c.release_all();
 }

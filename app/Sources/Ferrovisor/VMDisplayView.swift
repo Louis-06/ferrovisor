@@ -33,6 +33,16 @@ final class DisplayNSView: NSView {
     private var displayLink: CADisplayLink?
 
     private var frameSize = (width: 0, height: 0)
+
+    /// Lecture directe des images de la carte 3D (étape 29).
+    private lazy var direct = DirectRenderer()
+    private var directOn = false
+    private var directTicks: UInt64 = 0
+    /// Fin de la période où l'image est relue à chaque rafraîchissement : l'invité peut finir de dessiner
+    /// un peu après avoir prévenu.
+    private var directUntil: CFTimeInterval = 0
+    /// Rafraîchissements passés à attendre la fin d'un rendu.
+    private var directWaits = 0
     private let keys: KeyboardForwarder
     private var buttons: UInt8 = 0
     /// Glisser Windows → Mac (phase 4b).
@@ -199,6 +209,7 @@ final class DisplayNSView: NSView {
     @objc private func tick(_ link: CADisplayLink) {
         if display.readerSuspended {
             // Mode Cohérence : le miroir lit à ma place ; reprise par une copie complète.
+            leaveDirect()
             if !surfaces.isEmpty { surfaces = [] }
             return
         }
@@ -209,6 +220,7 @@ final class DisplayNSView: NSView {
             surfaces = []
         }
         updateGuestCursor()
+        if drawDirect() { return }
         _ = display.withFrame { f -> Void in
             guard f.width > 0, f.height > 0 else { return }
             let resized = surfaces.count != 2 || frameSize != (f.width, f.height)
@@ -216,7 +228,7 @@ final class DisplayNSView: NSView {
             let full = (x: 0, y: 0, w: f.width, h: f.height)
             if resized {
                 surfaces = [0, 1].compactMap { _ in
-                    Self.makeSurface(width: f.width, height: f.height)
+                    DirectRenderer.makeSurface(width: f.width, height: f.height)
                 }
                 guard surfaces.count == 2 else { return }
                 frameSize = (f.width, f.height)
@@ -250,6 +262,63 @@ final class DisplayNSView: NSView {
         }
     }
 
+    /// Affiche l'image de la carte 3D sans passer par le processeur ; `false` : à faire par le chemin
+    /// ordinaire.
+    private func drawDirect() -> Bool {
+        guard let state = display.directState, let direct else {
+            leaveDirect()
+            return false
+        }
+        // L'écran n'est plus une image de la carte 3D (démarrage, texte) : le moteur renvoie ses pixels.
+        guard state.image != 0 else { return false }
+        if !directOn {
+            directOn = true
+            directTicks = state.ticks &- 1
+            display.setDirect(true)
+        }
+        let now = CACurrentMediaTime()
+        if state.ticks != directTicks {
+            directTicks = state.ticks
+            directUntil = now + 0.3
+        }
+        guard now < directUntil else { return true }
+        // Pas encore reçue : la précédente reste à l'écran.
+        guard let frame = display.directFrame else { return true }
+        if !frame.settled(), directWaits < 3 {
+            directWaits += 1
+            return true
+        }
+        directWaits = 0
+        let outcome = direct.draw(frame.layout(), owner: frame) { [weak self] surface in
+            guard let self, self.directOn else { return }
+            // Le prochain passage par le chemin ordinaire repart d'une copie complète.
+            self.surfaces = []
+            let size = (width: surface.width, height: surface.height)
+            if self.frameSize != size {
+                self.frameSize = size
+                self.updateFilters()
+            }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            self.layer?.contents = surface
+            CATransaction.commit()
+        }
+        if outcome == .failed {
+            leaveDirect()
+            self.direct = nil
+            return false
+        }
+        return true
+    }
+
+    private func leaveDirect() {
+        guard directOn else { return }
+        directOn = false
+        direct?.reset()
+        display.setDirect(false)
+        surfaces = []
+    }
+
     /// Union de deux rectangles (un rectangle vide est ignoré).
     private static func union(
         _ a: (x: Int, y: Int, w: Int, h: Int), _ b: (x: Int, y: Int, w: Int, h: Int)
@@ -261,15 +330,6 @@ final class DisplayNSView: NSView {
         let x1 = max(a.x + a.w, b.x + b.w)
         let y1 = max(a.y + a.h, b.y + b.h)
         return (x0, y0, x1 - x0, y1 - y0)
-    }
-
-    private static func makeSurface(width: Int, height: Int) -> IOSurface? {
-        IOSurface(properties: [
-            .width: width,
-            .height: height,
-            .bytesPerElement: 4,
-            .pixelFormat: UInt32(0x4247_5241),  // 'BGRA'
-        ])
     }
 
     // MARK: Focus et libération

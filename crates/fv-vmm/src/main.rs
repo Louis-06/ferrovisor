@@ -391,6 +391,11 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
                     return ExitCode::from(1);
                 }
             }
+            // Sans elle, l'app affiche tout par RFB : une erreur n'arrête rien.
+            let image = p.with_file_name("image.sock");
+            if let Some(Err(e)) = fv_vmm::direct::direct().map(|d| d.serve(&image)) {
+                eprintln!("fv-vmm : socket {} : {e}", image.display());
+            }
         }
         if let Some(p) = &args.qmp {
             match CtlServer::serve(p, chub.clone(), hub.clone()) {
@@ -591,6 +596,9 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             }
         };
         drop(vnc);
+        if let Some(d) = fv_vmm::direct::direct() {
+            d.close();
+        }
         drop(qmp);
         // GPU 3D : libère le moteur de rendu et écrit le journal de commandes avant de sortir.
         fv_vmm::dev::virtio_gpu3d::shutdown_worker(std::time::Duration::from_secs(5));

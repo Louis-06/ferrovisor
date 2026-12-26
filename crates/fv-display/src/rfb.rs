@@ -23,6 +23,8 @@ pub const ENC_QEMU_LED_STATE: i32 = -261;
 
 /// « Cursor With Alpha » : curseur que l'invité confie à la carte graphique.
 pub const ENC_CURSOR_ALPHA: i32 = -314;
+/// Propre à Ferrovisor, voir `encodings_message`.
+pub const ENC_FV_DIRECT: i32 = 0x4656_0001;
 /// Côté maximal accepté pour un curseur.
 const MAX_CURSOR: u32 = 256;
 
@@ -107,7 +109,35 @@ pub struct Writer {
     pub resize_refusals: AtomicU32,
 }
 
+/// Message `SetEncodings`. `direct` : l'app lit elle-même les images de la carte 3D (`direct.rs`), leurs pixels
+/// ne sont plus à envoyer. Un autre serveur ignore ce numéro.
+fn encodings_message(direct: bool) -> Vec<u8> {
+    let mut encodings = vec![
+        ENC_QEMU_EXT_KEY,
+        ENC_QEMU_LED_STATE,
+        ENC_CURSOR_ALPHA,
+        ENC_EXT_DESKTOP_SIZE,
+        ENC_DESKTOP_SIZE,
+        ENC_COPYRECT,
+        ENC_RAW,
+    ];
+    if direct {
+        encodings.push(ENC_FV_DIRECT);
+    }
+    let mut msg = vec![2, 0];
+    msg.extend_from_slice(&(encodings.len() as u16).to_be_bytes());
+    for e in encodings {
+        msg.extend_from_slice(&e.to_be_bytes());
+    }
+    msg
+}
+
 impl Writer {
+    /// Suspend ou reprend l'envoi des pixels de la carte 3D.
+    pub fn set_direct(&self, on: bool) -> io::Result<()> {
+        self.send(&encodings_message(on))
+    }
+
     fn send(&self, msg: &[u8]) -> io::Result<()> {
         let mut s = self.stream.lock().unwrap_or_else(|e| e.into_inner());
         s.write_all(msg)
@@ -273,20 +303,7 @@ pub fn handshake(stream: UnixStream) -> Result<Handshake, DisplayError> {
     let mut msg = Vec::new();
     msg.extend_from_slice(&[0, 0, 0, 0]);
     msg.extend_from_slice(&PIXEL_FORMAT);
-    let encodings = [
-        ENC_QEMU_EXT_KEY,
-        ENC_QEMU_LED_STATE,
-        ENC_CURSOR_ALPHA,
-        ENC_EXT_DESKTOP_SIZE,
-        ENC_DESKTOP_SIZE,
-        ENC_COPYRECT,
-        ENC_RAW,
-    ];
-    msg.extend_from_slice(&[2, 0]);
-    msg.extend_from_slice(&(encodings.len() as u16).to_be_bytes());
-    for e in encodings {
-        msg.extend_from_slice(&e.to_be_bytes());
-    }
+    msg.extend_from_slice(&encodings_message(false));
     wr.write_all(&msg)?;
 
     let writer = Arc::new(Writer {

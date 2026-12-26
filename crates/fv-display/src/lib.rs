@@ -4,6 +4,7 @@
 //! VNC de `fv-vmm` sur un socket Unix.
 
 pub mod charmap;
+pub mod direct;
 mod framebuffer;
 pub mod keymap;
 pub mod leds;
@@ -108,6 +109,11 @@ impl VncSource {
     }
 
     /// Nom du serveur (ex. « fv-vmm (nom de la VM) »).
+    /// Suspend (`true`) ou reprend l'envoi par RFB des images de la carte 3D.
+    pub fn set_direct(&self, on: bool) -> Result<(), DisplayError> {
+        Ok(self.writer.set_direct(on)?)
+    }
+
     pub fn server_name(&self) -> &str {
         &self.name
     }

@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use fv_config::{vms_root, VmBundle};
+use fv_display::direct::{DirectImage, DirectView};
 use fv_display::{DisplaySource, FrameGuard, Framebuffer, GuestLayout, VncSource};
 
 use crate::FvError;
@@ -73,6 +74,59 @@ pub struct DisplaySession {
     handle: u64,
     iso_keyboard: AtomicBool,
     layout: Mutex<GuestLayout>,
+    /// Accès direct aux images de la carte 3D, si le moteur l'offre.
+    direct: Option<Arc<DirectView>>,
+}
+
+/// Image de la carte 3D, dans la mémoire où elle est dessinée. La mémoire reste valide tant que l'objet vit.
+#[derive(uniffi::Object)]
+pub struct DirectFrame(Arc<DirectImage>);
+
+/// Description d'une image de la carte 3D.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct DirectLayout {
+    pub id: u64,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    /// Numérotation virgl.
+    pub format: u32,
+    pub offset: u64,
+    /// Adresse et longueur de la mémoire, multiples de la taille d'une page.
+    pub address: u64,
+    pub length: u64,
+}
+
+/// Ce que montre l'invité en ce moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct DirectState {
+    /// Image affichée, 0 si l'écran passe par le chemin ordinaire.
+    pub image: u64,
+    /// Change dès que l'image a pu changer.
+    pub ticks: u64,
+}
+
+#[uniffi::export]
+impl DirectFrame {
+    pub fn layout(&self) -> DirectLayout {
+        let i = &self.0;
+        let (address, length) = i.memory();
+        DirectLayout {
+            id: i.id,
+            width: i.width,
+            height: i.height,
+            stride: i.stride,
+            format: i.format,
+            offset: i.offset,
+            address,
+            length,
+        }
+    }
+
+    /// La carte 3D a-t-elle fini de dessiner cette image ?
+    pub fn settled(&self) -> bool {
+        self.0.settled()
+    }
 }
 
 #[uniffi::export]
@@ -101,6 +155,7 @@ impl DisplaySession {
         Ok(Arc::new(Self {
             source,
             handle,
+            direct: DirectView::connect(&sock.with_file_name("image.sock")).ok(),
             iso_keyboard: AtomicBool::new(false),
             layout: Mutex::new(
                 bundle
@@ -195,6 +250,26 @@ impl DisplaySession {
         Ok(clamp_display_size(width, height))
     }
 
+    /// Image affichée par la carte 3D ; `None` sans accès direct.
+    pub fn direct_state(&self) -> Option<DirectState> {
+        let d = self.direct.as_ref().filter(|d| d.alive())?;
+        Some(DirectState {
+            image: d.shown(),
+            ticks: d.ticks(),
+        })
+    }
+
+    /// Image affichée, à lire directement ; `None` si elle n'est pas (encore) connue.
+    pub fn direct_frame(&self) -> Option<Arc<DirectFrame>> {
+        let i = self.direct.as_ref()?.current()?;
+        Some(Arc::new(DirectFrame(i)))
+    }
+
+    /// Suspend (`true`) ou reprend l'envoi des images de la carte 3D par le chemin ordinaire.
+    pub fn set_direct(&self, on: bool) {
+        let _ = self.source.set_direct(on);
+    }
+
     /// La connexion est terminée (VM arrêtée ou `close`).
     pub fn is_closed(&self) -> bool {
         self.source.is_closed()
@@ -205,6 +280,9 @@ impl DisplaySession {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&self.handle);
+        if let Some(d) = &self.direct {
+            d.close();
+        }
         self.source.close();
     }
 }

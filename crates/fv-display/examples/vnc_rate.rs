@@ -18,7 +18,10 @@ fn main() {
         let g = f.generation;
         // Pixel central rouge : image inachevée de la sonde `d3d11_order`.
         let c = (f.height as usize / 2 * f.width as usize + f.width as usize / 2) * 4;
-        let r = f.pixels.get(c..c + 3).is_some_and(|p| p[2] > 128 && p[1] < 128);
+        let r = f
+            .pixels
+            .get(c..c + 3)
+            .is_some_and(|p| p[2] > 128 && p[1] < 128);
         drop(f);
         if g != last {
             red += u32::from(r);

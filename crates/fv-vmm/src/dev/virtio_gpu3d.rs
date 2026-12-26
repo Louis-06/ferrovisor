@@ -22,6 +22,8 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
+use crate::direct::{direct, Desc};
+
 use super::gpu_blt::{self, Blt, SharedMap};
 use super::pixels::Pixels;
 use super::scanout::{BlobScanout, Presenter, ScanMap, SyncPage};
@@ -402,6 +404,9 @@ fn scanout_size_ok(w: u32, h: u32) -> bool {
 /// nouvelle machine (redémarrage de l'invité) attend la fin de la précédente.
 static ACTIVE: Mutex<Option<(Sender<Msg>, std::thread::JoinHandle<()>)>> = Mutex::new(None);
 
+/// Images gardées projetées pour l'affichage.
+const MAX_SHOWN: usize = 16;
+
 struct Worker {
     flight: Arc<Flight>,
     /// Jeton de la commande en cours, repris par sa réponse ou sa clôture.
@@ -430,6 +435,8 @@ struct Worker {
     vres: GlTable,
     vbacking: HashMap<u32, GlBacking>,
     gl_scan: Option<GlScanout>,
+    /// Images déjà affichées, gardées projetées : Windows en alterne deux ou trois.
+    shown: HashMap<u32, Arc<BlobScanout>>,
     /// Journal borné des commandes (`FV_VMM_3D_CMDLOG`).
     ring: CmdRing,
     /// Le journal a déjà été copié (blocage ou fin de machine).
@@ -664,6 +671,7 @@ impl Worker {
         self.ring_dumped = false;
         self.pending.clear();
         self.scan.clear();
+        self.shown.clear();
         self.gl_scan = None;
         // Ressources `vrend` : support détaché avant de les libérer (la bibliothèque référence les `iovec`).
         for id in self.vres.ids() {
@@ -695,6 +703,7 @@ impl Worker {
         if self.scan.shows(id) {
             self.scan.clear();
         }
+        self.shown.remove(&id);
         self.api.detach_iov(id);
         self.api.resource_unref(id);
     }
@@ -782,6 +791,7 @@ impl Worker {
             CMD_SET_SCANOUT => {
                 // Le scanout 2D reprend la main sur un éventuel blob ou écran `vrend`.
                 self.scan.clear();
+                self.shown.clear();
                 self.gl_scan = None;
                 let r = self.gpu.handle_ctrl(cmd);
                 self.finish_2d(epoch, chain, r);
@@ -1357,6 +1367,13 @@ impl Worker {
         if !rect_ok || u64::from(stride) < u64::from(fw) * px || need > blob.size {
             return RESP_ERR_INVALID_PARAMETER;
         }
+        let rect = (x, y, w, hh);
+        let layout = (stride as usize, offset as usize, pixels);
+        if let Some(s) = self.shown.get(&id).filter(|s| s.is(rect, layout)) {
+            let s = s.clone();
+            self.show_blob(s);
+            return RESP_OK_NODATA;
+        }
         let Some(fd) = self.api.share(id) else {
             eprintln!("[fv-vmm] gpu3d : blob {id} sans segment de mémoire partagée");
             return RESP_ERR_UNSPEC;
@@ -1385,28 +1402,49 @@ impl Worker {
         if p == libc::MAP_FAILED {
             return RESP_ERR_UNSPEC;
         }
-        self.gpu.clear_scanout();
-        // Même taille qu'avant : pas d'attente du verrou de l'image, pris pendant une recopie.
-        let resized = self.scan.size() != Some((w, hh));
-        if resized {
-            self.gpu.resize_frame_pub(w, hh);
-        }
         let map = ScanMap { ptr: p, len };
         let sync = SyncPage::find(&map, need as usize);
-        self.scan.set(BlobScanout {
+        let at = u64::from(offset) + u64::from(y) * u64::from(stride) + u64::from(x) * px;
+        let desc = Desc {
+            width: w,
+            height: hh,
+            stride,
+            format,
+            offset: at,
+            sync: sync.map_or(0, |s| s.at() as u64),
+        };
+        // Borne la mémoire projetée ; les images encore utilisées reviennent d'elles-mêmes.
+        if self.shown.len() >= MAX_SHOWN {
+            self.shown.clear();
+        }
+        let scan = Arc::new(BlobScanout {
             res: id,
             map,
-            rect: (x, y, w, hh),
+            rect,
             stride: stride as usize,
             offset: offset as usize,
             pixels,
             sync,
+            direct: direct().map(|d| d.announce(fd, desc)),
         });
+        self.shown.insert(id, scan.clone());
+        self.show_blob(scan);
+        RESP_OK_NODATA
+    }
+
+    fn show_blob(&mut self, scan: Arc<BlobScanout>) {
+        self.gpu.clear_scanout();
+        // Même taille qu'avant : pas d'attente du verrou de l'image, pris pendant une recopie.
+        let (w, h) = (scan.rect.2, scan.rect.3);
+        let resized = self.scan.size() != Some((w, h));
+        if resized {
+            self.gpu.resize_frame_pub(w, h);
+        }
+        self.scan.set(scan);
         if resized {
             // La taille a pu changer sans qu'aucun pixel n'ait varié.
             self.gpu.shared.generation.fetch_add(1, Ordering::AcqRel);
         }
-        RESP_OK_NODATA
     }
 
     // ---- Moteur OpenGL (`vrend`), étape 20c ---------------------------------------------------
@@ -1861,6 +1899,7 @@ pub fn new_gpu3d(
         vres: GlTable::default(),
         vbacking: HashMap::new(),
         gl_scan: None,
+        shown: HashMap::new(),
         ring: CmdRing::from_env(),
         ring_dumped: false,
         fence_poll: poll_override.unwrap_or(FENCE_POLL),
@@ -1868,9 +1907,7 @@ pub fn new_gpu3d(
     };
     let th = std::thread::Builder::new()
         .name("virtio-gpu3d".into())
-        .spawn(move || {
-            worker.run(rx)
-        })
+        .spawn(move || worker.run(rx))
         .map_err(|e| format!("fil du GPU 3D : {e}"))?;
     *ACTIVE.lock().unwrap() = Some((tx, th));
     Ok((pci, handle))

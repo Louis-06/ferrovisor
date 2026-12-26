@@ -23,3 +23,21 @@ affichées. Avant, la recopie était refusée et la fenêtre restait noire : c'�
 **Essayé** dans Windows 11 : `d3d11_order` (nouvelle sonde : chaque image passe par du rouge puis finit en vert, l'écran est relu sans
 arrêt) ne voit aucune image inachevée dans les quatre modes de présentation, en fenêtre et plein écran ; sans l'attente ajoutée, la
 même sonde en voit 60 %. `d3d11_window` essaie aussi les formats à dix bits et HDR. Autres sondes inchangées.
+
+## 29b. Écran sans copie
+
+Chaque image 4K d'un jeu était recopiée sept fois par le processeur (image du moteur, copie par client, socket, app…), et un quart des
+images n'arrivait pas à l'écran.
+
+- `fv-vmm/src/direct.rs` ouvre `run/image.sock` : l'app y reçoit une page de contrôle (image affichée, compteur d'activité) et, une seule
+  fois par image, la mémoire où la carte 3D la dessine.
+- `DirectRenderer.swift` la fait lire par la carte graphique du Mac à chaque rafraîchissement, tant que l'invité est actif. Formats à
+  huit et dix bits, HDR compris.
+- Le client RFB demande alors à ne plus recevoir ces pixels (pseudo-encodage propre à Ferrovisor). Entrées, taille et curseur n'ont pas
+  changé. Le moteur ne garde sa propre copie que pour les captures (dix par seconde au plus), aussi quand aucune fenêtre n'est ouverte.
+- Le chemin ordinaire reste utilisé sans carte 3D, au démarrage, en Cohérence, et dès que la lecture directe échoue.
+
+L'app vérifie tout ce que le moteur annonce (taille, bornes, segment qui ne peut pas rétrécir) et n'écrit jamais dans cette mémoire.
+
+**Mesuré** (Windows 11, bureau 3840 × 2400, Godot en Direct3D 12 plein écran, 60 images/s produites) : 59 images/s montrées au lieu de
+45, copie de 0,9 ms par la carte graphique, 2,2 s de processeur du moteur au lieu de 6,2 s sur la même durée.

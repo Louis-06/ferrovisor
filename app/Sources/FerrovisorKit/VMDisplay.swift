@@ -73,6 +73,13 @@ public final class VMDisplay: @unchecked Sendable {
     /// Curseur de l'invité à afficher ; `nil` s'il le dessine lui-même dans l'image.
     public var guestCursor: GuestCursor? { session.cursor() }
 
+    /// Ce qu'affiche la carte 3D ; `nil` si l'app ne peut pas lire ses images elle-même.
+    public var directState: DirectState? { session.directState() }
+    /// Image de la carte 3D affichée en ce moment.
+    public var directFrame: DirectFrame? { session.directFrame() }
+    /// Suspend ou reprend l'envoi des images de la carte 3D par le chemin ordinaire.
+    public func setDirect(_ on: Bool) { session.setDirect(on: on) }
+
     /// Demande au moteur (VNC `SetDesktopSize`) une nouvelle résolution ; renvoie la taille
     /// réellement demandée (arrondie et bornée). Lève une erreur si le serveur ne l'accepte pas.
     @discardableResult

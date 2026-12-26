@@ -10,6 +10,7 @@ pub mod bus;
 pub mod console;
 pub mod ctl;
 pub mod dev;
+pub mod direct;
 pub mod diskfull;
 pub mod esr;
 pub mod fdt;

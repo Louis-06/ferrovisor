@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use super::pixels::Pixels;
 use super::virtio_gpu::Shared;
+use crate::direct::{self, Announced};
 
 /// Période de relecture : l'invité peut dessiner dans le blob affiché sans prévenir.
 const REFRESH: Duration = Duration::from_millis(16);
@@ -64,6 +65,10 @@ impl SyncPage {
         (magic.load(Ordering::Acquire) == Self::MAGIC).then_some(Self { at })
     }
 
+    pub(super) fn at(self) -> usize {
+        self.at
+    }
+
     /// Attend la fin des rendus déjà commencés, au plus `limit`.
     fn settle(self, map: &ScanMap, limit: Duration) {
         // SAFETY: comme `find` ; la projection n'a pas changé depuis.
@@ -87,6 +92,15 @@ pub(super) struct BlobScanout {
     pub pixels: Pixels,
     /// Page d'ordre de rendu du moteur 3D, si l'image en a une.
     pub sync: Option<SyncPage>,
+    /// Annonce faite aux apps qui lisent l'image directement.
+    pub direct: Option<Announced>,
+}
+
+impl BlobScanout {
+    /// La même image, présentée de la même façon ?
+    pub(super) fn is(&self, rect: (u32, u32, u32, u32), layout: (usize, usize, Pixels)) -> bool {
+        self.rect == rect && (self.stride, self.offset, self.pixels) == layout
+    }
 }
 
 #[derive(Default)]
@@ -115,9 +129,7 @@ impl Presenter {
         let s = slot.clone();
         let thread = std::thread::Builder::new()
             .name("gpu3d-ecran".into())
-            .spawn(move || {
-                run(&s, &shared)
-            })?;
+            .spawn(move || run(&s, &shared))?;
         Ok(Self {
             slot,
             thread: Some(thread),
@@ -125,9 +137,12 @@ impl Presenter {
     }
 
     /// Affiche `scan`.
-    pub fn set(&self, scan: BlobScanout) {
+    pub fn set(&self, scan: Arc<BlobScanout>) {
+        if let Some(d) = direct::direct() {
+            d.show(scan.direct.as_ref());
+        }
         let mut s = self.slot.0.lock().unwrap();
-        s.scan = Some(Arc::new(scan));
+        s.scan = Some(scan);
         s.fresh = true;
         drop(s);
         self.slot.1.notify_one();
@@ -135,6 +150,7 @@ impl Presenter {
 
     /// L'invité est actif : reprend la relecture rapide.
     pub fn poke(&self) {
+        direct::poke();
         let mut s = self.slot.0.lock().unwrap();
         s.poked = true;
         let wake = s.resting;
@@ -146,6 +162,9 @@ impl Presenter {
 
     /// Plus de blob affiché. Une recopie en cours finit sous le verrou de l'image ; aucune ne commence après.
     pub fn clear(&self) {
+        if let Some(d) = direct::direct() {
+            d.show(None);
+        }
         self.slot.0.lock().unwrap().scan = None;
     }
 
@@ -190,6 +209,12 @@ fn run(slot: &Shelf, shared: &Shared) {
                     active_until = Instant::now() + ACTIVE;
                 }
                 s.resting = !s.fresh && Instant::now() >= active_until;
+                // Personne ne lit cette image en continu (fenêtre fermée, ou app qui lit le blob lui-même) :
+                // elle ne sert plus qu'aux captures.
+                if direct::direct().is_some_and(|d| !d.watched()) {
+                    s.fresh = false;
+                    s.resting = true;
+                }
                 let due = match (s.fresh, s.resting) {
                     (true, _) => MIN_GAP,
                     (_, false) => REFRESH,
@@ -223,6 +248,7 @@ fn run(slot: &Shelf, shared: &Shared) {
         if changed {
             active_until = Instant::now() + ACTIVE;
             shared.generation.fetch_add(1, Ordering::AcqRel);
+            direct::poke();
         }
     }
 }
@@ -284,6 +310,7 @@ mod tests {
             offset: 0,
             pixels: Pixels::Bytes([0, 1, 2]),
             sync: None,
+            direct: None,
         }
     }
 
@@ -296,6 +323,7 @@ mod tests {
 
     #[test]
     fn affiche_change_puis_se_tait() {
+        direct::direct().unwrap().watch(true);
         let sh = Shared::new(2, 2);
         {
             let mut f = sh.frame.lock().unwrap();
@@ -303,10 +331,10 @@ mod tests {
             f.pixels = vec![0; 16];
         }
         let p = Presenter::new(sh.clone()).unwrap();
-        p.set(blob(1, 7));
+        p.set(Arc::new(blob(1, 7)));
         assert!(wait(&sh, 7));
         assert!(p.shows(1) && p.size() == Some((2, 2)));
-        p.set(blob(2, 9));
+        p.set(Arc::new(blob(2, 9)));
         assert!(wait(&sh, 9) && !p.shows(1));
         // Une fois retiré, le blob n'écrase plus l'écran 2D.
         p.clear();
@@ -316,13 +344,14 @@ mod tests {
         // Taille différente de l'image : rien n'est écrit.
         sh.frame.lock().unwrap().pixels = vec![5; 4];
         sh.frame.lock().unwrap().width = 1;
-        p.set(blob(3, 1));
+        p.set(Arc::new(blob(3, 1)));
         std::thread::sleep(REFRESH * 3);
         assert!(wait(&sh, 5));
     }
 
     #[test]
     fn une_commande_reveille_l_ecran_au_repos() {
+        direct::direct().unwrap().watch(true);
         let sh = Shared::new(2, 2);
         {
             let mut f = sh.frame.lock().unwrap();
@@ -330,7 +359,7 @@ mod tests {
             f.pixels = vec![0; 16];
         }
         let p = Presenter::new(sh.clone()).unwrap();
-        p.set(blob(1, 7));
+        p.set(Arc::new(blob(1, 7)));
         assert!(wait(&sh, 7));
         let resting = |p: &Presenter| p.slot.0.lock().unwrap().resting;
         assert!((0..300).any(|_| {
