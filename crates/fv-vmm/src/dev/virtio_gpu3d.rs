@@ -15,7 +15,7 @@
 //!   présentée au serveur VNC, toutes les 16 ms tant qu'il est actif et seulement si son contenu a
 //!   changé (équivalent du correctif `qemu-fv-scanout.patch`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
@@ -377,6 +377,23 @@ struct Pending {
     global: bool,
 }
 
+/// Présentation « blt » dont la carte graphique n'a pas encore fini l'image : copiée, et répondue, quand elle l'est.
+struct LateBlt {
+    ticket: Ticket,
+    epoch: u64,
+    chain: Chain,
+    h: Hdr,
+    words: Vec<u32>,
+    frames: Vec<gpu_blt::Frame>,
+    /// Ressources lues ou écrites.
+    uses: Vec<u32>,
+    since: Instant,
+}
+
+/// Attente maximale d'une image (rendu bloqué, programme arrêté).
+const LATE_LIMIT: Duration = Duration::from_millis(100);
+const LATE_POLL: Duration = Duration::from_micros(200);
+
 /// Support (pages de l'invité) attaché à une ressource `vrend` : doit vivre et ne pas bouger
 /// tant que la bibliothèque le référence.
 struct GlBacking(Vec<libc::iovec>);
@@ -421,6 +438,8 @@ struct Worker {
     ctxs: HashSet<u32>,
     res: HashMap<u32, BlobRes>,
     pending: Vec<Pending>,
+    /// Présentations en attente de leur image, dans l'ordre.
+    late: VecDeque<LateBlt>,
     /// Blob affiché, recopié par son propre fil.
     scan: Presenter,
     done: Arc<Mutex<Vec<Done>>>,
@@ -457,10 +476,26 @@ fn le64(b: &[u8], i: usize) -> Option<u64> {
         .map(|s| u64::from_le_bytes(s.try_into().unwrap()))
 }
 
+/// Contenu d'une soumission, en mots de 32 bits (aligné comme l'exige le moteur).
+fn submit_words(b: &[u8]) -> Option<Vec<u32>> {
+    let size = le32(b, 0)? as usize;
+    if size > MAX_SUBMIT || b.len() < 8 + size {
+        return None;
+    }
+    let words = b[8..8 + size].chunks_exact(4);
+    Some(
+        words
+            .map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
+            .collect(),
+    )
+}
+
 impl Worker {
     fn run(mut self, rx: Receiver<Msg>) {
         loop {
-            let timeout = if !self.pending.is_empty() {
+            let timeout = if !self.late.is_empty() {
+                Some(LATE_POLL)
+            } else if !self.pending.is_empty() {
                 Some(self.next_poll())
             } else if self.gl_scan.as_ref().is_some_and(|g| g.dirty) {
                 Some(REFRESH)
@@ -511,6 +546,7 @@ impl Worker {
                 }
                 self.report_stuck_fences();
             }
+            self.run_late(false);
             // Les réponses d'abord : l'invité attend.
             self.flush();
             self.refresh_gl_scanout(false);
@@ -670,6 +706,7 @@ impl Worker {
         }
         self.ring_dumped = false;
         self.pending.clear();
+        self.late.clear();
         self.scan.clear();
         self.shown.clear();
         self.gl_scan = None;
@@ -756,6 +793,32 @@ impl Worker {
                 &body[..body.len().min(40)]
             );
         }
+        // Ce qu'une présentation en attente utilise va disparaître : elle passe d'abord.
+        let ends = match h.kind {
+            CMD_CTX_DESTROY | CMD_CTX_DETACH_RESOURCE => self.blt.has(h.ctx),
+            CMD_RESOURCE_UNREF => {
+                le32(body, 0).is_some_and(|id| self.late.iter().any(|l| l.uses.contains(&id)))
+            }
+            _ => false,
+        };
+        if ends {
+            self.run_late(true);
+        }
+        if let Some((words, frames, uses)) = self.late_blt(&h, body) {
+            if let Some(ticket) = self.ticket.take() {
+                self.late.push_back(LateBlt {
+                    ticket,
+                    epoch,
+                    chain,
+                    h,
+                    words,
+                    frames,
+                    uses,
+                    since: Instant::now(),
+                });
+            }
+            return;
+        }
         let (kind, extra) = match h.kind {
             // Moteur OpenGL : ressources 3D, support, transferts et écran passent par `vrend`.
             CMD_RESOURCE_CREATE_3D if self.gl => (self.gl_create_3d(body), Vec::new()),
@@ -838,14 +901,63 @@ impl Worker {
                 t0.elapsed().as_micros()
             );
         }
-        let resp = h.response(kind, &extra);
+        self.answer(&h, kind, &extra, epoch, chain);
+    }
+
+    /// Réponse à la commande en cours, différée si elle porte une clôture.
+    fn answer(&mut self, h: &Hdr, kind: u32, extra: &[u8], epoch: u64, chain: Chain) {
+        let resp = h.response(kind, extra);
         if (kind == RESP_OK_NODATA || kind == RESP_OK_MAP_INFO)
             && h.flags & FLAG_FENCE != 0
-            && self.fence(&h, &chain, &resp, epoch)
+            && self.fence(h, &chain, &resp, epoch)
         {
             return;
         }
         self.reply(epoch, chain, resp);
+    }
+
+    /// Exécute les présentations dont l'image est finie ; `all` : toutes, sans plus attendre.
+    fn run_late(&mut self, all: bool) {
+        let current = self.ticket.take();
+        while let Some(l) = self.late.front() {
+            let ready = all
+                || l.since.elapsed() >= LATE_LIMIT
+                || l.frames.iter().all(|f| self.blt.ready(f));
+            if !ready {
+                break;
+            }
+            let Some(l) = self.late.pop_front() else {
+                break;
+            };
+            self.blt_submit(l.h.ctx, &l.words);
+            self.ticket = Some(l.ticket);
+            self.answer(&l.h, RESP_OK_NODATA, &[], l.epoch, l.chain);
+        }
+        self.ticket = current;
+    }
+
+    /// Images à attendre avant d'exécuter cette présentation (et les mots de la commande) ; `None` : tout de suite.
+    fn late_blt(
+        &mut self,
+        h: &Hdr,
+        body: &[u8],
+    ) -> Option<(Vec<u32>, Vec<gpu_blt::Frame>, Vec<u32>)> {
+        if h.kind != CMD_SUBMIT_3D || !self.blt.has(h.ctx) {
+            return None;
+        }
+        let words = submit_words(body)?;
+        let (mut frames, mut uses) = (Vec::new(), Vec::new());
+        let now = Instant::now();
+        for c in gpu_blt::parse(&words) {
+            if let gpu_blt::Cmd::Copy(c) = c {
+                uses.extend(c.resources());
+                if self.blt.attached(h.ctx, c.src) {
+                    frames.extend(self.blt.frame(c.src, now).filter(|f| !frames.contains(f)));
+                }
+            }
+        }
+        // Une présentation déjà en attente passe d'abord.
+        (!frames.is_empty() || !self.late.is_empty()).then_some((words, frames, uses))
     }
 
     /// Réponse immédiate à la commande en cours.
@@ -1095,18 +1207,12 @@ impl Worker {
         let Some(size) = le32(b, 0) else {
             return RESP_ERR_INVALID_PARAMETER;
         };
-        let size = size as usize;
-        if size > MAX_SUBMIT || b.len() < 8 + size {
+        let Some(words) = submit_words(b) else {
             return RESP_ERR_INVALID_PARAMETER;
-        }
+        };
         let blt = self.blt.has(h.ctx);
         if !blt && !self.ctxs.contains(&h.ctx) {
             return RESP_ERR_INVALID_CONTEXT_ID;
-        }
-        // Tampon de mots de 32 bits : aligné sur 4 octets comme l'exige le moteur.
-        let mut words = vec![0u32; size / 4];
-        for (i, w) in words.iter_mut().enumerate() {
-            *w = u32::from_le_bytes(b[8 + 4 * i..12 + 4 * i].try_into().unwrap());
         }
         if blt {
             self.blt_submit(h.ctx, &words);
@@ -1889,6 +1995,7 @@ pub fn new_gpu3d(
         ctxs: HashSet::new(),
         res: HashMap::new(),
         pending: Vec::new(),
+        late: VecDeque::new(),
         scan,
         done,
         core: weak,

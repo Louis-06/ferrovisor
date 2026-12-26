@@ -1397,7 +1397,7 @@ index 5043375..3ce96d5 100644
  
      if (RestoreDeferredContextState)
 diff --git a/src/d3d11/d3d11_context_imm.cpp b/src/d3d11/d3d11_context_imm.cpp
-index 9b4105b..fecf23e 100644
+index 9b4105b..aeffdcc 100644
 --- a/src/d3d11/d3d11_context_imm.cpp
 +++ b/src/d3d11/d3d11_context_imm.cpp
 @@ -293,9 +293,6 @@ public:
@@ -1467,15 +1467,14 @@ index 9b4105b..fecf23e 100644
      auto fence = static_cast<MTLD3D11Fence *>(pFence);
  
      /* One hold of the (recursive) device lock over the signal, its flush and
-@@ -627,6 +627,18 @@ public:
+@@ -627,6 +627,17 @@ public:
       * may ever commit, and the fence's release would wait for it. */
      std::lock_guard<d3d11_device_mutex> lock(mutex);
      InvalidateCurrentPass();
 +#ifdef DXMT_NATIVE
 +    if (fence->gpu_event) {
 +      EmitOP([fence = Com<MTLD3D11Fence>(fence), Value](ArgumentEncodingContext &enc) mutable {
-+        const bool early = enc.wrote_composited_surface && !enc.wrote_unordered_surface;
-+        enc.wrote_composited_surface = enc.wrote_unordered_surface = false;
++        const bool early = enc.finishSharedFrame();
 +        const uint64_t previous = std::exchange(fence->previous_signal, Value);
 +        auto gpu_event = fence->gpu_event;
 +        enc.signalEvent(std::move(gpu_event), Value);
@@ -2320,52 +2319,62 @@ index 12479e8..2f24fdc 100644
        return E_FAIL;
      }
 diff --git a/src/d3d11/d3d11_texture_shared_native.cpp b/src/d3d11/d3d11_texture_shared_native.cpp
-index e083df4..30ba733 100644
+index e083df4..d492d2f 100644
 --- a/src/d3d11/d3d11_texture_shared_native.cpp
 +++ b/src/d3d11/d3d11_texture_shared_native.cpp
-@@ -85,9 +85,15 @@ AllocateShmLinearTexture2D(
+@@ -85,9 +85,18 @@ AllocateShmLinearTexture2D(
      ERR("shm texture: import offset out of range");
      return E_INVALIDARG;
    }
 -  const uint64_t mapped_size = dxn_shm_page_align(delta + logical_size);
-+  uint64_t mapped_size = dxn_shm_page_align(delta + logical_size);
- 
+-
 -  int fd = import_fd >= 0 ? import_fd : dxn_shm_create(mapped_size);
-+  /* One page past the surface orders renders across processes
-+   * (dxmt_shared_sync.hpp).  Neither the descriptor nor the guest-visible
-+   * size mentions it; an importer finds it by the object's size and magic. */
-+  const uint64_t sync_size = dxn_shm_page_align(1);
++  uint64_t mapped_size = dxn_shm_page_align(delta + logical_size);
++
++  /* The last page orders renders across processes (dxmt_shared_sync.hpp),
++   * after room for copies of the frame.  Neither the descriptor nor the
++   * guest-visible size mentions them; an importer finds them by the object's
++   * size and the magic.  The copies take no memory until they are used. */
++  const bool copies = (finalDesc.BindFlags & D3D11_BIND_RENDER_TARGET) && !(finalDesc.MiscFlags & 0x40000000u);
++  const uint64_t tail_size =
++      (copies ? SharedSyncPage::kShadows * mapped_size : 0) + dxn_shm_page_align(1);
 +  bool has_sync = import_fd < 0;
 +
-+  int fd = import_fd >= 0 ? import_fd : dxn_shm_create(mapped_size + sync_size);
++  int fd = import_fd >= 0 ? import_fd : dxn_shm_create(mapped_size + tail_size);
    if (fd < 0) {
      ERR("shm texture: shm_open failed: ", errno);
      return E_FAIL;
-@@ -101,7 +107,10 @@ AllocateShmLinearTexture2D(
+@@ -101,6 +110,7 @@ AllocateShmLinearTexture2D(
        ERR("shm texture: shm object smaller than descriptor size");
        return E_INVALIDARG;
      }
-+    has_sync = (uint64_t)st.st_size == map_floor + mapped_size + sync_size;
++    has_sync = (uint64_t)st.st_size == map_floor + mapped_size + tail_size;
    }
-+  const uint64_t pixels_size = mapped_size;
-+  mapped_size += has_sync ? sync_size : 0;
  
    void *mapped = mmap(nullptr, mapped_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)map_floor);
-   if (mapped == MAP_FAILED) {
-@@ -150,6 +159,21 @@ AllocateShmLinearTexture2D(
+@@ -150,6 +160,30 @@ AllocateShmLinearTexture2D(
      return E_FAIL;
    }
  
-+  if (has_sync) {
-+    auto page = reinterpret_cast<SharedSyncPage *>((uint8_t *)mapped + pixels_size);
++  void *tail = has_sync ? mmap(nullptr, tail_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)(map_floor + mapped_size))
++                        : MAP_FAILED;
++  if (tail != MAP_FAILED) {
++    auto page = reinterpret_cast<SharedSyncPage *>((uint8_t *)tail + tail_size - dxn_shm_page_align(1));
++    allocation->shared_tail = (uint8_t *)tail;
++    allocation->shadow_size = copies ? mapped_size : 0;
 +    if (import_fd < 0) {
 +      page->creator.store(getpid(), std::memory_order_relaxed);
++      page->shadows.store(copies ? SharedSyncPage::kShadows : 0, std::memory_order_relaxed);
 +      page->magic.store(SharedSyncPage::kMagic, std::memory_order_release);
 +    }
 +    if (page->magic.load(std::memory_order_acquire) == SharedSyncPage::kMagic) {
 +      allocation->shared_sync = page;
 +      if (page->creator.load(std::memory_order_relaxed) != getpid())
 +        page->composited.store(1, std::memory_order_release);
++    }
++    if (!allocation->shared_sync) {
++      munmap(tail, tail_size);
++      allocation->shared_tail = nullptr;
 +    }
 +    /* Vendor bit the guest driver sets on what the display scans out. */
 +    allocation->display_primary = finalDesc.MiscFlags & 0x40000000u;
@@ -4807,7 +4816,7 @@ index 55a876c..db32786 100644
        output.y = 0;
        output.z = 0;
 diff --git a/src/dxmt/dxmt_command_queue.cpp b/src/dxmt/dxmt_command_queue.cpp
-index 89ffc37..0633a4c 100644
+index 89ffc37..12823fc 100644
 --- a/src/dxmt/dxmt_command_queue.cpp
 +++ b/src/dxmt/dxmt_command_queue.cpp
 @@ -158,10 +158,21 @@ CommandQueue::CommitChunkInternal(CommandChunk &chunk, uint64_t seq) {
@@ -4833,7 +4842,7 @@ index 89ffc37..0633a4c 100644
  }
  
  uint32_t
-@@ -206,6 +217,12 @@ CommandQueue::WaitForFinishThread() {
+@@ -206,6 +217,15 @@ CommandQueue::WaitForFinishThread() {
        }
      }
  
@@ -4842,12 +4851,15 @@ index 89ffc37..0633a4c 100644
 +      write.page->done.store(write.value, std::memory_order_release);
 +    }
 +    chunk.shared_writes.clear();
++    for (auto &shadow : chunk.shared_shadows)
++      shadow.page->shadow_done.store(shadow.value, std::memory_order_release);
++    chunk.shared_shadows.clear();
 +
      if (chunk.signal_frame_latency_fence_ != ~0ull)
        frame_latency_fence_.signal(chunk.signal_frame_latency_fence_);
  
 diff --git a/src/dxmt/dxmt_command_queue.hpp b/src/dxmt/dxmt_command_queue.hpp
-index e109af7..95a4636 100644
+index e109af7..88fa28c 100644
 --- a/src/dxmt/dxmt_command_queue.hpp
 +++ b/src/dxmt/dxmt_command_queue.hpp
 @@ -19,6 +19,8 @@
@@ -4859,7 +4871,7 @@ index e109af7..95a4636 100644
  #include "Metal.hpp"
  #include "dxmt_allocation.hpp"
  #include "dxmt_capture.hpp"
-@@ -94,6 +96,16 @@ class CommandQueue;
+@@ -94,6 +96,18 @@ class CommandQueue;
  
  class CommandChunk {
  public:
@@ -4872,11 +4884,13 @@ index e109af7..95a4636 100644
 +   * textures, hence the pages, alive. */
 +  std::vector<SharedSync> shared_writes;
 +  std::vector<SharedSync> shared_reads;
++  /* Copies made for the VMM, reported in `shadow_done`. */
++  std::vector<SharedSync> shared_shadows;
 +
    CommandChunk(const CommandChunk &) = delete; // delete copy constructor
  
    void *
-@@ -276,6 +288,12 @@ public:
+@@ -276,6 +290,12 @@ public:
  
    void SetMaxLatency(uint32_t value) { max_latency_ = value; };
  
@@ -4889,7 +4903,7 @@ index e109af7..95a4636 100644
    void
    WaitCPUFence(uint64_t seq) {
      cpu_coherent.wait(seq);
-@@ -312,6 +330,8 @@ public:
+@@ -312,6 +332,8 @@ public:
      return ptr_add(block.ptr, offset);
    }
  
@@ -4899,7 +4913,7 @@ index e109af7..95a4636 100644
  };
  
 diff --git a/src/dxmt/dxmt_context.cpp b/src/dxmt/dxmt_context.cpp
-index 274710a..2647d9c 100644
+index 274710a..7c33343 100644
 --- a/src/dxmt/dxmt_context.cpp
 +++ b/src/dxmt/dxmt_context.cpp
 @@ -16,6 +16,7 @@
@@ -4910,7 +4924,18 @@ index 274710a..2647d9c 100644
  #include "dxmt_context.hpp"
  #include "Metal.hpp"
  #include "dxmt_command_queue.hpp"
-@@ -36,7 +37,7 @@ ArgumentEncodingContext::ArgumentEncodingContext(CommandQueue &queue, WMT::Devic
+@@ -24,8 +25,10 @@
+ #include "dxmt_occlusion_query.hpp"
+ #include "dxmt_presenter.hpp"
+ #include "wsi_platform.hpp"
++#include <algorithm>
+ #include <cstdint>
+ #include <cfloat>
++#include <directx-native/dxn_shm.h>
+ 
+ namespace dxmt {
+ 
+@@ -36,7 +39,7 @@ ArgumentEncodingContext::ArgumentEncodingContext(CommandQueue &queue, WMT::Devic
      clear_rt_cmd(device, *this),
      blit_depth_stencil_cmd(device, lib, *this),
      stretch_blit_cmd(device, lib, *this),
@@ -4919,7 +4944,7 @@ index 274710a..2647d9c 100644
      mv_scale_cmd(device, lib, *this),
      tile_barrier_cmd(device, lib, *this),
      timestamp_state_(device),
-@@ -588,6 +589,28 @@ ArgumentEncodingContext::upscaleTemporal(
+@@ -588,6 +591,82 @@ ArgumentEncodingContext::upscaleTemporal(
    endPass();
  }
  
@@ -4938,18 +4963,72 @@ index 274710a..2647d9c 100644
 +    allocation->sync_seen_write = true;
 +    page->writer.store(getpid(), std::memory_order_relaxed);
 +    chunk.shared_writes.push_back({page, page->begun.fetch_add(1, std::memory_order_acq_rel) + 1});
-+    const bool composited = !allocation->display_primary && page->composited.load(std::memory_order_acquire);
-+    (composited ? wrote_composited_surface : wrote_unordered_surface) = true;
++    if (allocation->display_primary)
++      wrote_unordered_surface = true;
++    else if (allocation->shadow_size && page->copied.load(std::memory_order_acquire) &&
++             page->shadows.load(std::memory_order_relaxed) == SharedSyncPage::kShadows) {
++      Rc<Texture> texture = allocation->descriptor;
++      if (std::find(wrote_copied_surfaces.begin(), wrote_copied_surfaces.end(), texture) == wrote_copied_surfaces.end())
++        wrote_copied_surfaces.push_back(std::move(texture));
++    } else if (page->composited.load(std::memory_order_acquire))
++      wrote_composited_surface = true;
++    else
++      wrote_unordered_surface = true;
 +  } else if (page->writer.load(std::memory_order_relaxed) != getpid()) {
 +    chunk.shared_reads.push_back({page, page->begun.load(std::memory_order_acquire)});
 +  }
++}
++
++bool
++ArgumentEncodingContext::finishSharedFrame() {
++  bool ordered = !std::exchange(wrote_unordered_surface, false);
++  bool any = std::exchange(wrote_composited_surface, false);
++  auto surfaces = std::exchange(wrote_copied_surfaces, {});
++  for (auto &texture : surfaces) {
++    auto allocation = texture->current();
++    auto page = allocation->shared_sync;
++    const uint64_t size = allocation->shadow_size;
++    if (!allocation->shadow_buffer) {
++      WMTBufferInfo info;
++      info.length = size * SharedSyncPage::kShadows;
++      info.options = WMTResourceHazardTrackingModeUntracked;
++      info.memory.set(allocation->shared_tail);
++      info.gpu_address = 0;
++      allocation->shadow_buffer = device_.newBufferMapped(info);
++    }
++    if (!allocation->shadow_buffer) {
++      page->shadow_valid.store(0, std::memory_order_release);
++      ordered = false;
++      continue;
++    }
++    const uint64_t n = page->shadow_begun.load(std::memory_order_relaxed) + 1;
++    startBlitPass();
++    auto source = access(texture, 0, 0, ResourceAccess::Read);
++    auto &cmd = encodeBlitCommand<wmtcmd_blit_copy_from_texture_to_buffer>();
++    cmd.type = WMTBlitCommandCopyFromTextureToBuffer;
++    cmd.src = source;
++    cmd.slice = 0;
++    cmd.level = 0;
++    cmd.origin = {0, 0, 0};
++    cmd.size = {texture->width(), texture->height(), 1};
++    cmd.dst = allocation->shadow_buffer.handle;
++    cmd.offset = (n % SharedSyncPage::kShadows) * size + ((uintptr_t)allocation->mappedMemory & (dxn_shm_page_align(1) - 1));
++    cmd.bytes_per_row = texture->bytesPerRow();
++    cmd.bytes_per_image = texture->bytesPerImage();
++    endPass();
++    page->shadow_begun.store(n, std::memory_order_release);
++    page->shadow_valid.store(1, std::memory_order_release);
++    queue_.ChunkAt(seq_id_).shared_shadows.push_back({page, n});
++    any = true;
++  }
++  return ordered && any;
 +}
 +
  void
  ArgumentEncodingContext::signalEvent(uint64_t value) {
    assert(!encoder_current);
 diff --git a/src/dxmt/dxmt_context.hpp b/src/dxmt/dxmt_context.hpp
-index 6107d17..4cc081b 100644
+index 6107d17..f177634 100644
 --- a/src/dxmt/dxmt_context.hpp
 +++ b/src/dxmt/dxmt_context.hpp
 @@ -378,6 +378,8 @@ public:
@@ -4970,7 +5049,7 @@ index 6107d17..4cc081b 100644
      auto &view = texture->view(viewId, allocation);
      if (!allocation->flags().test(TextureAllocationFlag::GpuReadonly)) {
        if (likely(allocation->flags().test(TextureAllocationFlag::ShaderReadonly))) {
-@@ -412,6 +416,15 @@ public:
+@@ -412,6 +416,21 @@ public:
      return view;
    }
  
@@ -4982,11 +5061,17 @@ index 6107d17..4cc081b 100644
 +  bool wrote_composited_surface = false;
 +  /* A display primary, or a surface nothing but its present fence orders. */
 +  bool wrote_unordered_surface = false;
++  /* Surfaces the VMM copies itself, to be copied aside at the present fence. */
++  std::vector<Rc<Texture>> wrote_copied_surfaces;
++
++  /* Whether the present fence about to be signalled may be early.  Starts a
++   * new present, and copies aside the frames the VMM will read. */
++  bool finishSharedFrame();
 +
    CounterAllocation *getCounterAllocation(Rc<Counter> const &counter);
  
    template <PipelineStage stage = PipelineStage::Compute>
-@@ -877,7 +890,7 @@ public:
+@@ -877,7 +896,7 @@ public:
    ClearRTV<ArgumentEncodingContext> clear_rt_cmd;
    DepthStencilBlitContext blit_depth_stencil_cmd;
    StretchBlitContext stretch_blit_cmd;
@@ -5055,10 +5140,10 @@ index 0000000..a052fb8
 +} // namespace dxmt
 diff --git a/src/dxmt/dxmt_shared_sync.hpp b/src/dxmt/dxmt_shared_sync.hpp
 new file mode 100644
-index 0000000..c553600
+index 0000000..2d76df3
 --- /dev/null
 +++ b/src/dxmt/dxmt_shared_sync.hpp
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,63 @@
 +/*
 + * Cross-process render ordering for shared textures (native macOS build).
 + *
@@ -5070,6 +5155,12 @@ index 0000000..c553600
 + * process about to submit work that samples the surface first waits for the
 + * renders it saw begun, so the producer's present fence may be raised one
 + * frame early (see MTLD3D11Fence).
++ *
++ * A blt-model present is different: the VMM copies the pixels itself, and the
++ * program draws its next frame over the same surface.  Between the pixels and
++ * the page lie kShadows areas of the same size.  Once the VMM has set
++ * `copied`, each present fence also copies the finished frame to the next area
++ * on the GPU, and the VMM reads that one: the fence may be early there too.
 + *
 + * The page is shared with other render processes and may be mapped by the
 + * guest: nothing in it is trusted, and every wait is bounded.
@@ -5094,6 +5185,16 @@ index 0000000..c553600
 +  std::atomic<uint32_t> composited;
 +  std::atomic<uint64_t> begun;
 +  std::atomic<uint64_t> done;
++  /* Set by the VMM when it copies the surface for a blt-model present. */
++  std::atomic<uint32_t> copied;
++  /* kShadows when the object has room for the copies, 0 otherwise. */
++  std::atomic<uint32_t> shadows;
++  /* Copy n is in area n % kShadows.  `shadow_valid` is cleared when a present
++   * went without one: the surface itself is then the frame. */
++  std::atomic<uint64_t> shadow_begun;
++  std::atomic<uint64_t> shadow_done;
++  std::atomic<uint32_t> shadow_valid;
++  static constexpr uint32_t kShadows = 3;
 +};
 +static_assert(std::atomic<uint64_t>::is_always_lock_free);
 +
@@ -5107,10 +5208,36 @@ index 0000000..c553600
 +
 +} // namespace dxmt
 diff --git a/src/dxmt/dxmt_texture.cpp b/src/dxmt/dxmt_texture.cpp
-index c83b01f..387233b 100644
+index c83b01f..c43d30b 100644
 --- a/src/dxmt/dxmt_texture.cpp
 +++ b/src/dxmt/dxmt_texture.cpp
-@@ -214,6 +214,25 @@ Texture::allocateFromBuffer(
+@@ -19,6 +19,11 @@
+ #include "dxmt_texture.hpp"
+ #include "dxmt_residency.hpp"
+ #include "wsi_platform.hpp"
++#ifdef DXMT_NATIVE
++#include "dxmt_shared_sync.hpp"
++#include <sys/mman.h>
++#include <directx-native/dxn_shm.h>
++#endif
+ #include <atomic>
+ #include <cassert>
+ 
+@@ -92,6 +97,13 @@ void
+ TextureAllocation::free(){
+ #ifdef __i386__
+   wsi::aligned_free(mappedMemory);
++#endif
++#ifdef DXMT_NATIVE
++  if (shared_tail) {
++    /* The buffer's deallocator unmaps the copies. */
++    uint8_t *from = shadow_buffer ? (uint8_t *)shared_sync : shared_tail;
++    munmap(from, (uint8_t *)shared_sync + dxn_shm_page_align(1) - from);
++  }
+ #endif
+   delete this;
+ };
+@@ -214,6 +226,25 @@ Texture::allocateFromBuffer(
    return new TextureAllocation(this, std::move(buffer), mapped, offset, info, bytes_per_row_, flags);
  }
  
@@ -5137,7 +5264,7 @@ index c83b01f..387233b 100644
  Texture::import(mach_port_t mach_port) {
    Flags<TextureAllocationFlag> flags;
 diff --git a/src/dxmt/dxmt_texture.hpp b/src/dxmt/dxmt_texture.hpp
-index ddb2f79..afa6896 100644
+index ddb2f79..68759c7 100644
 --- a/src/dxmt/dxmt_texture.hpp
 +++ b/src/dxmt/dxmt_texture.hpp
 @@ -17,6 +17,7 @@
@@ -5148,15 +5275,19 @@ index ddb2f79..afa6896 100644
  #include "Metal.hpp"
  #include "dxmt_deptrack.hpp"
  #include "dxmt_residency.hpp"
-@@ -170,6 +171,17 @@ private:
+@@ -170,6 +171,21 @@ private:
    WMT::Reference<WMT::Buffer> buffer_;
    uint32_t version_ = 0;
    Flags<TextureAllocationFlag> flags_;
 +
 +public:
-+  /* Shared textures only (dxmt_shared_sync.hpp).  The page belongs to the
-+   * mapping of buffer_. */
++  /* Shared textures only (dxmt_shared_sync.hpp).  The page ends the mapping
++   * `shared_tail`, whose first part holds the copies until shadow_buffer owns
++   * them. */
 +  SharedSyncPage *shared_sync = nullptr;
++  uint8_t *shared_tail = nullptr;
++  uint64_t shadow_size = 0;
++  WMT::Reference<WMT::Buffer> shadow_buffer;
 +  /* Scanned out by the VMM: its present fence stays exact. */
 +  bool display_primary = false;
 +  uint64_t sync_seen_seq = 0;
@@ -5166,7 +5297,24 @@ index ddb2f79..afa6896 100644
    small_vector<TextureViewRef, 4> cached_view_;
  };
  
-@@ -248,6 +260,14 @@ public:
+@@ -218,6 +234,16 @@ public:
+     return info_.sample_count;
+   }
+ 
++  unsigned
++  bytesPerRow() const {
++    return bytes_per_row_;
++  }
++
++  unsigned
++  bytesPerImage() const {
++    return bytes_per_image_;
++  }
++
+   unsigned
+   width() const {
+     return info_.width;
+@@ -248,6 +274,14 @@ public:
      return std::max(info_.depth >> view.mip_start, 1u);
    }
  

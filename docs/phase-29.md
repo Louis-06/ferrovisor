@@ -59,3 +59,26 @@ dessine, à 60 sinon. Tailles ajoutées : 1280 × 720, 1360 × 768, 2048 × 1152
 
 **Mesuré** (Unigine Valley, x86 émulé, qualité haute, 1600 × 900) : 124 à 149 images/s en plein écran, où il se figeait avant. `d3d11_modes` :
 122 images/s en 3840 × 2400, au lieu de 62. Le moteur ne consomme pas plus au repos.
+
+## 29d. Jeux en fenêtre
+
+**Le défaut.** Unigine Valley en fenêtre plafonnait à 58-69 images/s avec une carte graphique occupée à 45 %, contre 124 à 149 en plein
+écran. Les jeux d'avant 2015 utilisent en fenêtre une présentation « blt » : ils redessinent toujours sur la même image, que notre moteur
+copie vers le bureau. Le jeu et la carte graphique travaillaient chacun leur tour, pour deux raisons :
+
+- la clôture de présentation attendait la fin du rendu, sans quoi la copie aurait lu une image inachevée ;
+- le noyau graphique de Windows relit lui-même la fenêtre après chaque copie et retient le jeu jusque-là (trace `DxgKrnl` : `Lock`,
+  `BlockThread`).
+
+**La correction.**
+
+- DXMT : dès que le moteur signale qu'il copie une surface, chaque image finie est mise de côté par la carte graphique dans une de trois
+  zones, rangées dans le même segment partagé, et la clôture est rendue plus tôt (`finishSharedFrame`, `dxmt_shared_sync.hpp`).
+- Moteur (`gpu_blt.rs`, `virtio_gpu3d.rs`) : une copie dont l'image n'est pas finie est différée (100 ms au plus), puis faite depuis la
+  zone.
+- Un programme qui dessine sans arrêt et plus vite que la carte graphique (`Pace`, 120 présentations rapprochées) reçoit l'image
+  précédente, déjà finie. Cela coûte une image de décalage, soit 8 ms environ. Si un tel jeu cesse d'un coup de dessiner, la fenêtre garde
+  l'avant-dernière image. Tous les autres programmes attendent la leur.
+
+**Mesuré** : 111 à 113 images/s dans la même fenêtre, carte graphique occupée à 97 %. `d3d11_order` : aucune image inachevée vue à l'écran
+dans les quatre modes.
