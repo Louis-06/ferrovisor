@@ -152,6 +152,11 @@ public final class VmService: Sendable {
         try await Task.detached { [manager] in try manager.exportDiagnostic(path: url.path) }.value
     }
 
+    /// VM ordinaire ↔ modèle (VM arrêtée).
+    public func setTemplate(_ name: String, _ on: Bool) async throws {
+        try await Task.detached { [manager] in try manager.setTemplate(name: name, on: on) }.value
+    }
+
     public func setStartAtLogin(_ name: String, _ on: Bool) async throws {
         try await Task.detached { [manager] in try manager.setStartAtLogin(name: name, on: on) }.value
     }
@@ -565,14 +570,13 @@ public final class VmService: Sendable {
 
     /// Clone une VM arrêtée (copie instantanée APFS).
     public func cloneVM(
-        _ name: String, newName: String, keepSnapshots: Bool, freshTpm: Bool,
+        _ name: String, newName: String, settings: CloneSettings,
         progress: @escaping ProgressHandler
     ) async throws -> VmInfo {
         let bridge = ProgressBridge(progress)
         return try await Task.detached { [manager] in
             try manager.cloneVm(
-                name: name, newName: newName, keepSnapshots: keepSnapshots, freshTpm: freshTpm,
-                listener: bridge)
+                name: name, newName: newName, settings: settings, listener: bridge)
         }.value
     }
 

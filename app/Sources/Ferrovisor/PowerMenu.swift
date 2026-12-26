@@ -4,12 +4,17 @@ import SwiftUI
 extension VmInfo {
     /// État affiché : la pause et la suspension passent avant l'état du moteur.
     var stateLabel: String {
+        if template { return String(localized: "Modèle") }
         if suspended { return String(localized: "Suspendue") }
         if paused { return String(localized: "En pause") }
         return state.label
     }
 
     var stateColor: Color { suspended || paused ? .yellow : state.color }
+
+    var cloneLabel: String {
+        template ? String(localized: "Nouvelle VM à partir du modèle…") : String(localized: "Cloner…")
+    }
 
     /// Verbe du démarrage : une VM suspendue reprend où elle en était.
     var startLabel: String {
@@ -52,5 +57,24 @@ struct PowerMenu: View {
             }
         }
         .disabled(!idle)
+    }
+}
+
+/// VM ordinaire → modèle, et retour. Rien n'est copié ni effacé.
+struct TemplateButton: View {
+    let vm: VmInfo
+    let model: AppModel
+
+    var body: some View {
+        Button(vm.template ? "Retransformer en VM" : "Transformer en modèle") {
+            Task { await model.setTemplate(vm.name, !vm.template) }
+        }
+        .help(
+            vm.template
+                ? "La VM pourra de nouveau démarrer"
+                : "La VM ne démarrera plus et servira à en créer d'autres"
+        )
+        .disabled(
+            model.pending[vm.name] != nil || vm.state != .stopped || vm.suspended || !vm.engineNative)
     }
 }

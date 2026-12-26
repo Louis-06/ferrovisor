@@ -17,13 +17,31 @@ use crate::{CoreError, Manager, Progress, ProgressFn, VmInfo};
 /// Par défaut le clone est **identique** : TPM copié, instantanés non copiés. Le TPM copié est
 /// le choix sûr tant qu'on ne sait pas si Windows a chiffré le disque (BitLocker scellé au TPM) :
 /// un TPM neuf demanderait alors la clé de récupération, voire rendrait le clone inutilisable.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CloneOptions {
     /// Garde les instantanés de la VM d'origine dans le clone.
     pub keep_snapshots: bool,
     /// Réinitialise le TPM (état swtpm vierge) au lieu de le copier. Avec BitLocker actif,
     /// Windows demandera la clé de récupération au premier démarrage.
     pub fresh_tpm: bool,
+    /// Instantané (identifiant ou nom) dont le clone reprend le disque, le TPM et les réglages, au lieu de l'état
+    /// actuel. Sa mémoire n'est pas reprise.
+    pub snapshot: Option<String>,
+    /// Le clone est un modèle (voir `Manager::set_template`).
+    pub template: bool,
+}
+
+/// Nom d'ordinateur Windows : 15 caractères au plus, pas seulement des chiffres.
+fn windows_hostname(name: &str) -> String {
+    let h: String = fv_image::cloudinit::sanitize_hostname(name)
+        .chars()
+        .take(15)
+        .collect();
+    let h = h.trim_matches('-');
+    if h.chars().all(|c| c.is_ascii_digit()) {
+        return format!("PC-{}", h.chars().take(12).collect::<String>());
+    }
+    h.to_ascii_uppercase()
 }
 
 fn io_err(context: impl Into<String>, source: std::io::Error) -> CoreError {
@@ -151,7 +169,11 @@ impl Manager {
             return Err(CoreError::Running(name.to_string()));
         }
         crate::snapshot::recover_interrupted(&src)?;
-        let mut config = src.load()?;
+        let snapshot = opts
+            .snapshot
+            .as_deref()
+            .map(|key| crate::snapshot::find(&crate::snapshot::read_metas(&src), key).cloned())
+            .transpose()?;
         let building = Building::begin(&self.root, new_name)?;
         let b = building.bundle();
 
@@ -174,11 +196,17 @@ impl Manager {
                 fs::create_dir_all(&d)
                     .map_err(|e| io_err(format!("création de {}", d.display()), e))?;
             }
+            if let Some(meta) = &snapshot {
+                progress(Progress::new("Retour du clone à l'instantané", None));
+                crate::snapshot::restore_cold_inner(self, &b, meta, true, &|_| Ok(()), false)?;
+                crate::snapshot::write_current(&b, Some(&meta.id));
+            }
             if opts.fresh_tpm {
                 remove_any(&b.tpm_dir()).map_err(|e| io_err("réinitialisation du TPM", e))?;
                 fs::create_dir_all(b.tpm_dir())
                     .map_err(|e| io_err("création du dossier TPM", e))?;
             }
+            let mut config = b.load()?;
             if opts.keep_snapshots {
                 // Verrous et sauvegardes temporaires n'ont pas de sens dans le clone.
                 for f in [".lock", ".restore-backup"] {
@@ -253,7 +281,14 @@ impl Manager {
                 .write(&b.clone_identity_request())
                 .map_err(|e| io_err("écriture de clone-identity.json", e))?;
             } else {
-                let _ = remove_any(&b.clone_identity_request());
+                // Même nom d'ordinateur que l'original : les deux se gêneraient sur un réseau.
+                CloneIdentityRequest {
+                    hostname: windows_hostname(new_name),
+                    machine_id: false,
+                    ssh_keys: false,
+                }
+                .write(&b.clone_identity_request())
+                .map_err(|e| io_err("écriture de clone-identity.json", e))?;
             }
             config.id = Uuid::new_v4();
             // Nouvelles adresses MAC : deux cartes de même MAC ne peuvent pas être sur un réseau.
@@ -264,6 +299,7 @@ impl Manager {
             config.created_at = chrono::Utc::now();
             // Choix propre à la VM d'origine : deux copies ne doivent pas s'ouvrir avec la session.
             config.start_at_login = false;
+            config.template = opts.template;
             let config: VmConfig = config.clone();
             b.save(&config)?;
             Ok(())
@@ -512,7 +548,7 @@ mod tests {
     }
 
     #[test]
-    fn clone_windows_sans_demande_d_identite_meme_si_l_original_en_avait_une() {
+    fn clone_windows_seulement_un_nouveau_nom_d_ordinateur() {
         let d = tempfile::tempdir().unwrap();
         let (m, _fake) = manager(d.path());
         let info = m.create(req("win")).unwrap();
@@ -527,7 +563,12 @@ mod tests {
         let c = m
             .clone_vm("win", "win2", CloneOptions::default(), &noop)
             .unwrap();
-        assert!(!VmBundle::at(&c.path).clone_identity_request().exists());
+        let r =
+            CloneIdentityRequest::read(&VmBundle::at(&c.path).clone_identity_request()).unwrap();
+        assert_eq!(
+            (r.hostname.as_str(), r.machine_id, r.ssh_keys),
+            ("WIN2", false, false)
+        );
         assert!(sb.clone_identity_request().exists());
     }
 
@@ -548,6 +589,7 @@ mod tests {
                 CloneOptions {
                     keep_snapshots: true,
                     fresh_tpm: true,
+                    ..Default::default()
                 },
                 &noop,
             )
@@ -621,5 +663,84 @@ mod tests {
             !leftovers.iter().any(|n| n.contains("partial")),
             "{leftovers:?}"
         );
+    }
+
+    #[test]
+    fn modele_verrouille_et_vm_creee_a_partir_de_lui() {
+        let d = tempfile::tempdir().unwrap();
+        let (m, fake) = manager(d.path());
+        m.create(req("base")).unwrap();
+        m.set_start_at_login("base", true).unwrap();
+        let t = m.set_template("base", true).unwrap();
+        assert!(t.config.template && !t.config.start_at_login);
+        assert!(matches!(m.start("base"), Err(CoreError::Template(_))));
+        assert!(!fake.log().iter().any(|l| l.starts_with("start")));
+
+        let c = m
+            .clone_vm(
+                "base",
+                "Poste de travail 12",
+                CloneOptions::default(),
+                &noop,
+            )
+            .unwrap();
+        assert!(!c.config.template, "une VM ordinaire");
+        let id = CloneIdentityRequest::read(&VmBundle::at(&c.path).clone_identity_request());
+        assert_eq!(id.unwrap().hostname, "POSTE-DE-TRAVAI");
+        m.start("Poste de travail 12").unwrap();
+        assert!(matches!(
+            m.set_template("Poste de travail 12", true),
+            Err(CoreError::Running(_))
+        ));
+
+        fake.set_running(false);
+        let opts = CloneOptions {
+            template: true,
+            ..Default::default()
+        };
+        assert!(
+            m.clone_vm("base", "b2", opts, &noop)
+                .unwrap()
+                .config
+                .template
+        );
+        m.set_template("base", false).unwrap();
+        m.start("base").unwrap();
+    }
+
+    #[test]
+    fn clone_depuis_un_instantane() {
+        let d = tempfile::tempdir().unwrap();
+        let (m, fake) = manager(d.path());
+        let info = m.create(req("src")).unwrap();
+        let sb = VmBundle::at(&info.path);
+        let state = |b: &VmBundle| fs::read_to_string(b.raw_disk_path()).unwrap();
+        fake.set_state(&sb, "v1");
+        m.take_snapshot("src", "avant", "", &noop).unwrap();
+        fake.set_state(&sb, "v2");
+        let from = |s: &str| CloneOptions {
+            snapshot: Some(s.into()),
+            ..Default::default()
+        };
+        let c = m.clone_vm("src", "ancien", from("avant"), &noop).unwrap();
+        assert_eq!(state(&VmBundle::at(&c.path)), "v1");
+        assert_eq!(state(&sb), "v2", "original intact");
+        assert_eq!(c.config.name, "ancien");
+        assert_ne!(c.config.id, info.config.id);
+        assert!(m.snapshots("ancien").unwrap().is_empty());
+        assert_eq!(m.snapshots("src").unwrap().len(), 1);
+        assert!(m.clone_vm("src", "x", from("inconnu"), &noop).is_err());
+        assert!(!d.path().join("x.fvm").exists());
+    }
+
+    #[test]
+    fn noms_d_ordinateur_windows() {
+        for (n, h) in [
+            ("win11-test", "WIN11-TEST"),
+            ("Mon PC de jeu à moi", "MON-PC-DE-JEU-M"),
+            ("2024", "PC-2024"),
+        ] {
+            assert_eq!(windows_hostname(n), h);
+        }
     }
 }

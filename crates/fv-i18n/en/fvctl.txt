@@ -2769,3 +2769,27 @@ fr: Effacer le disque de « {=} » et recommencer l'installation ?
 en: Erase the disk of “{1}” and start the installation again?
 fr: Installation interrompue : efface le disque et recommence sans demander
 en: Interrupted installation: erase the disk and start again without asking
+
+fr: modèle
+en: template
+
+fr: « {=} » est un modèle : créez des VM avec `fvctl clone {=} <nom>`.
+en: “{1}” is a template: create VMs with `fvctl clone {2} <name>`.
+
+fr: « {=} » est une VM ordinaire.
+en: “{1}” is an ordinary VM.
+
+fr: Windows s'appellera « {=} » après le premier redémarrage du clone. Son identifiant (SID) reste celui de l'original : à éviter si les deux VM rejoignent un même domaine.
+en: Windows will be named “{1}” after the clone's first restart. Its identifier (SID) stays the same as the original's: to be avoided if both VMs join the same domain.
+
+fr: Clone l'état d'un instantané (nom ou identifiant) au lieu de l'état actuel
+en: Clone the state of a snapshot (name or identifier) instead of the current state
+
+fr: Le clone est un modèle
+en: The clone is a template
+
+fr: Modèle : une VM arrêtée qui ne démarre plus et sert à en créer d'autres (`fvctl clone`). Sans argument, affiche l'état
+en: Template: a stopped VM that no longer starts and is used to create others (`fvctl clone`). Without argument, shows the state
+
+fr: `on` : transforme en modèle, `off` : retransforme en VM
+en: `on`: turn into a template, `off`: turn back into a VM

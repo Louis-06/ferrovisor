@@ -111,6 +111,15 @@ extension AppModel {
         await loadSnapshots(target.vm)
     }
 
+    func setTemplate(_ name: String, _ on: Bool) async {
+        do {
+            try await service.setTemplate(name, on)
+        } catch {
+            errorMessage = message(for: error)
+        }
+        await refresh()
+    }
+
     /// Clone la VM de `cloneUI.source` ; la feuille reste ouverte (avec l'erreur) en cas d'échec.
     func cloneVM() async {
         guard let source = cloneUI.source else { return }
@@ -120,7 +129,9 @@ extension AppModel {
         do {
             let info = try await service.cloneVM(
                 source, newName: ui.newName.trimmingCharacters(in: .whitespaces),
-                keepSnapshots: ui.keepSnapshots, freshTpm: ui.freshTPM,
+                settings: CloneSettings(
+                    keepSnapshots: ui.keepSnapshots, freshTpm: ui.freshTPM,
+                    snapshot: ui.snapshot, template: ui.template),
                 progress: { _, _ in })
             ui.source = nil
             await refresh()

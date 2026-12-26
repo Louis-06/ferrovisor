@@ -333,6 +333,8 @@ pub struct VmInfo {
     /// Prises USB pour les appareils du Mac.
     pub usb_ports: bool,
     pub start_at_login: bool,
+    /// Modèle : ne démarre pas, sert à créer d'autres VM.
+    pub template: bool,
     /// Presse-papiers partagé avec l'invité (via l'agent).
     pub clipboard_sharing: bool,
     /// Résolution de l'invité : suit la fenêtre ou fixe.
@@ -437,6 +439,7 @@ impl From<CoreInfo> for VmInfo {
             nested: c.nested,
             usb_ports: c.usb_ports,
             start_at_login: c.start_at_login,
+            template: c.template,
             clipboard_sharing: c.sharing.clipboard,
             display_resize: c.display.resize.into(),
             display_retina: c.display.retina,
@@ -675,6 +678,7 @@ impl From<CoreError> for FvError {
             CoreError::NotFound(name) => Self::NotFound { name },
             CoreError::AlreadyExists(name) => Self::AlreadyExists { name },
             CoreError::Running(_)
+            | CoreError::Template(_)
             | CoreError::Suspend(_)
             | CoreError::GpuDriverInstalled(_)
             | CoreError::Gpu3d(_)
@@ -1073,6 +1077,11 @@ impl FvManager {
         Ok(self
             .manager
             .export_diagnostic(std::path::Path::new(&path))?)
+    }
+
+    pub fn set_template(&self, name: String, on: bool) -> Result<(), FvError> {
+        self.manager.set_template(&name, on)?;
+        Ok(())
     }
 
     pub fn set_start_at_login(&self, name: String, on: bool) -> Result<(), FvError> {
@@ -1492,7 +1501,15 @@ mod tests {
             .unwrap();
         assert!(!r.resumed_memory && r.warning.is_none());
         let c = m
-            .clone_vm("s".into(), "s2".into(), true, false, None)
+            .clone_vm(
+                "s".into(),
+                "s2".into(),
+                crate::snapshot::CloneSettings {
+                    keep_snapshots: true,
+                    ..Default::default()
+                },
+                None,
+            )
             .unwrap();
         assert_eq!(c.name, "s2");
         assert_eq!(m.list_snapshots("s2".into()).unwrap().len(), 1);

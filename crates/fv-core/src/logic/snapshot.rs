@@ -69,7 +69,7 @@ pub const DELETE_CONFIRMATION: &str = "L'instantané sera supprimé. La place n'
 /// Avertissement du clonage quand le TPM est réinitialisé.
 pub const FRESH_TPM_WARNING: &str = "Si Windows a activé le chiffrement de l'appareil (BitLocker), un TPM neuf lui fera demander la clé de récupération au premier démarrage.";
 
-pub const CLONE_DUPLICATE_NOTE: &str = "Windows sera en double (même nom de machine et même SID) : sans conséquence pour un usage personnel, à éviter sur un même domaine.";
+pub const CLONE_DUPLICATE_NOTE: &str = "Windows reçoit un nom d'ordinateur à lui, visible après le premier redémarrage du clone. Son identifiant (SID) reste celui de l'original : sans conséquence pour un usage personnel, à éviter sur un même domaine.";
 
 /// Clone d'une VM Linux (étape 16h) : identité renouvelée par l'agent invité.
 pub const CLONE_LINUX_NOTE: &str = "Au premier démarrage, le clone prend son propre nom d'hôte (dérivé de son nom), un nouvel identifiant machine et de nouvelles clés SSH ; sa carte réseau reçoit une nouvelle adresse MAC. Le compte et son mot de passe ne changent pas. L'agent invité doit être installé et à jour.";

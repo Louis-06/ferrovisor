@@ -81,6 +81,16 @@ pub(crate) fn bridge(listener: Option<Arc<dyn ProgressListener>>) -> impl Fn(Pro
     }
 }
 
+/// Réglages d'un clonage (`fv_core::CloneOptions`).
+#[derive(Debug, Clone, Default, uniffi::Record)]
+pub struct CloneSettings {
+    pub keep_snapshots: bool,
+    pub fresh_tpm: bool,
+    /// Instantané à cloner au lieu de l'état actuel.
+    pub snapshot: Option<String>,
+    pub template: bool,
+}
+
 #[uniffi::export]
 impl FvManager {
     /// Instantanés d'une VM, du plus ancien au plus récent.
@@ -177,8 +187,7 @@ impl FvManager {
         &self,
         name: String,
         new_name: String,
-        keep_snapshots: bool,
-        fresh_tpm: bool,
+        settings: CloneSettings,
         listener: Option<Arc<dyn ProgressListener>>,
     ) -> Result<VmInfo, FvError> {
         Ok(self
@@ -187,8 +196,10 @@ impl FvManager {
                 &name,
                 &new_name,
                 CloneOptions {
-                    keep_snapshots,
-                    fresh_tpm,
+                    keep_snapshots: settings.keep_snapshots,
+                    fresh_tpm: settings.fresh_tpm,
+                    snapshot: settings.snapshot,
+                    template: settings.template,
                 },
                 &bridge(listener),
             )?

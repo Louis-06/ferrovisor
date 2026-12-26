@@ -348,6 +348,7 @@ fn handle_host_line(line: &str) {
                 Action::Update => crate::update::handle(&msg, send_port),
                 Action::Exec => crate::exec::handle(&msg, send_port),
                 Action::SyncClock { unix_ms } => sync_clock(unix_ms),
+                Action::Identity => crate::identity::handle(&msg, send_port),
                 Action::GpuDriver => crate::gpudriver::handle(&msg, send_port),
             }
         }

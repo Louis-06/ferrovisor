@@ -104,13 +104,14 @@ struct MachineCommands: Commands {
                 .keyboardShortcut("s", modifiers: [.option, .command])
                 .disabled(!canSnapshot(vm))
                 Button("Gérer les instantanés…") { on { openWindow(id: "snapshots", value: $0) } }
-                Button("Cloner…") {
+                Button(vm.cloneLabel) {
                     on { name in
                         openWindow.showMain()
                         model.cloneUI.start(source: name, existing: model.vms.map(\.name))
                     }
                 }
                 .disabled(!idle(vm) || vm.state != .stopped || vm.suspended)
+                TemplateButton(vm: vm, model: model)
                 Divider()
                 Button("Modifier le matériel…") { on { inMain($0) { model.editingHardware = $0 } } }
                     .disabled(!idle(vm) || vm.state != .stopped || vm.suspended || !vm.engineNative)
@@ -139,7 +140,7 @@ struct MachineCommands: Commands {
                     }
                 }
             }
-            .disabled(vm.state != .stopped || !vm.engineNative || !idle(vm))
+            .disabled(vm.state != .stopped || !vm.engineNative || !idle(vm) || vm.template)
         }
         PowerMenu(vm: vm, model: model, offersStop: false)
         if vm.state == .running {

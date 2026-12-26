@@ -88,6 +88,11 @@ pub enum CoreError {
     AlreadyExists(String),
     #[error("la VM « {0} » est en cours d'exécution ; arrêtez-la d'abord")]
     Running(String),
+    #[error(
+        "« {0} » est un modèle : il ne démarre pas. Créez une VM à partir de lui, ou \
+         retransformez-le en VM"
+    )]
+    Template(String),
     /// Retour au 2D refusé : le pilote 3D est installé dans Windows (erreur 43 sinon).
     #[error(
         "le pilote 3D est installé dans Windows de « {0} » : désinstallez-le d'abord \
@@ -1183,6 +1188,9 @@ impl Manager {
         // Tenu jusqu'à ce que la VM soit lancée : l'app et `fvctl` ne doivent pas la démarrer deux fois,
         // ni pendant un instantané, une restauration ou un clone.
         let _lock = snapshot::OpLock::acquire_suspended(&bundle, name)?;
+        if bundle.load()?.template {
+            return Err(CoreError::Template(name.to_string()));
+        }
         if self.backend.status(&bundle) == VmState::Stopped {
             // Une restauration coupée net laisserait un disque et un TPM qui ne vont pas ensemble.
             snapshot::recover_interrupted(&bundle)?;
@@ -1644,6 +1652,30 @@ impl Manager {
                 return Err(CoreError::Running(name.to_string()));
             }
             (config.audio, config.mic) = want;
+            bundle.save(&config)?;
+        }
+        self.info(bundle)
+    }
+
+    /// Transforme une VM arrêtée en modèle, ou un modèle en VM. Rien n'est copié ni effacé.
+    pub fn set_template(&self, name: &str, on: bool) -> Result<VmInfo, CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        self.refuse_legacy(&bundle)?;
+        // Refuse aussi une VM suspendue : sa mémoire ne pourrait plus être reprise.
+        let _lock = snapshot::OpLock::acquire(&bundle, name)?;
+        if self.backend.status(&bundle) != VmState::Stopped {
+            return Err(CoreError::Running(name.to_string()));
+        }
+        if on && self.install_phase(name)? != InstallPhase::None {
+            return Err(CoreError::Install(format!(
+                "l'installation de « {name} » n'est pas terminée : un modèle doit être prêt à l'emploi"
+            )));
+        }
+        let _edit = bundle.edit_lock()?;
+        let mut config = bundle.load()?;
+        if config.template != on {
+            config.template = on;
+            config.start_at_login &= !on;
             bundle.save(&config)?;
         }
         self.info(bundle)

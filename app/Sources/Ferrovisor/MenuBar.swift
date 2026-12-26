@@ -9,8 +9,10 @@ struct MenuBarContent: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        if model.vms.isEmpty { Text("Aucune VM") }
-        ForEach(model.vms, id: \.name) { vm in
+        // Un modèle ne démarre pas : il n'a rien à faire ici.
+        let vms = model.vms.filter { !$0.template }
+        if vms.isEmpty { Text("Aucune VM") }
+        ForEach(vms, id: \.name) { vm in
             Menu("\(vm.name) — \(model.pending[vm.name] ?? vm.stateLabel)") {
                 if vm.state == .running {
                     Button("Afficher l'écran") { show(vm.name) }

@@ -811,6 +811,9 @@ pub struct VmConfig {
     /// L'app démarre cette VM à l'ouverture de session du Mac.
     #[serde(default)]
     pub start_at_login: bool,
+    /// Modèle : ne démarre pas, sert à créer d'autres VM par clonage.
+    #[serde(default)]
+    pub template: bool,
     #[serde(default)]
     pub sharing: SharingConfig,
     /// Média « Outils Ferrovisor » attaché (pilotes invité) : pris en compte à chaque démarrage.
@@ -856,6 +859,7 @@ impl VmConfig {
             nested: false,
             usb_ports: true,
             start_at_login: false,
+            template: false,
             sharing: SharingConfig::default(),
             tools_media: false,
             firmware: FirmwareConfig::default(),

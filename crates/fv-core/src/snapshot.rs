@@ -347,7 +347,7 @@ pub(crate) fn read_metas(bundle: &VmBundle) -> Vec<Snapshot> {
     v
 }
 
-fn find<'a>(metas: &'a [Snapshot], key: &str) -> Result<&'a Snapshot, CoreError> {
+pub(crate) fn find<'a>(metas: &'a [Snapshot], key: &str) -> Result<&'a Snapshot, CoreError> {
     metas
         .iter()
         .find(|m| m.id == key)
@@ -562,7 +562,7 @@ const DISK_BACKUP: &str = "disk.qcow2";
 /// la mémoire, qui peut échouer ; le disque d'origine est alors cloné (APFS : instantané et sans
 /// place) dans `.restore-backup/` qui est **conservé** après succès, pour un retour arrière
 /// complet par [`undo_kept_restore`] ; l'appelant le supprime une fois la mémoire rechargée.
-fn restore_cold_inner(
+pub(crate) fn restore_cold_inner(
     manager: &Manager,
     bundle: &VmBundle,
     meta: &Snapshot,
@@ -592,6 +592,7 @@ fn restore_cold_inner(
         c.id = cur.id;
         c.name = cur.name;
         c.created_at = cur.created_at;
+        c.template = cur.template;
         Some(c)
     } else {
         // Le firmware est lié aux variables UEFI restaurées (format, clés) : il revient toujours

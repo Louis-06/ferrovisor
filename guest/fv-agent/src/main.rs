@@ -30,6 +30,8 @@ mod export;
 #[cfg(windows)]
 mod gpudriver;
 #[cfg(windows)]
+mod identity;
+#[cfg(windows)]
 mod io;
 #[cfg(windows)]
 mod power;

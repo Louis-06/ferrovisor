@@ -135,8 +135,10 @@ struct SidebarView: View {
     var body: some View {
         @Bindable var model = model
         List(selection: $model.selection) {
-            ForEach(model.vms, id: \.name) { vm in
-                SidebarRow(vm: vm, busy: model.pending[vm.name] != nil).tag(vm.name)
+            rows(model.vms.filter { !$0.template })
+            let templates = model.vms.filter(\.template)
+            if !templates.isEmpty {
+                Section("Modèles") { rows(templates) }
             }
         }
         // Clic droit, et double-clic : ouvrir l'écran, ou démarrer une VM arrêtée.
@@ -146,6 +148,8 @@ struct SidebarView: View {
             guard let vm = vm(names) else { return }
             if vm.state == .running {
                 openWindow(id: "display", value: vm.name)
+            } else if vm.template {
+                clone(vm)
             } else if canStart(vm) {
                 start(vm)
             }
@@ -169,6 +173,16 @@ struct SidebarView: View {
         names.first.flatMap { n in model.vms.first { $0.name == n } }
     }
 
+    private func rows(_ vms: [VmInfo]) -> some View {
+        ForEach(vms, id: \.name) { vm in
+            SidebarRow(vm: vm, busy: model.pending[vm.name] != nil).tag(vm.name)
+        }
+    }
+
+    private func clone(_ vm: VmInfo) {
+        model.cloneUI.start(source: vm.name, existing: model.vms.map(\.name))
+    }
+
     private func canStart(_ vm: VmInfo) -> Bool {
         vm.state == .stopped && vm.engineNative && model.pending[vm.name] == nil
     }
@@ -183,16 +197,15 @@ struct SidebarView: View {
         let idle = model.pending[vm.name] == nil
         if vm.state == .running {
             Button("Afficher l'écran") { openWindow(id: "display", value: vm.name) }
-        } else {
+        } else if !vm.template {
             Button(vm.startLabel) { start(vm) }.disabled(!canStart(vm))
         }
         PowerMenu(vm: vm, model: model)
         Divider()
         Button("Instantanés…") { openWindow(id: "snapshots", value: vm.name) }
-        Button("Cloner…") {
-            model.cloneUI.start(source: vm.name, existing: model.vms.map(\.name))
-        }
-        .disabled(vm.state != .stopped || vm.suspended || !idle)
+        Button(vm.cloneLabel) { clone(vm) }
+            .disabled(vm.state != .stopped || vm.suspended || !idle)
+        TemplateButton(vm: vm, model: model)
         Divider()
         Button("Afficher dans le Finder") { model.revealInFinder(vm.name) }
     }

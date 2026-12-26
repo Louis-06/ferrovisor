@@ -819,3 +819,18 @@ en: clock set to the Mac's time (offset {1} s)
 
 fr: horloge : réglage refusé par Windows
 en: clock: setting refused by Windows
+
+fr: nom refusé
+en: name refused
+
+fr: ordinateur membre d'un domaine, nom gardé
+en: computer in a domain, name kept
+
+fr: déjà en place
+en: already in place
+
+fr: refusé par Windows (erreur {})
+en: refused by Windows (error {1})
+
+fr: changé, au prochain redémarrage de Windows
+en: changed, from the next Windows restart

@@ -179,8 +179,19 @@ pub enum Action {
     SyncClock {
         unix_ms: u64,
     },
+    /// Nom d'ordinateur d'un clone.
+    Identity,
     /// Pilote 3D (`GpuDriverFile` / `GpuDriver`) : traité par le service lui-même.
     GpuDriver,
+}
+
+/// Nom d'ordinateur accepté : 1 à 15 lettres, chiffres ou tirets (pas aux bouts), pas seulement des chiffres.
+pub fn valid_computer_name(n: &str) -> bool {
+    (1..=15).contains(&n.len())
+        && n.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        && !n.starts_with('-')
+        && !n.ends_with('-')
+        && !n.bytes().all(|c| c.is_ascii_digit())
 }
 
 /// Décision du service pour un message de l'hôte. Tout ce qui exige la session de l'utilisateur
@@ -198,6 +209,7 @@ pub fn route_host_message(msg: &HostMessage, assistant: bool) -> Vec<Action> {
         }
         HostMessage::Exec { .. } => vec![Action::Exec],
         HostMessage::SyncClock { unix_ms } => vec![Action::SyncClock { unix_ms: *unix_ms }],
+        HostMessage::SetIdentity { .. } => vec![Action::Identity],
         HostMessage::GpuDriverFile { .. } | HostMessage::GpuDriver { .. } => {
             vec![Action::GpuDriver]
         }
@@ -4223,5 +4235,34 @@ mod tests_droits {
         // La fenêtre du Mac change pendant le jeu : appliqué à la fin seulement.
         assert!(!f.apply(b, jeu, true, s(61)));
         assert!(f.apply(b, a, false, s(62)));
+    }
+
+    #[test]
+    fn noms_d_ordinateur() {
+        for ok in ["PC-1", "WIN11-TEST", "a", "ABCDEFGHIJKLMNO"] {
+            assert!(valid_computer_name(ok), "{ok}");
+        }
+        for ko in [
+            "",
+            "ABCDEFGHIJKLMNOP",
+            "-A",
+            "A-",
+            "123",
+            "a b",
+            "é",
+            "a.b",
+            "x\"y",
+        ] {
+            assert!(!valid_computer_name(ko), "{ko}");
+        }
+        let m = HostMessage::SetIdentity {
+            hostname: "A".into(),
+            machine_id: false,
+            ssh_keys: false,
+        };
+        // Sans utilisateur connecté aussi.
+        for assistant in [true, false] {
+            assert_eq!(route_host_message(&m, assistant), vec![Action::Identity]);
+        }
     }
 }

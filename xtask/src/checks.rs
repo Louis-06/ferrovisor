@@ -18,6 +18,7 @@ pub const ALLOWED_DLLS: &[&str] = &[
     "mpr.dll",
     "userenv.dll",
     "wtsapi32.dll",
+    "netapi32.dll",
     "ole32.dll",
     "oleaut32.dll",
     "shell32.dll",

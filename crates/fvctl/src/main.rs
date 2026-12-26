@@ -572,6 +572,20 @@ enum Command {
         /// demandera la clé de récupération au premier démarrage du clone.
         #[arg(long)]
         fresh_tpm: bool,
+        /// Clone l'état d'un instantané (nom ou identifiant) au lieu de l'état actuel
+        #[arg(long)]
+        snapshot: Option<String>,
+        /// Le clone est un modèle
+        #[arg(long)]
+        template: bool,
+    },
+    /// Modèle : une VM arrêtée qui ne démarre plus et sert à en créer d'autres (`fvctl clone`). Sans argument,
+    /// affiche l'état
+    Template {
+        vm: String,
+        /// `on` : transforme en modèle, `off` : retransforme en VM
+        #[arg(value_parser = ["on", "off"])]
+        state: Option<String>,
     },
     /// Firmware UEFI d'une VM et Secure Boot (phase 8) : `fvctl firmware <vm> secure-boot
     /// on|off|status` (VM arrêtée ; jamais appliqué automatiquement à une VM existante)
@@ -6716,7 +6730,9 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                     println!(
                         "{:<24} {:<14} {:<9} {:>5} {:>6} {} {:>5} {}",
                         v.config.name,
-                        if v.suspended {
+                        if v.config.template {
+                            t!("modèle")
+                        } else if v.suspended {
                             t!("suspendue")
                         } else if v.paused {
                             t!("en pause")
@@ -7278,6 +7294,20 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 dire!("« {name} » ne démarre pas à l'ouverture de session.");
             }
         }
+        Command::Template { vm, state } => {
+            let info = match state.as_deref() {
+                None => manager.get(&vm)?,
+                Some(s) => manager.set_template(&vm, s == "on")?,
+            };
+            let on = info.config.template;
+            if json_out {
+                print_json(&serde_json::json!({ "name": vm, "template": on }));
+            } else if on {
+                dire!("« {vm} » est un modèle : créez des VM avec `fvctl clone {vm} <nom>`.");
+            } else {
+                dire!("« {vm} » est une VM ordinaire.");
+            }
+        }
         Command::Audio { name, state } => {
             let info = match state.as_deref() {
                 None => manager.get(&name)?,
@@ -7513,6 +7543,8 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             new_name,
             keep_snapshots,
             fresh_tpm,
+            snapshot,
+            template,
         } => {
             let progress = progress_printer(json_out);
             let info = manager.clone_vm(
@@ -7521,6 +7553,8 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                 fv_core::CloneOptions {
                     keep_snapshots,
                     fresh_tpm,
+                    snapshot,
+                    template,
                 },
                 &progress,
             )?;
@@ -7554,10 +7588,17 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
                         ),
                     }
                 } else {
-                    dire!(
-                        "Windows est en double (même nom de machine et même SID) : à éviter si les \
-                         deux VM rejoignent un même domaine."
-                    );
+                    let b = fv_config::VmBundle::at(&info.path);
+                    if let Some(r) =
+                        fv_config::CloneIdentityRequest::read(&b.clone_identity_request())
+                    {
+                        dire!(
+                            "Windows s'appellera « {} » après le premier redémarrage du clone. Son \
+                             identifiant (SID) reste celui de l'original : à éviter si les deux VM \
+                             rejoignent un même domaine.",
+                            r.hostname
+                        );
+                    }
                 }
                 if fresh_tpm {
                     dire!(

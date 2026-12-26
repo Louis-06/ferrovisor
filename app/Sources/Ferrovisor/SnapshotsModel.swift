@@ -60,6 +60,10 @@ final class CloneUI {
     var keepSnapshots = false
     /// Réinitialiser le TPM (décoché par défaut : le TPM est copié, clone identique).
     var freshTPM = false
+    /// Instantané copié à la place de l'état actuel (identifiant).
+    var snapshot: String?
+    /// Le clone est lui-même un modèle.
+    var template = false
     var working = false
     var error: String?
 
@@ -68,6 +72,8 @@ final class CloneUI {
         newName = snapshotSuggestCloneName(name: source, existing: existing)
         keepSnapshots = false
         freshTPM = false
+        snapshot = nil
+        template = false
         working = false
         error = nil
     }

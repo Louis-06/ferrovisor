@@ -132,6 +132,15 @@ struct DetailView: View {
                 .buttonStyle(.borderedProminent)
                 .help("Ouvrir la fenêtre de l'écran de la VM")
                 .disabled(!isRunning)
+            } else if vm.template {
+                Button {
+                    model.cloneUI.start(source: vm.name, existing: model.vms.map(\.name))
+                } label: {
+                    Label("Nouvelle VM…", systemImage: "plus.square.on.square")
+                }
+                .buttonStyle(.borderedProminent)
+                .help("Créer une machine virtuelle à partir de ce modèle")
+                .disabled(!idle)
             } else {
                 Button {
                     Task {
@@ -340,10 +349,11 @@ struct DetailView: View {
                     .help("Prendre un instantané, revenir à un état précédent")
             }
             LabeledContent("Copie de la machine") {
-                Button("Cloner…") { model.cloneUI.start(source: vm.name, existing: model.vms.map(\.name)) }
+                Button(vm.cloneLabel) { model.cloneUI.start(source: vm.name, existing: model.vms.map(\.name)) }
                     .help("Copie instantanée de la VM (arrêtée)")
                     .disabled(!idle || !isStopped)
             }
+            LabeledContent("Modèle") { TemplateButton(vm: vm, model: model) }
         }
         Section {
             HStack {
