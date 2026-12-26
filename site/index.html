@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ferrovisor: open-source Parallels alternative for Apple Silicon Macs</title>
+<meta name="description" content="Run Windows 11 ARM and Linux on an Apple Silicon Mac with a free, open-source app: 3D acceleration, Windows apps in Mac windows, snapshots and shared folders.">
+<link rel="canonical" href="https://louis-06.github.io/ferrovisor/">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="color-scheme" content="light dark">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Ferrovisor">
+<meta property="og:title" content="Ferrovisor: Windows 11 and Linux on Apple Silicon Macs">
+<meta property="og:description" content="A free, open-source virtualization app. Engine written in Rust, interface in SwiftUI.">
+<meta property="og:url" content="https://louis-06.github.io/ferrovisor/">
+<meta property="og:image" content="https://louis-06.github.io/ferrovisor/img/social.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A Windows 11 virtual machine and an Ubuntu virtual machine side by side on a Mac">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Ferrovisor",
+  "description": "Open-source virtualization app that runs Windows 11 ARM and Linux on Apple Silicon Macs.",
+  "applicationCategory": "UtilitiesApplication",
+  "operatingSystem": "macOS 15 or later, Apple Silicon",
+  "url": "https://louis-06.github.io/ferrovisor/",
+  "downloadUrl": "https://github.com/Louis-06/ferrovisor/releases/latest",
+  "license": "https://www.apache.org/licenses/LICENSE-2.0",
+  "image": "https://louis-06.github.io/ferrovisor/img/social.jpg",
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+}
+</script>
+<style>
+:root {
+  --ground: #e8ebf0;
+  --raised: #f6f7f9;
+  --ink: #1a1e27;
+  --soft: #4d5565;
+  --line: #c6ccd6;
+  --rust: #ad3c14;
+  --button: #ad3c14;
+  --button-ink: #ffffff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: #161a22;
+    --raised: #1f242e;
+    --ink: #eceff4;
+    --soft: #a6afbf;
+    --line: #353c4a;
+    --rust: #ff9a5f;
+    --button: #ff8a47;
+    --button-ink: #1a1007;
+  }
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--ground);
+  color: var(--ink);
+  font: 1.0625rem/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+}
+a { color: var(--rust); text-underline-offset: .18em; }
+a:focus-visible, video:focus-visible { outline: 3px solid var(--rust); outline-offset: 3px; border-radius: 4px; }
+img, video { display: block; width: 100%; height: auto; }
+.wrap { width: min(70rem, 100% - 2.5rem); margin-inline: auto; }
+header .wrap { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1.5rem; padding-block: 1.1rem; }
+.brand { display: flex; align-items: center; gap: .6rem; margin-right: auto; font-weight: 650; color: inherit; text-decoration: none; }
+.brand img { width: 2.1rem; }
+h1, h2, h3 { line-height: 1.12; letter-spacing: -.022em; text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(2.3rem, 6vw, 4.3rem); font-weight: 750; max-width: 21ch; }
+h2 { font-size: clamp(1.6rem, 3.2vw, 2.3rem); font-weight: 700; }
+h3 { font-size: 1.0625rem; font-weight: 650; letter-spacing: -.005em; line-height: 1.35; }
+p { margin: 0; max-width: 62ch; }
+.hero { padding-block: clamp(2rem, 6vw, 4.5rem) 0; }
+.hero > p { margin-top: 1.4rem; font-size: clamp(1.1rem, 1.6vw, 1.25rem); color: var(--soft); max-width: 52ch; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: .9rem 1.5rem; margin-top: 1.9rem; }
+.button {
+  display: inline-block; padding: .8rem 1.4rem; border-radius: .7rem;
+  background: var(--button); color: var(--button-ink); font-weight: 650; text-decoration: none;
+}
+.button:hover { filter: brightness(1.08); }
+.hero > .note { margin-top: .9rem; font-size: .95rem; color: var(--soft); }
+.film { margin: clamp(2.2rem, 5vw, 3.5rem) 0 0; }
+.film video { border-radius: .9rem; background: #171b30; aspect-ratio: 16 / 9; }
+figure { margin: 0; }
+figcaption { margin-top: .6rem; font-size: .92rem; color: var(--soft); }
+section { padding-block: clamp(3rem, 7vw, 5.5rem) 0; }
+.show { display: grid; gap: 1.5rem clamp(1.5rem, 4vw, 3.5rem); align-items: center; }
+.show + .show { margin-top: clamp(2.8rem, 6vw, 4.5rem); }
+.show p { margin-top: .9rem; color: var(--soft); }
+.show img { border-radius: .7rem; }
+@media (min-width: 54rem) {
+  .show { grid-template-columns: 5fr 8fr; }
+  .show.flip { grid-template-columns: 8fr 5fr; }
+  .show.flip figure { order: -1; }
+}
+.list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: 1.6rem 2.5rem; margin: 1.8rem 0 0; }
+.list p { margin-top: .3rem; color: var(--soft); font-size: 1rem; }
+.know { background: var(--raised); margin-top: clamp(3rem, 7vw, 5.5rem); padding-block: clamp(2.6rem, 6vw, 4.5rem); }
+.know .cols { display: grid; gap: 2.5rem clamp(2rem, 5vw, 4rem); margin-top: 1.8rem; }
+@media (min-width: 54rem) { .know .cols { grid-template-columns: 1fr 1fr; } }
+.know ul, .know ol { margin: .8rem 0 0; padding-left: 1.25rem; }
+.know li { margin-top: .55rem; }
+.know li::marker { color: var(--rust); }
+footer { padding-block: 2.5rem 3rem; font-size: .95rem; color: var(--soft); }
+footer nav { display: flex; flex-wrap: wrap; gap: .4rem 1.5rem; margin-bottom: 1.2rem; }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <a class="brand" href="./"><img src="icon.svg" alt="" width="34" height="34">Ferrovisor</a>
+    <a href="#install">Install</a>
+    <a href="https://github.com/Louis-06/ferrovisor/blob/main/docs/en/networking-guide.md">Networking guide</a>
+    <a href="https://github.com/Louis-06/ferrovisor">GitHub</a>
+  </div>
+</header>
+
+<main>
+  <div class="wrap hero">
+    <h1>Run Windows 11 and Linux on your Apple Silicon Mac</h1>
+    <p>Ferrovisor is a free, open-source alternative to Parallels Desktop. It runs Windows 11 ARM and arm64 Linux on an engine written in Rust, with a native Mac interface.</p>
+    <div class="actions">
+      <a class="button" href="https://github.com/Louis-06/ferrovisor/releases/latest">Download for Mac</a>
+      <a href="https://github.com/Louis-06/ferrovisor">Read the source code</a>
+    </div>
+    <p class="note">For Apple Silicon Macs on macOS 15 or later. So far tested on one Mac only: an M5 on macOS 27.3.</p>
+    <figure class="film">
+      <video controls playsinline preload="none" poster="img/video.jpg" width="1920" height="1080" aria-label="Ferrovisor demo video, captioned, no sound">
+        <source src="ferrovisor.mp4" type="video/mp4">
+        <a href="https://github.com/Louis-06/ferrovisor/releases">Watch the demo video</a>
+      </video>
+      <figcaption>Windows 11, a Direct3D 12 scene, Coherence, then Ubuntu. 39 seconds, no sound.</figcaption>
+    </figure>
+  </div>
+
+  <section class="wrap">
+    <div class="show">
+      <div>
+        <h2>Windows apps in Mac windows</h2>
+        <p>In Coherence mode, the Windows desktop goes away and each program gets its own window on your Mac. It also works with Linux apps on GNOME and Xfce.</p>
+      </div>
+      <figure>
+        <img src="img/windows-coherence.jpg" width="1600" height="1013" loading="lazy" alt="File Explorer and Calculator from Windows 11, each in its own window on a Mac">
+        <figcaption>Windows is in French here. The background was added to the picture.</figcaption>
+      </figure>
+    </div>
+
+    <div class="show flip">
+      <div>
+        <h2>3D on the Mac’s graphics chip</h2>
+        <p>New Windows VMs get Direct3D 11 by default, with a driver signed by Microsoft that works with Secure Boot. Full-screen games can follow the display up to 120 Hz.</p>
+        <p>3D is still experimental. Direct3D 12 is a first version, and no commercial game has been tried with it yet.</p>
+      </div>
+      <figure>
+        <img src="img/direct3d.jpg" width="1400" height="770" loading="lazy" alt="A Direct3D 12 scene with hundreds of coloured cubes and spheres, running in a Windows 11 virtual machine">
+      </figure>
+    </div>
+
+    <div class="show">
+      <div>
+        <h2>Ubuntu, Debian, Fedora and Kali</h2>
+        <p>Start from a ready-made cloud image or from your own ISO. The guest agent adds shared folders, a common clipboard and drag and drop.</p>
+      </div>
+      <figure>
+        <img src="img/ubuntu-desktop.jpg" width="1600" height="900" loading="lazy" alt="The Ubuntu desktop running in a Ferrovisor virtual machine">
+      </figure>
+    </div>
+
+    <div class="show flip">
+      <div>
+        <h2>Networks you can see</h2>
+        <p>Build virtual networks, forward ports, set a firewall per VM and capture traffic. The topology view shows what is connected to what.</p>
+      </div>
+      <figure>
+        <img src="img/network-topology.jpg" width="1600" height="949" loading="lazy" alt="Network topology: the Internet and the Mac on the left, virtual networks in the middle, virtual machines on the right">
+      </figure>
+    </div>
+  </section>
+
+  <section class="wrap">
+    <h2>Also included</h2>
+    <div class="list">
+      <div><h3>Snapshots</h3><p>Taken by hand or automatically, hourly, daily or weekly.</p></div>
+      <div><h3>Templates and clones</h3><p>Set up a VM once, then copy it with its own computer name.</p></div>
+      <div><h3>Unattended Windows setup</h3><p>Give it your ISO and Windows installs itself, with TPM 2.0 and Secure Boot.</p></div>
+      <div><h3>Shared folders</h3><p>Several per VM, each with its own drive or mount point.</p></div>
+      <div><h3>Up to three screens</h3><p>Each one opens in its own window.</p></div>
+      <div><h3>Command line</h3><p><code>fvctl</code> creates, starts and manages VMs from the terminal.</p></div>
+    </div>
+  </section>
+
+  <div class="know" id="install">
+    <div class="wrap">
+      <h2>Before you install</h2>
+      <div class="cols">
+        <div>
+          <h3>Installing</h3>
+          <ol>
+            <li>Download the disk image from the <a href="https://github.com/Louis-06/ferrovisor/releases/latest">latest release</a>.</li>
+            <li>Open it and drag Ferrovisor to Applications.</li>
+            <li>The app is not notarized by Apple, so macOS blocks the first launch. If you trust your copy, go to System Settings &gt; Privacy &amp; Security and click Open Anyway.</li>
+          </ol>
+        </div>
+        <div>
+          <h3>Good to know</h3>
+          <ul>
+            <li>This is a young personal project. Back up anything important, and don’t use it to contain hostile code.</li>
+            <li>For Windows, you need a Windows 11 ARM ISO and a valid license.</li>
+            <li>3D in Windows is built for macOS 26 or later. On older versions, VMs stay in 2D.</li>
+            <li>Intel Macs are not supported, and neither are x86 versions of Windows and Linux.</li>
+            <li>Most of the code is written with the help of Claude (Anthropic), under the author’s direction.</li>
+          </ul>
+        </div>
+      </div>
+      <p style="margin-top:2.2rem">Have an M1, M2, M3 or M4? <a href="https://github.com/Louis-06/ferrovisor/issues/new/choose">Tell us how it went</a>, even if everything works.</p>
+    </div>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <nav aria-label="Project links">
+      <a href="https://github.com/Louis-06/ferrovisor">Source code</a>
+      <a href="https://github.com/Louis-06/ferrovisor/releases">Releases</a>
+      <a href="https://github.com/Louis-06/ferrovisor/discussions">Discussions</a>
+      <a href="https://github.com/Louis-06/ferrovisor/blob/main/SECURITY.md">Security</a>
+      <a href="https://github.com/Louis-06/ferrovisor/blob/main/LICENSE">Apache 2.0 license</a>
+    </nav>
+    <p>Ferrovisor is not affiliated with Parallels, Microsoft, Apple or the Linux distributions named here. Trademarks belong to their owners.</p>
+  </div>
+</footer>
+</body>
+</html>
