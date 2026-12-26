@@ -40,7 +40,7 @@ Only test on your own machines and your own VMs.
 
 - **Everything in the VM**, including its kernel and the guest agent: its messages, files and network frames are treated
   as hostile.
-- **Files you provide**: ISO and disk images.
+- **Files you provide**: ISO and disk images, and exported VMs (`.ferrovisor`).
 - **The network.**
 
 ### Trusted
@@ -85,6 +85,11 @@ Only test on your own machines and your own VMs.
   operations, and only opens a network for the exact Ferrovisor program it was installed with: it compares the code signature
   fingerprint of the caller. After each update of the app, the helper therefore has to be installed again.
 - Catalog images are verified against their SHA-256 hash.
+- **Importing a VM** (`.ferrovisor` file) only creates the expected files, within size limits, in a new folder. Its hardware settings are
+  kept; shared folders, attached disks and images, USB rules, custom networks and the microphone are not. The hash at the end of the
+  file detects damage, not tampering: the system inside is as trustworthy as the person who gave it to you.
+- **Linux apps in macOS windows** (Coherence): on GNOME, the Ferrovisor extension only answers the installed guest agent, checked by the
+  path of its program, and never broadcasts the list of windows.
 - Linux VM passwords are only stored hashed; the medium carrying the hash is deleted once setup is complete.
 - Secure Boot is on by default when the guest system supports it.
 - The Mac's microphone is off for every VM until you turn it on in the VM's settings; macOS then asks for your permission.
@@ -120,7 +125,8 @@ Only test on your own machines and your own VMs.
 - **On the Windows sign-in screen, the guest agent briefly starts a copy of itself as LocalSystem** to apply the screen size
   chosen on the Mac (3D driver only). It has all its privileges removed, takes no input except the size reported by the 3D
   driver, opens no window, pipe or file, and exits at once (10 seconds at most, 20 attempts).
-- **VM disks, snapshots and saved memory are not encrypted** by Ferrovisor. Turn on FileVault. Erasing a file is not
+- **VM disks, snapshots, saved memory and exported VMs are not encrypted** by Ferrovisor. An exported file contains the whole disk and
+  the TPM state: give it only to people you trust with them. Turn on FileVault. Erasing a file is not
   guaranteed on APFS.
 - **The TPM state is stored next to the VM**, protected only by your account's file permissions. Losing or resetting it
   makes BitLocker ask for its recovery key: keep that key elsewhere.
