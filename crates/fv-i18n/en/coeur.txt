@@ -1603,3 +1603,6 @@ en: it is damaged (different fingerprint)
 
 fr: l'installation de cette VM n'est pas terminée
 en: this VM's installation is not finished
+
+fr: le système de la VM n'a pas pu libérer la place : {=}
+en: the VM's system could not free the space: {1}

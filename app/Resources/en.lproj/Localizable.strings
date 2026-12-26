@@ -714,3 +714,7 @@
 "Choisir" = "Choose";
 "Fichier" = "File";
 "Enregistrer" = "Save";
+"Place occupée sur le Mac" = "Space used on the Mac";
+"%@ rendus" = "%@ given back";
+"Libérer la place" = "Free Up Space";
+"Rend au Mac la place des fichiers supprimés dans la VM (VM en marche)" = "Gives back to the Mac the space of files deleted in the VM (VM running)";

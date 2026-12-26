@@ -56,3 +56,15 @@ partagé), ouverture avec la session. Un clone sur le même Mac reçoit une nouv
 
 `fvctl export <vm> [fichier]`, `fvctl import <fichier> --name <nom>`, ou double-clic dans le Finder. **Essayé** avec un Windows 11 de 43 Gio :
 disque identique octet par octet après l'aller-retour, Windows démarre. Son disque est chiffré par Windows, donc presque incompressible.
+
+## 30e. Rendre la place au Mac
+
+Le disque d'une VM est un fichier creux : il grossissait à chaque écriture et ne rendait jamais rien. Le disque NVMe de `fv-vmm` accepte
+maintenant les libérations de l'invité (Dataset Management « Deallocate », Write Zeroes) et perce des trous dans le fichier (`F_PUNCHHOLE`).
+Windows le fait seul dès qu'un fichier est supprimé ; Linux une fois par semaine (`fstrim.timer`).
+
+**À la demande** : « Libérer la place » dans l'onglet Résumé, ou `fvctl agent <vm> reclaim`. La place partagée avec un instantané ou un clone
+n'est rendue qu'à la suppression de celui-ci.
+
+**Essayé.** Windows 11 (disque de 64 Gio) : 23,7 Gio signalés en 4 s, fichier passé de 43 à 38 Gio, puis 2 Gio de fichiers supprimés et rendus
+sans rien demander. Ubuntu : même chose. Écritures et libérations mêlées pendant plusieurs minutes : aucun fichier abîmé, `chkdsk` et `fsck` sans erreur.

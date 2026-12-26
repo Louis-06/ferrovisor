@@ -474,6 +474,11 @@ impl AgentSession {
         self.link.set_display_scale(percent).map_err(agent_err)
     }
 
+    /// Rend au Mac la place inutilisée du disque de la VM. Bloquant (quelques secondes).
+    pub fn reclaim_space(&self) -> Result<(), FvError> {
+        self.link.reclaim_space().map_err(agent_err)
+    }
+
     /// Demande à l'agent de monter le dossier partagé configuré. `false` : rien à monter
     /// (aucun dossier, ou VM lancée sans la redirection SMB : redémarrage nécessaire).
     pub fn mount_share(&self) -> Result<bool, FvError> {

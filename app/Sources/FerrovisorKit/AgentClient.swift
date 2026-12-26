@@ -156,6 +156,9 @@ public final class AgentClient: Sendable {
 
     /// Demande le montage du dossier partagé configuré ; `false` si rien à monter (aucun dossier,
     /// ou VM lancée sans la redirection SMB : redémarrage nécessaire).
+    /// Rend au Mac la place inutilisée du disque de la VM. Bloquant : hors du fil principal.
+    public func reclaimSpace() throws { try session.reclaimSpace() }
+
     @discardableResult
     public func mountShare() throws -> Bool { try session.mountShare() }
 

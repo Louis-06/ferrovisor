@@ -251,6 +251,10 @@ impl FvManager {
         Ok(())
     }
 
+    pub fn disk_usage(&self, name: String) -> Result<u64, FvError> {
+        Ok(self.manager.disk_usage(&name)?)
+    }
+
     pub fn inspect_export(&self, path: String) -> Result<ExportSummary, FvError> {
         let s = fv_core::inspect_export(path.as_ref())?;
         Ok(ExportSummary {

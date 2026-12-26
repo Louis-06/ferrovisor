@@ -1354,6 +1354,8 @@ enum AgentCommand {
         #[arg(long, value_name = "SECONDES")]
         hold: Option<u64>,
     },
+    /// Rend au Mac la place que la VM n'utilise plus sur son disque
+    Reclaim,
     /// Test : lance un programme ou un document dans la session de Windows (ShellExecute)
     Launch { target: String },
     /// Test (phase 7a) : exécute une commande dans l'invité par le service de l'agent (Windows :
@@ -4676,6 +4678,7 @@ fn run_agent(
         | AgentCommand::GpuDriver { .. }
         | AgentCommand::Window { .. }
         | AgentCommand::StartMenu
+        | AgentCommand::Reclaim
         | AgentCommand::Update { .. }
         | AgentCommand::Info
             if !wait_for(|| link.agent_info().is_some()) =>
@@ -5487,6 +5490,29 @@ fn run_agent(
             };
             match r {
                 Ok(()) => report(true, json!({ "sent": true }), t!("{action} envoyé.")),
+                Err(e) => report(
+                    false,
+                    json!({ "error": e.to_string() }),
+                    fv_i18n::tr(e.to_string()),
+                ),
+            }
+        }
+        AgentCommand::Reclaim => {
+            let before = manager.disk_usage(vm)?;
+            match link.reclaim_space() {
+                Ok(()) => {
+                    let after = manager.disk_usage(vm)?;
+                    let freed = before.saturating_sub(after);
+                    report(
+                        true,
+                        json!({ "before": before, "after": after, "freed": freed }),
+                        t!(
+                            "Place rendue au Mac : {}. Le disque de la VM occupe {}.",
+                            human_bytes(freed),
+                            human_bytes(after)
+                        ),
+                    )
+                }
                 Err(e) => report(
                     false,
                     json!({ "error": e.to_string() }),

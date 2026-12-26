@@ -607,6 +607,11 @@ public final class VmService: Sendable {
         }.value
     }
 
+    /// Place que le disque de la VM occupe sur le Mac.
+    public func diskUsage(_ name: String) async throws -> UInt64 {
+        try await Task.detached { [manager] in try manager.diskUsage(name: name) }.value
+    }
+
     public func inspectExport(_ path: String) async throws -> ExportSummary {
         try await Task.detached { [manager] in try manager.inspectExport(path: path) }.value
     }

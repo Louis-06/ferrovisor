@@ -522,6 +522,26 @@ impl AgentLink {
         result
     }
 
+    /// Fait signaler par l'invité toute la place inutilisée de ses disques : le disque virtuel la rend aussitôt au Mac. Bloquant.
+    pub fn reclaim_space(&self) -> Result<(), AgentError> {
+        const DONE: &str = "FV-RECLAIM-OK";
+        // `fstrim` : 64 = une partie des systèmes de fichiers seulement (les autres ne savent pas faire).
+        let command = if self.is_linux_guest() {
+            format!("fstrim -a; r=$?; if [ $r -eq 0 ] || [ $r -eq 64 ]; then echo {DONE}; fi")
+        } else {
+            format!("%SystemRoot%\\System32\\defrag.exe %SystemDrive% /L && echo {DONE}")
+        };
+        let out = self.exec_sync(&command, Duration::from_secs(600))?;
+        if out.contains(DONE) {
+            return Ok(());
+        }
+        let last = out.lines().map(str::trim).rfind(|l| !l.is_empty());
+        Err(AgentError::Update(format!(
+            "le système de la VM n'a pas pu libérer la place : {}",
+            last.unwrap_or("?")
+        )))
+    }
+
     /// Opération sur le pilote 3D (viogpu3d) dans Windows. `Install` envoie d'abord le paquet
     /// (dossier `package` ou [`fv_backend::tools_media::find_gpu_driver_dir`]) par morceaux, puis
     /// attend le compte rendu du service (certificats, mode test si `testsigning`, `pnputil`).

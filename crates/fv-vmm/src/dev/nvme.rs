@@ -17,6 +17,7 @@
 //! appel au système sert toutes les demandes reçues avant lui.
 
 use std::fs::File;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -33,6 +34,8 @@ const PAGE: u64 = 4096;
 const MAX_IO_QUEUES: usize = 64;
 const MQES: u16 = 0x7ff;
 /// MDTS = 5 : transfert maximal de 2^5 pages de 4 Kio = 128 Kio.
+/// Bloc du système de fichiers du Mac (APFS), le plus petit morceau de disque qui se libère.
+const HOLE: u64 = 4096;
 const MDTS: u8 = 5;
 const MAX_TRANSFER: usize = (PAGE as usize) << MDTS;
 
@@ -1097,7 +1100,13 @@ impl Inner {
         d[16..24].copy_from_slice(&ns.blocks.to_le_bytes()); // NUSE
         d[25] = 0; // NLBAF : un seul format
         d[26] = 0; // FLBAS : format 0
-                   // LBAF0 : MS = 0, LBADS = log2(taille de bloc), RP = 0 (meilleure performance).
+        d[24] = 1 << 4; // NSFEAT : NPDG et NPDA ci-dessous sont valides
+        d[33] = 1 | 1 << 3; // DLFEAT : un bloc libéré se relit à zéro ; Write Zeroes sait libérer
+        let grain = (HOLE / u64::from(ns.block_size)).max(1) as u16 - 1;
+        for o in [64, 66, 68, 70] {
+            d[o..o + 2].copy_from_slice(&grain.to_le_bytes()); // NPWG, NPWA, NPDG, NPDA
+        }
+        // LBAF0 : MS = 0, LBADS = log2(taille de bloc), RP = 0 (meilleure performance).
         d[128 + 2] = ns.block_size.trailing_zeros() as u8;
         // Identifiant unique de l'espace de noms (NGUID) : octets 104..120 (dérivé du numéro de série).
         for (i, b) in self.serial.bytes().cycle().take(16).enumerate() {
@@ -1125,7 +1134,7 @@ impl Inner {
         d[513] = 0x44; // CQES : 16 octets
         d[514..516].copy_from_slice(&0u16.to_le_bytes()); // MAXCMD
         d[516..520].copy_from_slice(&1u32.to_le_bytes()); // NN
-        d[520..522].copy_from_slice(&0u16.to_le_bytes()); // ONCS : Flush/Read/Write seulement
+        d[520..522].copy_from_slice(&(1u16 << 2 | 1 << 3).to_le_bytes()); // ONCS : Dataset Management, Write Zeroes
         d[525] = 1; // VWC : cache d'écriture volatil (Flush utile)
                     // État d'alimentation 0 (32 octets à partir de l'octet 2048) : 25 W max.
         d[2048..2050].copy_from_slice(&2500u16.to_le_bytes());
@@ -1272,6 +1281,45 @@ impl Inner {
                     }
                 }
             }
+            0x08 | 0x09 if self.ns.readonly => Ok(status(0, SC_READ_ONLY)),
+            // Write Zeroes
+            0x08 => {
+                let slba = u64::from(cmd.cdw10) | u64::from(cmd.cdw11) << 32;
+                let nlb = u64::from(cmd.cdw12 & 0xffff) + 1;
+                if slba.checked_add(nlb).map_or(true, |e| e > self.ns.blocks) {
+                    return Ok(status(0, SC_LBA_RANGE));
+                }
+                // DEAC (bit 25) : l'invité préfère libérer la place ; sinon il compte écrire bientôt.
+                if cmd.cdw12 >> 25 & 1 == 1 {
+                    clear(&self.ns.file, slba * bs, nlb * bs, true)?;
+                } else {
+                    write_zeros(&self.ns.file, slba * bs, nlb * bs)?;
+                }
+                Ok(SC_OK)
+            }
+            // Dataset Management : seul « Deallocate » (TRIM) compte, le reste n'est qu'un conseil.
+            0x09 => {
+                if cmd.cdw11 >> 2 & 1 == 0 {
+                    return Ok(SC_OK);
+                }
+                let mut list = vec![0u8; ((cmd.cdw10 & 0xff) as usize + 1) * 16];
+                if let Err(sc) = self.read_prp(cmd.prp1, cmd.prp2, &mut list) {
+                    return Ok(status(0, sc));
+                }
+                let mut ranges = Vec::new();
+                for r in list.chunks_exact(16) {
+                    let nlb = u64::from(u32::from_le_bytes(r[4..8].try_into().unwrap()));
+                    let slba = u64::from_le_bytes(r[8..].try_into().unwrap());
+                    if slba.checked_add(nlb).map_or(true, |e| e > self.ns.blocks) {
+                        return Ok(status(0, SC_LBA_RANGE));
+                    }
+                    ranges.push((slba * bs, (slba + nlb) * bs));
+                }
+                for (start, end) in merge(ranges) {
+                    clear(&self.ns.file, start, end - start, false)?;
+                }
+                Ok(SC_OK)
+            }
             _ => Ok(status(0, SC_INVALID_OPCODE)),
         }
     }
@@ -1351,6 +1399,68 @@ impl Inner {
             at += l;
         }
         Ok(())
+    }
+}
+
+/// Réunit les zones qui se touchent : une libération par zone, au lieu d'une par morceau de fichier.
+fn merge(mut ranges: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+    ranges.retain(|r| r.0 < r.1);
+    ranges.sort_unstable();
+    let mut out: Vec<(u64, u64)> = Vec::new();
+    for (start, end) in ranges {
+        match out.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => out.push((start, end)),
+        }
+    }
+    out
+}
+
+fn write_zeros(file: &File, mut at: u64, mut len: u64) -> std::io::Result<()> {
+    let zeros = vec![0u8; len.min(1 << 20) as usize];
+    while len > 0 {
+        let n = len.min(zeros.len() as u64);
+        file.write_all_at(&zeros[..n as usize], at)?;
+        at += n;
+        len -= n;
+    }
+    Ok(())
+}
+
+/// Rend au Mac la place de `len` octets à partir de `at`, relus ensuite à zéro. Les bords plus petits qu'un bloc du Mac ne peuvent
+/// pas être rendus : mis à zéro si `exact`, laissés tels quels sinon.
+fn clear(file: &File, at: u64, len: u64, exact: bool) -> std::io::Result<()> {
+    let end = at + len;
+    let (first, last) = (at.next_multiple_of(HOLE), end / HOLE * HOLE);
+    if first >= last {
+        return if exact {
+            write_zeros(file, at, len)
+        } else {
+            Ok(())
+        };
+    }
+    if exact {
+        write_zeros(file, at, first - at)?;
+        write_zeros(file, last, end - last)?;
+    }
+    let hole = libc::fpunchhole_t {
+        fp_flags: 0,
+        reserved: 0,
+        fp_offset: first as libc::off_t,
+        fp_length: (last - first) as libc::off_t,
+    };
+    // SAFETY: descripteur valide, structure lue pendant l'appel.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_PUNCHHOLE, &hole) } == 0 {
+        return Ok(());
+    }
+    let e = std::io::Error::last_os_error();
+    // Disque du Mac sans fichiers à trous : la place n'est pas rendue, c'est tout.
+    match e.raw_os_error() {
+        Some(libc::ENOTSUP | libc::EINVAL | libc::ENOTTY) if exact => {
+            write_zeros(file, first, last - first)
+        }
+        Some(libc::ENOTSUP | libc::EINVAL | libc::ENOTTY) => Ok(()),
+        _ => Err(e),
     }
 }
 
@@ -1701,6 +1811,65 @@ mod tests {
             r.mem.read(*d, &mut b);
             assert_eq!(b, [0xa5, (i * 8) as u8], "page {i}");
         }
+    }
+
+    #[test]
+    fn liberation_de_place() {
+        use std::os::unix::fs::MetadataExt;
+        // 4 Mio de données, blocs de 512 octets.
+        let sectors = 8192u64;
+        let mut r = rig(false, 512, sectors);
+        r.enable();
+        r.io_queues(0);
+        let path = r._dir.path().join("d.img");
+        let used = || std::fs::metadata(&path).unwrap().blocks() * 512;
+        let data = || std::fs::read(&path).unwrap();
+        let (before, full) = (data(), used());
+        let trim = |r: &mut Rig, slot, ranges: &[(u64, u32)], ad: u32| {
+            for (i, (slba, nlb)) in ranges.iter().enumerate() {
+                let at = BUF + i as u64 * 16;
+                r.mem.write_u32(at, 0);
+                r.mem.write_u32(at + 4, *nlb);
+                r.mem.write(at + 8, &slba.to_le_bytes());
+            }
+            r.io(
+                slot,
+                cmd(0x09, 9, 1, BUF, 0, ranges.len() as u32 - 1, ad, 0),
+            )
+        };
+        // Sans l'attribut « Deallocate » : simple conseil, rien ne change.
+        assert_eq!(trim(&mut r, 0, &[(0, 4096)], 0), 0);
+        assert!(data() == before && used() == full);
+        // Morceaux qui se touchent, dans le désordre et mal alignés : réunis, bords intacts.
+        assert_eq!(trim(&mut r, 1, &[(2049, 2048), (5, 2044)], 4), 0);
+        let d = data();
+        assert_eq!(d.len() as u64, sectors * 512);
+        assert!(d[8 * 512..4096 * 512].iter().all(|&b| b == 0));
+        assert_eq!(d[..8 * 512], before[..8 * 512]);
+        assert_eq!(d[4096 * 512..], before[4096 * 512..]);
+        assert!(used() <= full - 2 * 1024 * 1024 + 8192, "{} {full}", used());
+        // Hors du disque : refusé en entier.
+        let st = trim(&mut r, 2, &[(4096, 8), (sectors - 1, 2)], 4);
+        assert_eq!(st & 0xff, SC_LBA_RANGE);
+        let st = trim(&mut r, 3, &[(u64::MAX, 2)], 4);
+        assert_eq!(st & 0xff, SC_LBA_RANGE);
+        assert!(data() == d);
+        // Write Zeroes, avec puis sans libération : bords compris, voisins intacts.
+        for (slot, at, deac) in [(4, 5000u32, 1 << 25), (5, 6000, 0)] {
+            assert_eq!(r.io(slot, cmd(0x08, 10, 1, 0, 0, at, 0, 99 | deac)), 0);
+            let (a, b) = (at as usize * 512, (at as usize + 100) * 512);
+            let now = data();
+            assert!(now[a..b].iter().all(|&x| x == 0));
+            assert_eq!(now[a - 512..a], before[a - 512..a]);
+            assert_eq!(now[b..b + 512], before[b..b + 512]);
+        }
+        let st = r.io(6, cmd(0x08, 10, 1, 0, 0, sectors as u32 - 1, 0, 1));
+        assert_eq!(st & 0xff, SC_LBA_RANGE);
+        // Disque en lecture seule.
+        let mut ro = rig(true, 512, 64);
+        ro.enable();
+        ro.io_queues(0);
+        assert_eq!(trim(&mut ro, 0, &[(0, 64)], 4), status(0, SC_READ_ONLY));
     }
 
     #[test]

@@ -301,6 +301,7 @@ struct DetailView: View {
             row(String(localized: "Processeur"), String(localized: "\(Int(vm.cpus)) cœurs"))
             row(String(localized: "Mémoire"), String(localized: "\(String(vm.memoryMib / 1024)) Gio"))
             row(String(localized: "Disque"), String(localized: "\(String(vm.diskGib)) Gio"))
+            DiskUsageRow(vm: vm, model: model)
             if let reason = vm.diskGrowError {
                 Text("Espace ajouté au disque pas encore utilisable : \(reason)")
                     .font(.callout).foregroundStyle(.orange)

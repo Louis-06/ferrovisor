@@ -551,6 +551,11 @@ impl Manager {
     }
 
     /// Premier nom libre tiré de `wanted` (« VM », « VM 2 »…), corrigé si une VM ne peut pas le porter.
+    /// Place que le disque de la VM occupe sur le Mac.
+    pub fn disk_usage(&self, name: &str) -> Result<u64, CoreError> {
+        Ok(self.backend.disk_usage_bytes(&self.bundle(name)?)?)
+    }
+
     pub fn free_name(&self, wanted: &str) -> String {
         let clean: String = wanted
             .chars()

@@ -2850,3 +2850,9 @@ en: Create a VM from a `.ferrovisor` file
 
 fr: Nom de la VM (par défaut celui d'origine)
 en: VM name (default: the original one)
+
+fr: Rend au Mac la place que la VM n'utilise plus sur son disque
+en: Give back to the Mac the space the VM no longer uses on its disk
+
+fr: Place rendue au Mac : {=}. Le disque de la VM occupe {=}.
+en: Space given back to the Mac: {1}. The VM's disk uses {2}.

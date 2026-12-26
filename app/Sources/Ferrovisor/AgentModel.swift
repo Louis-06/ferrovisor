@@ -345,6 +345,12 @@ final class AgentModel {
         }
     }
 
+    /// Rend au Mac la place que la VM n'utilise plus.
+    func reclaimSpace() async throws {
+        guard isConnected, let client else { return }
+        try await Task.detached { try client.reclaimSpace() }.value
+    }
+
     /// Linux vers Mac : copie `paths` (chemins absolus dans l'invité) puis les livre dans `folder`
     /// (jamais d'écrasement : « nom (1).ext »). Renvoie un message lisible (réussite ou échec).
     func fetchFromGuest(paths: [String], into folder: URL) async -> String {
