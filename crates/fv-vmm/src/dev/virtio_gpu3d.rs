@@ -1837,7 +1837,7 @@ pub fn new_gpu3d(
     }
     let hostmem = HostMem::new(hostmem_size, mapper, crate::hvf::ipa_page())?;
     hostmem.register_active();
-    let shared = Shared::new(size.0, size.1);
+    let shared = Shared::with_refresh(size.0, size.1, crate::screen::refresh());
     let (tx, rx) = channel();
     let done = Arc::new(Mutex::new(Vec::new()));
     let epoch = Arc::new(AtomicU64::new(0));

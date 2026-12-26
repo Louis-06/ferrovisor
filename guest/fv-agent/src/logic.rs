@@ -273,6 +273,45 @@ pub fn run_sections(sections: Vec<DiagSection>, timeout: Duration) -> String {
     out
 }
 
+/// Quand appliquer la taille que l'hôte demande au pilote 3D (`viogpu::follow_driver_size`).
+///
+/// Une fois en vigueur, elle n'est plus imposée : si Windows en change ensuite de lui-même, c'est un jeu qui passe
+/// en plein écran ou l'utilisateur dans les Paramètres. La remettre reprendrait l'écran au jeu, qui perdrait sa
+/// carte graphique. Une nouvelle demande de l'hôte s'applique, mais jamais pendant un plein écran.
+#[derive(Default)]
+pub struct SizeFollow {
+    /// Dernière demande vue en vigueur.
+    settled: Option<(u32, u32)>,
+    /// Dernière demande essayée, et quand.
+    tried: Option<((u32, u32), Duration)>,
+}
+
+/// Délai avant de réessayer la même taille (pas de boucle de changements de mode).
+const SIZE_RETRY: Duration = Duration::from_secs(15);
+
+impl SizeFollow {
+    /// `want` : taille demandée au pilote ; `mode` : taille de Windows ; `busy` : un programme occupe tout
+    /// l'écran ; `now` : temps écoulé depuis le départ. Vrai s'il faut appliquer `want` maintenant.
+    pub fn apply(&mut self, want: (u32, u32), mode: (u32, u32), busy: bool, now: Duration) -> bool {
+        if want.0 == 0 || want.1 == 0 {
+            return false;
+        }
+        if want == mode {
+            self.settled = Some(want);
+            self.tried = None;
+            return false;
+        }
+        if busy || self.settled == Some(want) {
+            return false;
+        }
+        if matches!(self.tried, Some((w, t)) if w == want && now.saturating_sub(t) < SIZE_RETRY) {
+            return false;
+        }
+        self.tried = Some((want, now));
+        true
+    }
+}
+
 /// Argument du rôle « taille de l'écran de connexion » (voir `viogpu::login_size_once`).
 pub const LOGIN_SIZE_ARG: &str = "--taille-connexion";
 /// Codes de sortie de ce rôle.
@@ -4165,5 +4204,24 @@ mod tests_droits {
         ));
         assert!(!same_folder(r"C:\Users\x\fv-agent.exe", exe));
         assert!(!same_folder("", ""));
+    }
+
+    #[test]
+    fn taille_du_pilote_sans_ejecter_un_jeu() {
+        let (a, b, jeu) = ((3840, 2400), (2560, 1600), (1600, 900));
+        let s = Duration::from_secs;
+        let mut f = SizeFollow::default();
+        assert!(!f.apply((0, 0), a, false, s(0)));
+        // Ouverture de session : la taille demandée est appliquée, puis réessayée sans insister.
+        assert!(f.apply(a, b, false, s(1)));
+        assert!(!f.apply(a, b, false, s(2)));
+        assert!(f.apply(a, b, false, s(17)));
+        assert!(!f.apply(a, a, false, s(18)));
+        // Un jeu change la taille : elle est respectée, plein écran annoncé ou pas encore.
+        assert!(!f.apply(a, jeu, false, s(19)));
+        assert!(!f.apply(a, jeu, true, s(60)));
+        // La fenêtre du Mac change pendant le jeu : appliqué à la fin seulement.
+        assert!(!f.apply(b, jeu, true, s(61)));
+        assert!(f.apply(b, a, false, s(62)));
     }
 }

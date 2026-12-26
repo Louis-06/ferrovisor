@@ -31,6 +31,8 @@ final class DisplayNSView: NSView {
     private var previousDirty = (x: 0, y: 0, w: 0, h: 0)
     private var lastGeneration: UInt64 = UInt64.max
     private var displayLink: CADisplayLink?
+    /// Cadence haute demandée à l'écran (voir `rate`).
+    private var fast = false
 
     private var frameSize = (width: 0, height: 0)
 
@@ -123,7 +125,8 @@ final class DisplayNSView: NSView {
         updateFilters()
         reportMetrics()
         let link = displayLink(target: self, selector: #selector(tick(_:)))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+        fast = false
+        link.preferredFrameRateRange = Self.rate(fast: false)
         link.add(to: .main, forMode: .common)
         displayLink = link
         // Perte du focus de la fenêtre : relâcher toutes les touches côté invité.
@@ -262,6 +265,19 @@ final class DisplayNSView: NSView {
         }
     }
 
+    /// Cadence voulue : celle de l'écran (120 Hz au plus) quand la carte 3D dessine, 60 sinon.
+    private static func rate(fast: Bool) -> CAFrameRateRange {
+        fast
+            ? CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+            : CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+    }
+
+    private func setFast(_ value: Bool) {
+        guard value != fast else { return }
+        fast = value
+        displayLink?.preferredFrameRateRange = Self.rate(fast: value)
+    }
+
     /// Affiche l'image de la carte 3D sans passer par le processeur ; `false` : à faire par le chemin
     /// ordinaire.
     private func drawDirect() -> Bool {
@@ -281,6 +297,7 @@ final class DisplayNSView: NSView {
             directTicks = state.ticks
             directUntil = now + 0.3
         }
+        setFast(now < directUntil)
         guard now < directUntil else { return true }
         // Pas encore reçue : la précédente reste à l'écran.
         guard let frame = display.directFrame else { return true }
@@ -314,6 +331,7 @@ final class DisplayNSView: NSView {
     private func leaveDirect() {
         guard directOn else { return }
         directOn = false
+        setFast(false)
         direct?.reset()
         display.setDirect(false)
         surfaces = []

@@ -86,6 +86,8 @@ pub(super) struct Shared {
     /// Taille annoncée par `GET_DISPLAY_INFO` (changée par les demandes de l'hôte).
     pub(super) requested: Mutex<(u32, u32)>,
     pub(super) events_read: AtomicU32,
+    /// Fréquence annoncée dans l'EDID (Hz) : 60, ou celle de l'écran du Mac avec la carte 3D.
+    pub(super) refresh: u32,
     /// Curseur matériel : compteur de changements et forme.
     pub(super) cursor: Mutex<(u64, Option<Arc<CursorShape>>)>,
 }
@@ -146,7 +148,12 @@ impl Shared {
     }
 
     pub(super) fn new(xres: u32, yres: u32) -> Arc<Self> {
+        Self::with_refresh(xres, yres, 60)
+    }
+
+    pub(super) fn with_refresh(xres: u32, yres: u32, refresh: u32) -> Arc<Self> {
         Arc::new(Self {
+            refresh,
             frame: Mutex::new(Frame {
                 width: 0,
                 height: 0,
@@ -731,8 +738,9 @@ impl VirtioGpu {
                 }
                 let (w, hh) = *self.shared.requested.lock().unwrap();
                 let mut e = vec![0u8; 8 + 1024];
-                e[0..4].copy_from_slice(&128u32.to_le_bytes());
-                e[8..8 + 128].copy_from_slice(&edid(w, hh));
+                let blocks = edid(w, hh, self.shared.refresh);
+                e[0..4].copy_from_slice(&(blocks.len() as u32).to_le_bytes());
+                e[8..8 + blocks.len()].copy_from_slice(&blocks);
                 return h.response(RESP_OK_EDID, &e);
             }
             CMD_RESOURCE_CREATE_2D => self.create_2d(body),
@@ -1057,9 +1065,57 @@ pub fn new_gpu(
     (pci, GpuHandle { shared, core })
 }
 
-/// EDID 1.4 (128 octets) d'un écran de `w` × `h` pixels à 100 ppp (comme `qemu_edid_generate`) :
-/// le mode préféré est la taille demandée, avec les modes courants en timings standard.
-pub fn edid(w: u32, h: u32) -> [u8; 128] {
+/// EDID 1.4 d'un écran de `w` × `h` pixels à 100 ppp (comme `qemu_edid_generate`), en blocs de 128 octets : le mode
+/// préféré est la taille demandée, avec les tailles que proposent les jeux. Au-delà de 60 Hz, l'horloge ne tient
+/// pas toujours dans le bloc de base : la fréquence `hz` est alors dans un bloc DisplayID, que lit le pilote 3D.
+pub fn edid(w: u32, h: u32, hz: u32) -> Vec<u8> {
+    let mut all = edid_base(w, h, hz).to_vec();
+    all.extend(edid_cta());
+    if hz > 60 {
+        all.extend(edid_display_id(w.min(4095), h.min(4095), hz));
+    }
+    let n = (all.len() / 128 - 1) as u8;
+    all[126] = n;
+    all[127] = all[127].wrapping_sub(n);
+    all
+}
+
+/// Lignes et colonnes hors image d'un mode (blanking réduit).
+const BLANK: (u32, u32) = (160, 40);
+
+/// Bloc CTA-861 : 1920×1080, 1280×720 et 640×480 (codes vidéo 16, 4 et 1). Le pilote viogpu3d lit la liste avec un
+/// octet de décalage et perd le dernier code : le moins utile est donc à la fin.
+fn edid_cta() -> [u8; 128] {
+    let mut e = [0u8; 128];
+    e[..8].copy_from_slice(&[2, 3, 8, 0, 0x43, 16, 4, 1]);
+    e[127] = checksum(&e[..127]);
+    e
+}
+
+/// Bloc DisplayID 1.2 : le mode préféré, avec une horloge sur 24 bits.
+fn edid_display_id(w: u32, h: u32, hz: u32) -> [u8; 128] {
+    let mut e = [0u8; 128];
+    e[..5].copy_from_slice(&[0x70, 0x12, 23, 0, 0]);
+    // Un descripteur de mode détaillé (type I), marqué préféré.
+    e[5..8].copy_from_slice(&[0x03, 0, 20]);
+    let clock = (u64::from(w + BLANK.0) * u64::from(h + BLANK.1) * u64::from(hz)).div_ceil(10_000);
+    e[8..11].copy_from_slice(&(clock as u32 - 1).to_le_bytes()[..3]);
+    e[11] = 0x80;
+    let fields = [w, BLANK.0, 48, 32, h, BLANK.1, 3, 5];
+    for (i, v) in fields.iter().enumerate() {
+        e[12 + 2 * i..14 + 2 * i].copy_from_slice(&(*v as u16 - 1).to_le_bytes());
+    }
+    e[28] = checksum(&e[1..28]);
+    e[127] = checksum(&e[..127]);
+    e
+}
+
+/// Octet qui rend la somme du bloc nulle.
+fn checksum(bytes: &[u8]) -> u8 {
+    0u8.wrapping_sub(bytes.iter().fold(0u8, |a, b| a.wrapping_add(*b)))
+}
+
+fn edid_base(w: u32, h: u32, hz: u32) -> [u8; 128] {
     // Les champs d'un descripteur de mode tiennent sur 12 bits.
     let (w, h) = (w.min(4095), h.min(4095));
     let mut e = [0u8; 128];
@@ -1087,19 +1143,21 @@ pub fn edid(w: u32, h: u32) -> [u8; 128] {
         (1280, 0),
         (1440, 0),
         (1680, 0),
-        (1920, 3),
         (1920, 0),
-        (1280, 2),
-        (1600, 1),
         (1600, 3),
+        (2048, 3),
+        (2240, 3),
+        (2240, 0),
     ];
     for (i, (sw, ar)) in std.iter().enumerate() {
         e[38 + 2 * i] = (sw / 8 - 31) as u8;
         e[39 + 2 * i] = ar << 6; // 60 Hz
     }
     // Descripteur 1 : mode préféré (blanking réduit, 60 Hz tant que l'horloge tient en 16 bits).
-    let (hb, vb) = (160u32, 40u32);
-    let clock = ((w + hb) as u64 * (h + vb) as u64 * 60 / 10_000).min(65_535) as u16;
+    let (hb, vb) = BLANK;
+    let clock = (u64::from(w + hb) * u64::from(h + vb) * u64::from(hz)).div_ceil(10_000);
+    let fits = hz <= 60 || clock <= 65_535;
+    let clock = clock.min(65_535) as u16;
     let d = &mut e[54..72];
     d[0..2].copy_from_slice(&clock.to_le_bytes());
     d[2] = w as u8;
@@ -1117,19 +1175,38 @@ pub fn edid(w: u32, h: u32) -> [u8; 128] {
     d[12] = w_mm as u8;
     d[13] = h_mm as u8;
     d[14] = (((w_mm >> 8) & 0xf) as u8) << 4 | ((h_mm >> 8) & 0xf) as u8;
-    d[17] = 0x1e; // synchro numérique séparée, polarité positive
-                  // Descripteur 2 : nom du moniteur.
+    if !fits {
+        // Le pilote 3D ne lit le bloc DisplayID que si aucun mode n'est décrit ici.
+        d.fill(0);
+        d[3] = 0x10;
+    }
+    d[17] = if fits { 0x1e } else { 0 }; // synchro numérique séparée, polarité positive
+                                         // Descripteur 2 : nom du moniteur.
     e[72..77].copy_from_slice(&[0, 0, 0, 0xfc, 0]);
     e[77..90].copy_from_slice(b"Ferrovisor\n  ");
     // Descripteur 3 : limites de fréquences.
     e[90..95].copy_from_slice(&[0, 0, 0, 0xfd, 0]);
-    e[95..100].copy_from_slice(&[24, 144, 30, 255, 66]);
+    if hz > 60 {
+        // Fréquence de lignes au-delà de 255 kHz : décalage de 255 sur le maximum.
+        let khz = ((h + vb) * hz).div_ceil(1000);
+        let mhz10 = ((w + hb) * (h + vb) / 1000 * hz).div_ceil(10_000);
+        if khz > 255 {
+            e[94] = 0x08;
+        }
+        let khz = if khz > 255 { khz - 255 } else { 255 };
+        e[95..100].copy_from_slice(&[24, 144, 30, khz.min(255) as u8, mhz10.clamp(66, 255) as u8]);
+    } else {
+        e[95..100].copy_from_slice(&[24, 144, 30, 255, 66]);
+    }
     e[100] = 0; // formule GTF par défaut
     e[101] = 0x0a;
     e[102..108].copy_from_slice(&[0x20; 6]);
-    // Descripteur 4 : inutilisé.
-    e[108..113].copy_from_slice(&[0, 0, 0, 0x10, 0]);
-    e[127] = 0u8.wrapping_sub(e[..127].iter().fold(0u8, |a, b| a.wrapping_add(*b)));
+    // Descripteur 4 : tailles courantes de plus (1280×1024, 1360×768 et 1600×1200 à 60 Hz).
+    e[108..114].copy_from_slice(&[0, 0, 0, 0xf7, 0, 0x0a]);
+    e[115] = 1 << 1;
+    e[116] = 1 << 7;
+    e[117] = 1 << 2;
+    e[127] = checksum(&e[..127]);
     e
 }
 
@@ -1150,6 +1227,7 @@ mod tests {
 
     fn gpu(xres: u32, yres: u32) -> Gpu {
         let shared = Arc::new(Shared {
+            refresh: 60,
             frame: Mutex::new(Frame {
                 width: 0,
                 height: 0,
@@ -1628,10 +1706,10 @@ mod tests {
         );
         assert_eq!(
             u32::from_le_bytes(r[HDR_LEN..HDR_LEN + 4].try_into().unwrap()),
-            128
+            256
         );
-        let e = &r[HDR_LEN + 8..HDR_LEN + 8 + 128];
-        assert_eq!(e, &edid(1920, 1080)[..]);
+        let e = &r[HDR_LEN + 8..HDR_LEN + 8 + 256];
+        assert_eq!(e, &edid(1920, 1080, 60)[..]);
         let r = g.cmd(hdr(CMD_GET_EDID, None), &u32s(&[1, 0]), HDR_LEN);
         assert_eq!(
             u32::from_le_bytes(r[0..4].try_into().unwrap()),
@@ -1641,20 +1719,44 @@ mod tests {
 
     #[test]
     fn edid_valide() {
-        for (w, h) in [(3840, 2400), (1280, 800), (1024, 768), (4095, 2880)] {
-            let e = edid(w, h);
-            assert_eq!(
-                e.iter().fold(0u8, |a, b| a.wrapping_add(*b)),
-                0,
-                "somme {w}x{h}"
-            );
+        for (w, h, hz) in [
+            (3840, 2400, 60),
+            (3840, 2400, 120),
+            (1280, 800, 120),
+            (1024, 768, 60),
+            (4095, 2880, 120),
+        ] {
+            let e = edid(w, h, hz);
+            assert_eq!(e.len(), if hz > 60 { 384 } else { 256 });
+            assert_eq!(usize::from(e[126]), e.len() / 128 - 1, "extensions");
+            for bloc in e.chunks(128) {
+                assert_eq!(checksum(bloc), 0, "somme {w}x{h}@{hz}");
+            }
+            if let Some(d) = e.get(256..).filter(|d| !d.is_empty()) {
+                // Comme le pilote : horloge / (total horizontal × total vertical).
+                let v = |i: usize| u64::from(d[i]) + 256 * u64::from(d[i + 1]) + 1;
+                let clock = (v(8) + 65_536 * u64::from(d[10])) * 10_000;
+                assert_eq!((v(12), v(20)), (w.into(), h.into()));
+                let mhz = clock * 1000 / ((v(12) + v(14)) * (v(20) + v(22)));
+                assert!(mhz.abs_diff(u64::from(hz) * 1000) < 50, "{mhz}");
+                assert_eq!(checksum(&d[1..29]), 0, "section DisplayID");
+            }
             assert_eq!(&e[0..8], &[0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0]);
             let d = &e[54..72];
+            let clock = u16::from_le_bytes([d[0], d[1]]);
+            if w * h > 5_000_000 && hz > 60 {
+                assert_eq!((clock, d[3]), (0, 0x10), "décrit par DisplayID seulement");
+                continue;
+            }
             let hact = u32::from(d[2]) | u32::from(d[4] >> 4) << 8;
             let vact = u32::from(d[5]) | u32::from(d[7] >> 4) << 8;
             assert_eq!((hact, vact), (w, h));
-            let clock = u16::from_le_bytes([d[0], d[1]]);
-            assert!(clock > 0);
+            let total = u64::from(w + 160) * u64::from(h + 40);
+            let mhz = u64::from(clock) * 10_000_000 / total;
+            assert!(
+                clock == u16::MAX || mhz.abs_diff(u64::from(hz) * 1000) < 50,
+                "{mhz}"
+            );
             // Taille physique pour 100 ppp.
             let wmm = u32::from(d[12]) | u32::from(d[14] >> 4) << 8;
             assert_eq!(wmm, w * 254 / 1000);

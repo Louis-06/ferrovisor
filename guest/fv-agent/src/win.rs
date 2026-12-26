@@ -7,7 +7,7 @@ use std::io::Write;
 use std::mem::{size_of, zeroed};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -52,6 +52,9 @@ use windows_sys::Win32::System::Threading::{CreateMutexW, Sleep};
 use windows_sys::Win32::System::WindowsProgramming::{GetComputerNameW, GetUserNameW};
 use windows_sys::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows_sys::Win32::UI::Shell::{
+    SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, PostMessageW, PostQuitMessage,
@@ -492,7 +495,16 @@ fn disp_change_name(code: i32) -> &'static str {
 }
 
 fn do_set_resolution(width: u32, height: u32) {
-    let (ok, w, h, message) = apply_resolution(width, height);
+    let (ok, w, h, message) = match current_mode() {
+        // Changer la taille maintenant reprendrait l'écran au jeu ; l'hôte redemandera.
+        Some(m) if game_running() => (
+            false,
+            m.dmPelsWidth,
+            m.dmPelsHeight,
+            "un programme occupe tout l'écran".into(),
+        ),
+        _ => apply_resolution(width, height),
+    };
     log(
         "INFO",
         &format!("résolution {width}x{height} : ok={ok} (effective {w}x{h}) {message}"),
@@ -656,7 +668,9 @@ fn apply_display_scale(percent: u32) -> Result<(u32, u32), String> {
 static DESIRED_SCALE: AtomicU32 = AtomicU32::new(0);
 static LAST_MODE: Mutex<(u32, u32)> = Mutex::new((0, 0));
 const SCALE_TIMER_ID: usize = 1;
-const SCALE_TIMER_MS: u32 = 2000;
+const SCALE_TIMER_MS: u32 = 1000;
+/// Taille vue au passage précédent et pas encore traitée (largeur << 32 | hauteur ; 0 : aucune).
+static PENDING_MODE: AtomicU64 = AtomicU64::new(0);
 
 fn do_set_display_scale(percent: u32) {
     DESIRED_SCALE.store(percent, Ordering::Relaxed);
@@ -687,8 +701,33 @@ fn do_set_display_scale(percent: u32) {
     send(GuestMessage::ScaleResult { ok, percent: p });
 }
 
+/// Un programme occupe-t-il tout l'écran (jeu en plein écran exclusif, diaporama…) ? Changer l'échelle
+/// à ce moment lui reprendrait l'écran : le jeu perdrait sa carte graphique et s'arrêterait.
+pub(crate) fn screen_busy() -> bool {
+    matches!(
+        notification_state(),
+        QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE
+    )
+}
+
+/// Un jeu a-t-il pris l'écran pour lui seul (plein écran exclusif) ?
+fn game_running() -> bool {
+    notification_state() == QUNS_RUNNING_D3D_FULL_SCREEN
+}
+
+/// État annoncé par Windows ; 0 s'il est illisible.
+fn notification_state() -> i32 {
+    let mut state = 0;
+    // SAFETY : `state` est une variable locale valide pendant l'appel.
+    if unsafe { SHQueryUserNotificationState(&mut state) } < 0 {
+        return 0;
+    }
+    state
+}
+
 /// Appelé périodiquement : si la résolution a changé depuis la dernière demande d'échelle,
-/// réapplique l'échelle voulue (sans réponse à l'hôte).
+/// réapplique l'échelle voulue (sans réponse à l'hôte). La nouvelle taille doit être la même deux fois
+/// de suite, et aucun programme en plein écran : un jeu change souvent de taille juste avant.
 fn rescale_if_mode_changed() {
     let desired = DESIRED_SCALE.load(Ordering::Relaxed);
     if desired == 0 {
@@ -699,6 +738,11 @@ fn rescale_if_mode_changed() {
     {
         let mut last = LAST_MODE.lock().unwrap_or_else(|e| e.into_inner());
         if *last == now {
+            PENDING_MODE.store(0, Ordering::Relaxed);
+            return;
+        }
+        let key = u64::from(now.0) << 32 | u64::from(now.1);
+        if PENDING_MODE.swap(key, Ordering::Relaxed) != key || screen_busy() {
             return;
         }
         *last = now;

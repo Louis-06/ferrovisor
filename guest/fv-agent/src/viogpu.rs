@@ -307,10 +307,12 @@ pub fn set_resolution(width: u32, height: u32) -> Result<(), String> {
 /// « mode personnalisé » du pilote (`VIOGPU_GET_CUSTOM_RESOLUTION`) mais Windows reste à l'ancienne.
 /// L'assistant de session fait donc lui-même ce que fait viogpuap : il compare la taille du pilote
 /// au mode courant et applique l'écart par `SetDisplayConfig` (`set_resolution`). Sans pilote 3D
-/// (viogpudo 2D), rien n'est fait : la taille y est pilotée par l'hôte via l'agent.
+/// (viogpudo 2D), rien n'est fait : la taille y est pilotée par l'hôte via l'agent. Une taille que Windows prend
+/// ensuite de lui-même (jeu, Paramètres) est respectée : voir `logic::SizeFollow`.
 pub fn follow_driver_size() {
     use std::time::{Duration, Instant};
-    let mut last_try: Option<((u16, u16), Instant)> = None;
+    let mut follow = crate::logic::SizeFollow::default();
+    let start = Instant::now();
     // Adaptateur gardé d'un tour à l'autre (énumérer les écrans chaque seconde est le plus
     // coûteux) ; revu au premier échec, et périodiquement au cas où l'affichage a changé.
     let mut kept = None;
@@ -338,18 +340,11 @@ pub fn follow_driver_size() {
         let Some(cur) = crate::win::current_mode() else {
             continue;
         };
-        if (cur.dmPelsWidth, cur.dmPelsHeight) == (u32::from(want.0), u32::from(want.1))
-            || want.0 == 0
-            || want.1 == 0
-        {
-            last_try = None;
+        let want32 = (u32::from(want.0), u32::from(want.1));
+        let mode = (cur.dmPelsWidth, cur.dmPelsHeight);
+        if !follow.apply(want32, mode, crate::win::screen_busy(), start.elapsed()) {
             continue;
         }
-        // Même cible déjà essayée : ne retente qu'après 15 s (pas de boucle de modeset).
-        if matches!(last_try, Some((w, t)) if w == want && t.elapsed() < Duration::from_secs(15)) {
-            continue;
-        }
-        last_try = Some((want, Instant::now()));
         // Le pilote 3D refuse SET_CUSTOM_RESOLUTION : sa taille est déjà la bonne, il suffit de l'appliquer.
         let r = apply_display_config(&c.gdi_name, u32::from(want.0), u32::from(want.1));
         crate::win::log(

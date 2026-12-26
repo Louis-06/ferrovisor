@@ -85,6 +85,10 @@ fn sondes_3d(clang: &Path) -> Res<()> {
             &["d3d11.dll", "dxgi.dll", "d3dcompiler_47.dll"][..],
         ),
         (
+            "d3d11_modes",
+            &["d3d11.dll", "dxgi.dll", "user32.dll", "shell32.dll"][..],
+        ),
+        (
             "d3d11_order",
             &["d3d11.dll", "dxgi.dll", "user32.dll", "gdi32.dll"][..],
         ),

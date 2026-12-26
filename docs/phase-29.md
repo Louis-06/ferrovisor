@@ -41,3 +41,21 @@ L'app vérifie tout ce que le moteur annonce (taille, bornes, segment qui ne peu
 
 **Mesuré** (Windows 11, bureau 3840 × 2400, Godot en Direct3D 12 plein écran, 60 images/s produites) : 59 images/s montrées au lieu de
 45, copie de 0,9 ms par la carte graphique, 2,2 s de processeur du moteur au lieu de 6,2 s sur la même durée.
+
+## 29c. Plein écran des jeux et 120 images par seconde
+
+**Le défaut.** Un jeu Direct3D 11 qui passait en plein écran à une autre taille que celle du bureau perdait la carte graphique au bout
+d'une seconde au plus (`DXGI_ERROR_DEVICE_REMOVED`), ou se figeait sur un cadre noir (Unigine Valley). La trace du noyau graphique de
+Windows (`Microsoft-Windows-DxgKrnl`) montre que le bureau reprenait l'écran au jeu. Notre agent en était la cause : il remettait
+chaque seconde la taille demandée par le Mac.
+
+- `logic::SizeFollow` : une taille déjà obtenue n'est plus imposée quand Windows en change de lui-même.
+- L'agent ne touche ni à la taille ni à l'échelle pendant un plein écran ; la demande est appliquée à la sortie du jeu.
+- Sonde `d3d11_modes` : deux modes de présentation, plusieurs tailles, retour au bureau.
+
+**Fréquence de l'écran.** `fv-vmm/src/screen.rs` lit celle des écrans du Mac (60 à 120 Hz, `FV_VMM_REFRESH` l'impose) et l'EDID la
+transmet, dans un bloc DisplayID quand l'horloge ne tient pas dans le bloc de base. L'app suit l'écran à 120 Hz quand la carte 3D
+dessine, à 60 sinon. Tailles ajoutées : 1280 × 720, 1360 × 768, 2048 × 1152, 2240 × 1260 et 2240 × 1400.
+
+**Mesuré** (Unigine Valley, x86 émulé, qualité haute, 1600 × 900) : 124 à 149 images/s en plein écran, où il se figeait avant. `d3d11_modes` :
+122 images/s en 3840 × 2400, au lieu de 62. Le moteur ne consomme pas plus au repos.

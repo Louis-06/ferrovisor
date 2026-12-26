@@ -731,6 +731,8 @@ fr: échec : {}
 en: failed: {1}
 fr: appliquée
 en: applied
+fr: un programme occupe tout l'écran
+en: a full-screen program is running
 fr: mode d'affichage courant illisible
 en: could not read the current display mode
 fr: viogpudo : appliqué sans effet (en vigueur {=}×{=})
