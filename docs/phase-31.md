@@ -7,7 +7,8 @@ référence enregistrée (`~/.ferrovisor/trial/bench3d-<vm>.txt`, seuil de 20 %)
 pixels mélangés, textures envoyées, aller-retour avec la carte, relecture, premier usage d'un shader et usage suivant (cache), images par seconde
 libres et au rythme de l'écran.
 
-Deux pièges : un triangle vu de dos n'est jamais dessiné et donnait 119 milliards de pixels par seconde ; les puces Apple ne calculent pas les
+Trois pièges : un pipeline refusé par le Mac ne rend pas d'erreur dans Windows et ses dessins sont abandonnés, ce qui donnait 8,8 millions de
+dessins par seconde en Direct3D 12 au lieu de 1,9 (le banc compte maintenant les pixels produits) ; un triangle vu de dos n'est jamais dessiné et donnait 119 milliards de pixels par seconde ; les puces Apple ne calculent pas les
 pixels cachés, d'où le mélange additif.
 
 `fv_frames.exe [secondes] [programme]` (administrateur) compte les images de n'importe quel programme d'après les évènements de Windows : moyenne,

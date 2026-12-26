@@ -818,12 +818,76 @@ float4 ps(P i) : SV_Target {{
             }
         }
 
+        /// Refuse de mesurer un pipeline qui ne dessine rien : un shader refusé par l'hôte ne rend pas d'erreur, ses
+        /// dessins sont abandonnés et la mesure serait bien trop belle.
+        fn dessine(&self, nom: &str, pso: &ID3D12PipelineState) -> Res<()> {
+            unsafe {
+                let (mut tas, mut lu): (Option<ID3D12QueryHeap>, Option<ID3D12Resource>) =
+                    (None, None);
+                etape(
+                    "CreateQueryHeap",
+                    self.d.CreateQueryHeap(
+                        &D3D12_QUERY_HEAP_DESC {
+                            Type: D3D12_QUERY_HEAP_TYPE_OCCLUSION,
+                            Count: 1,
+                            NodeMask: 0,
+                        },
+                        &mut tas,
+                    ),
+                )?;
+                etape(
+                    "CreateCommittedResource",
+                    self.d.CreateCommittedResource(
+                        &D3D12_HEAP_PROPERTIES {
+                            Type: D3D12_HEAP_TYPE_READBACK,
+                            ..Default::default()
+                        },
+                        D3D12_HEAP_FLAG_NONE,
+                        &D3D12_RESOURCE_DESC {
+                            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                            Width: 256,
+                            Height: 1,
+                            DepthOrArraySize: 1,
+                            MipLevels: 1,
+                            SampleDesc: DXGI_SAMPLE_DESC {
+                                Count: 1,
+                                Quality: 0,
+                            },
+                            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                            ..Default::default()
+                        },
+                        D3D12_RESOURCE_STATE_COPY_DEST,
+                        None,
+                        &mut lu,
+                    ),
+                )?;
+                let (tas, lu) = (tas.ok_or("tas absent")?, lu.ok_or("tampon absent")?);
+                self.passe(pso, |l| {
+                    l.SetGraphicsRoot32BitConstants(0, 4, [0f32; 4].as_ptr().cast::<c_void>(), 0);
+                    l.BeginQuery(&tas, D3D12_QUERY_TYPE_OCCLUSION, 0);
+                    l.DrawInstanced(4, 1, 0, 0);
+                    l.EndQuery(&tas, D3D12_QUERY_TYPE_OCCLUSION, 0);
+                    l.ResolveQueryData(&tas, D3D12_QUERY_TYPE_OCCLUSION, 0, 1, &lu, 0);
+                })?;
+                let mut p = std::ptr::null_mut();
+                etape("Map", lu.Map(0, None, Some(&mut p)))?;
+                let pixels = p.cast::<u64>().read_unaligned();
+                lu.Unmap(0, None);
+                if pixels == 0 {
+                    return Err(format!("le dessin « {nom} » ne produit aucun pixel"));
+                }
+                Ok(())
+            }
+        }
+
         fn mesures(&self, s: &mut Sortie, duree: Duration) -> Res<()> {
             let vs = |e| compile(HLSL, e, s!("vs_5_0"));
             let ps = |e| compile(HLSL, e, s!("ps_5_0"));
             let (petit, plein) = (vs(s!("petit"))?, vs(s!("plein"))?);
             let simple = self.pso(&petit, &ps(s!("uni"))?, false)?;
             let lourd = self.pso(&plein, &ps(s!("calcul"))?, true)?;
+            self.dessine("simple", &simple)?;
+            self.dessine("lourd", &lourd)?;
             let donne = |l: &ID3D12GraphicsCommandList, v: [f32; 4]| unsafe {
                 l.SetGraphicsRoot32BitConstants(0, 4, v.as_ptr().cast::<c_void>(), 0);
             };
