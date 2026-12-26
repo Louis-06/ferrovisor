@@ -13,7 +13,9 @@ Trademarks belong to their owners.
 The app and the `fvctl` command line tool are available in English and French and follow the language of your Mac
 (`FV_LANG=en` or `FV_LANG=fr` forces it for `fvctl`).
 
-![Windows 11 ARM running in a Ferrovisor window, with File Explorer, Notepad and Calculator open](docs/images/windows-desktop.png)
+![Demo: windows moving smoothly in Windows 11, a Direct3D 12 scene, Coherence, then Ubuntu next to Windows](docs/images/demo.gif)
+
+[Watch the full video](https://github.com/Louis-06/ferrovisor/releases/download/v1.0.0/ferrovisor-1.0.mp4) (39 s, no sound).
 
 ## Screenshots
 
