@@ -282,7 +282,7 @@ impl Manager {
                 c.display.height,
                 c.display.resize,
                 c.network.adapters.len(),
-                c.sharing.folder().is_some(),
+                !c.sharing.folders.is_empty(),
                 v.suspended,
                 v.paused,
                 v.disk_grow,

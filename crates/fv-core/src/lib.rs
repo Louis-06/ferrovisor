@@ -144,6 +144,8 @@ pub enum CoreError {
     SnapshotExists(String),
     #[error("nom d'instantané invalide : {0}")]
     InvalidSnapshotName(String),
+    #[error("{0}")]
+    Share(String),
     /// Refus ou échec propre : l'état de la VM est resté intact.
     #[error("{0}")]
     Snapshot(String),
@@ -352,7 +354,7 @@ pub struct ShareState {
     pub samba_installed: bool,
     /// Serveur SMB de la VM : `rust`, `samba` ou `none` (virtio-fs).
     pub server: String,
-    pub folder: Option<fv_config::SharedFolder>,
+    pub folders: Vec<fv_config::SharedFolder>,
     pub drive_letter: char,
     /// Le moteur a été lancé avec la redirection SMB (VM en marche).
     pub forwarded: bool,
@@ -686,6 +688,13 @@ pub struct Manager {
     sb: SbEnv,
     /// Cache des images cloud du catalogue (`<données>/images`).
     images: fv_catalog::Cache,
+}
+
+fn share_index(s: &fv_config::SharingConfig, share: &str) -> Result<usize, CoreError> {
+    s.folders
+        .iter()
+        .position(|f| f.name == share)
+        .ok_or_else(|| CoreError::Share(format!("aucun dossier partagé nommé « {share} »")))
 }
 
 impl Manager {
@@ -1901,48 +1910,111 @@ impl Manager {
         self.info(bundle)
     }
 
-    /// Partage un dossier du Mac avec l'invité (une seule entrée gérée : remplace l'éventuelle
-    /// précédente). Persisté ; `smb.conf` est régénéré tout de suite (smbd le relit à chaque
-    /// connexion), mais la redirection SMB du moteur n'existe qu'au démarrage de la VM.
+    /// Partage un dossier du Mac avec l'invité, à la place de tous les autres.
     pub fn set_share(
         &self,
         name: &str,
         path: &Path,
         read_only: bool,
     ) -> Result<ShareChange, CoreError> {
-        let bundle = self.existing_bundle(name)?;
         fv_backend::sharing::validate_folder(path)?;
+        self.edit_shares(name, |s| {
+            s.folders.clear();
+            s.add_folder(path.to_path_buf(), read_only);
+            Ok(())
+        })
+    }
+
+    /// Partage un dossier de plus.
+    pub fn add_share(
+        &self,
+        name: &str,
+        path: &Path,
+        read_only: bool,
+    ) -> Result<ShareChange, CoreError> {
+        fv_backend::sharing::validate_folder(path)?;
+        self.edit_shares(name, |s| {
+            if s.folders.iter().any(|f| f.path == path) {
+                return Err(CoreError::Share("ce dossier est déjà partagé".into()));
+            }
+            match s.add_folder(path.to_path_buf(), read_only) {
+                Some(_) => Ok(()),
+                None => Err(CoreError::Share(format!(
+                    "{} dossiers partagés au plus par VM",
+                    fv_config::MAX_SHARED_FOLDERS
+                ))),
+            }
+        })
+    }
+
+    /// Retire le dossier `share` (son nom de partage).
+    pub fn remove_share(&self, name: &str, share: &str) -> Result<ShareChange, CoreError> {
+        self.edit_shares(name, |s| {
+            let i = share_index(s, share)?;
+            s.folders.remove(i);
+            Ok(())
+        })
+    }
+
+    pub fn set_share_read_only(
+        &self,
+        name: &str,
+        share: &str,
+        read_only: bool,
+    ) -> Result<ShareChange, CoreError> {
+        self.edit_shares(name, |s| {
+            let i = share_index(s, share)?;
+            s.folders[i].read_only = read_only;
+            Ok(())
+        })
+    }
+
+    /// Retire tous les dossiers partagés.
+    pub fn clear_share(&self, name: &str) -> Result<ShareChange, CoreError> {
+        self.edit_shares(name, |s| {
+            s.folders.clear();
+            Ok(())
+        })
+    }
+
+    /// Change les dossiers partagés. Persisté, et la configuration du serveur SMB, relue à chaque
+    /// connexion, est régénérée tout de suite ; mais la redirection SMB du moteur n'existe qu'au
+    /// démarrage de la VM.
+    fn edit_shares(
+        &self,
+        name: &str,
+        edit: impl FnOnce(&mut fv_config::SharingConfig) -> Result<(), CoreError>,
+    ) -> Result<ShareChange, CoreError> {
+        use fv_backend::sharing as sh;
+        let bundle = self.existing_bundle(name)?;
         let _edit = bundle.edit_lock()?;
         let mut config = bundle.load()?;
-        let folder = fv_config::SharedFolder {
-            name: fv_config::DEFAULT_SHARE_NAME.to_string(),
-            path: path.to_path_buf(),
-            read_only,
+        let before = config.sharing.clone();
+        edit(&mut config.sharing)?;
+        // VM Linux en virtio-fs : aucun serveur SMB, les dossiers sont servis par `fv-vmm`.
+        let virtiofs = sh::linux_uses_virtiofs(&bundle, &config);
+        let rust = sh::windows_uses_rust(&config);
+        let folders = sh::usable_folders(&config);
+        // Avant d'enregistrer : un chemin refusé par le serveur l'est ici.
+        let written = if rust {
+            sh::current_user().and_then(|u| sh::write_rust_conf(&bundle, &folders, &u))
+        } else if !virtiofs && sh::SambaTools::locate().is_some() {
+            sh::current_user().and_then(|u| sh::write_conf(&bundle, &folders, &u))
+        } else {
+            Ok(sh::ShareLayout::new(&bundle))
         };
-        // VM Linux en virtio-fs : aucun Samba, le dossier est servi par `fv-vmm`.
-        let virtiofs = fv_backend::sharing::linux_uses_virtiofs(&bundle, &config);
-        let rust = fv_backend::sharing::windows_uses_rust(&config);
-        let samba = fv_backend::sharing::SambaTools::locate().filter(|_| !virtiofs && !rust);
-        if rust {
-            // Valide aussi le chemin avant de persister ; `fv-smbd` relit ce fichier à chaque connexion.
-            fv_backend::sharing::write_rust_conf(
-                &bundle,
-                Some(&folder),
-                &fv_backend::sharing::current_user()?,
-            )?;
-        } else if samba.is_some() {
-            // Valide aussi le chemin (caractères refusés) avant de persister.
-            fv_backend::sharing::write_conf(
-                &bundle,
-                Some(&folder),
-                &fv_backend::sharing::current_user()?,
-            )?;
+        if let Err(e) = written {
+            // Retirer un dossier aboutit toujours.
+            if config.sharing.folders.len() >= before.folders.len() {
+                return Err(e.into());
+            }
+            warn!("configuration du serveur de fichiers non régénérée : {e}");
         }
-        if config.sharing.folders.as_slice() != std::slice::from_ref(&folder) {
-            config.sharing.folders = vec![folder];
+        if config.sharing != before {
             bundle.save(&config)?;
         }
-        let missing = !virtiofs && !fv_backend::sharing::server_available(&config);
+        let missing =
+            !config.sharing.folders.is_empty() && !virtiofs && !sh::server_available(&config);
         self.share_change(bundle, missing)
     }
 
@@ -1968,14 +2040,14 @@ impl Manager {
         }
         // Prépare la configuration du serveur choisi pour la prochaine connexion.
         if let Ok(user) = fv_backend::sharing::current_user() {
-            let folder = config.sharing.folder().cloned();
+            let folders = fv_backend::sharing::usable_folders(&config);
             match backend {
                 fv_config::WindowsShareBackend::Rust => {
-                    let _ = fv_backend::sharing::write_rust_conf(&bundle, folder.as_ref(), &user);
+                    let _ = fv_backend::sharing::write_rust_conf(&bundle, &folders, &user);
                 }
                 fv_config::WindowsShareBackend::Samba => {
                     if fv_backend::sharing::SambaTools::locate().is_some() {
-                        let _ = fv_backend::sharing::write_conf(&bundle, folder.as_ref(), &user);
+                        let _ = fv_backend::sharing::write_conf(&bundle, &folders, &user);
                     }
                 }
             }
@@ -2032,41 +2104,6 @@ impl Manager {
         self.share_change(bundle, false)
     }
 
-    /// Retire le dossier partagé (persisté).
-    pub fn clear_share(&self, name: &str) -> Result<ShareChange, CoreError> {
-        let bundle = self.existing_bundle(name)?;
-        let _edit = bundle.edit_lock()?;
-        let mut config = bundle.load()?;
-        if !config.sharing.folders.is_empty() {
-            config.sharing.folders.clear();
-            bundle.save(&config)?;
-        }
-        // Le `smb.conf` ne doit plus exposer l'ancien dossier (smbd le relit à chaque connexion) ;
-        // le partage de transfert reste.
-        if fv_backend::sharing::windows_uses_rust(&config) {
-            match fv_backend::sharing::current_user() {
-                Ok(user) => {
-                    if let Err(e) = fv_backend::sharing::write_rust_conf(&bundle, None, &user) {
-                        tracing::warn!("configuration de fv-smbd non régénérée : {e}");
-                    }
-                }
-                Err(e) => tracing::warn!("configuration de fv-smbd non régénérée : {e}"),
-            }
-        } else if fv_backend::sharing::SambaTools::locate().is_some()
-            && !fv_backend::sharing::linux_uses_virtiofs(&bundle, &config)
-        {
-            match fv_backend::sharing::current_user() {
-                Ok(user) => {
-                    if let Err(e) = fv_backend::sharing::write_conf(&bundle, None, &user) {
-                        tracing::warn!("smb.conf non régénéré : {e}");
-                    }
-                }
-                Err(e) => tracing::warn!("smb.conf non régénéré : {e}"),
-            }
-        }
-        self.share_change(bundle, false)
-    }
-
     fn share_change(
         &self,
         bundle: VmBundle,
@@ -2079,11 +2116,10 @@ impl Manager {
         );
         // virtio-fs : le chemin et le mode du dossier sont figés au démarrage du moteur.
         let restart_needed = running
-            && config.sharing.folder().is_some()
             && if bundle.virtiofs_active_marker().exists() {
-                !fv_backend::sharing::virtiofs_folder_current(&bundle, &config)
+                !fv_backend::sharing::virtiofs_folders_current(&bundle, &config)
             } else {
-                !bundle.share_active_marker().exists()
+                !config.sharing.folders.is_empty() && !bundle.share_active_marker().exists()
             };
         Ok(ShareChange {
             info: self.info(bundle)?,
@@ -2100,7 +2136,7 @@ impl Manager {
         Ok(ShareState {
             samba_installed: st.samba_installed,
             server: st.server.to_string(),
-            folder: st.folder,
+            folders: st.folders,
             drive_letter: st.drive_letter,
             forwarded: st.forwarded,
             virtiofs: st.virtiofs,
@@ -2515,7 +2551,7 @@ mod tests {
         assert!(m.get("s").unwrap().config.sharing.folders.is_empty());
 
         let ch = m.set_share("s", &share, true).unwrap();
-        let f = ch.info.config.sharing.folder().unwrap().clone();
+        let f = ch.info.config.sharing.folders[0].clone();
         assert_eq!((f.name.as_str(), f.read_only), ("Mac", true));
         assert_eq!(f.path, share);
         assert!(!ch.restart_needed, "VM arrêtée");
@@ -2532,7 +2568,7 @@ mod tests {
         fs::write(b.share_active_marker(), "").unwrap();
         assert!(!m.set_share("s", &share, false).unwrap().restart_needed);
         let st = m.share_state("s").unwrap();
-        assert!(st.forwarded && st.running && st.folder.is_some());
+        assert!(st.forwarded && st.running && !st.folders.is_empty());
         m.stop("s", true).unwrap();
 
         let ch = m.clear_share("s").unwrap();

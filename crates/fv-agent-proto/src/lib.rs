@@ -12,6 +12,8 @@ pub const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
 /// Nom du port virtio-série côté invité (`\\.\Global\<nom>`).
 /// Fonction `Hello.features` : l'agent Linux sait monter virtio-fs et son noyau le gère (19e).
 pub const FEATURE_VIRTIOFS: &str = "virtiofs";
+/// Linux : plusieurs dossiers partagés à la fois (champ `others` de `MountFolder` et `MountVirtiofs`).
+pub const FEATURE_FOLDERS: &str = "folders";
 
 pub const PORT_NAME: &str = "io.github.ferrovisor.agent.0";
 
@@ -92,6 +94,9 @@ pub enum HostMessage {
         name: String,
         #[serde(default)]
         read_only: bool,
+        /// Autres dossiers partagés, à garder montés ; les dossiers absents d'ici sont démontés.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        others: Vec<String>,
     },
     /// Linux (étape 19e) : monte le dossier partagé par virtio-fs (`mount -t virtiofs <tag>`) sous
     /// `/media/ferrovisor-<name>`, sans réseau ni mot de passe. N'est envoyé qu'à un agent qui
@@ -101,6 +106,9 @@ pub enum HostMessage {
         name: String,
         #[serde(default)]
         read_only: bool,
+        /// Autres dossiers partagés, à garder montés ; les dossiers absents d'ici sont démontés.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        others: Vec<String>,
     },
     /// Linux (étape 19e) : les transferts (glisser-déposer, presse-papiers de fichiers, fichiers de
     /// l'invité vers le Mac) passent par virtio-fs : `transfer_tag` (lecture) et `outbox_tag`
@@ -1066,6 +1074,7 @@ mod tests {
             password: Secret::new("Ab3"),
             name: "Mac".into(),
             read_only: true,
+            others: vec!["Photos".into()],
         });
         aller_retour(HostMessage::UnmountFolder {
             name: String::new(),
@@ -1450,6 +1459,7 @@ mod tests {
             tag: "fvshare".into(),
             name: "Mac".into(),
             read_only: true,
+            others: vec!["Photos".into()],
         });
         aller_retour(HostMessage::MountTransferVirtiofs {
             transfer_tag: "fvtransfer".into(),

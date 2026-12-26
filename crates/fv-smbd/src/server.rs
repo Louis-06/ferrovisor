@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::os::fd::RawFd;
+use std::path::PathBuf;
 
 use crate::config::Config;
 use crate::crypto::{self, SignAlg};
@@ -29,7 +30,8 @@ const MAX_REPLY: usize = 0xFF_0000;
 /// Taille maximale d'une trame avant l'authentification.
 pub const MAX_PREAUTH_FRAME: usize = 64 * 1024;
 pub const MAX_SESSIONS: usize = 8;
-pub const MAX_TREES: usize = 16;
+pub const MAX_SHARES: usize = 64;
+const MAX_TREES: usize = 16;
 pub const MAX_OPENS: usize = 2048;
 /// Entrées de listage gardées en mémoire au plus par session, tous dossiers ouverts confondus
 /// (environ 200 octets chacune) : deux dossiers de la taille maximale.
@@ -141,7 +143,9 @@ pub(crate) struct Out {
 pub struct Server {
     pub(crate) cfg: Config,
     password: String,
+    /// Les arbres désignent un partage par sa position : on ajoute, on n'enlève jamais.
     pub(crate) shares: Vec<ShareRoot>,
+    config_path: Option<PathBuf>,
     pub(crate) dialect: u16,
     negotiated: bool,
     sign_alg: SignAlg,
@@ -195,6 +199,7 @@ impl Server {
             cfg,
             password,
             shares,
+            config_path: None,
             dialect: 0,
             negotiated: false,
             sign_alg: SignAlg::AesCmac,
@@ -1014,6 +1019,49 @@ impl Server {
         }
     }
 
+    /// Partages relus dans `path` à chaque montage : Windows garde une seule connexion pour tous ses
+    /// lecteurs, un dossier ajouté depuis y serait sinon inconnu.
+    pub fn set_config_path(&mut self, path: PathBuf) {
+        self.config_path = Some(path);
+    }
+
+    fn share_named(&mut self, name: &str) -> Result<usize, Status> {
+        let fresh = self.config_path.as_deref().map(Config::load);
+        let Some(Ok(cfg)) = fresh else {
+            if let Some(Err(e)) = fresh {
+                self.log.line(&e);
+            }
+            return self
+                .shares
+                .iter()
+                .position(|s| s.name.eq_ignore_ascii_case(name))
+                .ok_or(status::BAD_NETWORK_NAME);
+        };
+        let wanted = cfg
+            .shares
+            .iter()
+            .find(|s| s.name.eq_ignore_ascii_case(name))
+            .ok_or(status::BAD_NETWORK_NAME)?;
+        let root = ShareRoot::open(&wanted.name, &wanted.path, wanted.read_only, wanted.hidden)
+            .map_err(|e| {
+                self.log
+                    .line(&format!("partage {} indisponible : {e}", wanted.name));
+                status::BAD_NETWORK_NAME
+            })?;
+        let known = self
+            .shares
+            .iter()
+            .position(|s| s.name == root.name && s.key == root.key && s.readonly == root.readonly);
+        if let Some(i) = known {
+            return Ok(i);
+        }
+        if self.shares.len() >= MAX_SHARES {
+            return Err(status::INSUFFICIENT_RESOURCES);
+        }
+        self.shares.push(root);
+        Ok(self.shares.len() - 1)
+    }
+
     fn tree_connect_inner(
         &mut self,
         sid: u64,
@@ -1039,12 +1087,7 @@ impl Server {
         let share = if name.eq_ignore_ascii_case("IPC$") {
             None
         } else {
-            Some(
-                self.shares
-                    .iter()
-                    .position(|s| s.name.eq_ignore_ascii_case(name))
-                    .ok_or(status::BAD_NETWORK_NAME)?,
-            )
+            Some(self.share_named(name)?)
         };
         let sess = self
             .sessions

@@ -1150,14 +1150,26 @@ enum SnapshotCommand {
 
 #[derive(Subcommand)]
 enum ShareCommand {
-    /// Partage ce dossier (remplace le précédent ; actif au prochain démarrage de la VM)
+    /// Partage ce dossier à la place des autres (actif au prochain démarrage de la VM)
     Set {
         folder: PathBuf,
-        /// Accès en lecture seule pour Windows
+        /// Accès en lecture seule pour l'invité
         #[arg(long)]
         read_only: bool,
     },
-    /// Retire le dossier partagé
+    /// Partage un dossier de plus (actif au prochain démarrage d'une VM Linux)
+    Add {
+        folder: PathBuf,
+        /// Accès en lecture seule pour l'invité
+        #[arg(long)]
+        read_only: bool,
+    },
+    /// Retire un dossier partagé
+    Remove {
+        /// Nom du partage (voir `status`)
+        share: String,
+    },
+    /// Retire tous les dossiers partagés
     Clear,
     /// Affiche Samba, le dossier partagé et le montage signalé par l'agent
     Status,
@@ -4073,12 +4085,8 @@ fn print_vm(v: &VmInfo) {
     if let Some(iso) = &c.install_iso {
         dire!("ISO      : {}", iso.display());
     }
-    if let Some(f) = c.sharing.folder() {
-        let target = if c.is_linux() {
-            "/media/ferrovisor-Mac".to_string()
-        } else {
-            format!("{}:", c.sharing.drive_letter)
-        };
+    for f in &c.sharing.folders {
+        let target = share_target(c.is_linux(), f, c.sharing.drive_letter);
         println!(
             "{}",
             if f.read_only {
@@ -5911,7 +5919,8 @@ fn is_linux_vm(manager: &Manager, vm: &str) -> bool {
 
 /// Linux : applique le réglage de dossier partagé à l'invité en marche (montage ou démontage à
 /// chaud par l'agent) et affiche le résultat. `true` : réussi.
-fn guest_share_sync(manager: &Manager, vm: &str, mount: bool) -> bool {
+/// `name` : dossier à démonter ; vide, tous.
+fn guest_share_sync(manager: &Manager, vm: &str, mount: bool, name: &str) -> bool {
     let Ok(link) = manager.open_agent(vm, |_| {}) else {
         dire!("Agent indisponible : le dossier sera monté à la prochaine connexion de l'agent.");
         return false;
@@ -5935,7 +5944,7 @@ fn guest_share_sync(manager: &Manager, vm: &str, mount: bool) -> bool {
             }
         })
     } else {
-        link.unmount_share('Z').map(|()| true)
+        link.unmount_share(name, 'Z').map(|()| true)
     };
     match sent {
         Ok(true) => {}
@@ -5966,16 +5975,25 @@ fn guest_share_sync(manager: &Manager, vm: &str, mount: bool) -> bool {
     false
 }
 
-fn reported_mount(manager: &Manager, vm: &str) -> Option<fv_core::agent::MountState> {
-    let link = manager.open_agent(vm, |_| {}).ok()?;
+/// Montages signalés par l'agent, un par dossier ; vide s'il ne répond pas.
+fn reported_mounts(manager: &Manager, vm: &str, count: usize) -> Vec<fv_core::agent::MountState> {
+    let Ok(link) = manager.open_agent(vm, |_| {}) else {
+        return Vec::new();
+    };
     let deadline = std::time::Instant::now() + Duration::from_secs(8);
-    while std::time::Instant::now() < deadline {
-        if let Some(m) = link.mount_state() {
-            return Some(m);
-        }
+    while std::time::Instant::now() < deadline && link.mount_states().len() < count {
         std::thread::sleep(Duration::from_millis(100));
     }
-    None
+    link.mount_states()
+}
+
+/// Où l'invité voit le dossier.
+fn share_target(linux: bool, f: &fv_config::SharedFolder, first: char) -> String {
+    if linux {
+        format!("/media/ferrovisor-{}", f.name)
+    } else {
+        format!("{}:", f.letter.unwrap_or(first))
+    }
 }
 
 fn run_share(
@@ -5987,9 +6005,18 @@ fn run_share(
     // La redirection SMB est créée par le moteur de la VM (`fv-vmm`).
     let engine = "fv-vmm";
     match command {
-        ShareCommand::Set { folder, read_only } => {
+        ShareCommand::Set { .. } | ShareCommand::Add { .. } => {
+            let (folder, read_only, add) = match command {
+                ShareCommand::Add { folder, read_only } => (folder, read_only, true),
+                ShareCommand::Set { folder, read_only } => (folder, read_only, false),
+                _ => unreachable!(),
+            };
             let folder = std::fs::canonicalize(&folder).unwrap_or(folder);
-            let ch = manager.set_share(vm, &folder, read_only)?;
+            let ch = if add {
+                manager.add_share(vm, &folder, read_only)?
+            } else {
+                manager.set_share(vm, &folder, read_only)?
+            };
             if json_out {
                 print_json(&serde_json::to_value(&ch).unwrap_or_default());
             } else {
@@ -6009,7 +6036,7 @@ fn run_share(
                     dire!("{}", fv_core::SAMBA_MISSING);
                 }
                 if is_linux_vm(manager, vm) && ch.info.state == fv_backend::VmState::Running {
-                    guest_share_sync(manager, vm, true);
+                    guest_share_sync(manager, vm, true, "");
                 }
                 if ch.restart_needed {
                     dire!(
@@ -6023,19 +6050,31 @@ fn run_share(
                 }
             }
         }
-        ShareCommand::Clear => {
-            let ch = manager.clear_share(vm)?;
+        ShareCommand::Clear | ShareCommand::Remove { .. } => {
+            let folders = manager.get(vm)?.config.sharing.folders;
+            let (ch, name) = match &command {
+                ShareCommand::Remove { share } => (manager.remove_share(vm, share)?, share.clone()),
+                _ => (manager.clear_share(vm)?, String::new()),
+            };
+            let gone = folders.iter().filter(|f| name.is_empty() || f.name == name);
+            let gone: Vec<_> = gone.map(|f| (f.name.clone(), f.letter)).collect();
             if json_out {
                 print_json(&serde_json::to_value(&ch).unwrap_or_default());
             } else {
                 dire!("Dossier partagé retiré de « {vm} ».");
                 if is_linux_vm(manager, vm) && ch.info.state == fv_backend::VmState::Running {
-                    guest_share_sync(manager, vm, false);
+                    guest_share_sync(manager, vm, false, &name);
                 } else if ch.info.state == fv_backend::VmState::Running {
-                    dire!(
-                        "Le lecteur reste monté dans Windows jusqu'au prochain démarrage de la \
-                         VM (ou son démontage par l'app)."
-                    );
+                    if let Ok(link) = manager.open_agent(vm, |_| {}) {
+                        let end = std::time::Instant::now() + Duration::from_secs(5);
+                        while link.agent_info().is_none() && std::time::Instant::now() < end {
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
+                        let first = ch.info.config.sharing.drive_letter;
+                        for (name, letter) in &gone {
+                            let _ = link.unmount_share(name, letter.unwrap_or(first));
+                        }
+                    }
                 }
             }
         }
@@ -6141,27 +6180,41 @@ fn run_share(
                 return Ok(ExitCode::from(1));
             }
             let mount = matches!(command, ShareCommand::Mount);
-            let ok = guest_share_sync(manager, vm, mount);
+            let ok = guest_share_sync(manager, vm, mount, "");
             return Ok(ExitCode::from(u8::from(!ok)));
         }
         ShareCommand::Status => {
             let st = manager.share_state(vm)?;
-            let mount = (st.running && st.forwarded && st.folder.is_some())
-                .then(|| reported_mount(manager, vm))
-                .flatten();
+            let linux = is_linux_vm(manager, vm);
+            let mounts = if st.running && st.forwarded && !st.folders.is_empty() {
+                reported_mounts(manager, vm, st.folders.len())
+            } else {
+                Vec::new()
+            };
+            let mount_of = |f: &fv_config::SharedFolder| {
+                let key = if linux {
+                    f.name.clone()
+                } else {
+                    f.letter.unwrap_or(st.drive_letter).to_string()
+                };
+                mounts.iter().find(|m| m.letter == key)
+            };
             if json_out {
                 print_json(&json!({
                     "samba_installed": st.samba_installed,
                     "server_available": st.samba_installed,
                     "server": st.server,
-                    "folder": st.folder,
+                    "folders": st.folders.iter().map(|f| json!({
+                        "name": f.name,
+                        "path": f.path,
+                        "read_only": f.read_only,
+                        "letter": f.letter.unwrap_or(st.drive_letter).to_string(),
+                        "mount": mount_of(f).map(|m| json!({ "ok": m.ok, "message": m.message })),
+                    })).collect::<Vec<_>>(),
                     "drive_letter": st.drive_letter.to_string(),
                     "running": st.running,
                     "forwarded": st.forwarded,
                     "transfer_available": st.running && st.forwarded,
-                    "mount": mount.as_ref().map(|m| json!({
-                        "ok": m.ok, "letter": m.letter, "message": m.message,
-                    })),
                 }));
             } else {
                 let yn = |b: bool| if b { "oui" } else { "non" };
@@ -6187,50 +6240,42 @@ fn run_share(
                     dire!("Glisser-déposer (partage de transfert) : {availability}");
                     dire!("Fichiers de la VM vers le Mac (boîte d'envoi) : {availability}");
                 }
-                match &st.folder {
-                    None => dire!("Dossier partagé : aucun"),
-                    Some(f) => {
-                        let target = if is_linux_vm(manager, vm) {
-                            "/media/ferrovisor-Mac".to_string()
-                        } else {
-                            format!("{}:", st.drive_letter)
-                        };
-                        dire!(
-                            "Dossier partagé : {} → {target}",
-                            format!(
-                                "{}{}",
-                                f.path.display(),
-                                if f.read_only {
-                                    t!(" (lecture seule)")
-                                } else {
-                                    String::new()
-                                }
-                            ),
-                        );
-                        if st.running {
-                            let stack = if st.virtiofs {
-                                "Périphérique virtio-fs"
+                if st.folders.is_empty() {
+                    dire!("Dossier partagé : aucun");
+                } else if st.running {
+                    let stack = if st.virtiofs {
+                        "Périphérique virtio-fs"
+                    } else {
+                        "Redirection SMB"
+                    };
+                    dire!("{stack} dans {engine} : {}", yn(st.forwarded));
+                    if !st.forwarded {
+                        dire!("  (redémarrez la VM pour activer le partage)");
+                    }
+                }
+                for f in &st.folders {
+                    let target = share_target(linux, f, st.drive_letter);
+                    dire!(
+                        "Dossier partagé « {} » : {} → {target}",
+                        f.name,
+                        format!(
+                            "{}{}",
+                            f.path.display(),
+                            if f.read_only {
+                                t!(" (lecture seule)")
                             } else {
-                                "Redirection SMB"
-                            };
-                            dire!("{stack} dans {engine} : {}", yn(st.forwarded));
-                            if !st.forwarded {
-                                dire!("  (redémarrez la VM pour activer le partage)");
+                                String::new()
                             }
+                        ),
+                    );
+                    match mount_of(f) {
+                        Some(m) => {
+                            dire!("  {} : {}", if m.ok { "monté" } else { "échec" }, m.message)
                         }
-                        match &mount {
-                            Some(m) => dire!(
-                                "Montage signalé par l'agent : {} ({}: {})",
-                                if m.ok { "monté" } else { "échec" },
-                                m.letter,
-                                m.message
-                            ),
-                            None if st.running && st.forwarded => dire!(
-                                "Montage signalé par l'agent : aucun (agent absent ou assistant de \
-                                 session non lancé)"
-                            ),
-                            None => {}
+                        None if st.running && st.forwarded => {
+                            dire!("  pas encore monté (agent absent, ou VM à redémarrer)")
                         }
+                        None => {}
                     }
                 }
             }

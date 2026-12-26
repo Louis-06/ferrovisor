@@ -2,6 +2,7 @@
 //! (relayée par le moteur vers le smbd de l'hôte) mappée sur une lettre de lecteur, dans la session
 //! de l'utilisateur (non élevée). Le mot de passe n'est jamais écrit dans le journal.
 
+use std::collections::BTreeMap;
 use std::ptr::{null, null_mut};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -45,7 +46,8 @@ static TRANSFER: Mutex<Option<TransferTarget>> = Mutex::new(None);
 
 /// Dernières demandes de montage et de connexion de transfert (rafales de `Hello` côté hôte :
 /// une demande identique en moins de `MOUNT_COALESCE` n'est pas refaite).
-static MOUNT_DEDUP: Mutex<Coalesce> = Mutex::new(Coalesce::new());
+/// Une par lecteur : chaque dossier partagé a le sien.
+static MOUNT_DEDUP: Mutex<BTreeMap<String, Coalesce>> = Mutex::new(BTreeMap::new());
 static TRANSFER_DEDUP: Mutex<Coalesce> = Mutex::new(Coalesce::new());
 
 /// Chemin UNC du partage de transfert, une fois `MountTransfer` reçu.
@@ -255,11 +257,13 @@ fn connect_unc(unc: &str) -> Result<String, String> {
 /// bloque pas la lecture du canal de l'hôte).
 pub fn spawn_mount(unc: String, user: String, password: Secret, letter: String, label: String) {
     let key = format!("{unc}|{user}|{letter}|{label}|{}", password.expose());
-    match MOUNT_DEDUP.lock().unwrap_or_else(|e| e.into_inner()).begin(
-        &key,
-        Instant::now(),
-        MOUNT_COALESCE,
-    ) {
+    let step = MOUNT_DEDUP
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(letter.clone())
+        .or_insert_with(Coalesce::new)
+        .begin(&key, Instant::now(), MOUNT_COALESCE);
+    match step {
         Dedup::Run => {}
         Dedup::InFlight => {
             log("INFO", "montage : demande identique déjà en cours, ignorée");
@@ -297,6 +301,8 @@ pub fn spawn_mount(unc: String, user: String, password: Secret, letter: String, 
             MOUNT_DEDUP
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
+                .entry(letter.clone())
+                .or_insert_with(Coalesce::new)
                 .finish(&key, ok, &message);
             send(GuestMessage::MountResult {
                 ok,
@@ -313,7 +319,10 @@ pub fn spawn_mount(unc: String, user: String, password: Secret, letter: String, 
 pub fn spawn_unmount(letter: String) {
     log("INFO", &format!("démontage demandé : {letter}"));
     // Un remontage juste après ne doit pas être pris pour un doublon.
-    *MOUNT_DEDUP.lock().unwrap_or_else(|e| e.into_inner()) = Coalesce::new();
+    MOUNT_DEDUP
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&letter);
     let _ = std::thread::Builder::new()
         .name("fv-unmount".into())
         .spawn(move || {

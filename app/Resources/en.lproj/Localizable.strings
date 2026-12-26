@@ -376,7 +376,7 @@
 "Recherche impossible" = "Can’t check for updates";
 "Rechercher une nouvelle version…" = "Check for updates…";
 "Redirections de ports" = "Port forwarding";
-"Redémarrez la VM pour activer le partage (le moteur ne l'ajoute pas à chaud)." = "Restart the VM to turn on sharing (the engine can’t add it live).";
+"Redémarrez la VM pour appliquer le changement de dossiers partagés." = "Restart the VM to apply the shared folder change.";
 "Remarque" = "Note";
 "Rend un service de la VM joignable de l'extérieur, avec des outils que vous installez vous-même (Ferrovisor ne télécharge ni n'installe rien)." = "Makes a VM service reachable from outside, using tools you install yourself (Ferrovisor doesn’t download or install anything).";
 "Repli BPF si vmnet échoue (Ethernet filaire seulement)" = "BPF fallback if vmnet fails (wired Ethernet only)";
@@ -693,3 +693,9 @@
 "Chaque semaine" = "Every week";
 "Garder les %lld derniers" = "Keep the last %lld";
 "Pris avant un démarrage, ou pendant la marche si Ferrovisor est ouvert. Vos propres instantanés ne sont jamais effacés." = "Taken before a start, or while running if Ferrovisor is open. Your own snapshots are never deleted.";
+"Dossiers du Mac à partager avec la VM" = "Mac folders to share with the VM";
+"Dossiers partagés" = "Shared folders";
+"Ne plus partager ce dossier" = "Stop sharing this folder";
+"Ajouter un dossier…" = "Add a folder…";
+"Le dossier apparaît dans /media de la VM, visible dans le gestionnaire de fichiers." = "The folder appears in the VM's /media, visible in the file manager.";
+"Le dossier apparaît comme un lecteur dans Windows." = "The folder appears as a drive in Windows.";

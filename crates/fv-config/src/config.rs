@@ -575,9 +575,15 @@ pub struct SharedFolder {
     pub path: PathBuf,
     #[serde(default)]
     pub read_only: bool,
+    /// Lecteur dans Windows ; absent : [`SharingConfig::drive_letter`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub letter: Option<char>,
 }
 
-/// Nom du partage géré par défaut.
+/// Dossiers partagés au plus par VM.
+pub const MAX_SHARED_FOLDERS: usize = 8;
+
+/// Nom du premier dossier partagé.
 pub const DEFAULT_SHARE_NAME: &str = "Mac";
 
 /// Lettre de lecteur par défaut dans l'invité.
@@ -593,8 +599,7 @@ pub struct SharingConfig {
     /// Presse-papiers texte partagé dans les deux sens.
     #[serde(default = "default_true")]
     pub clipboard: bool,
-    /// Dossiers partagés. Une seule entrée est gérée pour l'instant (liste pour l'avenir) ;
-    /// vide = aucun partage.
+    /// Dossiers partagés, [`MAX_SHARED_FOLDERS`] au plus.
     #[serde(default)]
     pub folders: Vec<SharedFolder>,
     /// Lettre du lecteur monté dans l'invité.
@@ -709,10 +714,81 @@ impl std::str::FromStr for WindowsShareBackend {
     }
 }
 
+/// Nom de partage tiré du nom du dossier : lettres sans accent, chiffres, `-` et `_` seulement.
+fn share_name(path: &std::path::Path) -> String {
+    let mut out = String::new();
+    for c in path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .chars()
+    {
+        let c = match c {
+            'à' | 'â' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'î' | 'ï' => 'i',
+            'ô' | 'ö' => 'o',
+            'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            'É' | 'È' | 'Ê' => 'E',
+            c => c,
+        };
+        // Accent séparé de sa lettre, comme macOS peut les écrire.
+        if ('\u{300}'..='\u{36f}').contains(&c) {
+            continue;
+        }
+        if c.is_ascii_alphanumeric() || c == '_' {
+            out.push(c);
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.truncate(24);
+    let out = out.trim_matches('-');
+    // Noms des partages internes, et section réservée de Samba.
+    if out.is_empty()
+        || ["FerrovisorTransfer", "FerrovisorOutbox", "global"]
+            .iter()
+            .any(|r| r.eq_ignore_ascii_case(out))
+    {
+        return "Dossier".into();
+    }
+    out.to_string()
+}
+
 impl SharingConfig {
-    /// Le dossier partagé géré (premier de la liste).
-    pub fn folder(&self) -> Option<&SharedFolder> {
-        self.folders.first()
+    /// Lecteur du dossier dans Windows.
+    pub fn letter(&self, folder: &SharedFolder) -> char {
+        folder.letter.unwrap_or(self.drive_letter)
+    }
+
+    /// Ajoute un dossier : nom tiré du sien, lecteur libre en descendant depuis le premier (Z:, Y:…).
+    /// `None` : il y en a déjà [`MAX_SHARED_FOLDERS`].
+    pub fn add_folder(&mut self, path: PathBuf, read_only: bool) -> Option<&SharedFolder> {
+        if self.folders.len() >= MAX_SHARED_FOLDERS {
+            return None;
+        }
+        let free = |n: &str| !self.folders.iter().any(|f| f.name.eq_ignore_ascii_case(n));
+        let base = if self.folders.is_empty() {
+            DEFAULT_SHARE_NAME.to_string()
+        } else {
+            share_name(&path)
+        };
+        let name = std::iter::once(base.clone())
+            .chain((2..).map(|n| format!("{base}-{n}")))
+            .find(|n| free(n))?;
+        let used: Vec<char> = self.folders.iter().map(|f| self.letter(f)).collect();
+        let first = self.drive_letter;
+        let letter = std::iter::once(first)
+            .chain(('E'..='Z').rev())
+            .find(|l| !used.contains(l))?;
+        self.folders.push(SharedFolder {
+            name,
+            path,
+            read_only,
+            letter: (letter != first).then_some(letter),
+        });
+        self.folders.last()
     }
 }
 
@@ -1138,12 +1214,13 @@ mod tests {
             "cpus":2,"memory_mib":2048,"disk_gib":8,"install_iso":null,
             "sharing":{"clipboard":false},"created_at":"2026-01-01T00:00:00Z"}"#;
         let mut c: VmConfig = serde_json::from_str(json).unwrap();
-        assert!(c.sharing.folder().is_none());
+        assert!(c.sharing.folders.is_empty());
         assert_eq!(c.sharing.drive_letter, 'Z');
         c.sharing.folders.push(SharedFolder {
             name: "Mac".into(),
             path: PathBuf::from("/Users/x/Mon dossier, test"),
             read_only: true,
+            letter: None,
         });
         let s = serde_json::to_string(&c).unwrap();
         assert!(s.contains("\"read_only\":true"));
@@ -1401,6 +1478,38 @@ mod tests_reseau {
         let back: NetworkConfig = serde_json::from_str(&s).unwrap();
         assert_eq!(back, c);
         assert!(back.uses_netd());
+    }
+
+    #[test]
+    fn dossiers_partages_noms_et_lecteurs() {
+        let mut s = SharingConfig::default();
+        let mut add = |p: &str| {
+            let f = s.add_folder(p.into(), false).cloned();
+            f.map(|f| (f.name.clone(), s.letter(&f)))
+        };
+        assert_eq!(add("/Users/x/Documents").unwrap(), ("Mac".into(), 'Z'));
+        assert_eq!(
+            add("/Users/x/Été 2026 (été)").unwrap(),
+            ("Ete-2026-ete".into(), 'Y')
+        );
+        assert_eq!(
+            add("/Users/x/Documents").unwrap(),
+            ("Documents".into(), 'X')
+        );
+        assert_eq!(
+            add("/Volumes/documents").unwrap(),
+            ("documents-2".into(), 'W')
+        );
+        assert_eq!(add("/Users/x/日本").unwrap(), ("Dossier".into(), 'V'));
+        for _ in 5..MAX_SHARED_FOLDERS {
+            assert!(add("/a/b").is_some());
+        }
+        assert!(add("/a/b").is_none());
+        // Un dossier retiré libère son lecteur ; les autres gardent le leur.
+        s.folders.remove(0);
+        let f = s.add_folder("/a/zz".into(), true).cloned().unwrap();
+        assert_eq!((f.name.as_str(), s.letter(&f), f.letter), ("zz", 'Z', None));
+        assert_eq!(s.letter(&s.folders[0]), 'Y');
     }
 
     #[test]

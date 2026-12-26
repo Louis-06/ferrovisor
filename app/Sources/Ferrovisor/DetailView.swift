@@ -746,41 +746,46 @@ struct DetailView: View {
         }
     }
 
-    /// Section « Partage » : dossier du Mac monté comme lecteur dans Windows (via l'agent).
+    /// Section « Partage » : dossiers du Mac montés dans la VM (via l'agent).
     private func sharing(idle: Bool) -> some View {
-        Section("Dossier partagé") {
-            Toggle(
-                "Partager un dossier du Mac",
-                isOn: Binding(
-                    get: { vm.shareFolder != nil },
-                    set: { on in
-                        Task {
-                            if on { await model.chooseShareFolder(vm.name) }
-                            else { await model.clearShare(vm.name) }
-                        }
-                    })
-            )
-            .help(vm.isLinux
-                ? "Monte un dossier du Mac dans /media/ferrovisor-Mac (visible dans le gestionnaire de fichiers ; Samba, nécessite l'agent)"
-                : "Monte un dossier du Mac comme lecteur \(vm.shareDriveLetter): dans Windows (Samba, nécessite l'agent)")
-            .disabled(!idle)
-
-            if let folder = vm.shareFolder {
+        Section("Dossiers partagés") {
+            ForEach(vm.shares, id: \.name) { share in
                 HStack(spacing: 10) {
-                    Text(folder).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                        .textSelection(.enabled)
-                    Button("Choisir…") { Task { await model.chooseShareFolder(vm.name) } }
-                        .disabled(!idle)
+                    Image(systemName: "folder").foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(share.path).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                            .help(share.path)
+                        Text(shareStatusText(share)).font(.caption).foregroundStyle(.secondary).fullText()
+                    }
+                    Spacer(minLength: 8)
+                    Toggle(
+                        "Lecture seule",
+                        isOn: Binding(
+                            get: { share.readOnly },
+                            set: { ro in Task { await model.setShareReadOnly(vm.name, share, ro) } })
+                    )
+                    .toggleStyle(.checkbox)
+                    .disabled(!idle)
+                    Button {
+                        Task { await model.removeShare(vm.name, share) }
+                    } label: {
+                        Image(systemName: "minus.circle")
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(!idle)
+                    .help("Ne plus partager ce dossier")
+                    .accessibilityLabel("Ne plus partager ce dossier")
                 }
-                Toggle(
-                    "Lecture seule",
-                    isOn: Binding(
-                        get: { vm.shareReadOnly },
-                        set: { ro in Task { await model.setShareReadOnly(vm.name, ro) } })
-                )
-                .disabled(!idle)
-                Text(shareStatusText).foregroundStyle(.secondary).fullText()
             }
+            Button {
+                Task { await model.addShareFolders(vm.name) }
+            } label: {
+                Label("Ajouter un dossier…", systemImage: "plus")
+            }
+            .disabled(!idle || vm.shares.count >= 8)
+            .help(vm.isLinux
+                ? "Le dossier apparaît dans /media de la VM, visible dans le gestionnaire de fichiers."
+                : "Le dossier apparaît comme un lecteur dans Windows.")
             if let hint = model.shareHint[vm.name] {
                 Label(hint, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             }
@@ -839,17 +844,18 @@ struct DetailView: View {
     }
 
     /// « Monté sur Z: », échec signalé par l'agent, ou ce qui se passera au prochain démarrage.
-    private var shareStatusText: String {
-        let target = vm.isLinux ? "/media/ferrovisor-Mac" : "\(vm.shareDriveLetter):"
+    private func shareStatusText(_ share: SharedFolderInfo) -> String {
+        let target = vm.isLinux ? "/media/ferrovisor-\(share.name)" : "\(share.letter):"
         guard isRunning else {
             return String(localized: "Sera monté sur \(target) au prochain démarrage de \(vm.isLinux ? String(localized: "la VM") : "Windows").")
         }
         guard let agent = model.agents[vm.name], agent.isConnected else {
             return String(localized: "Agent non connecté : montage en attente.")
         }
-        guard let m = agent.mount else { return String(localized: "Montage en attente de l'agent…") }
-        if vm.isLinux { return m.ok ? String(localized: "Monté sur \(m.message)") : String(localized: "Échec du montage : \(m.message)") }
-        return m.ok ? String(localized: "Monté sur \(m.letter): (\(m.message))") : String(localized: "Échec du montage : \(m.message)")
+        guard let m = agent.mounts[vm.isLinux ? share.name : share.letter] else {
+            return String(localized: "Montage en attente de l'agent…")
+        }
+        return m.ok ? String(localized: "Monté sur \(target)") : String(localized: "Échec du montage : \(m.message)")
     }
 
     private func row(

@@ -73,6 +73,7 @@ impl Env {
         let mut server = Server::new(cfg, PW.to_string());
         server.set_prefer_gmac(gmac);
         server.set_max_listed(max_listed);
+        server.set_config_path(root.join("conf.json"));
         let srv = std::thread::spawn(move || {
             let mut rd = &b;
             let mut wr = &b;
@@ -685,6 +686,45 @@ fn partage_en_lecture_seule() {
 }
 
 // ---- sécurité : rien ne sort du dossier partagé --------------------------------------------------------
+
+/// Un dossier ajouté, changé ou retiré pendant que la connexion reste ouverte.
+#[test]
+fn partages_relus_a_chaque_montage() {
+    let mut e = Env::new();
+    e.login();
+    fs::write(e.outside.join("d.txt"), "x").unwrap();
+    let root = e.share.parent().unwrap().to_path_buf();
+    let save = |shares: &[(&str, &PathBuf, bool)]| {
+        let shares = shares.iter().map(|(n, p, ro)| ShareCfg {
+            name: (*n).into(),
+            path: (*p).clone(),
+            read_only: *ro,
+            hidden: false,
+        });
+        let cfg = Config {
+            user: USER.into(),
+            password_file: root.join("pw"),
+            shares: shares.collect(),
+            protected: Vec::new(),
+            log_dir: None,
+        };
+        fs::write(root.join("conf.json"), serde_json::to_string(&cfg).unwrap()).unwrap();
+    };
+    let (mac, photos) = ("\\\\10.0.2.4\\Mac", "\\\\10.0.2.4\\Photos");
+    assert_eq!(e.c.tree_connect(photos).status, status::BAD_NETWORK_NAME);
+    let (share, outside) = (e.share.clone(), e.outside.clone());
+    save(&[("Mac", &share, false), ("Photos", &outside, true)]);
+    assert_eq!(e.c.tree_connect(photos).status, 0);
+    assert_eq!(list(&mut e.c, "", 37, "*").unwrap(), ["d.txt"]);
+    assert_eq!(e.c.tree_connect(mac).status, 0);
+    assert!(list(&mut e.c, "", 37, "*").unwrap().is_empty());
+    // « Mac » désigne maintenant un autre dossier, « Photos » n'est plus partagé.
+    save(&[("Mac", &outside, false)]);
+    assert_eq!(e.c.tree_connect(mac).status, 0);
+    assert_eq!(list(&mut e.c, "", 37, "*").unwrap(), ["d.txt"]);
+    assert_eq!(e.c.tree_connect(photos).status, status::BAD_NETWORK_NAME);
+    e.finish();
+}
 
 #[test]
 fn aucun_acces_hors_du_dossier() {

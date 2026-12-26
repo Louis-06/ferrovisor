@@ -118,8 +118,10 @@ fn smbd_via_relais_avec_signature() {
         name: "Mac".into(),
         path: shared.clone(),
         read_only: false,
+        letter: None,
     };
-    let (launch, creds) = sharing::prepare(&bundle, Some(&folder), &tools).expect("prepare");
+    let (launch, creds) =
+        sharing::prepare(&bundle, std::slice::from_ref(&folder), &tools).expect("prepare");
     let layout = ShareLayout::new(&bundle);
     let _reap = ReapGuard::new(layout.conf());
     assert!(
@@ -204,9 +206,10 @@ fn smbd_via_relais_avec_signature() {
     // Lecture seule : régénérer smb.conf suffit (smbd relit la config à chaque connexion).
     let ro = SharedFolder {
         read_only: true,
+        letter: None,
         ..folder
     };
-    sharing::write_conf(&bundle, Some(&ro), &creds.user).unwrap();
+    sharing::write_conf(&bundle, std::slice::from_ref(&ro), &creds.user).unwrap();
     let (success, text) = smbclient(port, &client_conf, &ok, "put dl.txt interdit.txt", &[]);
     assert!(!success || text.contains("ACCESS_DENIED"), "{text}");
     assert!(!shared.join("interdit.txt").exists());
@@ -227,7 +230,7 @@ fn partage_de_transfert_en_lecture_seule() {
     let dir = tempfile::tempdir().unwrap();
     let bundle = VmBundle::at(dir.path().join("t.fvm"));
     // Aucun dossier partagé : le transfert existe quand même.
-    let (_, creds) = sharing::prepare(&bundle, None, &tools).expect("prepare");
+    let (_, creds) = sharing::prepare(&bundle, &[], &tools).expect("prepare");
     let layout = ShareLayout::new(&bundle);
     let _reap = ReapGuard::new(layout.conf());
     let conf = fs::read_to_string(layout.conf()).unwrap();
@@ -355,8 +358,10 @@ fn boite_d_envoi_en_ecriture() {
         name: "Mac".into(),
         path: shared.clone(),
         read_only: false,
+        letter: None,
     };
-    let (_, creds) = sharing::prepare(&bundle, Some(&folder), &tools).expect("prepare");
+    let (_, creds) =
+        sharing::prepare(&bundle, std::slice::from_ref(&folder), &tools).expect("prepare");
     let layout = ShareLayout::new(&bundle);
     let _reap = ReapGuard::new(layout.conf());
 

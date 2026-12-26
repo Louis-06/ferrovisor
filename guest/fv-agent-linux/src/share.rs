@@ -326,11 +326,11 @@ pub fn kernel_has_virtiofs(proc_filesystems: &str, release: &str, root: &Path) -
 pub fn features() -> Vec<String> {
     let release = fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
     let filesystems = fs::read_to_string("/proc/filesystems").unwrap_or_default();
+    let mut f = vec![fv_agent_proto::FEATURE_FOLDERS.to_string()];
     if kernel_has_virtiofs(&filesystems, release.trim(), Path::new("/")) {
-        vec![fv_agent_proto::FEATURE_VIRTIOFS.to_string()]
-    } else {
-        Vec::new()
+        f.push(fv_agent_proto::FEATURE_VIRTIOFS.to_string());
     }
+    f
 }
 
 /// Monte en virtio-fs, avec une seconde chance après `modprobe virtiofs` si le noyau ne connaît
@@ -532,13 +532,14 @@ fn state_path() -> PathBuf {
     PathBuf::from(std::env::var("FV_AGENT_STATE_FILE").unwrap_or_else(|_| STATE_FILE.to_string()))
 }
 
-fn save_cfg(c: Option<&ShareCfg>) {
+fn save_cfgs(all: &[ShareCfg]) {
     let p = state_path();
-    match c {
-        None => {
+    match all {
+        [] => {
             let _ = fs::remove_file(&p);
         }
-        Some(c) => {
+        all => {
+            let text: Vec<String> = all.iter().map(ShareCfg::to_text).collect();
             if let Some(d) = p.parent() {
                 let _ = fs::DirBuilder::new().recursive(true).mode(0o700).create(d);
             }
@@ -549,7 +550,7 @@ fn save_cfg(c: Option<&ShareCfg>) {
                 .truncate(true)
                 .mode(0o600)
                 .open(&tmp)
-                .and_then(|mut f| f.write_all(c.to_text().as_bytes()))
+                .and_then(|mut f| f.write_all(text.join("\n").as_bytes()))
                 .and_then(|()| fs::rename(&tmp, &p));
             if let Err(e) = r {
                 log("WARN", &format!("état du partage non enregistré : {e}"));
@@ -558,13 +559,29 @@ fn save_cfg(c: Option<&ShareCfg>) {
     }
 }
 
-fn load_cfg() -> Option<ShareCfg> {
-    ShareCfg::from_text(&fs::read_to_string(state_path()).ok()?)
+/// Dossiers mémorisés, séparés par une ligne vide.
+fn parse_cfgs(text: &str) -> Vec<ShareCfg> {
+    text.split("\n\n").filter_map(ShareCfg::from_text).collect()
 }
 
-fn current() -> &'static Mutex<Option<ShareCfg>> {
-    static C: OnceLock<Mutex<Option<ShareCfg>>> = OnceLock::new();
-    C.get_or_init(|| Mutex::new(None))
+/// Dossiers voulus par l'hôte.
+fn current() -> std::sync::MutexGuard<'static, Vec<ShareCfg>> {
+    static C: Mutex<Vec<ShareCfg>> = Mutex::new(Vec::new());
+    C.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Ajoute ou remplace `c` ; renvoie les noms des dossiers qui ne sont ni `c` ni dans `others`.
+fn replace_cfg(all: &mut Vec<ShareCfg>, c: &ShareCfg, others: &[String]) -> Vec<String> {
+    let mut gone = Vec::new();
+    all.retain(|k| {
+        let keep = others.contains(&k.name);
+        if !keep && k.name != c.name {
+            gone.push(k.name.clone());
+        }
+        keep && k.name != c.name
+    });
+    all.push(c.clone());
+    gone
 }
 
 /// Une génération par nom de partage : une nouvelle demande (montage ou démontage) arrête les
@@ -703,7 +720,7 @@ fn mount_in_background(c: ShareCfg, tx: Option<SyncSender<GuestMessage>>) {
                 // Démontage ou nouvelle demande pendant le montage.
                 if !generations().is_current(&c.name, generation) {
                     if mounted.is_ok() {
-                        let wanted = current().lock().unwrap_or_else(|p| p.into_inner()).clone();
+                        let wanted = current().iter().find(|w| w.name == c.name).cloned();
                         let r = match (late_mount(&c, wanted.as_ref()), &wanted) {
                             (Late::Remove, _) => unmount_folder(&c.name),
                             (Late::Restore, Some(w)) => mount_folder(w, &acc).map(drop),
@@ -735,14 +752,15 @@ fn mount_in_background(c: ShareCfg, tx: Option<SyncSender<GuestMessage>>) {
         });
 }
 
-/// Au démarrage du service : remonte le dossier mémorisé (s'il y en a un).
+/// Au démarrage du service : remonte les dossiers mémorisés.
 pub fn start() {
     let _ = fs::DirBuilder::new()
         .recursive(true)
         .mode(0o755)
         .create(RUN_DIR);
-    if let Some(c) = load_cfg() {
-        *current().lock().unwrap_or_else(|p| p.into_inner()) = Some(c.clone());
+    let saved = parse_cfgs(&fs::read_to_string(state_path()).unwrap_or_default());
+    current().clone_from(&saved);
+    for c in saved {
         log(
             "INFO",
             &format!("dossier partagé mémorisé : « {} »", c.name),
@@ -759,6 +777,7 @@ pub fn handle_mount(
     password: &Secret,
     name: &str,
     read_only: bool,
+    others: &[String],
     tx: &SyncSender<GuestMessage>,
 ) {
     let c = ShareCfg {
@@ -769,7 +788,7 @@ pub fn handle_mount(
         read_only,
         virtiofs_tag: None,
     };
-    install_cfg(c, tx);
+    install_cfg(c, others, tx);
 }
 
 /// `MountVirtiofs` : même chose, par virtio-fs.
@@ -777,6 +796,7 @@ pub fn handle_mount_virtiofs(
     tag: &str,
     name: &str,
     read_only: bool,
+    others: &[String],
     tx: &SyncSender<GuestMessage>,
 ) {
     let c = ShareCfg {
@@ -787,26 +807,25 @@ pub fn handle_mount_virtiofs(
         read_only,
         virtiofs_tag: Some(tag.to_string()),
     };
-    install_cfg(c, tx);
+    install_cfg(c, others, tx);
 }
 
-fn install_cfg(c: ShareCfg, tx: &SyncSender<GuestMessage>) {
+fn install_cfg(c: ShareCfg, others: &[String], tx: &SyncSender<GuestMessage>) {
     let name = c.name.clone();
     if let Err(e) = c.check() {
         let _ = tx.try_send(result(&name, Err(e)));
         return;
     }
-    let previous = current()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .replace(c.clone());
-    if let Some(p) = previous {
-        if p.name != c.name {
-            generations().bump(&p.name);
-            let _ = unmount_folder(&p.name);
-        }
+    let gone = {
+        let mut all = current();
+        let gone = replace_cfg(&mut all, &c, others);
+        save_cfgs(&all);
+        gone
+    };
+    for n in gone {
+        generations().bump(&n);
+        let _ = unmount_folder(&n);
     }
-    save_cfg(Some(&c));
     // Réponse rapide : un premier essai tout de suite dans un fil, les suivants en retrait.
     mount_in_background(c, Some(tx.clone()));
 }
@@ -825,21 +844,17 @@ pub fn handle_unmount(name: &str, tx: &SyncSender<GuestMessage>) {
         .spawn(move || {
             let mut names = Vec::new();
             if name.is_empty() {
-                if let Some(c) = current().lock().unwrap_or_else(|p| p.into_inner()).take() {
-                    names.push(c.name);
-                }
+                names.extend(current().drain(..).map(|c| c.name));
                 for n in mounted_names() {
                     if !names.contains(&n) {
                         names.push(n);
                     }
                 }
-                save_cfg(None);
+                save_cfgs(&[]);
             } else if valid_share_name(&name) {
-                let mut cur = current().lock().unwrap_or_else(|p| p.into_inner());
-                if cur.as_ref().is_some_and(|c| c.name == name) {
-                    *cur = None;
-                    save_cfg(None);
-                }
+                let mut all = current();
+                all.retain(|c| c.name != name);
+                save_cfgs(&all);
                 names.push(name.clone());
             } else {
                 let _ = tx.try_send(result(&name, Err("nom de dossier invalide".into())));
@@ -1542,12 +1557,14 @@ pub fn handle(msg: &HostMessage, tx: &SyncSender<GuestMessage>) -> bool {
             password,
             name,
             read_only,
-        } => handle_mount(unc, user, password, name, *read_only, tx),
+            others,
+        } => handle_mount(unc, user, password, name, *read_only, others, tx),
         HostMessage::MountVirtiofs {
             tag,
             name,
             read_only,
-        } => handle_mount_virtiofs(tag, name, *read_only, tx),
+            others,
+        } => handle_mount_virtiofs(tag, name, *read_only, others, tx),
         HostMessage::MountTransferVirtiofs {
             transfer_tag,
             outbox_tag,
@@ -1647,6 +1664,19 @@ mod tests {
         assert!(late_mount(&mounted, Some(&cfg("b", false))) == Late::Remove);
         assert!(late_mount(&mounted, Some(&cfg("a", true))) == Late::Restore);
         assert!(late_mount(&mounted, Some(&mounted.clone())) == Late::Keep);
+
+        // Plusieurs dossiers : gardés, remplacés, puis oubliés quand l'hôte ne les cite plus.
+        let names = |all: &[ShareCfg]| -> String { all.iter().map(|c| c.name.as_str()).collect() };
+        let mut all = Vec::new();
+        assert!(replace_cfg(&mut all, &cfg("a", false), &["b".into()]).is_empty());
+        assert!(replace_cfg(&mut all, &cfg("b", false), &["a".into()]).is_empty());
+        assert!(replace_cfg(&mut all, &cfg("a", true), &["b".into()]).is_empty());
+        assert_eq!(names(&all), "ba");
+        let text: Vec<String> = all.iter().map(ShareCfg::to_text).collect();
+        assert_eq!(parse_cfgs(&text.join("\n")), all);
+        assert!(parse_cfgs("").is_empty());
+        assert_eq!(replace_cfg(&mut all, &cfg("c", true), &["a".into()]), ["b"]);
+        assert_eq!(names(&all), "ac");
     }
 
     const PASSWD: &str = "root:x:0:0:root:/root:/bin/bash\n\

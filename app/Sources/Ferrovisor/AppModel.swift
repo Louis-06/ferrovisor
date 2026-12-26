@@ -313,53 +313,55 @@ final class AppModel {
         await refresh()
     }
 
-    /// Partage `url` avec la VM (persisté) ; si Windows tourne avec l'agent et que la redirection
-    /// SMB existe déjà, le lecteur est remonté tout de suite.
-    func setShare(_ name: String, url: URL, readOnly: Bool) async {
-        let letter = vms.first { $0.name == name }?.shareDriveLetter ?? "Z"
+    /// Applique un changement de dossier partagé ; si la VM tourne avec l'agent, il est pris en
+    /// compte tout de suite quand c'est possible.
+    private func changeShare(
+        _ name: String, changed: SharedFolderInfo? = nil, _ change: () async throws -> ShareChange
+    ) async {
         do {
-            let ch = try await service.setShare(name, path: url.path, readOnly: readOnly)
+            let ch = try await change()
             shareHint[name] = Self.shareHintText(ch)
-            if !ch.restartNeeded { agents[name]?.remountShare(letter: letter) }
+            if !ch.restartNeeded { agents[name]?.remountShare(changed) }
         } catch {
             errorMessage = message(for: error)
         }
         await refresh()
     }
 
-    /// Retire le dossier partagé et démonte le lecteur dans Windows s'il est connecté.
-    func clearShare(_ name: String) async {
-        let letter = vms.first { $0.name == name }?.shareDriveLetter ?? "Z"
-        agents[name]?.unmountShare(letter: letter)
-        shareHint[name] = nil
+    /// Retire un dossier partagé et le démonte dans la VM.
+    func removeShare(_ name: String, _ share: SharedFolderInfo) async {
         do {
-            _ = try await service.clearShare(name)
+            let ch = try await service.removeShare(name, share: share.name)
+            shareHint[name] = Self.shareHintText(ch)
+            agents[name]?.unmountShare(share)
         } catch {
             errorMessage = message(for: error)
         }
         await refresh()
     }
 
-    /// Choix du dossier à partager (le dossier personnel est proposé par défaut).
-    func chooseShareFolder(_ name: String) async {
-        guard let vm = vms.first(where: { $0.name == name }) else { return }
+    /// Choix d'un ou plusieurs dossiers à partager.
+    func addShareFolders(_ name: String) async {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
+        panel.allowsMultipleSelection = true
         panel.canCreateDirectories = true
         panel.prompt = String(localized: "Partager")
-        panel.message = String(localized: "Dossier du Mac à partager avec Windows (lecteur \(vm.shareDriveLetter):)")
-        panel.directoryURL = vm.shareFolder.map { URL(fileURLWithPath: $0, isDirectory: true) }
-            ?? FileManager.default.homeDirectoryForCurrentUser
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        await setShare(name, url: url, readOnly: vm.shareReadOnly)
+        panel.message = String(localized: "Dossiers du Mac à partager avec la VM")
+        panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
+        guard panel.runModal() == .OK else { return }
+        for url in panel.urls {
+            await changeShare(name) {
+                try await service.addShare(name, path: url.path, readOnly: false)
+            }
+        }
     }
 
-    /// Lecture seule : modifie le partage existant.
-    func setShareReadOnly(_ name: String, _ readOnly: Bool) async {
-        guard let vm = vms.first(where: { $0.name == name }), let folder = vm.shareFolder else { return }
-        await setShare(name, url: URL(fileURLWithPath: folder, isDirectory: true), readOnly: readOnly)
+    func setShareReadOnly(_ name: String, _ share: SharedFolderInfo, _ readOnly: Bool) async {
+        await changeShare(name, changed: share) {
+            try await service.setShareReadOnly(name, share: share.name, readOnly)
+        }
     }
 
     static func shareHintText(_ ch: ShareChange) -> String? {
@@ -367,7 +369,7 @@ final class AppModel {
             return String(localized: "Installez Samba : brew install samba (le dossier ne sera pas partagé sans lui).")
         }
         if ch.restartNeeded {
-            return String(localized: "Redémarrez la VM pour activer le partage (le moteur ne l'ajoute pas à chaud).")
+            return String(localized: "Redémarrez la VM pour appliquer le changement de dossiers partagés.")
         }
         return nil
     }

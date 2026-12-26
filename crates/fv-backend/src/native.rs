@@ -1570,6 +1570,7 @@ mod tests {
             name: "Mac".into(),
             path: share.clone(),
             read_only: false,
+            letter: None,
         }];
         let shares = |a: &[String]| -> Vec<String> {
             a.windows(2)

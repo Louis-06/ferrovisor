@@ -160,7 +160,9 @@ public final class AgentClient: Sendable {
     public func mountShare() throws -> Bool { try session.mountShare() }
 
     /// Demande le démontage du lecteur (« Z »).
-    public func unmountShare(letter: String) throws { try session.unmountShare(letter: letter) }
+    public func unmountShare(_ share: SharedFolderInfo) throws {
+        try session.unmountShare(name: share.name, letter: share.letter)
+    }
 
     /// Pourquoi un glisser-déposer est impossible (`nil` : possible) : agent absent, Samba absent,
     /// VM à redémarrer.

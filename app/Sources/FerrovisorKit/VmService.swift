@@ -77,16 +77,22 @@ public final class VmService: Sendable {
         }.value
     }
 
-    /// Partage un dossier du Mac avec l'invité (persisté).
-    public func setShare(_ name: String, path: String, readOnly: Bool) async throws -> ShareChange {
+    /// Partage un dossier du Mac de plus (persisté).
+    public func addShare(_ name: String, path: String, readOnly: Bool) async throws -> ShareChange {
         try await Task.detached { [manager] in
-            try manager.setShare(name: name, path: path, readOnly: readOnly)
+            try manager.addShare(name: name, path: path, readOnly: readOnly)
         }.value
     }
 
-    /// Retire le dossier partagé (persisté).
-    public func clearShare(_ name: String) async throws -> ShareChange {
-        try await Task.detached { [manager] in try manager.clearShare(name: name) }.value
+    public func setShareReadOnly(_ name: String, share: String, _ readOnly: Bool) async throws -> ShareChange {
+        try await Task.detached { [manager] in
+            try manager.setShareReadOnly(name: name, share: share, readOnly: readOnly)
+        }.value
+    }
+
+    /// Retire un dossier partagé (persisté).
+    public func removeShare(_ name: String, share: String) async throws -> ShareChange {
+        try await Task.detached { [manager] in try manager.removeShare(name: name, share: share) }.value
     }
 
     /// Samba (Homebrew) est-il installé ?

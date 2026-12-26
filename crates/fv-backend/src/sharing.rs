@@ -236,7 +236,7 @@ pub type SharedEntry<'a> = (&'a SharedFolder, &'a Path);
 /// `[FerrovisorOutbox]` (écriture, non listée).
 pub fn smb_conf(
     layout: &ShareLayout,
-    shared: Option<SharedEntry<'_>>,
+    shared: &[SharedEntry<'_>],
     user: &str,
 ) -> Result<String, BackendError> {
     validate_user(user)?;
@@ -251,14 +251,13 @@ pub fn smb_conf(
     let logs = conf_value(&layout.logs())?;
     let transfer = conf_value(&layout.transfer_dir())?;
     let outbox = conf_value(&layout.outbox_dir())?;
-    let mac_section = match shared {
-        None => String::new(),
-        Some((folder, share_path)) => {
-            let share_name = validate_share_name(&folder.name)?;
-            let path = conf_value(share_path)?;
-            let read_only = if folder.read_only { "yes" } else { "no" };
-            format!(
-                "\n[{share_name}]\n\
+    let mut mac_section = String::new();
+    for (folder, share_path) in shared {
+        let share_name = validate_share_name(&folder.name)?;
+        let path = conf_value(share_path)?;
+        let read_only = if folder.read_only { "yes" } else { "no" };
+        mac_section.push_str(&format!(
+            "\n[{share_name}]\n\
 path = {path}\n\
 read only = {read_only}\n\
 guest ok = no\n\
@@ -266,9 +265,8 @@ valid users = {user}\n\
 force user = {user}\n\
 create mask = 0644\n\
 directory mask = 0755\n"
-            )
-        }
-    };
+        ));
+    }
     Ok(format!(
         "# Généré par Ferrovisor : ne pas modifier (réécrit à chaque démarrage).\n\
 [global]\n\
@@ -425,13 +423,15 @@ fn mkdir_private(p: &Path, mode: u32) -> Result<(), BackendError> {
 
 /// Chemin à écrire dans `path =` : le dossier lui-même, ou un lien symbolique si son chemin
 /// contient `%` (voir [`conf_value`]).
-fn share_path(layout: &ShareLayout, folder: &Path) -> Result<PathBuf, BackendError> {
-    if !folder.to_string_lossy().contains('%') {
-        return Ok(folder.to_path_buf());
+fn share_path(layout: &ShareLayout, folder: &SharedFolder) -> Result<PathBuf, BackendError> {
+    if !folder.path.to_string_lossy().contains('%') {
+        return Ok(folder.path.clone());
     }
-    let link = layout.folder_link();
+    let mut link = layout.folder_link().into_os_string();
+    link.push(format!("-{}", validate_share_name(&folder.name)?));
+    let link = PathBuf::from(link);
     let _ = fs::remove_file(&link);
-    std::os::unix::fs::symlink(folder, &link)
+    std::os::unix::fs::symlink(&folder.path, &link)
         .map_err(|e| BackendError::io(format!("lien {}", link.display()), e))?;
     Ok(link)
 }
@@ -467,11 +467,11 @@ fn holds_protected(folder: &Path, roots: &[PathBuf]) -> bool {
 /// ou « lecture seule » change, même VM en marche.
 pub fn write_conf(
     bundle: &VmBundle,
-    folder: Option<&SharedFolder>,
+    folders: &[SharedFolder],
     user: &str,
 ) -> Result<ShareLayout, BackendError> {
     let layout = ShareLayout::new(bundle);
-    if let Some(folder) = folder {
+    for folder in folders {
         if !folder.path.is_absolute() {
             return Err(share_err(format!(
                 "le dossier partagé doit être un chemin absolu : {}",
@@ -506,8 +506,12 @@ pub fn write_conf(
     }
     mkdir_private(&layout.private(), 0o700)?;
     ensure_sock_dirs(&layout)?;
-    let sp = folder.map(|f| share_path(&layout, &f.path)).transpose()?;
-    let conf = smb_conf(&layout, folder.zip(sp.as_deref()), user)?;
+    let paths = folders
+        .iter()
+        .map(|f| share_path(&layout, f))
+        .collect::<Result<Vec<_>, _>>()?;
+    let shared: Vec<SharedEntry<'_>> = folders.iter().zip(paths.iter().map(|p| &**p)).collect();
+    let conf = smb_conf(&layout, &shared, user)?;
     let path = layout.conf();
     fs::write(&path, conf)
         .map_err(|e| BackendError::io(format!("écriture de {}", path.display()), e))?;
@@ -627,11 +631,11 @@ pub fn set_account(
 /// Prépare tout avant le démarrage du moteur : `smb.conf`, mot de passe, compte Samba.
 pub fn prepare(
     bundle: &VmBundle,
-    folder: Option<&SharedFolder>,
+    folders: &[SharedFolder],
     tools: &SambaTools,
 ) -> Result<(ShareLaunch, Credentials), BackendError> {
     let user = current_user()?;
-    let layout = write_conf(bundle, folder, &user)?;
+    let layout = write_conf(bundle, folders, &user)?;
     let password = ensure_password(&layout)?;
     set_account(tools, &layout, &user, &password)?;
     Ok((
@@ -659,24 +663,49 @@ pub fn prepare_for_vm(bundle: &VmBundle, config: &VmConfig) -> Option<ShareLaunc
         tracing::warn!("{}", SAMBA_MISSING);
         return None;
     };
-    let folder = config.sharing.folder();
-    match prepare(bundle, folder, &tools) {
-        Ok((launch, _)) => return Some(launch),
-        Err(e) if folder.is_some() => {
+    let mut folders = usable_folders(config);
+    let roots = fv_config::protected_roots();
+    folders.retain(|f| {
+        let hidden = holds_protected(&f.path, &roots);
+        if hidden {
+            tracing::warn!(
+                "dossier partagé ignoré (contient les données de Ferrovisor) : {}",
+                f.path.display()
+            );
+        }
+        !hidden
+    });
+    with_fallback(&folders, |f| prepare(bundle, f, &tools))
+}
+
+/// Dossiers configurés qui existent encore : un disque débranché ne prive pas des autres.
+pub fn usable_folders(config: &VmConfig) -> Vec<SharedFolder> {
+    let ok = |f: &&SharedFolder| match validate_folder(&f.path) {
+        Ok(()) => true,
+        Err(e) => {
             tracing::warn!("dossier partagé indisponible : {e}");
+            false
         }
-        Err(e) => {
-            tracing::warn!("partage de transfert indisponible : {e}");
-            return None;
+    };
+    config.sharing.folders.iter().filter(ok).cloned().collect()
+}
+
+/// Prépare le partage ; si les dossiers sont refusés, au moins celui de transfert.
+fn with_fallback(
+    folders: &[SharedFolder],
+    prepare: impl Fn(&[SharedFolder]) -> Result<(ShareLaunch, Credentials), BackendError>,
+) -> Option<ShareLaunch> {
+    let first = prepare(folders);
+    let last = match first {
+        Err(e) if !folders.is_empty() => {
+            tracing::warn!("dossiers partagés indisponibles : {e}");
+            prepare(&[])
         }
-    }
-    match prepare(bundle, None, &tools) {
-        Ok((launch, _)) => Some(launch),
-        Err(e) => {
-            tracing::warn!("partage de transfert indisponible : {e}");
-            None
-        }
-    }
+        r => r,
+    };
+    last.map(|(launch, _)| launch)
+        .inspect_err(|e| tracing::warn!("partage de transfert indisponible : {e}"))
+        .ok()
 }
 
 // ---- serveur SMB en Rust (`fv-smbd`, étape 19k) -----------------------------------------------
@@ -724,7 +753,7 @@ pub fn smbd_rust_binary() -> Option<PathBuf> {
 /// passe n'y figure pas : seul le chemin de son fichier (droits 0600).
 pub fn rust_conf_json(
     layout: &ShareLayout,
-    folder: Option<&SharedFolder>,
+    folders: &[SharedFolder],
     user: &str,
 ) -> Result<String, BackendError> {
     validate_user(user)?;
@@ -734,7 +763,7 @@ pub fn rust_conf_json(
             .ok_or_else(|| share_err(format!("chemin non UTF-8 : {}", p.display())))
     };
     let mut shares = Vec::new();
-    if let Some(f) = folder {
+    for f in folders {
         let name = validate_share_name(&f.name)?;
         shares.push(serde_json::json!({
             "name": name,
@@ -770,18 +799,18 @@ pub fn rust_conf_json(
 /// seule » s'applique même VM en marche).
 pub fn write_rust_conf(
     bundle: &VmBundle,
-    folder: Option<&SharedFolder>,
+    folders: &[SharedFolder],
     user: &str,
 ) -> Result<ShareLayout, BackendError> {
     let layout = ShareLayout::new(bundle);
-    if let Some(folder) = folder {
+    for folder in folders {
         validate_folder(&folder.path)?;
     }
     mkdir_private(layout.root(), 0o700)?;
     for d in [layout.transfer_dir(), layout.outbox_dir(), layout.logs()] {
         mkdir_private(&d, 0o700)?;
     }
-    let json = rust_conf_json(&layout, folder, user)?;
+    let json = rust_conf_json(&layout, folders, user)?;
     let path = layout.rust_conf();
     fs::write(&path, json)
         .map_err(|e| BackendError::io(format!("écriture de {}", path.display()), e))?;
@@ -804,11 +833,11 @@ pub fn smbd_rust_command(exe: &Path, layout: &ShareLayout) -> String {
 /// le transfert.
 fn prepare_rust(
     bundle: &VmBundle,
-    folder: Option<&SharedFolder>,
+    folders: &[SharedFolder],
     exe: &Path,
 ) -> Result<(ShareLaunch, Credentials), BackendError> {
     let user = current_user()?;
-    let layout = write_rust_conf(bundle, folder, &user)?;
+    let layout = write_rust_conf(bundle, folders, &user)?;
     let password = ensure_password(&layout)?;
     Ok((
         ShareLaunch {
@@ -823,22 +852,7 @@ fn prepare_rust_for_vm(bundle: &VmBundle, config: &VmConfig) -> Option<ShareLaun
         tracing::warn!("{}", SMBD_RUST_MISSING);
         return None;
     };
-    let folder = config.sharing.folder();
-    match prepare_rust(bundle, folder, &exe) {
-        Ok((launch, _)) => return Some(launch),
-        Err(e) if folder.is_some() => tracing::warn!("dossier partagé indisponible : {e}"),
-        Err(e) => {
-            tracing::warn!("partage de transfert indisponible : {e}");
-            return None;
-        }
-    }
-    match prepare_rust(bundle, None, &exe) {
-        Ok((launch, _)) => Some(launch),
-        Err(e) => {
-            tracing::warn!("partage de transfert indisponible : {e}");
-            None
-        }
-    }
+    with_fallback(&usable_folders(config), |f| prepare_rust(bundle, f, &exe))
 }
 
 /// Un serveur SMB est-il disponible pour cette VM ? (`fv-smbd` pour Rust, Samba sinon.)
@@ -852,7 +866,7 @@ pub fn server_available(config: &VmConfig) -> bool {
 
 // ---- virtio-fs (VM Linux natives, étape 19e) ------------------------------------------------
 
-/// Étiquette virtio-fs du dossier partagé de l'utilisateur.
+/// Étiquette virtio-fs du premier dossier partagé de l'utilisateur ; les suivants : `fvshare2`…
 pub const FS_TAG_FOLDER: &str = "fvshare";
 /// Étiquette virtio-fs du partage de transfert (glisser-déposer : Mac vers invité, lecture seule).
 pub const FS_TAG_TRANSFER: &str = "fvtransfer";
@@ -868,6 +882,11 @@ pub struct FsShare {
 }
 
 impl FsShare {
+    /// Dossier de l'utilisateur (et non de transfert).
+    pub fn is_folder(&self) -> bool {
+        self.tag.starts_with(FS_TAG_FOLDER)
+    }
+
     /// Argument `--share` de `fv-vmm`.
     pub fn vmm_arg(&self, uid: u32, gid: u32) -> String {
         format!(
@@ -921,9 +940,9 @@ pub fn write_virtiofs_resume(
 ) -> Result<(), BackendError> {
     let empty = bundle.shares_dir().join("retire");
     let mut shares = read_shares(saved).unwrap_or_default();
-    for s in shares.iter_mut().filter(|s| s.tag == FS_TAG_FOLDER) {
-        match current.sharing.folder() {
-            Some(f) if f.path == s.path && validate_folder(&f.path).is_ok() => {
+    for s in shares.iter_mut().filter(|s| s.is_folder()) {
+        match current.sharing.folders.iter().find(|f| f.path == s.path) {
+            Some(f) if validate_folder(&f.path).is_ok() => {
                 s.read_only |= f.read_only;
             }
             _ => {
@@ -946,15 +965,17 @@ pub fn virtiofs_shares(bundle: &VmBundle, config: &VmConfig) -> Vec<FsShare> {
     let mut v = Vec::new();
     if let Some(shares) = read_shares(&bundle.virtiofs_resume()) {
         // Les dossiers de transfert suivent le bundle : seul celui de l'utilisateur est repris.
-        v.extend(shares.into_iter().filter(|s| s.tag == FS_TAG_FOLDER));
-    } else if let Some(f) = config.sharing.folder() {
-        match validate_folder(&f.path) {
-            Ok(()) => v.push(FsShare {
-                tag: FS_TAG_FOLDER.into(),
-                path: f.path.clone(),
+        v.extend(shares.into_iter().filter(FsShare::is_folder));
+    } else {
+        for (i, f) in usable_folders(config).into_iter().enumerate() {
+            v.push(FsShare {
+                tag: match i {
+                    0 => FS_TAG_FOLDER.into(),
+                    i => format!("{FS_TAG_FOLDER}{}", i + 1),
+                },
+                path: f.path,
                 read_only: f.read_only,
-            }),
-            Err(e) => tracing::warn!("dossier partagé indisponible : {e}"),
+            });
         }
     }
     v.push(FsShare {
@@ -1023,18 +1044,17 @@ fn read_shares(path: &Path) -> Option<Vec<FsShare>> {
     )
 }
 
-/// Le dossier partagé configuré est-il celui avec lequel la VM en marche a été lancée ? (virtio-fs :
+/// Les dossiers partagés configurés sont-ils ceux avec lesquels la VM en marche a été lancée ? (virtio-fs :
 /// le chemin et le mode sont figés au démarrage.)
-pub fn virtiofs_folder_current(bundle: &VmBundle, config: &VmConfig) -> bool {
+pub fn virtiofs_folders_current(bundle: &VmBundle, config: &VmConfig) -> bool {
     let Some(active) = virtiofs_active(bundle) else {
         return false;
     };
-    let started = active.iter().find(|s| s.tag == FS_TAG_FOLDER);
-    match (config.sharing.folder(), started) {
-        (None, None) => true,
-        (Some(f), Some(s)) => f.path == s.path && f.read_only == s.read_only,
-        _ => false,
-    }
+    let same = |s: &FsShare, f: &SharedFolder| s.path == f.path && s.read_only == f.read_only;
+    let folders = &config.sharing.folders;
+    let mut started = active.iter().filter(|s| s.is_folder());
+    // Un dossier retiré reste accessible à l'invité jusqu'à son arrêt.
+    started.clone().count() == folders.len() && started.all(|s| folders.iter().any(|f| same(s, f)))
 }
 
 /// Demande de montage pour l'agent invité.
@@ -1067,24 +1087,31 @@ pub fn unc(share_name: &str) -> String {
     format!(r"\\{SMB_GUEST_ADDR}\{share_name}")
 }
 
-/// Demande de montage d'après la configuration et les fichiers du bundle. `None` si aucun
-/// dossier n'est partagé, si le moteur n'a pas été lancé avec la redirection SMB (marqueur absent :
-/// la VM tourne depuis avant le réglage) ou si le mot de passe n'existe pas encore.
-pub fn mount_request(bundle: &VmBundle, config: &VmConfig) -> Option<MountRequest> {
-    let folder = config.sharing.folder()?;
-    if !bundle.share_active_marker().exists() {
-        return None;
+/// Demandes de montage d'après la configuration et les fichiers du bundle. Vide si aucun dossier
+/// n'est partagé, si le moteur n'a pas été lancé avec la redirection SMB (marqueur absent : la VM
+/// tourne depuis avant le réglage) ou si le mot de passe n'existe pas encore.
+pub fn mount_requests(bundle: &VmBundle, config: &VmConfig) -> Vec<MountRequest> {
+    if config.sharing.folders.is_empty() || !bundle.share_active_marker().exists() {
+        return Vec::new();
     }
     let layout = ShareLayout::new(bundle);
-    let password = fs::read_to_string(layout.password_file()).ok()?;
-    Some(MountRequest {
-        unc: unc(&folder.name),
-        user: current_user().ok()?,
-        password: password.trim().to_string(),
-        letter: config.sharing.drive_letter,
-        label: folder.name.clone(),
-        read_only: folder.read_only,
-    })
+    let (Ok(password), Ok(user)) = (fs::read_to_string(layout.password_file()), current_user())
+    else {
+        return Vec::new();
+    };
+    config
+        .sharing
+        .folders
+        .iter()
+        .map(|f| MountRequest {
+            unc: unc(&f.name),
+            user: user.clone(),
+            password: password.trim().to_string(),
+            letter: config.sharing.letter(f),
+            label: f.name.clone(),
+            read_only: f.read_only,
+        })
+        .collect()
 }
 
 /// Demande de connexion au partage de transfert pour l'agent invité.
@@ -1141,7 +1168,7 @@ pub struct ShareStatus {
     pub samba_installed: bool,
     /// Serveur SMB de la VM : `rust` ou `samba` (Windows) ; `none` pour virtio-fs.
     pub server: &'static str,
-    pub folder: Option<SharedFolder>,
+    pub folders: Vec<SharedFolder>,
     pub drive_letter: char,
     /// Moteur en marche avec la redirection SMB (marqueur présent).
     pub forwarded: bool,
@@ -1160,13 +1187,10 @@ pub fn status(bundle: &VmBundle, config: &VmConfig) -> ShareStatus {
     ShareStatus {
         samba_installed: server_available(config),
         server,
-        folder: config.sharing.folder().cloned(),
+        folders: config.sharing.folders.clone(),
         drive_letter: config.sharing.drive_letter,
-        forwarded: if bundle.virtiofs_active_marker().exists() {
-            virtiofs_folder_current(bundle, config)
-        } else {
-            bundle.share_active_marker().exists()
-        },
+        forwarded: bundle.virtiofs_active_marker().exists()
+            || bundle.share_active_marker().exists(),
         virtiofs: bundle.virtiofs_active_marker().exists(),
     }
 }
@@ -1216,6 +1240,7 @@ mod tests {
             name: "Mac".into(),
             path: PathBuf::from(p),
             read_only: ro,
+            letter: None,
         }
     }
 
@@ -1235,7 +1260,7 @@ mod tests {
         // La plus longue socket de Samba (`lock/msg.sock/<pid>`) tient dans sun_path (103 octets).
         let sock = r.join("private/msg.sock/1234567");
         assert!(sock.as_os_str().len() < 104, "{}", sock.display());
-        let c = smb_conf(&l, None, "louis").unwrap();
+        let c = smb_conf(&l, &[], "louis").unwrap();
         assert!(c.contains(&format!("lock directory = {}", r.join("lock").display())));
     }
 
@@ -1244,7 +1269,7 @@ mod tests {
         let b = bundle();
         let l = ShareLayout::new(&b);
         let f = folder("/Users/louis/Mon dossier, ok", false);
-        let c = smb_conf(&l, Some((&f, &f.path)), "louis").unwrap();
+        let c = smb_conf(&l, &[(&f, &f.path)], "louis").unwrap();
         for attendu in [
             "server signing = mandatory",
             "server min protocol = SMB2_10",
@@ -1278,7 +1303,7 @@ mod tests {
         ] {
             assert!(c.lines().any(|l| l == attendu), "manque « {attendu} »\n{c}");
         }
-        let ro = smb_conf(&l, Some((&folder("/x", true), Path::new("/x"))), "louis").unwrap();
+        let ro = smb_conf(&l, &[(&folder("/x", true), Path::new("/x"))], "louis").unwrap();
         assert!(ro.contains("read only = yes"));
     }
 
@@ -1287,7 +1312,7 @@ mod tests {
         let b = bundle();
         let l = ShareLayout::new(&b);
         // Sans dossier partagé : seul le transfert existe.
-        let c = smb_conf(&l, None, "louis").unwrap();
+        let c = smb_conf(&l, &[], "louis").unwrap();
         assert!(!c.contains("[Mac]"), "{c}");
         let sect: Vec<&str> = c
             .lines()
@@ -1307,7 +1332,7 @@ mod tests {
         }
         // Avec un dossier : les trois, le transfert reste en lecture seule même si [Mac] ne l'est pas.
         let f = folder("/x", false);
-        let c = smb_conf(&l, Some((&f, &f.path)), "louis").unwrap();
+        let c = smb_conf(&l, &[(&f, &f.path)], "louis").unwrap();
         assert!(c.contains("[Mac]") && c.contains("[FerrovisorTransfer]"));
         assert!(c.contains("[FerrovisorOutbox]"));
         assert_eq!(c.matches("read only = yes").count(), 1);
@@ -1315,14 +1340,14 @@ mod tests {
         // Un dossier ne peut pas usurper le nom du partage de transfert.
         let mut f = folder("/x", false);
         f.name = "ferrovisortransfer".into();
-        assert!(smb_conf(&l, Some((&f, &f.path)), "louis").is_err());
+        assert!(smb_conf(&l, &[(&f, &f.path)], "louis").is_err());
     }
 
     #[test]
     fn smb_conf_boite_d_envoi_en_ecriture() {
         let b = bundle();
         let l = ShareLayout::new(&b);
-        let c = smb_conf(&l, None, "louis").unwrap();
+        let c = smb_conf(&l, &[], "louis").unwrap();
         let sect: Vec<&str> = c
             .lines()
             .skip_while(|l| *l != "[FerrovisorOutbox]")
@@ -1348,14 +1373,14 @@ mod tests {
         // Un dossier ne peut pas usurper le nom de la boîte d'envoi.
         let mut f = folder("/x", false);
         f.name = "FerrovisorOutbox".into();
-        assert!(smb_conf(&l, Some((&f, &f.path)), "louis").is_err());
+        assert!(smb_conf(&l, &[(&f, &f.path)], "louis").is_err());
     }
 
     #[test]
     fn write_conf_sans_dossier_cree_le_transfert() {
         let d = tempfile::tempdir().unwrap();
         let b = VmBundle::at(d.path().join("v.fvm"));
-        let l = write_conf(&b, None, "louis").unwrap();
+        let l = write_conf(&b, &[], "louis").unwrap();
         let conf = fs::read_to_string(l.conf()).unwrap();
         assert!(conf.contains("[FerrovisorTransfer]") && !conf.contains("[Mac]"));
         assert!(conf.contains("[FerrovisorOutbox]"));
@@ -1377,8 +1402,9 @@ mod tests {
             name: "Mac".into(),
             path: dossier,
             read_only: true,
+            letter: None,
         };
-        let l = write_rust_conf(&b, Some(&f), "louis").unwrap();
+        let l = write_rust_conf(&b, std::slice::from_ref(&f), "louis").unwrap();
         let pw = ensure_password(&l).unwrap();
         let json = fs::read_to_string(l.rust_conf()).unwrap();
         assert!(!json.contains(&pw));
@@ -1396,7 +1422,7 @@ mod tests {
             0o600
         );
         // Sans dossier : seulement transfert et boîte d'envoi.
-        let l = write_rust_conf(&b, None, "louis").unwrap();
+        let l = write_rust_conf(&b, &[], "louis").unwrap();
         let v: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(l.rust_conf()).unwrap()).unwrap();
         assert_eq!(v["shares"].as_array().unwrap().len(), 2);
@@ -1438,17 +1464,17 @@ mod tests {
         for mauvais in ["/a\n[evil]", "/a%U", "/a\\", "/a/ "] {
             let f = folder(mauvais, false);
             assert!(
-                smb_conf(&l, Some((&f, &f.path)), "louis").is_err(),
+                smb_conf(&l, &[(&f, &f.path)], "louis").is_err(),
                 "{mauvais:?}"
             );
         }
         let f = folder("/ok", false);
         for u in ["", "a b", "a\nb", "-x", "a%U"] {
-            assert!(smb_conf(&l, Some((&f, &f.path)), u).is_err(), "{u:?}");
+            assert!(smb_conf(&l, &[(&f, &f.path)], u).is_err(), "{u:?}");
         }
         let mut f = folder("/ok", false);
         f.name = "a]\npath=/".into();
-        assert!(smb_conf(&l, Some((&f, &f.path)), "louis").is_err());
+        assert!(smb_conf(&l, &[(&f, &f.path)], "louis").is_err());
     }
 
     #[test]
@@ -1515,10 +1541,11 @@ mod tests {
         let b = VmBundle::at(d.path().join("v.fvm"));
         let share = d.path().join("50% fini, ok");
         fs::create_dir_all(&share).unwrap();
-        let l = write_conf(&b, Some(&folder(share.to_str().unwrap(), false)), "louis").unwrap();
+        let l = write_conf(&b, &[folder(share.to_str().unwrap(), false)], "louis").unwrap();
         let conf = fs::read_to_string(l.conf()).unwrap();
-        assert!(conf.contains(&format!("path = {}", l.folder_link().display())));
-        assert_eq!(fs::read_link(l.folder_link()).unwrap(), share);
+        let link = format!("{}-Mac", l.folder_link().display());
+        assert!(conf.contains(&format!("path = {link}\n")));
+        assert_eq!(fs::read_link(link).unwrap(), share);
         for dir in [l.root().to_path_buf(), l.private()] {
             assert_eq!(
                 fs::metadata(dir).unwrap().permissions().mode() & 0o777,
@@ -1526,8 +1553,8 @@ mod tests {
             );
         }
         // Dossier absent ou chemin relatif : refusé.
-        assert!(write_conf(&b, Some(&folder("/n/existe/pas", false)), "louis").is_err());
-        assert!(write_conf(&b, Some(&folder("relatif", false)), "louis").is_err());
+        assert!(write_conf(&b, &[folder("/n/existe/pas", false)], "louis").is_err());
+        assert!(write_conf(&b, &[folder("relatif", false)], "louis").is_err());
         // Samba ne cache pas les données de Ferrovisor : ni elles, ni un dossier qui les contient.
         let root = d.path().canonicalize().unwrap();
         let data = root.join("donnees");
@@ -1562,15 +1589,15 @@ mod tests {
         let b = VmBundle::at(d.path().join("v.fvm"));
         fs::create_dir_all(b.run_dir()).unwrap();
         let mut c = VmConfig::new("v");
-        assert!(mount_request(&b, &c).is_none(), "pas de dossier");
+        assert!(mount_requests(&b, &c).is_empty(), "pas de dossier");
         c.sharing.folders.push(folder("/x", false));
-        assert!(mount_request(&b, &c).is_none(), "pas de marqueur");
+        assert!(mount_requests(&b, &c).is_empty(), "pas de marqueur");
         fs::write(b.share_active_marker(), "").unwrap();
-        assert!(mount_request(&b, &c).is_none(), "pas de mot de passe");
+        assert!(mount_requests(&b, &c).is_empty(), "pas de mot de passe");
         let l = ShareLayout::new(&b);
         fs::create_dir_all(l.root()).unwrap();
         fs::write(l.password_file(), "abcdefghijklmnopqrstuvwx\n").unwrap();
-        let m = mount_request(&b, &c).unwrap();
+        let m = mount_requests(&b, &c).remove(0);
         assert_eq!((m.letter, m.label.as_str()), ('Z', "Mac"));
         assert_eq!(m.password, "abcdefghijklmnopqrstuvwx");
     }
@@ -1625,6 +1652,7 @@ mod tests {
             name: "Mac".into(),
             path: share.clone(),
             read_only: true,
+            letter: None,
         }];
         let v = virtiofs_shares(&b, &c);
         let tags: Vec<_> = v.iter().map(|s| (s.tag.as_str(), s.read_only)).collect();
@@ -1649,13 +1677,12 @@ mod tests {
         assert!(st.virtiofs && st.forwarded);
         // Dossier changé depuis le lancement : redémarrage nécessaire.
         c.sharing.folders[0].read_only = false;
-        assert!(!virtiofs_folder_current(&b, &c));
-        assert!(!status(&b, &c).forwarded);
+        assert!(!virtiofs_folders_current(&b, &c));
         c.sharing.folders.clear();
-        assert!(!virtiofs_folder_current(&b, &c));
+        assert!(!virtiofs_folders_current(&b, &c));
         // Sans dossier au lancement ni maintenant : cohérent.
         write_virtiofs_marker(&b, &virtiofs_shares(&b, &c));
-        assert!(virtiofs_folder_current(&b, &c));
+        assert!(virtiofs_folders_current(&b, &c));
     }
 
     #[test]
@@ -1671,6 +1698,7 @@ mod tests {
                 name: "Mac".into(),
                 path: share.clone(),
                 read_only,
+                letter: None,
             }]
         };
         set(&mut c, false);

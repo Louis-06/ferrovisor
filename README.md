@@ -45,12 +45,13 @@ More pictures in the [networking guide](docs/en/networking-guide.md).
 | Native Rust engine (UEFI, Secure Boot, TPM 2.0, snapshots, clones) | works, lightly tested |
 | VM templates; cloning from the current state or from a snapshot, with its own computer name | new |
 | Automatic snapshots (hourly, daily or weekly; the oldest are removed) | new |
+| Several shared folders per VM, each with its own drive or mount point | new |
 | Disk-only snapshot of a running VM, also with 3D (the system then starts as after a power cut) | new |
 | Changing processors, memory and disk size (growing only) after creation; pausing a VM; suspending it to disk (not with 3D) | new |
 | Menu bar icon, VMs started when you log in | new |
 | Diagnostic report for bug reports (Help menu, or `fvctl diagnostic`) | new |
 | Windows 11 ARM: unattended install, guest agent, clipboard, file sharing, drag and drop, Windows apps in macOS windows | works, lightly tested |
-| Linux (Ubuntu, Debian, Fedora, Kali): cloud image or ISO, guest agent, shared folder, clipboard, drag and drop | recent, lightly tested |
+| Linux (Ubuntu, Debian, Fedora, Kali): cloud image or ISO, guest agent, shared folders, clipboard, drag and drop | recent, lightly tested |
 | Sound: output to the Mac's speakers, no driver to install | new |
 | Networking: virtual networks, DHCP, DNS, port forwarding, firewall, capture, host-only, bridges, tunnels | recent, lightly tested |
 | 3D acceleration | experimental. New Windows VMs: on by default together with Secure Boot (Direct3D 11 and Vulkan, driver signed by Microsoft; you can turn it off when creating the VM). Full-screen games follow the Mac's display, up to 120 Hz. Direct3D 12 is a first version: feature level 12_1, shader model 6.6, tried with Godot; no mesh shaders or ray tracing, and no commercial game was tried yet. No OpenGL inside Windows. Linux: off by default |

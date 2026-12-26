@@ -25,7 +25,8 @@ final class AgentModel {
     private(set) var desiredScale: Int?
 
     /// Dernier résultat de montage du dossier partagé signalé par l'agent.
-    private(set) var mount: MountStatus?
+    /// Par lecteur (Windows) ou par nom (Linux).
+    private(set) var mounts: [String: MountStatus] = [:]
 
     /// Trace de la dernière vérification de version de l'agent (mise à jour automatique).
     private(set) var updateNote: String?
@@ -113,7 +114,7 @@ final class AgentModel {
                         self?.detailsPoller?.cancel()
                         self?.details = nil
                         self?.sentScale = nil
-                        self?.mount = nil
+                        self?.mounts = [:]
                         self?.failPendingDrops(String(localized: "l'agent s'est déconnecté"))
                         self?.exports.failAll(String(localized: "l'agent s'est déconnecté"))
                     }
@@ -128,7 +129,7 @@ final class AgentModel {
                 },
                 onMount: { [weak self] ok, letter, message in
                     Task { @MainActor in
-                        self?.mount = MountStatus(ok: ok, letter: letter, message: message)
+                        self?.mounts[letter] = MountStatus(ok: ok, letter: letter, message: message)
                     }
                 },
                 onDrop: { [weak self] id, ok, effect, message in
@@ -326,15 +327,17 @@ final class AgentModel {
         }
     }
 
-    /// Remonte le dossier partagé (après un changement de dossier ou de mode) : démonte puis
-    /// remonte, car Windows garderait sinon la connexion SMB ouverte vers l'ancienne cible.
+    /// Monte les dossiers partagés. Celui qui a changé est d'abord démonté, car Windows garderait sinon la connexion SMB ouverte vers l'ancienne cible.
     /// Renvoie `false` si l'agent n'est pas joignable ou s'il n'y a rien à monter.
     @discardableResult
-    func remountShare(letter: String) -> Bool {
+    func remountShare(_ share: SharedFolderInfo?) -> Bool {
         guard isConnected, let client else { return false }
         do {
-            try? client.unmountShare(letter: letter)
-            mount = nil
+            if let share {
+                try? client.unmountShare(share)
+                mounts[share.letter] = nil
+                mounts[share.name] = nil
+            }
             return try client.mountShare()
         } catch {
             report(message(for: error))
@@ -373,9 +376,9 @@ final class AgentModel {
     }
 
     /// Démonte le lecteur du dossier partagé (partage retiré).
-    func unmountShare(letter: String) {
+    func unmountShare(_ share: SharedFolderInfo) {
         guard isConnected, let client else { return }
-        try? client.unmountShare(letter: letter)
+        try? client.unmountShare(share)
     }
 
     // MARK: Glisser-déposer Mac → Windows

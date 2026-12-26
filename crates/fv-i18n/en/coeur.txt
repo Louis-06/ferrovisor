@@ -1546,3 +1546,12 @@ en: the installation of “{1}” is not finished: a template must be ready to u
 
 fr: moins de 10 Gio libres sur le Mac : pas d'instantané automatique
 en: less than 10 GiB free on the Mac: no automatic snapshot
+
+fr: aucun dossier partagé nommé « {=} »
+en: no shared folder named “{1}”
+
+fr: ce dossier est déjà partagé
+en: this folder is already shared
+
+fr: {} dossiers partagés au plus par VM
+en: at most {1} shared folders per VM

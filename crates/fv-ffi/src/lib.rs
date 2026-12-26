@@ -362,11 +362,7 @@ pub struct VmInfo {
     pub gpu_driver_installed: bool,
     /// Pilote 3D signé par Microsoft : celui de la VM en 3D, sinon celui que l'app installerait.
     pub gpu_driver_signed: bool,
-    /// Dossier du Mac partagé avec l'invité (Samba), s'il y en a un.
-    pub share_folder: Option<String>,
-    pub share_read_only: bool,
-    /// Lettre du lecteur dans l'invité (« Z »).
-    pub share_drive_letter: String,
+    pub shares: Vec<SharedFolderInfo>,
     pub state: VmState,
     /// Étape de l'installation automatique de Windows.
     pub install_phase: InstallPhase,
@@ -398,6 +394,26 @@ pub struct ShareChange {
     pub restart_needed: bool,
     /// Samba n'est pas installé (`brew install samba`).
     pub samba_missing: bool,
+}
+
+impl From<fv_core::ShareChange> for ShareChange {
+    fn from(c: fv_core::ShareChange) -> Self {
+        Self {
+            restart_needed: c.restart_needed,
+            samba_missing: c.samba_missing,
+        }
+    }
+}
+
+/// Un dossier du Mac partagé avec la VM.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SharedFolderInfo {
+    /// Nom du partage : `/media/ferrovisor-<nom>` sous Linux.
+    pub name: String,
+    pub path: String,
+    pub read_only: bool,
+    /// Lecteur sous Windows.
+    pub letter: String,
 }
 
 impl From<CoreInfo> for VmInfo {
@@ -463,12 +479,17 @@ impl From<CoreInfo> for VmInfo {
             } else {
                 fv_backend::tools_media::gpu_driver_package_signed()
             },
-            share_folder: c
+            shares: c
                 .sharing
-                .folder()
-                .map(|f| f.path.to_string_lossy().into_owned()),
-            share_read_only: c.sharing.folder().is_some_and(|f| f.read_only),
-            share_drive_letter: c.sharing.drive_letter.to_string(),
+                .folders
+                .iter()
+                .map(|f| SharedFolderInfo {
+                    name: f.name.clone(),
+                    path: f.path.to_string_lossy().into_owned(),
+                    read_only: f.read_only,
+                    letter: c.sharing.letter(f).to_string(),
+                })
+                .collect(),
             state: v.state.into(),
             install_phase: v.install.into(),
             install_detail: fv_i18n::tr_opt(v.install_detail.clone()),
@@ -693,9 +714,10 @@ impl From<CoreError> for FvError {
             | CoreError::LegacyEngine(_)
             | CoreError::Install(_)
             | CoreError::Network(_) => Self::Backend { message },
-            CoreError::Hardware(_) | CoreError::Usb(_) | CoreError::Display(_) => {
-                Self::InvalidConfig { message }
-            }
+            CoreError::Hardware(_)
+            | CoreError::Usb(_)
+            | CoreError::Display(_)
+            | CoreError::Share(_) => Self::InvalidConfig { message },
             CoreError::SnapshotNotFound(_) | CoreError::Snapshot(_) => Self::Backend { message },
             CoreError::SnapshotExists(_) | CoreError::InvalidSnapshotName(_) => {
                 Self::InvalidConfig { message }
@@ -881,9 +903,9 @@ impl FvManager {
         Ok(())
     }
 
-    /// Partage un dossier du Mac (lecteur Z: dans Windows). Persisté ; actif au prochain
-    /// démarrage de la VM si elle tourne sans la redirection SMB (`restart_needed`).
-    pub fn set_share(
+    /// Partage un dossier du Mac de plus. Persisté ; actif au prochain démarrage de la VM si elle
+    /// tourne sans la redirection SMB (`restart_needed`).
+    pub fn add_share(
         &self,
         name: String,
         path: String,
@@ -891,20 +913,23 @@ impl FvManager {
     ) -> Result<ShareChange, FvError> {
         let ch = self
             .manager
-            .set_share(&name, std::path::Path::new(&path), read_only)?;
-        Ok(ShareChange {
-            restart_needed: ch.restart_needed,
-            samba_missing: ch.samba_missing,
-        })
+            .add_share(&name, std::path::Path::new(&path), read_only)?;
+        Ok(ch.into())
     }
 
-    /// Retire le dossier partagé (persisté).
-    pub fn clear_share(&self, name: String) -> Result<ShareChange, FvError> {
-        let ch = self.manager.clear_share(&name)?;
-        Ok(ShareChange {
-            restart_needed: ch.restart_needed,
-            samba_missing: ch.samba_missing,
-        })
+    /// Retire le dossier `share` (persisté).
+    pub fn remove_share(&self, name: String, share: String) -> Result<ShareChange, FvError> {
+        Ok(self.manager.remove_share(&name, &share)?.into())
+    }
+
+    pub fn set_share_read_only(
+        &self,
+        name: String,
+        share: String,
+        read_only: bool,
+    ) -> Result<ShareChange, FvError> {
+        let ch = self.manager.set_share_read_only(&name, &share, read_only)?;
+        Ok(ch.into())
     }
 
     /// Samba (Homebrew) est-il installé ?
@@ -1286,35 +1311,30 @@ mod tests {
         })
         .unwrap();
         let v = &m.list_vms().unwrap()[0];
-        assert_eq!(
-            (
-                v.share_folder.clone(),
-                v.share_read_only,
-                v.share_drive_letter.as_str()
-            ),
-            (None, false, "Z")
-        );
+        assert!(v.shares.is_empty());
         let elsewhere = tempfile::tempdir().unwrap();
-        assert!(matches!(
-            m.set_share("p".into(), dir.path().to_string_lossy().into(), false),
-            Err(FvError::InvalidConfig { .. })
-        ));
-        let shared = elsewhere.path().join("a partager");
-        std::fs::create_dir_all(&shared).unwrap();
-        let path = shared.to_string_lossy().into_owned();
-        let ch = m.set_share("p".into(), path.clone(), true).unwrap();
-        assert!(!ch.restart_needed);
-        let v = &m.list_vms().unwrap()[0];
-        assert_eq!(
-            (v.share_folder.clone(), v.share_read_only),
-            (Some(path), true)
-        );
-        assert!(matches!(
-            m.set_share("p".into(), "/n/existe/pas".into(), false),
-            Err(FvError::InvalidConfig { .. })
-        ));
-        m.clear_share("p".into()).unwrap();
-        assert!(m.list_vms().unwrap()[0].share_folder.is_none());
+        let add =
+            |p: &std::path::Path, ro| m.add_share("p".into(), p.to_string_lossy().into_owned(), ro);
+        let refused = |r| matches!(r, Err(FvError::InvalidConfig { .. }));
+        assert!(refused(add(dir.path(), false)));
+        assert!(refused(add("/n/existe/pas".as_ref(), false)));
+        for d in ["a partager", "Photos"] {
+            let shared = elsewhere.path().join(d);
+            std::fs::create_dir_all(&shared).unwrap();
+            assert!(!add(&shared, true).unwrap().restart_needed);
+            assert!(refused(add(&shared, true)), "déjà partagé");
+        }
+        m.set_share_read_only("p".into(), "Photos".into(), false)
+            .unwrap();
+        let shares = m.list_vms().unwrap().remove(0).shares;
+        let seen: Vec<_> = shares
+            .iter()
+            .map(|s| (s.name.as_str(), s.read_only, s.letter.as_str()))
+            .collect();
+        assert_eq!(seen, [("Mac", true, "Z"), ("Photos", false, "Y")]);
+        m.remove_share("p".into(), "Mac".into()).unwrap();
+        assert!(refused(m.remove_share("p".into(), "Mac".into())));
+        assert_eq!(m.list_vms().unwrap()[0].shares.len(), 1);
     }
 
     #[test]

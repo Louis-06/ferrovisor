@@ -287,7 +287,8 @@ struct Inner {
     path: PathBuf,
     /// Bundle de la VM : sert à monter le dossier partagé à chaque `Hello` de l'agent.
     bundle: Option<VmBundle>,
-    last_mount: Mutex<Option<MountState>>,
+    /// Dernier résultat par dossier, le plus récent à la fin.
+    mounts: Mutex<Vec<MountState>>,
     last_transfer: Mutex<Option<TransferState>>,
     /// Dernières demandes de montage envoyées par ce lien (anti-rafale, voir [`mount_due`]).
     mount_sent: Mutex<Option<Instant>>,
@@ -357,7 +358,7 @@ impl AgentLink {
         let inner = Arc::new(Inner {
             path,
             bundle,
-            last_mount: Mutex::new(None),
+            mounts: Mutex::default(),
             last_transfer: Mutex::new(None),
             mount_sent: Mutex::new(None),
             transfer_sent: Mutex::new(None),
@@ -580,12 +581,11 @@ impl AgentLink {
         self.inner.mount_share()
     }
 
-    /// Demande à l'agent de démonter le lecteur `letter` (partage retiré).
-    pub fn unmount_share(&self, letter: char) -> Result<(), AgentError> {
+    /// Demande à l'agent de démonter un dossier : le lecteur `letter` sous Windows, le dossier
+    /// `name` sous Linux (vide : tous).
+    pub fn unmount_share(&self, name: &str, letter: char) -> Result<(), AgentError> {
         if self.is_linux_guest() {
-            return self.send(&HostMessage::UnmountFolder {
-                name: String::new(),
-            });
+            return self.send(&HostMessage::UnmountFolder { name: name.into() });
         }
         self.send(&HostMessage::UnmountShare {
             letter: letter.to_string(),
@@ -619,7 +619,12 @@ impl AgentLink {
 
     /// Dernier résultat de montage signalé par l'agent depuis la connexion.
     pub fn mount_state(&self) -> Option<MountState> {
-        lock(&self.inner.last_mount).clone()
+        lock(&self.inner.mounts).last().cloned()
+    }
+
+    /// Derniers résultats, un par dossier (lecteur sous Windows, nom sous Linux).
+    pub fn mount_states(&self) -> Vec<MountState> {
+        lock(&self.inner.mounts).clone()
     }
 
     /// Dernier résultat de connexion au partage de transfert signalé par l'agent.
@@ -1080,10 +1085,10 @@ impl Inner {
     }
 
     /// L'agent annonce-t-il virtio-fs (agent à jour et noyau capable) ?
-    fn agent_has_virtiofs(&self) -> bool {
+    fn agent_has(&self, feature: &str) -> bool {
         lock(&self.info)
             .as_ref()
-            .is_some_and(|i| i.has_feature(fv_agent_proto::FEATURE_VIRTIOFS))
+            .is_some_and(|i| i.has_feature(feature))
     }
 
     fn mount_share(&self) -> Result<bool, AgentError> {
@@ -1093,65 +1098,81 @@ impl Inner {
         let Ok(config) = bundle.load() else {
             return Ok(false);
         };
+        let folders = &config.sharing.folders;
+        // Linux : plus de dossier configuré, l'agent démonte et oublie ceux qu'il garde.
+        if self.is_linux() && folders.is_empty() {
+            self.send(&HostMessage::UnmountFolder {
+                name: String::new(),
+            })?;
+            return Ok(false);
+        }
+        // Un agent Linux d'avant les dossiers multiples n'en garde qu'un.
+        let limit = if self.agent_has(fv_agent_proto::FEATURE_FOLDERS) {
+            folders.len()
+        } else {
+            1
+        };
+        let others = |name: &str| -> Vec<String> {
+            let names = folders.iter().take(limit).map(|f| f.name.clone());
+            names.filter(|n| n != name).collect()
+        };
         // Linux en virtio-fs : pas de Samba, pas de mot de passe ; seul compte ce qu'a le moteur.
         if let Some(shares) = self.virtiofs_shares() {
-            let Some(folder) = config.sharing.folder() else {
-                self.send(&HostMessage::UnmountFolder {
-                    name: String::new(),
-                })?;
-                return Ok(false);
-            };
-            let Some(started) = shares
+            // Un dossier ajouté depuis le démarrage n'a pas encore de périphérique.
+            let started: Vec<_> = folders
                 .iter()
-                .find(|s| s.tag == fv_backend::sharing::FS_TAG_FOLDER)
-            else {
-                // Dossier ajouté depuis le démarrage : le périphérique n'existe pas encore.
+                .take(limit)
+                .filter_map(|f| {
+                    let s = shares.iter().find(|s| s.is_folder() && s.path == f.path)?;
+                    Some((f, s))
+                })
+                .collect();
+            if started.is_empty() {
                 return Ok(false);
-            };
-            if !self.agent_has_virtiofs() {
+            }
+            if !self.agent_has(fv_agent_proto::FEATURE_VIRTIOFS) {
                 warn!(
                     "dossier partagé : l'agent de l'invité ou son noyau ne gère pas virtio-fs \
                      (mettez l'agent à jour, ou réglez la pile sur « cifs »)"
                 );
                 return Ok(false);
             }
-            return self
-                .send(&HostMessage::MountVirtiofs {
-                    tag: started.tag.clone(),
+            for (folder, share) in started {
+                self.send(&HostMessage::MountVirtiofs {
+                    tag: share.tag.clone(),
                     name: folder.name.clone(),
-                    read_only: started.read_only,
-                })
-                .map(|()| true);
-        }
-        let Some(req) = fv_backend::sharing::mount_request(bundle, &config) else {
-            // Linux : plus de dossier configuré, l'agent démonte et oublie celui qu'il garde.
-            if self.is_linux() && config.sharing.folder().is_none() {
-                self.send(&HostMessage::UnmountFolder {
-                    name: String::new(),
+                    read_only: share.read_only,
+                    others: others(&folder.name),
                 })?;
             }
-            return Ok(false);
-        };
+            return Ok(true);
+        }
+        let requests = fv_backend::sharing::mount_requests(bundle, &config);
+        let sent = !requests.is_empty();
         // Le mot de passe n'est jamais journalisé : `MountShare` le masque dans `Debug`.
         if self.is_linux() {
-            return self
-                .send(&HostMessage::MountFolder {
+            for req in requests.into_iter().take(limit) {
+                self.send(&HostMessage::MountFolder {
                     unc: req.unc,
                     user: req.user,
                     password: Secret::new(req.password),
+                    others: others(&req.label),
                     name: req.label,
                     read_only: req.read_only,
-                })
-                .map(|()| true);
+                })?;
+            }
+            return Ok(sent);
         }
-        self.send(&HostMessage::MountShare {
-            unc: req.unc,
-            user: req.user,
-            password: Secret::new(req.password),
-            letter: req.letter.to_string(),
-            label: req.label,
-        })?;
-        Ok(true)
+        for req in requests {
+            self.send(&HostMessage::MountShare {
+                unc: req.unc,
+                user: req.user,
+                password: Secret::new(req.password),
+                letter: req.letter.to_string(),
+                label: req.label,
+            })?;
+        }
+        Ok(sent)
     }
 
     /// Envoie à l'agent la connexion au partage de transfert (idempotent). `Ok(false)` si le
@@ -1164,7 +1185,7 @@ impl Inner {
             let has = |t: &str| shares.iter().any(|s| s.tag == t);
             if !(has(fv_backend::sharing::FS_TAG_TRANSFER)
                 && has(fv_backend::sharing::FS_TAG_OUTBOX))
-                || !self.agent_has_virtiofs()
+                || !self.agent_has(fv_agent_proto::FEATURE_VIRTIOFS)
             {
                 return Ok(false);
             }
@@ -1244,9 +1265,12 @@ impl Inner {
         }
         if self.virtiofs_shares().is_some() {
             // Linux en virtio-fs : le transfert passe par les périphériques du moteur.
-            return self.agent_has_virtiofs().then_some(()).ok_or_else(|| {
-                "l'agent de l'invité ne gère pas virtio-fs : mettez-le à jour".into()
-            });
+            return self
+                .agent_has(fv_agent_proto::FEATURE_VIRTIOFS)
+                .then_some(())
+                .ok_or_else(|| {
+                    "l'agent de l'invité ne gère pas virtio-fs : mettez-le à jour".into()
+                });
         }
         fv_backend::sharing::transfer_request(bundle).map(|_| ())
     }
@@ -1386,7 +1410,7 @@ impl Inner {
 
         *lock(&self.writer) = None;
         let was_connected = lock(&self.info).take().is_some();
-        *lock(&self.last_mount) = None;
+        lock(&self.mounts).clear();
         *lock(&self.last_transfer) = None;
         *lock(&self.mount_sent) = None;
         *lock(&self.transfer_sent) = None;
@@ -1484,11 +1508,15 @@ impl Inner {
                 if !ok {
                     *lock(&self.mount_sent) = None;
                 }
-                *lock(&self.last_mount) = Some(MountState {
-                    ok,
-                    letter: letter.clone(),
-                    message: message.clone(),
-                });
+                {
+                    let mut mounts = lock(&self.mounts);
+                    mounts.retain(|m| m.letter != letter);
+                    mounts.push(MountState {
+                        ok,
+                        letter: letter.clone(),
+                        message: message.clone(),
+                    });
+                }
                 self.emit(AgentEvent::MountResult {
                     ok,
                     letter,
@@ -2188,6 +2216,7 @@ mod tests {
             name: "Mac".into(),
             path: "/tmp".into(),
             read_only: false,
+            letter: None,
         });
         bundle.create(&config).unwrap();
         let layout = ShareLayout::new(&bundle);
@@ -2249,7 +2278,7 @@ mod tests {
             }
         );
         assert_eq!(link.mount_state().unwrap().letter, "Z");
-        link.unmount_share('Z').unwrap();
+        link.unmount_share("Mac", 'Z').unwrap();
         // Chaque Hello a produit MountShare puis MountTransfer (un Hello de plus peut s'être
         // glissé selon la course avec la création du marqueur) ; UnmountShare vient ensuite.
         let mut transfer = None;
@@ -2514,7 +2543,7 @@ mod tests {
         // VM qui n'a jamais connu Samba : seule la configuration de `fv-smbd` existe.
         fs::remove_file(layout.conf()).unwrap();
         link.export_availability().unwrap_err();
-        fv_backend::sharing::write_rust_conf(&bundle, None, "essai").unwrap();
+        fv_backend::sharing::write_rust_conf(&bundle, &[], "essai").unwrap();
         link.export_availability().unwrap();
 
         // L'agent annonce des fichiers copiés.

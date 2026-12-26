@@ -480,8 +480,8 @@ impl AgentSession {
         self.link.mount_share().map_err(agent_err)
     }
 
-    /// Demande à l'agent de démonter le lecteur `letter` (« Z »).
-    pub fn unmount_share(&self, letter: String) -> Result<(), FvError> {
+    /// Demande à l'agent de démonter le dossier `name` (Linux) ou le lecteur `letter` (« Z », Windows).
+    pub fn unmount_share(&self, name: String, letter: String) -> Result<(), FvError> {
         let c = letter.trim().trim_end_matches(':').chars().next();
         let Some(c) = c.filter(|c| c.is_ascii_alphabetic()) else {
             return Err(FvError::InvalidConfig {
@@ -489,7 +489,7 @@ impl AgentSession {
             });
         };
         self.link
-            .unmount_share(c.to_ascii_uppercase())
+            .unmount_share(&name, c.to_ascii_uppercase())
             .map_err(agent_err)
     }
 

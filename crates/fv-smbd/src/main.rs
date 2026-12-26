@@ -70,6 +70,7 @@ fn main() -> ExitCode {
     }
     set_recv_timeout(PREAUTH_TIMEOUT);
     let mut server = Server::new(cfg, password);
+    server.set_config_path(path.into());
     // SAFETY: descripteurs 0 et 1 hérités ; `ManuallyDrop` : jamais fermés ici.
     let mut input = ManuallyDrop::new(unsafe { File::from_raw_fd(0) });
     let mut output = ManuallyDrop::new(unsafe { File::from_raw_fd(1) });

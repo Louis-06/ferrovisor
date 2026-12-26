@@ -2808,3 +2808,27 @@ en: Interval between two snapshots
 
 fr: Nombre d'instantanés automatiques gardés (1 à 30)
 en: Number of automatic snapshots kept (1 to 30)
+
+fr: Dossier partagé « {=} » : {=} → {=}
+en: Shared folder “{1}”: {2} → {3}
+
+fr:   pas encore monté (agent absent, ou VM à redémarrer)
+en:   not mounted yet (no agent, or VM to restart)
+
+fr: Partage ce dossier à la place des autres (actif au prochain démarrage de la VM)
+en: Share this folder instead of the others (active at the next VM start)
+
+fr: Accès en lecture seule pour l'invité
+en: Read-only access for the guest
+
+fr: Partage un dossier de plus (actif au prochain démarrage d'une VM Linux)
+en: Share one more folder (active at the next start of a Linux VM)
+
+fr: Retire un dossier partagé
+en: Stop sharing a folder
+
+fr: Nom du partage (voir `status`)
+en: Share name (see `status`)
+
+fr: Retire tous les dossiers partagés
+en: Stop sharing all folders

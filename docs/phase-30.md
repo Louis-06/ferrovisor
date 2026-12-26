@@ -27,3 +27,19 @@ jamais effacés (`auto_snapshot.rs`, champ `auto` de `meta.json`).
 
 `fvctl snapshot <vm> auto off|hourly|daily|weekly --keep N`. **Essayé** sur Windows 11 avec la 3D : pris avant le démarrage ; en marche, 0,4 s
 en tout pour un disque de 43 Gio.
+
+## 30c. Plusieurs dossiers partagés
+
+Huit au plus par VM. Chacun a son nom et sa place : un lecteur sous Windows (Z:, Y:, X:…), `/media/ferrovisor-<nom>` sous Linux. Le premier garde
+le nom « Mac » : rien ne change pour les VM existantes. Un dossier dont le disque est débranché est ignoré sans priver des autres.
+
+| VM | Ajouter pendant la marche | Retirer pendant la marche |
+|---|---|---|
+| Windows | tout de suite | tout de suite |
+| Linux (virtio-fs) | au redémarrage de la VM | démonté tout de suite ; fermé pour de bon à l'arrêt |
+| Linux (CIFS) | tout de suite | tout de suite |
+
+- `fv-smbd` relit la liste à chaque montage : Windows garde une seule connexion pour tous ses lecteurs, un dossier ajouté y resterait inconnu.
+- Linux : l'hôte cite tous les dossiers à garder (`others`), l'agent démonte les autres. Un agent plus ancien ne reçoit que le premier dossier.
+
+`fvctl share <vm> add|remove|set|clear|status`. **Essayé** sur Windows 11 et Ubuntu (virtio-fs et CIFS, agent ancien et nouveau).
