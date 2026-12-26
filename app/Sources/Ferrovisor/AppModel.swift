@@ -801,7 +801,9 @@ final class AppModel {
     }
 
     func delete(_ name: String) async {
-        await run(name, String(localized: "Suppression…")) { try await service.delete(name) }
+        if await run(name, String(localized: "Suppression…"), { try await service.delete(name) }) {
+            CoherenceProxies.removeBundles(of: name)
+        }
     }
 
     /// Crée une VM ; renvoie `true` si réussi (les erreurs Rust font foi).

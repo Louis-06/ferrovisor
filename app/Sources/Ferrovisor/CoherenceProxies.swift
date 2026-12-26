@@ -85,6 +85,11 @@ final class CoherenceProxies {
         }
     }
 
+    /// VM supprimée : ses relais du Dock partent avec elle (ils sont recréés au besoin).
+    static func removeBundles(of vm: String) {
+        try? FileManager.default.removeItem(at: ProxyPaths.proxiesDirectory(support: ProxyPaths.supportDirectory(), vm: vm))
+    }
+
     // MARK: Connexions
 
     private func accept(_ connection: UnixConnection) {
