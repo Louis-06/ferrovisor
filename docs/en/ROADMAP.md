@@ -16,8 +16,9 @@ authorization that Apple reserves for registered developers); controllers and di
 | QEMU removed | **done** (step 17j): a single engine, no more `qemu-system-*` or `qemu-img`; an old VM stays listed and is converted with 1.0.0-alpha.1 (tool removed afterwards, phase 26g) | `docs/plan-retrait-qemu.md` |
 | Changeable screen resolution (Windows and Linux) | **done** (step 20a): “Screen” settings of the app, `fvctl display`, applied while running through the virtio GPU; Windows 3D is measured in 20b | `docs/phase-20a.md` |
 | Known minor defects | fixed or documented (step 18a) | `docs/phase-18a.md` |
-| Windows 3D acceleration | **experimental**: viogpu3d driver signed by Microsoft, shipped in the app, compatible with Secure Boot; self-contained 3D stack (17c); Direct3D 11, Vulkan, and a first version of Direct3D 12 (up to shader model 6.0) | `docs/phase-7a.md`, `docs/phase-26.md`, `docs/phase-27.md`, `docs/phase-28.md` |
+| Windows 3D acceleration | **experimental**: viogpu3d driver signed by Microsoft, shipped in the app, compatible with Secure Boot; self-contained 3D stack (17c); Direct3D 11, off-screen Vulkan only (the driver has no `VK_KHR_swapchain`), and a first version of Direct3D 12 (up to shader model 6.0) | `docs/phase-7a.md`, `docs/phase-26.md`, `docs/phase-27.md`, `docs/phase-28.md` |
 | Linux 3D acceleration | **experimental, disabled by default** (step 20c): OpenGL 4.1 through virgl (CGL, `vrend` in `fv-vmm`) accelerates the Kali and Ubuntu desktop (glmark2 6.6 times faster than llvmpipe), Vulkan through Venus (guest kernel 7.2+); `fvctl gpu VM virgl` | `docs/phase-20c.md`, `docs/phase-16g.md` |
+| Templates, cloning, automatic snapshots, several shared folders, export and import, space given back to the Mac, several screens, Linux Coherence | **done** (steps 30a to 30h); still to be checked by the user in real windows | `docs/phase-30.md` |
 
 ## Step 28: everyday comfort and reliability (in progress)
 

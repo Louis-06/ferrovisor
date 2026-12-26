@@ -128,4 +128,7 @@ GNOME sur Xorg n'est pas pris en charge.
   mauvaise fenêtre. L'agent rétablit celui de la fenêtre principale à l'ouverture de session, puis toutes les 30 secondes au plus.
 - **Dans l'app** : tailles de disque en Gio partout ; « Démarrer à l'ouverture de session » n'est plus proposé pour un modèle.
 
+**Constaté** : dans Windows, un programme Vulkan ne peut pas afficher de fenêtre (le pilote signé n'a pas `VK_KHR_swapchain`). Godot passe de
+lui-même en Direct3D 12. Le README ne promet plus Vulkan.
+
 **Vérifié aussi** : arrêts brutaux répétés, instantané à chaud à trois écrans sous Kali (pris, restauré, puis redémarrage).
