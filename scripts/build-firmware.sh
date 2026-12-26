@@ -111,7 +111,9 @@ if want basetools; then
     say "BaseTools (outils hôte de EDK2)"
     edk2_env
     # clang Apple récent : certains avertissements de BaseTools deviennent des erreurs
-    make -C BaseTools -j"$JOBS" CC=clang CXX=clang++ BUILD_OPTFLAGS="-Wno-error" 2>&1 | tail -5
+    # En parallèle, VfrCompile échoue de temps en temps sans raison : on termine alors tâche par tâche.
+    make -C BaseTools -j"$JOBS" CC=clang CXX=clang++ BUILD_OPTFLAGS="-Wno-error" 2>&1 | tail -5 ||
+        make -C BaseTools CC=clang CXX=clang++ BUILD_OPTFLAGS="-Wno-error" 2>&1 | tail -40
 fi
 
 # Pile AHCI/ATAPI (phase 12) : l'invité Windows PE ne monte l'image ISO d'installation (UDF) que
