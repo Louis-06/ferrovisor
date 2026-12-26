@@ -133,6 +133,11 @@ struct MachineCommands: Commands {
     @ViewBuilder private func power(_ vm: VmInfo) -> some View {
         if vm.state == .running {
             Button("Afficher l'écran") { on { openWindow(id: "display", value: $0) } }
+            ForEach(ExtraScreen.all(of: vm), id: \.self) { extra in
+                Button("Afficher l'écran \(extra.screen + 1)") {
+                    openWindow(id: "extra-screen", value: extra)
+                }
+            }
         } else {
             Button(vm.startLabel) {
                 on { name in

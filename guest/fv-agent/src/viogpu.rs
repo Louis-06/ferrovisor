@@ -66,6 +66,13 @@ pub struct Candidate {
     pub adapter: Result<Adapter, String>,
 }
 
+impl Candidate {
+    /// Numéro de l'écran : 0 pour le principal.
+    pub fn screen(&self) -> u32 {
+        crate::logic::screen_of_device(&self.device_id)
+    }
+}
+
 /// Adaptateur ouvert par `D3DKMTOpenAdapterFromHdc` ; fermé à la destruction.
 pub struct Adapter {
     dc: HDC,
@@ -266,7 +273,10 @@ fn apply_display_config(gdi_name: &str, width: u32, height: u32) -> Result<(), S
 pub fn set_resolution(width: u32, height: u32) -> Result<(), String> {
     let (x, y) = fits_escape(width, height)
         .ok_or_else(|| format!("{width}×{height} dépasse 16 bits (limite du pilote)"))?;
-    let cands = candidates();
+    let cands: Vec<_> = candidates()
+        .into_iter()
+        .filter(|c| c.screen() == 0)
+        .collect();
     let mut last_err = "aucun adaptateur virtio-gpu (PCI\\VEN_1AF4&DEV_1050) actif".to_string();
     for c in &cands {
         let adapter = match &c.adapter {
@@ -309,60 +319,108 @@ pub fn set_resolution(width: u32, height: u32) -> Result<(), String> {
 /// au mode courant et applique l'écart par `SetDisplayConfig` (`set_resolution`). Sans pilote 3D
 /// (viogpudo 2D), rien n'est fait : la taille y est pilotée par l'hôte via l'agent. Une taille que Windows prend
 /// ensuite de lui-même (jeu, Paramètres) est respectée : voir `logic::SizeFollow`.
+/// Les écrans supplémentaires, toujours sous viogpudo, suivent la même règle.
 pub fn follow_driver_size() {
     use std::time::{Duration, Instant};
-    let mut follow = crate::logic::SizeFollow::default();
+    let mut follow = [(); 9].map(|()| crate::logic::SizeFollow::default());
     let start = Instant::now();
-    // Adaptateur gardé d'un tour à l'autre (énumérer les écrans chaque seconde est le plus
-    // coûteux) ; revu au premier échec, et périodiquement au cas où l'affichage a changé.
-    let mut kept = None;
+    // Adaptateurs gardés d'un tour à l'autre (énumérer les écrans chaque seconde est le plus
+    // coûteux) ; revus au premier échec, et périodiquement au cas où l'affichage a changé.
+    let mut kept: Vec<Candidate> = Vec::new();
     let mut since = Instant::now();
     loop {
         std::thread::sleep(Duration::from_secs(1));
         if since.elapsed() >= Duration::from_secs(30) {
-            kept = None;
+            kept.clear();
         }
-        if kept.is_none() {
+        if kept.is_empty() {
             since = Instant::now();
-            kept = candidates()
-                .into_iter()
-                .find(|c| c.device_string.contains("3D") && c.adapter.is_ok());
+            kept = candidates();
+            kept.retain(|c| {
+                (c.device_string.contains("3D") || c.screen() > 0) && c.adapter.is_ok()
+            });
+            if kept.is_empty() {
+                std::thread::sleep(Duration::from_secs(9));
+                continue;
+            }
         }
-        let Some(c) = &kept else {
-            std::thread::sleep(Duration::from_secs(9));
-            continue;
-        };
-        let Ok(adapter) = &c.adapter else { continue };
-        let Ok(want) = adapter.custom_resolution() else {
-            kept = None;
-            continue;
-        };
-        let Some(cur) = crate::win::current_mode() else {
-            continue;
-        };
-        let want32 = (u32::from(want.0), u32::from(want.1));
-        let mode = (cur.dmPelsWidth, cur.dmPelsHeight);
-        if !follow.apply(want32, mode, crate::win::screen_busy(), start.elapsed()) {
-            continue;
+        let mut lost = false;
+        for c in &kept {
+            let Ok(adapter) = &c.adapter else { continue };
+            let (Ok(want), Some(cur)) = (
+                adapter.custom_resolution(),
+                crate::win::mode_of(&c.gdi_name),
+            ) else {
+                lost = true;
+                continue;
+            };
+            let want = (u32::from(want.0), u32::from(want.1));
+            let mode = (cur.dmPelsWidth, cur.dmPelsHeight);
+            // Un jeu en plein écran occupe l'écran principal.
+            let busy = c.screen() == 0 && crate::win::screen_busy();
+            let f = &mut follow[c.screen() as usize];
+            if !f.apply(want, mode, busy, start.elapsed()) {
+                continue;
+            }
+            // Le pilote 3D refuse SET_CUSTOM_RESOLUTION : sa taille est déjà la bonne, il suffit de l'appliquer.
+            let r = apply_display_config(&c.gdi_name, want.0, want.1);
+            crate::win::log(
+                "INFO",
+                &format!(
+                    "écran {} : taille demandée {}×{} (mode {}×{}) → {}",
+                    c.screen() + 1,
+                    want.0,
+                    want.1,
+                    mode.0,
+                    mode.1,
+                    r.as_ref()
+                        .map_or_else(|e| format!("échec : {e}"), |()| "appliquée".into())
+                ),
+            );
+            if r.is_ok() && c.screen() > 0 {
+                crate::win::rescale_screens();
+            }
+            lost |= r.is_err();
         }
-        // Le pilote 3D refuse SET_CUSTOM_RESOLUTION : sa taille est déjà la bonne, il suffit de l'appliquer.
-        let r = apply_display_config(&c.gdi_name, u32::from(want.0), u32::from(want.1));
-        crate::win::log(
-            "INFO",
-            &format!(
-                "pilote 3D : taille demandée {}×{} (mode {}×{}) → {}",
-                want.0,
-                want.1,
-                cur.dmPelsWidth,
-                cur.dmPelsHeight,
-                r.as_ref()
-                    .map_or_else(|e| format!("échec : {e}"), |()| "appliquée".into())
-            ),
-        );
-        if r.is_err() {
-            kept = None;
+        if lost {
+            kept.clear();
         }
     }
+}
+
+/// Met le curseur au point `at` de l'écran supplémentaire `screen`, vu par l'hôte à la taille `view`.
+pub fn pointer_at(screen: u32, at: (u32, u32), view: (u32, u32)) {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    /// Nom GDI de l'écran visé en dernier : l'énumération est trop lente pour chaque mouvement.
+    static LAST: Mutex<Option<(u32, String, Instant)>> = Mutex::new(None);
+    if screen == 0 {
+        return;
+    }
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let known =
+        matches!(&*last, Some((s, _, t)) if *s == screen && t.elapsed() < Duration::from_secs(5));
+    if !known {
+        let found = candidates()
+            .into_iter()
+            .find(|c| c.active && c.screen() == screen);
+        *last = found.map(|c| (screen, c.gdi_name, Instant::now()));
+    }
+    let Some((_, name, _)) = &*last else { return };
+    let Some(mode) = crate::win::mode_of(name) else {
+        *last = None;
+        return;
+    };
+    // SAFETY: `dmPosition` est rempli pour un écran (pas une imprimante).
+    let origin = unsafe { mode.Anonymous1.Anonymous2.dmPosition };
+    let (x, y) = crate::logic::point_on_screen(
+        (origin.x, origin.y),
+        (mode.dmPelsWidth, mode.dmPelsHeight),
+        at,
+        view,
+    );
+    // SAFETY: simples entiers.
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos(x, y) };
 }
 
 /// Une seule passe sur l'écran de connexion (`fv-agent.exe --taille-connexion`) : applique la taille que l'hôte

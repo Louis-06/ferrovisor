@@ -243,6 +243,8 @@ struct Client {
     enc_led: bool,
     enc_cursor: bool,
     enc_direct: bool,
+    /// Images de la carte 3D : l'écran principal seulement.
+    direct: Option<&'static crate::direct::Direct>,
     /// Pixels non envoyés en ce moment : l'app lit l'image elle-même.
     quiet: bool,
     /// Dernière forme de curseur envoyée.
@@ -429,7 +431,7 @@ impl Client {
                 self.enc_cursor = cursor;
                 if direct != self.enc_direct {
                     self.enc_direct = direct;
-                    if let Some(d) = crate::direct::direct() {
+                    if let Some(d) = self.direct {
                         d.watch(!direct);
                     }
                 }
@@ -536,7 +538,7 @@ impl Client {
         let Some(_) = self.pending else {
             return Ok(());
         };
-        let quiet = self.enc_direct && crate::direct::direct().is_some_and(|d| d.showing());
+        let quiet = self.enc_direct && self.direct.is_some_and(|d| d.showing());
         if self.quiet && !quiet {
             // L'écran repasse par ici : ce client n'a pas vu les dernières images.
             self.force_full = true;
@@ -698,8 +700,13 @@ pub struct VncServer {
 }
 
 impl VncServer {
-    /// Écoute sur `path` (un socket existant est remplacé) ; `name` : nom annoncé aux clients.
-    pub fn serve(path: &Path, console: Arc<dyn Console>, name: &str) -> io::Result<Self> {
+    /// Écoute sur `path` (un socket existant est remplacé) ; `name` : nom annoncé aux clients ; `main` : écran principal.
+    pub fn serve(
+        path: &Path,
+        console: Arc<dyn Console>,
+        name: &str,
+        main: bool,
+    ) -> io::Result<Self> {
         let _ = std::fs::remove_file(path);
         let listener = UnixListener::bind(path)?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
@@ -716,7 +723,7 @@ impl VncServer {
                             let (console, stop, name) = (console.clone(), st.clone(), nm.clone());
                             let _ = std::thread::Builder::new()
                                 .name("vnc-client".into())
-                                .spawn(move || serve_client(stream, console, stop, &name));
+                                .spawn(move || serve_client(stream, console, stop, &name, main));
                         }
                         Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                             crate::ctl::wait_readable(&listener, crate::ctl::ACCEPT_WAIT);
@@ -753,7 +760,14 @@ impl Drop for VncServer {
     }
 }
 
-fn serve_client(stream: UnixStream, console: Arc<dyn Console>, stop: Arc<AtomicBool>, name: &str) {
+fn serve_client(
+    stream: UnixStream,
+    console: Arc<dyn Console>,
+    stop: Arc<AtomicBool>,
+    name: &str,
+    main: bool,
+) {
+    let direct = crate::direct::direct().filter(|_| main);
     let _ = stream.set_read_timeout(Some(POLL));
     let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
     let mut c = Client {
@@ -767,6 +781,7 @@ fn serve_client(stream: UnixStream, console: Arc<dyn Console>, stop: Arc<AtomicB
         enc_led: false,
         enc_cursor: false,
         enc_direct: false,
+        direct,
         quiet: false,
         last_cursor: None,
         ext_announced: false,
@@ -784,7 +799,7 @@ fn serve_client(stream: UnixStream, console: Arc<dyn Console>, stop: Arc<AtomicB
     };
     if c.handshake(name).is_ok() {
         let watch = |on| {
-            if let Some(d) = crate::direct::direct() {
+            if let Some(d) = direct {
                 d.watch(on);
             }
         };
@@ -997,7 +1012,7 @@ mod tests {
     fn server(mock: &Arc<Mock>) -> (VncServer, tempfile::TempDir, PathBuf) {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("vnc.sock");
-        let s = VncServer::serve(&p, mock.clone(), "Ferrovisor test").unwrap();
+        let s = VncServer::serve(&p, mock.clone(), "Ferrovisor test", true).unwrap();
         (s, d, p)
     }
 

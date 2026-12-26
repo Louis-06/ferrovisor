@@ -718,3 +718,9 @@
 "%@ rendus" = "%@ given back";
 "Libérer la place" = "Free Up Space";
 "Rend au Mac la place des fichiers supprimés dans la VM (VM en marche)" = "Gives back to the Mac the space of files deleted in the VM (VM running)";
+"la machine virtuelle a plusieurs écrans" = "the virtual machine has several screens";
+"Afficher l'écran %lld" = "Show Screen %lld";
+"Déposez les fichiers sur l'écran principal de la VM" = "Drop files on the VM's main screen";
+"Nombre d'écrans" = "Number of screens";
+"Chaque écran a sa fenêtre ; se change VM arrêtée" = "Each screen has its own window; change it with the VM stopped";
+"%@ — écran %lld" = "%@ — screen %lld";

@@ -180,6 +180,12 @@ public final class VmService: Sendable {
     }
 
     /// Ajoute ou retire les prises USB (VM arrêtée ; persisté).
+    public func setExtraScreens(_ name: String, _ extra: Int) async throws {
+        try await Task.detached { [manager] in
+            try manager.setExtraScreens(name: name, extra: UInt32(extra))
+        }.value
+    }
+
     public func setUsbPorts(_ name: String, _ on: Bool) async throws {
         try await Task.detached { [manager] in try manager.setUsbPorts(name: name, on: on) }.value
     }

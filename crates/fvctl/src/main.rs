@@ -574,6 +574,13 @@ enum Command {
         #[arg(long)]
         name: Option<String>,
     },
+    /// Nombre d'écrans de la VM, chacun dans sa fenêtre (VM arrêtée pour le changer ; sans valeur : l'affiche)
+    Screens {
+        vm: String,
+        /// 1, 2 ou 3
+        #[arg(value_parser = clap::value_parser!(u32).range(1..=3))]
+        count: Option<u32>,
+    },
     /// Clone une VM arrêtée (copie instantanée APFS) sous un nouveau nom
     Clone {
         vm: String,
@@ -7659,6 +7666,18 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             }
         },
         Command::Snapshot { vm, command } => return run_snapshot(&manager, &vm, command, json_out),
+        Command::Screens { vm, count } => {
+            let info = match count {
+                Some(n) => manager.set_extra_screens(&vm, n - 1)?,
+                None => manager.get(&vm)?,
+            };
+            let count = info.config.extra_screens + 1;
+            if json_out {
+                print_json(&json!({ "name": vm, "screens": count }));
+            } else {
+                dire!("Écrans de « {vm} » : {count}");
+            }
+        }
         Command::Export { vm, file } => {
             let file = file
                 .unwrap_or_else(|| PathBuf::from(format!("{vm}.{}", fv_core::EXPORT_EXTENSION)));

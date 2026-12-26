@@ -270,6 +270,25 @@ fn execute(cmd: &str, args: &Value, ctl: &dyn Control, console: &dyn Console) ->
                 Err(e) => Outcome::err("DeviceNotFound", e),
             }
         }
+        // Place des écrans sur le bureau de l'invité : `screens` = [[x, y, largeur, hauteur], …], principal d'abord.
+        "fv-screens" => {
+            let rects = args.get("screens").cloned().unwrap_or(Value::Null);
+            let Ok(rects) = serde_json::from_value::<Vec<(i32, i32, u32, u32)>>(rects) else {
+                return Outcome::err("GenericError", "paramètre « screens » invalide");
+            };
+            let rects = rects
+                .into_iter()
+                .map(|(x, y, width, height)| crate::screens::Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                });
+            match crate::screens::set_layout(rects.collect()) {
+                Ok(()) => Outcome::ret(json!({})),
+                Err(e) => Outcome::err("GenericError", e),
+            }
+        }
         // Appareils USB du Mac : `id` vient de `fvctl usb list`.
         "fv-usb-list" => Outcome::ret(json!(crate::usbhub::attached())),
         "fv-usb-attach" | "fv-usb-detach" => {

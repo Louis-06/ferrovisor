@@ -21,6 +21,7 @@ pub const ALLOWED_DLLS: &[&str] = &[
     "netapi32.dll",
     "ole32.dll",
     "oleaut32.dll",
+    "setupapi.dll",
     "shell32.dll",
     "combase.dll",
     "dwmapi.dll",

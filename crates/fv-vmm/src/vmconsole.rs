@@ -17,11 +17,15 @@ use crate::dev::virtio_input::{
 pub struct Inputs {
     pub keyboard: Option<InputHandle>,
     pub tablet: Option<InputHandle>,
+    /// Windows avec plusieurs écrans : clics et molette hors de l'écran principal (l'agent y place le curseur).
+    pub mouse: Option<InputHandle>,
 }
 
 pub struct VmConsole {
     pub ramfb: Arc<Ramfb>,
     pub gpu: Option<GpuHandle>,
+    /// Écrans supplémentaires.
+    pub extra: Vec<GpuHandle>,
     pub inputs: Inputs,
     pub ged: GedHandle,
     leds: Arc<AtomicU8>,
@@ -34,6 +38,7 @@ impl VmConsole {
     pub fn new(
         ramfb: Arc<Ramfb>,
         gpu: Option<GpuHandle>,
+        extra: Vec<GpuHandle>,
         inputs: Inputs,
         ged: GedHandle,
         leds: Arc<AtomicU8>,
@@ -42,6 +47,7 @@ impl VmConsole {
         Self {
             ramfb,
             gpu,
+            extra,
             inputs,
             ged,
             leds,
@@ -57,6 +63,63 @@ impl VmConsole {
             return 0;
         }
         (u64::from(v.min(size - 1)) * u64::from(ABS_MAX) / u64::from(size - 1)) as i32
+    }
+
+    /// Pointeur sur l'écran `screen`, vu par le client à la taille `view`.
+    fn pointer_on(&self, screen: usize, at: (u32, u32), buttons: u8, view: (u32, u32)) {
+        // Windows : la tablette ne couvre que l'écran principal.
+        let away = screen > 0 && self.inputs.mouse.is_some();
+        let device = if away {
+            &self.inputs.mouse
+        } else {
+            &self.inputs.tablet
+        };
+        let Some(device) = device else { return };
+        let mut ev = Vec::new();
+        if !away {
+            let (x, y) = if self.extra.is_empty() || self.inputs.mouse.is_some() {
+                (Self::abs(at.0, view.0), Self::abs(at.1, view.1))
+            } else {
+                let sizes: Vec<_> = self
+                    .gpu
+                    .iter()
+                    .chain(&self.extra)
+                    .map(GpuHandle::size)
+                    .collect();
+                crate::screens::place(&crate::screens::layout(), &sizes, screen, at, view)
+            };
+            ev.push(InputEvent::new(EV_ABS, ABS_X, x));
+            ev.push(InputEvent::new(EV_ABS, ABS_Y, y));
+        }
+        let mut prev = self.buttons.lock().unwrap();
+        let changed = *prev ^ buttons;
+        // RFB : bit 0 gauche, 1 milieu, 2 droit, 3/4 molette haut/bas, 5/6 molette gauche/droite.
+        for (bit, code) in [(0u8, BTN_LEFT), (1, BTN_MIDDLE), (2, BTN_RIGHT)] {
+            if changed & (1 << bit) != 0 {
+                ev.push(InputEvent::new(
+                    EV_KEY,
+                    code,
+                    i32::from(buttons & (1 << bit) != 0),
+                ));
+            }
+        }
+        // La molette est un « bouton » dont seul l'appui compte (un cran par appui).
+        let pressed = changed & buttons;
+        for (bit, code, value) in [
+            (3u8, REL_WHEEL, 1),
+            (4, REL_WHEEL, -1),
+            (5, REL_HWHEEL, -1),
+            (6, REL_HWHEEL, 1),
+        ] {
+            if pressed & (1 << bit) != 0 {
+                ev.push(InputEvent::new(EV_REL, code, value));
+            }
+        }
+        *prev = buttons;
+        drop(prev);
+        if !ev.is_empty() {
+            device.send(&ev);
+        }
     }
 }
 
@@ -104,44 +167,51 @@ impl Console for VmConsole {
     }
 
     fn pointer(&self, x: u32, y: u32, buttons: u8, width: u32, height: u32) {
-        let Some(t) = &self.inputs.tablet else { return };
-        let mut ev = vec![
-            InputEvent::new(EV_ABS, ABS_X, Self::abs(x, width)),
-            InputEvent::new(EV_ABS, ABS_Y, Self::abs(y, height)),
-        ];
-        let mut prev = self.buttons.lock().unwrap();
-        let changed = *prev ^ buttons;
-        // RFB : bit 0 gauche, 1 milieu, 2 droit, 3/4 molette haut/bas, 5/6 molette gauche/droite.
-        for (bit, code) in [(0u8, BTN_LEFT), (1, BTN_MIDDLE), (2, BTN_RIGHT)] {
-            if changed & (1 << bit) != 0 {
-                ev.push(InputEvent::new(
-                    EV_KEY,
-                    code,
-                    i32::from(buttons & (1 << bit) != 0),
-                ));
-            }
-        }
-        // La molette est un « bouton » dont seul l'appui compte (un cran par appui).
-        let pressed = changed & buttons;
-        for (bit, code, value) in [
-            (3u8, REL_WHEEL, 1),
-            (4, REL_WHEEL, -1),
-            (5, REL_HWHEEL, -1),
-            (6, REL_HWHEEL, 1),
-        ] {
-            if pressed & (1 << bit) != 0 {
-                ev.push(InputEvent::new(EV_REL, code, value));
-            }
-        }
-        *prev = buttons;
-        drop(prev);
-        t.send(&ev);
+        self.pointer_on(0, (x, y), buttons, (width, height));
     }
 
     fn leds(&self) -> Option<u8> {
         self.leds_known
             .load(Ordering::Acquire)
             .then(|| self.leds.load(Ordering::Acquire))
+    }
+}
+
+/// Écran supplémentaire : sa propre image, le clavier et la souris de la machine.
+pub struct ExtraConsole {
+    pub vm: Arc<VmConsole>,
+    /// 1 pour le premier écran supplémentaire.
+    pub screen: usize,
+}
+
+impl ExtraConsole {
+    fn gpu(&self) -> &GpuHandle {
+        &self.vm.extra[self.screen - 1]
+    }
+}
+
+impl Console for ExtraConsole {
+    fn generation(&self) -> Option<u64> {
+        Some(self.gpu().generation())
+    }
+    fn with_frame(&self, f: &mut dyn FnMut(FrameRef<'_>)) -> bool {
+        self.gpu().with_frame(f)
+    }
+    fn request_resize(&self, width: u32, height: u32) -> bool {
+        self.gpu().request_resize(width, height)
+    }
+    fn cursor(&self) -> (u64, Option<Arc<CursorShape>>) {
+        self.gpu().cursor()
+    }
+    fn key(&self, evdev: u16, down: bool) {
+        self.vm.key(evdev, down);
+    }
+    fn pointer(&self, x: u32, y: u32, buttons: u8, width: u32, height: u32) {
+        self.vm
+            .pointer_on(self.screen, (x, y), buttons, (width, height));
+    }
+    fn leds(&self) -> Option<u8> {
+        self.vm.leds()
     }
 }
 
@@ -174,9 +244,11 @@ mod tests {
         let c = VmConsole::new(
             Ramfb::new(mem.clone()),
             None,
+            Vec::new(),
             Inputs {
                 keyboard: Some(kbd.clone()),
                 tablet: Some(tab.clone()),
+                mouse: None,
             },
             ged,
             Arc::new(AtomicU8::new(0)),
@@ -199,6 +271,43 @@ mod tests {
                 InputEvent::SYNC
             ]
         );
+    }
+
+    #[test]
+    fn ecrans_supplementaires() {
+        use crate::dev::virtio_gpu::new_screen;
+        let (mut c, _, tab, mem) = console();
+        let irq = Arc::new(TestIrq::default());
+        let msi = Arc::new(crate::msi::NullMsi);
+        let screen = |n| {
+            let (irq, msi) = (irq.clone(), msi.clone());
+            new_screen(mem.clone(), irq, msi, (800, 600), false, n).1
+        };
+        c.gpu = Some(screen(0));
+        c.extra = vec![screen(1)];
+        let x = |t: &InputHandle| {
+            let ev = t.pending_events();
+            let last = ev.iter().rfind(|e| e.kind == EV_ABS && e.code == ABS_X);
+            last.map(|e| e.value)
+        };
+        // Linux : la tablette couvre le bureau entier.
+        c.pointer_on(0, (799, 0), 0, (800, 600));
+        assert!((ABS_MAX as i32 / 2 - 40..=ABS_MAX as i32 / 2).contains(&x(&tab).unwrap()));
+        c.pointer_on(1, (799, 0), 0, (800, 600));
+        assert_eq!(x(&tab), Some(ABS_MAX as i32));
+        // Windows : la tablette reste à l'écran principal, la souris ne donne que clics et molette.
+        let (_p, mouse) = new_input(InputKind::Mouse, mem.clone(), irq.clone(), msi, None);
+        c.inputs.mouse = Some(mouse.clone());
+        c.pointer_on(0, (799, 0), 0, (800, 600));
+        assert_eq!(x(&tab), Some(ABS_MAX as i32));
+        c.pointer_on(1, (10, 10), 0, (800, 600));
+        assert!(mouse.pending_events().is_empty());
+        c.pointer_on(1, (10, 10), 1, (800, 600));
+        assert_eq!(
+            mouse.pending_events(),
+            vec![InputEvent::new(EV_KEY, BTN_LEFT, 1), InputEvent::SYNC]
+        );
+        assert!(tab.pending_events().is_empty());
     }
 
     #[test]

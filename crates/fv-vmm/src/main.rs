@@ -52,6 +52,8 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
                         dossier partagé virtio-fs (Linux : mount -t virtiofs TAG ...), répétable ;
                         l'invité voit uid:gid (1000 par défaut), jamais rien hors de DOSSIER
   --protect DOSSIER     jamais montré par un dossier partagé, même s'il est dedans ; répétable
+  --extra-screens N     écrans en plus du principal (0 à 2) : `vnc2.sock`, `vnc3.sock` à côté de la socket --vnc
+  --screen-mouse        souris relative pour ces écrans (invités Windows)
   --input               clavier et tablette virtio-input
   --vnc unix:CHEMIN     serveur VNC (RFB 3.8) de l'écran et des entrées, sur un socket Unix
   --qmp CHEMIN          socket de contrôle (QMP : system_powerdown, system_reset, quit,
@@ -81,6 +83,8 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
         gl_hostmem_mib: u64,
         gl_opengl: bool,
         gpu_boot_screen: bool,
+        extra_screens: u32,
+        screen_mouse: bool,
         input: bool,
         agent_socket: Option<PathBuf>,
         agent_port: String,
@@ -128,6 +132,8 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             gl_hostmem_mib: 4096,
             gl_opengl: false,
             gpu_boot_screen: false,
+            extra_screens: 0,
+            screen_mouse: false,
             input: false,
             agent_socket: None,
             tpm: None,
@@ -244,6 +250,14 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
                 }
                 "--gl-engine" => a.gl_opengl = true,
                 "--gpu-boot-screen" => a.gpu_boot_screen = true,
+                "--extra-screens" => {
+                    a.extra_screens = val("--extra-screens")?
+                        .parse()
+                        .ok()
+                        .filter(|n| *n <= fv_vmm::screens::MAX_EXTRA)
+                        .ok_or("--extra-screens : 0, 1 ou 2 attendu")?;
+                }
+                "--screen-mouse" => a.screen_mouse = true,
                 "--3d-prefix" => a.gl_prefix = Some(val("--3d-prefix")?.into()),
                 "--hostmem" => {
                     a.gl_hostmem_mib = val("--hostmem")?
@@ -381,14 +395,26 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
         // Écran, entrées et contrôle : sockets prêts avant que le fichier pid n'annonce la VM.
         let hub = Hub::new();
         let chub = ControlHub::new();
-        let mut vnc = None;
+        let mut vnc = Vec::new();
+        let extra_hubs: Vec<_> = (0..args.extra_screens).map(|_| Hub::new()).collect();
         let mut qmp = None;
         if let Some(p) = &args.vnc {
-            match VncServer::serve(p, hub.clone(), &format!("Ferrovisor ({})", args.name)) {
-                Ok(s) => vnc = Some(s),
+            match VncServer::serve(p, hub.clone(), &format!("Ferrovisor ({})", args.name), true) {
+                Ok(s) => vnc.push(s),
                 Err(e) => {
                     eprintln!("fv-vmm : socket VNC {} : {e}", p.display());
                     return ExitCode::from(1);
+                }
+            }
+            for (i, h) in extra_hubs.iter().enumerate() {
+                let p = p.with_file_name(format!("vnc{}.sock", i + 2));
+                let name = format!("Ferrovisor ({}) {}", args.name, i + 2);
+                match VncServer::serve(&p, h.clone(), &name, false) {
+                    Ok(s) => vnc.push(s),
+                    Err(e) => {
+                        eprintln!("fv-vmm : socket VNC {} : {e}", p.display());
+                        return ExitCode::from(1);
+                    }
                 }
             }
             // Sans elle, l'app affiche tout par RFB : une erreur n'arrête rien.
@@ -457,6 +483,8 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             gl_hostmem_mib: args.gl_hostmem_mib,
             gl_opengl: args.gl_opengl,
             gpu_boot_screen: args.gpu_boot_screen,
+            extra_screens: args.extra_screens,
+            screen_mouse: args.screen_mouse,
             input: args.input,
             agent: args
                 .agent_socket
@@ -488,6 +516,9 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             // Veilleur : signaux et délai.
             let stop = vm.stop_handle();
             hub.attach(stop.console());
+            for (h, c) in extra_hubs.iter().zip(stop.extra_consoles()) {
+                h.attach(c);
+            }
             chub.attach(stop.clone());
             let final_handle = stop.clone();
             let done = Arc::new(AtomicBool::new(false));
@@ -558,6 +589,7 @@ Usage : fv-vmm --code <firmware.fd> --vars <variables.fd> [options]
             }
             let exit = vm.run();
             hub.detach();
+            extra_hubs.iter().for_each(|h| h.detach());
             chub.detach();
             done.store(true, Ordering::SeqCst);
             watcher.thread().unpark();

@@ -228,6 +228,13 @@ public final class AgentClient: Sendable {
         try session.dragProbe(seq: seq, x: Int32(clamping: x), y: Int32(clamping: y))
     }
 
+    /// Met le curseur de Windows sur l'écran supplémentaire `screen`, vu à la taille `size`.
+    public func pointerAt(screen: Int, x: Int, y: Int, size: (width: Int, height: Int)) -> Bool {
+        session.pointerAt(
+            screen: UInt32(screen), x: UInt32(max(0, x)), y: UInt32(max(0, y)),
+            width: UInt32(size.width), height: UInt32(size.height))
+    }
+
     /// Fin de la session de glisser côté Mac.
     public func dragFinish(seq: UInt64, dropped: Bool) throws {
         try session.dragFinish(seq: seq, dropped: dropped)

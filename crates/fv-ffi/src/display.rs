@@ -131,14 +131,14 @@ impl DirectFrame {
 
 #[uniffi::export]
 impl DisplaySession {
-    /// Se connecte à l'écran de la VM `vm_name` (VM en cours, frontend « app »).
+    /// Se connecte à l'écran `screen` de la VM `vm_name` (VM en cours) : 0 pour le principal.
     #[uniffi::constructor]
-    pub fn open(vm_name: String) -> Result<Arc<Self>, FvError> {
+    pub fn open(vm_name: String, screen: u32) -> Result<Arc<Self>, FvError> {
         let bundle =
             VmBundle::named(&vms_root(), &vm_name).map_err(|e| FvError::InvalidConfig {
                 message: fv_i18n::tr(e.to_string()),
             })?;
-        let sock = bundle.vnc_socket();
+        let sock = bundle.screen_socket(screen);
         if !sock.exists() {
             return Err(FvError::Backend {
                 message: fv_i18n::tr("l'écran de la VM n'est pas disponible (VM arrêtée)"),
@@ -155,7 +155,9 @@ impl DisplaySession {
         Ok(Arc::new(Self {
             source,
             handle,
-            direct: DirectView::connect(&sock.with_file_name("image.sock")).ok(),
+            direct: (screen == 0)
+                .then(|| DirectView::connect(&sock.with_file_name("image.sock")).ok())
+                .flatten(),
             iso_keyboard: AtomicBool::new(false),
             layout: Mutex::new(
                 bundle
@@ -406,7 +408,7 @@ mod tests {
         std::fs::create_dir_all(bundle.run_dir()).unwrap();
         let server = fake_server(&bundle.vnc_socket());
 
-        let session = DisplaySession::open("t".into()).unwrap();
+        let session = DisplaySession::open("t".into(), 0).unwrap();
         assert_eq!(
             session.size(),
             DisplaySize {
@@ -491,11 +493,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::env::set_var("FV_HOME", dir.path());
         assert!(matches!(
-            DisplaySession::open("zz".into()),
+            DisplaySession::open("zz".into(), 0),
             Err(FvError::Backend { .. })
         ));
         assert!(matches!(
-            DisplaySession::open("../x".into()),
+            DisplaySession::open("../x".into(), 0),
             Err(FvError::InvalidConfig { .. })
         ));
     }

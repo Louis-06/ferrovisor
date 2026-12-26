@@ -68,3 +68,27 @@ n'est rendue qu'à la suppression de celui-ci.
 
 **Essayé.** Windows 11 (disque de 64 Gio) : 23,7 Gio signalés en 4 s, fichier passé de 43 à 38 Gio, puis 2 Gio de fichiers supprimés et rendus
 sans rien demander. Ubuntu : même chose. Écritures et libérations mêlées pendant plusieurs minutes : aucun fichier abîmé, `chkdsk` et `fsck` sans erreur.
+
+## 30f. Plusieurs écrans par VM
+
+Une VM peut avoir jusqu'à trois écrans, chacun dans sa fenêtre : « Nombre d'écrans » dans les réglages d'écran, VM arrêtée, ou
+`fvctl screens <vm> 3`. Une fenêtre fermée se rouvre par le menu « Machine ». La résolution de chaque écran suit sa fenêtre.
+
+| | Windows | Linux |
+| --- | --- | --- |
+| Carte graphique | une par écran : ses pilotes n'ont qu'une sortie | une seule à plusieurs sorties, 3D comprise |
+| Pilote des écrans 2 et 3 | viogpudo (2D) : le pilote 3D refuse une carte sans 3D | celui du noyau |
+| Souris | l'agent place le curseur, une souris virtuelle clique | la tablette couvre tout le bureau |
+
+- **Windows donne d'office le pilote 3D aux nouvelles cartes.** Le service de l'agent leur remet viogpudo, une carte à la fois par les
+  fonctions de classe de SetupAPI : `pnputil` et `DiInstallDevice` changeraient aussi la carte principale.
+- **La tablette absolue de Windows ne couvre que l'écran principal.** Hors de lui, l'app envoie la position à l'agent (`PointerAt`), puis le
+  clic 15 ms plus tard. Sans agent, la souris reste donc sur l'écran principal.
+- **Sous Linux, l'agent annonce la place des écrans** (Mutter ou RandR), que le moteur applique à la tablette : un écran déplacé dans les
+  réglages de l'invité reste juste.
+
+**Essayé** : Windows 11 en 3D, Ubuntu GNOME (Wayland, 3D, 100 et 200 %), Kali Xfce (X11, 2D et 3D). Trois écrans, tailles changées à chaud,
+clics justes au pixel, redémarrage ; suspension et reprise sous Kali 2D.
+
+**Limites.** La Cohérence demande un seul écran. Les programmes 3D sont accélérés sur l'écran principal de Windows ; les autres reçoivent une
+copie. Le glisser-déposer de fichiers se fait sur l'écran principal. Windows choisit l'ordre des écrans : il se change dans ses paramètres.

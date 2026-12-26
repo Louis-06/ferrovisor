@@ -38,6 +38,8 @@ mod power;
 #[cfg(windows)]
 mod prive;
 #[cfg(windows)]
+mod screens;
+#[cfg(windows)]
 mod service;
 #[cfg(windows)]
 mod share;

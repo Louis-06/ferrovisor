@@ -873,6 +873,13 @@ impl Default for UsbConfig {
     }
 }
 
+/// Écrans supplémentaires d'une VM, au plus.
+pub const MAX_EXTRA_SCREENS: u32 = 2;
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
 /// Configuration complète d'une VM (stockée dans `config.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VmConfig {
@@ -899,6 +906,9 @@ pub struct VmConfig {
     /// Prises USB pour les appareils du Mac (matériel : fixé VM arrêtée).
     #[serde(default)]
     pub usb_ports: bool,
+    /// Écrans en plus du principal, 0 à [`MAX_EXTRA_SCREENS`] (matériel : fixé VM arrêtée).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub extra_screens: u32,
     /// Virtualisation imbriquée : la VM peut lancer ses propres VM (KVM sous Linux).
     #[serde(default)]
     pub nested: bool,
@@ -955,6 +965,7 @@ impl VmConfig {
             mic: false,
             nested: false,
             usb_ports: true,
+            extra_screens: 0,
             start_at_login: false,
             auto_snapshots: AutoSnapshots::default(),
             template: false,

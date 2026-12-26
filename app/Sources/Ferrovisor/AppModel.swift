@@ -68,6 +68,7 @@ final class AppModel {
 
     /// Sessions d'affichage ouvertes, par nom de VM (une fenêtre « Écran » chacune).
     @ObservationIgnored private var displayModels: [String: DisplayModel] = [:]
+    @ObservationIgnored private var extraDisplayModels: [ExtraScreen: DisplayModel] = [:]
 
     /// VM dont la finalisation d'installation a déjà été tentée (une seule fois par passage en
     /// `finalizing`, jamais de boucle si elle échoue).
@@ -631,6 +632,30 @@ final class AppModel {
         let m = DisplayModel(name: name, resizer: resizer)
         displayModels[name] = m
         return m
+    }
+
+    /// Un écran supplémentaire : sa taille passe toujours par la carte graphique, jamais par l'agent.
+    func extraDisplayModel(for target: ExtraScreen) -> DisplayModel {
+        if let m = extraDisplayModels[target] { return m }
+        let resizer = DisplayResizeController(
+            name: "\(target.vm) (\(target.screen + 1))", remembered: nil, agent: { nil },
+            remember: { _ in }, onSize: { _ in }, virtioOnly: { true })
+        let m = DisplayModel(name: target.vm, screen: target.screen, resizer: resizer)
+        extraDisplayModels[target] = m
+        return m
+    }
+
+    func closeExtraDisplay(_ target: ExtraScreen) {
+        extraDisplayModels.removeValue(forKey: target)?.close()
+    }
+
+    func setExtraScreens(_ name: String, _ extra: Int) async {
+        do {
+            try await service.setExtraScreens(name, extra)
+        } catch {
+            errorMessage = message(for: error)
+        }
+        await refresh()
     }
 
     func closeDisplay(_ name: String) {

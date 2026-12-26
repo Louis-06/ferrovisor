@@ -85,9 +85,12 @@ pub(super) struct Shared {
     pub(super) generation: AtomicU64,
     /// Taille annoncée par `GET_DISPLAY_INFO` (changée par les demandes de l'hôte).
     pub(super) requested: Mutex<(u32, u32)>,
-    pub(super) events_read: AtomicU32,
+    /// Commun aux écrans d'une même carte.
+    pub(super) events_read: Arc<AtomicU32>,
     /// Fréquence annoncée dans l'EDID (Hz) : 60, ou celle de l'écran du Mac avec la carte 3D.
     pub(super) refresh: u32,
+    /// Numéro de l'écran (0 : principal), que l'invité lit dans l'EDID.
+    pub(super) screen: u16,
     /// Curseur matériel : compteur de changements et forme.
     pub(super) cursor: Mutex<(u64, Option<Arc<CursorShape>>)>,
 }
@@ -106,6 +109,7 @@ impl Shared {
     /// forme n'est connue (machine restaurée), la position étant celle du pointeur du client.
     pub(super) fn cursor_command(
         &self,
+        index: u32,
         cmd: &[u8],
         read: impl FnOnce(u32) -> Option<(u32, u32, Vec<u8>)>,
     ) {
@@ -126,7 +130,7 @@ impl Shared {
             CMD_MOVE_CURSOR => id != 0 && self.cursor.lock().unwrap().1.is_none(),
             _ => false,
         };
-        if !wanted || scanout != 0 {
+        if !wanted || scanout != index {
             return;
         }
         if id == 0 {
@@ -147,12 +151,22 @@ impl Shared {
         }));
     }
 
+    #[cfg(test)]
     pub(super) fn new(xres: u32, yres: u32) -> Arc<Self> {
-        Self::with_refresh(xres, yres, 60)
+        Self::with_refresh(xres, yres, 60, 0)
     }
 
-    pub(super) fn with_refresh(xres: u32, yres: u32, refresh: u32) -> Arc<Self> {
+    /// Une autre sortie de la même carte.
+    fn output(&self, screen: u16) -> Arc<Self> {
+        let (w, h) = *self.requested.lock().unwrap();
+        let mut out = Self::with_refresh(w, h, self.refresh, screen);
+        Arc::get_mut(&mut out).unwrap().events_read = self.events_read.clone();
+        out
+    }
+
+    pub(super) fn with_refresh(xres: u32, yres: u32, refresh: u32, screen: u16) -> Arc<Self> {
         Arc::new(Self {
+            screen,
             refresh,
             frame: Mutex::new(Frame {
                 width: 0,
@@ -161,7 +175,7 @@ impl Shared {
             }),
             generation: AtomicU64::new(0),
             requested: Mutex::new((xres, yres)),
-            events_read: AtomicU32::new(0),
+            events_read: Arc::default(),
             cursor: Mutex::new((0, None)),
         })
     }
@@ -226,6 +240,16 @@ impl GpuHandle {
             .fetch_or(EVENT_DISPLAY, Ordering::AcqRel);
         self.core.config_changed();
         true
+    }
+
+    /// Taille de l'écran actif, sinon celle demandée à l'invité.
+    pub fn size(&self) -> (u32, u32) {
+        let fr = self.shared.frame.lock().unwrap();
+        if fr.width != 0 && fr.height != 0 {
+            return (fr.width, fr.height);
+        }
+        drop(fr);
+        self.requested_size()
     }
 
     /// Taille actuellement demandée à l'invité.
@@ -405,7 +429,23 @@ pub struct VirtioGpu {
     pub(super) shared: Arc<Shared>,
     mem: Arc<GuestMemory>,
     resources: HashMap<u32, Resource>,
+    /// Sorties de la carte ; la première est l'écran de `shared`.
+    outputs: Vec<Output>,
+}
+
+/// Sortie de la carte : son image et ce qu'elle montre.
+struct Output {
+    shared: Arc<Shared>,
     scanout: Option<Scanout>,
+}
+
+impl Output {
+    fn new(shared: Arc<Shared>) -> Self {
+        Self {
+            shared,
+            scanout: None,
+        }
+    }
 }
 
 fn le32(b: &[u8], i: usize) -> Option<u32> {
@@ -418,10 +458,10 @@ impl VirtioGpu {
     pub(super) fn state(shared: Arc<Shared>, mem: Arc<GuestMemory>) -> Self {
         Self {
             trace: std::env::var_os("FV_VMM_TRACE_VIRTIO").is_some(),
+            outputs: vec![Output::new(shared.clone())],
             shared,
             mem,
             resources: HashMap::new(),
-            scanout: None,
         }
     }
 
@@ -520,12 +560,23 @@ impl VirtioGpu {
     }
 
     /// Éteint l'écran 2D (un scanout blob prend le relais).
-    pub(super) fn clear_scanout(&mut self) {
-        self.scanout = None;
+    pub(super) fn clear_scanout(&mut self, out: usize) {
+        self.outputs[out].scanout = None;
     }
 
-    pub(super) fn resize_frame_pub(&self, w: u32, h: u32) {
-        self.resize_frame(w, h);
+    pub(super) fn resize_frame_pub(&self, out: usize, w: u32, h: u32) {
+        self.resize_frame(out, w, h);
+    }
+
+    /// Ajoute `extra` sorties à la carte.
+    pub(super) fn add_outputs(&mut self, extra: u16) {
+        for n in 1..=extra {
+            self.outputs.push(Output::new(self.shared.output(n)));
+        }
+    }
+
+    pub(super) fn output(&self, i: usize) -> &Arc<Shared> {
+        &self.outputs[i].shared
     }
 
     /// Ressources 2D (pixels et support de l'invité), écran, image présentée et taille demandée.
@@ -548,21 +599,23 @@ impl VirtioGpu {
                 w.u32(*len);
             }
         }
-        w.bool(self.scanout.is_some());
-        if let Some(s) = &self.scanout {
-            w.u32(s.resource);
-            for v in [s.rect.x, s.rect.y, s.rect.w, s.rect.h] {
-                w.u32(v);
+        for out in &self.outputs {
+            w.bool(out.scanout.is_some());
+            if let Some(s) = &out.scanout {
+                w.u32(s.resource);
+                for v in [s.rect.x, s.rect.y, s.rect.w, s.rect.h] {
+                    w.u32(v);
+                }
             }
+            let (rw, rh) = *out.shared.requested.lock().unwrap();
+            w.u32(rw);
+            w.u32(rh);
+            w.u32(out.shared.events_read.load(Ordering::Acquire));
+            let f = out.shared.frame.lock().unwrap();
+            w.u32(f.width);
+            w.u32(f.height);
+            w.sparse(&f.pixels);
         }
-        let (rw, rh) = *self.shared.requested.lock().unwrap();
-        w.u32(rw);
-        w.u32(rh);
-        w.u32(self.shared.events_read.load(Ordering::Acquire));
-        let f = self.shared.frame.lock().unwrap();
-        w.u32(f.width);
-        w.u32(f.height);
-        w.sparse(&f.pixels);
     }
 
     pub(super) fn load_2d(&mut self, r: &mut SnapReader) -> SnapResult<()> {
@@ -615,48 +668,54 @@ impl VirtioGpu {
             res.set_backing(backing);
             self.resources.insert(id, res);
         }
-        self.scanout = if r.bool()? {
-            let resource = r.u32()?;
-            let rect = Rect {
-                x: r.u32()?,
-                y: r.u32()?,
-                w: r.u32()?,
-                h: r.u32()?,
+        let resources = &self.resources;
+        for out in &mut self.outputs {
+            out.scanout = if r.bool()? {
+                let resource = r.u32()?;
+                let rect = Rect {
+                    x: r.u32()?,
+                    y: r.u32()?,
+                    w: r.u32()?,
+                    h: r.u32()?,
+                };
+                // Mêmes bornes que `set_scanout` ; la ressource peut avoir été détruite depuis.
+                let fits = resources
+                    .get(&resource)
+                    .map_or(true, |res| rect.within(res.width, res.height));
+                if rect.w > MAX_SIZE.0 || rect.h > MAX_SIZE.1 || !fits {
+                    return crate::snap::err("virtio-gpu : écran hors de sa ressource");
+                }
+                Some(Scanout { resource, rect })
+            } else {
+                None
             };
-            // Mêmes bornes que `set_scanout` ; la ressource peut avoir été détruite depuis.
-            let fits = self
-                .resources
-                .get(&resource)
-                .map_or(true, |res| rect.within(res.width, res.height));
-            if rect.w > MAX_SIZE.0 || rect.h > MAX_SIZE.1 || !fits {
-                return crate::snap::err("virtio-gpu : écran hors de sa ressource");
+            let (rw, rh) = (r.u32()?, r.u32()?);
+            *out.shared.requested.lock().unwrap() = (rw, rh);
+            out.shared.events_read.store(r.u32()?, Ordering::Release);
+            let (fw, fh) = (r.u32()?, r.u32()?);
+            let pixels = r.sparse(MAX_HOST_BYTES as usize)?;
+            if fw > MAX_DIM
+                || fh > MAX_DIM
+                || pixels.len() as u64 != u64::from(fw) * u64::from(fh) * 4
+            {
+                return crate::snap::err("virtio-gpu : image présentée incohérente");
             }
-            Some(Scanout { resource, rect })
-        } else {
-            None
-        };
-        let (rw, rh) = (r.u32()?, r.u32()?);
-        *self.shared.requested.lock().unwrap() = (rw, rh);
-        self.shared.events_read.store(r.u32()?, Ordering::Release);
-        let (fw, fh) = (r.u32()?, r.u32()?);
-        let pixels = r.sparse(MAX_HOST_BYTES as usize)?;
-        if fw > MAX_DIM || fh > MAX_DIM || pixels.len() as u64 != u64::from(fw) * u64::from(fh) * 4
-        {
-            return crate::snap::err("virtio-gpu : image présentée incohérente");
+            let mut f = out.shared.frame.lock().unwrap();
+            f.width = fw;
+            f.height = fh;
+            f.pixels = pixels;
+            drop(f);
+            out.shared.generation.fetch_add(1, Ordering::AcqRel);
         }
-        let mut f = self.shared.frame.lock().unwrap();
-        f.width = fw;
-        f.height = fh;
-        f.pixels = pixels;
-        drop(f);
-        self.shared.generation.fetch_add(1, Ordering::AcqRel);
         Ok(())
     }
 
     pub(super) fn reset_state(&mut self) {
         self.resources.clear();
-        self.scanout = None;
-        self.shared.set_cursor(None);
+        for out in &mut self.outputs {
+            out.scanout = None;
+            out.shared.set_cursor(None);
+        }
     }
 
     fn host_bytes(&self) -> u64 {
@@ -673,8 +732,8 @@ impl VirtioGpu {
             .sum()
     }
 
-    fn resize_frame(&self, w: u32, h: u32) {
-        let mut f = self.shared.frame.lock().unwrap();
+    fn resize_frame(&self, out: usize, w: u32, h: u32) {
+        let mut f = self.outputs[out].shared.frame.lock().unwrap();
         if (f.width, f.height) != (w, h) {
             f.width = w;
             f.height = h;
@@ -683,7 +742,8 @@ impl VirtioGpu {
     }
 
     /// Copie `r` (coordonnées de la ressource) de la ressource vers l'image de l'écran.
-    fn copy_to_frame(&self, res: &Resource, scan: &Scanout, r: Rect) {
+    fn copy_to_frame(&self, out: usize, res: &Resource, scan: &Scanout, r: Rect) {
+        let shared = &self.outputs[out].shared;
         // Intersection avec la zone d'écran.
         let s = scan.rect;
         let x0 = r.x.max(s.x);
@@ -693,7 +753,7 @@ impl VirtioGpu {
         if x1 <= x0 || y1 <= y0 {
             return;
         }
-        let mut f = self.shared.frame.lock().unwrap();
+        let mut f = shared.frame.lock().unwrap();
         if f.width != s.w || f.height != s.h {
             return;
         }
@@ -704,15 +764,17 @@ impl VirtioGpu {
             f.pixels[dst..dst + row_bytes].copy_from_slice(&res.pixels[src..src + row_bytes]);
         }
         drop(f);
-        self.shared.generation.fetch_add(1, Ordering::AcqRel);
+        shared.generation.fetch_add(1, Ordering::AcqRel);
     }
 
     fn display_info(&self) -> Vec<u8> {
-        let (w, h) = *self.shared.requested.lock().unwrap();
         let mut d = vec![0u8; MAX_SCANOUTS * 24];
-        d[8..12].copy_from_slice(&w.to_le_bytes());
-        d[12..16].copy_from_slice(&h.to_le_bytes());
-        d[16..20].copy_from_slice(&1u32.to_le_bytes()); // enabled
+        for (d, out) in d.chunks_exact_mut(24).zip(&self.outputs) {
+            let (w, h) = *out.shared.requested.lock().unwrap();
+            d[8..12].copy_from_slice(&w.to_le_bytes());
+            d[12..16].copy_from_slice(&h.to_le_bytes());
+            d[16..20].copy_from_slice(&1u32.to_le_bytes()); // enabled
+        }
         d
     }
 
@@ -733,12 +795,13 @@ impl VirtioGpu {
                 return h.response(RESP_OK_DISPLAY_INFO, &self.display_info());
             }
             CMD_GET_EDID => {
-                if le32(body, 0) != Some(0) {
+                let Some(out) = le32(body, 0).and_then(|i| self.outputs.get(i as usize)) else {
                     return h.response(RESP_ERR_INVALID_SCANOUT_ID, &[]);
-                }
-                let (w, hh) = *self.shared.requested.lock().unwrap();
+                };
+                let (w, hh) = *out.shared.requested.lock().unwrap();
                 let mut e = vec![0u8; 8 + 1024];
-                let blocks = edid(w, hh, self.shared.refresh);
+                let mut blocks = edid(w, hh, out.shared.refresh);
+                edid_screen(&mut blocks, out.shared.screen);
                 e[0..4].copy_from_slice(&(blocks.len() as u32).to_le_bytes());
                 e[8..8 + blocks.len()].copy_from_slice(&blocks);
                 return h.response(RESP_OK_EDID, &e);
@@ -795,8 +858,10 @@ impl VirtioGpu {
         if self.resources.remove(&id).is_none() {
             return RESP_ERR_INVALID_RESOURCE_ID;
         }
-        if self.scanout.as_ref().is_some_and(|s| s.resource == id) {
-            self.scanout = None;
+        for out in &mut self.outputs {
+            if out.scanout.as_ref().is_some_and(|s| s.resource == id) {
+                out.scanout = None;
+            }
         }
         RESP_OK_NODATA
     }
@@ -805,12 +870,13 @@ impl VirtioGpu {
         let (Some(r), Some(sid), Some(rid)) = (Rect::parse(b), le32(b, 16), le32(b, 20)) else {
             return RESP_ERR_INVALID_PARAMETER;
         };
-        if sid != 0 {
+        let out = sid as usize;
+        if out >= self.outputs.len() {
             return RESP_ERR_INVALID_SCANOUT_ID;
         }
         if rid == 0 || r.w == 0 || r.h == 0 {
             // Écran éteint : l'image reste celle de la dernière présentation.
-            self.scanout = None;
+            self.outputs[out].scanout = None;
             return RESP_OK_NODATA;
         }
         let Some(res) = self.resources.get(&rid) else {
@@ -819,15 +885,16 @@ impl VirtioGpu {
         if !r.within(res.width, res.height) || r.w > MAX_SIZE.0 || r.h > MAX_SIZE.1 {
             return RESP_ERR_INVALID_PARAMETER;
         }
-        self.resize_frame(r.w, r.h);
+        self.resize_frame(out, r.w, r.h);
         let scan = Scanout {
             resource: rid,
             rect: r,
         };
-        self.copy_to_frame(res, &scan, r);
-        self.scanout = Some(scan);
+        self.copy_to_frame(out, res, &scan, r);
+        let out = &mut self.outputs[out];
+        out.scanout = Some(scan);
         // La taille a pu changer sans qu'aucune copie n'ait eu lieu (zone vide hors ressource).
-        self.shared.generation.fetch_add(1, Ordering::AcqRel);
+        out.shared.generation.fetch_add(1, Ordering::AcqRel);
         RESP_OK_NODATA
     }
 
@@ -841,8 +908,10 @@ impl VirtioGpu {
         if !r.within(res.width, res.height) {
             return RESP_ERR_INVALID_PARAMETER;
         }
-        if let Some(scan) = self.scanout.as_ref().filter(|s| s.resource == rid) {
-            self.copy_to_frame(res, scan, r);
+        for (i, out) in self.outputs.iter().enumerate() {
+            if let Some(scan) = out.scanout.as_ref().filter(|s| s.resource == rid) {
+                self.copy_to_frame(i, res, scan, r);
+            }
         }
         RESP_OK_NODATA
     }
@@ -977,7 +1046,7 @@ impl VirtioBackend for VirtioGpu {
                 .load(Ordering::Acquire)
                 .to_le_bytes(),
         );
-        c[8..12].copy_from_slice(&1u32.to_le_bytes()); // num_scanouts
+        c[8..12].copy_from_slice(&(self.outputs.len() as u32).to_le_bytes()); // num_scanouts
         let mut out = [0u8; 8];
         for (k, b) in out.iter_mut().enumerate().take(size.min(8)) {
             *b = c.get(off as usize + k).copied().unwrap_or(0);
@@ -1002,8 +1071,10 @@ impl VirtioBackend for VirtioGpu {
                 // remise au client, qui l'affiche à la place du curseur du Mac.
                 while let Some(chain) = io.pop(1) {
                     let cmd = io.read_chain(&chain);
-                    self.shared
-                        .cursor_command(&cmd, |id| self.resource_pixels(id));
+                    for (i, out) in (0..).zip(&self.outputs) {
+                        out.shared
+                            .cursor_command(i, &cmd, |id| self.resource_pixels(id));
+                    }
                     io.complete(1, &chain, 0);
                 }
             }
@@ -1037,14 +1108,51 @@ pub fn new_gpu(
     yres: u32,
     boot_screen: bool,
 ) -> (VirtioPci, GpuHandle) {
-    let shared = Shared::new(xres, yres);
-    let backend = VirtioGpu {
-        trace: std::env::var_os("FV_VMM_TRACE_VIRTIO").is_some(),
-        shared: shared.clone(),
-        mem: mem.clone(),
-        resources: HashMap::new(),
-        scanout: None,
+    new_screen(mem, irq, msi, (xres, yres), boot_screen, 0)
+}
+
+/// Comme [`new_gpu`], pour l'écran numéro `screen`.
+pub fn new_screen(
+    mem: Arc<GuestMemory>,
+    irq: Arc<dyn IrqLine>,
+    msi: Arc<dyn MsiSink>,
+    (xres, yres): (u32, u32),
+    boot_screen: bool,
+    screen: u16,
+) -> (VirtioPci, GpuHandle) {
+    let shared = Shared::with_refresh(xres, yres, 60, screen);
+    let backend = VirtioGpu::state(shared.clone(), mem.clone());
+    let (pci, core) = pci_device(mem, irq, msi, backend, boot_screen);
+    (pci, GpuHandle { shared, core })
+}
+
+/// Carte à plusieurs sorties (Linux) : l'écran principal, puis `extra` autres.
+pub fn new_multi_gpu(
+    mem: Arc<GuestMemory>,
+    irq: Arc<dyn IrqLine>,
+    msi: Arc<dyn MsiSink>,
+    (xres, yres): (u32, u32),
+    extra: u16,
+) -> (VirtioPci, Vec<GpuHandle>) {
+    let shared = Shared::with_refresh(xres, yres, 60, 0);
+    let mut backend = VirtioGpu::state(shared.clone(), mem.clone());
+    backend.add_outputs(extra);
+    let screens: Vec<_> = backend.outputs.iter().map(|o| o.shared.clone()).collect();
+    let (pci, core) = pci_device(mem, irq, msi, backend, true);
+    let handle = |shared| GpuHandle {
+        shared,
+        core: core.clone(),
     };
+    (pci, screens.into_iter().map(handle).collect())
+}
+
+fn pci_device(
+    mem: Arc<GuestMemory>,
+    irq: Arc<dyn IrqLine>,
+    msi: Arc<dyn MsiSink>,
+    backend: VirtioGpu,
+    boot_screen: bool,
+) -> (VirtioPci, VirtioHandle) {
     // Classe PCI « contrôleur d'affichage, autre » : 0x0380, comme `virtio-gpu-pci` de QEMU. Pas
     // 0x0300 (VGA) : le firmware en ferait la console et Windows resterait sans écran de démarrage.
     let (mut pci, core) = VirtioPci::new(
@@ -1062,7 +1170,7 @@ pub fn new_gpu(
     if !boot_screen {
         pci.add_unused_bar(0, FB_SEGMENT_BYTES);
     }
-    (pci, GpuHandle { shared, core })
+    (pci, core)
 }
 
 /// EDID 1.4 d'un écran de `w` × `h` pixels à 100 ppp (comme `qemu_edid_generate`), en blocs de 128 octets : le mode
@@ -1078,6 +1186,16 @@ pub fn edid(w: u32, h: u32, hz: u32) -> Vec<u8> {
     all[126] = n;
     all[127] = all[127].wrapping_sub(n);
     all
+}
+
+/// Distingue les écrans supplémentaires : code produit et nom (« Ferrovisor 2 »…).
+pub fn edid_screen(edid: &mut [u8], screen: u16) {
+    if screen == 0 {
+        return;
+    }
+    edid[10..12].copy_from_slice(&(screen + 1).to_le_bytes());
+    edid[77..90].copy_from_slice(format!("Ferrovisor {}\n", screen + 1).as_bytes());
+    edid[127] = checksum(&edid[..127]);
 }
 
 /// Lignes et colonnes hors image d'un mode (blanking réduit).
@@ -1226,26 +1344,9 @@ mod tests {
     }
 
     fn gpu(xres: u32, yres: u32) -> Gpu {
-        let shared = Arc::new(Shared {
-            refresh: 60,
-            frame: Mutex::new(Frame {
-                width: 0,
-                height: 0,
-                pixels: Vec::new(),
-            }),
-            generation: AtomicU64::new(0),
-            requested: Mutex::new((xres, yres)),
-            events_read: AtomicU32::new(0),
-            cursor: Mutex::new((0, None)),
-        });
+        let shared = Shared::new(xres, yres);
         let mem = Arc::new(GuestMemory::new(RAM, 8 * 1024 * 1024).unwrap());
-        let backend = VirtioGpu {
-            trace: false,
-            shared: shared.clone(),
-            mem: mem.clone(),
-            resources: HashMap::new(),
-            scanout: None,
-        };
+        let backend = VirtioGpu::state(shared.clone(), mem.clone());
         let irq = Arc::new(crate::bus::TestIrq::default());
         let rig = Rig::with_memory(mem, irq, Box::new(backend));
         let handle = GpuHandle {
@@ -1630,6 +1731,57 @@ mod tests {
     }
 
     #[test]
+    fn plusieurs_sorties_sur_une_carte() {
+        let shared = Shared::new(64, 64);
+        let mem = Arc::new(GuestMemory::new(0, 0x4000).unwrap());
+        let mut g = VirtioGpu::state(shared.clone(), mem.clone());
+        g.outputs.push(Output::new(shared.output(1)));
+        let second = g.outputs[1].shared.clone();
+        let words = |w: &[u32]| -> Vec<u8> { w.iter().flat_map(|v| v.to_le_bytes()).collect() };
+        // Une image de 6 × 2, coupée entre les deux écrans.
+        assert_eq!(g.create_2d(&words(&[1, 1, 6, 2])), RESP_OK_NODATA);
+        for (i, b) in g
+            .resources
+            .get_mut(&1)
+            .unwrap()
+            .pixels
+            .iter_mut()
+            .enumerate()
+        {
+            *b = (i / 4 % 6) as u8;
+        }
+        assert_eq!(g.set_scanout(&words(&[0, 0, 4, 2, 0, 1])), RESP_OK_NODATA);
+        assert_eq!(g.set_scanout(&words(&[4, 0, 2, 2, 1, 1])), RESP_OK_NODATA);
+        assert_eq!(
+            g.set_scanout(&words(&[0, 0, 4, 2, 2, 1])),
+            RESP_ERR_INVALID_SCANOUT_ID
+        );
+        let first = |s: &Shared| {
+            let f = s.frame.lock().unwrap();
+            (f.width, f.height, f.pixels[0])
+        };
+        assert_eq!((first(&shared), first(&second)), ((4, 2, 0), (2, 2, 4)));
+        *second.requested.lock().unwrap() = (800, 600);
+        let info = g.display_info();
+        assert_eq!((le32(&info, 8), le32(&info, 32)), (Some(64), Some(800)));
+        assert_eq!((le32(&info, 40), le32(&info, 64)), (Some(1), Some(0)));
+        second.events_read.store(1, Ordering::Release);
+        assert_eq!(g.config_read(0, 4), 1, "événement commun à la carte");
+
+        let mut w = SnapWriter::new();
+        g.save_2d(&mut w);
+        let bytes = w.into_bytes();
+        let mut h = VirtioGpu::state(Shared::new(64, 64), mem);
+        h.outputs.push(Output::new(h.shared.output(1)));
+        h.load_2d(&mut SnapReader::new(&bytes)).unwrap();
+        assert_eq!(first(&h.outputs[1].shared), (2, 2, 4));
+        assert_eq!(h.outputs[1].scanout.as_ref().unwrap().rect.x, 4);
+        // La ressource détruite éteint les deux écrans.
+        assert_eq!(h.unref(&words(&[1])), RESP_OK_NODATA);
+        assert!(h.outputs.iter().all(|o| o.scanout.is_none()));
+    }
+
+    #[test]
     fn scanout_sous_zone_et_extinction() {
         let mut g = gpu(1280, 800);
         g.create(1, 8, 8);
@@ -1726,6 +1878,10 @@ mod tests {
             (1024, 768, 60),
             (4095, 2880, 120),
         ] {
+            let mut two = edid(w, h, hz);
+            edid_screen(&mut two, 1);
+            assert_eq!(two[..128].iter().fold(0u8, |a, b| a.wrapping_add(*b)), 0);
+            assert_eq!((two[10], &two[77..90]), (2, &b"Ferrovisor 2\n"[..]));
             let e = edid(w, h, hz);
             assert_eq!(e.len(), if hz > 60 { 384 } else { 256 });
             assert_eq!(usize::from(e[126]), e.len() / 128 - 1, "extensions");

@@ -320,6 +320,8 @@ struct Inner {
     /// Extension de la partition du système en cours dans l'invité.
     growing: AtomicBool,
     closed: AtomicBool,
+    /// Dernière place des écrans donnée au moteur.
+    placed: Mutex<Vec<Rect>>,
     writer: Mutex<Option<UnixStream>>,
     info: Mutex<Option<AgentInfo>>,
     next_id: AtomicU64,
@@ -376,6 +378,7 @@ impl AgentLink {
             update_tried: Mutex::new(Vec::new()),
             growing: AtomicBool::new(false),
             closed: AtomicBool::new(false),
+            placed: Mutex::default(),
             writer: Mutex::new(None),
             info: Mutex::new(None),
             next_id: AtomicU64::new(1),
@@ -456,6 +459,27 @@ impl AgentLink {
             work_area,
             lease_ms,
             restore_size,
+        })
+    }
+
+    /// L'agent place-t-il lui-même le curseur hors de l'écran principal (Windows) ?
+    pub fn points_screens(&self) -> bool {
+        self.inner.agent_has(fv_agent_proto::FEATURE_SCREENS)
+    }
+
+    /// Met le curseur de Windows en `at` sur l'écran supplémentaire `screen` (1 pour le premier), vu à la taille `view`.
+    pub fn pointer_at(
+        &self,
+        screen: u32,
+        at: (u32, u32),
+        view: (u32, u32),
+    ) -> Result<(), AgentError> {
+        self.send(&HostMessage::PointerAt {
+            screen,
+            x: at.0,
+            y: at.1,
+            width: view.0,
+            height: view.1,
         })
     }
 
@@ -1105,6 +1129,25 @@ impl Inner {
     }
 
     /// L'agent annonce-t-il virtio-fs (agent à jour et noyau capable) ?
+    /// Transmet au moteur la place des écrans de la VM, quand elle change.
+    fn place_screens(&self, screens: &[Rect]) {
+        let Some(bundle) = self.bundle.as_ref().filter(|_| !screens.is_empty()) else {
+            return;
+        };
+        let mut placed = lock(&self.placed);
+        if *placed == screens {
+            return;
+        }
+        let rects: Vec<_> = screens
+            .iter()
+            .map(|r| (r.x, r.y, r.width, r.height))
+            .collect();
+        match fv_backend::usb::set_screens(bundle, &rects) {
+            Ok(()) => *placed = screens.to_vec(),
+            Err(e) => warn!("place des écrans : {e}"),
+        }
+    }
+
     fn agent_has(&self, feature: &str) -> bool {
         lock(&self.info)
             .as_ref()
@@ -1509,7 +1552,10 @@ impl Inner {
             }
             GuestMessage::Log { level, text } => self.emit(AgentEvent::Log { level, text }),
             GuestMessage::Diagnostics { text } => self.emit(AgentEvent::Diagnostics(text)),
-            GuestMessage::Session(s) => self.emit(AgentEvent::Session(*s)),
+            GuestMessage::Session(s) => {
+                self.place_screens(&s.screens);
+                self.emit(AgentEvent::Session(*s))
+            }
             GuestMessage::Info(i) => {
                 for tx in lock(&self.info_wait).drain(..) {
                     let _ = tx.send(i.clone());

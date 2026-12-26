@@ -134,6 +134,11 @@ impl ConfigSpace {
         self.wmask[off] |= mask;
     }
 
+    /// Remplace l'identifiant de sous-système.
+    pub fn set_subsystem(&mut self, id: u16) {
+        self.data[0x2e..0x30].copy_from_slice(&id.to_le_bytes());
+    }
+
     /// Octet brut de la configuration (pour les périphériques : bits de capacités).
     pub fn raw_byte(&self, off: usize) -> u8 {
         self.data[off]

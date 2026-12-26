@@ -359,6 +359,13 @@ pub fn build_vmm_args_with_media(
         if config.nested {
             args.push("--nested".into());
         }
+        if config.extra_screens > 0 {
+            let n = config.extra_screens.min(fv_config::MAX_EXTRA_SCREENS);
+            args.extend(["--extra-screens".into(), n.to_string()]);
+            if !config.is_linux() {
+                args.push("--screen-mouse".into());
+            }
+        }
         if config.usb_ports {
             args.push("--usb".into());
         }

@@ -35,6 +35,8 @@ final class DisplayModel {
     }
 
     let name: String
+    /// Écran affiché : 0 pour le principal.
+    let screen: Int
     var phase: Phase = .waiting(.starting)
     /// Mode clavier affiché par le menu « Clavier » (la source de vérité est la configuration).
     var keyboardMode: KeyboardMode = .translate
@@ -50,8 +52,9 @@ final class DisplayModel {
     /// instant (le temps que l'écriture soit visible), pour éviter un va-et-vient.
     @ObservationIgnored private var settingsLockedUntil = Date.distantPast
 
-    init(name: String, resizer: DisplayResizeController) {
+    init(name: String, screen: Int = 0, resizer: DisplayResizeController) {
         self.name = name
+        self.screen = screen
         self.resizer = resizer
     }
 
@@ -60,7 +63,7 @@ final class DisplayModel {
     /// `lookup` renvoie l'état courant de la VM. Si la VM n'existe pas, affiche
     /// « Machine virtuelle introuvable » et s'arrête (plus aucune interrogation).
     func run(lookup: @escaping @Sendable () async -> Lookup) async {
-        let name = name
+        let (name, screen) = (name, screen)
         var wasLive = false
         var failures = 0
         while !Task.isCancelled {
@@ -71,8 +74,9 @@ final class DisplayModel {
                 keyboardMode = i.keyboardMode
                 if Date() >= settingsLockedUntil {
                     applySettings(
-                        resize: i.displayResize, retina: i.displayRetina,
-                        target: DisplaySettingsLogic.target(
+                        // La résolution fixe ne vaut que pour l'écran principal.
+                        resize: screen == 0 ? i.displayResize : .auto, retina: i.displayRetina,
+                        target: screen > 0 ? nil : DisplaySettingsLogic.target(
                             fixedWidth: i.displayFixedWidth,
                             fixedHeight: i.displayFixedHeight,
                             scalePercent: i.displayScalePercent),
@@ -85,7 +89,7 @@ final class DisplayModel {
             }
             switch info?.state {
             case .running:
-                if let d = try? await Task.detached(operation: { try VMDisplay.open(name) })
+                if let d = try? await Task.detached(operation: { try VMDisplay.open(name, screen: screen) })
                     .value
                 {
                     failures = 0
@@ -279,6 +283,7 @@ struct DisplayWindow: View {
             }
         }
         .onDisappear { model.closeDisplay(name) }
+        .background(ExtraScreensOpener(name: name))
     }
 
     @ViewBuilder

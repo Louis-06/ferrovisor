@@ -119,6 +119,7 @@ pub fn session_unavailable(msg: &HostMessage, absent: &str) -> Option<Vec<GuestM
         | HostMessage::WindowClose { .. }
         | HostMessage::WindowMinimize { .. }
         | HostMessage::WindowRestore { .. }
+        | HostMessage::PointerAt { .. }
         | HostMessage::StartMenu => Vec::new(),
         HostMessage::ListWindows => vec![GuestMessage::WindowsUpdate {
             seq: 0,

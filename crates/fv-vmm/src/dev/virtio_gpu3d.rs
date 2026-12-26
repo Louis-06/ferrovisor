@@ -236,6 +236,8 @@ struct Front {
     done: Arc<Mutex<Vec<Done>>>,
     epoch: Arc<AtomicU64>,
     num_capsets: u32,
+    /// Sorties de la carte.
+    outputs: u32,
     flight: Arc<Flight>,
 }
 
@@ -279,7 +281,7 @@ impl VirtioBackend for Front {
         let mut c = [0u8; 20];
         let ev = self.shared.events_read.load(Ordering::Acquire);
         c[0..4].copy_from_slice(&ev.to_le_bytes());
-        c[8..12].copy_from_slice(&1u32.to_le_bytes()); // num_scanouts
+        c[8..12].copy_from_slice(&self.outputs.to_le_bytes()); // num_scanouts
         c[12..16].copy_from_slice(&self.num_capsets.to_le_bytes());
         c[16..20].copy_from_slice(&(PAGE as u32).to_le_bytes()); // blob_alignment : page hôte
         let mut out = [0u8; 8];
@@ -453,7 +455,8 @@ struct Worker {
     blt: Blt,
     vres: GlTable,
     vbacking: HashMap<u32, GlBacking>,
-    gl_scan: Option<GlScanout>,
+    /// Par sortie de la carte.
+    gl_scan: Vec<Option<GlScanout>>,
     /// Images déjà affichées, gardées projetées : Windows en alterne deux ou trois.
     shown: HashMap<u32, Arc<BlobScanout>>,
     /// Journal borné des commandes (`FV_VMM_3D_CMDLOG`).
@@ -497,7 +500,7 @@ impl Worker {
                 Some(LATE_POLL)
             } else if !self.pending.is_empty() {
                 Some(self.next_poll())
-            } else if self.gl_scan.as_ref().is_some_and(|g| g.dirty) {
+            } else if self.gl_scan.iter().flatten().any(|g| g.dirty) {
                 Some(REFRESH)
             } else {
                 None
@@ -549,7 +552,7 @@ impl Worker {
             self.run_late(false);
             // Les réponses d'abord : l'invité attend.
             self.flush();
-            self.refresh_gl_scanout(false);
+            self.refresh_gl_scanouts();
         }
         // Fin de machine : contextes, ressources et projections sont libérés (le moteur de
         // rendu est unique dans le processus ; une machine suivante attend cette fin, voir
@@ -709,7 +712,7 @@ impl Worker {
         self.late.clear();
         self.scan.clear();
         self.shown.clear();
-        self.gl_scan = None;
+        self.gl_scan.fill_with(|| None);
         // Ressources `vrend` : support détaché avant de les libérer (la bibliothèque référence les `iovec`).
         for id in self.vres.ids() {
             self.drop_gl_res(id);
@@ -853,9 +856,14 @@ impl Worker {
             CMD_SET_SCANOUT_BLOB => (self.set_scanout_blob(body), Vec::new()),
             CMD_SET_SCANOUT => {
                 // Le scanout 2D reprend la main sur un éventuel blob ou écran `vrend`.
-                self.scan.clear();
-                self.shown.clear();
-                self.gl_scan = None;
+                let sid = le32(body, 16).unwrap_or(0) as usize;
+                if sid == 0 {
+                    self.scan.clear();
+                    self.shown.clear();
+                }
+                if let Some(g) = self.gl_scan.get_mut(sid) {
+                    *g = None;
+                }
                 let r = self.gpu.handle_ctrl(cmd);
                 self.finish_2d(epoch, chain, r);
                 return;
@@ -1453,10 +1461,10 @@ impl Worker {
         }
         if id == 0 || w == 0 || hh == 0 {
             self.scan.clear();
-            self.gl_scan = None;
+            self.gl_scan[0] = None;
             return RESP_OK_NODATA;
         }
-        self.gl_scan = None;
+        self.gl_scan[0] = None;
         let Some(blob) = self.res.get(&id) else {
             return RESP_ERR_INVALID_RESOURCE_ID;
         };
@@ -1539,12 +1547,12 @@ impl Worker {
     }
 
     fn show_blob(&mut self, scan: Arc<BlobScanout>) {
-        self.gpu.clear_scanout();
+        self.gpu.clear_scanout(0);
         // Même taille qu'avant : pas d'attente du verrou de l'image, pris pendant une recopie.
         let (w, h) = (scan.rect.2, scan.rect.3);
         let resized = self.scan.size() != Some((w, h));
         if resized {
-            self.gpu.resize_frame_pub(w, h);
+            self.gpu.resize_frame_pub(0, w, h);
         }
         self.scan.set(scan);
         if resized {
@@ -1640,8 +1648,10 @@ impl Worker {
         if self.vres.remove(id).is_none() {
             return;
         }
-        if self.gl_scan.as_ref().is_some_and(|s| s.res == id) {
-            self.gl_scan = None;
+        for g in &mut self.gl_scan {
+            if g.as_ref().is_some_and(|g| g.res == id) {
+                *g = None;
+            }
         }
         if self.vbacking.remove(&id).is_some() {
             self.api.detach_iov(id);
@@ -1690,11 +1700,13 @@ impl Worker {
 
     /// Forme du curseur : ressource 2D, ou texture `vrend` relue depuis l'hôte.
     fn cursor(&mut self, cmd: &[u8]) {
-        let shared = self.gpu.shared.clone();
-        shared.cursor_command(cmd, |id| match self.gpu.resource_pixels(id) {
-            None => self.gl_cursor_pixels(id),
-            found => found,
-        });
+        for i in 0..self.gl_scan.len() {
+            let shared = self.gpu.output(i).clone();
+            shared.cursor_command(i as u32, cmd, |id| match self.gpu.resource_pixels(id) {
+                None => self.gl_cursor_pixels(id),
+                found => found,
+            });
+        }
     }
 
     fn gl_cursor_pixels(&mut self, id: u32) -> Option<(u32, u32, Vec<u8>)> {
@@ -1735,7 +1747,8 @@ impl Worker {
             Ok(v) => v,
             Err(e) => return e,
         };
-        if sid != 0 {
+        let sid = sid as usize;
+        if sid >= self.gl_scan.len() {
             return RESP_ERR_INVALID_PARAMETER;
         }
         let Some(res) = self.vres.get(rid) else {
@@ -1756,19 +1769,24 @@ impl Worker {
         if a.target != 2 || w == 0 || h == 0 || !within || !scanout_size_ok(w, h) {
             return RESP_ERR_INVALID_PARAMETER;
         }
-        self.scan.clear();
-        self.gpu.clear_scanout();
-        self.gpu.resize_frame_pub(w, h);
-        self.gl_scan = Some(GlScanout {
+        if sid == 0 {
+            self.scan.clear();
+        }
+        self.gpu.clear_scanout(sid);
+        self.gpu.resize_frame_pub(sid, w, h);
+        self.gl_scan[sid] = Some(GlScanout {
             res: rid,
             rect: (x, y, w, h),
             layout,
             dirty: true,
             last: Instant::now() - REFRESH,
         });
-        self.refresh_gl_scanout(true);
+        self.refresh_gl_output(sid, true);
         // La taille a pu changer sans qu'aucun pixel n'ait varié.
-        self.gpu.shared.generation.fetch_add(1, Ordering::AcqRel);
+        self.gpu
+            .output(sid)
+            .generation
+            .fetch_add(1, Ordering::AcqRel);
         RESP_OK_NODATA
     }
 
@@ -1780,17 +1798,23 @@ impl Worker {
         if !self.vres.contains(rid) {
             return RESP_ERR_INVALID_RESOURCE_ID;
         }
-        if let Some(g) = self.gl_scan.as_mut().filter(|g| g.res == rid) {
+        for g in self.gl_scan.iter_mut().flatten().filter(|g| g.res == rid) {
             g.dirty = true;
         }
-        self.refresh_gl_scanout(false);
+        self.refresh_gl_scanouts();
         RESP_OK_NODATA
+    }
+
+    fn refresh_gl_scanouts(&mut self) {
+        for i in 0..self.gl_scan.len() {
+            self.refresh_gl_output(i, false);
+        }
     }
 
     /// Relit l'écran `vrend` vers l'image présentée si le contenu a pu changer. Hors `force`, au
     /// plus une lecture par période de rafraîchissement (la lecture synchronise avec le GPU).
-    fn refresh_gl_scanout(&mut self, force: bool) {
-        let Some(g) = self.gl_scan.as_mut() else {
+    fn refresh_gl_output(&mut self, i: usize, force: bool) {
+        let Some(g) = self.gl_scan[i].as_mut() else {
             return;
         };
         if !g.dirty || (!force && g.last.elapsed() < REFRESH) {
@@ -1808,7 +1832,7 @@ impl Worker {
             d: 1,
         };
         let (w, h) = (w as usize, h as usize);
-        let (l, shared) = (g.layout, &self.gpu.shared);
+        let (l, shared) = (g.layout, self.gpu.output(i));
         // Copie les pixels vers l'image présentée ; vrai si elle a changé.
         let present = |buf: &[u8]| {
             let mut f = shared.frame.lock().unwrap();
@@ -1898,7 +1922,8 @@ pub fn shutdown_worker(limit: Duration) {
 }
 
 /// Crée le virtio-gpu 3D : `hostmem_size` octets de fenêtre (puissance de 2), `mapper` pour
-/// l'insertion des blobs dans l'espace de l'invité, `prefix` : pile 3D imposée (sinon recherche).
+/// l'insertion des blobs dans l'espace de l'invité, `prefix` : pile 3D imposée (sinon recherche), `extra` : sorties en plus
+/// de la première (Linux).
 #[allow(clippy::too_many_arguments)] // reflète les réglages de la machine (un argument par option)
 pub fn new_gpu3d(
     mem: Arc<GuestMemory>,
@@ -1909,7 +1934,8 @@ pub fn new_gpu3d(
     mapper: Box<dyn Mapper>,
     prefix: Option<&std::path::Path>,
     opengl: bool,
-) -> Result<(VirtioPci, GpuHandle), String> {
+    extra: u16,
+) -> Result<(VirtioPci, Vec<GpuHandle>), String> {
     if let Some((tx, th)) = ACTIVE.lock().unwrap().take() {
         let _ = tx.send(Msg::Quit);
         let _ = th.join();
@@ -1943,7 +1969,7 @@ pub fn new_gpu3d(
     }
     let hostmem = HostMem::new(hostmem_size, mapper, crate::hvf::ipa_page())?;
     hostmem.register_active();
-    let shared = Shared::with_refresh(size.0, size.1, crate::screen::refresh());
+    let shared = Shared::with_refresh(size.0, size.1, crate::screen::refresh(), 0);
     let (tx, rx) = channel();
     let done = Arc::new(Mutex::new(Vec::new()));
     let epoch = Arc::new(AtomicU64::new(0));
@@ -1955,6 +1981,7 @@ pub fn new_gpu3d(
         done: done.clone(),
         epoch,
         num_capsets: capsets.len() as u32,
+        outputs: 1 + u32::from(extra),
     };
     // Linux (`opengl`) : registres avant la fenêtre des blobs, comme QEMU, pour que le firmware
     // pilote la carte et affiche GRUB. Windows garde l'ordre historique (firmware sans la carte).
@@ -1968,7 +1995,11 @@ pub fn new_gpu3d(
     let hm = hostmem.clone();
     let hook: BarHook = Arc::new(move |b| hm.set_base(b));
     pci.add_shared_memory(hostmem_bar, hostmem_size, SHM_ID_HOST_VISIBLE, hook);
-    let handle = GpuHandle::new(shared.clone(), core.clone());
+    let mut gpu = VirtioGpu::state(shared.clone(), mem.clone());
+    gpu.add_outputs(extra);
+    let handles = (0..=extra)
+        .map(|i| GpuHandle::new(gpu.output(i.into()).clone(), core.clone()))
+        .collect();
 
     // Clôtures retirées → fil de travail.
     let fence_tx = tx.clone();
@@ -1988,7 +2019,7 @@ pub fn new_gpu3d(
         ticket: None,
         blob_budget: host_blob_budget(hostmem_size, host_ram()),
         api,
-        gpu: VirtioGpu::state(shared, mem.clone()),
+        gpu,
         mem,
         hostmem,
         capsets,
@@ -2005,7 +2036,7 @@ pub fn new_gpu3d(
         blt: Blt::default(),
         vres: GlTable::default(),
         vbacking: HashMap::new(),
-        gl_scan: None,
+        gl_scan: (0..=extra).map(|_| None).collect(),
         shown: HashMap::new(),
         ring: CmdRing::from_env(),
         ring_dumped: false,
@@ -2017,7 +2048,7 @@ pub fn new_gpu3d(
         .spawn(move || worker.run(rx))
         .map_err(|e| format!("fil du GPU 3D : {e}"))?;
     *ACTIVE.lock().unwrap() = Some((tx, th));
-    Ok((pci, handle))
+    Ok((pci, handles))
 }
 
 #[cfg(test)]
@@ -2036,6 +2067,7 @@ mod tests {
             done: done.clone(),
             epoch: Arc::new(AtomicU64::new(0)),
             num_capsets: 0,
+            outputs: 1,
             flight: flight.clone(),
         };
         (Rig::new(Box::new(f)), rx, done, flight)

@@ -29,6 +29,7 @@ pub mod psci;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod sandbox;
 pub mod screen;
+pub mod screens;
 pub mod serial;
 pub mod slirp;
 pub mod snap;

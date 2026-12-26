@@ -23,13 +23,32 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use fv_agent_proto::{
-    decode, encode, GuestMessage, HostMessage, LineSplitter, LogLevel, SessionInfo,
+    decode, encode, GuestMessage, HostMessage, LineSplitter, LogLevel, Rect, SessionInfo,
 };
 
 use crate::log::log;
 use crate::session::SOCKET;
 
 use clipsync::ClipSync;
+
+/// Numéro d'un écran d'après le nom de son EDID : « Ferrovisor 2 » est le premier écran supplémentaire, le reste vaut 0.
+pub fn screen_index(name: &str) -> usize {
+    name.trim()
+        .strip_prefix("Ferrovisor ")
+        .and_then(|n| n.parse::<usize>().ok())
+        .filter(|n| (2..=9).contains(n))
+        .map_or(0, |n| n - 1)
+}
+
+/// Range les écrans par numéro ; vide s'il n'y en a qu'un, ou s'il en manque un (disposition inutilisable par l'hôte).
+pub fn ordered(mut screens: Vec<(usize, Rect)>) -> Vec<Rect> {
+    screens.sort_by_key(|s| s.0);
+    let complete = screens.iter().enumerate().all(|(i, s)| s.0 == i);
+    if screens.len() < 2 || !complete {
+        return Vec::new();
+    }
+    screens.into_iter().map(|s| s.1).collect()
+}
 
 /// Ce que l'assistant sait de l'écran.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -112,6 +131,10 @@ pub trait Backend: Send {
     }
     /// Résolution et échelle courantes, si lisibles.
     fn screen(&mut self) -> Option<Screen>;
+    /// VM à plusieurs écrans : place de chacun, écran principal d'abord ; vide avec un seul écran.
+    fn screens(&mut self) -> Vec<Rect> {
+        Vec::new()
+    }
     /// Change la résolution (repli) ; renvoie la résolution obtenue.
     fn set_resolution(&mut self, width: u32, height: u32) -> Result<(u32, u32), String>;
     /// Règle l'échelle (en %) ; renvoie celle obtenue.
@@ -360,6 +383,7 @@ impl App {
                     s.height = sc.height;
                     s.scale_percent = sc.scale_percent;
                 }
+                s.screens = b.screens();
             }
             None => s.note = "aucun accès au bureau (ni GNOME, ni X11)".into(),
         }

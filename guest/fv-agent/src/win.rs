@@ -342,7 +342,7 @@ pub(crate) fn hello_for(user: String) -> GuestMessage {
             user,
             agent_build: agent_build().to_string(),
             os: "windows".to_string(),
-            features: Vec::new(),
+            features: vec![fv_agent_proto::FEATURE_SCREENS.into()],
         }
     }
 }
@@ -359,9 +359,18 @@ fn new_devmode() -> DEVMODEW {
 
 /// Mode d'affichage courant, s'il est lisible.
 pub(crate) fn current_mode() -> Option<DEVMODEW> {
+    current_mode_of(null())
+}
+
+/// Mode courant d'un écran donné par son nom GDI (`\\\\.\\DISPLAY1`), terminé par NUL.
+pub(crate) fn mode_of(gdi_name: &str) -> Option<DEVMODEW> {
+    current_mode_of(wide(gdi_name).as_ptr())
+}
+
+fn current_mode_of(name: *const u16) -> Option<DEVMODEW> {
     let mut dm = new_devmode();
     // SAFETY: `dm` est initialisé avec sa taille.
-    (unsafe { EnumDisplaySettingsW(null(), ENUM_CURRENT_SETTINGS, &mut dm) } != 0).then_some(dm)
+    (unsafe { EnumDisplaySettingsW(name, ENUM_CURRENT_SETTINGS, &mut dm) } != 0).then_some(dm)
 }
 
 /// Teste puis applique `dm` (`CDS_TEST`, puis `CDS_UPDATEREGISTRY`). Renvoie le code d'erreur
@@ -546,6 +555,12 @@ struct DpiScaleSet {
 
 /// Adaptateur et identifiant de source de l'écran principal (à défaut, du premier chemin actif).
 pub(crate) fn primary_source() -> Option<(LUID, u32)> {
+    sources().map(|(main, _)| main)
+}
+
+/// Source de l'écran principal, puis celles des autres écrans allumés.
+#[allow(clippy::type_complexity)]
+fn sources() -> Option<((LUID, u32), Vec<(LUID, u32)>)> {
     // SAFETY: tailles obtenues par GetDisplayConfigBufferSizes, tampons initialisés à zéro.
     unsafe {
         let (mut np, mut nm) = (0u32, 0u32);
@@ -591,7 +606,9 @@ pub(crate) fn primary_source() -> Option<(LUID, u32)> {
                 })
             })
             .unwrap_or(&paths[0]);
-        Some((chosen.sourceInfo.adapterId, chosen.sourceInfo.id))
+        let id = |p: &DISPLAYCONFIG_PATH_INFO| (p.sourceInfo.adapterId, p.sourceInfo.id);
+        let others = paths.iter().filter(|p| !std::ptr::eq(*p, chosen));
+        Some((id(chosen), others.map(id).collect()))
     }
 }
 
@@ -638,7 +655,24 @@ fn dpi_set(adapter: LUID, id: u32, rel: i32) -> Result<(), String> {
 /// l'échelle réellement en vigueur (Windows borne selon la résolution). Renvoie
 /// `(pourcentage demandé arrondi, pourcentage en vigueur)` ou un message d'erreur.
 fn apply_display_scale(percent: u32) -> Result<(u32, u32), String> {
-    let (adapter, id) = primary_source().ok_or("aucun écran actif (QueryDisplayConfig)")?;
+    let (main, others) = sources().ok_or("aucun écran actif (QueryDisplayConfig)")?;
+    for (adapter, id) in others {
+        if let Err(e) = scale_source(adapter, id, percent) {
+            log("WARN", &format!("échelle d'un écran supplémentaire : {e}"));
+        }
+    }
+    scale_source(main.0, main.1, percent)
+}
+
+/// Redonne aux écrans l'échelle voulue par l'hôte, après un changement de taille de l'un d'eux.
+pub(crate) fn rescale_screens() {
+    let desired = DESIRED_SCALE.load(Ordering::Relaxed);
+    if desired != 0 {
+        let _ = apply_display_scale(desired);
+    }
+}
+
+fn scale_source(adapter: LUID, id: u32, percent: u32) -> Result<(u32, u32), String> {
     let (min_rel, cur_rel, max_rel) = dpi_get(adapter, id)?;
     // minScaleRel = -(indice de l'échelle recommandée) : il doit rester dans la table.
     let recommended = -min_rel;
@@ -833,6 +867,13 @@ fn handle_line(line: &str) {
         Ok(HostMessage::SetResolution { width, height }) => {
             queue_display(DisplayJob::Resolution(width, height))
         }
+        Ok(HostMessage::PointerAt {
+            screen,
+            x,
+            y,
+            width,
+            height,
+        }) => crate::viogpu::pointer_at(screen, (x, y), (width, height)),
         Ok(HostMessage::SetDisplayScale { percent }) => queue_display(DisplayJob::Scale(percent)),
         Ok(HostMessage::Shutdown { .. }) => log("WARN", "arrêt reçu : traité par le service"),
         Ok(HostMessage::MountShare {

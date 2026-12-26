@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::{OwnedValue, Value};
 
+use fv_agent_proto::Rect;
+
 use super::{Backend, Env, Event, Screen};
 use crate::log::log;
 
@@ -70,6 +72,8 @@ pub struct ModeInfo {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MonitorInfo {
     pub connector: String,
+    /// Numéro de l'écran (0 : principal), lu dans son nom.
+    pub index: usize,
     pub modes: Vec<ModeInfo>,
 }
 
@@ -98,6 +102,7 @@ impl Snapshot {
             .into_iter()
             .map(|(spec, modes, _)| MonitorInfo {
                 connector: spec.0,
+                index: super::screen_index(&spec.2),
                 modes: modes
                     .into_iter()
                     .map(|(id, w, h, refresh, _pref, scales, props)| ModeInfo {
@@ -137,13 +142,40 @@ impl Snapshot {
         self.monitors.iter().find(|m| m.connector == connector)
     }
 
-    /// Mode courant de l'écran principal (le premier écran logique, sinon le premier écran).
+    /// Écran logique de la fenêtre principale de l'hôte, sinon celui que GNOME dit principal, sinon le premier.
+    fn main_logical(&self) -> Option<&LogicalInfo> {
+        let main = |l: &&LogicalInfo| {
+            let m = l.connectors.first().and_then(|c| self.monitor(c));
+            m.is_some_and(|m| m.index == 0)
+        };
+        let mut mains = self.logical.iter().filter(main);
+        let first = mains.clone().find(|l| l.primary).or(mains.next());
+        first
+            .or(self.logical.iter().find(|l| l.primary))
+            .or(self.logical.first())
+    }
+
+    /// Place des écrans en coordonnées logiques (celles de la tablette sous Mutter).
+    pub fn screens(&self) -> Vec<Rect> {
+        let found = self.logical.iter().filter_map(|l| {
+            let m = self.monitor(l.connectors.first()?)?;
+            let mode = m.modes.iter().find(|m| m.current)?;
+            let size = |v: i32| (f64::from(v) / l.scale.max(0.1)).round() as u32;
+            let rect = Rect {
+                x: l.x,
+                y: l.y,
+                width: size(mode.width),
+                height: size(mode.height),
+            };
+            Some((m.index, rect))
+        });
+        super::ordered(found.collect())
+    }
+
+    /// Mode courant de l'écran principal.
     pub fn current_mode(&self) -> Option<(&MonitorInfo, &ModeInfo)> {
         let first = self
-            .logical
-            .iter()
-            .find(|l| l.primary)
-            .or(self.logical.first())
+            .main_logical()
             .and_then(|l| l.connectors.first())
             .and_then(|c| self.monitor(c))
             .or(self.monitors.first())?;
@@ -153,12 +185,7 @@ impl Snapshot {
 
     pub fn screen(&self) -> Option<Screen> {
         let (_, m) = self.current_mode()?;
-        let scale = self
-            .logical
-            .iter()
-            .find(|l| l.primary)
-            .or(self.logical.first())
-            .map_or(1.0, |l| l.scale);
+        let scale = self.main_logical().map_or(1.0, |l| l.scale);
         Some(Screen {
             width: m.width as u32,
             height: m.height as u32,
@@ -203,10 +230,29 @@ pub fn scale_config(s: &Snapshot, percent: u32) -> Option<Vec<LogicalCfg>> {
         let scale = choose_scale(&supported?, percent)?;
         out.push((l.x, l.y, scale, l.transform, l.primary, mons));
     }
+    side_by_side(s, &mut out);
     if out.is_empty() {
         None
     } else {
         Some(out)
+    }
+}
+
+/// Une échelle ou un mode nouveau change la largeur logique d'un écran : Mutter refuse les écrans qui se recouvrent ou ne se
+/// touchent plus. Ils sont donc remis côte à côte, dans le même ordre.
+fn side_by_side(s: &Snapshot, cfg: &mut [LogicalCfg]) {
+    if cfg.len() < 2 {
+        return;
+    }
+    cfg.sort_by_key(|l| l.0);
+    let mut x = 0;
+    for l in cfg {
+        let mode = l.5.first().and_then(|(c, id)| {
+            let m = s.monitor(c)?;
+            m.modes.iter().find(|m| &m.id == id)
+        });
+        (l.0, l.1) = (x, 0);
+        x += mode.map_or(0, |m| (f64::from(m.width) / l.2).round() as i32);
     }
 }
 
@@ -215,12 +261,12 @@ pub fn scale_config(s: &Snapshot, percent: u32) -> Option<Vec<LogicalCfg>> {
 pub fn resolution_config(s: &Snapshot, width: u32, height: u32) -> Result<Vec<LogicalCfg>, String> {
     let mut out = Vec::new();
     let mut done = false;
-    for (i, l) in s.logical.iter().enumerate() {
+    for l in &s.logical {
         let mut mons = Vec::new();
         let mut scale = l.scale;
         for c in &l.connectors {
             let m = s.monitor(c).ok_or("écran inconnu")?;
-            if i == 0 && !done {
+            if m.index == 0 && !done {
                 let mode = m
                     .modes
                     .iter()
@@ -252,6 +298,7 @@ pub fn resolution_config(s: &Snapshot, width: u32, height: u32) -> Result<Vec<Lo
         out.push((l.x, l.y, scale, l.transform, l.primary, mons));
     }
     if done {
+        side_by_side(s, &mut out);
         Ok(out)
     } else {
         Err("aucun écran".into())
@@ -520,6 +567,10 @@ impl Backend for Gnome {
         self.snapshot().ok()?.screen()
     }
 
+    fn screens(&mut self) -> Vec<Rect> {
+        self.snapshot().map(|s| s.screens()).unwrap_or_default()
+    }
+
     fn set_resolution(&mut self, width: u32, height: u32) -> Result<(u32, u32), String> {
         let s = self.snapshot()?;
         if let Some(cur) = s.screen() {
@@ -605,6 +656,7 @@ mod tests {
             serial: 2,
             monitors: vec![MonitorInfo {
                 connector: "Virtual-1".into(),
+                index: 0,
                 modes: vec![
                     mode(
                         "2880x1800@59.999",
@@ -697,6 +749,7 @@ mod tests {
         let mut s = ubuntu_state();
         s.monitors.push(MonitorInfo {
             connector: "Virtual-2".into(),
+            index: 1,
             modes: vec![mode("1920x1080@60", 1920, 1080, 60.0, &[1.0, 2.0], true)],
         });
         s.logical.push(LogicalInfo {
@@ -709,6 +762,25 @@ mod tests {
         });
         let cfg = scale_config(&s, 200).unwrap();
         assert_eq!(cfg.len(), 2);
-        assert_eq!((cfg[1].0, cfg[1].2, cfg[1].4), (2880, 2.0, false));
+        // Deux fois moins large à 200 % : le second se rapproche d'autant.
+        assert_eq!((cfg[1].0, cfg[1].2, cfg[1].4), (1440, 2.0, false));
+        let r = |x, width, height| Rect {
+            x,
+            y: 0,
+            width,
+            height,
+        };
+        let main = s.screen().unwrap();
+        assert_eq!(
+            s.screens(),
+            [
+                r(
+                    0,
+                    main.width * 100 / main.scale_percent,
+                    main.height * 100 / main.scale_percent
+                ),
+                r(2880, 1920, 1080)
+            ]
+        );
     }
 }

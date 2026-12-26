@@ -324,6 +324,33 @@ impl SizeFollow {
     }
 }
 
+/// Numéro de l'écran d'une carte virtio-gpu d'après son identifiant matériel : les cartes des écrans supplémentaires ont le
+/// sous-système 1102, 1103… (`fv_vmm::screens`), la principale 1100.
+pub fn screen_of_device(device_id: &str) -> u32 {
+    let id = device_id.to_ascii_uppercase();
+    (1..=8)
+        .find(|n| id.contains(&format!("SUBSYS_{:04X}1AF4", 0x1101 + n)))
+        .unwrap_or(0)
+}
+
+/// Point du bureau Windows pour le point `at` d'un écran placé en `origin`, de taille `size`, vu à la taille `view`.
+pub fn point_on_screen(
+    origin: (i32, i32),
+    size: (u32, u32),
+    at: (u32, u32),
+    view: (u32, u32),
+) -> (i32, i32) {
+    let axis = |start: i32, len: u32, at: u32, view: u32| {
+        let last = u64::from(len.max(1) - 1);
+        let v = u64::from(at) * last / u64::from(view.max(2) - 1);
+        start.saturating_add(v.min(last) as i32)
+    };
+    (
+        axis(origin.0, size.0, at.0, view.0),
+        axis(origin.1, size.1, at.1, view.1),
+    )
+}
+
 /// Argument du rôle « taille de l'écran de connexion » (voir `viogpu::login_size_once`).
 pub const LOGIN_SIZE_ARG: &str = "--taille-connexion";
 /// Codes de sortie de ce rôle.
@@ -2385,6 +2412,24 @@ pub fn icon_to_png_sized(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ecrans_supplementaires() {
+        use super::{point_on_screen, screen_of_device};
+        let id = |s: &str| screen_of_device(&format!("PCI\\VEN_1AF4&DEV_1050&SUBSYS_{s}&REV_01"));
+        assert_eq!(
+            [id("11001AF4"), id("11021AF4"), id("11031af4"), id("")],
+            [0, 1, 2, 0]
+        );
+        assert_eq!(
+            point_on_screen((3840, -100), (1600, 900), (0, 0), (800, 450)),
+            (3840, -100)
+        );
+        assert_eq!(
+            point_on_screen((-1600, 0), (1600, 900), (799, 449), (800, 450)),
+            (-1, 899)
+        );
+        assert_eq!(point_on_screen((0, 0), (0, 1), (9, 9), (0, 0)), (0, 0));
+    }
     #[test]
     fn taille_de_l_ecran_de_connexion() {
         for fini in [LOGIN_SIZE_APPLIED, LOGIN_SIZE_ALREADY, LOGIN_SIZE_NO_3D] {

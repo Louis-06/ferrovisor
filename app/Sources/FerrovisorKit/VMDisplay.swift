@@ -53,8 +53,9 @@ public final class VMDisplay: @unchecked Sendable {
     }
 
     /// Se connecte à l'écran de la VM (bloquant : à appeler hors du thread principal).
-    public static func open(_ vmName: String) throws -> VMDisplay {
-        VMDisplay(session: try DisplaySession.open(vmName: vmName))
+    /// `screen` : 0 pour l'écran principal, 1 et 2 pour les écrans supplémentaires.
+    public static func open(_ vmName: String, screen: Int = 0) throws -> VMDisplay {
+        VMDisplay(session: try DisplaySession.open(vmName: vmName, screen: UInt32(screen)))
     }
 
     public var isClosed: Bool { session.isClosed() }
@@ -95,10 +96,25 @@ public final class VMDisplay: @unchecked Sendable {
     public func sendChar(_ character: String) -> Bool { session.sendChar(ch: character) }
     public func sendPointer(x: Int, y: Int, buttons: UInt8) {
         lastPointer = (x, y, buttons)
-        session.sendPointer(x: UInt32(max(0, x)), y: UInt32(max(0, y)), buttons: buttons)
+        let send: @Sendable () -> Void = { [session] in
+            session.sendPointer(x: UInt32(max(0, x)), y: UInt32(max(0, y)), buttons: buttons)
+        }
+        guard placesPointer?(x, y) == true else { return send() }
+        afterPointer(send)
     }
     public func sendScroll(dx: Int, dy: Int) {
-        session.sendScroll(dx: Int32(clamping: dx), dy: Int32(clamping: dy))
+        let send: @Sendable () -> Void = { [session] in
+            session.sendScroll(dx: Int32(clamping: dx), dy: Int32(clamping: dy))
+        }
+        if placesPointer == nil { send() } else { afterPointer(send) }
+    }
+
+    /// Écran supplémentaire d'une VM Windows : fait placer le curseur par l'agent (`false` : impossible). Les boutons
+    /// passent par une souris virtuelle, un instant plus tard pour que le clic tombe après le déplacement. Thread principal.
+    public nonisolated(unsafe) var placesPointer: ((Int, Int) -> Bool)?
+
+    private func afterPointer(_ send: @escaping @Sendable () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(15), execute: send)
     }
     public func close() { session.close() }
 

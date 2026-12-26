@@ -815,6 +815,11 @@ pub struct VirtioPci {
 }
 
 impl VirtioPci {
+    /// Autre identifiant de sous-système que celui de QEMU : Windows distingue ainsi deux cartes du même type.
+    pub fn set_subsystem(&mut self, id: u16) {
+        self.cfg.set_subsystem(id);
+    }
+
     /// BAR mémoire 64 bits supplémentaire (sans contenu : lectures à 0, écritures ignorées).
     pub fn add_unused_bar(&mut self, index: usize, size: u64) {
         self.cfg.add_mem_bar(index, size, true, false);

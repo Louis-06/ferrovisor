@@ -59,6 +59,8 @@ pub struct SnapshotHardware {
     pub mic: bool,
     #[serde(default)]
     pub usb_ports: bool,
+    #[serde(default)]
+    pub extra_screens: u32,
 }
 
 /// Médias et fichiers de la VM capturés avec l'instantané, hors disque, UEFI, TPM et configuration
@@ -370,6 +372,7 @@ fn hardware_of(config: &VmConfig, tools_attached: bool) -> SnapshotHardware {
         audio: config.audio,
         mic: config.audio && config.mic,
         usb_ports: config.usb_ports,
+        extra_screens: config.extra_screens,
     }
 }
 
@@ -1286,10 +1289,12 @@ impl Manager {
         let want_audio = meta.hardware.as_ref().is_some_and(|h| h.audio);
         let want_mic = meta.hardware.as_ref().is_some_and(|h| h.mic);
         let want_usb = meta.hardware.as_ref().is_some_and(|h| h.usb_ports);
+        let want_screens = meta.hardware.as_ref().map_or(0, |h| h.extra_screens);
         if (config.tools_media, config.audio, config.mic) != (want_tools, want_audio, want_mic)
-            || config.usb_ports != want_usb
+            || (config.usb_ports, config.extra_screens) != (want_usb, want_screens)
         {
             config.usb_ports = want_usb;
+            config.extra_screens = want_screens;
             config.tools_media = want_tools;
             config.audio = want_audio;
             config.mic = want_mic;

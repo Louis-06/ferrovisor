@@ -15,6 +15,19 @@ fn ask(bundle: &VmBundle, cmd: &str, id: Option<&str>, wait: u64) -> Result<Valu
     crate::qmp::qmp_execute_with(s, cmd, id.map(|i| json!({ "id": i })).as_ref())
 }
 
+/// Place des écrans sur le bureau de l'invité (x, y, largeur, hauteur), principal d'abord : le moteur y ajuste la tablette.
+pub fn set_screens(
+    bundle: &VmBundle,
+    screens: &[(i32, i32, u32, u32)],
+) -> Result<(), BackendError> {
+    let s = std::os::unix::net::UnixStream::connect(bundle.qmp_socket())
+        .map_err(|e| BackendError::io("connexion QMP", e))?;
+    s.set_read_timeout(Some(Duration::from_secs(5)))
+        .map_err(|e| BackendError::io("délai QMP", e))?;
+    crate::qmp::qmp_execute_with(s, "fv-screens", Some(&json!({ "screens": screens })))?;
+    Ok(())
+}
+
 /// Identifiants des appareils branchés à la VM.
 pub fn attached(bundle: &VmBundle) -> Result<Vec<String>, BackendError> {
     let v = ask(bundle, "fv-usb-list", None, 10)?;

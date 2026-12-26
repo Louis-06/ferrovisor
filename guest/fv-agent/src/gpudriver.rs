@@ -283,7 +283,7 @@ fn read_status() -> GpuDriverStatus {
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            "Get-CimInstance Win32_VideoController | Where-Object { $_.PNPDeviceID -like 'PCI\\VEN_1AF4*' } | ForEach-Object { $_.Name + ' | ' + $_.Status + ' | ' + $_.ConfigManagerErrorCode + ' | ' + $_.DriverVersion }",
+            "Get-CimInstance Win32_VideoController | Where-Object { $_.PNPDeviceID -like 'PCI\\VEN_1AF4*' -and $_.PNPDeviceID -notmatch 'SUBSYS_110[2-9]' } | ForEach-Object { $_.Name + ' | ' + $_.Status + ' | ' + $_.ConfigManagerErrorCode + ' | ' + $_.DriverVersion }",
         ],
     );
     // `--json` : les clés et les valeurs du JSON ne sont pas traduites (seul le texte sans

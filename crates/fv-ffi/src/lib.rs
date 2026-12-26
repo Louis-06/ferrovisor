@@ -332,6 +332,8 @@ pub struct VmInfo {
     pub nested: bool,
     /// Prises USB pour les appareils du Mac.
     pub usb_ports: bool,
+    /// Écrans en plus du principal (0 à 2).
+    pub extra_screens: u32,
     pub start_at_login: bool,
     /// Modèle : ne démarre pas, sert à créer d'autres VM.
     pub template: bool,
@@ -457,6 +459,7 @@ impl From<CoreInfo> for VmInfo {
             mic: c.mic,
             nested: c.nested,
             usb_ports: c.usb_ports,
+            extra_screens: c.extra_screens,
             start_at_login: c.start_at_login,
             template: c.template,
             auto_snapshot_hours: c.auto_snapshots.every_hours,
@@ -1117,6 +1120,12 @@ impl FvManager {
 
     pub fn set_start_at_login(&self, name: String, on: bool) -> Result<(), FvError> {
         self.manager.set_start_at_login(&name, on)?;
+        Ok(())
+    }
+
+    /// Nombre d'écrans en plus du principal (VM arrêtée ; persisté).
+    pub fn set_extra_screens(&self, name: String, extra: u32) -> Result<(), FvError> {
+        self.manager.set_extra_screens(&name, extra)?;
         Ok(())
     }
 

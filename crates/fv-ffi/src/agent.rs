@@ -474,6 +474,16 @@ impl AgentSession {
         self.link.set_display_scale(percent).map_err(agent_err)
     }
 
+    /// Windows à plusieurs écrans : met le curseur en (`x`, `y`) sur l'écran supplémentaire `screen`. `false` : sans objet
+    /// (Linux, agent ancien).
+    pub fn pointer_at(&self, screen: u32, x: u32, y: u32, width: u32, height: u32) -> bool {
+        self.link.points_screens()
+            && self
+                .link
+                .pointer_at(screen, (x, y), (width, height))
+                .is_ok()
+    }
+
     /// Rend au Mac la place inutilisée du disque de la VM. Bloquant (quelques secondes).
     pub fn reclaim_space(&self) -> Result<(), FvError> {
         self.link.reclaim_space().map_err(agent_err)

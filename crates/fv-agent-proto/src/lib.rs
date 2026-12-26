@@ -14,6 +14,8 @@ pub const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
 pub const FEATURE_VIRTIOFS: &str = "virtiofs";
 /// Linux : plusieurs dossiers partagés à la fois (champ `others` de `MountFolder` et `MountVirtiofs`).
 pub const FEATURE_FOLDERS: &str = "folders";
+/// L'agent Windows place le curseur sur les écrans supplémentaires (`PointerAt`).
+pub const FEATURE_SCREENS: &str = "screens";
 
 pub const PORT_NAME: &str = "io.github.ferrovisor.agent.0";
 
@@ -246,6 +248,15 @@ pub enum HostMessage {
     /// Restaure la fenêtre `id` (minimisée ou maximisée).
     WindowRestore {
         id: u64,
+    },
+    /// Windows à plusieurs écrans : met le curseur en (`x`, `y`) sur l'écran supplémentaire `screen` (1 pour le premier), vu par
+    /// l'hôte à la taille `width` × `height`. Les clics suivent par la souris virtuelle.
+    PointerAt {
+        screen: u32,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
     },
     /// Demande une liste des fenêtres tout de suite (réponse : `WindowsUpdate`), cohérence ou non.
     ListWindows,
@@ -795,6 +806,9 @@ pub struct SessionInfo {
     pub height: u32,
     #[serde(default)]
     pub scale_percent: u32,
+    /// VM à plusieurs écrans : place de chacun sur le bureau, écran principal d'abord (vide sinon).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub screens: Vec<Rect>,
     /// Installation du bureau par cloud-init : `none`, `pending`, `installing`, `done`, `failed`.
     #[serde(default)]
     pub install_state: String,
@@ -1162,6 +1176,13 @@ mod tests {
         aller_retour(HostMessage::WindowClose { id: 1 });
         aller_retour(HostMessage::WindowMinimize { id: 2 });
         aller_retour(HostMessage::WindowRestore { id: 3 });
+        aller_retour(HostMessage::PointerAt {
+            screen: 1,
+            x: 2,
+            y: 3,
+            width: 4,
+            height: 5,
+        });
         aller_retour(HostMessage::ListWindows);
         aller_retour(HostMessage::StartMenu);
         aller_retour(HostMessage::LaunchApp {
@@ -1494,6 +1515,15 @@ mod tests {
                 width: 2560,
                 height: 1600,
                 scale_percent: 200,
+                screens: vec![
+                    Rect {
+                        x: 0,
+                        y: 0,
+                        width: 1280,
+                        height: 800,
+                    },
+                    Rect::default(),
+                ],
                 install_state: "done".into(),
                 install_detail: String::new(),
                 provision: "done".into(),

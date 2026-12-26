@@ -25,6 +25,8 @@ pub const EV_REP: u16 = 0x14;
 // Codes.
 pub const REL_HWHEEL: u16 = 6;
 pub const REL_WHEEL: u16 = 8;
+pub const REL_X: u16 = 0;
+pub const REL_Y: u16 = 1;
 pub const ABS_X: u16 = 0;
 pub const ABS_Y: u16 = 1;
 pub const BTN_LEFT: u16 = 0x110;
@@ -56,6 +58,8 @@ const MAX_PENDING: usize = 4096;
 pub enum InputKind {
     Keyboard,
     Tablet,
+    /// Souris relative : sous Windows, clics et molette là où l'agent a mis le curseur (écrans supplémentaires).
+    Mouse,
 }
 
 /// Un événement d'entrée (type, code, valeur).
@@ -121,6 +125,7 @@ impl VirtioInput {
         match self.kind {
             InputKind::Keyboard => "Ferrovisor Virtio Keyboard",
             InputKind::Tablet => "Ferrovisor Virtio Tablet",
+            InputKind::Mouse => "Ferrovisor Virtio Mouse",
         }
     }
 
@@ -136,12 +141,16 @@ impl VirtioInput {
                 }
             }
             (InputKind::Keyboard, EV_REP) => b.push(0),
-            (InputKind::Tablet, EV_KEY) => {
+            (InputKind::Tablet | InputKind::Mouse, EV_KEY) => {
                 for k in [BTN_LEFT, BTN_RIGHT, BTN_MIDDLE] {
                     set_bit(&mut b, k);
                 }
             }
-            (InputKind::Tablet, EV_REL) => {
+            (InputKind::Tablet | InputKind::Mouse, EV_REL) => {
+                if self.kind == InputKind::Mouse {
+                    set_bit(&mut b, REL_X);
+                    set_bit(&mut b, REL_Y);
+                }
                 set_bit(&mut b, REL_WHEEL);
                 set_bit(&mut b, REL_HWHEEL);
             }
@@ -166,11 +175,11 @@ impl VirtioInput {
             CFG_ID_NAME => self.name().as_bytes().to_vec(),
             CFG_ID_SERIAL => b"0000".to_vec(),
             CFG_ID_DEVIDS => {
-                // bustype BUS_VIRTUAL (6), fournisseur 0x0627, produit (clavier 1, tablette 3), version 1.
-                let product: u16 = if self.kind == InputKind::Keyboard {
-                    1
-                } else {
-                    3
+                // bustype BUS_VIRTUAL (6), fournisseur 0x0627, produit (clavier 1, souris 2, tablette 3), version 1.
+                let product: u16 = match self.kind {
+                    InputKind::Keyboard => 1,
+                    InputKind::Mouse => 2,
+                    InputKind::Tablet => 3,
                 };
                 let mut d = Vec::new();
                 for v in [6u16, 0x0627, product, 1] {
@@ -379,6 +388,7 @@ pub fn new_input(
     let class = match kind {
         InputKind::Keyboard => 0x09_0000,
         InputKind::Tablet => 0x09_8000,
+        InputKind::Mouse => 0x09_0200,
     };
     let (pci, core) = VirtioPci::new(
         DEVICE_TYPE_INPUT,

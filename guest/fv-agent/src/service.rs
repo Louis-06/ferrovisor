@@ -256,6 +256,18 @@ fn port_thread() {
     }
 }
 
+/// Donne le pilote 2D aux cartes des écrans supplémentaires. Windows peut leur remettre le pilote 3D à tout moment (première
+/// détection, mise à jour du pilote) : vérifié tant que le service tourne, si la VM en a au démarrage.
+fn screens_thread() {
+    if !crate::screens::present() {
+        return;
+    }
+    while !stopping() {
+        crate::screens::assign_drivers();
+        sleep_unless_stopping(Duration::from_secs(10));
+    }
+}
+
 fn sleep_unless_stopping(total: Duration) {
     let start = Instant::now();
     while !stopping() && start.elapsed() < total {
@@ -290,6 +302,7 @@ fn kind(msg: &HostMessage) -> &'static str {
         HostMessage::WindowClose { .. } => "window_close",
         HostMessage::WindowMinimize { .. } => "window_minimize",
         HostMessage::WindowRestore { .. } => "window_restore",
+        HostMessage::PointerAt { .. } => "pointer_at",
         HostMessage::ListWindows => "list_windows",
         HostMessage::StartMenu => "start_menu",
         HostMessage::LaunchApp { .. } => "launch_app",
@@ -324,6 +337,7 @@ fn handle_host_line(line: &str) {
             | HostMessage::Hello { .. }
             | HostMessage::UpdateAgentChunk { .. }
             | HostMessage::GpuDriverFile { .. }
+            | HostMessage::PointerAt { .. }
             | HostMessage::Coherence { enabled: true, .. }
     ) {
         log("INFO", &format!("hôte → {}", kind(&msg)));
@@ -1149,6 +1163,7 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut *mut u16) {
     spawn_counted("fv-pipe", pipe_thread);
     spawn_counted("fv-launcher", launcher_thread);
     spawn_counted("fv-connexion", login_size_thread);
+    spawn_counted("fv-ecrans", screens_thread);
     request_launch();
     set_status(SERVICE_RUNNING, ACCEPTED, 0, 0);
 

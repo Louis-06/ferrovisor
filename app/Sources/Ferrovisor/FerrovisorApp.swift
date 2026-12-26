@@ -41,6 +41,14 @@ struct FerrovisorApp: App {
         }
         .defaultSize(width: 1024, height: 768)
 
+        WindowGroup("Écran", id: "extra-screen", for: ExtraScreen.self) { target in
+            if let target = target.wrappedValue {
+                ExtraScreenWindow(target: target).environment(model)
+            }
+        }
+        .defaultSize(width: 1024, height: 768)
+        .commandsRemoved()
+
         WindowGroup("Instantanés", id: "snapshots", for: String.self) { name in
             if let vm = name.wrappedValue {
                 SnapshotsWindow(name: vm).environment(model)

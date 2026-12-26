@@ -21,7 +21,7 @@ use crate::dev::ramfb::{Ramfb, RAMFB_CFG_SIZE};
 use crate::dev::tpm_crb::{SwtpmLink, TpmCrb};
 use crate::dev::virtio_blk::VirtioBlk;
 use crate::dev::virtio_console::{new_console, ConsoleHandle};
-use crate::dev::virtio_gpu::new_gpu;
+use crate::dev::virtio_gpu::{new_gpu, new_multi_gpu, new_screen};
 use crate::dev::virtio_gpu3d::new_gpu3d;
 use crate::dev::virtio_input::{new_input, InputKind, LedSink};
 use crate::dev::virtio_net::{new_net, new_net_socket, NetHandle};
@@ -36,7 +36,7 @@ use crate::pci::{EcamWindow, MmioWindow, PciHost};
 use crate::psci::{self, Action, PsciHost};
 use crate::serial::Console;
 use crate::snap;
-use crate::vmconsole::{Inputs, VmConsole};
+use crate::vmconsole::{ExtraConsole, Inputs, VmConsole};
 
 /// Paramètres d'une machine.
 #[derive(Clone)]
@@ -80,6 +80,10 @@ pub struct VmSpec {
     pub gl_opengl: bool,
     /// virtio-gpu 2D : écran utilisable par le firmware (`--gpu-boot-screen`, invités Linux).
     pub gpu_boot_screen: bool,
+    /// Écrans en plus du principal (voir `screens`).
+    pub extra_screens: u32,
+    /// Souris relative pour ces écrans (Windows).
+    pub screen_mouse: bool,
     /// Trace des sorties inattendues vers stderr.
     pub trace: bool,
     /// Démarre figée (vCPU garés, portail fermé) : attend `cont` ou `fv-load-state`.
@@ -331,6 +335,12 @@ fn snap_info(spec: &VmSpec) -> SnapInfo {
     } else {
         desc
     };
+    let desc = if spec.extra_screens > 0 {
+        let mouse = if spec.screen_mouse { "m" } else { "" };
+        format!("{desc};screens=+{}{mouse}", spec.extra_screens)
+    } else {
+        desc
+    };
     let desc = if spec.audio {
         format!("{desc};audio=1{}", if spec.mic { ";mic=1" } else { "" })
     } else {
@@ -467,6 +477,18 @@ impl StopHandle {
     /// Console de la machine (image, entrées) pour le serveur VNC et le contrôle.
     pub fn console(&self) -> Arc<dyn DisplayConsole> {
         self.0.console.clone()
+    }
+
+    /// Consoles des écrans supplémentaires.
+    pub fn extra_consoles(&self) -> Vec<Arc<dyn DisplayConsole>> {
+        (1..=self.0.console.extra.len())
+            .map(|screen| {
+                Arc::new(ExtraConsole {
+                    vm: self.0.console.clone(),
+                    screen,
+                }) as Arc<dyn DisplayConsole>
+            })
+            .collect()
     }
 
     /// Redémarre la machine (la VM est recréée par le programme principal).
@@ -853,6 +875,11 @@ impl Vm {
         let intx = Arc::new(IntxLines::default());
         IntxLines::watchdog(&intx);
         let mut gpu = None;
+        let mut extra = Vec::new();
+        let extra_screens = spec.extra_screens.min(crate::screens::MAX_EXTRA);
+        // Linux : une seule carte à plusieurs sorties (Xorg ne sait pas réunir plusieurs cartes virtio). Windows, dont le pilote
+        // n'a qu'une sortie : une carte par écran.
+        let one_card = extra_screens > 0 && !spec.screen_mouse;
         let mut agent = None;
         let mut net: Vec<NetHandle> = Vec::new();
         let mut inputs = Inputs::default();
@@ -937,16 +964,20 @@ impl Vm {
                     lines: intx.clone(),
                     slot: h.next_slot(),
                 });
-                let (dev, handle) = new_gpu(
-                    mem.clone(),
-                    irq,
-                    Arc::new(GicMsi),
-                    width,
-                    height,
-                    spec.gpu_boot_screen,
-                );
+                let msi = Arc::new(GicMsi);
+                let dev = if one_card {
+                    let n = extra_screens as u16;
+                    let (dev, mut all) = new_multi_gpu(mem.clone(), irq, msi, (width, height), n);
+                    extra = all.split_off(1);
+                    gpu = all.pop();
+                    dev
+                } else {
+                    let boot = spec.gpu_boot_screen;
+                    let (dev, handle) = new_gpu(mem.clone(), irq, msi, width, height, boot);
+                    gpu = Some(handle);
+                    dev
+                };
                 h.add_device(Box::new(dev));
-                gpu = Some(handle);
             }
             if let GpuSpec::Virgl { width, height } = spec.gpu {
                 let mut h = host.lock().unwrap();
@@ -954,7 +985,8 @@ impl Vm {
                     lines: intx.clone(),
                     slot: h.next_slot(),
                 });
-                let (dev, handle) = new_gpu3d(
+                let n = if one_card { extra_screens as u16 } else { 0 };
+                let (dev, mut all) = new_gpu3d(
                     mem.clone(),
                     irq,
                     Arc::new(GicMsi),
@@ -963,10 +995,12 @@ impl Vm {
                     Box::new(HvfMapper),
                     spec.gl_prefix.as_deref(),
                     spec.gl_opengl,
+                    n,
                 )
                 .map_err(|e| format!("GPU 3D : {e}"))?;
                 h.add_device(Box::new(dev));
-                gpu = Some(handle);
+                extra = all.split_off(1);
+                gpu = all.pop();
             }
             if spec.rng {
                 let mut h = host.lock().unwrap();
@@ -1064,6 +1098,7 @@ impl Vm {
                 inputs = Inputs {
                     keyboard: Some(kbd),
                     tablet: Some(tab),
+                    mouse: None,
                 };
             }
             // Carte son : en dernier, pour ne déplacer aucun périphérique existant.
@@ -1105,6 +1140,36 @@ impl Vm {
                 }
                 crate::usbhub::set_hub(dev.hub());
                 h.add_device(Box::new(dev));
+            }
+            // Écrans supplémentaires : en dernier, pour la même raison.
+            for n in 0..if one_card { 0 } else { extra_screens as u16 } {
+                let mut h = host.lock().unwrap();
+                let irq = Arc::new(IntxLine {
+                    lines: intx.clone(),
+                    slot: h.next_slot(),
+                });
+                let (mut dev, handle) = new_screen(
+                    mem.clone(),
+                    irq,
+                    Arc::new(GicMsi),
+                    (1920, 1080),
+                    false,
+                    n + 1,
+                );
+                dev.set_subsystem(crate::screens::SUBSYSTEM + n);
+                h.add_device(Box::new(dev));
+                extra.push(handle);
+            }
+            if spec.screen_mouse && !extra.is_empty() {
+                let mut h = host.lock().unwrap();
+                let irq = Arc::new(IntxLine {
+                    lines: intx.clone(),
+                    slot: h.next_slot(),
+                });
+                let (dev, mouse) =
+                    new_input(InputKind::Mouse, mem.clone(), irq, Arc::new(GicMsi), None);
+                h.add_device(Box::new(dev));
+                inputs.mouse = Some(mouse);
             }
             bus.add(
                 "pci-ecam",
@@ -1177,6 +1242,7 @@ impl Vm {
             console: Arc::new(VmConsole::new(
                 ramfb,
                 gpu,
+                extra,
                 inputs,
                 GedHandle(ged),
                 leds,

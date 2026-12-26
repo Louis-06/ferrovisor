@@ -2856,3 +2856,12 @@ en: Give back to the Mac the space the VM no longer uses on its disk
 
 fr: Place rendue au Mac : {=}. Le disque de la VM occupe {=}.
 en: Space given back to the Mac: {1}. The VM's disk uses {2}.
+
+fr: Nombre d'écrans de la VM, chacun dans sa fenêtre (VM arrêtée pour le changer ; sans valeur : l'affiche)
+en: Number of screens of the VM, each in its own window (stopped VM to change it; no value: show it)
+
+fr: 1, 2 ou 3
+en: 1, 2 or 3
+
+fr: Écrans de « {=} » : {}
+en: Screens of “{1}”: {2}

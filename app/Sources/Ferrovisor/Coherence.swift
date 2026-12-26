@@ -424,6 +424,9 @@ final class CoherenceController {
         guard model.vms.first(where: { $0.name == vm })?.state == .running else {
             return String(localized: "la machine virtuelle n'est pas en marche")
         }
+        guard model.vms.first(where: { $0.name == vm })?.extraScreens == 0 else {
+            return String(localized: "la machine virtuelle a plusieurs écrans")
+        }
         guard model.agents[vm]?.isConnected == true else {
             return String(localized: "l'agent Windows n'est pas connecté (installez les outils Ferrovisor dans Windows)")
         }

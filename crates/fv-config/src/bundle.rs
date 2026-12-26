@@ -167,6 +167,13 @@ impl VmBundle {
     pub fn vnc_socket(&self) -> PathBuf {
         self.run_dir().join("vnc.sock")
     }
+    /// Socket de l'écran `screen` : 0 pour le principal.
+    pub fn screen_socket(&self, screen: u32) -> PathBuf {
+        if screen == 0 {
+            return self.vnc_socket();
+        }
+        self.run_dir().join(format!("vnc{}.sock", screen + 1))
+    }
     /// Socket des clients hôtes de l'agent (app, fvctl), servi par le relais.
     pub fn agent_socket(&self) -> PathBuf {
         self.run_dir().join("agent.sock")

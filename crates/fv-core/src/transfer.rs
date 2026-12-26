@@ -426,6 +426,7 @@ fn adopt(config: &mut VmConfig, name: &str, disk: u64, known: &[VmConfig]) {
     fresh.keyboard = config.keyboard;
     fresh.audio = config.audio;
     fresh.usb_ports = config.usb_ports;
+    fresh.extra_screens = config.extra_screens.min(fv_config::MAX_EXTRA_SCREENS);
     fresh.nested = config.nested;
     fresh.template = config.template;
     fresh.firmware = config.firmware;

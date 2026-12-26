@@ -1587,6 +1587,22 @@ impl Manager {
         self.info(bundle)
     }
 
+    /// Nombre d'écrans en plus du principal (persisté ; VM arrêtée).
+    pub fn set_extra_screens(&self, name: &str, extra: u32) -> Result<VmInfo, CoreError> {
+        let bundle = self.existing_bundle(name)?;
+        let _edit = bundle.edit_lock()?;
+        let mut config = bundle.load()?;
+        let extra = extra.min(fv_config::MAX_EXTRA_SCREENS);
+        if config.extra_screens != extra {
+            if !matches!(self.info(bundle.clone())?.state, VmState::Stopped) {
+                return Err(CoreError::Running(name.to_string()));
+            }
+            config.extra_screens = extra;
+            bundle.save(&config)?;
+        }
+        self.info(bundle)
+    }
+
     /// Appareils du Mac branchés à la VM en marche (identifiants de [`fv_usb::list`]).
     pub fn usb_attached(&self, name: &str) -> Result<Vec<String>, CoreError> {
         let bundle = self.existing_bundle(name)?;

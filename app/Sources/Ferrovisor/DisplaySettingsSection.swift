@@ -108,6 +108,17 @@ struct DisplaySettingsSection: View {
             }
 
             Picker(
+                "Nombre d'écrans",
+                selection: Binding(
+                    get: { Int(vm.extraScreens) },
+                    set: { extra in Task { await model.setExtraScreens(vm.name, extra) } })
+            ) {
+                ForEach(0..<3, id: \.self) { Text(verbatim: "\($0 + 1)").tag($0) }
+            }
+            .disabled(!idle || vm.state != .stopped || vm.suspended)
+            .help("Chaque écran a sa fenêtre ; se change VM arrêtée")
+
+            Picker(
                 "Échelle de l'invité",
                 selection: Binding(
                     get: { vm.displayScalePercent.map(Int.init) },

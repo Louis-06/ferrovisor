@@ -834,3 +834,27 @@ en: refused by Windows (error {1})
 
 fr: changé, au prochain redémarrage de Windows
 en: changed, from the next Windows restart
+
+fr: liste des pilotes
+en: driver list
+
+fr: pilote viogpudo absent de Windows
+en: viogpudo driver missing from Windows
+
+fr: choix du pilote
+en: driver selection
+
+fr: écran {} : pilote « {} » → viogpudo : {}
+en: screen {1}: driver “{2}” → viogpudo: {3}
+
+fr: écran {} : taille demandée {}×{} (mode {}×{}) → {}
+en: screen {1}: requested size {2}×{3} (mode {4}×{5}) → {6}
+
+fr: disposition des écrans refaite
+en: screen layout rebuilt
+
+fr: xrandr impossible : {}
+en: xrandr could not run: {1}
+
+fr: échelle d'un écran supplémentaire : {}
+en: scale of an extra screen: {1}

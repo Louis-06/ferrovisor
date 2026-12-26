@@ -12,6 +12,8 @@ import SwiftUI
 final class DisplayNSView: NSView {
     private let display: VMDisplay
     private let vmName: String
+    /// Écran supplémentaire : le glisser-déposer de fichiers passe par l'écran principal.
+    var extra = false
     private let resizer: DisplayResizeController
     /// Lien courant avec l'agent de la VM (glisser-déposer de fichiers).
     private let agent: () -> AgentModel?
@@ -584,6 +586,11 @@ extension DisplayNSView {
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
         guard !droppedFileURLs(sender).isEmpty else { return [] }
+        if extra {
+            showNotice(String(localized: "Déposez les fichiers sur l'écran principal de la VM"), for: 5)
+            dropAllowed = false
+            return []
+        }
         let agent = agent()
         let refusal = DropFlow.refusal(
             agentConnected: agent?.isConnected ?? false, reason: agent?.dropUnavailableReason)
@@ -633,9 +640,12 @@ struct VMDisplayView: NSViewRepresentable {
     let vmName: String
     let resizer: DisplayResizeController
     let agent: () -> AgentModel?
+    var extra = false
 
     func makeNSView(context: Context) -> DisplayNSView {
-        DisplayNSView(display: display, vmName: vmName, resizer: resizer, agent: agent)
+        let view = DisplayNSView(display: display, vmName: vmName, resizer: resizer, agent: agent)
+        view.extra = extra
+        return view
     }
 
     func updateNSView(_ nsView: DisplayNSView, context: Context) {}

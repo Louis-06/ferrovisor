@@ -256,6 +256,10 @@ final class AgentModel {
         return (try? client?.dragProbe(seq: seq, x: x, y: y)) != nil
     }
 
+    func pointerAt(screen: Int, x: Int, y: Int, size: (width: Int, height: Int)) -> Bool {
+        isConnected && client?.pointerAt(screen: screen, x: x, y: y, size: size) == true
+    }
+
     func dragFinish(seq: UInt64, dropped: Bool) {
         try? client?.dragFinish(seq: seq, dropped: dropped)
     }

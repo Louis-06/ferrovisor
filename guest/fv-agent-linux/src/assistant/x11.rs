@@ -26,6 +26,8 @@ use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 use x11rb::{CURRENT_TIME, NONE};
 
+use fv_agent_proto::Rect;
+
 use super::{Backend, Env, Event, Screen};
 use crate::log::log;
 
@@ -90,6 +92,8 @@ pub struct X11 {
     desktop: String,
     /// Dernier mode préféré vu (largeur, hauteur) : on ne bascule que quand il change.
     last_preferred: Option<(u16, u16)>,
+    /// Tailles préférées appliquées en dernier, avec plusieurs écrans.
+    last_layout: Vec<(u16, u16)>,
     /// Bus de session, gardé d'un appel à l'autre.
     bus: OnceLock<zbus::blocking::Connection>,
     /// Dernière réponse sur la présence d'xfconf, et sa date.
@@ -166,6 +170,7 @@ impl X11 {
             shared,
             desktop,
             last_preferred: None,
+            last_layout: Vec::new(),
             bus: OnceLock::new(),
             xfconf: Mutex::new(None),
         };
@@ -174,9 +179,35 @@ impl X11 {
         Ok(me)
     }
 
+    /// Plusieurs écrans : allumés à leur taille préférée et côte à côte, quand l'une des tailles a changé ou qu'un écran est
+    /// éteint. Par `xrandr`, qui calcule l'écran virtuel et associe les cartes entre elles.
+    fn follow_layout(&mut self, outs: &[Output]) {
+        let wanted: Vec<_> = outs.iter().map(|o| o.preferred).collect();
+        let fine = outs.iter().all(|o| (o.rect.2, o.rect.3) == o.preferred);
+        if fine || wanted == self.last_layout {
+            self.last_layout = wanted;
+            return;
+        }
+        self.last_layout = wanted;
+        let mut cmd = std::process::Command::new("xrandr");
+        for (i, o) in outs.iter().enumerate() {
+            cmd.args(["--output", &o.name, "--preferred"]);
+            if i > 0 {
+                cmd.args(["--right-of", &outs[i - 1].name]);
+            } else {
+                cmd.args(["--primary", "--pos", "0x0"]);
+            }
+        }
+        run_xrandr(cmd, "disposition des écrans refaite");
+    }
+
     /// Passe l'écran au mode préféré (celui de l'EDID) si celui-ci a changé depuis la dernière
     /// fois, ou au premier appel s'il diffère du mode courant.
     fn follow_preferred(&mut self) {
+        let outs = outputs(&self.conn, self.root).unwrap_or_default();
+        if outs.len() > 1 {
+            return self.follow_layout(&outs);
+        }
         let Ok(out) = primary_output(&self.conn, self.root) else {
             return;
         };
@@ -336,12 +367,37 @@ impl Backend for X11 {
 
     fn screen(&mut self) -> Option<Screen> {
         let g = self.conn.get_geometry(self.root).ok()?.reply().ok()?;
+        // La racine couvre tous les écrans : la taille annoncée est celle du principal.
+        let main = outputs(&self.conn, self.root).ok();
+        let main = main.and_then(|o| o.into_iter().next().map(|o| o.rect));
+        let (width, height) = match main {
+            Some((_, _, w, h)) if w > 0 => (w, h),
+            _ => (g.width, g.height),
+        };
         let dpi = self.xfconf_scale().unwrap_or(100);
         Some(Screen {
-            width: g.width as u32,
-            height: g.height as u32,
+            width: width.into(),
+            height: height.into(),
             scale_percent: dpi,
         })
+    }
+
+    fn screens(&mut self) -> Vec<Rect> {
+        let outs = outputs(&self.conn, self.root).unwrap_or_default();
+        let on = outs.into_iter().filter(|o| o.rect.2 > 0);
+        super::ordered(
+            on.map(|o| {
+                let (x, y, width, height) = o.rect;
+                let rect = Rect {
+                    x: x.into(),
+                    y: y.into(),
+                    width: width.into(),
+                    height: height.into(),
+                };
+                (o.index, rect)
+            })
+            .collect(),
+        )
     }
 
     fn set_resolution(&mut self, width: u32, height: u32) -> Result<(u32, u32), String> {
@@ -400,6 +456,85 @@ impl X11 {
             .ok()?;
         i32::try_from(&v).ok().map(|f| (f.max(1) as u32) * 100)
     }
+}
+
+fn run_xrandr(mut cmd: std::process::Command, done: &str) {
+    match cmd.output() {
+        Ok(o) if o.status.success() => log("INFO", done),
+        Ok(o) => log(
+            "WARN",
+            &format!("xrandr : {}", String::from_utf8_lossy(&o.stderr).trim()),
+        ),
+        Err(e) => log("WARN", &format!("xrandr impossible : {e}")),
+    }
+}
+
+/// Écran branché, allumé ou non.
+struct Output {
+    name: String,
+    /// Numéro de l'écran (0 : principal), lu dans l'EDID.
+    index: usize,
+    /// Position et taille ; nulles s'il est éteint.
+    rect: (i16, i16, u16, u16),
+    preferred: (u16, u16),
+}
+
+/// Écrans branchés, le principal d'abord.
+fn outputs(conn: &RustConnection, root: Window) -> Result<Vec<Output>, String> {
+    let text = |e: &dyn std::fmt::Display| e.to_string();
+    let res = conn
+        .randr_get_screen_resources_current(root)
+        .map_err(|e| text(&e))?
+        .reply()
+        .map_err(|e| text(&e))?;
+    let edid = intern(conn, "EDID")?;
+    let mut out = Vec::new();
+    for &id in &res.outputs {
+        let info = conn
+            .randr_get_output_info(id, res.config_timestamp)
+            .map_err(|e| text(&e))?
+            .reply()
+            .map_err(|e| text(&e))?;
+        if info.connection != randr::Connection::CONNECTED {
+            continue;
+        }
+        let rect = if info.crtc == NONE {
+            (0, 0, 0, 0)
+        } else {
+            let c = conn
+                .randr_get_crtc_info(info.crtc, res.config_timestamp)
+                .map_err(|e| text(&e))?
+                .reply()
+                .map_err(|e| text(&e))?;
+            (c.x, c.y, c.width, c.height)
+        };
+        let mode = info.modes.first().filter(|_| info.num_preferred > 0);
+        let mode = mode.and_then(|m| res.modes.iter().find(|r| r.id == *m));
+        let name = conn
+            .randr_get_output_property(id, edid, AtomEnum::ANY, 0, 32, false, false)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map(|p| edid_name(&p.data))
+            .unwrap_or_default();
+        out.push(Output {
+            name: String::from_utf8_lossy(&info.name).into_owned(),
+            index: super::screen_index(&name),
+            rect,
+            preferred: mode.map_or((rect.2, rect.3), |m| (m.width, m.height)),
+        });
+    }
+    out.sort_by_key(|o| o.index);
+    Ok(out)
+}
+
+/// Nom du moniteur (descripteur 0xfc) d'un EDID ; vide s'il n'en a pas.
+pub fn edid_name(edid: &[u8]) -> String {
+    let blocks = edid.get(54..126).unwrap_or_default().chunks_exact(18);
+    blocks
+        .filter(|d| d[..4] == [0, 0, 0, 0xfc])
+        .map(|d| String::from_utf8_lossy(&d[5..]).trim().to_string())
+        .next()
+        .unwrap_or_default()
 }
 
 /// Sortie principale et son état.
