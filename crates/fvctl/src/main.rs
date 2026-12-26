@@ -561,6 +561,19 @@ enum Command {
         #[command(subcommand)]
         command: SnapshotCommand,
     },
+    /// Écrit une VM arrêtée dans un seul fichier `.ferrovisor`, sans ses instantanés
+    Export {
+        vm: String,
+        /// Fichier à créer (par défaut `<vm>.ferrovisor` dans le dossier courant)
+        file: Option<PathBuf>,
+    },
+    /// Crée une VM à partir d'un fichier `.ferrovisor`
+    Import {
+        file: PathBuf,
+        /// Nom de la VM (par défaut celui d'origine)
+        #[arg(long)]
+        name: Option<String>,
+    },
     /// Clone une VM arrêtée (copie instantanée APFS) sous un nouveau nom
     Clone {
         vm: String,
@@ -7620,6 +7633,36 @@ fn run(cli: Cli) -> Result<ExitCode, CoreError> {
             }
         },
         Command::Snapshot { vm, command } => return run_snapshot(&manager, &vm, command, json_out),
+        Command::Export { vm, file } => {
+            let file = file
+                .unwrap_or_else(|| PathBuf::from(format!("{vm}.{}", fv_core::EXPORT_EXTENSION)));
+            if file.exists() {
+                alerter!("{} existe déjà", file.display());
+                return Ok(ExitCode::from(1));
+            }
+            let size = manager.export_vm(&vm, &file, &progress_printer(json_out))?;
+            if json_out {
+                print_json(&json!({ "path": file, "bytes": size }));
+            } else {
+                dire!(
+                    "VM « {vm} » exportée : {} ({})",
+                    file.display(),
+                    human_bytes(size)
+                );
+            }
+        }
+        Command::Import { file, name } => {
+            let name = match name {
+                Some(n) => n,
+                None => manager.free_name(&fv_core::inspect_export(&file)?.name),
+            };
+            let info = manager.import_vm(&file, &name, &progress_printer(json_out))?;
+            if json_out {
+                print_json(&vm_json(&info));
+            } else {
+                dire!("VM « {name} » importée.");
+            }
+        }
         Command::Clone {
             vm,
             new_name,

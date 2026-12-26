@@ -2832,3 +2832,21 @@ en: Share name (see `status`)
 
 fr: Retire tous les dossiers partagés
 en: Stop sharing all folders
+
+fr: VM « {=} » exportée : {=} ({=})
+en: VM “{1}” exported: {2} ({3})
+
+fr: VM « {=} » importée.
+en: VM “{1}” imported.
+
+fr: Écrit une VM arrêtée dans un seul fichier `.ferrovisor`, sans ses instantanés
+en: Write a stopped VM to a single `.ferrovisor` file, without its snapshots
+
+fr: Fichier à créer (par défaut `<vm>.ferrovisor` dans le dossier courant)
+en: File to create (default: `<vm>.ferrovisor` in the current folder)
+
+fr: Crée une VM à partir d'un fichier `.ferrovisor`
+en: Create a VM from a `.ferrovisor` file
+
+fr: Nom de la VM (par défaut celui d'origine)
+en: VM name (default: the original one)

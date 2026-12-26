@@ -1555,3 +1555,51 @@ en: this folder is already shared
 
 fr: {} dossiers partagés au plus par VM
 en: at most {1} shared folders per VM
+
+fr: ce fichier n'est pas une VM exportée valide : {}
+en: this file is not a valid exported VM: {1}
+
+fr: il est incomplet
+en: it is incomplete
+
+fr: il n'y a plus de place sur le disque
+en: there is no space left on the disk
+
+fr: lecture du fichier
+en: reading the file
+
+fr: en-tête inconnu
+en: unknown header
+
+fr: description illisible
+en: unreadable description
+
+fr: liste de fichiers refusée
+en: file list refused
+
+fr: lecture de la VM
+en: reading the VM
+
+fr: écriture de l'export
+en: writing the export
+
+fr: Export de la VM
+en: Exporting the VM
+
+fr: écriture de la VM
+en: writing the VM
+
+fr: bloc refusé
+en: block refused
+
+fr: données abîmées
+en: damaged data
+
+fr: Import de la VM
+en: Importing the VM
+
+fr: il est abîmé (empreinte différente)
+en: it is damaged (different fingerprint)
+
+fr: l'installation de cette VM n'est pas terminée
+en: this VM's installation is not finished

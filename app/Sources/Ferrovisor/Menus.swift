@@ -25,6 +25,10 @@ struct AppCommands: Commands {
                 model.openNewVM()
             }
             .keyboardShortcut("n")
+            Button("Importer une VM…") {
+                openWindow.showMain()
+                model.chooseImport()
+            }
         }
         CommandGroup(before: .windowList) {
             Button("Machines virtuelles") { openWindow.showMain() }
@@ -112,6 +116,7 @@ struct MachineCommands: Commands {
                 }
                 .disabled(!idle(vm) || vm.state != .stopped || vm.suspended)
                 TemplateButton(vm: vm, model: model)
+                ExportButton(vm: vm, model: model)
                 Divider()
                 Button("Modifier le matériel…") { on { inMain($0) { model.editingHardware = $0 } } }
                     .disabled(!idle(vm) || vm.state != .stopped || vm.suspended || !vm.engineNative)

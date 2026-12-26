@@ -42,6 +42,7 @@ final class AppModel {
     /// État de la fenêtre « Instantanés » et de la feuille « Cloner… ».
     let snapshotUI = SnapshotUI()
     let cloneUI = CloneUI()
+    let importUI = ImportUI()
     /// Fenêtre « Réseaux » et cartes réseau des VM (étape 15a).
     let networkUI = NetworkUI()
     /// Section « Tunnels » de la fiche d'une VM (étape 15f).

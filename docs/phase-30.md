@@ -43,3 +43,16 @@ le nom « Mac » : rien ne change pour les VM existantes. Un dossier dont le dis
 - Linux : l'hôte cite tous les dossiers à garder (`others`), l'agent démonte les autres. Un agent plus ancien ne reçoit que le premier dossier.
 
 `fvctl share <vm> add|remove|set|clear|status`. **Essayé** sur Windows 11 et Ubuntu (virtio-fs et CIFS, agent ancien et nouveau).
+
+## 30d. Exporter et importer une VM
+
+Une VM arrêtée s'écrit dans un seul fichier `.ferrovisor` : disque, UEFI, TPM et réglages, sans les instantanés. Les zones vides du disque sont
+sautées, le reste est compressé sur plusieurs cœurs. Format décrit en tête de `fv-core/src/transfer.rs`.
+
+**À l'import, le fichier n'est pas de confiance.** Seuls des noms de fichiers prévus sont acceptés, tailles et blocs sont bornés, et rien n'est
+gardé si l'empreinte finale ne correspond pas. L'empreinte détecte un fichier abîmé, pas un fichier fabriqué exprès : elle n'est pas signée. Les
+réglages qui touchent au Mac ne sont donc pas repris : dossiers partagés, médias, règles USB, micro, réseaux (les cartes reviennent au réseau
+partagé), ouverture avec la session. Un clone sur le même Mac reçoit une nouvelle identité ; sur un autre Mac, la VM garde la sienne.
+
+`fvctl export <vm> [fichier]`, `fvctl import <fichier> --name <nom>`, ou double-clic dans le Finder. **Essayé** avec un Windows 11 de 43 Gio :
+disque identique octet par octet après l'aller-retour, Windows démarre. Son disque est chiffré par Windows, donc presque incompressible.

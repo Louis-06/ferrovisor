@@ -354,6 +354,7 @@ struct DetailView: View {
                     .disabled(!idle || !isStopped)
             }
             LabeledContent("Modèle") { TemplateButton(vm: vm, model: model) }
+            LabeledContent("Fichier de sauvegarde") { ExportButton(vm: vm, model: model) }
         }
         Section {
             HStack {

@@ -598,6 +598,28 @@ public final class VmService: Sendable {
         }.value
     }
 
+    // MARK: Export et import
+
+    public func exportVM(_ name: String, to path: String, progress: @escaping ProgressHandler) async throws {
+        let bridge = ProgressBridge(progress)
+        try await Task.detached { [manager] in
+            try manager.exportVm(name: name, path: path, listener: bridge)
+        }.value
+    }
+
+    public func inspectExport(_ path: String) async throws -> ExportSummary {
+        try await Task.detached { [manager] in try manager.inspectExport(path: path) }.value
+    }
+
+    public func importVM(
+        _ path: String, name: String, progress: @escaping ProgressHandler
+    ) async throws -> VmInfo {
+        let bridge = ProgressBridge(progress)
+        return try await Task.detached { [manager] in
+            try manager.importVm(path: path, name: name, listener: bridge)
+        }.value
+    }
+
     // MARK: Catalogue d'images cloud (étape 16b)
 
     /// Le catalogue avec l'état du cache de chaque image.

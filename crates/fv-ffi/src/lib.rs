@@ -713,6 +713,7 @@ impl From<CoreError> for FvError {
             | CoreError::BackendChoice(_)
             | CoreError::LegacyEngine(_)
             | CoreError::Install(_)
+            | CoreError::Transfer(_)
             | CoreError::Network(_) => Self::Backend { message },
             CoreError::Hardware(_)
             | CoreError::Usb(_)

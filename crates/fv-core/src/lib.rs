@@ -20,6 +20,7 @@ mod snapshot;
 mod suspend;
 #[cfg(test)]
 mod testutil;
+mod transfer;
 pub mod tunnel;
 
 pub use clone::CloneOptions;
@@ -38,6 +39,7 @@ pub use snapshot::{
     RestoreOptions, RestoreOutcome, Snapshot, SnapshotEntry, SnapshotHardware, SnapshotKind,
     SnapshotOrigin,
 };
+pub use transfer::{inspect_export, ExportSummary, EXPORT_EXTENSION};
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -144,6 +146,8 @@ pub enum CoreError {
     SnapshotExists(String),
     #[error("nom d'instantané invalide : {0}")]
     InvalidSnapshotName(String),
+    #[error("{0}")]
+    Transfer(String),
     #[error("{0}")]
     Share(String),
     /// Refus ou échec propre : l'état de la VM est resté intact.

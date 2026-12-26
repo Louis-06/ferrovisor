@@ -229,6 +229,49 @@ impl FvManager {
     }
 }
 
+/// Ce qu'annonce un fichier exporté.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ExportSummary {
+    /// Nom d'origine, ou un nom proche encore libre.
+    pub free_name: String,
+    pub disk_bytes: u64,
+}
+
+#[uniffi::export]
+impl FvManager {
+    /// Écrit la VM arrêtée dans `path`, remplacé s'il existe.
+    pub fn export_vm(
+        &self,
+        name: String,
+        path: String,
+        listener: Option<Arc<dyn ProgressListener>>,
+    ) -> Result<(), FvError> {
+        self.manager
+            .export_vm(&name, path.as_ref(), &bridge(listener))?;
+        Ok(())
+    }
+
+    pub fn inspect_export(&self, path: String) -> Result<ExportSummary, FvError> {
+        let s = fv_core::inspect_export(path.as_ref())?;
+        Ok(ExportSummary {
+            free_name: self.manager.free_name(&s.name),
+            disk_bytes: s.disk_bytes,
+        })
+    }
+
+    pub fn import_vm(
+        &self,
+        path: String,
+        name: String,
+        listener: Option<Arc<dyn ProgressListener>>,
+    ) -> Result<VmInfo, FvError> {
+        Ok(self
+            .manager
+            .import_vm(path.as_ref(), &name, &bridge(listener))?
+            .into())
+    }
+}
+
 impl FvManager {
     fn snapshot_info(&self, vm: &str, id: &str) -> Result<SnapshotInfo, FvError> {
         self.manager

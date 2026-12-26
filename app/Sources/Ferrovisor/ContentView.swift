@@ -42,6 +42,14 @@ struct ContentView: View {
                 get: { model.cloneUI.source != nil },
                 set: { if !$0 && !model.cloneUI.working { model.cloneUI.source = nil } })
         ) { CloneSheet() }
+        .sheet(
+            isPresented: Binding(
+                get: { model.importUI.file != nil },
+                set: { if !$0 && !model.importUI.working { model.importUI.file = nil } })
+        ) { ImportSheet() }
+        .onOpenURL { url in
+            if url.isFileURL { Task { await model.openImport(url) } }
+        }
         .modifier(MachineDialogs())
         .alert(
             "Abandonner l'état suspendu ?",
@@ -206,6 +214,7 @@ struct SidebarView: View {
         Button(vm.cloneLabel) { clone(vm) }
             .disabled(vm.state != .stopped || vm.suspended || !idle)
         TemplateButton(vm: vm, model: model)
+        ExportButton(vm: vm, model: model)
         Divider()
         Button("Afficher dans le Finder") { model.revealInFinder(vm.name) }
     }
