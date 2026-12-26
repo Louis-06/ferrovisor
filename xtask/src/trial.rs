@@ -20,7 +20,7 @@ const CELL_DIFF: f64 = 32.0;
 /// Part de cases changées au-delà de laquelle l'image est jugée différente.
 const MAX_CHANGED: f64 = 0.30;
 
-struct Trial {
+pub(crate) struct Trial {
     fvctl: PathBuf,
     vmm: PathBuf,
     refs: PathBuf,
@@ -34,23 +34,8 @@ pub fn run(args: &[&str]) -> Res<()> {
     if bases.is_empty() || bases.iter().any(|b| b.starts_with('-')) {
         return Err("usage : cargo xtask trial [--accept] VM_DE_BASE…".into());
     }
+    let mut t = Trial::new(accept)?;
     let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME non défini")?);
-    let mut t = Trial {
-        fvctl: root().join("target/release/fvctl"),
-        vmm: root().join("target/signed/fv-vmm"),
-        refs: home.join(".ferrovisor/trial"),
-        accept,
-        failures: Vec::new(),
-    };
-    for p in [&t.fvctl, &t.vmm] {
-        if !p.is_file() {
-            return Err(format!(
-                "{} absent : `cargo build --release -p fvctl` et `cargo xtask vmm`",
-                p.display()
-            ));
-        }
-    }
-    fs::create_dir_all(&t.refs).map_err(ctx("dossier des images de référence"))?;
     let begin = SystemTime::now();
     for base in bases {
         t.vm(base);
@@ -71,7 +56,32 @@ pub fn run(args: &[&str]) -> Res<()> {
 }
 
 impl Trial {
-    fn fv(&self, args: &[&str]) -> Res<String> {
+    pub(crate) fn new(accept: bool) -> Res<Self> {
+        let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME non défini")?);
+        let t = Self {
+            fvctl: root().join("target/release/fvctl"),
+            vmm: root().join("target/signed/fv-vmm"),
+            refs: home.join(".ferrovisor/trial"),
+            accept,
+            failures: Vec::new(),
+        };
+        for p in [&t.fvctl, &t.vmm] {
+            if !p.is_file() {
+                return Err(format!(
+                    "{} absent : `cargo build --release -p fvctl` et `cargo xtask vmm`",
+                    p.display()
+                ));
+            }
+        }
+        fs::create_dir_all(&t.refs).map_err(ctx("dossier des images de référence"))?;
+        Ok(t)
+    }
+
+    pub(crate) fn refs(&self) -> &Path {
+        &self.refs
+    }
+
+    pub(crate) fn fv(&self, args: &[&str]) -> Res<String> {
         let o = Command::new(&self.fvctl)
             .args(args)
             .env("FV_VMM", &self.vmm)
@@ -201,7 +211,7 @@ impl Trial {
         }
     }
 
-    fn info(&self, vm: &str) -> Res<Value> {
+    pub(crate) fn info(&self, vm: &str) -> Res<Value> {
         let v: Value = serde_json::from_str(&self.fv(&["list", "--json"])?).map_err(ctx("list"))?;
         let list = v
             .as_array()
@@ -213,7 +223,7 @@ impl Trial {
             .ok_or(format!("VM {vm} absente"))
     }
 
-    fn state(&self, vm: &str) -> Res<String> {
+    pub(crate) fn state(&self, vm: &str) -> Res<String> {
         let v = self.info(vm)?;
         Ok(v["state"]["state"].as_str().unwrap_or("?").to_string())
     }
@@ -223,7 +233,7 @@ impl Trial {
         Ok(o.to_lowercase().contains("notepad"))
     }
 
-    fn agent(&self, vm: &str, secs: u64) -> Res<String> {
+    pub(crate) fn agent(&self, vm: &str, secs: u64) -> Res<String> {
         self.wait(secs, || {
             Ok(self
                 .fv(&["agent", vm, "ping"])
@@ -232,7 +242,7 @@ impl Trial {
         .map(|()| String::new())
     }
 
-    fn wait(&self, secs: u64, mut f: impl FnMut() -> Res<bool>) -> Res<()> {
+    pub(crate) fn wait(&self, secs: u64, mut f: impl FnMut() -> Res<bool>) -> Res<()> {
         let end = Instant::now() + Duration::from_secs(secs);
         loop {
             if f()? {

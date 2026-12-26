@@ -12,3 +12,4 @@
 pub mod dxil;
 pub mod hostpage;
 pub mod shaders;
+pub mod stats;

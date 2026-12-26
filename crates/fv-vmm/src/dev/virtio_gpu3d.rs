@@ -462,6 +462,8 @@ struct Worker {
     /// Journal borné des commandes (`FV_VMM_3D_CMDLOG`).
     ring: CmdRing,
     /// Le journal a déjà été copié (blocage ou fin de machine).
+    /// Commandes lentes déjà journalisées.
+    slow_logged: u32,
     ring_dumped: bool,
     /// Période d'interrogation des clôtures (`FENCE_POLL`, ou `FV_VMM_3D_FENCE_POLL_US`).
     fence_poll: Duration,
@@ -590,7 +592,9 @@ impl Worker {
             } => {
                 ticket.free_bytes();
                 self.ticket = Some(ticket);
+                let start = Instant::now();
                 self.command(epoch, chain, &cmd);
+                self.report_slow(&cmd, start.elapsed());
             }
             Msg::Cursor(cmd, _ticket) => self.cursor(&cmd),
             Msg::Fence(e) => self.retire(e),
@@ -598,6 +602,24 @@ impl Worker {
             Msg::Quit => return true,
         }
         false
+    }
+
+    /// Journalise une commande qui a occupé ce fil plus de 100 ms : tous les programmes 3D de l'invité, bureau
+    /// compris, ont attendu pendant ce temps. 50 lignes au plus par machine : l'invité ne remplit pas le journal.
+    fn report_slow(&mut self, cmd: &[u8], took: Duration) {
+        const LIMIT: Duration = Duration::from_millis(100);
+        if took < LIMIT || self.slow_logged >= 50 {
+            return;
+        }
+        self.slow_logged += 1;
+        if let Some(h) = Hdr::parse(cmd) {
+            eprintln!(
+                "[fv-vmm] gpu3d : commande {:#x} (contexte {}) lente : {} ms",
+                h.kind,
+                h.ctx,
+                took.as_millis()
+            );
+        }
     }
 
     /// Journalise (une fois par clôture) une clôture en attente depuis plus de 3 s : une application
@@ -2040,6 +2062,7 @@ pub fn new_gpu3d(
         shown: HashMap::new(),
         ring: CmdRing::from_env(),
         ring_dumped: false,
+        slow_logged: 0,
         fence_poll: poll_override.unwrap_or(FENCE_POLL),
         fence_poll_fixed: poll_override.is_some(),
     };

@@ -33,8 +33,8 @@ mod imp {
     use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
     use windows::Win32::Graphics::Direct3D12::*;
     use windows::Win32::Graphics::Dxgi::Common::{
-        DXGI_FORMAT, DXGI_FORMAT_R32_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_UNKNOWN,
-        DXGI_SAMPLE_DESC,
+        DXGI_FORMAT, DXGI_FORMAT_R32G32_UINT, DXGI_FORMAT_R32_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM,
+        DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
     };
 
     type Res<T> = Result<T, String>;
@@ -121,13 +121,24 @@ mod imp {
     }
 
     fn image(d: &ID3D12Device, cote: u32, niveaux: u16, uav: bool) -> Res<ID3D12Resource> {
+        image_de(d, cote, niveaux, uav, DXGI_FORMAT_R8G8B8A8_UNORM, 1)
+    }
+
+    fn image_de(
+        d: &ID3D12Device,
+        cote: u32,
+        niveaux: u16,
+        uav: bool,
+        format: DXGI_FORMAT,
+        couches: u16,
+    ) -> Res<ID3D12Resource> {
         let desc = D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
             Width: cote as u64,
             Height: cote,
-            DepthOrArraySize: 1,
+            DepthOrArraySize: couches,
             MipLevels: niveaux,
-            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            Format: format,
             SampleDesc: DXGI_SAMPLE_DESC {
                 Count: 1,
                 Quality: 0,
@@ -213,7 +224,7 @@ mod imp {
 
         fn nouveau() -> Res<Self> {
             let mut d: Option<ID3D12Device> = None;
-            // SAFETY : sorties valides ; chaque descripteur créé reste dans les bornes de son tas (8 vues, 2 échantillonneurs).
+            // SAFETY : sorties valides ; chaque descripteur créé reste dans les bornes de son tas (12 vues, 2 échantillonneurs).
             unsafe {
                 ou(
                     "D3D12CreateDevice",
@@ -246,6 +257,16 @@ mod imp {
                     "niveau de liaison des ressources : {}",
                     o.ResourceBindingTier.0
                 );
+                let mut o = D3D12_FEATURE_DATA_D3D12_OPTIONS9::default();
+                let _ = d.CheckFeatureSupport(
+                    D3D12_FEATURE_D3D12_OPTIONS9,
+                    (&raw mut o).cast(),
+                    std::mem::size_of_val(&o) as u32,
+                );
+                println!(
+                    "atomiques 64 bits sur les ressources typées : {}",
+                    o.AtomicInt64OnTypedResourceSupported.as_bool()
+                );
                 let q: ID3D12CommandQueue = ou(
                     "CreateCommandQueue",
                     d.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default()),
@@ -271,7 +292,7 @@ mod imp {
                         d.CreateDescriptorHeap(&desc),
                     )
                 };
-                let vues = tas(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 8)?;
+                let vues = tas(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 12)?;
                 let echantillons = tas(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 2)?;
 
                 let brut = charge(&d, &mots((0..64).map(|i| i * 7 + 1)))?;
@@ -364,6 +385,23 @@ mod imp {
                 };
                 d.CreateUnorderedAccessView(&ecrit, None, Some(&uav), place(4));
                 d.CreateUnorderedAccessView(&peinte, None, None, place(5));
+                // Mots de 64 bits : Direct3D 12 les range dans le format R32G32_UINT.
+                let doubles = image_de(&d, 8, 1, true, DXGI_FORMAT_R32G32_UINT, 1)?;
+                let couches = image_de(&d, 8, 1, true, DXGI_FORMAT_R32G32_UINT, 2)?;
+                let typee = tampon(&d, D3D12_HEAP_TYPE_DEFAULT, 1024, true)?;
+                d.CreateUnorderedAccessView(&doubles, None, None, place(8));
+                d.CreateUnorderedAccessView(&couches, None, None, place(9));
+                let uav = D3D12_UNORDERED_ACCESS_VIEW_DESC {
+                    Format: DXGI_FORMAT_R32G32_UINT,
+                    ViewDimension: D3D12_UAV_DIMENSION_BUFFER,
+                    Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+                        Buffer: D3D12_BUFFER_UAV {
+                            NumElements: 128,
+                            ..Default::default()
+                        },
+                    },
+                };
+                d.CreateUnorderedAccessView(&typee, None, Some(&uav), place(10));
                 let pas =
                     d.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER) as usize;
                 for (i, mode) in [
@@ -432,13 +470,14 @@ mod imp {
                 banc.barriere(&niveaux, D3D12_RESOURCE_STATE_COPY_DEST, lisible);
                 banc.execute()?;
                 banc._gardees = vec![
-                    brut, autre, structures, constantes, ecrit, lue, niveaux, peinte,
+                    brut, autre, structures, constantes, ecrit, lue, niveaux, peinte, doubles,
+                    couches, typee,
                 ];
                 Ok(banc)
             }
         }
 
-        fn essai(&mut self, code: &[u8]) -> Res<(usize, u32)> {
+        fn essai(&mut self, nom: &str, code: &[u8]) -> Res<(usize, u32)> {
             let taille = 4096;
             // SAFETY : objets COM valides ; le bytecode vit pendant les créations ; relecture de FILS mots dans un tampon de
             // `taille` octets.
@@ -468,6 +507,16 @@ mod imp {
                 self.l.SetComputeRootSignature(&racine);
                 self.l
                     .SetComputeRootUnorderedAccessView(0, uav.GetGPUVirtualAddress());
+                if nom.starts_with("atomiques64") {
+                    let pas = self
+                        .d
+                        .GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+                    let table = D3D12_GPU_DESCRIPTOR_HANDLE {
+                        ptr: self.vues.GetGPUDescriptorHandleForHeapStart().ptr
+                            + u64::from(8 * pas),
+                    };
+                    self.l.SetComputeRootDescriptorTable(1, table);
+                }
                 self.l.Dispatch(4, 1, 1);
                 self.barriere(
                     &uav,
@@ -512,7 +561,7 @@ mod imp {
                 .to_string_lossy()
                 .into_owned();
             let code = std::fs::read(&p).map_err(|e| e.to_string())?;
-            let ok = match banc.essai(&code) {
+            let ok = match banc.essai(&nom, &code) {
                 Ok((n, 0)) if n == FILS => {
                     println!("{nom} : OK");
                     true

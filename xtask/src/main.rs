@@ -8,6 +8,7 @@
 
 mod app;
 mod appcheck;
+mod bench3d;
 mod checks;
 mod dmg;
 mod gpudriver;
@@ -43,6 +44,7 @@ const USAGE: &str = "usage : cargo xtask <commande>
   net-helper                assistant réseau privilégié et son installateur (signature ad hoc)
   verify [APP]              contrôle les artefacts déjà construits (ELF, PE, Mach-O, signatures) et
                             l'app empaquetée (APP, sinon dist/dmg.noindex/Ferrovisor.app si elle existe)
+  bench-3d VM [--runs N] [--accept] [--keep]   mesure la 3D dans un clone de la VM Windows et compare à la référence
   trial [--accept] VM…      essai complet avant une version : clone chaque VM de base, la démarre, ouvre une
                             fenêtre, compare l'écran, suspend, reprend, arrête et supprime le clone
                             (--accept : les écrans obtenus deviennent la référence)
@@ -63,6 +65,7 @@ fn main() -> ExitCode {
         Some("dmg") => dmg::run(&rest),
         Some("verify") => verify::run(&rest),
         Some("trial") => trial::run(&rest),
+        Some("bench-3d") => bench3d::run(&rest),
         Some("i18n") => i18n::run(&rest),
         Some("manifest") => app::manifest_cmd(&rest),
         Some("help" | "--help" | "-h") | None => {

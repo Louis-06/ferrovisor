@@ -112,6 +112,17 @@ fn sondes_3d(clang: &Path) -> Res<()> {
         ),
         ("d3d12_models", &["d3d12.dll", "dxgi.dll"][..]),
         ("vk_probe", &[][..]),
+        (
+            "bench_3d",
+            &[
+                "d3d11.dll",
+                "d3d12.dll",
+                "dxgi.dll",
+                "d3dcompiler_47.dll",
+                "user32.dll",
+            ][..],
+        ),
+        ("fv_frames", &["advapi32.dll"][..]),
         ("fv_build_viogpu3d", &[][..]),
     ] {
         let exe = r.join(format!("target/{target}/release/{nom}.exe"));

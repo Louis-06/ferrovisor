@@ -40,6 +40,27 @@ index 594a7fd..d44eeb6 100644
  endif
  
  source_prefix_path = fs.relative_to(
+diff --git a/src/airconv/airconv_cli.cpp b/src/airconv/airconv_cli.cpp
+index 8580874..deafc95 100644
+--- a/src/airconv/airconv_cli.cpp
++++ b/src/airconv/airconv_cli.cpp
+@@ -230,6 +230,16 @@ int main(int argc, char **argv) {
+   data.flags = {};
+   data.next = 0;
+   data.type = SM50_SHADER_COMMON;
++  // Un shader Direct3D 12 porte souvent sa signature racine : elle sert alors de description des ressources.
++  SM50_SHADER_ROOT_SIGNATURE_DATA rootsig;
++  StringRef Memory = MemRef.getBuffer();
++  if (Memory.contains("RTS0")) {
++    rootsig.type = SM50_SHADER_ROOT_SIGNATURE;
++    rootsig.bytecode = Memory.data();
++    rootsig.bytecode_length = Memory.size();
++    rootsig.next = nullptr;
++    data.next = &rootsig;
++  }
+ 
+   if (!HullBeforeDomain.getValue().empty()) {
+     ErrorOr<std::unique_ptr<MemoryBuffer>> FileOrErr =
 diff --git a/src/airconv/airconv_public.h b/src/airconv/airconv_public.h
 index aeab5ff..e3dbe64 100644
 --- a/src/airconv/airconv_public.h
@@ -439,7 +460,7 @@ index 7e65872..4ba6dca 100644
            ctx.epilogue.Add([=](llvm::Value *ret, IOHelper &io) -> llvm::Expected<llvm::Value *> {
              return io.PopulateOutput(reg, mask, ret, assigned_index);
 diff --git a/src/airconv/dxil_converter.cpp b/src/airconv/dxil_converter.cpp
-index cba4153..7f419da 100644
+index cba4153..efdf637 100644
 --- a/src/airconv/dxil_converter.cpp
 +++ b/src/airconv/dxil_converter.cpp
 @@ -2,6 +2,7 @@
@@ -450,7 +471,17 @@ index cba4153..7f419da 100644
  #include "llvm/ADT/SmallVector.h"
  #include "llvm/IR/Instructions.h"
  #include "llvm/Support/Error.h"
-@@ -80,7 +81,7 @@ to_shader_resource_type(ResourceKind kind) {
+@@ -26,6 +27,9 @@ to_shader_scaler(ComponentType type) {
+   case ComponentType::I32:
+     return ScalerDataType::Int;
+   case ComponentType::U32:
++  // Lectures et ecritures passent par des paires de 32 bits ; seules les atomiques voient le mot entier.
++  case ComponentType::I64:
++  case ComponentType::U64:
+     return ScalerDataType::Uint;
+   case ComponentType::F32:
+   case ComponentType::SNormF32:
+@@ -80,7 +84,7 @@ to_shader_resource_type(ResourceKind kind) {
  std::optional<uint32_t> asU32(llvm::Value *value);
  
  llvm::Expected<std::pair<uint8_t, uint32_t>>
@@ -459,7 +490,7 @@ index cba4153..7f419da 100644
    if (auto *ci = dyn_cast<CallInst>(handle)) {
      if (auto *callee = ci->getCalledFunction()) {
        StringRef name = callee->getName();
-@@ -91,6 +92,21 @@ resolve_handle(const llvm::Value *handle) {
+@@ -91,6 +95,21 @@ resolve_handle(const llvm::Value *handle) {
            return unsupported("dxil: non-constant createHandle arguments");
          return std::make_pair((uint8_t)*res_class, *range);
        }
@@ -481,7 +512,7 @@ index cba4153..7f419da 100644
        return unsupported("dxil: unsupported resource handle operation " + name.str());
      }
    }
-@@ -202,7 +218,9 @@ to_signature_msl_type_with_format(ComponentType type, air::MTLPixelFormat format
+@@ -202,7 +221,9 @@ to_signature_msl_type_with_format(ComponentType type, air::MTLPixelFormat format
  
  uint32_t
  element_usage_mask(const SignatureElement &element) {
@@ -492,7 +523,44 @@ index cba4153..7f419da 100644
  }
  
  uint32_t
-@@ -997,8 +1015,32 @@ initialize_shader(dxmt::dxbc::SM50ShaderInternal *shader, const Info &info) {
+@@ -381,8 +402,17 @@ initialize_vertex_signature(dxmt::dxbc::SM50ShaderInternal *shader) {
+ }
+ 
+ std::optional<Interpolation>
+-to_air_interpolation(InterpolationMode mode) {
++to_air_interpolation(InterpolationMode mode, ComponentType type) {
+   switch (mode) {
++  case InterpolationMode::Undefined:
++    // Le compilateur peut laisser le mode vide : HLSL prend alors sa valeur par defaut, selon le type.
++    switch (type) {
++    case ComponentType::F16:
++    case ComponentType::F32:
++      return Interpolation::center_perspective;
++    default:
++      return Interpolation::flat;
++    }
+   case InterpolationMode::Constant:
+     return Interpolation::flat;
+   case InterpolationMode::Linear:
+@@ -441,7 +471,7 @@ initialize_pixel_signature(dxmt::dxbc::SM50ShaderInternal *shader) {
+     }
+     case SemanticKind::Arbitrary: {
+       auto msl_type = to_signature_msl_type(element.component_type);
+-      auto interpolation = to_air_interpolation(element.interpolation);
++      auto interpolation = to_air_interpolation(element.interpolation, element.component_type);
+       if (!msl_type)
+         return unsupported("dxil: unsupported pixel shader input component type");
+       if (!interpolation)
+@@ -504,7 +534,7 @@ initialize_pixel_signature(dxmt::dxbc::SM50ShaderInternal *shader) {
+     }
+     case SemanticKind::ClipDistance:
+     case SemanticKind::CullDistance: {
+-      auto interpolation = to_air_interpolation(element.interpolation);
++      auto interpolation = to_air_interpolation(element.interpolation, element.component_type);
+       if (!interpolation)
+         return unsupported("dxil: unsupported interpolation mode");
+       for (unsigned row = 0; row < element.rows; row++) {
+@@ -997,8 +1027,32 @@ initialize_shader(dxmt::dxbc::SM50ShaderInternal *shader, const Info &info) {
      }
    }
  
@@ -526,7 +594,7 @@ index cba4153..7f419da 100644
      dxbc::ResourceRange range{resource.id, resource.lower_bound, resource.range_size, resource.space};
  
      switch (resource.resource_class) {
-@@ -1057,6 +1099,15 @@ initialize_shader(dxmt::dxbc::SM50ShaderInternal *shader, const Info &info) {
+@@ -1057,6 +1111,15 @@ initialize_shader(dxmt::dxbc::SM50ShaderInternal *shader, const Info &info) {
      }
    }
  
@@ -542,7 +610,7 @@ index cba4153..7f419da 100644
    // clang-format off
    for (auto func : functions) { for (auto &bb : *func) {
      for (auto &inst : bb) {
-@@ -1071,7 +1122,7 @@ initialize_shader(dxmt::dxbc::SM50ShaderInternal *shader, const Info &info) {
+@@ -1071,7 +1134,7 @@ initialize_shader(dxmt::dxbc::SM50ShaderInternal *shader, const Info &info) {
          continue;
  
        auto record_usage = [&](bool read, bool written, bool sampled, bool compared) -> llvm::Error {
@@ -551,7 +619,7 @@ index cba4153..7f419da 100644
          if (!key)
            return key.takeError();
          switch ((ResourceClass)key->first) {
-@@ -1099,8 +1150,16 @@ initialize_shader(dxmt::dxbc::SM50ShaderInternal *shader, const Info &info) {
+@@ -1099,8 +1162,16 @@ initialize_shader(dxmt::dxbc::SM50ShaderInternal *shader, const Info &info) {
        };
  
        switch (*opcode) {
@@ -569,7 +637,7 @@ index cba4153..7f419da 100644
          if (!key)
            return key.takeError();
          break;
-@@ -1121,6 +1180,8 @@ initialize_shader(dxmt::dxbc::SM50ShaderInternal *shader, const Info &info) {
+@@ -1121,6 +1192,8 @@ initialize_shader(dxmt::dxbc::SM50ShaderInternal *shader, const Info &info) {
            return err;
          break;
        case kOpSample:
@@ -707,7 +775,7 @@ index 9714fb1..681728e 100644
  
  struct ShaderModel {
 diff --git a/src/airconv/nt/air_builder.cpp b/src/airconv/nt/air_builder.cpp
-index f968414..63499cd 100644
+index f968414..7252ec1 100644
 --- a/src/airconv/nt/air_builder.cpp
 +++ b/src/airconv/nt/air_builder.cpp
 @@ -1313,6 +1313,22 @@ AIRBuilder::CreateSIMDIsFirst() {
@@ -733,8 +801,70 @@ index f968414..63499cd 100644
  CallInst *
  AIRBuilder::CreateSIMDOp(SIMDOp Op, Value *Operand, bool Signed, bool Prefix, bool InclusivePrefix) {
    static char const *FnNames[] = {
+@@ -2206,6 +2222,61 @@ AIRBuilder::CreateAtomicRMW(AtomicRMWInst::BinOp Op, Value *Ptr, Value *Val) {
+   return builder.CreateCall(Fn, {Ptr, Val, getInt(0), MemFlags, getBool(true)});
+ }
+ 
++Value *
++AIRBuilder::CreateAtomicMinMax64(AtomicRMWInst::BinOp Op, Value *Ptr, Value *Val) {
++  auto TyPtr = dyn_cast<PointerType>(Ptr->getType());
++  bool Max = Op == AtomicRMWInst::UMax;
++  if (!TyPtr || TyPtr->getAddressSpace() != 1 || !Val->getType()->isIntegerTy(64) || (!Max && Op != AtomicRMWInst::UMin))
++    return nullptr;
++  auto &Context = getContext();
++  auto Attrs = AttributeList::get(
++      Context, {{1U, Attribute::get(Context, Attribute::AttrKind::NoCapture)},
++                {~0U, Attribute::get(Context, Attribute::AttrKind::NoUnwind)},
++                {~0U, Attribute::get(Context, Attribute::AttrKind::WillReturn)}}
++  );
++  auto Fn = getModule()->getOrInsertFunction(
++      Max ? "air.atomic.global.max.u.i64" : "air.atomic.global.min.u.i64",
++      FunctionType::get(
++          Type::getVoidTy(Context), {TyPtr, Val->getType(), getIntTy(), getIntTy(), getBoolTy()}, false
++      ),
++      Attrs
++  );
++  return builder.CreateCall(Fn, {Ptr, Val, getInt(0), getInt(2), getBool(true)});
++}
++
++Value *
++AIRBuilder::CreateAtomicMinMax64(
++    const Texture &Texture, Value *Handle, AtomicRMWInst::BinOp Op, Value *Pos, Value *Val, Value *ArrayIndex
++) {
++  auto &TexInfo = TextureInfo[Texture.kind];
++  bool Max = Op == AtomicRMWInst::UMax;
++  bool Planar = Texture.kind == Texture::texture_2d || Texture.kind == Texture::texture_2d_array;
++  if ((!Planar && Texture.kind != Texture::texture_buffer) || !Val->getType()->isIntegerTy(64) ||
++      (!Max && Op != AtomicRMWInst::UMin))
++    return nullptr;
++  auto &Context = getContext();
++  auto Attrs = AttributeList::get(
++      Context, {{1U, Attribute::get(Context, Attribute::AttrKind::NoCapture)},
++                {~0U, Attribute::get(Context, Attribute::AttrKind::NoUnwind)},
++                {~0U, Attribute::get(Context, Attribute::AttrKind::WillReturn)}}
++  );
++  SmallVector<Value *> Ops{Handle, Pos};
++  if (TexInfo.is_array)
++    Ops.push_back(ArrayIndex);
++  // Pas de decalage ici : il n'existe qu'a partir de la version 2.8 d'AIR, et nous produisons la 2.7.
++  Ops.push_back(builder.CreateVectorSplat(4, Val));
++  Ops.push_back(getInt(0)); // memory order relaxed
++  Ops.push_back(getInt(3)); // read_write
++  SmallVector<Type *> Tys;
++  for (auto *V : Ops)
++    Tys.push_back(V->getType());
++  std::string FnName = Max ? "air.atomic_max_explicit_" : "air.atomic_min_explicit_";
++  FnName += TexInfo.air_symbol_suffix;
++  FnName += ".u.v4i64";
++  auto Fn = getModule()->getOrInsertFunction(FnName, FunctionType::get(Type::getVoidTy(Context), Tys, false), Attrs);
++  return builder.CreateCall(Fn, Ops);
++}
++
+ llvm::Value *
+ AIRBuilder::SanitizePosition(llvm::Value *Pos) {
+   // isfinite(Pos)
 diff --git a/src/airconv/nt/air_builder.hpp b/src/airconv/nt/air_builder.hpp
-index 9942013..925724e 100644
+index 9942013..7e9bb54 100644
 --- a/src/airconv/nt/air_builder.hpp
 +++ b/src/airconv/nt/air_builder.hpp
 @@ -284,6 +284,8 @@ public:
@@ -746,11 +876,36 @@ index 9942013..925724e 100644
    enum SIMDOp {
      simd_sum,
      simd_product,
+@@ -416,6 +418,15 @@ public:
+ 
+   Value *CreateAtomicRMW(AtomicRMWInst::BinOp Op, Value *Ptr, Value *Val);
+ 
++  /**
++  Mots de 64 bits : Metal n'a que le minimum et le maximum non signes, sans l'ancienne valeur.
++  nullptr : operation ou texture non prise en charge.
++  */
++  Value *CreateAtomicMinMax64(AtomicRMWInst::BinOp Op, Value *Ptr, Value *Val);
++  Value *CreateAtomicMinMax64(
++      const Texture &Texture, Value *Handle, AtomicRMWInst::BinOp Op, Value *Pos, Value *Val, Value *ArrayIndex
++  );
++
+   llvm::Value *SanitizePosition(llvm::Value *Pos);
+ 
+   /* Useful Helpers */
 diff --git a/src/airconv/nt/dxil_converter_base.cpp b/src/airconv/nt/dxil_converter_base.cpp
-index 7e07088..1dac015 100644
+index 7e07088..f4d6d5d 100644
 --- a/src/airconv/nt/dxil_converter_base.cpp
 +++ b/src/airconv/nt/dxil_converter_base.cpp
-@@ -851,6 +851,29 @@ Converter::EmitDxilOp(CallInst &Call) {
+@@ -650,6 +650,8 @@ Converter::TranslateInstruction(llvm::Instruction *Inst) {
+     auto Value = operand(1);
+     if (!Value)
+       return Value.takeError();
++    if ((*Value)->getType()->isIntegerTy(64))
++      return unsupported("dxil: 64-bit atomic on group-shared memory has no Metal equivalent");
+     return ir.CreateAtomicRMW(
+         OldAtomic->getOperation(), *Ptr, *Value, OldAtomic->getAlign(), OldAtomic->getOrdering(),
+         OldAtomic->getSyncScopeID()
+@@ -851,6 +853,29 @@ Converter::EmitDxilOp(CallInst &Call) {
    switch (auto OpId = *Op) {
    case kOpCreateHandle:
      return EmitCreateHandle(Call);
@@ -780,7 +935,7 @@ index 7e07088..1dac015 100644
    case kOpCBufferLoadLegacy:
      return EmitCbufferLoadLegacy(Call);
    case kOpThreadId:
-@@ -957,6 +980,9 @@ Converter::EmitDxilOp(CallInst &Call) {
+@@ -957,6 +982,9 @@ Converter::EmitDxilOp(CallInst &Call) {
      return EmitAtomicRMW(Call);
    case kOpAtomicCmpXchg:
      return EmitAtomicCmpXchg(Call);
@@ -790,7 +945,7 @@ index 7e07088..1dac015 100644
    case kOpDiscard:
      return EmitDiscard(Call);
    case kOpCalculateLOD:
-@@ -1058,8 +1084,8 @@ Converter::EmitDxilOp(CallInst &Call) {
+@@ -1058,8 +1086,8 @@ Converter::EmitDxilOp(CallInst &Call) {
      auto Operand = Get(Call.getOperand(1));
      if (!Operand)
        return Operand.takeError();
@@ -801,7 +956,7 @@ index 7e07088..1dac015 100644
      auto Op = asU32(Call.getOperand(2));
      if (!Op || *Op > 4)
        return unsupported("dxil: invalid waveActiveOp op");
-@@ -1083,8 +1109,8 @@ Converter::EmitDxilOp(CallInst &Call) {
+@@ -1083,8 +1111,8 @@ Converter::EmitDxilOp(CallInst &Call) {
      auto Operand = Get(Call.getOperand(1));
      if (!Operand)
        return Operand.takeError();
@@ -812,7 +967,7 @@ index 7e07088..1dac015 100644
      auto Op = asU32(Call.getOperand(2));
      if (!Op || *Op > 2)
        return unsupported("dxil: invalid waveActiveBit op");
-@@ -1106,8 +1132,10 @@ Converter::EmitDxilOp(CallInst &Call) {
+@@ -1106,8 +1134,10 @@ Converter::EmitDxilOp(CallInst &Call) {
      auto Operand = Get(Call.getOperand(1));
      if (!Operand)
        return Operand.takeError();
@@ -825,7 +980,7 @@ index 7e07088..1dac015 100644
      return air.CreateSIMDBroadcastFirst(*Operand);
    }
    case kOpWaveActiveAllEqual:
-@@ -1166,6 +1194,33 @@ Converter::EmitCbufferLoadLegacy(CallInst &Call) {
+@@ -1166,6 +1196,33 @@ Converter::EmitCbufferLoadLegacy(CallInst &Call) {
  
  llvm::Expected<llvm::Value *>
  Converter::EmitThreadId(CallInst &Call, ThreadBuiltin Kind) {
@@ -859,7 +1014,7 @@ index 7e07088..1dac015 100644
    if (Kind == ThreadBuiltin::kLocalLinearId)
      return air.CreateGetLocalLinearID();
    auto component = asU32(Call.getArgOperand(1));
-@@ -2043,6 +2098,12 @@ Converter::EmitSample(const CallInst &Call, uint32_t OpId) {
+@@ -2043,6 +2100,12 @@ Converter::EmitSample(const CallInst &Call, uint32_t OpId) {
      default:
        break;
      }
@@ -872,7 +1027,7 @@ index 7e07088..1dac015 100644
    } else {
      std::tie(Value, Residency) =
          air.CreateSample(Texture, TextureDescriptor->ResourceHandle, Sampler, Coord, Array, Offset);
-@@ -2094,6 +2155,10 @@ Converter::EmitGather(const CallInst &Call, uint32_t OpId) {
+@@ -2094,6 +2157,10 @@ Converter::EmitGather(const CallInst &Call, uint32_t OpId) {
    if (!Component)
      return Component.takeError();
  
@@ -883,7 +1038,7 @@ index 7e07088..1dac015 100644
    Value *Offset = nullptr;
    Value *Coord = nullptr;
    Value *Array = nullptr;
-@@ -2106,13 +2171,13 @@ Converter::EmitGather(const CallInst &Call, uint32_t OpId) {
+@@ -2106,13 +2173,13 @@ Converter::EmitGather(const CallInst &Call, uint32_t OpId) {
    case Texture::texture2d:
    case Texture::depth2d:
      Coord = MakeVec({*C0, *C1});
@@ -899,7 +1054,7 @@ index 7e07088..1dac015 100644
      break;
    case Texture::texturecube:
    case Texture::depthcube:
-@@ -2171,7 +2236,7 @@ Converter::EmitUnary(const CallInst &Call, uint32_t OpId) {
+@@ -2171,7 +2238,7 @@ Converter::EmitUnary(const CallInst &Call, uint32_t OpId) {
    case kOpDerivFineY:
      if (!(*Operand)->getType()->isFloatingPointTy())
        return unsupported("dxil: derivative on a non-float operand");
@@ -908,7 +1063,93 @@ index 7e07088..1dac015 100644
    case kOpFAbs:
      FPUnOp = AIRBuilder::fabs;
      break;
-@@ -2533,8 +2598,8 @@ Converter::EmitDiscard(const CallInst &Call) {
+@@ -2407,6 +2474,7 @@ Converter::EmitAtomicRMW(const CallInst &Call) {
+   auto NewValue = Get(Call.getArgOperand(6));
+   if (!NewValue)
+     return NewValue.takeError();
++  bool Wide = (*NewValue)->getType()->isIntegerTy(64);
+ 
+   auto Buffer = GetBufferDescriptor(*Handle);
+   if (Buffer) {
+@@ -2423,6 +2491,8 @@ Converter::EmitAtomicRMW(const CallInst &Call) {
+     }
+     auto Index = ir.CreateLShr(ByteOffset, ir.getInt32(2));
+     auto *Ptr = ir.CreateGEP(ir.getInt32Ty(), Buffer->Pointer, {Index});
++    if (Wide)
++      return EmitAtomicRMW64(Call, BinOp, Ptr, *NewValue);
+     auto Value = air.CreateAtomicRMW(BinOp, Ptr, *NewValue);
+     if (!Value)
+       return unsupported("dxil: atomic operation failed");
+@@ -2452,6 +2522,13 @@ Converter::EmitAtomicRMW(const CallInst &Call) {
+     Position = ir.CreateAdd(Position, ir.CreateTrunc(Texture->Metadata, air.getIntTy()));
+     Position = ir.CreateSelect(OOB, llvm::ConstantInt::getAllOnesValue(Position->getType()), Position);
+   }
++  if (Wide) {
++    if (!Call.use_empty())
++      return unsupported("dxil: 64-bit texture atomic with a returned value");
++    if (!air.CreateAtomicMinMax64(MakeTexture(*Texture), Texture->ResourceHandle, BinOp, Position, *NewValue, Slice))
++      return unsupported("dxil: unsupported 64-bit texture atomic operation: " + std::to_string(*Op));
++    return PoisonValue::get(Call.getType());
++  }
+   auto *TyVector = FixedVectorType::get(GetTextureSampleType(Texture->SampleType), 4);
+   auto *Value = ir.CreateInsertElement(PoisonValue::get(TyVector), *NewValue, 0ull);
+   auto Result = air.CreateAtomicRMW(MakeTexture(*Texture), Texture->ResourceHandle, BinOp, Position, Value, Slice);
+@@ -2460,6 +2537,45 @@ Converter::EmitAtomicRMW(const CallInst &Call) {
+   return ir.CreateExtractElement(Result, 0ull);
+ }
+ 
++// Metal n'a que min et max sur 64 bits. Add, And, Or et Xor passent par deux operations de 32 bits : la valeur rangee a la
++// fin est exacte, seule la valeur rendue peut meler deux instants. Exchange et CompareExchange ne se decoupent pas.
++llvm::Expected<llvm::Value *>
++Converter::EmitAtomicRMW64(const CallInst &Call, AtomicRMWInst::BinOp Op, Value *Ptr32, Value *NewValue) {
++  switch (Op) {
++  case AtomicRMWInst::UMin:
++  case AtomicRMWInst::UMax: {
++    if (!Call.use_empty())
++      return unsupported("dxil: 64-bit atomic minimum or maximum with a returned value");
++    auto *TyPtr = llvm::Type::getInt64PtrTy(air.getContext(), Ptr32->getType()->getPointerAddressSpace());
++    if (!air.CreateAtomicMinMax64(Op, ir.CreateBitCast(Ptr32, TyPtr), NewValue))
++      return unsupported("dxil: 64-bit atomic operation failed");
++    return PoisonValue::get(Call.getType());
++  }
++  case AtomicRMWInst::Add:
++  case AtomicRMWInst::And:
++  case AtomicRMWInst::Or:
++  case AtomicRMWInst::Xor: {
++    auto *Low = ir.CreateTrunc(NewValue, ir.getInt32Ty());
++    auto *High = ir.CreateTrunc(ir.CreateLShr(NewValue, 32), ir.getInt32Ty());
++    auto *OldLow = air.CreateAtomicRMW(Op, Ptr32, Low);
++    if (!OldLow)
++      return unsupported("dxil: 64-bit atomic operation failed");
++    if (Op == AtomicRMWInst::Add) {
++      auto *Carry = ir.CreateICmpULT(ir.CreateAdd(OldLow, Low), Low);
++      High = ir.CreateAdd(High, ir.CreateZExt(Carry, ir.getInt32Ty()));
++    }
++    auto *OldHigh = air.CreateAtomicRMW(Op, ir.CreateGEP(ir.getInt32Ty(), Ptr32, {ir.getInt32(1)}), High);
++    if (!OldHigh)
++      return unsupported("dxil: 64-bit atomic operation failed");
++    return ir.CreateOr(
++        ir.CreateZExt(OldLow, ir.getInt64Ty()), ir.CreateShl(ir.CreateZExt(OldHigh, ir.getInt64Ty()), 32)
++    );
++  }
++  default:
++    return unsupported("dxil: 64-bit atomic operation without a Metal equivalent");
++  }
++}
++
+ llvm::Expected<llvm::Value *>
+ Converter::EmitAtomicCmpXchg(const CallInst &Call) {
+   auto Handle = ResolveHandleOperand(Call.getArgOperand(1));
+@@ -2472,6 +2588,8 @@ Converter::EmitAtomicCmpXchg(const CallInst &Call) {
+   auto NewValue = Get(Call.getArgOperand(6));
+   if (!NewValue)
+     return NewValue.takeError();
++  if ((*NewValue)->getType()->isIntegerTy(64))
++    return unsupported("dxil: 64-bit atomic compare-exchange has no Metal equivalent");
+ 
+   auto Buffer = GetBufferDescriptor(*Handle);
+   if (Buffer) {
+@@ -2533,8 +2651,8 @@ Converter::EmitDiscard(const CallInst &Call) {
    auto Cond = Get(Call.getArgOperand(1));
    if (!Cond)
      return Cond.takeError();
@@ -919,7 +1160,7 @@ index 7e07088..1dac015 100644
    auto *DiscardBB = llvm::BasicBlock::Create(air.getContext(), "discard", ctx.function);
    auto *ContinueBB = llvm::BasicBlock::Create(air.getContext(), "continue", ctx.function);
    ir.CreateCondBr(*Cond, DiscardBB, ContinueBB);
-@@ -2639,7 +2704,7 @@ Converter::EmitReadLaneAt(const CallInst &Call, bool Quad) {
+@@ -2639,7 +2757,7 @@ Converter::EmitReadLaneAt(const CallInst &Call, bool Quad) {
    if (!LaneId)
      return LaneId.takeError();
  
@@ -928,7 +1169,7 @@ index 7e07088..1dac015 100644
  }
  
  llvm::Expected<llvm::Value *>
-@@ -2968,10 +3033,10 @@ Converter::EmitWaveActiveAllEqual(const CallInst &Call) {
+@@ -2968,10 +3086,10 @@ Converter::EmitWaveActiveAllEqual(const CallInst &Call) {
    if (!Operand)
      return Operand.takeError();
  
@@ -942,7 +1183,7 @@ index 7e07088..1dac015 100644
  
    if (Value->getType()->isFPOrFPVectorTy()) {
      if (auto TyVec = dyn_cast<FixedVectorType>(Value->getType())) {
-@@ -2999,6 +3064,8 @@ Converter::EmitWaveActiveAllEqual(const CallInst &Call) {
+@@ -2999,6 +3117,8 @@ Converter::EmitWaveActiveAllEqual(const CallInst &Call) {
      for (unsigned i = 0; i < TyVec->getNumElements(); i++) {
        Ret = ir.CreateInsertElement(Ret, air.CreateSIMDAllAny(ir.CreateExtractElement(Result, i), false), i);
      }
@@ -951,7 +1192,7 @@ index 7e07088..1dac015 100644
      return Ret;
    } else {
      return air.CreateSIMDAllAny(Result, false);
-@@ -3090,4 +3157,286 @@ Converter::EmitCbufferLoad(const CallInst &Call) {
+@@ -3090,4 +3210,286 @@ Converter::EmitCbufferLoad(const CallInst &Call) {
    return ir.CreateAlignedLoad(TyResult, PtrCast, *Alignment ? Align(*Alignment) : Align());
  }
  
@@ -1239,10 +1480,19 @@ index 7e07088..1dac015 100644
 +
  } // namespace dxmt::dxil
 diff --git a/src/airconv/nt/dxil_converter_base.hpp b/src/airconv/nt/dxil_converter_base.hpp
-index f1516a8..760dec2 100644
+index f1516a8..425bc9c 100644
 --- a/src/airconv/nt/dxil_converter_base.hpp
 +++ b/src/airconv/nt/dxil_converter_base.hpp
-@@ -119,6 +119,26 @@ private:
+@@ -104,6 +104,8 @@ private:
+   llvm::Expected<llvm::Value *> EmitDotProduct(const llvm::CallInst &Call, unsigned Dimension);
+   llvm::Expected<llvm::Value *> EmitIsSpecialFloat(const llvm::CallInst &Call, uint32_t OpId);
+   llvm::Expected<llvm::Value *> EmitAtomicRMW(const llvm::CallInst &Call);
++  llvm::Expected<llvm::Value *>
++  EmitAtomicRMW64(const llvm::CallInst &Call, llvm::AtomicRMWInst::BinOp Op, llvm::Value *Ptr32, llvm::Value *NewValue);
+   llvm::Expected<llvm::Value *> EmitAtomicCmpXchg(const llvm::CallInst &Call);
+   llvm::Expected<llvm::Value *> EmitDiscard(const llvm::CallInst &Call);
+   llvm::Expected<llvm::Value *> EmitCalculateLOD(const llvm::CallInst &Call);
+@@ -119,6 +121,26 @@ private:
    llvm::Expected<llvm::Value *> EmitMSAD(const llvm::CallInst &Call);
    llvm::Expected<llvm::Value *> EmitBitfieldInsert(const llvm::CallInst &Call);
    llvm::Expected<llvm::Value *> EmitCbufferLoad(const llvm::CallInst &Call);
@@ -3364,7 +3614,7 @@ index 3d8a1f2..ec77a87 100644
    virtual MTL_RENDER_TARGET_DESC GetRenderTarget(UINT Index) = 0;
  
 diff --git a/src/d3d12/d3d12_device.cpp b/src/d3d12/d3d12_device.cpp
-index ef39940..d74fdbc 100644
+index ef39940..1af6110 100644
 --- a/src/d3d12/d3d12_device.cpp
 +++ b/src/d3d12/d3d12_device.cpp
 @@ -276,9 +276,8 @@ public:
@@ -3414,7 +3664,52 @@ index ef39940..d74fdbc 100644
        out->Native16BitShaderOpsSupported = TRUE;
        // TODO(d3d12): revise when d3d12 shared resource is implemented
        out->SharedResourceCompatibilityTier = D3D12_SHARED_RESOURCE_COMPATIBILITY_TIER_0;
-@@ -430,6 +433,8 @@ public:
+@@ -370,6 +373,44 @@ public:
+       out->SamplerFeedbackTier = D3D12_SAMPLER_FEEDBACK_TIER_NOT_SUPPORTED;
+       return S_OK;
+     }
++    case D3D12_FEATURE_D3D12_OPTIONS5: {
++      if (DataSize != sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS5))
++        return E_INVALIDARG;
++      auto *out = reinterpret_cast<D3D12_FEATURE_DATA_D3D12_OPTIONS5 *>(pFeatureData);
++      *out = {};
++      return S_OK;
++    }
++    case D3D12_FEATURE_D3D12_OPTIONS6: {
++      if (DataSize != sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS6))
++        return E_INVALIDARG;
++      auto *out = reinterpret_cast<D3D12_FEATURE_DATA_D3D12_OPTIONS6 *>(pFeatureData);
++      *out = {};
++      return S_OK;
++    }
++    case D3D12_FEATURE_D3D12_OPTIONS9: {
++      if (DataSize != sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS9))
++        return E_INVALIDARG;
++      auto *out = reinterpret_cast<D3D12_FEATURE_DATA_D3D12_OPTIONS9 *>(pFeatureData);
++      *out = {};
++      // Metal only has the 64-bit minimum and maximum. The rest is made of two 32-bit operations, except the exchanges,
++      // which are refused with an error: Unreal Engine 5 asks for this capability, mostly for the maximum.
++      out->AtomicInt64OnTypedResourceSupported = metal.supportsFamily(WMTGPUFamilyApple9);
++      return S_OK;
++    }
++    case D3D12_FEATURE_D3D12_OPTIONS11: {
++      if (DataSize != sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS11))
++        return E_INVALIDARG;
++      auto *out = reinterpret_cast<D3D12_FEATURE_DATA_D3D12_OPTIONS11 *>(pFeatureData);
++      *out = {};
++      return S_OK;
++    }
++    case D3D12_FEATURE_COMMAND_QUEUE_PRIORITY: {
++      if (DataSize != sizeof(D3D12_FEATURE_DATA_COMMAND_QUEUE_PRIORITY))
++        return E_INVALIDARG;
++      auto *out = reinterpret_cast<D3D12_FEATURE_DATA_COMMAND_QUEUE_PRIORITY *>(pFeatureData);
++      out->PriorityForTypeIsSupported = out->Priority != D3D12_COMMAND_QUEUE_PRIORITY_GLOBAL_REALTIME;
++      return S_OK;
++    }
+     case D3D12_FEATURE_SHADER_CACHE: {
+       if (DataSize != sizeof(D3D12_FEATURE_DATA_SHADER_CACHE))
+         return E_INVALIDARG;
+@@ -430,6 +471,8 @@ public:
    void STDMETHODCALLTYPE
    CreateConstantBufferView(const D3D12_CONSTANT_BUFFER_VIEW_DESC *pDesc, D3D12_CPU_DESCRIPTOR_HANDLE Descriptor) {
      auto [Heap, Index] = GetShaderVisibleDescriptorHeap(this, Descriptor);
@@ -3423,7 +3718,7 @@ index ef39940..d74fdbc 100644
      if (pDesc)
        Heap->AddConstantBufferView(Index, pDesc->BufferLocation, pDesc->SizeInBytes);
      else
-@@ -442,6 +447,8 @@ public:
+@@ -442,6 +485,8 @@ public:
    ) {
      if (!pResource) {
        auto [Heap, Index] = GetShaderVisibleDescriptorHeap(this, Descriptor);
@@ -3432,7 +3727,7 @@ index ef39940..d74fdbc 100644
        Heap->AddShaderResourceView(Index, pDesc);
        return;
      }
-@@ -456,6 +463,8 @@ public:
+@@ -456,6 +501,8 @@ public:
    ) {
      if (!pResource) {
        auto [Heap, Index] = GetShaderVisibleDescriptorHeap(this, Descriptor);
@@ -3441,7 +3736,7 @@ index ef39940..d74fdbc 100644
        Heap->AddUnorderedAccessView(Index, pDesc);
        return;
      }
-@@ -469,6 +478,8 @@ public:
+@@ -469,6 +516,8 @@ public:
    ) {
      if (!pResource) {
        auto [Heap, Index] = GetRenderTargetHeap(this, Descriptor);
@@ -3450,7 +3745,7 @@ index ef39940..d74fdbc 100644
        Heap->AddRenderTarget(Index, nullptr);
        return;
      }
-@@ -482,6 +493,8 @@ public:
+@@ -482,6 +531,8 @@ public:
    ) {
      if (!pResource) {
        auto [Heap, Index] = GetRenderTargetHeap(this, Descriptor);
@@ -3459,7 +3754,7 @@ index ef39940..d74fdbc 100644
        Heap->AddRenderTarget(Index, nullptr);
        return;
      }
-@@ -492,6 +505,8 @@ public:
+@@ -492,6 +543,8 @@ public:
    void STDMETHODCALLTYPE
    CreateSampler(const D3D12_SAMPLER_DESC *pDesc, D3D12_CPU_DESCRIPTOR_HANDLE Descriptor) {
      auto [Heap, Index] = GetSamplerDescriptorHeap(this, Descriptor);
@@ -3468,7 +3763,7 @@ index ef39940..d74fdbc 100644
      Heap->AddSampler(Index, pDesc);
    };
  
-@@ -519,6 +534,8 @@ public:
+@@ -519,6 +572,8 @@ public:
              GetShaderVisibleDescriptorHeap(this, DstDescriptorRangeOffsets[dst_range_idx]);
          auto [SrcRangeHeap, SrcRangeIndex] =
              GetShaderVisibleDescriptorHeap(this, SrcDescriptorRangeOffsets[src_range_idx]);
@@ -3477,7 +3772,7 @@ index ef39940..d74fdbc 100644
          SrcRangeHeap->CopyDescriptors(SrcRangeIndex + src_idx, DstRangeHeap, DstRangeIndex + dst_idx, copy_count);
          break;
        }
-@@ -526,6 +543,8 @@ public:
+@@ -526,6 +581,8 @@ public:
        case D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER: {
          auto [DstRangeHeap, DstRangeIndex] = GetSamplerDescriptorHeap(this, DstDescriptorRangeOffsets[dst_range_idx]);
          auto [SrcRangeHeap, SrcRangeIndex] = GetSamplerDescriptorHeap(this, SrcDescriptorRangeOffsets[src_range_idx]);
@@ -3486,7 +3781,7 @@ index ef39940..d74fdbc 100644
          SrcRangeHeap->CopyDescriptors(SrcRangeIndex + src_idx, DstRangeHeap, DstRangeIndex + dst_idx, copy_count);
          break;
        }
-@@ -533,6 +552,8 @@ public:
+@@ -533,6 +590,8 @@ public:
        case D3D12_DESCRIPTOR_HEAP_TYPE_DSV: {
          auto [DstRangeHeap, DstRangeIndex] = GetRenderTargetHeap(this, DstDescriptorRangeOffsets[dst_range_idx]);
          auto [SrcRangeHeap, SrcRangeIndex] = GetRenderTargetHeap(this, SrcDescriptorRangeOffsets[src_range_idx]);
@@ -3495,7 +3790,7 @@ index ef39940..d74fdbc 100644
          SrcRangeHeap->CopyDescriptors(SrcRangeIndex + src_idx, DstRangeHeap, DstRangeIndex + dst_idx, copy_count);
          break;
        }
-@@ -684,12 +705,30 @@ public:
+@@ -684,12 +743,30 @@ public:
    CreateSharedHandle(
        ID3D12DeviceChild *object, const SECURITY_ATTRIBUTES *attributes, DWORD access, const WCHAR *name, HANDLE *handle
    ) {
@@ -3526,7 +3821,7 @@ index ef39940..d74fdbc 100644
    };
  
    HRESULT STDMETHODCALLTYPE
-@@ -761,7 +800,7 @@ public:
+@@ -761,7 +838,7 @@ public:
            PlaneFormats[0] = pDesc->Format;
            PlaneBytesPerTexel[0] = FormatDesc.BytesPerTexel;
            if (PlaneBytesPerTexel[0] == 0)
@@ -3535,7 +3830,7 @@ index ef39940..d74fdbc 100644
          }
        }
  
-@@ -850,7 +889,11 @@ public:
+@@ -850,7 +927,11 @@ public:
        D3D12_TILE_SHAPE *StandardTileShape, UINT *SubresourceTilingCount, UINT FirstSubresourceTiling,
        D3D12_SUBRESOURCE_TILING *SubresourceTilings
    ) {
