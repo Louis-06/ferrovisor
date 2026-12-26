@@ -2,7 +2,7 @@
 
 ## Project status
 
-Ferrovisor is **beta software**. It has had **no independent security audit**.
+Ferrovisor is a personal project, tested on one Mac. It has had **no independent security audit**.
 
 - Do not run malware in it, and do not rely on it to contain a hostile system.
 - Do not keep sensitive data in it without a backup elsewhere.
@@ -12,7 +12,7 @@ Ferrovisor is **beta software**. It has had **no independent security audit**.
 
 | Version | Security fixes |
 |---|---|
-| `main` branch and the latest prerelease, if any | yes, best effort |
+| `main` branch and the latest release | yes, best effort |
 | Anything older | no |
 
 ## Reporting a vulnerability

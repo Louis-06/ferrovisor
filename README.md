@@ -1,8 +1,7 @@
 # Ferrovisor
 
 > [!WARNING]
-> **Beta software, tested on one Mac only.** Expect bugs. Back up anything important, and do not use Ferrovisor to
-> contain hostile code.
+> **Tested on one Mac only, by its author.** Back up anything important, and do not use Ferrovisor to contain hostile code.
 
 Ferrovisor is an open-source virtualization app for **Apple Silicon Macs**. It aims for an experience close to
 Parallels Desktop, with Windows 11 ARM and arm64 Linux as guest systems. Its engine, `fv-vmm`, is written in Rust on
