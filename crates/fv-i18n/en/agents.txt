@@ -858,3 +858,60 @@ en: xrandr could not run: {1}
 
 fr: échelle d'un écran supplémentaire : {}
 en: scale of an extra screen: {1}
+
+fr: Cohérence après un changement d'écran : {}
+en: Coherence after a display change: {1}
+
+fr: fenêtre {} : {}
+en: window {1}: {2}
+
+fr: menu des applications : {}
+en: applications menu: {1}
+
+fr: Cohérence impossible : {}
+en: Coherence not possible: {1}
+
+fr: Cohérence activée
+en: Coherence turned on
+
+fr: l'hôte ne répond plus
+en: the host stopped responding
+
+fr: le bureau a quitté le mode Cohérence (session verrouillée ?)
+en: the desktop left Coherence mode (session locked?)
+
+fr: Cohérence arrêtée : {}
+en: Coherence stopped: {1}
+
+fr: chemin absolu ou nom d'application (.desktop) attendu
+en: an absolute path or an application name (.desktop) is expected
+
+fr: liste de fenêtres illisible : {}
+en: window list could not be read: {1}
+
+fr: fermez puis rouvrez la session Linux : GNOME n'a pas encore chargé la nouvelle extension Ferrovisor
+en: log out of Linux and back in: GNOME has not loaded the new Ferrovisor extension yet
+
+fr: fin de la Cohérence : {}
+en: end of Coherence: {1}
+
+fr: la Cohérence n'est pas disponible sur ce bureau (GNOME et Xfce)
+en: Coherence is not available on this desktop (GNOME and Xfce)
+
+fr: fenêtres non pilotées sur ce bureau
+en: windows are not controlled on this desktop
+
+fr: aucun menu connu sur ce bureau
+en: no known menu on this desktop
+
+fr: agent mis à jour : l'assistant redémarre
+en: agent updated: the assistant restarts
+
+fr: redémarrage impossible : {}
+en: restart failed: {1}
+
+fr: sous GNOME, la Cohérence demande une session Wayland
+en: on GNOME, Coherence needs a Wayland session
+
+fr: aucun gestionnaire de fenêtres compatible
+en: no compatible window manager

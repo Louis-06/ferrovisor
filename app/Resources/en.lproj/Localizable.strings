@@ -292,6 +292,7 @@
 "Machine virtuelle introuvable" = "Virtual machine not found";
 "Machines : %@" = "Machines: %@";
 "Menu Démarrer" = "Start menu";
+"Applications Linux" = "Linux applications";
 "Mettre à jour l'assistant…" = "Update helper…";
 "Mise à l'échelle de l'interface dans l'invité (via l'agent Ferrovisor)" = "Scales the guest interface (via the Ferrovisor agent)";
 "Modifiable VM arrêtée." = "Can be changed while the VM is stopped.";
@@ -521,8 +522,8 @@
 "facultatif" = "optional";
 "inconnu" = "unknown";
 "indisponible dans cette session" = "unavailable in this session";
-"l'agent Windows est injoignable" = "the Windows agent can’t be reached";
-"l'agent Windows n'est pas connecté (installez les outils Ferrovisor dans Windows)" = "the Windows agent isn’t connected (install the Ferrovisor tools in Windows)";
+"l'agent de la VM est injoignable" = "the VM agent can’t be reached";
+"l'agent de la VM n'est pas connecté (installez les outils Ferrovisor dans la VM)" = "the VM agent isn’t connected (install the Ferrovisor tools in the VM)";
 "l'agent de la VM n'est pas connecté" = "the VM agent isn’t connected";
 "l'agent est arrêté" = "the agent is stopped";
 "l'agent n'est pas connecté" = "the agent isn’t connected";

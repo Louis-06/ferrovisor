@@ -5,6 +5,7 @@
 pub mod absent;
 pub mod exec;
 pub mod linux;
+pub mod png;
 pub mod update;
 
 /// Hexadécimal minuscule.

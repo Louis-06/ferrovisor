@@ -519,6 +519,11 @@ pub struct WindowInfo {
     pub app_id: String,
 }
 
+/// Liste de fenêtres produite par un relais de l'agent (extension GNOME Shell).
+pub fn parse_windows(json: &str) -> Result<Vec<WindowInfo>, String> {
+    serde_json::from_str(json).map_err(|e| e.to_string())
+}
+
 /// Clé de regroupement des fenêtres en applications (phase 6b) : l'`app_id` s'il existe, sinon le
 /// chemin de l'exécutable en minuscules. `None` : fenêtre sans application. Même règle côté hôte
 /// (`AppKey.key` en Swift).

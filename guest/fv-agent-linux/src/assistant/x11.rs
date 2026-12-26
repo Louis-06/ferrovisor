@@ -26,8 +26,10 @@ use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 use x11rb::{CURRENT_TIME, NONE};
 
-use fv_agent_proto::Rect;
+use fv_agent_proto::{Rect, WindowInfo};
 
+use super::coherence::WindowAction;
+use super::x11win::Windows;
 use super::{Backend, Env, Event, Screen};
 use crate::log::log;
 
@@ -98,6 +100,8 @@ pub struct X11 {
     bus: OnceLock<zbus::blocking::Connection>,
     /// Dernière réponse sur la présence d'xfconf, et sa date.
     xfconf: Mutex<Option<(bool, Instant)>>,
+    /// Fenêtres du mode Cohérence.
+    windows: Windows,
 }
 
 impl X11 {
@@ -150,10 +154,11 @@ impl X11 {
         conn.flush().map_err(|e| e.to_string())?;
         let shared = Arc::new(Mutex::new(Shared::default()));
         let loop_conn = conn.clone();
+        let windows = Windows::new(conn.clone(), root);
         let loop_shared = shared.clone();
         std::thread::Builder::new()
             .name("fv-x11".into())
-            .spawn(move || event_loop(loop_conn, win, atoms, loop_shared, tx))
+            .spawn(move || event_loop(loop_conn, (root, win), atoms, loop_shared, tx))
             .map_err(|e| e.to_string())?;
         let desktop = env
             .current_desktop
@@ -173,6 +178,7 @@ impl X11 {
             last_layout: Vec::new(),
             bus: OnceLock::new(),
             xfconf: Mutex::new(None),
+            windows,
         };
         // À la connexion : l'écran doit déjà suivre le mode préféré (l'EDID de l'hôte).
         me.follow_preferred();
@@ -437,6 +443,54 @@ impl Backend for X11 {
 
     fn can_scale(&self) -> bool {
         self.xfconf_available()
+    }
+
+    fn coherence_on(&mut self, area: Rect) -> Result<(), String> {
+        // Sa barre et son dock ne sont pas des fenêtres : seule l'extension (session Wayland) sait les masquer.
+        if self.desktop.eq_ignore_ascii_case("gnome") {
+            return Err("sous GNOME, la Cohérence demande une session Wayland".into());
+        }
+        self.windows.on(area)
+    }
+
+    fn coherence_off(&mut self) {
+        self.windows.off();
+    }
+
+    fn windows(&mut self) -> Vec<WindowInfo> {
+        self.windows.list()
+    }
+
+    fn window_action(&mut self, id: u64, action: WindowAction) -> Result<(), String> {
+        self.windows.act(id, action)
+    }
+
+    /// Menu du bureau s'il en a un connu, sinon une recherche d'applications.
+    fn start_menu(&mut self) -> Result<(), String> {
+        const MENUS: [(&str, &[&str]); 4] = [
+            ("xfce4-popup-whiskermenu", &["-p"]),
+            ("xfce4-appfinder", &[]),
+            ("mate-panel", &["--run-dialog"]),
+            ("rofi", &["-show", "drun"]),
+        ];
+        for (program, args) in MENUS {
+            let Ok(mut child) = std::process::Command::new(program)
+                .args(args)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+            else {
+                continue;
+            };
+            std::thread::spawn(move || child.wait());
+            return Ok(());
+        }
+        Err("aucun menu connu sur ce bureau".into())
+    }
+
+    fn app_icon(&mut self, window: &WindowInfo) -> Option<Vec<u8>> {
+        self.windows.icon(window.id)
     }
 }
 
@@ -727,7 +781,7 @@ const INCOMING_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn event_loop(
     conn: Arc<RustConnection>,
-    win: Window,
+    (root, win): (Window, Window),
     a: Atoms,
     shared: Arc<Mutex<Shared>>,
     tx: Sender<Event>,
@@ -747,6 +801,21 @@ fn event_loop(
             }
         }
         match ev {
+            // Reçus seulement pendant la Cohérence (voir `x11win`).
+            XEvent::ConfigureNotify(_)
+            | XEvent::MapNotify(_)
+            | XEvent::UnmapNotify(_)
+            | XEvent::DestroyNotify(_)
+            | XEvent::ReparentNotify(_) => {
+                if tx.send(Event::Windows).is_err() {
+                    return;
+                }
+            }
+            XEvent::PropertyNotify(e) if e.window == root => {
+                if tx.send(Event::Windows).is_err() {
+                    return;
+                }
+            }
             XEvent::XfixesSelectionNotify(e) if e.selection == a.clipboard => {
                 if e.owner == win || e.owner == NONE {
                     continue;

@@ -92,3 +92,24 @@ clics justes au pixel, redémarrage ; suspension et reprise sous Kali 2D.
 
 **Limites.** La Cohérence demande un seul écran. Les programmes 3D sont accélérés sur l'écran principal de Windows ; les autres reçoivent une
 copie. Le glisser-déposer de fichiers se fait sur l'écran principal. Windows choisit l'ordre des écrans : il se change dans ses paramètres.
+
+## 30g. Cohérence pour Linux
+
+Les fenêtres d'une VM Linux s'affichent parmi celles du Mac, comme celles de Windows. Côté Mac, rien ne change : l'agent Linux répond
+maintenant aux mêmes messages que celui de Windows.
+
+- **X11 (Xfce, MATE…)** : `assistant/x11win.rs` lit et commande les fenêtres par les conventions EWMH. Les barres du bureau sont retirées de
+  l'écran, et une fenêtre d'un pixel réserve la place de la barre des menus et du Dock du Mac.
+- **GNOME (Wayland)** : un programme ordinaire ne voit pas les fenêtres des autres. C'est l'extension GNOME Shell de Ferrovisor, déjà là pour
+  le presse-papiers, qui donne la liste et masque la barre et le dock. Elle n'obéit qu'à l'agent installé et ne parle qu'à lui.
+- **« Applications Linux »** (menu du Dock) ouvre le menu de Xfce ou la grille de GNOME.
+- **Retour garanti** : si l'app disparaît, si la session se verrouille ou si l'agent s'arrête, le bureau redevient normal. Après un arrêt
+  brutal sous X11, l'assistant suivant remet les barres, dont la liste est gardée sur l'écran.
+- **Corrigé au passage** : après une mise à jour de l'agent, l'assistant de session gardait l'ancien programme jusqu'à la prochaine ouverture
+  de session. Il redémarre maintenant seul.
+
+**Essayé par la ligne de commande** (`fvctl agent <vm> coherence`, `windows`, `window`) : Kali Xfce et Ubuntu GNOME 50, à 100 et 200 % ; menus,
+agrandissement dans la zone prévue, réduction, retour, fermeture, grille des applications, notifications, session verrouillée, agent tué.
+
+**Limites.** Après la mise à jour de l'agent, GNOME ne charge la nouvelle extension qu'à la prochaine ouverture de session : l'app le dit.
+GNOME sur Xorg n'est pas pris en charge.

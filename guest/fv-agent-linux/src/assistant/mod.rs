@@ -14,8 +14,10 @@
 //! compléter (échelle 200 %, bureaux qui ne changent pas de mode d'eux-mêmes).
 
 pub mod clipsync;
+pub mod coherence;
 pub mod gnome;
 pub mod x11;
+mod x11win;
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
@@ -24,12 +26,14 @@ use std::time::{Duration, Instant};
 
 use fv_agent_proto::{
     decode, encode, GuestMessage, HostMessage, LineSplitter, LogLevel, Rect, SessionInfo,
+    WindowInfo,
 };
 
 use crate::log::log;
 use crate::session::SOCKET;
 
 use clipsync::ClipSync;
+use coherence::{Coherence, WindowAction};
 
 /// Numéro d'un écran d'après le nom de son EDID : « Ferrovisor 2 » est le premier écran supplémentaire, le reste vaut 0.
 pub fn screen_index(name: &str) -> usize {
@@ -107,6 +111,8 @@ pub enum Event {
     Clipboard(String),
     /// La configuration des écrans a changé (résolution, échelle, branchement).
     Display,
+    /// Cohérence : les fenêtres ont changé.
+    Windows,
     /// La voie du presse-papiers (dés)apparaît : l'état annoncé à l'hôte est à rafraîchir.
     Capabilities,
     /// Lien avec le service (numéro du lien) : message de l'hôte, ou `None` à la perte. Un seul
@@ -141,6 +147,32 @@ pub trait Backend: Send {
     fn set_scale(&mut self, percent: u32) -> Result<u32, String>;
     /// L'écran a changé : réagit (applique le mode préféré, rétablit l'échelle voulue).
     fn on_display_changed(&mut self, desired_scale: Option<u32>);
+    /// Cohérence : masque les barres du bureau et réserve ses bords pour ne laisser que `area` (pixels de l'écran).
+    /// Rappelée si `area` change.
+    fn coherence_on(&mut self, _area: Rect) -> Result<(), String> {
+        Err("la Cohérence n'est pas disponible sur ce bureau (GNOME et Xfce)".into())
+    }
+    /// Rend le bureau à son état normal ; sans effet s'il l'est déjà.
+    fn coherence_off(&mut self) {}
+    /// Le bureau a quitté le mode de lui-même.
+    fn coherence_lost(&mut self) -> bool {
+        false
+    }
+    /// Fenêtres visibles ou minimisées, le dessus d'abord, en pixels de l'écran.
+    fn windows(&mut self) -> Vec<WindowInfo> {
+        Vec::new()
+    }
+    fn window_action(&mut self, _id: u64, _action: WindowAction) -> Result<(), String> {
+        Err("fenêtres non pilotées sur ce bureau".into())
+    }
+    /// Menu ou grille des applications.
+    fn start_menu(&mut self) -> Result<(), String> {
+        Err("aucun menu connu sur ce bureau".into())
+    }
+    /// Icône PNG de l'application de cette fenêtre.
+    fn app_icon(&mut self, _window: &WindowInfo) -> Option<Vec<u8>> {
+        None
+    }
     fn can_resize(&self) -> bool;
     fn can_scale(&self) -> bool;
 }
@@ -234,6 +266,7 @@ pub fn run(args: &[String]) -> i32 {
                 log("INFO", "relié au service");
                 app.serve(stream, &mut backend, retry.as_ref(), &env, &tx, &rx);
                 log("WARN", "lien avec le service perdu : reconnexion");
+                restart_if_updated();
             }
             Err(_) => {
                 // Service absent ou refus (session non active) : on réessaie.
@@ -241,6 +274,24 @@ pub fn run(args: &[String]) -> i32 {
         }
         std::thread::sleep(Duration::from_secs(2));
     }
+}
+
+/// Agent remplacé par une mise à jour : l'assistant laisse la place au nouveau programme, sans attendre la prochaine session.
+fn restart_if_updated() {
+    use std::os::unix::process::CommandExt;
+    let exe = std::fs::read_link("/proc/self/exe").unwrap_or_default();
+    let exe = exe.to_string_lossy();
+    let Some(new) = exe
+        .strip_suffix(" (deleted)")
+        .filter(|p| std::path::Path::new(p).is_file())
+    else {
+        return;
+    };
+    log("INFO", "agent mis à jour : l'assistant redémarre");
+    let e = std::process::Command::new(new)
+        .args(std::env::args_os().skip(1))
+        .exec();
+    log("WARN", &format!("redémarrage impossible : {e}"));
 }
 
 /// Essaie jusqu'au succès, à intervalle doublé (5 s à 1 min). `failed` ne reçoit que les erreurs
@@ -324,6 +375,7 @@ fn probe() -> i32 {
 
 struct App {
     clip: ClipSync,
+    coherence: Coherence,
     desired_scale: Option<u32>,
     last_info: Option<SessionInfo>,
     /// Numéro du lien en cours.
@@ -334,6 +386,7 @@ impl App {
     fn new() -> Self {
         Self {
             clip: ClipSync::new(),
+            coherence: Coherence::default(),
             desired_scale: None,
             last_info: None,
             link: 0,
@@ -418,8 +471,10 @@ impl App {
         let mut published = false;
         let mut last_publish = Instant::now();
         loop {
+            let co_wait = self.coherence.wait();
             let wait = if published {
-                REFRESH.saturating_sub(last_publish.elapsed())
+                let refresh = REFRESH.saturating_sub(last_publish.elapsed());
+                co_wait.map_or(refresh, |w| w.min(refresh))
             } else {
                 Duration::ZERO
             };
@@ -446,8 +501,20 @@ impl App {
                 match ev {
                     // Reste d'un ancien lien.
                     Event::Host(n, _) if n != link => {}
-                    Event::Host(_, None) => return,
+                    Event::Host(_, None) => {
+                        self.coherence.link_lost(backend);
+                        return;
+                    }
                     Event::Host(_, Some(msg)) => {
+                        if let Some(out) = self.coherence.handle(&msg, backend) {
+                            for r in out {
+                                if send(&mut writer, &r).is_err() {
+                                    self.coherence.link_lost(backend);
+                                    return;
+                                }
+                            }
+                            continue;
+                        }
                         for r in self.handle_host(&msg, backend, env) {
                             if send(&mut writer, &r).is_err() {
                                 return;
@@ -469,13 +536,21 @@ impl App {
                         }
                     }
                     Event::Display => display = true,
+                    Event::Windows => {}
                     Event::Capabilities => caps = true,
+                }
+            }
+            for m in self.coherence.tick(backend) {
+                if send(&mut writer, &m).is_err() {
+                    self.coherence.link_lost(backend);
+                    return;
                 }
             }
             if display {
                 if let Some(b) = backend.as_mut() {
                     b.on_display_changed(self.desired_scale);
                 }
+                self.coherence.screen_changed(backend);
             }
             // Publication de l'état : à la connexion, après un changement, et au plus toutes
             // les 5 s (l'échelle ou la voie du presse-papiers peut changer sans événement).

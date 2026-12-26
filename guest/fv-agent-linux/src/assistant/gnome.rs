@@ -13,14 +13,15 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::{OwnedValue, Value};
 
-use fv_agent_proto::Rect;
+use fv_agent_proto::{Rect, WindowInfo};
 
+use super::coherence::WindowAction;
 use super::{Backend, Env, Event, Screen};
 use crate::log::log;
 
@@ -311,6 +312,14 @@ pub struct Gnome {
     desktop: String,
     last_apply: Instant,
     streak: u32,
+    co: Arc<Co>,
+}
+
+/// Cohérence, tenue par l'extension : active, et dernière liste de fenêtres reçue.
+#[derive(Default)]
+struct Co {
+    on: AtomicBool,
+    list: Mutex<Vec<WindowInfo>>,
 }
 
 impl Gnome {
@@ -329,7 +338,9 @@ impl Gnome {
             std::thread::sleep(Duration::from_secs(1));
         }
         let ext_ok = Arc::new(AtomicBool::new(false));
-        spawn_clipboard_watch(conn.clone(), tx.clone(), ext_ok.clone());
+        let co = Arc::new(Co::default());
+        spawn_windows_signals(conn.clone(), tx.clone(), co.clone());
+        spawn_clipboard_watch(conn.clone(), tx.clone(), ext_ok.clone(), co.clone());
         spawn_display_watch(conn.clone(), tx);
         let desktop = env
             .current_desktop
@@ -343,7 +354,19 @@ impl Gnome {
             desktop,
             last_apply: Instant::now() - Duration::from_secs(10),
             streak: 0,
+            co,
         })
+    }
+
+    /// Appelle une méthode de l'extension.
+    fn extension<A, R>(&self, method: &str, args: &A) -> Result<R, String>
+    where
+        A: zbus::export::serde::Serialize + zbus::zvariant::DynamicType,
+        R: for<'d> zbus::zvariant::DynamicDeserialize<'d>,
+    {
+        Proxy::new(&self.conn, EXT_BUS, EXT_PATH, EXT_BUS)
+            .and_then(|p| p.call(method, args))
+            .map_err(|e| format!("extension : {e}"))
     }
 
     fn snapshot(&self) -> Result<Snapshot, String> {
@@ -457,9 +480,32 @@ fn spawn_clipboard_signals(conn: Connection, tx: Sender<Event>) {
         });
 }
 
+/// Liste des fenêtres pendant la Cohérence.
+fn spawn_windows_signals(conn: Connection, tx: Sender<Event>, co: Arc<Co>) {
+    let _ = std::thread::Builder::new()
+        .name("fv-gnome-windows".into())
+        .spawn(move || loop {
+            let it = Proxy::new(&conn, EXT_BUS, EXT_PATH, EXT_BUS)
+                .and_then(|p| p.receive_signal("Windows"));
+            for m in it.into_iter().flatten() {
+                let Ok(json) = m.body().deserialize::<String>() else {
+                    continue;
+                };
+                match fv_agent_proto::parse_windows(&json) {
+                    Ok(l) => *co.list.lock().unwrap_or_else(|e| e.into_inner()) = l,
+                    Err(e) => log("WARN", &format!("liste de fenêtres illisible : {e}")),
+                }
+                if tx.send(Event::Windows).is_err() {
+                    return;
+                }
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        });
+}
+
 /// Abonnement, refait à chaque nouveau propriétaire du nom (l'extension est désactivée au
 /// verrouillage de l'écran puis réactivée).
-fn spawn_clipboard_watch(conn: Connection, tx: Sender<Event>, ok: Arc<AtomicBool>) {
+fn spawn_clipboard_watch(conn: Connection, tx: Sender<Event>, ok: Arc<AtomicBool>, co: Arc<Co>) {
     spawn_clipboard_signals(conn.clone(), tx.clone());
     let _ = std::thread::Builder::new()
         .name("fv-gnome-clip".into())
@@ -483,6 +529,8 @@ fn spawn_clipboard_watch(conn: Connection, tx: Sender<Event>, ok: Arc<AtomicBool
                 let owner = ext_owner(&bus);
                 if subscribed.is_some() && subscribed != owner {
                     subscribed = None;
+                    // L'extension a remis le bureau en s'arrêtant.
+                    co.on.store(false, Ordering::SeqCst);
                     if ok.swap(false, Ordering::SeqCst) {
                         let _ = tx.send(Event::Capabilities);
                     }
@@ -625,6 +673,62 @@ impl Backend for Gnome {
 
     fn can_scale(&self) -> bool {
         true
+    }
+
+    fn coherence_on(&mut self, area: Rect) -> Result<(), String> {
+        self.clipboard_ready()?;
+        let v = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
+        let args = (true, area.x, area.y, v(area.width), v(area.height));
+        self.extension::<_, ()>("Coherence", &args).map_err(|e| {
+            if e.contains("UnknownMethod") || e.contains("No such method") {
+                "fermez puis rouvrez la session Linux : GNOME n'a pas encore chargé la nouvelle extension Ferrovisor".into()
+            } else {
+                e
+            }
+        })?;
+        self.co.on.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn coherence_off(&mut self) {
+        if self.co.on.swap(false, Ordering::SeqCst) {
+            if let Err(e) = self.extension::<_, ()>("Coherence", &(false, 0, 0, 0, 0)) {
+                log("WARN", &format!("fin de la Cohérence : {e}"));
+            }
+        }
+    }
+
+    fn coherence_lost(&mut self) -> bool {
+        !self.co.on.load(Ordering::SeqCst)
+    }
+
+    fn windows(&mut self) -> Vec<WindowInfo> {
+        self.co
+            .list
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn window_action(&mut self, id: u64, action: WindowAction) -> Result<(), String> {
+        let name = match action {
+            WindowAction::Activate => "activate",
+            WindowAction::Close => "close",
+            WindowAction::Minimize => "minimize",
+            WindowAction::Restore => "restore",
+        };
+        self.extension("WindowAction", &(id, name))
+    }
+
+    fn start_menu(&mut self) -> Result<(), String> {
+        self.extension("ShowApps", &())
+    }
+
+    fn app_icon(&mut self, window: &WindowInfo) -> Option<Vec<u8>> {
+        let png: String = self.extension("Icon", &(&window.app_id,)).ok()?;
+        fv_agent_proto::base64_decode(&png)
+            .ok()
+            .filter(|p| !p.is_empty())
     }
 }
 

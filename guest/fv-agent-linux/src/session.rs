@@ -391,6 +391,11 @@ fn allowed_from_assistant(msg: &GuestMessage) -> bool {
             | GuestMessage::ResolutionResult { .. }
             | GuestMessage::ScaleResult { .. }
             | GuestMessage::MountResult { .. }
+            | GuestMessage::CoherenceResult { .. }
+            | GuestMessage::WindowsUpdate { .. }
+            | GuestMessage::WindowIcon { .. }
+            | GuestMessage::AppIcon { .. }
+            | GuestMessage::LaunchResult { .. }
             | GuestMessage::Log { .. }
     )
 }

@@ -428,7 +428,7 @@ final class CoherenceController {
             return String(localized: "la machine virtuelle a plusieurs écrans")
         }
         guard model.agents[vm]?.isConnected == true else {
-            return String(localized: "l'agent Windows n'est pas connecté (installez les outils Ferrovisor dans Windows)")
+            return String(localized: "l'agent de la VM n'est pas connecté (installez les outils Ferrovisor dans la VM)")
         }
         guard case .live = model.displayModel(for: vm).phase else {
             return String(localized: "ouvrez d'abord la fenêtre Écran de la machine")
@@ -579,7 +579,7 @@ final class CoherenceController {
         case .sendEnable:
             let area = layout.workArea(metrics: Self.screenMetrics(layout.screenFrame))
             if !agent.setCoherence(enabled: true, workArea: area, restore: savedSize) {
-                exit(String(localized: "l'agent Windows est injoignable"))
+                exit(String(localized: "l'agent de la VM est injoignable"))
             }
         case .activated:
             lastListRequest = now()
@@ -1283,7 +1283,9 @@ final class CoherenceController {
             menu.addItem(item)
         }
         if !menu.items.isEmpty { menu.addItem(.separator()) }
-        menu.addItem(ClosureMenuItem(title: String(localized: "Menu Démarrer")) { [weak self] in self?.agent?.startMenu() })
+        let isLinux = model?.vms.first { $0.name == activeVM }?.isLinux == true
+        let start = isLinux ? String(localized: "Applications Linux") : String(localized: "Menu Démarrer")
+        menu.addItem(ClosureMenuItem(title: start) { [weak self] in self?.agent?.startMenu() })
         menu.addItem(ClosureMenuItem(title: String(localized: "Quitter la Cohérence")) { [weak self] in self?.exit(nil) })
         return menu
     }
