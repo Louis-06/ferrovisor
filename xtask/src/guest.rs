@@ -111,6 +111,7 @@ fn sondes_3d(clang: &Path) -> Res<()> {
             ][..],
         ),
         ("d3d12_models", &["d3d12.dll", "dxgi.dll"][..]),
+        ("d3d12_mesh", &["d3d12.dll", "dxgi.dll"][..]),
         ("vk_probe", &[][..]),
         (
             "bench_3d",

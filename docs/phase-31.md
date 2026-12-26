@@ -42,3 +42,23 @@ Le format AIR 2.7 que nous produisons n'a pas les arguments ajoutés par la vers
 ne donne pas d'erreur : le compilateur de Metal s'arrête (« interrupted connection »).
 
 Vérifié par `d3d12_models` (`atomiques64.6_6.hlsl`) : tampon brut, tampon typé, texture et tableau de textures.
+
+## 31d. Direct3D 12 : shaders de maillage
+
+Les shaders de maillage (« mesh ») et d'amplification deviennent des fonctions *mesh* et *object* de Metal (`dxil_converter_ms.cpp`). Le pilote
+signé et le protocole les transmettaient déjà : seul le moteur 3D du Mac a changé. Le niveau 1 (`MeshShaderTier`) est annoncé à partir d'Apple7 (M1).
+
+- **Sorties.** DXIL écrit un attribut composante par composante, Metal le prend entier. Les écritures d'un même bloc sont regroupées ; quand elles
+  sont dans des branches différentes, l'attribut est retenu jusqu'au sommet suivant ou à la fin du shader.
+- **Charge.** `DispatchMesh` attend tout le groupe, puis chaque fil copie sa part de la mémoire de groupe vers la charge de Metal.
+- **Dessins indirects.** `ExecuteIndirect` accepte `DISPATCH_MESH`, par les commandes indirectes de Metal ou, avant Apple9 (M3), un dessin à la fois.
+- **Refusés avec une erreur claire :** un indice de ligne calculé à l'exécution dans une sortie. `SV_ShadingRate` est ignoré (l'ombrage à
+  fréquence variable n'est pas annoncé).
+
+Vérifié par `d3d12_mesh` (`shaders/mesh.hlsl`), image relue pixel par pixel : avec amplification, sans, et indirect avec compteur ; attributs de
+sommet et de triangle, identifiant, triangle supprimé, plan de coupe, couche de rendu, tampon lu, groupe vide. 6720 pixels justes sur 6720 à chaque
+essai, aussi avec le chemin des puces d'avant M3 (forcé sur un M5 ; aucun essai sur une vraie puce plus ancienne). Aucun jeu qui emploie ces
+shaders n'a été essayé.
+
+**Lancer de rayons :** impossible pour l'instant. Le pilote Windows signé répond toujours qu'il n'existe pas, et nous ne pouvons pas le modifier
+sans perdre la signature de Microsoft.

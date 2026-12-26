@@ -19,6 +19,7 @@ authorization that Apple reserves for registered developers); controllers and di
 | Windows 3D acceleration | **experimental**: viogpu3d driver signed by Microsoft, shipped in the app, compatible with Secure Boot; self-contained 3D stack (17c); Direct3D 11, off-screen Vulkan only (the driver has no `VK_KHR_swapchain`), and a first version of Direct3D 12 (up to shader model 6.0) | `docs/phase-7a.md`, `docs/phase-26.md`, `docs/phase-27.md`, `docs/phase-28.md` |
 | Linux 3D acceleration | **experimental, disabled by default** (step 20c): OpenGL 4.1 through virgl (CGL, `vrend` in `fv-vmm`) accelerates the Kali and Ubuntu desktop (glmark2 6.6 times faster than llvmpipe), Vulkan through Venus (guest kernel 7.2+); `fvctl gpu VM virgl` | `docs/phase-20c.md`, `docs/phase-16g.md` |
 | Templates, cloning, automatic snapshots, several shared folders, export and import, space given back to the Mac, several screens, Linux Coherence | **done** (steps 30a to 30h); still to be checked by the user in real windows | `docs/phase-30.md` |
+| Windows 3D: benchmark, free games, 64-bit atomics, mesh shaders | **done** (steps 31a to 31d); still to try: real gameplay, a game that uses mesh shaders, M1 to M4 chips; no ray tracing with the current signed driver | `docs/phase-31.md` |
 
 ## Step 28: everyday comfort and reliability (in progress)
 

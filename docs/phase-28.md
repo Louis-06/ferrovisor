@@ -232,7 +232,7 @@ Autres corrections, trouvées avec de vrais programmes :
 | Paint.NET 5.2.1 (ARM) | interface accélérée, ouvre et affiche des images |
 | Blender 5.3.1 (ARM) | **refuse de démarrer** : il demande OpenGL 4.3 ou un Vulkan complet (avec le pack de Microsoft : § 28n) |
 
-Limites : pas de shaders de maillage, de lancer de rayons, d'atomiques 64 bits ni de coordonnées barycentriques (annoncés absents) ;
+Limites : pas de shaders de maillage, de lancer de rayons, d'atomiques 64 bits ni de coordonnées barycentriques (annoncés absents ; les shaders de maillage et une partie des atomiques sont venus à l'étape 31) ;
 `CalculateLevelOfDetail` refusé dans un shader de calcul. Pas d'OpenGL dans Windows, et le Vulkan du pilote signé ne sait pas afficher
 dans une fenêtre (`VK_KHR_swapchain` absent). Aucun jeu commercial essayé.
 

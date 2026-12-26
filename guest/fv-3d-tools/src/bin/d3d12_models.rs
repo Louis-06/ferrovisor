@@ -548,6 +548,11 @@ mod imp {
             .map_err(|e| format!("{} : {e}", dossier.display()))?
             .filter_map(|e| Some(e.ok()?.path()))
             .filter(|p| p.extension().is_some_and(|e| e == "dxil"))
+            // Shaders de maillage : essayés par `d3d12_mesh`.
+            .filter(|p| {
+                !p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with("mesh_"))
+            })
             .collect();
         noms.sort();
         if noms.is_empty() {
