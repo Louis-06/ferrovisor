@@ -686,3 +686,10 @@
 "Le disque, le TPM et les réglages de l'instantané, sans sa mémoire." = "The snapshot’s disk, TPM and settings, without its memory.";
 "Créer un modèle" = "Create a template";
 "Le clone ne démarre pas et sert à créer d'autres VM" = "The clone does not start and is used to create other VMs";
+"Instantanés automatiques" = "Automatic snapshots";
+"Jamais" = "Never";
+"Toutes les heures" = "Every hour";
+"Chaque jour" = "Every day";
+"Chaque semaine" = "Every week";
+"Garder les %lld derniers" = "Keep the last %lld";
+"Pris avant un démarrage, ou pendant la marche si Ferrovisor est ouvert. Vos propres instantanés ne sont jamais effacés." = "Taken before a start, or while running if Ferrovisor is open. Your own snapshots are never deleted.";

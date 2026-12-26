@@ -1098,6 +1098,15 @@ enum KeysCommand {
 enum SnapshotCommand {
     /// Liste les instantanés
     List,
+    /// Instantanés automatiques : `off`, ou l'intervalle (`hourly`, `daily`, `weekly`). Sans argument, affiche le réglage
+    Auto {
+        /// Intervalle entre deux instantanés
+        #[arg(value_parser = ["off", "hourly", "daily", "weekly"])]
+        every: Option<String>,
+        /// Nombre d'instantanés automatiques gardés (1 à 30)
+        #[arg(long)]
+        keep: Option<u32>,
+    },
     /// Prend un instantané : à froid (VM arrêtée) ou à chaud avec la mémoire (VM en marche)
     Take {
         name: String,
@@ -6282,6 +6291,34 @@ fn run_snapshot(
 ) -> Result<ExitCode, CoreError> {
     let progress = progress_printer(json_out);
     match command {
+        SnapshotCommand::Auto { every, keep } => {
+            let mut auto = manager.get(vm)?.config.auto_snapshots;
+            if every.is_some() || keep.is_some() {
+                let hours = match every.as_deref() {
+                    Some("hourly") => 1,
+                    Some("daily") => 24,
+                    Some("weekly") => 168,
+                    Some(_) => 0,
+                    None => auto.every_hours,
+                };
+                auto = manager
+                    .set_auto_snapshots(vm, hours, keep.unwrap_or(auto.keep))?
+                    .config
+                    .auto_snapshots;
+            }
+            if json_out {
+                print_json(&json!({ "every_hours": auto.every_hours, "keep": auto.keep }));
+            } else if auto.every_hours == 0 {
+                dire!("Instantanés automatiques désactivés.");
+            } else {
+                dire!(
+                    "Un instantané automatique toutes les {} h, avant un démarrage ou pendant la marche si \
+                     l'app est ouverte ; les {} derniers sont gardés.",
+                    auto.every_hours,
+                    auto.keep
+                );
+            }
+        }
         SnapshotCommand::List => {
             let list = manager.snapshots(vm)?;
             if json_out {

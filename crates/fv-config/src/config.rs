@@ -437,6 +437,24 @@ impl Default for DisplayConfig {
     }
 }
 
+/// Instantanés automatiques d'une VM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutoSnapshots {
+    /// Heures entre deux instantanés ; 0 : désactivés.
+    pub every_hours: u32,
+    /// Nombre gardé, les plus anciens s'effacent.
+    pub keep: u32,
+}
+
+impl Default for AutoSnapshots {
+    fn default() -> Self {
+        Self {
+            every_hours: 0,
+            keep: 5,
+        }
+    }
+}
+
 /// Traitement du clavier du Mac.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -811,6 +829,9 @@ pub struct VmConfig {
     /// L'app démarre cette VM à l'ouverture de session du Mac.
     #[serde(default)]
     pub start_at_login: bool,
+    /// Instantanés pris sans demander.
+    #[serde(default)]
+    pub auto_snapshots: AutoSnapshots,
     /// Modèle : ne démarre pas, sert à créer d'autres VM par clonage.
     #[serde(default)]
     pub template: bool,
@@ -859,6 +880,7 @@ impl VmConfig {
             nested: false,
             usb_ports: true,
             start_at_login: false,
+            auto_snapshots: AutoSnapshots::default(),
             template: false,
             sharing: SharingConfig::default(),
             tools_media: false,

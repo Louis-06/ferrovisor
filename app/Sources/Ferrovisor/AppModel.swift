@@ -140,6 +140,7 @@ final class AppModel {
             for name in LoginStart.targets(vms) { await start(name) }
         }
         var last = Date()
+        var lastAuto = Date()
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(2))
             let interval = PollPolicy.listInterval(
@@ -149,6 +150,10 @@ final class AppModel {
             guard Date().timeIntervalSince(last) > interval - 0.5 else { continue }
             await refresh()
             last = Date()
+            if last.timeIntervalSince(lastAuto) > 300 {
+                lastAuto = last
+                await takeAutoSnapshots()
+            }
         }
     }
 

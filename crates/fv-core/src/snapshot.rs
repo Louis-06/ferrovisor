@@ -20,7 +20,7 @@ use tracing::{info, warn};
 use crate::fsutil::{clone_file, clone_tree, remove_any};
 use crate::{CoreError, Manager, Progress, ProgressFn, StartOptions};
 
-const META: &str = "meta.json";
+pub(crate) const META: &str = "meta.json";
 const BACKUP_DIR: &str = ".restore-backup";
 const COMMITTED: &str = "committed";
 /// Posé dans `.restore-backup/` quand les médias (`cidata`, demande d'identité) ont été mis de côté.
@@ -128,6 +128,9 @@ pub struct Snapshot {
     /// de courant.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub while_running: bool,
+    /// Pris sans demander ; effacé quand il y en a trop.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto: bool,
 }
 
 /// Un instantané tel que présenté à l'utilisateur.
@@ -544,7 +547,7 @@ pub(crate) fn restore_cold_with(
 
 /// Disque que la VM utilise : le disque brut du moteur natif, ou le qcow2 d'une VM de l'ancien
 /// moteur (une restauration interrompue d'une telle VM doit encore pouvoir être annulée).
-fn active_disk_path(bundle: &VmBundle) -> std::path::PathBuf {
+pub(crate) fn active_disk_path(bundle: &VmBundle) -> std::path::PathBuf {
     let native = bundle
         .load()
         .is_ok_and(|c| c.backend == fv_config::BackendKind::Native);
@@ -593,6 +596,7 @@ pub(crate) fn restore_cold_inner(
         c.name = cur.name;
         c.created_at = cur.created_at;
         c.template = cur.template;
+        c.auto_snapshots = cur.auto_snapshots;
         Some(c)
     } else {
         // Le firmware est lié aux variables UEFI restaurées (format, clés) : il revient toujours
@@ -866,6 +870,7 @@ impl Manager {
             media: Some(media),
             converted_from: None,
             while_running: false,
+            auto: false,
         }
     }
 

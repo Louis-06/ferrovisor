@@ -51,6 +51,7 @@ struct SnapshotsWindow: View {
                 Label(err, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
             }
             list
+            automatic
         }
         .padding(20)
         .frame(minWidth: 620, minHeight: 380)
@@ -146,6 +147,38 @@ struct SnapshotsWindow: View {
         }
     }
 
+    /// Réglage des instantanés automatiques.
+    @ViewBuilder private var automatic: some View {
+        if let vm = model.vms.first(where: { $0.name == name }), !vm.template {
+            let hours = Binding(
+                get: { vm.autoSnapshotHours },
+                set: { h in
+                    Task { await model.setAutoSnapshots(name, hours: h, keep: vm.autoSnapshotKeep) }
+                })
+            let keep = Binding(
+                get: { vm.autoSnapshotKeep },
+                set: { k in
+                    Task { await model.setAutoSnapshots(name, hours: vm.autoSnapshotHours, keep: k) }
+                })
+            HStack(spacing: 16) {
+                Picker("Instantanés automatiques", selection: hours) {
+                    Text("Jamais").tag(UInt32(0))
+                    Text("Toutes les heures").tag(UInt32(1))
+                    Text("Chaque jour").tag(UInt32(24))
+                    Text("Chaque semaine").tag(UInt32(168))
+                }
+                .fixedSize()
+                if vm.autoSnapshotHours > 0 {
+                    Stepper("Garder les \(Int(vm.autoSnapshotKeep)) derniers", value: keep, in: 1...30)
+                        .fixedSize()
+                }
+                Spacer()
+            }
+            .help(
+                "Pris avant un démarrage, ou pendant la marche si Ferrovisor est ouvert. Vos propres instantanés ne sont jamais effacés.")
+        }
+    }
+
     @ViewBuilder
     private var list: some View {
         let items = Array((model.snapshotUI.list[name] ?? []).reversed())
@@ -170,6 +203,11 @@ struct SnapshotsWindow: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(snap.name).fontWeight(.semibold)
+                    if snap.auto {
+                        Text("Automatique").font(.caption2)
+                            .padding(.horizontal, 6).padding(.vertical, 1)
+                            .background(.quaternary, in: Capsule())
+                    }
                     if snap.current {
                         Text("État courant").font(.caption2)
                             .padding(.horizontal, 6).padding(.vertical, 1)

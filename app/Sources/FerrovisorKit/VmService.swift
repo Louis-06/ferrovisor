@@ -152,6 +152,18 @@ public final class VmService: Sendable {
         try await Task.detached { [manager] in try manager.exportDiagnostic(path: url.path) }.value
     }
 
+    /// `hours` = 0 : désactivés.
+    public func setAutoSnapshots(_ name: String, hours: UInt32, keep: UInt32) async throws {
+        try await Task.detached { [manager] in
+            try manager.setAutoSnapshots(name: name, everyHours: hours, keep: keep)
+        }.value
+    }
+
+    /// Prend l'instantané automatique de la VM s'il est temps.
+    public func autoSnapshot(_ name: String) async throws -> Bool {
+        try await Task.detached { [manager] in try manager.autoSnapshot(name: name) }.value
+    }
+
     /// VM ordinaire ↔ modèle (VM arrêtée).
     public func setTemplate(_ name: String, _ on: Bool) async throws {
         try await Task.detached { [manager] in try manager.setTemplate(name: name, on: on) }.value

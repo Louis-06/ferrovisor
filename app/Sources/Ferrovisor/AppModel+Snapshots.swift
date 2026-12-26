@@ -111,6 +111,22 @@ extension AppModel {
         await loadSnapshots(target.vm)
     }
 
+    func setAutoSnapshots(_ name: String, hours: UInt32, keep: UInt32) async {
+        do {
+            try await service.setAutoSnapshots(name, hours: hours, keep: keep)
+        } catch {
+            errorMessage = message(for: error)
+        }
+        await refresh()
+    }
+
+    /// VM en marche : au démarrage, le moteur s'en charge. Un échec (place, VM occupée) se retente au tour suivant.
+    func takeAutoSnapshots() async {
+        for vm in vms where vm.autoSnapshotHours > 0 && vm.state == .running && pending[vm.name] == nil {
+            _ = try? await service.autoSnapshot(vm.name)
+        }
+    }
+
     func setTemplate(_ name: String, _ on: Bool) async {
         do {
             try await service.setTemplate(name, on)

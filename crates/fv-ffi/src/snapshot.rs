@@ -28,6 +28,8 @@ pub struct SnapshotInfo {
     pub is_live: bool,
     /// Disque copié sans arrêter la VM.
     pub while_running: bool,
+    /// Pris sans demander.
+    pub auto: bool,
     /// Taille de la mémoire enregistrée, en octets (0 à froid).
     pub vm_state_bytes: u64,
     /// L'instantané existe encore dans le disque (faux = à retirer de la liste).
@@ -47,6 +49,7 @@ impl From<SnapshotEntry> for SnapshotInfo {
             created_at: e.meta.created_at.timestamp(),
             is_live: e.meta.kind == SnapshotKind::Live,
             while_running: e.meta.while_running,
+            auto: e.meta.auto,
             vm_state_bytes: e.vm_state_bytes,
             disk_present: e.disk_present,
             current: e.current,
@@ -176,6 +179,25 @@ impl FvManager {
                 &bridge(listener),
             )?
             .into())
+    }
+
+    /// `every_hours` = 0 : désactivés.
+    pub fn set_auto_snapshots(
+        &self,
+        name: String,
+        every_hours: u32,
+        keep: u32,
+    ) -> Result<(), FvError> {
+        self.manager.set_auto_snapshots(&name, every_hours, keep)?;
+        Ok(())
+    }
+
+    /// Prend l'instantané automatique de la VM s'il est temps ; vrai s'il a été pris.
+    pub fn auto_snapshot(&self, name: String) -> Result<bool, FvError> {
+        Ok(self
+            .manager
+            .auto_snapshot(&name, chrono::Utc::now())?
+            .is_some())
     }
 
     pub fn delete_snapshot(&self, name: String, snapshot: String) -> Result<(), FvError> {

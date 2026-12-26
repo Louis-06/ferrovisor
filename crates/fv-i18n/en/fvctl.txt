@@ -2793,3 +2793,18 @@ en: Template: a stopped VM that no longer starts and is used to create others (`
 
 fr: `on` : transforme en modèle, `off` : retransforme en VM
 en: `on`: turn into a template, `off`: turn back into a VM
+
+fr: Instantanés automatiques désactivés.
+en: Automatic snapshots are off.
+
+fr: Un instantané automatique toutes les {} h, avant un démarrage ou pendant la marche si l'app est ouverte ; les {} derniers sont gardés.
+en: One automatic snapshot every {1} h, before a start or while running if the app is open; the last {2} are kept.
+
+fr: Instantanés automatiques : `off`, ou l'intervalle (`hourly`, `daily`, `weekly`). Sans argument, affiche le réglage
+en: Automatic snapshots: `off`, or the interval (`hourly`, `daily`, `weekly`). Without argument, shows the setting
+
+fr: Intervalle entre deux instantanés
+en: Interval between two snapshots
+
+fr: Nombre d'instantanés automatiques gardés (1 à 30)
+en: Number of automatic snapshots kept (1 to 30)

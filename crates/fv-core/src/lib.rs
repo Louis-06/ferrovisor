@@ -2,6 +2,7 @@
 
 pub mod agent;
 mod agent_update_lock;
+mod auto_snapshot;
 pub mod capture;
 mod clone;
 mod diagnostic;
@@ -1185,6 +1186,12 @@ impl Manager {
         let bundle = self.existing_bundle(name)?;
         // VM de l'ancien moteur : refus net avant tout effet de bord (jamais de repli silencieux).
         self.refuse_legacy(&bundle)?;
+        if self.backend.status(&bundle) == VmState::Stopped {
+            // Au mieux : un instantané manqué n'empêche jamais de travailler.
+            if let Err(e) = self.auto_snapshot(name, chrono::Utc::now()) {
+                warn!(vm = name, %e, "instantané automatique non pris");
+            }
+        }
         // Tenu jusqu'à ce que la VM soit lancée : l'app et `fvctl` ne doivent pas la démarrer deux fois,
         // ni pendant un instantané, une restauration ou un clone.
         let _lock = snapshot::OpLock::acquire_suspended(&bundle, name)?;

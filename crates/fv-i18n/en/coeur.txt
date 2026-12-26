@@ -1543,3 +1543,6 @@ en: “{1}” is a template: it does not start. Create a VM from it, or turn it 
 
 fr: l'installation de « {=} » n'est pas terminée : un modèle doit être prêt à l'emploi
 en: the installation of “{1}” is not finished: a template must be ready to use
+
+fr: moins de 10 Gio libres sur le Mac : pas d'instantané automatique
+en: less than 10 GiB free on the Mac: no automatic snapshot

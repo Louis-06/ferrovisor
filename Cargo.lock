@@ -993,6 +993,7 @@ dependencies = [
 name = "fv-ffi"
 version = "1.0.0-beta.1"
 dependencies = [
+ "chrono",
  "fv-agent-proto",
  "fv-backend",
  "fv-catalog",

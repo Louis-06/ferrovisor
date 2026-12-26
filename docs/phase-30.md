@@ -14,3 +14,16 @@ plus), en vigueur au redémarrage suivant (`fv-agent/src/identity.rs`). Un ordin
 changé : seul `sysprep` sait le faire, et il efface les comptes.
 
 **Essayé** sur Windows 11 : modèle refusé au démarrage, deux clones (état actuel, instantané) au bon contenu et au bon nom.
+
+## 30b. Instantanés automatiques
+
+Désactivés par défaut. Toutes les heures, chaque jour ou chaque semaine ; les 5 derniers sont gardés (1 à 30), et ceux de l'utilisateur ne sont
+jamais effacés (`auto_snapshot.rs`, champ `auto` de `meta.json`).
+
+- Avant un démarrage, VM arrêtée : pris par `Manager::start_with`, y compris avec `fvctl`. Rien si le disque n'a pas changé.
+- VM en marche : pris par l'app si elle est ouverte (contrôle toutes les 5 minutes), disque seul.
+- Un échec n'empêche jamais un démarrage. Rien en dessous de 10 Gio libres sur le Mac.
+- Revenir à un ancien instantané garde le réglage actuel.
+
+`fvctl snapshot <vm> auto off|hourly|daily|weekly --keep N`. **Essayé** sur Windows 11 avec la 3D : pris avant le démarrage ; en marche, 0,4 s
+en tout pour un disque de 43 Gio.

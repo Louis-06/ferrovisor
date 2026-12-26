@@ -335,6 +335,9 @@ pub struct VmInfo {
     pub start_at_login: bool,
     /// Modèle : ne démarre pas, sert à créer d'autres VM.
     pub template: bool,
+    /// Heures entre deux instantanés automatiques ; 0 : désactivés.
+    pub auto_snapshot_hours: u32,
+    pub auto_snapshot_keep: u32,
     /// Presse-papiers partagé avec l'invité (via l'agent).
     pub clipboard_sharing: bool,
     /// Résolution de l'invité : suit la fenêtre ou fixe.
@@ -440,6 +443,8 @@ impl From<CoreInfo> for VmInfo {
             usb_ports: c.usb_ports,
             start_at_login: c.start_at_login,
             template: c.template,
+            auto_snapshot_hours: c.auto_snapshots.every_hours,
+            auto_snapshot_keep: c.auto_snapshots.keep,
             clipboard_sharing: c.sharing.clipboard,
             display_resize: c.display.resize.into(),
             display_retina: c.display.retina,
