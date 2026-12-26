@@ -390,7 +390,6 @@ pub fn session_event_wants_launch(event_type: u32) -> bool {
     matches!(event_type, 1 | 3 | 5 | 8)
 }
 
-/// Texte Windows (CRLF) → protocole (LF).
 /// Commandes `powercfg` qui rendent l'écran de Windows permanent, comme Parallels pour une VM :
 /// jamais d'extinction de l'écran, jamais de mise en veille, ni sur secteur ni sur batterie, ni
 /// écran de verrouillage (VIDEOCONLOCK). Un écran éteint ne prend plus les changements de
@@ -420,6 +419,12 @@ pub fn power_commands() -> Vec<Vec<&'static str>> {
     v
 }
 
+/// Après deux arrêts brutaux, Windows ouvre sa récupération au lieu de démarrer. Elle n'a ni l'écran ni le clavier virtio : la VM
+/// attendrait une touche derrière une image noire. Réglage de Microsoft pour les machines sans écran. Une vraie panne de
+/// démarrage ouvre toujours la récupération (`recoveryenabled` n'est pas touché).
+pub const BOOT_COMMAND: [&str; 4] = ["/set", "{current}", "bootstatuspolicy", "IgnoreAllFailures"];
+
+/// Texte Windows (CRLF) → protocole (LF).
 pub fn to_lf(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }

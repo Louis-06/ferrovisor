@@ -6,11 +6,13 @@
 //! (LocalSystem) règle donc au démarrage, une fois, « Éteindre l'affichage » et la mise en veille sur
 //! « jamais » (`powercfg`, voir `logic::power_commands`). Réglage persistant du Windows invité,
 //! rejoué à chaque démarrage du service (idempotent) ; valable pour tout moteur.
+//!
+//! De même, un arrêt brutal ne doit pas mener à la récupération de Windows (voir `logic::BOOT_COMMAND`).
 
 use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
 
-use crate::logic::power_commands;
+use crate::logic::{power_commands, BOOT_COMMAND};
 use crate::win::log;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -23,34 +25,30 @@ pub fn keep_display_on() {
 }
 
 fn apply() {
-    let mut failed = 0;
-    for args in power_commands() {
-        let status = Command::new("powercfg.exe")
-            .args(&args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .status();
-        match status {
-            Ok(s) if s.success() => {}
-            Ok(s) => {
-                failed += 1;
-                log(
-                    "WARN",
-                    &format!("powercfg {} : code {:?}", args.join(" "), s.code()),
-                );
-            }
-            Err(e) => {
-                failed += 1;
-                log("WARN", &format!("powercfg {} : {e}", args.join(" ")));
-            }
-        }
-    }
-    if failed == 0 {
+    let powercfg = power_commands();
+    let ok = powercfg.iter().filter(|a| run("powercfg.exe", a)).count();
+    if ok == powercfg.len() {
         log(
             "INFO",
             "alimentation : écran et veille réglés sur « jamais »",
         );
     }
+    run("bcdedit.exe", &BOOT_COMMAND);
+}
+
+fn run(program: &str, args: &[&str]) -> bool {
+    let status = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+    let error = match status {
+        Ok(s) if s.success() => return true,
+        Ok(s) => format!("code {:?}", s.code()),
+        Err(e) => e.to_string(),
+    };
+    log("WARN", &format!("{program} {} : {error}", args.join(" ")));
+    false
 }

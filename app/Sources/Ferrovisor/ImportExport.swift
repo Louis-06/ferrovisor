@@ -94,7 +94,7 @@ struct ImportSheet: View {
                 }
                 LabeledContent("Fichier", value: ui.file?.lastPathComponent ?? "")
                 LabeledContent("Taille du disque") {
-                    Text(Int64(clamping: ui.diskBytes), format: .byteCount(style: .memory))
+                    Text(gibibytes(ui.diskBytes))
                 }
             }
             .formStyle(.grouped)

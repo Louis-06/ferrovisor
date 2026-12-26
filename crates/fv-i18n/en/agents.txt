@@ -915,3 +915,9 @@ en: on GNOME, Coherence needs a Wayland session
 
 fr: aucun gestionnaire de fenêtres compatible
 en: no compatible window manager
+
+fr: écran principal rétabli
+en: main display restored
+
+fr: écran principal : {}
+en: main display: {1}

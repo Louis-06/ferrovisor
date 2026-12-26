@@ -151,6 +151,35 @@ final class DisplayModel {
     }
 }
 
+/// Windows sans image depuis une minute : sa récupération n'a ni l'écran ni le clavier de la VM, elle attendrait pour toujours.
+private struct NoImageHint: View {
+    let display: VMDisplay
+    let connected: () -> Bool
+    @State private var waited = 0
+
+    var body: some View {
+        VStack(spacing: 10) {
+            if waited >= 60 {
+                Text("Windows n'affiche rien").font(.title3.weight(.semibold))
+                Text(
+                    "Il répare peut-être son démarrage, sur un écran que la VM ne peut pas montrer. Patientez quelques minutes, puis forcez l'arrêt et redémarrez."
+                )
+                .multilineTextAlignment(.center).frame(maxWidth: 420)
+            }
+        }
+        .foregroundStyle(.white)
+        .allowsHitTesting(false)
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                // 640 × 480 : taille annoncée par `fv-vmm` tant que Windows n'a pas d'écran.
+                let blank = display.frameState.size == PixelSize(width: 640, height: 480)
+                waited = blank && !connected() ? waited + 5 : 0
+            }
+        }
+    }
+}
+
 /// Nom de la VM de la fenêtre « Écran » active (pour le menu « Machine »).
 struct FocusedVMKey: FocusedValueKey {
     typealias Value = String
@@ -177,6 +206,9 @@ struct DisplayWindow: View {
                 VMDisplayView(
                     display: display, vmName: name, resizer: dm.resizer,
                     agent: { [weak model] in model?.agents[name] })
+                if model.vms.first(where: { $0.name == name })?.isLinux == false {
+                    NoImageHint(display: display, connected: { model.agents[name]?.isConnected == true })
+                }
                 if model.vms.first(where: { $0.name == name })?.paused == true {
                     // Le voile prend les clics : l'invité figé ne répondrait pas.
                     Color.black.opacity(0.55).contentShape(Rectangle())

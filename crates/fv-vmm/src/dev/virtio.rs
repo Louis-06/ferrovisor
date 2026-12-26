@@ -530,9 +530,14 @@ impl VirtioCore {
         }
     }
 
-    /// Lève l'interruption de changement de configuration.
+    /// Lève l'interruption de changement de configuration, sauf avant `DRIVER_OK` (interdit par la norme) : sans pilote,
+    /// personne n'acquitte la ligne INTx partagée et l'invité se fige. Le pilote lira la configuration à jour en démarrant.
     pub fn config_changed(&mut self) {
-        self.with_io(|_, io| io.config_changed());
+        if self.device_status & STATUS_DRIVER_OK != 0 {
+            self.with_io(|_, io| io.config_changed());
+        } else {
+            self.config_generation = self.config_generation.wrapping_add(1);
+        }
     }
 
     fn queue(&self) -> Option<&Queue> {
@@ -1375,14 +1380,16 @@ mod tests {
     #[test]
     fn changement_de_configuration_leve_isr_bit_1() {
         let r = Rig::new(Box::new(Echo { resets: 0 }));
-        let gen0 = r.read(0x14, 4) >> 8 & 0xff;
+        let generation = || r.read(0x14, 4) >> 8 & 0xff;
+        let gen0 = generation();
         r.core.lock().unwrap().config_changed();
         assert!(r.irq.level());
         assert_eq!(r.isr(), 2);
-        assert_eq!(
-            r.read(0x14, 4) >> 8 & 0xff,
-            gen0 + 1,
-            "génération de config"
-        );
+        assert_eq!(generation(), gen0 + 1, "génération de config");
+        r.write(0x14, 1, 0);
+        r.core.lock().unwrap().config_changed();
+        assert!(!r.irq.level(), "pas d'interruption sans pilote");
+        assert_eq!(r.isr(), 0);
+        assert_eq!(generation(), gen0 + 2);
     }
 }

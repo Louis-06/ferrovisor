@@ -15,9 +15,9 @@ struct DiskUsageRow: View {
         LabeledContent("Place occupée sur le Mac") {
             HStack {
                 if let freed {
-                    Text("\(size(freed)) rendus").foregroundStyle(.secondary)
+                    Text("\(gibibytes(freed)) rendus").foregroundStyle(.secondary)
                 }
-                if let used { Text(size(used)).monospacedDigit() }
+                if let used { Text(gibibytes(used)).monospacedDigit() }
                 if working { ProgressView().controlSize(.small) }
                 Button("Libérer la place") { Task { await reclaim() } }
                     .help("Rend au Mac la place des fichiers supprimés dans la VM (VM en marche)")
@@ -28,10 +28,6 @@ struct DiskUsageRow: View {
             freed = nil
             used = try? await model.service.diskUsage(vm.name)
         }
-    }
-
-    private func size(_ bytes: UInt64) -> String {
-        Int64(clamping: bytes).formatted(.byteCount(style: .memory))
     }
 
     private func reclaim() async {
@@ -48,4 +44,10 @@ struct DiskUsageRow: View {
             model.errorMessage = message(for: error)
         }
     }
+}
+
+/// Taille en Gio, l'unité des réglages de disque et de mémoire.
+func gibibytes(_ bytes: UInt64) -> String {
+    let gib = (Double(bytes) / Double(1 << 30)).formatted(.number.precision(.fractionLength(0...1)))
+    return String(localized: "\(gib) Gio")
 }

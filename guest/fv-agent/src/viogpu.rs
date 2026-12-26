@@ -215,6 +215,59 @@ pub fn source_gdi_name(adapter: LUID, id: u32) -> Option<String> {
 /// Fait passer l'affichage `gdi_name` à `width`×`height` : modifie la taille de la source dans
 /// la configuration active puis l'applique (`SetDisplayConfig`, comme viogpuap).
 fn apply_display_config(gdi_name: &str, width: u32, height: u32) -> Result<(), String> {
+    change_display_config(gdi_name, |modes, idx| {
+        // SAFETY: `idx` désigne un mode source (vérifié par `change_display_config`).
+        let source = unsafe { &mut modes[idx].Anonymous.sourceMode };
+        source.width = width;
+        source.height = height;
+    })
+}
+
+/// Fait de `gdi_name` l'écran principal, celui placé en (0, 0), sans changer la disposition des écrans.
+fn make_primary(gdi_name: &str) -> Result<(), String> {
+    change_display_config(gdi_name, |modes, idx| {
+        // SAFETY: l'union n'est lue qu'en mode source, d'après `infoType` (`idx` : vérifié par `change_display_config`).
+        unsafe {
+            let origin = modes[idx].Anonymous.sourceMode.position;
+            for m in modes
+                .iter_mut()
+                .filter(|m| m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)
+            {
+                let at = &mut m.Anonymous.sourceMode.position;
+                at.x -= origin.x;
+                at.y -= origin.y;
+            }
+        }
+    })
+}
+
+/// La fenêtre principale de l'app montre la carte principale, et la tablette vise l'écran principal de Windows : c'est le même.
+/// Windows en choisit parfois un autre quand la carte d'un écran supplémentaire démarre la première.
+fn keep_main_primary(all: &[Candidate]) -> Result<(), String> {
+    if !all.iter().any(|c| c.active && c.screen() > 0) || crate::win::screen_busy() {
+        return Ok(());
+    }
+    let Some(main) = all.iter().find(|c| c.active && c.screen() == 0) else {
+        return Ok(());
+    };
+    let Some(mode) = crate::win::mode_of(&main.gdi_name) else {
+        return Ok(());
+    };
+    // SAFETY: `dmPosition` est rempli pour un écran (pas une imprimante).
+    let at = unsafe { mode.Anonymous1.Anonymous2.dmPosition };
+    if (at.x, at.y) == (0, 0) {
+        return Ok(());
+    }
+    make_primary(&main.gdi_name)?;
+    crate::win::log("INFO", "écran principal rétabli");
+    Ok(())
+}
+
+/// Modifie la configuration d'affichage active ; `change` reçoit les modes et l'indice du mode source de `gdi_name`.
+fn change_display_config(
+    gdi_name: &str,
+    change: impl FnOnce(&mut [DISPLAYCONFIG_MODE_INFO], usize),
+) -> Result<(), String> {
     // SAFETY: tailles données par GetDisplayConfigBufferSizes, tampons initialisés à zéro,
     // accès à l'union limité à `sourceMode` après vérification du type du mode.
     unsafe {
@@ -246,12 +299,11 @@ fn apply_display_config(gdi_name: &str, width: u32, height: u32) -> Result<(), S
             })
             .ok_or_else(|| format!("aucun chemin actif pour {gdi_name}"))?;
         let idx = path.sourceInfo.Anonymous.modeInfoIdx as usize;
-        let mode = modes
-            .get_mut(idx)
+        modes
+            .get(idx)
             .filter(|m| m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)
             .ok_or_else(|| format!("mode source introuvable (indice {idx})"))?;
-        mode.Anonymous.sourceMode.width = width;
-        mode.Anonymous.sourceMode.height = height;
+        change(&mut modes, idx);
         let r = SetDisplayConfig(
             np,
             paths.as_ptr(),
@@ -336,6 +388,14 @@ pub fn follow_driver_size() {
         if kept.is_empty() {
             since = Instant::now();
             kept = candidates();
+            if let Err(e) = keep_main_primary(&kept) {
+                // Refusé pendant l'ouverture de la session : on réessaie sans attendre la prochaine revue.
+                if start.elapsed() < Duration::from_secs(60) {
+                    kept.clear();
+                    continue;
+                }
+                crate::win::log("WARN", &format!("écran principal : {e}"));
+            }
             kept.retain(|c| {
                 (c.device_string.contains("3D") || c.screen() > 0) && c.adapter.is_ok()
             });

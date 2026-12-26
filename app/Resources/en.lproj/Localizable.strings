@@ -293,6 +293,8 @@
 "Machines : %@" = "Machines: %@";
 "Menu Démarrer" = "Start menu";
 "Applications Linux" = "Linux applications";
+"Windows n'affiche rien" = "Windows shows nothing";
+"Il répare peut-être son démarrage, sur un écran que la VM ne peut pas montrer. Patientez quelques minutes, puis forcez l'arrêt et redémarrez." = "It may be repairing its startup, on a screen the VM can’t show. Wait a few minutes, then force it to stop and start it again.";
 "Mettre à jour l'assistant…" = "Update helper…";
 "Mise à l'échelle de l'interface dans l'invité (via l'agent Ferrovisor)" = "Scales the guest interface (via the Ferrovisor agent)";
 "Modifiable VM arrêtée." = "Can be changed while the VM is stopped.";

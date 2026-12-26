@@ -113,3 +113,19 @@ agrandissement dans la zone prévue, réduction, retour, fermeture, grille des a
 
 **Limites.** Après la mise à jour de l'agent, GNOME ne charge la nouvelle extension qu'à la prochaine ouverture de session : l'app le dit.
 GNOME sur Xorg n'est pas pris en charge.
+
+## 30h. Grande batterie d'essais
+
+**Défauts trouvés et corrigés :**
+
+- **VM figée au démarrage avec plusieurs écrans.** L'app donne sa taille à chaque écran dès l'ouverture des fenêtres. Le périphérique levait
+  une interruption avant que Windows ait chargé son pilote : personne ne l'acquittait, et un processeur tournait sans fin. Un périphérique
+  virtio n'interrompt plus avant `DRIVER_OK`, comme la norme l'exige. Démarrages par l'app à trois écrans : 6 sur 6, contre 0 sur 6.
+- **Windows bloqué après deux arrêts brutaux de suite.** Il ouvrait sa récupération, qui n'a ni l'écran ni le clavier de la VM : image noire
+  sans fin. L'agent applique le réglage de Microsoft pour les machines sans écran (`bcdedit bootstatuspolicy IgnoreAllFailures`). La
+  récupération s'ouvre toujours si le démarrage échoue vraiment ; l'app explique alors l'écran noir au bout d'une minute.
+- **Écran principal perdu.** Windows prenait parfois un écran supplémentaire comme écran principal : barre des tâches et pointeur dans la
+  mauvaise fenêtre. L'agent rétablit celui de la fenêtre principale à l'ouverture de session, puis toutes les 30 secondes au plus.
+- **Dans l'app** : tailles de disque en Gio partout ; « Démarrer à l'ouverture de session » n'est plus proposé pour un modèle.
+
+**Vérifié aussi** : arrêts brutaux répétés, instantané à chaud à trois écrans sous Kali (pris, restauré, puis redémarrage).

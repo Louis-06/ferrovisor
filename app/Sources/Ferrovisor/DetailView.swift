@@ -314,14 +314,17 @@ struct DetailView: View {
                     .help("Processeurs, mémoire et disque (VM arrêtée)")
                     .disabled(!idle || !isStopped || !vm.engineNative)
             }
-            Toggle(
-                "Démarrer à l'ouverture de session",
-                isOn: Binding(
-                    get: { vm.startAtLogin },
-                    set: { on in Task { await model.setStartAtLogin(vm.name, on) } })
-            )
-            .help("Ferrovisor s'ouvre avec votre session et démarre cette VM")
-            .disabled(!vm.engineNative)
+            // Un modèle ne démarre pas.
+            if !vm.template {
+                Toggle(
+                    "Démarrer à l'ouverture de session",
+                    isOn: Binding(
+                        get: { vm.startAtLogin },
+                        set: { on in Task { await model.setStartAtLogin(vm.name, on) } })
+                )
+                .help("Ferrovisor s'ouvre avec votre session et démarre cette VM")
+                .disabled(!vm.engineNative)
+            }
             if isRunning, !addresses.isEmpty { row(String(localized: "Adresse IP"), addresses.joined(separator: ", ")) }
         }
         Section("État") {
