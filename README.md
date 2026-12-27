@@ -90,6 +90,15 @@ You need an Apple Silicon Mac. For Windows, you must provide the Windows 11 ARM 
 3. The app is **not notarized by Apple**, so macOS blocks the first launch. If you trust the copy you have, go to
    System Settings > Privacy & Security and click **Open Anyway**.
 
+Or with [Homebrew](https://brew.sh), which also installs the `fvctl` command (step 3 still applies):
+
+```sh
+brew install --cask louis-06/ferrovisor/ferrovisor
+```
+
+To upgrade, shut down your VMs, quit the app, then run `brew upgrade --cask ferrovisor`. The recipe lives in
+[homebrew-ferrovisor](https://github.com/Louis-06/homebrew-ferrovisor).
+
 The app is self-contained. It asks before downloading anything. Once a day it asks GitHub whether a newer version exists;
 the request contains no information about you or your Mac, and you can turn it off in the Ferrovisor menu (**Check Every
 Day**). If there is one, the app shows what changed and can download the disk
@@ -100,7 +109,7 @@ Bridged and host-only networks need a small privileged helper, installed only at
 password; everything else runs under your own account. The helper only trusts the exact version of Ferrovisor it was
 installed with: after an update of the app, install it again from the **Networks** window.
 
-To use the command line tool from anywhere:
+To use the command line tool from anywhere (Homebrew already takes care of it):
 
 ```sh
 sudo ln -sf /Applications/Ferrovisor.app/Contents/MacOS/fvctl /usr/local/bin/fvctl

@@ -109,6 +109,9 @@ section { padding-block: clamp(3rem, 7vw, 5.5rem) 0; }
 .know ul, .know ol { margin: .8rem 0 0; padding-left: 1.25rem; }
 .know li { margin-top: .55rem; }
 .know li::marker { color: var(--rust); }
+.know ol + p { margin-top: 1.2rem; }
+.know p + p code { display: inline-block; margin-top: .4rem; }
+.know code { font-size: .88em; overflow-wrap: anywhere; user-select: all; }
 footer { padding-block: 2.5rem 3rem; font-size: .95rem; color: var(--soft); }
 footer nav { display: flex; flex-wrap: wrap; gap: .4rem 1.5rem; margin-bottom: 1.2rem; }
 </style>
@@ -208,6 +211,8 @@ footer nav { display: flex; flex-wrap: wrap; gap: .4rem 1.5rem; margin-bottom: 1
             <li>Open it and drag Ferrovisor to Applications.</li>
             <li>The app is not notarized by Apple, so macOS blocks the first launch. If you trust your copy, go to System Settings &gt; Privacy &amp; Security and click Open Anyway.</li>
           </ol>
+          <p>Or with <a href="https://github.com/Louis-06/homebrew-ferrovisor">Homebrew</a>, which replaces the first two steps:</p>
+          <p><code>brew install --cask louis-06/ferrovisor/ferrovisor</code></p>
         </div>
         <div>
           <h3>Good to know</h3>
